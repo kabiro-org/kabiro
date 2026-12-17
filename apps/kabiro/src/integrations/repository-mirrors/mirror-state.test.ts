@@ -81,7 +81,22 @@ describe("repository mirror state machine", () => {
         },
       },
     );
-    const database = { client: fakeClient } as unknown as ReturnType<typeof createDatabase>;
+    const makeSelect = (rows: unknown[]) => ({
+      from: () => ({
+        where: () => Promise.resolve(rows),
+        orderBy: () => Promise.resolve(rows),
+      }),
+    });
+    const database = {
+      client: fakeClient,
+      db: {
+        select(fields: Record<string, unknown>) {
+          return "url" in fields
+            ? makeSelect([{ url: "https://forge.kabiro.test/kabiro/source" }])
+            : makeSelect([{ id: projectID, name: "Alpha" }]);
+        },
+      },
+    } as unknown as ReturnType<typeof createDatabase>;
     const controller = createRepositoryMirrorController({
       database,
       apiURL: "https://forge.kabiro.test/api/v1/",

@@ -1,6 +1,6 @@
 import { asc, eq } from "drizzle-orm";
 import type { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { project as projectTable } from "#db/schema";
 import {
   projectImportURL,
@@ -53,7 +53,7 @@ export function createRepositoryMirrorController(options: {
   const projectQueue = createKeyedQueue();
 
   async function project(projectID: string): Promise<ForgeRepository> {
-    const [row] = await drizzleTransaction(database.client)
+    const [row] = await database.db
       .select({ url: projectTable.repositoryUrl })
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
@@ -115,7 +115,7 @@ export function createRepositoryMirrorController(options: {
     get,
     async projects(actor: string): Promise<RepositoryMirrorProject[]> {
       await access.requireSystemManager(actor);
-      return drizzleTransaction(database.client)
+      return database.db
         .select({ id: projectTable.id, name: projectTable.name })
         .from(projectTable)
         .orderBy(asc(projectTable.name), asc(projectTable.id));

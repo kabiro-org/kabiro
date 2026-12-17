@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { and, asc, desc, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
 import { kabiroSigningSecret } from "#auth/signing-secret";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { modelSettings, usageOperation } from "#db/schema";
 import {
   type CodingReasoning,
@@ -37,9 +37,6 @@ const DEFAULT_SETTINGS_WHERE = and(
   eq(modelSettings.scopeType, "default"),
   eq(modelSettings.scopeKey, "default"),
 );
-
-const connectionDb = (target: DatabaseTransaction | ModelsDatabase["db"]) =>
-  "select" in target ? target : drizzleTransaction(target);
 
 function deploymentModelConnections(signingKey: string) {
   return (["planning", "build"] as const).map((role) => {
@@ -78,11 +75,7 @@ function deploymentModelConnections(signingKey: string) {
   });
 }
 
-async function readConnection(
-  db: ModelsDatabase["db"] | ReturnType<typeof drizzleTransaction>,
-  id: string,
-  version?: number,
-) {
+async function readConnection(db: DbExecutor, id: string, version?: number) {
   const [row] = await db
     .select({
       version: modelSettings.connectionVersion,
@@ -104,10 +97,10 @@ async function readConnection(
 }
 
 export async function readRoleConnectionReference(
-  target: DatabaseTransaction | ModelsDatabase["db"],
+  db: DbExecutor,
   role: "planning" | "build",
 ): Promise<ModelConnectionReference | undefined> {
-  const [row] = await connectionDb(target)
+  const [row] = await db
     .select({
       connectionID: modelSettings.connectionId,
       version: modelSettings.connectionVersion,
@@ -121,14 +114,13 @@ export async function readRoleConnectionReference(
 }
 
 export async function resolveRoleModelConnection(
-  target: DatabaseTransaction | ModelsDatabase["db"],
+  db: DbExecutor,
   role: "planning" | "build",
 ): Promise<{
   reference: ModelConnectionReference | null;
   provider: ModelProvider | null;
   defaultModelId: string | null;
 }> {
-  const db = connectionDb(target);
   const [ref, [defaults]] = await Promise.all([
     readRoleConnectionReference(db, role),
     db
@@ -162,7 +154,7 @@ const toConnectionView = (
 });
 
 async function persistRoleSelectionIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   database: ModelsDatabase,
   input: ReturnType<typeof modelRoleConnectionInput.parse>,
   userID: string,
@@ -171,8 +163,7 @@ async function persistRoleSelectionIn(
   result: ModelProbeResult,
 ) {
   if (result.status !== "ready") return;
-  const db = drizzleTransaction(sql);
-  await requireSystemManagerIn(sql, userID);
+  await requireSystemManagerIn(db, userID);
   await db
     .insert(modelSettings)
     .values({
@@ -209,7 +200,7 @@ async function persistRoleSelectionIn(
         updatedAt: expression`now()`,
       },
     });
-  const { rules } = await createModelSettingsController(database).get(sql);
+  const { rules } = await createModelSettingsController(database).get(db);
   rules[input.role].models = [...new Set([...rules[input.role].models, input.modelId])];
   if (input.role === "build") rules.build.reasoningEffort = reasoningEffort as CodingReasoning;
   else if (input.reasoningEffort) rules.planning.reasoningEffort = input.reasoningEffort;
@@ -287,17 +278,17 @@ export function createModelConnections(
 
   return {
     get: (connectionID: string, userID: string): Promise<ModelConnectionView> =>
-      database.client.begin(async (sql) => {
-        await requireSystemManagerIn(sql, userID);
-        const row = await readConnection(connectionDb(sql), connectionID);
+      database.db.transaction(async (tx) => {
+        await requireSystemManagerIn(tx, userID);
+        const row = await readConnection(tx, connectionID);
         if (!row) throw new CommandError("not-found", "Model connection not found");
         return toConnectionView(connectionID, row);
       }),
     resolve,
     roles: (userID: string) =>
-      database.client.begin(async (sql) => {
-        await requireSystemManagerIn(sql, userID);
-        const rows = await drizzleTransaction(sql)
+      database.db.transaction(async (tx) => {
+        await requireSystemManagerIn(tx, userID);
+        const rows = await tx
           .select({
             role: modelSettings.scopeKey,
             connectionID: modelSettings.connectionId,
@@ -333,27 +324,26 @@ export function createModelConnections(
       signal: AbortSignal,
     ): Promise<ModelProbeResult> {
       const input = modelRoleConnectionInput.parse(value);
-      const { reasoningEffort, connectionVersion } = await database.client.begin(async (sql) => {
-        const db = connectionDb(sql);
-        await requireSystemManagerIn(sql, userID);
-        const selected = await readConnection(db, input.connectionID);
+      const { reasoningEffort, connectionVersion } = await database.db.transaction(async (tx) => {
+        await requireSystemManagerIn(tx, userID);
+        const selected = await readConnection(tx, input.connectionID);
         if (!selected) throw new CommandError("not-found", "Model connection not found");
         if (input.reasoningEffort && selected.provider !== "openai")
           throw new CommandError(
             "conflict",
             "Reasoning selection is available for OpenAI models only.",
           );
-        const [defaults] = await db
+        const [defaults] = await tx
           .select({ version: modelSettings.version })
           .from(modelSettings)
           .where(DEFAULT_SETTINGS_WHERE)
           .limit(1);
         if ((defaults?.version ?? 0) !== input.settingsVersion)
           throw new CommandError("conflict", "Model settings changed concurrently. Try again.");
-        await assertInstallationAdmittingIn(db);
+        await assertInstallationAdmittingIn(tx);
         const effort: PlanningReasoning =
           input.role === "build"
-            ? (input.reasoningEffort ?? (await codingReasoningIn(sql)))
+            ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))
             : (input.reasoningEffort ?? "medium");
         return { reasoningEffort: effort, connectionVersion: selected.version };
       });
@@ -374,9 +364,9 @@ export function createModelConnections(
           purpose: "probe",
         }),
       });
-      await database.client.begin((sql) =>
+      await database.db.transaction((tx) =>
         persistRoleSelectionIn(
-          sql,
+          tx,
           database,
           input,
           userID,
@@ -389,12 +379,12 @@ export function createModelConnections(
     },
     reference: (
       role: "planning" | "build",
-      sql: DatabaseTransaction,
-    ): Promise<ModelConnectionReference | undefined> => readRoleConnectionReference(sql, role),
+      db: DbExecutor,
+    ): Promise<ModelConnectionReference | undefined> => readRoleConnectionReference(db, role),
     list: (userID: string): Promise<ModelConnectionView[]> =>
-      database.client.begin(async (sql) => {
-        await requireSystemManagerIn(sql, userID);
-        const rows = await drizzleTransaction(sql)
+      database.db.transaction(async (tx) => {
+        await requireSystemManagerIn(tx, userID);
+        const rows = await tx
           .selectDistinctOn([modelSettings.connectionId], {
             connectionId: modelSettings.connectionId,
             version: modelSettings.connectionVersion,
@@ -411,7 +401,7 @@ export function createModelConnections(
         );
       }),
     async save(userID: string, value: ModelConnectionWrite): Promise<ModelConnectionView> {
-      await requireSystemManagerIn(database.client, userID);
+      await requireSystemManagerIn(database.db, userID);
       const input = modelConnectionWrite.parse(value);
       const endpoint = validateModelEndpoint(input, endpointOrigins);
       if (!secrets.configured)
@@ -432,9 +422,8 @@ export function createModelConnections(
         );
       }
       const nextVersion = input.version + 1;
-      await database.client.begin(async (sql) => {
-        const db = connectionDb(sql);
-        const active = await readConnection(db, input.connectionID);
+      await database.db.transaction(async (tx) => {
+        const active = await readConnection(tx, input.connectionID);
         if (active && active.provider !== input.provider)
           throw new CommandError(
             "conflict",
@@ -446,7 +435,7 @@ export function createModelConnections(
             "Model connection settings changed concurrently. Reload and try again.",
           );
         try {
-          await db.insert(modelSettings).values({
+          await tx.insert(modelSettings).values({
             scopeType: "connection",
             scopeKey: `${input.connectionID}:${nextVersion}`,
             connectionId: input.connectionID,

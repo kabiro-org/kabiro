@@ -1,6 +1,6 @@
 import { and, desc, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { agentTurn, change, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
@@ -23,7 +23,7 @@ const descSchema = z.string().max(10_000);
 const stageSchema = z.enum(["ideas", "requirements"]);
 
 type ActionCitation = { source: "ticket" | "epic"; id: string; label: string; reference: number };
-type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
+type DrizzleDB = DbExecutor;
 
 export type KabiroMCPInput = {
   database: ReturnType<typeof createDatabase>;
@@ -94,12 +94,12 @@ async function loadProjectEpic(
 }
 
 const appendActionNotice = (
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   turn: AgentTurnRecord,
   conversationID: string,
   entry: { kind: string; key: string; body: string; result: unknown; citations: ActionCitation[] },
 ) =>
-  appendConversationEntry(sql, conversationID, {
+  appendConversationEntry(db, conversationID, {
     kind: "agent-message",
     actor: "system",
     mode: "plan",
@@ -120,7 +120,7 @@ function createChatAction<Input extends { key: string }, Outcome>(
     kind: string;
     forbidden: string;
     execute(context: {
-      db: ReturnType<typeof drizzleTransaction>;
+      db: DbExecutor;
       turn: AgentTurnRecord;
       input: Input;
     }): Promise<{ outcome: Outcome; body: string; citations: ActionCitation[] }>;
@@ -135,11 +135,11 @@ function createChatAction<Input extends { key: string }, Outcome>(
       throw new CommandError("forbidden", config.forbidden);
     const conversationID = turn.command.conversationId;
     let outcome: Outcome | undefined;
-    const allowed = await turns.validateExecution(turnID, async (sql) => {
+    const allowed = await turns.validateExecution(turnID, async (db) => {
       signal.throwIfAborted();
-      const executed = await config.execute({ db: drizzleTransaction(sql), turn, input });
+      const executed = await config.execute({ db, turn, input });
       outcome = executed.outcome;
-      await appendActionNotice(sql, turn, conversationID, {
+      await appendActionNotice(db, turn, conversationID, {
         kind: config.kind,
         key: input.key,
         body: executed.body,
@@ -154,7 +154,7 @@ function createChatAction<Input extends { key: string }, Outcome>(
 }
 
 async function updateTicketAndNotify(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   projectId: string,
   ticketId: string,
   patch: Partial<typeof ticket.$inferInsert>,
@@ -280,7 +280,7 @@ function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
     kind: string;
     forbidden: string;
     execute(context: {
-      db: ReturnType<typeof drizzleTransaction>;
+      db: DbExecutor;
       turn: AgentTurnRecord;
       input: Input;
     }): Promise<{ outcome: Outcome; body: string; citations: ActionCitation[] }>;
@@ -460,14 +460,14 @@ function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
   const commitWorkerNotice = async (
     key: string,
     entry: { kind: string; body: string; result: unknown; citations: ActionCitation[] },
-    before?: (sql: DatabaseTransaction) => Promise<void>,
+    before?: (db: DbExecutor) => Promise<void>,
   ) => {
     const conversationID = input.turn.command.conversationId;
     if (!conversationID)
       throw new CommandError("forbidden", "Action requires an active Project chat.");
-    const allowed = await turns.validateExecution(input.turn.id, async (sql) => {
-      await before?.(sql);
-      await appendActionNotice(sql, input.turn, conversationID, { ...entry, key });
+    const allowed = await turns.validateExecution(input.turn.id, async (db) => {
+      await before?.(db);
+      await appendActionNotice(db, input.turn, conversationID, { ...entry, key });
     });
     if (!allowed)
       throw new CommandError("forbidden", "Kabiro action no longer owns this conversation.");

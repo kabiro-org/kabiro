@@ -127,7 +127,7 @@ export async function seedKnowledgePage(
 
 /** Seed a Project (+ optional membership/tickets) owned by an existing signed-in user. */
 export async function seedBrowserProject(
-  sql: SqlExecutor,
+  database: ReturnType<typeof createDatabase>,
   userId: string,
   opts: BrowserProjectSeed,
 ) {
@@ -137,7 +137,7 @@ export async function seedBrowserProject(
     (opts.slugPrefix
       ? `${opts.slugPrefix}-${projectId.slice(0, 8)}`
       : `project-${projectId.slice(0, 8)}`);
-  const seeded = await seedProjectGraph(sql, {
+  const seeded = await seedProjectGraph(database.client, {
     existingUserId: userId,
     projectId,
     projectSlug: slug,
@@ -148,7 +148,7 @@ export async function seedBrowserProject(
     ...(opts.ticket !== undefined ? { ticket: opts.ticket } : {}),
     ...(opts.tickets !== undefined ? { tickets: opts.tickets } : {}),
   });
-  await notifyInvalidation(sql, [
+  await notifyInvalidation(database.db, [
     { projectId: seeded.projectId, scope: "projects" },
     { projectId: seeded.projectId, scope: "planning" },
   ]);
@@ -181,7 +181,7 @@ export async function createBrowserSession(
     database,
     userID,
     async addProject(opts: BrowserProjectSeed) {
-      const seeded = await seedBrowserProject(database.client, userID, {
+      const seeded = await seedBrowserProject(database, userID, {
         ...options.projectDefaults,
         ...opts,
       });
@@ -201,7 +201,7 @@ export async function createBrowserSession(
           ${ticket.trashedAt ?? null}, ${ticket.trashedBy ?? null}
         )
       `;
-      await notifyInvalidation(database.client, [{ projectId, scope: "planning" }]);
+      await notifyInvalidation(database.db, [{ projectId, scope: "planning" }]);
       return id;
     },
     async addMember(

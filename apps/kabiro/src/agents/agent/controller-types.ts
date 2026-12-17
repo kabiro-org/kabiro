@@ -1,5 +1,5 @@
 import { and, eq, sql as expression, isNotNull, ne, type SQL } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change as changeTable, runtimeAttempt, ticket } from "#db/schema";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
@@ -74,9 +74,9 @@ export type ExecuteTurn = (turnID: string) => Promise<void>;
 export async function readAgentRow(
   database: Database,
   changeID: string,
-  sql: Database["client"] | DatabaseTransaction = database.client,
+  db: DbExecutor = database.db,
 ): Promise<AgentRow | null> {
-  const rows = await drizzleTransaction(sql)
+  const rows = await db
     .select({
       changeID: changeTable.id,
       projectID: changeTable.projectId,
@@ -196,13 +196,13 @@ export async function awaitReadyChange(
 }
 
 export async function markSessionFailedIn(
-  sql: Database["client"] | DatabaseTransaction,
+  db: DbExecutor,
   changeID: string,
   lastError: string,
   where: SQL | undefined,
   notifyAlways = false,
 ) {
-  const updated = await drizzleTransaction(sql)
+  const updated = await db
     .update(changeTable)
     .set({
       sessionState: "failed",
@@ -211,7 +211,7 @@ export async function markSessionFailedIn(
     })
     .where(where)
     .returning({ id: changeTable.id });
-  if (notifyAlways || updated.length > 0) await notifyChangeById(sql, changeID);
+  if (notifyAlways || updated.length > 0) await notifyChangeById(db, changeID);
 }
 
 export async function recordNativeSkillLoads(
@@ -231,6 +231,6 @@ export async function recordNativeSkillLoads(
     .where(eq(agentTurn.id, turnID));
   const loaded = [...new Set(observedNativeSkillIds(messages, promptID, turn?.ids ?? []))];
   if (loaded.length) {
-    await database.client.begin((sql) => appendLoadedSkillRevisionIdsIn(sql, turnID, loaded));
+    await database.db.transaction((tx) => appendLoadedSkillRevisionIdsIn(tx, turnID, loaded));
   }
 }

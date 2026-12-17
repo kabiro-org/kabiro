@@ -1,11 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, eq, sql as expression, isNotNull } from "drizzle-orm";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  isUniqueViolation,
-} from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { authUser, project } from "#db/schema";
 import {
   isStarterProjectKind,
@@ -23,7 +18,7 @@ import { starterFiles } from "./starter";
 type Database = ReturnType<typeof createDatabase>;
 
 export type SetupCreateProjectIn = (
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   input: {
     id: string;
     slug: string;
@@ -85,7 +80,7 @@ export function createProjectSetupController(options: {
   createProjectIn: SetupCreateProjectIn;
   onCreated(projectID: string, userID: string): Promise<void>;
 }) {
-  const { client: sql, db } = options.database;
+  const { db } = options.database;
   const access = options.access ?? createAccessController(options.database);
 
   async function ensureRepository(
@@ -148,8 +143,7 @@ export function createProjectSetupController(options: {
     branch: string;
   }) {
     let committedRow: { id: string; name: string; slug: string; kind: string | null } | undefined;
-    await sql.begin(async (transaction) => {
-      const tx = drizzleTransaction(transaction);
+    await db.transaction(async (tx) => {
       const [manager] = await tx
         .select({ userID: authUser.id })
         .from(authUser)
@@ -173,11 +167,11 @@ export function createProjectSetupController(options: {
         setupID: input.setupID,
       };
       await commitProjectRegistrationIn(
-        transaction,
+        tx,
         { id: input.projectID, createdBy: input.userID },
         {
           createProject: () =>
-            options.createProjectIn(transaction, {
+            options.createProjectIn(tx, {
               id: input.projectID,
               slug: input.slug,
               name: input.name,

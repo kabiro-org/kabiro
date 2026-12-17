@@ -1,6 +1,5 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
 import type { z } from "zod";
-import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge";
@@ -222,10 +221,9 @@ export function createKnowledgeController(
       if (!settings.projectEffective.planning.available)
         throw new CommandError("unavailable", "Project Wiki model is not approved.");
       const current = await repository.inventory(projectID, commitSha);
-      const id = await database.client.begin(async (sql) => {
-        await projectAuthorityIn(sql, userID, projectID);
-        const db = drizzleTransaction(sql);
-        const [projectRow] = await db
+      const id = await database.db.transaction(async (tx) => {
+        await projectAuthorityIn(tx, userID, projectID);
+        const [projectRow] = await tx
           .select({ id: projectTable.id, knowledgeState: projectTable.knowledgeState })
           .from(projectTable)
           .where(eq(projectTable.id, projectID));
@@ -234,7 +232,7 @@ export function createKnowledgeController(
         if (shouldSkipGeneration(state, current.commitSha, automatic)) return undefined;
 
         const id = crypto.randomUUID();
-        await assertInstallationAdmittingIn(db);
+        await assertInstallationAdmittingIn(tx);
         const nextEntry = buildPendingGeneration({
           id,
           projectID,
@@ -244,7 +242,7 @@ export function createKnowledgeController(
           automatic,
           previous: state.generation,
         });
-        const [saved] = await db
+        const [saved] = await tx
           .update(projectTable)
           .set({
             knowledgeState: expression`jsonb_set(COALESCE(${projectTable.knowledgeState}, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(nextEntry)}::text::jsonb, true)`,
@@ -257,7 +255,7 @@ export function createKnowledgeController(
           )
           .returning({ id: projectTable.id });
         if (!saved) return undefined;
-        await notifyInvalidation(db, { projectId: projectID, scope: "knowledge" });
+        await notifyInvalidation(tx, { projectId: projectID, scope: "knowledge" });
         return id;
       });
       if (id) void runGeneration(id);

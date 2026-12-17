@@ -57,8 +57,8 @@ export async function clarifyProjectInput(input: {
   const observed = new Set<string>();
   await input.authorize();
   const library = createMCPLibrary(input.database);
-  const revisions = await input.database.client.begin((sql) =>
-    Promise.all(input.assignments.map((s) => library.revisionIn(sql, s.revisionId))),
+  const revisions = await input.database.db.transaction((tx) =>
+    Promise.all(input.assignments.map((s) => library.revisionIn(tx, s.revisionId))),
   );
   const tools = input.assignments.flatMap((assignment) =>
     assignment.tools.map((tool) => ({
@@ -146,8 +146,8 @@ export async function clarifyProjectInput(input: {
               projectID: input.projectId,
               authorize: async () => {
                 await input.authorize();
-                await input.database.client.begin((sql) =>
-                  projectDevelopmentAuthorityIn(sql, input.userId, input.projectId),
+                await input.database.db.transaction((tx) =>
+                  projectDevelopmentAuthorityIn(tx, input.userId, input.projectId),
                 );
               },
               paths: (q: string) => input.code.codePaths(input.projectId, q, input.userId),

@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import type { DatabaseTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { agentTurn, change as changeTable } from "#db/schema";
 import type { CodingReasoning } from "#domain/models";
 import type { RuntimeHub } from "../../coding/runtime/api";
@@ -190,13 +190,13 @@ export function createAgentController(
       ),
 
     admitStartIn: (
-      sql: DatabaseTransaction,
+      tx: DbExecutor,
       changeID: string,
       userID: string,
       commandId: string,
       codingReasoning?: CodingReasoning,
     ) =>
-      admission.admitIn(sql, changeID, userID, {
+      admission.admitIn(tx, changeID, userID, {
         kind: "change-start",
         commandId,
         ...(codingReasoning ? { codingReasoning } : {}),
@@ -235,14 +235,14 @@ export function createAgentController(
       ),
 
     async admitPromptIn(
-      sql: DatabaseTransaction,
+      tx: DbExecutor,
       changeID: string,
       userID: string,
       text: string,
       commandId: string,
     ) {
       if (activity.isClosed()) throw new Error("Agent controller is closed");
-      const accepted = await admission.admitIn(sql, changeID, userID, {
+      const accepted = await admission.admitIn(tx, changeID, userID, {
         kind: "change-prompt",
         commandId,
         text,

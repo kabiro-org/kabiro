@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { libraryItem, monitoringHook, monitoringIncident } from "#db/schema";
 import { defaultInputInstructions } from "#domain/monitoring";
 import { type MCPAssignment, type MCPTool, resolveMCPChoice } from "#domain/skills-and-mcp";
@@ -21,12 +21,12 @@ export type MonitoringAuthority = {
 export const ACTIVE_INCIDENT_STATES = ["queued", "diagnosing"] as const;
 
 export async function hasProjectDevelopmentAuthorityIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   userId: string,
   projectId: string,
 ): Promise<boolean> {
   try {
-    await projectDevelopmentAuthorityIn(sql, userId, projectId);
+    await projectDevelopmentAuthorityIn(db, userId, projectId);
     return true;
   } catch (cause) {
     if (!(cause instanceof CommandError) || cause.code !== "forbidden") throw cause;
@@ -34,8 +34,8 @@ export async function hasProjectDevelopmentAuthorityIn(
   }
 }
 
-export const manageMonitoringIn = (sql: DatabaseTransaction, userId: string, projectId: string) =>
-  projectAuthorityIn(sql, userId, projectId, true);
+export const manageMonitoringIn = (db: DbExecutor, userId: string, projectId: string) =>
+  projectAuthorityIn(db, userId, projectId, true);
 
 export const retainedInputAssignments = (value: { sourceAssignments: MCPAssignment[] | null }) =>
   value.sourceAssignments ?? [];
@@ -52,13 +52,13 @@ function filterAllowedByName(
 
 async function resolveSharedAssignmentIn(
   library: ReturnType<typeof createMCPLibrary>,
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   connectionId: string,
   projectId: string,
   userId: string,
   required = true,
 ): Promise<MCPAssignment> {
-  const [entry] = await drizzleTransaction(sql)
+  const [entry] = await db
     .select({ scope: libraryItem.scope })
     .from(libraryItem)
     .where(and(eq(libraryItem.kind, "mcp"), eq(libraryItem.id, connectionId)));
@@ -68,9 +68,9 @@ async function resolveSharedAssignmentIn(
       "Inputs use Project or Kabiro connections, never personal credentials",
     );
   }
-  const connection = await library.connectionIn(sql, connectionId);
-  await library.usableIn(sql, connection, projectId, userId);
-  const revision = await library.revisionIn(sql, connection.revisionId);
+  const connection = await library.connectionIn(db, connectionId);
+  await library.usableIn(db, connection, projectId, userId);
+  const revision = await library.revisionIn(db, connection.revisionId);
   if (!revision.content.roles.includes("planning") || !revision.content.roles.includes("build")) {
     throw new CommandError("conflict", "Enable this source for both planning and Build work");
   }
@@ -85,7 +85,7 @@ async function resolveSharedAssignmentIn(
 
 export async function inputAssignmentsIn(
   database: Database,
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   ids: string[],
   projectId: string,
   userId: string,
@@ -93,10 +93,10 @@ export async function inputAssignmentsIn(
   const library = createMCPLibrary(database);
   if (ids.length) {
     return Promise.all(
-      ids.map((id) => resolveSharedAssignmentIn(library, sql, id, projectId, userId, true)),
+      ids.map((id) => resolveSharedAssignmentIn(library, db, id, projectId, userId, true)),
     );
   }
-  const view = await library.viewIn(sql, userId, projectId);
+  const view = await library.viewIn(db, userId, projectId);
   const assignments: MCPAssignment[] = [];
   for (const entry of view.entries) {
     if (entry.scope === "personal") continue;
@@ -106,7 +106,7 @@ export async function inputAssignmentsIn(
       assignments.push(
         await resolveSharedAssignmentIn(
           library,
-          sql,
+          db,
           entry.id,
           projectId,
           userId,
@@ -122,12 +122,12 @@ export async function inputAssignmentsIn(
 
 export async function inputTicketAssignmentsIn(
   database: Database,
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   ticketId: string,
   projectId: string,
   userId: string,
 ) {
-  const [policy] = await drizzleTransaction(sql)
+  const [policy] = await db
     .select({ sourceAssignments: monitoringHook.sourceAssignments })
     .from(monitoringIncident)
     .innerJoin(monitoringHook, eq(monitoringHook.id, monitoringIncident.hookId))
@@ -139,18 +139,18 @@ export async function inputTicketAssignmentsIn(
   const library = createMCPLibrary(database);
   return Promise.all(
     retained.map((a) =>
-      resolveSharedAssignmentIn(library, sql, a.connectionId, projectId, userId, a.required),
+      resolveSharedAssignmentIn(library, db, a.connectionId, projectId, userId, a.required),
     ),
   );
 }
 
 export async function monitoringAuthorityIn(
   database: Database,
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   incidentId: string,
 ): Promise<MonitoringAuthority> {
   const hook = alias(monitoringHook, "hook");
-  const [row] = await drizzleTransaction(sql)
+  const [row] = await db
     .select({
       id: monitoringIncident.id,
       projectId: monitoringIncident.projectId,
@@ -173,19 +173,12 @@ export async function monitoringAuthorityIn(
   if (!row.hookId || row.hookProjectId !== row.projectId || !row.hookEnabled || !row.userId) {
     throw new CommandError("conflict", "Monitoring delegation changed or was disabled");
   }
-  await manageMonitoringIn(sql, row.userId, row.projectId);
+  await manageMonitoringIn(db, row.userId, row.projectId);
   const library = createMCPLibrary(database);
   const retained = retainedInputAssignments({ sourceAssignments: row.sourceAssignments });
   const assignments = await Promise.all(
     retained.map((a) =>
-      resolveSharedAssignmentIn(
-        library,
-        sql,
-        a.connectionId,
-        row.projectId,
-        row.userId,
-        a.required,
-      ),
+      resolveSharedAssignmentIn(library, db, a.connectionId, row.projectId, row.userId, a.required),
     ),
   );
   return {

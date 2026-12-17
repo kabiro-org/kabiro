@@ -151,7 +151,7 @@ const safeInvalidate = (
   events: Parameters<typeof notifyInvalidation>[1],
   label: string,
 ) =>
-  notifyInvalidation(database.client, events).catch((cause) =>
+  notifyInvalidation(database.db, events).catch((cause) =>
     console.warn(`personal-coding: ${label} read invalidation failed`, cause),
   );
 
@@ -330,10 +330,10 @@ export async function resolveCodingModel(
   projectID: string,
   userID: string,
 ) {
-  const resolved = await database.client.begin(async (sql) => ({
-    modelId: await modelSettings.resolve("build", sql, { projectID, userID, personal: true }),
-    modelConnection: (await readRoleConnectionReference(sql, "build")) ?? null,
-    codingReasoning: await codingReasoningIn(sql),
+  const resolved = await database.db.transaction(async (tx) => ({
+    modelId: await modelSettings.resolve("build", tx, { projectID, userID, personal: true }),
+    modelConnection: (await readRoleConnectionReference(tx, "build")) ?? null,
+    codingReasoning: await codingReasoningIn(tx),
   }));
   if (!resolved.modelConnection)
     throw new CommandError(
@@ -552,10 +552,7 @@ export function createPersonalCodingStream(
       ).messages;
       if (scope?.usageOperationID && onSettleUsage)
         await onSettleUsage(scope.usageOperationID, client, opencodeSessionID).catch(() => {});
-      if (scope) {
-        await notifyCoding(scope);
-        await notifyStudio(scope.projectID);
-      }
+      if (scope) await notifyStudio(scope.projectID);
     };
     const settleIfIdle = async () => {
       if ((await syncRunningState(rowID, attemptID, opencodeSessionID)) !== "idle") return false;

@@ -1,4 +1,5 @@
-import type { createDatabase } from "#db/client";
+import { sql as expression } from "drizzle-orm";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import type { project } from "#db/schema";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
@@ -71,25 +72,27 @@ type OwnedTarget =
   | { kind: "staging" | "publication"; ownerID: string; promotionID: string | null };
 
 async function isOwnedAttemptReplaceable(
-  sql: ReturnType<typeof createDatabase>["client"],
+  db: DbExecutor,
   target: OwnedTarget,
   previousAttemptID: string,
 ): Promise<boolean> {
   if (target.kind === "verification")
     return (
       (
-        await sql`
+        await db.execute(expression`
           SELECT v.id FROM kabiro.verification v JOIN kabiro.runtime_attempt a ON a.id=${previousAttemptID}
           WHERE v.id=${target.ownerID} AND v.runtime_attempt_id IS NULL AND v.state='pending'
             AND a.verification_id=v.id AND a.state='stopped'
-            AND v.meta->>'retryablePredecessorAttemptId'=${previousAttemptID}`
+            AND v.meta->>'retryablePredecessorAttemptId'=${previousAttemptID}`)
       ).length > 0
     );
   return (
     target.kind === "staging" &&
     !target.promotionID &&
     (
-      await sql`SELECT id FROM kabiro.runtime_attempt WHERE id=${previousAttemptID} AND state='stopped'`
+      await db.execute(
+        expression`SELECT id FROM kabiro.runtime_attempt WHERE id=${previousAttemptID} AND state='stopped'`,
+      )
     ).length > 0
   );
 }
@@ -107,7 +110,7 @@ type OwnedScope = {
 };
 
 async function authorizeOwnedScope(
-  sql: ReturnType<typeof createDatabase>["client"],
+  database: ReturnType<typeof createDatabase>,
   config: SubstrateWorkspaceConfiguration,
   selected: SubstrateWorkspaceConfiguration,
   target: OwnedTarget,
@@ -115,7 +118,7 @@ async function authorizeOwnedScope(
   attemptID: string,
 ): Promise<OwnedScope> {
   const isVerification = target.kind === "verification";
-  const scope: OwnedScope = await sql.begin(
+  const scope: OwnedScope = await database.db.transaction(
     async (tx): Promise<OwnedScope> =>
       isVerification
         ? substrateVerificationAuthorityIn(tx, config.projectID, target.ownerID, userID, attemptID)
@@ -152,7 +155,7 @@ const ownedEnvName = (kind: OwnedTarget["kind"], hasPrior: boolean) =>
         : null;
 
 async function startOwnedAttempt<Intent extends OwnedIntentBase>(
-  sql: ReturnType<typeof createDatabase>["client"],
+  database: ReturnType<typeof createDatabase>,
   opts: {
     config: SubstrateWorkspaceConfiguration;
     secret: string;
@@ -165,42 +168,41 @@ async function startOwnedAttempt<Intent extends OwnedIntentBase>(
     executionFor(row: SavedProvisionRow<Intent>): ReturnType<typeof createSubstrateExecution>;
   },
 ): Promise<string> {
+  const db = database.db;
   const { config, secret, editor, owner, userID, target } = opts;
   const isVerification = target.kind === "verification";
   const isStaging = target.kind === "staging";
-  const [previous] = await sql<
-    {
-      attemptID: string;
-      generation: number;
-      state: string;
-      actorUid: string | null;
-      intent: Intent;
-    }[]
-  >`SELECT id AS "attemptID", generation::int AS generation, state, actor_uid AS "actorUid", provision_intent AS intent
+  const [previous] = await db.execute<{
+    attemptID: string;
+    generation: number;
+    state: string;
+    actorUid: string | null;
+    intent: Intent;
+  }>(expression`SELECT id AS "attemptID", generation::int AS generation, state, actor_uid AS "actorUid", provision_intent AS intent
     FROM kabiro.runtime_attempt
     WHERE provision_intent IS NOT NULL AND isolated_kind=${target.kind}
-      AND ${isVerification ? sql`verification_id=${target.ownerID}` : sql`isolated_owner_id=${target.ownerID} AND project_id=${config.projectID}`}
-    ORDER BY generation DESC LIMIT 1`;
+      AND ${isVerification ? expression`verification_id=${target.ownerID}` : expression`isolated_owner_id=${target.ownerID} AND project_id=${config.projectID}`}
+    ORDER BY generation DESC LIMIT 1`);
   const replaced = previous
-    ? await isOwnedAttemptReplaceable(sql, target, previous.attemptID)
+    ? await isOwnedAttemptReplaceable(db, target, previous.attemptID)
     : false;
   const fresh = !previous || replaced;
   const generation = fresh ? (replaced ? (previous?.generation ?? 0) + 1 : 1) : previous.generation;
   const attemptID = runtimeIdentity(target.ownerID, generation).attemptID;
   const selected = fresh
-    ? await resolveProjectSubstrateConfig(sql, config, {
+    ? await resolveProjectSubstrateConfig(db, config, {
         applyTier: isVerification || isStaging,
         ...(isStaging ? { kind: "preview" as const } : {}),
         oomStepFrom: replaced
-          ? await previousCrashedOomResources(sql, target.ownerID, target.kind)
+          ? await previousCrashedOomResources(db, target.ownerID, target.kind)
           : null,
       })
     : retainedSubstrateConfiguration(config, previous.intent.configuration);
-  const scope = await authorizeOwnedScope(sql, config, selected, target, userID, attemptID);
+  const scope = await authorizeOwnedScope(database, config, selected, target, userID, attemptID);
   const priorIntent = fresh ? undefined : previous.intent;
   const [rendered, contract] = await Promise.all([
     renderOwnedProjectTemplate({
-      sql,
+      db,
       secret,
       config: selected,
       envName: ownedEnvName(target.kind, Boolean(priorIntent)),
@@ -358,10 +360,9 @@ export function createSubstrateIsolated(
         : {}),
     }),
     recoverRow: async (row, exec) => {
-      const sql = database.client;
       const bound = await runtime.loadBy(
-        sql`id=${row.id} AND project_id=${runtime.config.projectID} AND isolated_kind IN ('staging','publication')`,
-        sql,
+        expression`id=${row.id} AND project_id=${runtime.config.projectID} AND isolated_kind IN ('staging','publication')`,
+        database.db,
       );
       await (row.state === "starting" && row.actorUid === null
         ? exec?.start(bound.intent.createdBy)
@@ -371,24 +372,28 @@ export function createSubstrateIsolated(
 
   const { config, editor, owner, execution } = runtime;
 
-  async function ensureStagingPreview(sql: typeof database.client, userID: string) {
-    const [proj] = await sql<
-      {
-        repository: string;
-        branch: string;
-        stagingPreview: typeof project.$inferSelect.stagingPreview;
-      }[]
-    >`SELECT repository_url AS repository, default_branch AS branch, staging_preview AS "stagingPreview" FROM kabiro.project WHERE id=${config.projectID}`;
+  async function ensureStagingPreview(userID: string) {
+    const [proj] = await database.db.execute<{
+      repository: string;
+      branch: string;
+      stagingPreview: typeof project.$inferSelect.stagingPreview;
+    }>(
+      expression`SELECT repository_url AS repository, default_branch AS branch, staging_preview AS "stagingPreview" FROM kabiro.project WHERE id=${config.projectID}`,
+    );
     const preview = proj?.stagingPreview ?? null;
     if (preview?.runtimeAttemptId) {
-      const [cur] = await sql<
-        { state: string; actorUID: string | null; actorState: string | null }[]
-      >`SELECT state, actor_uid AS "actorUID", observation->>'state' AS "actorState" FROM kabiro.runtime_attempt WHERE id=${preview.runtimeAttemptId} AND atespace IS NOT NULL`;
+      const [cur] = await database.db.execute<{
+        state: string;
+        actorUID: string | null;
+        actorState: string | null;
+      }>(
+        expression`SELECT state, actor_uid AS "actorUID", observation->>'state' AS "actorState" FROM kabiro.runtime_attempt WHERE id=${preview.runtimeAttemptId} AND atespace IS NOT NULL`,
+      );
       if (!cur) throw new Error("Staging must use its original native execution identity");
       if (cur.state === "failed" && cur.actorState === "ACTOR_STATE_CRASHED") {
         const bound = await runtime.loadBy(
-          sql`id=${preview.runtimeAttemptId} AND project_id=${config.projectID}`,
-          sql,
+          expression`id=${preview.runtimeAttemptId} AND project_id=${config.projectID}`,
+          database.db,
         );
         await execution(bound).stop();
       } else if (cur.state !== "stopped" && !(cur.state === "starting" && cur.actorUID === null))
@@ -399,13 +404,13 @@ export function createSubstrateIsolated(
       if (!proj) throw new Error("Staging Project is unavailable");
       const revision = await resolveRepositoryRevision(proj.repository, proj.branch);
       await readContract(proj.repository, revision);
-      await sql.begin(async (tx) => {
+      await database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, config.projectID);
-        const [ins] = await tx<{ id: string }[]>`
+        const [ins] = await tx.execute<{ id: string }>(expression`
           UPDATE kabiro.project
           SET staging_preview=${JSON.stringify({ state: "pending", revision, runtimeAttemptId: null })}::text::jsonb,
               updated_at=now()
-          WHERE id=${config.projectID} AND staging_preview IS NULL RETURNING id`;
+          WHERE id=${config.projectID} AND staging_preview IS NULL RETURNING id`);
         if (ins) await notifyInvalidation(tx, { projectId: config.projectID, scope: "lifecycle" });
       });
     }
@@ -413,7 +418,7 @@ export function createSubstrateIsolated(
   }
 
   const startIsolated = (purpose: SubstrateIsolatedOwner, userID: string) =>
-    startOwnedAttempt<IsolatedIntent>(database.client, {
+    startOwnedAttempt<IsolatedIntent>(database, {
       config,
       secret,
       editor,
@@ -436,8 +441,8 @@ export function createSubstrateIsolated(
       withRuntimeSingleflight(
         promotionID ? `native-isolated:${promotionID}` : `staging:${config.projectID}`,
         async () => {
-          await database.client.begin((tx) => projectAuthorityIn(tx, userID, config.projectID));
-          const reused = !promotionID ? await ensureStagingPreview(database.client, userID) : null;
+          await database.db.transaction((tx) => projectAuthorityIn(tx, userID, config.projectID));
+          const reused = !promotionID ? await ensureStagingPreview(userID) : null;
           return (
             reused ??
             startIsolated(
@@ -490,7 +495,7 @@ export function createSubstrateVerification(
     recover: runtime.recover,
     start: (verificationID: string, userID: string) =>
       withRuntimeSingleflight(`native-verification:${verificationID}`, () =>
-        startOwnedAttempt<VerificationIntent>(database.client, {
+        startOwnedAttempt<VerificationIntent>(database, {
           config: runtime.config,
           secret,
           editor: runtime.editor,

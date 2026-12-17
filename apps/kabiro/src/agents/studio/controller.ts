@@ -110,10 +110,10 @@ async function resolveProjectModelImpl(
   preferredModelId?: string | null,
 ): Promise<{ modelId: string; connection: ResolvedModelConnection }> {
   const { database, modelSettings, modelConnections, fallbackModelConnection } = deps;
-  const resolved = await database.client.begin(async (sql) => {
+  const resolved = await database.db.transaction(async (tx) => {
     const [defaultModel, reference] = await Promise.all([
-      modelSettings?.resolve("planning", sql, { projectID, userID }).catch(() => null) ?? null,
-      modelConnections?.reference("planning", sql).catch(() => null) ?? null,
+      modelSettings?.resolve("planning", tx, { projectID, userID }).catch(() => null) ?? null,
+      modelConnections?.reference("planning", tx).catch(() => null) ?? null,
     ]);
     return {
       defaultModel,
@@ -189,7 +189,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
       : undefined;
 
   const requireMember = (userID: string, projectID: string) =>
-    database.client.begin(async (sql) => projectAccessIn(sql, userID, projectID));
+    database.db.transaction((tx) => projectAccessIn(tx, userID, projectID));
 
   const repoSync = createProjectAgentRepoSync({ database, forge, forgeOwner, runtimeHub });
 

@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, isNull, notInArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type createDatabase, drizzleTransaction, isUniqueViolation } from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   monitoringIncident,
@@ -44,7 +44,7 @@ class MonitoringDiagnosisError extends Error {
 }
 
 export type Database = ReturnType<typeof createDatabase>;
-export type TransactionDb = ReturnType<typeof drizzleTransaction>;
+export type TransactionDb = DbExecutor;
 export type Incident = {
   id: string;
   projectId: string;
@@ -243,10 +243,9 @@ async function insertClarifiedTicketIn(
 export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps) {
   async function admitDiagnosis(incident: Incident) {
     try {
-      return await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
+      return await database.db.transaction(async (db) => {
         if (await hasBusyProjectIncidentIn(db, incident.projectId)) return null;
-        const authority = await monitoringAuthorityIn(database, sql, incident.id);
+        const authority = await monitoringAuthorityIn(database, db, incident.id);
         const [queued] = await db
           .select({ id: monitoringIncident.id })
           .from(monitoringIncident)
@@ -255,19 +254,19 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           )
           .limit(1);
         if (!queued) return null;
-        const modelId = await deps.models.resolve("planning", sql, {
+        const modelId = await deps.models.resolve("planning", db, {
           projectID: incident.projectId,
           userID: authority.userId,
           personal: false,
         });
-        const reference = await deps.connections.reference("planning", sql);
+        const reference = await deps.connections.reference("planning", db);
         const [assigned, codeAccess, projectContext] = await Promise.all([
-          deps.skills.resolveAssignment("planning", sql, {
+          deps.skills.resolveAssignment("planning", db, {
             projectID: incident.projectId,
             userID: authority.userId,
             personal: false,
           }),
-          hasProjectDevelopmentAuthorityIn(sql, authority.userId, incident.projectId),
+          hasProjectDevelopmentAuthorityIn(db, authority.userId, incident.projectId),
           loadMonitoringProjectContextIn(db, incident.projectId),
         ]);
         const skillAssignment = { ...assigned, projectContext, codeAccess };
@@ -285,7 +284,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           )
           .returning({ id: monitoringIncident.id });
         if (!claimed) return null;
-        await notifyInvalidation(sql, incidentInvalidations(incident.projectId));
+        await notifyInvalidation(db, incidentInvalidations(incident.projectId));
         return { authority, modelId, reference, skillAssignment };
       });
     } catch (cause) {
@@ -299,8 +298,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
   }
 
   async function persistOutcome(incident: Incident, userId: string, result: InputClarification) {
-    await database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
+    await database.db.transaction(async (db) => {
       const diagnosingWhere = and(
         eq(monitoringIncident.id, incident.id),
         eq(monitoringIncident.state, "diagnosing"),
@@ -323,7 +321,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           .returning({ id: monitoringIncident.id });
         if (!updated)
           throw new CommandError("conflict", "Monitoring result lost execution ownership");
-        await notifyInvalidation(sql, incidentInvalidations(incident.projectId));
+        await notifyInvalidation(db, incidentInvalidations(incident.projectId));
         return;
       }
       const ticketId = await insertClarifiedTicketIn(db, incident, result, userId);
@@ -334,14 +332,14 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
         .returning({ id: monitoringIncident.id });
       if (!updated)
         throw new CommandError("conflict", "Monitoring result lost execution ownership");
-      await broadcastWorkerGateIn(sql, {
+      await broadcastWorkerGateIn(db, {
         projectId: incident.projectId,
         ticketId,
         gate: "needs-reply",
         gateKey: `monitoring-prepared:${incident.id}`,
         summary: result.title,
       });
-      await notifyInvalidation(sql, [
+      await notifyInvalidation(db, [
         ...ticketInvalidationEvents({
           projectId: incident.projectId,
           ticketId,

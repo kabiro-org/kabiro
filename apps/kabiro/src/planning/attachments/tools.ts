@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { agentTurn, attachment } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
@@ -17,10 +17,7 @@ import {
 } from "./store-context";
 
 export type AttachmentTurnAuthority = {
-  validateExecution: (
-    id: string,
-    forward?: (sql: DatabaseTransaction) => Promise<void>,
-  ) => Promise<boolean>;
+  validateExecution: (id: string, forward?: (tx: DbExecutor) => Promise<void>) => Promise<boolean>;
 };
 
 type TurnCommandScope = {
@@ -46,9 +43,8 @@ export function createAttachmentTools(
     tools: () => attachmentToolCatalogue,
     async discover(turnID: string, content: string) {
       const ids = attachmentIDs(content);
-      const valid = await turns.validateExecution(turnID, async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [turnRow] = await db
+      const valid = await turns.validateExecution(turnID, async (tx) => {
+        const [turnRow] = await tx
           .select({ input: agentTurn.input })
           .from(agentTurn)
           .where(eq(agentTurn.id, turnID));
@@ -56,10 +52,10 @@ export function createAttachmentTools(
         if (!scope)
           throw new CommandError("forbidden", "Attachment access no longer owns this task.");
         for (const id of ids) {
-          const asset = await readableAttachmentIn(sql, scope.createdBy, id);
+          const asset = await readableAttachmentIn(tx, scope.createdBy, id);
           if (asset.projectId !== scope.projectId || asset.state !== "ready")
             throw new CommandError("not-found", "Source attachment is unavailable.");
-          await admitTurnAttachmentIn(db, id, turnID, false);
+          await admitTurnAttachmentIn(tx, id, turnID, false);
         }
       });
       if (!valid) throw new CommandError("forbidden", "Source attachment authority changed.");
@@ -77,9 +73,8 @@ export function createAttachmentTools(
           textCharacters: number | null;
         }> = [];
         let rawContexts: Record<string, string> | null = null;
-        const valid = await turns.validateExecution(turnID, async (sql) => {
-          const db = drizzleTransaction(sql);
-          const [turnRow] = await db
+        const valid = await turns.validateExecution(turnID, async (tx) => {
+          const [turnRow] = await tx
             .select({
               input: agentTurn.input,
               admittedAttachmentIds: query<
@@ -98,7 +93,7 @@ export function createAttachmentTools(
           rawContexts = turnRow?.attachmentContexts ?? null;
           const admittedIds = turnRow?.admittedAttachmentIds ?? [];
           rows = admittedIds.length
-            ? await db
+            ? await tx
                 .select({
                   id: attachment.id,
                   name: attachment.name,
@@ -147,9 +142,8 @@ export function createAttachmentTools(
         };
       }
       let asset: AttachmentRow | undefined;
-      const valid = await turns.validateExecution(turnID, async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [turnRow] = await db
+      const valid = await turns.validateExecution(turnID, async (tx) => {
+        const [turnRow] = await tx
           .select({
             input: agentTurn.input,
             admittedAttachmentIds: query<
@@ -164,7 +158,7 @@ export function createAttachmentTools(
         if (!turnRow?.admittedAttachmentIds?.includes(call.arguments.id))
           throw new CommandError("not-found", "This file is not admitted for this task.");
         asset = await requireReadyProjectAttachmentIn(
-          sql,
+          tx,
           scope.createdBy,
           scope.projectId,
           call.arguments.id,

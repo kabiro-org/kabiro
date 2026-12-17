@@ -1,6 +1,6 @@
 import { and, desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { drizzleTransaction, isUniqueViolation } from "#db/client";
+import { isUniqueViolation } from "#db/client";
 import { projectRelease } from "#db/schema";
 import {
   publishRelease,
@@ -324,12 +324,12 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   }
 
   const reconcileOne = (id: string) =>
-    lock(id, async (sql) => {
+    lock(id, async (db) => {
       const row = await record(id);
       if (!row) return;
       if (row.ended || ["published", "failed"].includes(row.state)) return cleanup(row);
       try {
-        await authorize(sql, row.createdBy, row.projectID);
+        await authorize(db, row.createdBy, row.projectID);
         const { repository } = await project(row.projectID);
         if (row.contract && !(await reconcileContract(repository, row))) return;
         await publishTag(repository, row);
@@ -346,28 +346,26 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     contract: z.output<typeof releaseContract> | null,
   ) {
     try {
-      await database.client.begin(async (tx) => {
+      await database.db.transaction(async (tx) => {
         await projectDevelopmentAuthorityIn(tx, userID, projectID);
-        await drizzleTransaction(tx)
-          .insert(projectRelease)
-          .values({
+        await tx.insert(projectRelease).values({
+          id,
+          projectId: projectID,
+          commandId: cmd.commandID,
+          version: cmd.version,
+          commitSha: cmd.commitSHA,
+          contract,
+          notes: cmd.notes,
+          createdBy: userID,
+          attempt: {
             id,
-            projectId: projectID,
+            releaseId: id,
             commandId: cmd.commandID,
-            version: cmd.version,
-            commitSha: cmd.commitSHA,
-            contract,
-            notes: cmd.notes,
-            createdBy: userID,
-            attempt: {
-              id,
-              releaseId: id,
-              commandId: cmd.commandID,
-              ordinal: 1,
-              state: "pending",
-              updatedAt: new Date().toISOString(),
-            },
-          });
+            ordinal: 1,
+            state: "pending",
+            updatedAt: new Date().toISOString(),
+          },
+        });
         await notifyReleaseInvalidation(tx, projectID);
       });
     } catch (cause) {
@@ -382,7 +380,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   return {
     async view(userID: string, projectID: string) {
-      const projectAccess = await projectAccessIn(database.client, userID, projectID);
+      const projectAccess = await projectAccessIn(database.db, userID, projectID);
       const canManageAccess = projectAccess.develop && projectAccess.manage;
       const [ctx, sha, releases, grantRows, [lastPublished]] = await Promise.all([
         project(projectID),
@@ -460,7 +458,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     publish(userID: string, projectID: string, input: z.input<typeof publishRelease>) {
       const cmd = publishRelease.parse(input);
       return grants.runProjectLock(projectID, async () => {
-        await authorize(database.client, userID, projectID);
+        await authorize(database.db, userID, projectID);
         const [prev] = await database.db
           .select()
           .from(projectRelease)
@@ -507,18 +505,18 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       await reconcileOne(id);
     },
     end: (userID: string, projectID: string, id: string) =>
-      lock(id, async (sql) => {
-        await authorize(sql, userID, projectID);
+      lock(id, async (db) => {
+        await authorize(db, userID, projectID);
         const row = await record(id);
         if (!row || row.projectID !== projectID)
           throw new CommandError("not-found", "Release not found");
         if (row.state === "published")
           throw new CommandError("conflict", "A published release cannot be withdrawn");
-        await sql`
+        await db.execute(query`
           UPDATE kabiro.project_release SET ended_at=COALESCE(ended_at, now()),
             failure='Publication ended by a human. Previously published content has not been rolled back.'
-          WHERE id=${id} AND state<>'published'`;
-        await notifyReleaseInvalidation(sql, projectID);
+          WHERE id=${id} AND state<>'published'`);
+        await notifyReleaseInvalidation(db, projectID);
         await cleanup(row);
       }),
     createAccess: grants.createAccess,
@@ -535,7 +533,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       const [link] = await database.client<{ releaseID: string }[]>`
         SELECT id AS "releaseID" FROM kabiro.project_release WHERE attempt IS NOT NULL AND (id=${attemptID} OR attempt->>'id'=${attemptID})`;
       if (!link) return new Response(null, { status: 403 });
-      return lock(link.releaseID, async (sql) => {
+      return lock(link.releaseID, async (db) => {
         const row = await record(link.releaseID);
         if (
           !row ||
@@ -548,14 +546,14 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           !row.contract
         )
           return new Response(null, { status: 409 });
-        await authorize(sql, row.createdBy, row.projectID);
-        const [rt] = await sql<{ id: string }[]>`
-          SELECT id FROM kabiro.runtime_attempt WHERE id=${row.runtimeAttemptID} AND state IN ('starting','ready') AND isolated_kind='publication'`;
+        await authorize(db, row.createdBy, row.projectID);
+        const [rt] = await db.execute<{ id: string }>(query`
+          SELECT id FROM kabiro.runtime_attempt WHERE id=${row.runtimeAttemptID} AND state IN ('starting','ready') AND isolated_kind='publication'`);
         if (!rt) return new Response(null, { status: 403 });
         const { repositoryURL, repository } = await project(row.projectID);
-        const existing = (
-          await readProjectReleaseGrants(drizzleTransaction(sql), row.projectID)
-        ).find((g) => g.releaseId === row.id && g.scope === "publish" && g.state === "active");
+        const existing = (await readProjectReleaseGrants(db, row.projectID)).find(
+          (g) => g.releaseId === row.id && g.scope === "publish" && g.state === "active",
+        );
         const grantID = existing?.id ?? crypto.randomUUID();
         const username = existing?.username ?? `fr-${grantID.replaceAll("-", "")}`;
         const secretKey = existing?.secretKey ?? `release-access/${row.projectID}/${grantID}`;

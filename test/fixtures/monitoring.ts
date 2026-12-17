@@ -86,7 +86,7 @@ export async function monitoringFixture(
       userId,
     );
     await mcp.connect(id, userId, { commandId: uid(), revisionId, expectedVersion: 0 });
-    const full = await database.client.begin((sql) => mcp.library.connectionIn(sql, id));
+    const full = await database.db.transaction((tx) => mcp.library.connectionIn(tx, id));
     const tool = normalizeMCPTools(full.tools)[0];
     if (!tool) throw new Error("Owned source tool missing");
     await mcp.library.review(id, userId, [{ name: tool.name, digest: tool.digest }]);

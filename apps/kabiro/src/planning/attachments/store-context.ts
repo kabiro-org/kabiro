@@ -11,7 +11,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import {
   agentTurn,
   attachment,
@@ -35,7 +35,7 @@ export {
 
 export type AttachmentObjects = Pick<PrivateObjects, "put" | "read" | "remove">;
 export type AttachmentDatabase = ReturnType<typeof createDatabase>;
-export type AttachmentDrizzle = ReturnType<typeof drizzleTransaction>;
+export type AttachmentDrizzle = DbExecutor;
 export type StoredAttachmentObject = (typeof attachment.$inferSelect)["objects"][number];
 export type AttachmentConverter = (
   data: Uint8Array,
@@ -86,19 +86,18 @@ export const attachmentSummaryFromRow = (row: AttachmentRow): AttachmentSummary 
 });
 
 export async function readableAttachmentIn(
-  sql: DatabaseTransaction | AttachmentDatabase["db"],
+  db: DbExecutor,
   userID: string,
   id: string,
   _write = false,
 ) {
-  const db = "select" in sql ? sql : drizzleTransaction(sql);
   const parsedId = z.uuid().parse(id);
   const [row] = await db
     .select(attachmentFields)
     .from(attachment)
     .where(eq(attachment.id, parsedId));
   if (!row) throw new CommandError("not-found", "Attachment not found");
-  await projectAuthorityIn(sql, userID, row.projectId);
+  await projectAuthorityIn(db, userID, row.projectId);
   if (row.state === "deleted" || row.state === "deleting")
     throw new CommandError("not-found", "Attachment not found");
   if (row.ownerId !== userID && !row.shared) {
@@ -108,14 +107,14 @@ export async function readableAttachmentIn(
 }
 
 export async function requireReadyProjectAttachmentIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   userID: string,
   projectID: string,
   id: string,
   code: "conflict" | "not-found",
   message: string,
 ) {
-  const asset = await readableAttachmentIn(sql, userID, id);
+  const asset = await readableAttachmentIn(db, userID, id);
   if (asset.projectId !== projectID || asset.state !== "ready")
     throw new CommandError(code, message);
   return asset;
@@ -347,10 +346,9 @@ async function collectAttachmentSources(
 }
 
 export async function freezeAttachmentContextIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   record: Pick<AgentTurnRecord, "id" | "command" | "authority">,
 ) {
-  const db = drizzleTransaction(sql);
   const { command } = record;
   const { sources, currentText } = await collectAttachmentSources(record, db);
   const currentIDs = attachmentIDs(currentText);
@@ -370,7 +368,7 @@ export async function freezeAttachmentContextIn(
   let totalBytes = 0;
   for (const id of ids) {
     const asset = await requireReadyProjectAttachmentIn(
-      sql,
+      db,
       command.createdBy,
       command.projectId,
       id,
@@ -423,11 +421,11 @@ export function formatAttachmentContext(contexts: Record<string, string>) {
     : "";
 }
 
-export const attachmentContextIn = async (sql: DatabaseTransaction, turnID: string) =>
-  formatAttachmentContext(await readTurnContextsIn(drizzleTransaction(sql), turnID));
+export const attachmentContextIn = async (db: DbExecutor, turnID: string) =>
+  formatAttachmentContext(await readTurnContextsIn(db, turnID));
 
 export async function freezeFeedbackAttachmentsIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   turnID: string,
   projectID: string,
   userID: string,
@@ -436,10 +434,9 @@ export async function freezeFeedbackAttachmentsIn(
   const content = JSON.stringify(discussions);
   const ids = attachmentIDs(content);
   if (!ids.length) return;
-  const db = drizzleTransaction(sql);
   for (const id of ids) {
     await requireReadyProjectAttachmentIn(
-      sql,
+      db,
       userID,
       projectID,
       id,

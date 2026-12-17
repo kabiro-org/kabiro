@@ -117,8 +117,8 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
       const secretKey = storedBundle ? `projects/${projectID}/development/${commandID}` : null;
       const endpoint = createRuntimeEnvironmentByActorEndpoint(
         {
-          client: {
-            begin: async () => ({
+          db: {
+            transaction: async () => ({
               ok: true as const,
               attemptID: crypto.randomUUID(),
               projectID,
@@ -179,8 +179,8 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
     const secretStarted = Promise.withResolvers<void>();
     const endpoint = createRuntimeEnvironmentByActorEndpoint(
       {
-        client: {
-          begin: async () => ({
+        db: {
+          transaction: async () => ({
             ok: true as const,
             attemptID,
             projectID,

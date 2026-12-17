@@ -181,7 +181,9 @@ test(
                     });
 
                     const readSource = (id = attemptID) =>
-                      sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, id));
+                      f.database.db.transaction((tx) =>
+                        authorizeRuntimeSourceIn(f.database, tx, id),
+                      );
                     expect(await readSource()).toBe(repository);
                     for (const kind of [
                       "Atespace",
@@ -293,7 +295,7 @@ test(
                     expect(distinctProvision?.["intent"].projectTemplate).toEqual(distinctTemplate);
                     expect(distinctProvision?.["intent"].sourceTag).toBeUndefined();
 
-                    await sql.begin((tx) =>
+                    await f.database.db.transaction((tx) =>
                       substrateVerificationAuthorityIn(
                         tx,
                         f.projectID,
@@ -554,7 +556,7 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
         await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
           VALUES(${verificationID},${owned.changeID},${"d".repeat(40)},1,1,${owned.userID},
             ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-token", runnerJobHandle: "owned-exact-job" })}::text::jsonb)`;
-        const authorized = await sql.begin((tx) =>
+        const authorized = await database.db.transaction((tx) =>
           substrateVerificationAuthorityIn(tx, owned.projectID, verificationID, owned.userID),
         );
         expect(authorized.revision).toBe("d".repeat(40));

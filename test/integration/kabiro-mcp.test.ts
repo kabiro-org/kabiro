@@ -700,7 +700,7 @@ test(
             revisionId: revId,
             expectedVersion: 0,
           });
-          const conn = await f.database.client.begin((sql) => lib.connectionIn(sql, id));
+          const conn = await f.database.db.transaction((tx) => lib.connectionIn(tx, id));
           const tool = normalizeMCPTools(conn.tools)[0];
           if (!tool) throw new Error("Tool missing");
           await lib.review(id, mgr.id, [{ name: tool.name, digest: tool.digest }]);

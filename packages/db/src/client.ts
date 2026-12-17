@@ -1,19 +1,9 @@
 import { defineRelations } from "drizzle-orm";
-import { PgDialect } from "drizzle-orm/pg-core";
-import {
-  drizzle,
-  PostgresJsDatabase,
-  PostgresJsSession,
-  postgresJsCodecs,
-} from "drizzle-orm/postgres-js";
+import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import * as schema from "./schema";
 
-type DatabaseConnection = postgres.Sql | postgres.TransactionSql | postgres.ReservedSql;
-export type DatabaseTransaction = postgres.TransactionSql;
 const relations = defineRelations(schema);
-type SchemaRelations = typeof relations;
-const databases = new WeakMap<DatabaseConnection, PostgresJsDatabase<SchemaRelations>>();
 
 /** True when `cause` (or any wrapped `.cause`) is a PostgreSQL unique_violation (`23505`). */
 export function isUniqueViolation(cause: unknown): boolean {
@@ -23,37 +13,6 @@ export function isUniqueViolation(cause: unknown): boolean {
     current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
   }
   return false;
-}
-
-/** Bind typed queries to the caller's existing connection, without opening another transaction. */
-export function drizzleTransaction(
-  client: postgres.ReservedSql,
-): Omit<PostgresJsDatabase<SchemaRelations>, "transaction">;
-export function drizzleTransaction(
-  client: postgres.Sql | postgres.TransactionSql,
-): PostgresJsDatabase<SchemaRelations>;
-export function drizzleTransaction(client: DatabaseConnection) {
-  const existing = databases.get(client);
-  if (existing) return existing;
-  // Root postgres.Sql exposes `options.parsers`; TransactionSql/ReservedSql do not.
-  const db =
-    "options" in client
-      ? drizzle({ client: client as postgres.Sql, relations })
-      : (() => {
-          const txDialect = new PgDialect({
-            codecs: postgresJsCodecs(client as unknown as postgres.Sql),
-          });
-          return Object.assign(
-            new PostgresJsDatabase<SchemaRelations>(
-              txDialect,
-              new PostgresJsSession(client as unknown as postgres.Sql, txDialect, relations),
-              relations,
-            ),
-            { $client: client },
-          );
-        })();
-  databases.set(client, db);
-  return db;
 }
 
 function databaseURL() {
@@ -88,5 +47,5 @@ export function createDatabase(options?: number | { max?: number | undefined }) 
     connect_timeout: 10,
     connection: { lock_timeout: 10_000 },
   });
-  return { client, db: drizzleTransaction(client) };
+  return { client, db: drizzle({ client, relations }) };
 }

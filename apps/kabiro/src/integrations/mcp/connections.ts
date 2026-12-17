@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type FetchLike, UnauthorizedError } from "@modelcontextprotocol/client";
 import { eq, sql as expression } from "drizzle-orm";
 import type { z } from "zod";
-import { drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { updateMCPItemIn } from "#db/library-item";
 import { libraryItem } from "#db/schema";
 import {
@@ -43,11 +43,7 @@ function pruneTimedMap<T extends { expiresAt: number }>(map: Map<string, T>, now
   }
 }
 
-const markConnectionReady = (
-  db: MCPDatabase["db"] | ReturnType<typeof drizzleTransaction>,
-  id: string,
-  tools: MCPTool[],
-) =>
+const markConnectionReady = (db: DbExecutor, id: string, tools: MCPTool[]) =>
   updateMCPItemIn(
     db,
     id,
@@ -69,16 +65,16 @@ async function discoverAndMarkReady(db: MCPDatabase["db"], id: string, client: R
 async function connectMCP(ctx: MCPConnectionContext, id: string, userId: string, value: unknown) {
   const input = mcpConnectInput.parse(value);
   return ctx.serializeConnection(id, async () => {
-    const authentication = await ctx.database.client.begin(async (sql) => {
-      await ctx.library.authorizeIn(sql, id, userId);
-      const revision = await ctx.library.revisionIn(sql, input.revisionId);
+    const authentication = await ctx.database.db.transaction(async (db) => {
+      await ctx.library.authorizeIn(db, id, userId);
+      const revision = await ctx.library.revisionIn(db, input.revisionId);
       if (revision.libraryId !== id)
         throw new CommandError("conflict", "MCP revision belongs to another entry");
       if (revision.content.authentication === "bearer" && !input.token)
         throw new CommandError("conflict", "Enter the read-only access token");
       if (revision.content.authentication !== "bearer" && input.token)
         throw new CommandError("conflict", "This MCP connection does not accept a bearer token");
-      await updateMCPItemIn(drizzleTransaction(sql), id, {
+      await updateMCPItemIn(db, id, {
         connectionRevisionId: input.revisionId,
         connectionState: "authorizing",
         connectionVersion: expression<number>`CASE WHEN ${libraryItem.connectionState} IS NULL THEN 0 ELSE ${libraryItem.connectionVersion}+1 END`,
@@ -158,8 +154,8 @@ async function completeOAuthCallback(
   }
   flow.status = "exchanging";
   return ctx.serializeConnection(flow.connectionId, async () => {
-    await ctx.database.client.begin((sql) =>
-      ctx.library.authorizeIn(sql, flow.connectionId, userId),
+    await ctx.database.db.transaction((tx) =>
+      ctx.library.authorizeIn(tx, flow.connectionId, userId),
     );
     let client: RemoteMCPClient | undefined;
     try {
@@ -223,10 +219,10 @@ export function createMCPConnections(
   return {
     library,
     resolveAssignment: (assignment: MCPAssignment, projectId: string, userId: string) =>
-      database.client.begin(async (sql) => {
-        const connection = await library.connectionIn(sql, assignment.connectionId);
-        await library.usableIn(sql, connection, projectId, userId);
-        return { name: (await library.revisionIn(sql, connection.revisionId)).content.name };
+      database.db.transaction(async (tx) => {
+        const connection = await library.connectionIn(tx, assignment.connectionId);
+        await library.usableIn(tx, connection, projectId, userId);
+        return { name: (await library.revisionIn(tx, connection.revisionId)).content.name };
       }),
     connect: async (id: string, userId: string, value: unknown) => {
       evictCompiledMCPSchemas(id);

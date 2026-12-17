@@ -1,5 +1,5 @@
 import { and, asc, eq, gte, lt, ne, sql as query } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { usageOperation } from "#db/schema";
 import { type UsageSettingsView, type UsageSummaryRow, usageMonth } from "#domain/usage";
 import type { policyIn } from "./policy";
@@ -13,8 +13,6 @@ export function monthLocalBounds(month: string): { startLocal: string; endLocal:
     endLocal: `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(2, "0")}-01 00:00:00`,
   };
 }
-
-type DB = ReturnType<typeof createDatabase>["client"];
 
 function buildAvailableMonths(currentMonth: string, selectedMonth: string, count = 13): string[] {
   let [year, month] = currentMonth.split("-").map(Number) as [number, number];
@@ -34,7 +32,7 @@ function buildAvailableMonths(currentMonth: string, selectedMonth: string, count
 }
 
 export async function readUsageSettingsView(input: {
-  client: DB;
+  db: DbExecutor;
   actorID: string;
   projectID: string | null;
   rights: { systemManager: boolean; manager: boolean };
@@ -42,16 +40,16 @@ export async function readUsageSettingsView(input: {
   month?: string | undefined;
   allocation: { sandboxes: number; cpuMilli: number; memoryMiB: number };
 }): Promise<UsageSettingsView> {
-  const { client, actorID, projectID, rights, policy } = input;
+  const { db, actorID, projectID, rights, policy } = input;
   const requestedMonth = input.month ? usageMonth.parse(input.month) : null;
-  const [period] = await client<Array<{ currentMonth: string }>>`
-    SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth"`;
+  const [period] = await db.execute<{ currentMonth: string }>(query`
+    SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth"`);
   const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
   const selectedMonth = requestedMonth ?? currentMonth;
   const { startLocal, endLocal } = monthLocalBounds(selectedMonth);
-  const [bounds] = await client<Array<{ starts: Date | string; ends: Date | string }>>`
+  const [bounds] = await db.execute<{ starts: Date | string; ends: Date | string }>(query`
     SELECT (${startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts,
-           (${endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`;
+           (${endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`);
   const starts = bounds?.starts ? new Date(bounds.starts) : new Date();
   const ends = bounds?.ends ? new Date(bounds.ends) : new Date();
 
@@ -62,7 +60,7 @@ export async function readUsageSettingsView(input: {
     ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
     ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
   ];
-  const summary: UsageSummaryRow[] = await drizzleTransaction(client)
+  const summary: UsageSummaryRow[] = await db
     .select({
       provider: usageOperation.provider,
       model: usageOperation.model,

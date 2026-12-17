@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, sql as expression, inArray, notExists } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { agentTurn, ticket, ticketRevision } from "#db/schema";
 import type { sourceCitationInput } from "#domain/conversation";
@@ -46,11 +46,10 @@ export async function readPreviousTechnicalDesign(
 }
 
 export async function technicalPlanningOutstandingIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   ticketID: string,
   requirementRevisionID: string | null,
 ) {
-  const db = drizzleTransaction(sql);
   const request = db
     .select({ id: agentTurn.id })
     .from(agentTurn)
@@ -87,7 +86,7 @@ export async function technicalPlanningOutstandingIn(
 }
 
 export async function saveTechnicalDesignIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   input: {
     id: string;
     ticketID: string;
@@ -99,7 +98,6 @@ export async function saveTechnicalDesignIn(
     turnID?: string;
   },
 ) {
-  const db = drizzleTransaction(sql);
   const [savedTicket] = await db
     .select({
       projectID: ticket.projectId,
@@ -109,7 +107,7 @@ export async function saveTechnicalDesignIn(
     .from(ticket)
     .where(eq(ticket.id, input.ticketID));
   if (!savedTicket) throw new CommandError("not-found", "Ticket not found.");
-  await projectDevelopmentAuthorityIn(sql, input.userID, savedTicket.projectID);
+  await projectDevelopmentAuthorityIn(db, input.userID, savedTicket.projectID);
   const content = technicalDesignContentInput.parse(input.content);
   const canonical = JSON.stringify(content);
   if (Buffer.byteLength(canonical) > 96 * 1024)
@@ -212,7 +210,7 @@ export async function saveTechnicalDesignIn(
     },
   });
   await notifyInvalidation(
-    sql,
+    db,
     ticketInvalidationEvents({
       projectId: savedTicket.projectID,
       ticketId: input.ticketID,

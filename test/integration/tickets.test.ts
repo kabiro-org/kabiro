@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { drizzleTransaction } from "#db/client";
 import { createPlanningTicketIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import { changeIdentity } from "#domain/change";
 import { canonicalRequirementContent } from "#domain/requirement";
@@ -121,8 +120,8 @@ ticketTest(
     };
 
     await expect(
-      db.client.begin(async (sql) => {
-        await insertInitialTicketIn(drizzleTransaction(sql), {
+      db.db.transaction(async (tx) => {
+        await insertInitialTicketIn(tx, {
           ...input,
           createdBy: owned.userID,
           authoring,
@@ -133,7 +132,7 @@ ticketTest(
     expect(await db.client`SELECT id FROM kabiro.ticket WHERE id=${input.id}`).toHaveLength(0);
 
     const create = (value = input, userID: string = owned.userID) =>
-      db.client.begin((sql) => createPlanningTicketIn(drizzleTransaction(sql), userID, value));
+      db.db.transaction((tx) => createPlanningTicketIn(tx, userID, value));
     const [first, second] = await Promise.all([create(), create()]);
     expect(first).toEqual(second);
     await expect(create({ ...input, title: "Conflicting intent" })).rejects.toThrow(
@@ -374,7 +373,7 @@ test(
       await db.client`UPDATE kabiro.ticket SET state='done' WHERE id=${t1}`;
 
       // Prerequisite now passes and admission succeeds.
-      await db.client.begin((sql) => requireDeliveredPrerequisites(sql, pid, t2));
+      await db.db.transaction((tx) => requireDeliveredPrerequisites(tx, pid, t2));
       const { changeID: c2, branchName: b2 } = changeIdentity(t2, rev2);
       await db.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
         VALUES(${c2},${pid},${t2},${rev2},${b2},${sha("b")},'active',${u})`;

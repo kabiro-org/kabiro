@@ -1,6 +1,6 @@
 import { and, desc, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import {
   agentTurn,
   authUser,
@@ -14,12 +14,10 @@ import {
 import { projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
-type WorkspaceDb = Pick<ReturnType<typeof createDatabase>["db"], "select">;
-export type WorkspaceSQL =
-  DatabaseTransaction | ReturnType<typeof createDatabase>["client"] | WorkspaceDb;
+type WorkspaceDb = Pick<DbExecutor, "select">;
+export type WorkspaceSQL = WorkspaceDb;
 
-const workspaceDb = (target: WorkspaceSQL): WorkspaceDb =>
-  "select" in target ? target : drizzleTransaction(target);
+const workspaceDb = (target: WorkspaceSQL): WorkspaceDb => target;
 
 export type WorkspaceAuthority = {
   projectID: string;
@@ -199,10 +197,10 @@ export const workspaceWriteAuthorityIn = async (
 ) =>
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }, { write: true }));
 
-export async function lockChangeIn(sql: DatabaseTransaction, changeID: string, _lock = true) {
+export async function lockChangeIn(sql: WorkspaceSQL, changeID: string, _lock = true) {
   const lockedChange = alias(change, "change");
   const lockedTicket = alias(ticket, "ticket");
-  const [locked] = await drizzleTransaction(sql)
+  const [locked] = await workspaceDb(sql)
     .select({
       projectID: lockedChange.projectId,
       available: expression<boolean>`${lockedChange.state} IN ('starting','active','failed') AND ${lockedChange.cancelRequestedAt} IS NULL AND ${lockedTicket.trashedAt} IS NULL`,

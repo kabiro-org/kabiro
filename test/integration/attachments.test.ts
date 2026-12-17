@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { drizzleTransaction } from "#db/client";
+import { ticket } from "#db/schema";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
@@ -67,8 +68,8 @@ function makeCtx<F extends Fixture>(f: F) {
     age: (ids: string[]) =>
       sql`UPDATE kabiro.attachment SET created_at=now()-interval '2 days' WHERE id IN ${sql(ids)}`,
     bind: (content: string, updateDesc = false) =>
-      sql.begin(async (tx) => {
-        await bindAttachmentReferencesIn(drizzleTransaction(tx), {
+      f.database.db.transaction(async (tx) => {
+        await bindAttachmentReferencesIn(tx, {
           projectId,
           actorId,
           kind: "ticket",
@@ -77,7 +78,7 @@ function makeCtx<F extends Fixture>(f: F) {
           shared: true,
         });
         if (updateDesc)
-          await tx`UPDATE kabiro.ticket SET description=${content} WHERE id=${f.ticketID}`;
+          await tx.update(ticket).set({ description: content }).where(eq(ticket.id, f.ticketID));
       }),
     addContributor: async (name: string) => {
       const id = await seedUser(sql, { name, email: `${uid()}@owned-attachment.test` });
@@ -163,8 +164,8 @@ fTest(
     for (const { content, ids } of attachmentReferenceCases(input.id)) {
       const target = uid();
       expect(attachmentIDs(content)).toEqual(ids);
-      await x.sql.begin((tx) =>
-        bindAttachmentReferencesIn(drizzleTransaction(tx), {
+      await f.database.db.transaction((tx) =>
+        bindAttachmentReferencesIn(tx, {
           projectId: f.projectID,
           actorId: f.userID,
           kind: "ticket",
@@ -188,8 +189,8 @@ fTest(
       [f.userID, foreign],
     ] as const) {
       await expect(
-        x.sql.begin((tx) =>
-          appendTicketAuthoringIn(drizzleTransaction(tx), {
+        f.database.db.transaction((tx) =>
+          appendTicketAuthoringIn(tx, {
             ticketId: f.ticketID,
             createdBy: actor,
             title: "Attachment proof",
@@ -200,11 +201,11 @@ fTest(
         ),
       ).rejects.toMatchObject({ code: "23514" });
     }
-    await x.sql.begin((tx) =>
+    await f.database.db.transaction((tx) =>
       assertMessageAttachmentsIn(tx, f.projectID, f.userID, attachmentMarkdown(input)),
     );
     await rejects(
-      x.sql.begin((tx) =>
+      f.database.db.transaction((tx) =>
         assertMessageAttachmentsIn(tx, otherProj, f.userID, attachmentMarkdown(input)),
       ),
       409,
@@ -247,7 +248,7 @@ fTest(
 
     const [cmdId, pText] = [uid(), `Explain the reference.\n\n${attachmentMarkdown(chatInput)}`];
     const admitted = await x.prompt(pText, cmdId);
-    const ctx = await x.sql.begin((tx) => attachmentContextIn(tx, admitted.turn.id));
+    const ctx = await o.database.db.transaction((tx) => attachmentContextIn(tx, admitted.turn.id));
     for (const s of [input.sha256, input.id, chatInput.id]) expect(ctx).toContain(s);
     expect(ctx).not.toContain(unapproved.id);
     const intent = await x.adm.intent(admitted.turn.id);
@@ -257,7 +258,7 @@ fTest(
     expect((await x.adm.intent(admitted.turn.id)).text).toBe(intent.text);
 
     // Feedback context pinning is write-once per turn
-    await x.sql.begin(async (tx) => {
+    await o.database.db.transaction(async (tx) => {
       await freezeFeedbackAttachmentsIn(tx, admitted.turn.id, o.projectID, o.userID, [
         { body: attachmentMarkdown(chatInput) },
       ]);
@@ -273,9 +274,9 @@ fTest(
     const owner = await x.claim(admitted.turn.id);
     await x.settle(owner.turns, owner, "Owned reference inspection", true);
     const followup = await x.prompt("Continue with the same reference.");
-    expect(await x.sql.begin((tx) => attachmentContextIn(tx, followup.turn.id))).toContain(
-      chatInput.id,
-    );
+    expect(
+      await o.database.db.transaction((tx) => attachmentContextIn(tx, followup.turn.id)),
+    ).toContain(chatInput.id);
     await withEnv({ KABIRO_ATTACHMENT_FILE_BYTES: "1" }, async () => {
       const reduced = createAttachmentStore(o.database, objects);
       expect(await readTxt(reduced, other, input.id)).toContain("7319");
@@ -499,8 +500,8 @@ test.each(["agent", "integration"] as const)(
       };
       await x.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,meta)
         VALUES(${record.id},${record.commandId},${f.projectID},${f.ticketID},${f.changeID},${f.userID},${J(command)}::text::jsonb,${J(record.authority)}::text::jsonb,${J({ inputDigest: "b".repeat(64) })}::text::jsonb)`;
-      await x.sql.begin((tx) => freezeAttachmentContextIn(tx, record));
-      const frozen = await x.sql.begin((tx) => attachmentContextIn(tx, record.id));
+      await f.database.db.transaction((tx) => freezeAttachmentContextIn(tx, record));
+      const frozen = await f.database.db.transaction((tx) => attachmentContextIn(tx, record.id));
       const sel = must(files[source === "agent" ? 0 : 1]);
       expect(frozen).toContain(sel.id);
       for (const file of files) if (file.id !== sel.id) expect(frozen).not.toContain(file.id);

@@ -193,8 +193,8 @@ export function createWorkspaceSSHGateway(services: {
         const policyRejection = await checkIdentityPolicy(keyOwner.userID);
         if (policyRejection) return policyRejection;
 
-        await services.database.client.begin((sql) =>
-          workspaceAuthorityIn(sql, workspaceID, keyOwner.userID),
+        await services.database.db.transaction((tx) =>
+          workspaceAuthorityIn(tx, workspaceID, keyOwner.userID),
         );
         const attemptID = await demandCompute(workspaceID, keyOwner.userID, true);
         if (!services.runtimeHub.ready(attemptID))

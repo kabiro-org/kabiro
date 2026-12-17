@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, sql as expression, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { agentTurn, change, libraryItem } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/agent-execution";
 import {
@@ -33,10 +33,10 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     chooseLibrary: library.choose,
     async resolveAssignment(
       role: SkillRole,
-      sql: DatabaseTransaction,
+      tx: DbExecutor,
       context: { projectID: string; userID: string; personal?: boolean },
     ) {
-      const view = await library.viewIn(sql, context.userID, context.projectID);
+      const view = await library.viewIn(tx, context.userID, context.projectID);
       try {
         const assignments = librarySkillAssignments(
           view.entries,
@@ -55,16 +55,12 @@ export function createSkillController(database: ReturnType<typeof createDatabase
         );
       }
     },
-    async resolve(
-      role: SkillRole,
-      sql: DatabaseTransaction,
-      context: { projectID: string; userID: string },
-    ) {
-      return (await this.resolveAssignment(role, sql, context)).revisionIds;
+    async resolve(role: SkillRole, tx: DbExecutor, context: { projectID: string; userID: string }) {
+      return (await this.resolveAssignment(role, tx, context)).revisionIds;
     },
-    async load(ids: string[], transaction?: DatabaseTransaction): Promise<SkillRevision[]> {
+    async load(ids: string[], tx?: DbExecutor): Promise<SkillRevision[]> {
       if (!ids.length) return [];
-      const rows = await drizzleTransaction(transaction ?? database.client)
+      const rows = await (tx ?? database.db)
         .select(skillRevisionColumns)
         .from(libraryItem)
         .where(and(eq(libraryItem.kind, "skill"), inArray(skillRevisionColumns.id, ids)));
@@ -80,19 +76,18 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       });
     },
     async invocations(projectID: string, userID: string, role: SkillRole, changeID?: string) {
-      return database.client.begin(async (sql) => {
-        await projectAuthorityIn(sql, userID, projectID);
+      return database.db.transaction(async (tx) => {
+        await projectAuthorityIn(tx, userID, projectID);
         let ids: string[] | undefined;
         if (changeID) {
           if (role !== "build")
             throw new CommandError("conflict", "A Change selects Coding guidance only");
-          const db = drizzleTransaction(sql);
-          const [row] = await db
+          const [row] = await tx
             .select({ id: change.id })
             .from(change)
             .where(and(eq(change.id, changeID), eq(change.projectId, projectID)));
           if (!row) throw new CommandError("not-found", "Change not found");
-          const [first] = await db
+          const [first] = await tx
             .select({ authority: agentTurn.authority })
             .from(agentTurn)
             .where(
@@ -105,8 +100,8 @@ export function createSkillController(database: ReturnType<typeof createDatabase
             .limit(1);
           if (first) ids = agentTurnAuthorityInput.parse(first.authority).skillRevisionIds;
         }
-        ids ??= (await this.resolveAssignment(role, sql, { projectID, userID })).revisionIds;
-        const revisions = await this.load(ids, sql);
+        ids ??= (await this.resolveAssignment(role, tx, { projectID, userID })).revisionIds;
+        const revisions = await this.load(ids, tx);
         const counts = new Map<string, number>();
         for (const rev of revisions)
           counts.set(rev.content.key, (counts.get(rev.content.key) ?? 0) + 1);

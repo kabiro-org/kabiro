@@ -291,8 +291,8 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     expect(calls).toBe(1);
 
     let txOpened = false;
-    const fakeSql = Object.assign(
-      async () => [
+    const fakeDb = {
+      execute: async () => [
         {
           id: "busy-1",
           workspaceID: null,
@@ -303,14 +303,12 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
           lastActivityAt: new Date(0),
         },
       ],
-      {
-        begin: async () => {
-          txOpened = true;
-        },
+      transaction: async () => {
+        txOpened = true;
       },
-    );
+    };
     const preempted = await preemptIdleAttemptForCapacity(
-      { client: fakeSql } as never,
+      { db: fakeDb } as never,
       { pause: async () => undefined } as never,
       "req-1",
       { hub: { isIdleCandidate: () => false } as never },

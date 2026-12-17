@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, eq, isNull, sql as query } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { candidateReview } from "#db/schema";
 import type { BuildBrowserCall, BuildBrowserResult } from "#domain/agent-execution";
@@ -31,7 +31,7 @@ import {
 type ReviewRowArray = Array<Record<string, unknown>>;
 
 async function loadMutableReviewScenariosIn(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   reviewID: string,
 ): Promise<ReviewRowArray> {
   const [review] = await db
@@ -134,10 +134,10 @@ export function createCandidateReviewController(
 
   async function authorized<T>(
     turnID: string,
-    use: (sql: DatabaseTransaction, scope: ReviewScope) => Promise<T>,
+    use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>,
   ) {
-    return database.client.begin(async (sql) => {
-      const [row] = await sql<ReviewScope[]>`
+    return database.db.transaction(async (tx) => {
+      const [row] = await tx.execute<ReviewScope>(query`
         SELECT review.id,review.change_id AS "changeID",review.commit_sha AS "commitSHA",
           review.base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.result,review.evidence,
           turn.coding_runtime_attempt_id AS "attemptID", focus.commit_sha AS "previousSHA",
@@ -155,17 +155,16 @@ export function createCandidateReviewController(
         JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
         WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')
           AND turn.state IN ('dispatching','running')
-          AND change.session_active_turn_id=turn.id`;
+          AND change.session_active_turn_id=turn.id`);
       if (!row) throw new CommandError("conflict", "Independent review authority changed");
-      return use(sql, row);
+      return use(tx, row);
     });
   }
 
   async function record(turnID: string, observation: Record<string, unknown>) {
-    await authorized(turnID, async (sql, scope) => {
+    await authorized(turnID, async (tx, scope) => {
       if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
-      const db = drizzleTransaction(sql);
-      const [reviewRow] = await db
+      const [reviewRow] = await tx
         .select({ scenarios: candidateReview.scenarios })
         .from(candidateReview)
         .where(eq(candidateReview.id, scope.id));
@@ -176,7 +175,7 @@ export function createCandidateReviewController(
       if (current.some((item) => item["id"] === observation["id"])) return;
       if (current.length >= 256)
         throw new CommandError("conflict", "Review evidence limit reached");
-      await db
+      await tx
         .update(candidateReview)
         .set({
           evidence: [
@@ -192,17 +191,16 @@ export function createCandidateReviewController(
     turnID: string,
     call: Extract<ReviewCall, { name: "review_scenario" | "review_scenario_result" }>,
   ) {
-    await authorized(turnID, async (sql, current) => {
+    await authorized(turnID, async (tx, current) => {
       if (current.result) throw new CommandError("conflict", "Review report is already recorded");
-      const db = drizzleTransaction(sql);
-      const scenarios = await loadMutableReviewScenariosIn(db, current.id);
-      const [ts] = await sql<{ now: string }[]>`SELECT clock_timestamp()::text AS now`;
+      const scenarios = await loadMutableReviewScenariosIn(tx, current.id);
+      const [ts] = await tx.execute<{ now: string }>(query`SELECT clock_timestamp()::text AS now`);
       const now = ts?.now ?? new Date().toISOString();
       const next =
         call.name === "review_scenario"
           ? startScenarioEntry(scenarios, current, call.arguments, now)
           : completeScenarioEntry(scenarios, current, call.arguments, now);
-      await db
+      await tx
         .update(candidateReview)
         .set({ scenarios: next })
         .where(eq(candidateReview.id, current.id));
@@ -285,13 +283,12 @@ export function createCandidateReviewController(
   }
 
   async function savePrimaryReportIn(
-    sql: DatabaseTransaction,
+    db: DbExecutor,
     current: ReviewScope,
     decodedEvidence: ReviewRowArray,
     result: CandidateReviewResult,
     uiRequired: boolean,
   ) {
-    const db = drizzleTransaction(sql);
     if (current.result) {
       if (JSON.stringify(current.result) !== JSON.stringify(result)) {
         const [same] = await db

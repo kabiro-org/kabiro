@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { drizzleTransaction } from "#db/client";
+import { defineRelations } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import * as schema from "#db/schema";
 import {
   forgeBinding,
   forgeBindingDatabase,
@@ -18,6 +20,14 @@ import {
 } from "./repository-source";
 import { repositoryBrowserURL, repositoryLink } from "./source-link";
 import { createWikiSourceUpdates, wikiHookSecret } from "./source-updates";
+
+const relations = defineRelations(schema);
+
+function attachFixtureDb(database: ReturnType<typeof forgeBindingDatabase>["database"]) {
+  if (database.db) return;
+  Object.assign(database.client, { options: { serializers: {} } });
+  database.db = drizzle({ client: database.client, relations });
+}
 
 test("repositoryMap orients concisely, prioritizes native contracts, and pages directories", () => {
   const f = (path: string, size: number) => ({ path, size });
@@ -312,7 +322,7 @@ test("kabiroForgeSource, Source controller binding matrix, and public commit lin
       return [["owned-project", "Owned", repositoryURL, "main"]];
     },
   );
-  fixture.database.db = drizzleTransaction(fixture.database.client);
+  attachFixtureDb(fixture.database);
   const reader = {
     async getDefaultBranch(repo: { owner: string; name: string }) {
       expect(repo).toEqual(expectedRepo);
@@ -501,7 +511,7 @@ test.each([
         return [];
       },
     );
-    fixture.database.db = drizzleTransaction(fixture.database.client);
+    attachFixtureDb(fixture.database);
     let configures = 0;
     let creates = 0;
     let hooks = [
@@ -649,7 +659,7 @@ test("knowledge controller reconcile short-circuits on attempted headSha before 
       throw new Error(`Unexpected query during settled reconcile: ${text}`);
     },
   );
-  fixture.database.db = drizzleTransaction(fixture.database.client);
+  attachFixtureDb(fixture.database);
   const forge = {
     async getDefaultBranch() {
       defaultBranchCalls++;

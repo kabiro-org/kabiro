@@ -1,7 +1,7 @@
 import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import {
   agentTurn,
@@ -37,8 +37,8 @@ import { CommandError, parseBoundedCommand } from "../../shared/command-error";
 
 type Database = ReturnType<typeof createDatabase>;
 
-async function feedbackIn(sql: DatabaseTransaction | Database["client"], changeID: string) {
-  const rows = await sql`
+async function feedbackIn(db: DbExecutor, changeID: string) {
+  const rows = await db.execute(query`
     WITH latest_dispatch AS (
       SELECT DISTINCT ON (entry->>'id')
         entry->>'id' AS feedback_id,
@@ -67,19 +67,18 @@ async function feedbackIn(sql: DatabaseTransaction | Database["client"], changeI
         JOIN auth."user" person ON person.id=(message->>'authorId')::uuid),'[]'::jsonb) AS messages
     FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
     LEFT JOIN latest_dispatch dispatch ON dispatch.feedback_id=feedback.id::text
-    WHERE feedback.change_id=${changeID} ORDER BY feedback.created_at,feedback.id`;
+    WHERE feedback.change_id=${changeID} ORDER BY feedback.created_at,feedback.id`);
   return rows as unknown as ReviewFeedback[];
 }
 
 const EDITABLE_CHANGE_STATES = new Set(["active", "starting"]);
 
 export async function reviewChangeIn(
-  sql: DatabaseTransaction | Database["client"],
+  db: DbExecutor,
   changeID: string,
   userID: string,
   write = false,
 ) {
-  const db = drizzleTransaction(sql);
   const [current] = await db
     .select({
       projectID: change.projectId,
@@ -89,13 +88,12 @@ export async function reviewChangeIn(
     .from(change)
     .where(eq(change.id, changeID));
   if (!current) throw new CommandError("not-found", "Change not found");
-  await projectAccessIn(sql, userID, current.projectID);
+  await projectAccessIn(db, userID, current.projectID);
   if (write && !EDITABLE_CHANGE_STATES.has(current.state))
     throw new CommandError("conflict", "Review feedback is read-only after Delivery starts");
   return current;
 }
 
-type ReviewDrizzle = ReturnType<typeof drizzleTransaction>;
 type FeedbackCreatePayload = z.output<typeof feedbackCreateInput>;
 type FeedbackAnnotation = NonNullable<FeedbackCreatePayload["annotation"]>;
 type FeedbackToolCall = z.output<typeof feedbackToolCallInput>;
@@ -114,7 +112,7 @@ function compareReviewMessages(
   return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
-async function loadFeedbackForTool(db: ReviewDrizzle, selectedID: string, changeID: string) {
+async function loadFeedbackForTool(db: DbExecutor, selectedID: string, changeID: string) {
   const [feedback] = await db
     .select({
       id: reviewFeedback.id,
@@ -172,13 +170,12 @@ async function handleFeedbackReadResult(
 }
 
 async function executeFeedbackToolInTx(
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   turnID: string,
   call: FeedbackToolCall,
   mediaBytes?: (id: string) => Promise<Uint8Array>,
 ): Promise<BuildBrowserResult> {
-  const db = drizzleTransaction(sql);
-  const [bundle] = await db
+  const [bundle] = await tx
     .select({
       changeID: agentTurn.changeId,
       userID: agentTurn.createdBy,
@@ -190,13 +187,13 @@ async function executeFeedbackToolInTx(
     .where(and(eq(agentTurn.id, turnID), query`${agentTurn.meta} ? 'reviewFeedbackBatch'`));
   if (!bundle?.changeID || !Array.isArray(bundle.selection))
     throw new CommandError("forbidden", "This turn has no human revision batch");
-  await reviewChangeIn(sql, bundle.changeID, bundle.userID, true);
+  await reviewChangeIn(tx, bundle.changeID, bundle.userID, true);
   if (call.name === "feedback_list") {
     return { content: [{ type: "text", text: JSON.stringify(bundle.selection) }] };
   }
   const selected = bundle.selection.find((item) => item.id === call.arguments.feedbackId);
   if (!selected) throw new CommandError("forbidden", "Thread is not in this revision batch");
-  const feedback = await loadFeedbackForTool(db, selected.id, bundle.changeID);
+  const feedback = await loadFeedbackForTool(tx, selected.id, bundle.changeID);
   if (!feedback) throw new CommandError("not-found", "Feedback not found");
   const alreadyImplemented =
     feedback.state === "implemented" && feedback.version === selected.version + 1;
@@ -208,7 +205,7 @@ async function executeFeedbackToolInTx(
   if (feedback.kind !== "thread" || feedback.state === "resolved")
     throw new CommandError("conflict", "Thread changed or is resolved. Ask the human to recheck.");
   if (!alreadyImplemented) {
-    const [updated] = await db
+    const [updated] = await tx
       .update(reviewFeedback)
       .set({ state: "implemented", version: query`${reviewFeedback.version}+1` })
       .where(
@@ -224,7 +221,7 @@ async function executeFeedbackToolInTx(
         "conflict",
         "Thread changed. Ask the human to request a new revision.",
       );
-    await notifyChangeById(db, bundle.changeID);
+    await notifyChangeById(tx, bundle.changeID);
   }
   return {
     content: [
@@ -243,7 +240,7 @@ type StillMediaRecord = {
 };
 
 async function loadStillMediaForAnnotation(
-  db: ReviewDrizzle,
+  db: DbExecutor,
   changeID: string,
   userID: string,
   mediaID: string | undefined,
@@ -285,7 +282,7 @@ function resolveRecordingAnnotation(
 }
 
 async function resolvePreviewAnnotation(
-  db: ReviewDrizzle,
+  db: DbExecutor,
   changeID: string,
   media: StillMediaRecord | undefined,
   annotation: Extract<FeedbackAnnotation, { source: "preview" }>,
@@ -315,7 +312,7 @@ async function resolvePreviewAnnotation(
 }
 
 async function resolveFeedbackAnnotation(params: {
-  db: ReviewDrizzle;
+  db: DbExecutor;
   changeID: string;
   userID: string;
   defaultCommitSHA: string;
@@ -340,15 +337,14 @@ type CurrentChange = Awaited<ReturnType<typeof reviewChangeIn>>;
 const MAX_REVIEW_FEEDBACK_MESSAGES = 100;
 
 async function updateFeedbackInTx(params: {
-  sql: DatabaseTransaction;
+  tx: DbExecutor;
   changeID: string;
   userID: string;
   current: CurrentChange;
   input: FeedbackUpdatePayload;
 }) {
-  const { sql, changeID, userID, current, input } = params;
-  const db = drizzleTransaction(sql);
-  const [feedback] = await db
+  const { tx, changeID, userID, current, input } = params;
+  const [feedback] = await tx
     .select({
       kind: reviewFeedback.kind,
       version: reviewFeedback.version,
@@ -366,8 +362,8 @@ async function updateFeedbackInTx(params: {
   );
   if (input.action !== "reply") {
     if (feedback.authorID !== userID)
-      await projectDevelopmentAuthorityIn(sql, userID, current.projectID);
-    const [updated] = await db
+      await projectDevelopmentAuthorityIn(tx, userID, current.projectID);
+    const [updated] = await tx
       .update(reviewFeedback)
       .set({
         state: input.action === "resolve" ? "resolved" : "open",
@@ -378,11 +374,11 @@ async function updateFeedbackInTx(params: {
       .returning({ id: reviewFeedback.id });
     if (!updated)
       throw new CommandError("conflict", "Feedback changed. Reload before replying or resolving.");
-    await notifyChangeById(sql, changeID);
+    await notifyChangeById(tx, changeID);
     return { feedbackId: input.feedbackId };
   }
   if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
-  await assertMessageAttachmentsIn(sql, current.projectID, userID, input.body);
+  await assertMessageAttachmentsIn(tx, current.projectID, userID, input.body);
   const messageId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const existingMessages = Array.isArray(feedback.messages) ? feedback.messages : [];
@@ -397,7 +393,7 @@ async function updateFeedbackInTx(params: {
   const mentionedUserIds = [
     ...new Set(boundedMessages.flatMap((message) => mentionedPeople(message.body))),
   ];
-  const [replied] = await db
+  const [replied] = await tx
     .update(reviewFeedback)
     .set({
       messages: boundedMessages,
@@ -408,7 +404,7 @@ async function updateFeedbackInTx(params: {
     .returning({ id: reviewFeedback.id });
   if (!replied)
     throw new CommandError("conflict", "Feedback changed. Reload before replying or resolving.");
-  await bindAttachmentReferencesIn(db, {
+  await bindAttachmentReferencesIn(tx, {
     projectId: current.projectID,
     actorId: userID,
     kind: "feedback",
@@ -416,7 +412,7 @@ async function updateFeedbackInTx(params: {
     content: input.body,
     shared: true,
   });
-  await notifyChangeById(sql, changeID);
+  await notifyChangeById(tx, changeID);
   return { feedbackId: input.feedbackId };
 }
 
@@ -498,18 +494,18 @@ export function createVisualReviewController(
     async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const call = feedbackToolCallInput.parse(raw);
       let result: BuildBrowserResult | undefined;
-      const allowed = await turns.validateExecution(turnID, async (sql) => {
-        result = await executeFeedbackToolInTx(sql, turnID, call, mediaBytes);
+      const allowed = await turns.validateExecution(turnID, async (tx) => {
+        result = await executeFeedbackToolInTx(tx, turnID, call, mediaBytes);
       });
       if (!allowed || !result)
         throw new CommandError("conflict", "Correction turn no longer owns this feedback");
       return result;
     },
     async get(changeID: string, userID: string): Promise<VisualReview> {
-      const currentChange = await reviewChangeIn(database.client, changeID, userID, false);
       const db = database.db;
+      const currentChange = await reviewChangeIn(db, changeID, userID, false);
       const [feedback, [recording], [review], [busy]] = await Promise.all([
-        feedbackIn(database.client, changeID),
+        feedbackIn(db, changeID),
         db
           .select({
             id: reviewMedia.id,
@@ -601,12 +597,11 @@ export function createVisualReviewController(
     },
     async create(changeID: string, userID: string, raw: unknown) {
       const input = feedbackCreateInput.parse(raw);
-      return database.client.begin(async (sql) => {
-        const current = await reviewChangeIn(sql, changeID, userID, true);
-        await assertMessageAttachmentsIn(sql, current.projectID, userID, input.body);
-        const db = drizzleTransaction(sql);
+      return database.db.transaction(async (tx) => {
+        const current = await reviewChangeIn(tx, changeID, userID, true);
+        await assertMessageAttachmentsIn(tx, current.projectID, userID, input.body);
         const { commitSHA, annotation } = await resolveFeedbackAnnotation({
-          db,
+          db: tx,
           changeID,
           userID,
           defaultCommitSHA: current.commitSHA,
@@ -615,7 +610,7 @@ export function createVisualReviewController(
         const id = crypto.randomUUID();
         const messageId = crypto.randomUUID();
         const annotationMediaId = input.annotation?.mediaId ?? null;
-        await db.insert(reviewFeedback).values({
+        await tx.insert(reviewFeedback).values({
           id,
           changeId: changeID,
           authorId: userID,
@@ -633,7 +628,7 @@ export function createVisualReviewController(
             },
           ],
         });
-        await bindAttachmentReferencesIn(db, {
+        await bindAttachmentReferencesIn(tx, {
           projectId: current.projectID,
           actorId: userID,
           kind: "feedback",
@@ -641,30 +636,29 @@ export function createVisualReviewController(
           content: input.body,
           shared: true,
         });
-        await notifyChangeById(sql, changeID);
+        await notifyChangeById(tx, changeID);
         return { feedbackId: id };
       });
     },
     async update(changeID: string, userID: string, raw: unknown) {
       const input = feedbackUpdateInput.parse(raw);
-      return database.client.begin(async (sql) => {
-        const current = await reviewChangeIn(sql, changeID, userID, true);
-        return updateFeedbackInTx({ sql, changeID, userID, current, input });
+      return database.db.transaction(async (tx) => {
+        const current = await reviewChangeIn(tx, changeID, userID, true);
+        return updateFeedbackInTx({ tx, changeID, userID, current, input });
       });
     },
     async dispatch(
       changeID: string,
       userID: string,
       raw: unknown,
-      admit: (sql: DatabaseTransaction, text: string, commandID: string) => Promise<string>,
+      admit: (tx: DbExecutor, text: string, commandID: string) => Promise<string>,
     ) {
       const input = feedbackDispatchInput.parse(raw);
       if (new Set(input.feedback.map((item) => item.id)).size !== input.feedback.length)
         throw new CommandError("conflict", "A revision batch cannot contain duplicate Threads");
-      const dispatched = await database.client.begin(async (sql) => {
-        const current = await reviewChangeIn(sql, changeID, userID, true);
-        const db = drizzleTransaction(sql);
-        const pending = pendingReviewThreads(await feedbackIn(sql, changeID));
+      const dispatched = await database.db.transaction(async (tx) => {
+        const current = await reviewChangeIn(tx, changeID, userID, true);
+        const pending = pendingReviewThreads(await feedbackIn(tx, changeID));
         if (
           pending.length !== input.feedback.length ||
           !pending.every((item) =>
@@ -689,9 +683,9 @@ export function createVisualReviewController(
             }),
           ),
         ].join("\n\n");
-        const turnId = await admit(sql, text, input.commandId);
-        await freezeFeedbackAttachmentsIn(sql, turnId, current.projectID, userID, pending);
-        await db
+        const turnId = await admit(tx, text, input.commandId);
+        await freezeFeedbackAttachmentsIn(tx, turnId, current.projectID, userID, pending);
+        await tx
           .update(agentTurn)
           .set({
             meta: query`${agentTurn.meta} || jsonb_build_object(

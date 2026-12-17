@@ -730,6 +730,7 @@ test("model connection resolve() isolates cache by version, rejects version mism
       values: async ({ connectionId, connectionVersion: version, settings }: Ins) =>
         void rows.push({ connectionId, version, ...settings }),
     }),
+    transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),
   };
   const client = Object.assign(fakeDb, {
     begin: async <T>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),

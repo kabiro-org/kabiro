@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { drizzleTransaction } from "#db/client";
+import { sql as expression } from "drizzle-orm";
+import type { DbExecutor } from "#db/client";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import {
   assertInstallationAdmittingIn,
@@ -8,12 +9,7 @@ import {
   finishInstallationMaintenance,
   installationInMaintenance,
 } from "../../apps/kabiro/src/platform/installation/maintenance";
-import {
-  type SqlExecutor,
-  seedProjectGraph,
-  type TestDb,
-  withTestDb,
-} from "../fixtures/integration-helpers";
+import { seedProjectGraph, type TestDb, withTestDb } from "../fixtures/integration-helpers";
 
 type Db = TestDb;
 
@@ -21,7 +17,7 @@ const withDb = <T>(run: (database: Db) => Promise<T>): Promise<T> =>
   withTestDb((database) => run(database));
 
 function setKnowledgeGeneration(
-  sql: SqlExecutor,
+  db: DbExecutor,
   projectId: string,
   userId: string,
   id: string,
@@ -45,7 +41,9 @@ function setKnowledgeGeneration(
     updatedAt: now,
     completedAt: state === "failed" ? now : null,
   });
-  return sql`UPDATE kabiro.project SET knowledge_state = jsonb_build_object('generation', ${payload}::text::jsonb) WHERE id = ${projectId}`;
+  return db.execute(
+    expression`UPDATE kabiro.project SET knowledge_state = jsonb_build_object('generation', ${payload}::text::jsonb) WHERE id = ${projectId}`,
+  );
 }
 
 test(
@@ -58,9 +56,9 @@ test(
         membership: false,
       });
       const generationID = crypto.randomUUID();
-      await database.client.begin(async (sql) => {
-        await assertInstallationAdmittingIn(drizzleTransaction(sql));
-        await setKnowledgeGeneration(sql, projectID, userID, generationID, "pending");
+      await database.db.transaction(async (tx) => {
+        await assertInstallationAdmittingIn(tx);
+        await setKnowledgeGeneration(tx, projectID, userID, generationID, "pending");
       });
       await expect(beginInstallationMaintenance(database)).rejects.toThrow(
         "Finish or explicitly stop",
@@ -72,29 +70,27 @@ test(
         WHERE p.id = ${projectID} AND p.knowledge_state->'generation'->>'id' = ${generationID}`;
       expect(retained?.state).toBe("pending");
 
-      await setKnowledgeGeneration(database.client, projectID, userID, generationID, "failed");
+      await setKnowledgeGeneration(database.db, projectID, userID, generationID, "failed");
       await beginInstallationMaintenance(database);
       expect(await installationInMaintenance(database)).toBe(true);
       await expect(
-        database.client.begin(async (sql) => {
-          await assertInstallationAdmittingIn(drizzleTransaction(sql));
-          await setKnowledgeGeneration(sql, projectID, userID, crypto.randomUUID(), "pending");
+        database.db.transaction(async (tx) => {
+          await assertInstallationAdmittingIn(tx);
+          await setKnowledgeGeneration(tx, projectID, userID, crypto.randomUUID(), "pending");
         }),
       ).rejects.toThrow("maintenance");
       await finishInstallationMaintenance(database);
       expect(await installationInMaintenance(database)).toBe(false);
-      await database.client.begin(async (sql) => {
-        await assertInstallationAdmittingIn(drizzleTransaction(sql));
-        await setKnowledgeGeneration(sql, projectID, userID, crypto.randomUUID(), "pending");
+      await database.db.transaction(async (tx) => {
+        await assertInstallationAdmittingIn(tx);
+        await setKnowledgeGeneration(tx, projectID, userID, crypto.randomUUID(), "pending");
       });
 
       const trashedTicketID = crypto.randomUUID();
       await database.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by,trashed_at)
         VALUES(${trashedTicketID},${projectID},'Trashed maintenance fixture',${userID},now())`;
       await expect(
-        database.client.begin((sql) =>
-          assertUntrashedTicketIn(drizzleTransaction(sql), trashedTicketID),
-        ),
+        database.db.transaction((tx) => assertUntrashedTicketIn(tx, trashedTicketID)),
       ).rejects.toThrow("Restore the Ticket before starting work");
     }),
   60_000,

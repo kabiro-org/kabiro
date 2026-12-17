@@ -1,5 +1,5 @@
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
-import type { DatabaseTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { agentTurn, project } from "#db/schema";
 import type {
   InterviewAnswer,
@@ -168,7 +168,7 @@ export function createProjectAgentController(
       (current.contextId ?? null) === (current.activeCodingContextId ?? null);
     const readArchive = async () => {
       if (!developer || current.mode !== "build" || isActiveCoding) return null;
-      const archive = await contextTranscriptIn(database.client, current.id, current.contextId);
+      const archive = await contextTranscriptIn(database.db, current.id, current.contextId);
       if (!archive) return null;
       if (archive.transcript["messagesAvailable"] === true || !retainedMessages) {
         return archive.transcript;
@@ -182,7 +182,7 @@ export function createProjectAgentController(
         conversationID: current.id,
         ...(current.contextId ? { contextID: current.contextId } : {}),
       }),
-      database.client.begin((tx) => contextsIn(tx, current.id)),
+      database.db.transaction((tx) => contextsIn(tx, current.id)),
       readArchive(),
     ]);
     return {
@@ -385,7 +385,7 @@ export function createProjectAgentController(
       return closing;
     },
     admitTechnicalIn: (
-      tx: DatabaseTransaction,
+      tx: DbExecutor,
       input: {
         commandID: string;
         projectID: string;
@@ -447,7 +447,7 @@ export function createProjectAgentController(
       commandID: string,
       space?: NonTicketConversationSpace,
     ) {
-      const id = await database.client.begin(async (tx) => {
+      const id = await database.db.transaction(async (tx) => {
         const root = await ensureConversationIn(tx, projectID, ticketID, userID, space);
         await lockConversation(tx, root.id);
         const previous = await contextCommandIn(tx, {

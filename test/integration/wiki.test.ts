@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { drizzleTransaction } from "#db/client";
 import type { WikiPageSnapshot } from "#domain/knowledge";
 import {
   moveKnowledgePage,
@@ -110,8 +109,8 @@ async function runWikiContractSuite(db: TestDb) {
     await ctl.search(projectId, "retries", userId);
     expect(fake.reads).toBe(reads);
     await expect(
-      db.client.begin((tx) =>
-        moveKnowledgePage(drizzleTransaction(tx), userId, {
+      db.db.transaction((tx) =>
+        moveKnowledgePage(tx, userId, {
           projectId,
           pageId: root,
           parentId: child,
@@ -120,8 +119,8 @@ async function runWikiContractSuite(db: TestDb) {
         }),
       ),
     ).rejects.toThrow("cycle");
-    await db.client.begin((tx) =>
-      setKnowledgePageIcon(drizzleTransaction(tx), userId, {
+    await db.db.transaction((tx) =>
+      setKnowledgePageIcon(tx, userId, {
         projectId,
         pageId: root,
         icon: "home",
@@ -135,7 +134,7 @@ async function runWikiContractSuite(db: TestDb) {
     ).toBe("home");
     expect(
       knowledgeSaveSchema.parse(
-        await db.client.begin((tx) =>
+        await db.db.transaction((tx) =>
           editKnowledgeIn(
             tx,
             root,

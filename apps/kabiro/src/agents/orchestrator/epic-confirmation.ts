@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
   agentTurn,
@@ -29,7 +29,6 @@ const baseInput = z
   })
   .loose();
 
-type EpicDrizzle = ReturnType<typeof drizzleTransaction>;
 type ConfirmInput = z.output<typeof confirmEpicProposalInput>;
 type LockedTicket = {
   id: string;
@@ -40,8 +39,7 @@ type LockedTicket = {
 };
 
 async function loadProposalEntry(
-  sql: DatabaseTransaction,
-  db: EpicDrizzle,
+  db: DbExecutor,
   projectID: string,
   entryID: string,
   userID: string,
@@ -68,7 +66,7 @@ async function loadProposalEntry(
     throw new CommandError("conflict", "This is not an Epic proposal");
   }
   if (entry.payload["visibility"] === "developer") {
-    await projectDevelopmentAuthorityIn(sql, userID, projectID);
+    await projectDevelopmentAuthorityIn(db, userID, projectID);
   }
   const [[active], [newer]] = await Promise.all([
     db
@@ -100,7 +98,7 @@ async function loadProposalEntry(
 }
 
 async function validateOriginTicket(
-  db: EpicDrizzle,
+  db: DbExecutor,
   originID: string,
   payload: Record<string, unknown>,
   origin: LockedTicket | undefined,
@@ -164,7 +162,7 @@ async function validateOriginTicket(
 }
 
 async function persistMembersAndDependencies(
-  db: EpicDrizzle,
+  db: DbExecutor,
   projectID: string,
   userID: string,
   epicID: string,
@@ -260,7 +258,7 @@ async function persistMembersAndDependencies(
 }
 
 async function lockAndVerifyTickets(
-  db: EpicDrizzle,
+  db: DbExecutor,
   projectID: string,
   input: ConfirmInput,
   originTicketID: string | null,
@@ -303,7 +301,7 @@ async function lockAndVerifyTickets(
 }
 
 async function convertOriginTicketIn(
-  db: EpicDrizzle,
+  db: DbExecutor,
   projectID: string,
   originTicketID: string,
   epicID: string,
@@ -338,10 +336,9 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
   return async (projectID: string, entryID: string, userID: string, value: unknown) => {
     const input = confirmEpicProposalInput.parse(value);
     const digest = createHash("sha256").update(JSON.stringify(input.proposal)).digest("hex");
-    return database.client.begin(async (sql) => {
-      await projectAuthorityIn(sql, userID, projectID);
-      const db = drizzleTransaction(sql);
-      const [replay] = await db
+    return database.db.transaction(async (tx) => {
+      await projectAuthorityIn(tx, userID, projectID);
+      const [replay] = await tx
         .select({
           id: epic.id,
           projectId: epic.projectId,
@@ -373,11 +370,11 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         }
         return { epicId: replay.id, ticketIds: replay.confirmation.members };
       }
-      const entry = await loadProposalEntry(sql, db, projectID, entryID, userID);
-      const { existing, reused } = await lockAndVerifyTickets(db, projectID, input, entry.ticketID);
+      const entry = await loadProposalEntry(tx, projectID, entryID, userID);
+      const { existing, reused } = await lockAndVerifyTickets(tx, projectID, input, entry.ticketID);
       const convertOrigin = entry.ticketID
         ? await validateOriginTicket(
-            db,
+            tx,
             entry.ticketID,
             entry.payload,
             existing.get(entry.ticketID),
@@ -389,7 +386,7 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         input.proposal.members.map((m) => [m.key, m.existingTicketId ?? crypto.randomUUID()]),
       );
       const members = [...identities.values()];
-      await db.insert(epic).values({
+      await tx.insert(epic).values({
         id: epicID,
         projectId: projectID,
         title: input.proposal.epic.title,
@@ -403,17 +400,17 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           members,
         },
       });
-      await persistMembersAndDependencies(db, projectID, userID, epicID, input, reused, identities);
+      await persistMembersAndDependencies(tx, projectID, userID, epicID, input, reused, identities);
       if (convertOrigin && entry.ticketID) {
         const origin = existing.get(entry.ticketID);
         if (!origin) {
           throw new CommandError("conflict", "The origin Ticket changed. Review and confirm again");
         }
-        await convertOriginTicketIn(db, projectID, entry.ticketID, epicID, origin.version);
+        await convertOriginTicketIn(tx, projectID, entry.ticketID, epicID, origin.version);
       }
       const invalidatedTickets =
         convertOrigin && entry.ticketID ? [...reused, entry.ticketID] : reused;
-      await notifyInvalidation(db, [
+      await notifyInvalidation(tx, [
         { projectId: projectID, scope: "planning" },
         ...invalidatedTickets.flatMap((ticketId) =>
           ticketInvalidationEvents({

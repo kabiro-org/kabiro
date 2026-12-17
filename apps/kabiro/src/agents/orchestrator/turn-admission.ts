@@ -1,6 +1,6 @@
 import { and, desc, eq, exists, gt, inArray, isNotNull, type SQLWrapper, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { conversationEntry, ticket, ticketConversation, ticketRevision } from "#db/schema";
 import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/agent-execution";
 import {
@@ -128,7 +128,7 @@ export async function hasCurrentTechnicalDesign(
 
 export async function resolveTechnicalDesignModel(
   deps: Pick<ProjectTurnAdmissionDeps, "modelSettings" | "modelConnections">,
-  tx: DatabaseTransaction,
+  tx: DbExecutor,
   scope: { projectID: string; userID: string },
 ): Promise<{ modelId: string; modelConnection?: ModelConnectionReference }> {
   const [buildConnection, planningConnection] = await Promise.all([
@@ -152,11 +152,10 @@ export async function resolveTechnicalDesignModel(
 }
 
 async function isTechnicalPlanningAnswer(
-  tx: DatabaseTransaction,
+  db: DbExecutor,
   conversationID: string,
   command: ProjectAnswerCommand,
 ): Promise<boolean> {
-  const db = drizzleTransaction(tx);
   const [question] = await db
     .select({ ordinal: conversationEntry.ordinal })
     .from(conversationEntry)
@@ -189,7 +188,7 @@ async function isTechnicalPlanningAnswer(
 }
 
 async function resolveTechnicalPlanningBase(
-  tx: DatabaseTransaction,
+  db: DbExecutor,
   ticketID: string | null,
   turnID: string,
   sourceCommit: string | undefined,
@@ -200,7 +199,6 @@ async function resolveTechnicalPlanningBase(
     if (requireExistingDesign) return undefined;
     throw new Error("Technical Planning Ticket required");
   }
-  const db = drizzleTransaction(tx);
   const [[latest], [scope]] = await Promise.all([
     db
       .select({ id: ticketRevision.id, reqId: ticketRevision.requirementRevisionId })
@@ -233,11 +231,10 @@ async function resolveTechnicalPlanningBase(
 }
 
 async function validateAndNormalizeAnswer(
-  tx: DatabaseTransaction,
+  db: DbExecutor,
   conversationID: string,
   command: ProjectAnswerCommand,
 ) {
-  const db = drizzleTransaction(tx);
   const q = alias(conversationEntry, "question");
   const a = alias(conversationEntry, "answer");
   const newer = alias(conversationEntry, "newer");
@@ -275,7 +272,7 @@ async function validateAndNormalizeAnswer(
     );
   if (!found) throw new CommandError("conflict", "Interview question not found");
   const devOnly = found.payload["visibility"] === "developer";
-  if (devOnly) await projectDevelopmentAuthorityIn(tx, command.createdBy, command.projectId);
+  if (devOnly) await projectDevelopmentAuthorityIn(db, command.createdBy, command.projectId);
   if (found.answered) throw new CommandError("conflict", "Interview question was already answered");
   if (found.superseded) {
     throw new CommandError(
@@ -293,7 +290,7 @@ async function validateAndNormalizeAnswer(
 }
 
 async function persistAdmittedProjectEntry(
-  admitTx: DatabaseTransaction,
+  admitTx: DbExecutor,
   current: { id: string; mode: "plan" | "build" },
   record: { id: string },
   command: AgentTurnCommand,
@@ -370,7 +367,7 @@ async function persistAdmittedProjectEntry(
 async function admitProjectTurnInTransaction(
   deps: ProjectTurnAdmissionDeps,
   request: ProjectTurnRequest,
-  tx: DatabaseTransaction,
+  tx: DbExecutor,
 ) {
   const { turns, modelSettings, modelConnections, skills } = deps;
   const previous = await turns.getByCommand(request.commandId, tx);
@@ -453,9 +450,9 @@ async function admitProjectTurnInTransaction(
 export function admitProjectTurn(
   deps: ProjectTurnAdmissionDeps,
   request: ProjectTurnRequest,
-  transaction?: DatabaseTransaction,
+  tx?: DbExecutor,
 ) {
-  return transaction
-    ? admitProjectTurnInTransaction(deps, request, transaction)
-    : deps.database.client.begin((tx) => admitProjectTurnInTransaction(deps, request, tx));
+  return tx
+    ? admitProjectTurnInTransaction(deps, request, tx)
+    : deps.database.db.transaction((inner) => admitProjectTurnInTransaction(deps, request, inner));
 }

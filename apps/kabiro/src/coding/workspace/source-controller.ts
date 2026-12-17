@@ -1,6 +1,6 @@
 import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { change, developmentWorkspace, project, ticket } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import type { WorkspaceSourceState } from "#domain/workspace";
@@ -42,9 +42,8 @@ async function ensureWorkspaceRecord(
 ): Promise<void> {
   const personal = "projectID" in selection;
 
-  const readIn = async (tx: DatabaseTransaction) => {
-    const db = drizzleTransaction(tx);
-    const [workspace] = await db
+  const readIn = async (tx: DbExecutor) => {
+    const [workspace] = await tx
       .select({ id: developmentWorkspace.id })
       .from(developmentWorkspace)
       .where(eq(developmentWorkspace.id, workspaceID));
@@ -52,7 +51,7 @@ async function ensureWorkspaceRecord(
     const sourceChange = alias(change, "source_change");
     const [approved] = personal
       ? []
-      : await db
+      : await tx
           .select({
             projectID: sourceChange.projectId,
             ticketID: sourceChange.ticketId,
@@ -74,7 +73,7 @@ async function ensureWorkspaceRecord(
     const projectID = personal ? selection.projectID : approved?.projectID;
     if (!projectID) throw new CommandError("not-found", "Project not found");
     await projectDevelopmentAuthorityIn(tx, userID, projectID);
-    const [repository] = await db
+    const [repository] = await tx
       .select({ repositoryURL: project.repositoryUrl, branch: project.defaultBranch })
       .from(project)
       .where(eq(project.id, projectID));
@@ -82,7 +81,7 @@ async function ensureWorkspaceRecord(
     return { existing: false as const, projectID, repository, approved };
   };
 
-  const current = await database.client.begin(readIn);
+  const current = await database.db.transaction(readIn);
   if (current.existing) return;
 
   const existingInFlight = workspaceEnsureInFlight.get(workspaceID);
@@ -99,9 +98,9 @@ async function ensureWorkspaceRecord(
         current.repository.branch,
       ));
     const branch = current.approved?.branch ?? current.repository.branch;
-    await database.client.begin(async (tx) => {
+    await database.db.transaction(async (tx) => {
       if ((await readIn(tx)).existing) return;
-      await drizzleTransaction(tx)
+      await tx
         .insert(developmentWorkspace)
         .values({
           id: workspaceID,
@@ -177,7 +176,7 @@ export function createWorkspaceSourceController(
     assertOpen();
     return toSourceView(
       await resolveAuthorizedWorkspaceIn(
-        database.client,
+        database.db,
         { workspaceID, userID },
         { attempt: "latest" },
       ),
@@ -196,7 +195,7 @@ export function createWorkspaceSourceController(
     try {
       return toSourceView(
         await resolveAuthorizedWorkspaceIn(
-          database.client,
+          database.db,
           { workspaceID, userID },
           { attempt: "latest" },
         ),
@@ -276,7 +275,7 @@ export function createWorkspaceSourceController(
     const { workspaceID, userID, operation, mutation, wakeCompute, controller } = input;
     controller.signal.throwIfAborted();
     let current = await resolveAuthorizedWorkspaceIn(
-      database.client,
+      database.db,
       { workspaceID, userID },
       { write: mutation, attempt: "latest" },
     );
@@ -309,7 +308,7 @@ export function createWorkspaceSourceController(
       }
       assertOpen(controller);
       current = await resolveAuthorizedWorkspaceIn(
-        database.client,
+        database.db,
         { workspaceID, userID },
         { write: mutation, attempt: "latest" },
       );
@@ -394,7 +393,7 @@ export function createWorkspaceSourceController(
         if (stream.userID !== userID) continue;
         if (!allowed.has(stream.workspaceID)) {
           try {
-            await workspaceAuthorityIn(database.client, stream.workspaceID, userID);
+            await workspaceAuthorityIn(database.db, stream.workspaceID, userID);
             allowed.set(stream.workspaceID, true);
           } catch (cause) {
             if (

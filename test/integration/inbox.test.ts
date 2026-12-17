@@ -56,7 +56,7 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
     const convID = crypto.randomUUID();
     await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
       VALUES(${convID},${o.projectID},${o.ticketID},'plan',${o.userID})`;
-    await db.client.begin((tx) =>
+    await db.db.transaction((tx) =>
       appendConversationEntry(tx, convID, {
         kind: "user-message",
         actor: "user",
@@ -73,7 +73,7 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
       true,
     );
 
-    const question = await db.client.begin((tx) =>
+    const question = await db.db.transaction((tx) =>
       appendConversationEntry(tx, convID, {
         kind: "question",
         actor: "project-agent",
@@ -95,7 +95,7 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
       }),
     ).rejects.toThrow("Resolve this request in its source");
 
-    await db.client.begin((tx) =>
+    await db.db.transaction((tx) =>
       appendConversationEntry(tx, convID, {
         kind: "answer",
         actor: "user",

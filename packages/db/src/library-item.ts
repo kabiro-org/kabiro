@@ -1,10 +1,5 @@
 import { and, asc, eq, sql as expression, isNotNull, ne, or, type SQL } from "drizzle-orm";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  type DbExecutor,
-  drizzleTransaction,
-} from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { authUser, type LibraryChoiceRecord, libraryItem } from "#db/schema";
 import {
@@ -61,7 +56,7 @@ export async function notifyMCPItemInvalidationIn(
 }
 
 export async function updateMCPItemIn(
-  db: ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   id: string,
   set: Partial<typeof libraryItem.$inferInsert> | Record<string, unknown>,
   extraWhere?: SQL | undefined,
@@ -76,8 +71,8 @@ export async function updateMCPItemIn(
   return updated;
 }
 
-export async function isAdministratorIn(sql: DatabaseTransaction, userId: string) {
-  const [admin] = await drizzleTransaction(sql)
+export async function isAdministratorIn(db: DbExecutor, userId: string) {
+  const [admin] = await db
     .select({ userId: authUser.id })
     .from(authUser)
     .where(and(eq(authUser.id, userId), isNotNull(authUser.administratorSince)));
@@ -85,12 +80,12 @@ export async function isAdministratorIn(sql: DatabaseTransaction, userId: string
 }
 
 export const listVisibleLibraryItemsIn = (
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   kind: LibraryKind,
   userId: string,
   projectId?: string,
 ) =>
-  drizzleTransaction(sql)
+  db
     .select()
     .from(libraryItem)
     .where(
@@ -135,7 +130,7 @@ type UpsertRevisionParams = {
 };
 
 async function ensureLibraryItemIn(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   p: UpsertRevisionParams,
   isSkill: boolean,
 ): Promise<LibraryItemRow> {
@@ -171,11 +166,7 @@ async function ensureLibraryItemIn(
   return item;
 }
 
-export async function upsertLibraryCurrentRevisionIn(
-  sql: DatabaseTransaction,
-  p: UpsertRevisionParams,
-) {
-  const db = drizzleTransaction(sql);
+export async function upsertLibraryCurrentRevisionIn(db: DbExecutor, p: UpsertRevisionParams) {
   const isSkill = p.kind === "skill";
   const changedMsg = isSkill
     ? "This skill changed elsewhere. Reload before saving."
@@ -231,7 +222,7 @@ export async function upsertLibraryCurrentRevisionIn(
 }
 
 export async function saveLibraryChoiceIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   p: {
     kind: LibraryKind;
     libraryId: string;
@@ -248,7 +239,6 @@ export async function saveLibraryChoiceIn(
     notFoundMessage: string;
   },
 ) {
-  const db = drizzleTransaction(sql);
   const where = libraryItemWhere(p.kind, p.libraryId);
   const [locked] = await db.select().from(libraryItem).where(where);
   await p.beforeWrite?.(locked);

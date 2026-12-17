@@ -1,7 +1,7 @@
 import { and, sql as drizzleSQL, eq } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { modelSettings } from "#db/schema";
 import {
   approvedModelCatalogue,
@@ -30,8 +30,8 @@ const roleIdOf = (
   role: ModelRole,
 ) => (role === "planning" ? record.planningModelId : record.buildModelId);
 
-export async function codingReasoningIn(sql: DatabaseTransaction) {
-  const [stored] = await drizzleTransaction(sql)
+export async function codingReasoningIn(db: DbExecutor) {
+  const [stored] = await db
     .select({
       reasoning: drizzleSQL<
         string | null
@@ -62,7 +62,7 @@ export function modelEnvironment() {
 }
 
 async function upsertVersionedModelSettingsIn(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   params: {
     scopeType: "default" | "project" | "personal";
     scopeKey: string;
@@ -119,7 +119,7 @@ export function createModelSettingsController(
     build: { modelId: null, models: null, allowOverride: null },
   };
   const readScopeRow = async (
-    db: ReturnType<typeof drizzleTransaction>,
+    db: DbExecutor,
     scopeType: "default" | "project" | "personal",
     scopeKey: string,
   ) =>
@@ -130,10 +130,7 @@ export function createModelSettingsController(
         .where(and(eq(modelSettings.scopeType, scopeType), eq(modelSettings.scopeKey, scopeKey)))
     )[0];
 
-  async function get(
-    client: DatabaseTransaction | typeof database.client = database.client,
-  ): Promise<ModelSettingsView> {
-    const db = client === database.client ? database.db : drizzleTransaction(client);
+  async function get(db: DbExecutor = database.db): Promise<ModelSettingsView> {
     const connectionSettings = alias(modelSettings, "connection_settings");
     const [connections, catalogue, storedRow] = await Promise.all([
       db
@@ -215,15 +212,14 @@ export function createModelSettingsController(
   }
 
   async function inherited(
-    sql: DatabaseTransaction,
+    db: DbExecutor,
     projectID: string,
     userID: string,
     personalSelection = true,
   ): Promise<InheritedModelSettingsView> {
-    const canManageProject = await projectAuthorityIn(sql, userID, projectID);
-    const db = drizzleTransaction(sql);
+    const canManageProject = await projectAuthorityIn(db, userID, projectID);
     const [system, projectRow, personalRow] = await Promise.all([
-      get(sql),
+      get(db),
       readScopeRow(db, "project", projectID),
       personalSelection
         ? readScopeRow(db, "personal", personalScopeKey(projectID, userID))
@@ -264,14 +260,14 @@ export function createModelSettingsController(
   return {
     get,
     getInherited: (projectID: string, userID: string) =>
-      database.client.begin((sql) => inherited(sql, projectID, userID)),
+      database.db.transaction((tx) => inherited(tx, projectID, userID)),
     async resolve(
       role: ModelRole,
-      sql: DatabaseTransaction,
+      tx: DbExecutor,
       context: { projectID: string; userID: string; personal?: boolean },
     ) {
       const view = await inherited(
-        sql,
+        tx,
         context.projectID,
         context.userID,
         context.personal !== false,
@@ -286,9 +282,9 @@ export function createModelSettingsController(
     },
     setProject: (projectID: string, userID: string, value: ProjectModelSettings) => {
       const input = projectModelInput.parse(value);
-      return database.client.begin(async (sql) => {
-        await projectAuthorityIn(sql, userID, projectID, true);
-        const system = await get(sql);
+      return database.db.transaction(async (tx) => {
+        await projectAuthorityIn(tx, userID, projectID, true);
+        const system = await get(tx);
         for (const role of modelRoles) {
           const rule = input[role];
           const parent = system.rules[role];
@@ -313,7 +309,7 @@ export function createModelSettingsController(
               "The Project default must be an approved permitted model",
             );
         }
-        await upsertVersionedModelSettingsIn(drizzleTransaction(sql), {
+        await upsertVersionedModelSettingsIn(tx, {
           scopeType: "project",
           scopeKey: projectID,
           version: input.version,
@@ -321,13 +317,13 @@ export function createModelSettingsController(
           projectId: projectID,
           updatedBy: userID,
         });
-        return inherited(sql, projectID, userID);
+        return inherited(tx, projectID, userID);
       });
     },
     setPersonal: (projectID: string, userID: string, value: PersonalModelSettings) => {
       const input = personalModelInput.parse(value);
-      return database.client.begin(async (sql) => {
-        const current = await inherited(sql, projectID, userID);
+      return database.db.transaction(async (tx) => {
+        const current = await inherited(tx, projectID, userID);
         for (const role of modelRoles) {
           const id = roleIdOf(input, role);
           if (
@@ -339,7 +335,7 @@ export function createModelSettingsController(
               "Personal selection is locked or not approved by the current rules",
             );
         }
-        await upsertVersionedModelSettingsIn(drizzleTransaction(sql), {
+        await upsertVersionedModelSettingsIn(tx, {
           scopeType: "personal",
           scopeKey: personalScopeKey(projectID, userID),
           version: input.version,
@@ -347,13 +343,13 @@ export function createModelSettingsController(
           projectId: projectID,
           userId: userID,
         });
-        return inherited(sql, projectID, userID);
+        return inherited(tx, projectID, userID);
       });
     },
     set: (input: z.input<typeof modelDefaultsInput>, userID: string) =>
-      database.client.begin(async (sql) => {
-        await requireSystemManagerIn(sql, userID);
-        const current = await get(sql);
+      database.db.transaction(async (tx) => {
+        await requireSystemManagerIn(tx, userID);
+        const current = await get(tx);
         if (
           !current.models.includes(input.planningModelId) ||
           !current.models.includes(input.buildModelId)
@@ -371,7 +367,7 @@ export function createModelSettingsController(
               "System defaults must use approved permitted models",
             );
         }
-        await upsertVersionedModelSettingsIn(drizzleTransaction(sql), {
+        await upsertVersionedModelSettingsIn(tx, {
           scopeType: "default",
           scopeKey: DEFAULT_SCOPE_KEY,
           version: input.version,
@@ -382,7 +378,7 @@ export function createModelSettingsController(
           },
           updatedBy: userID,
         });
-        return get(sql);
+        return get(tx);
       }),
   };
 }

@@ -284,6 +284,10 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
       );
     if (/from\s+["']@ai-sdk\//.test(clean) || /import\s*\(\s*["']@ai-sdk\//.test(clean))
       violations.push(`@ai-sdk/* is forbidden in production code (use @opencode/ai): ${file}`);
+    if (/\bdrizzleTransaction\b|\bDatabaseTransaction\b/.test(clean))
+      violations.push(
+        `drizzleTransaction/DatabaseTransaction is forbidden (use db.transaction + DbExecutor): ${file}`,
+      );
     forUpdates +=
       clean.match(/FOR\s+(?:NO\s+KEY\s+)?UPDATE|\.for\(\s*"(?:no key )?update"/g)?.length ?? 0;
     forShares += clean.match(/FOR\s+(?:KEY\s+)?SHARE|\.for\(\s*"(?:key )?share"/g)?.length ?? 0;

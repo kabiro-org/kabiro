@@ -1,7 +1,7 @@
 import type { SessionLogOutput } from "@opencode/client";
 import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import { usageOperation } from "#db/schema";
 import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
@@ -26,7 +26,7 @@ export type UsageEntry = {
 };
 
 type Database = Pick<ReturnType<typeof createDatabase>, "db"> & {
-  client: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
+  client?: ReturnType<typeof createDatabase>["client"];
 };
 type UsageJournalState = { seenEvents: Map<string, Set<string>>; cursors: Map<string, number> };
 

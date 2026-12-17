@@ -1,12 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  isUniqueViolation,
-} from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { monitoringHook, monitoringIncident, project, projectAgentRun } from "#db/schema";
 import {
@@ -35,7 +30,7 @@ import { type MonitoringSignal, monitoringDigest } from "./payload";
 import { createMonitoringRateLimiter, type MonitoringRateLimiter } from "./rate-limit";
 
 type MonitoringDatabase = ReturnType<typeof createDatabase>;
-type DrizzleTx = ReturnType<typeof drizzleTransaction>;
+type DrizzleTx = DbExecutor;
 
 export type MonitoringControllerOptions = { rateLimiter?: MonitoringRateLimiter };
 export type AuthenticatedHookPreview = {
@@ -320,8 +315,8 @@ export function createMonitoringController(
   options?: MonitoringControllerOptions,
 ) {
   const rateLimiter = options?.rateLimiter ?? createMonitoringRateLimiter();
-  const authorityIn = (sql: DatabaseTransaction, incidentId: string) =>
-    monitoringAuthorityIn(database, sql, incidentId);
+  const authorityIn = (db: DbExecutor, incidentId: string) =>
+    monitoringAuthorityIn(database, db, incidentId);
   const hookKey = (id: string, commandId: string) =>
     createHmac("sha256", signingKey)
       .update(`kabiro-monitoring-key-v1:${id}:${commandId}`)
@@ -349,7 +344,7 @@ export function createMonitoringController(
 
   return {
     authorityIn,
-    authorize: (incidentId: string) => database.client.begin((sql) => authorityIn(sql, incidentId)),
+    authorize: (incidentId: string) => database.db.transaction((tx) => authorityIn(tx, incidentId)),
     authenticate,
     resetRateLimit: (hookId?: string) => rateLimiter.reset(hookId),
 
@@ -414,9 +409,8 @@ export function createMonitoringController(
 
     async save(projectId: string, userId: string, value: z.input<typeof monitoringSave>) {
       const input = monitoringSave.parse(value);
-      return database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        await manageMonitoringIn(sql, userId, projectId);
+      return database.db.transaction(async (db) => {
+        await manageMonitoringIn(db, userId, projectId);
         const [old] = await db
           .select({ projectId: monitoringHook.projectId, version: monitoringHook.version })
           .from(monitoringHook)
@@ -429,7 +423,7 @@ export function createMonitoringController(
         }
         const assignments = await inputAssignmentsIn(
           database,
-          sql,
+          db,
           input.connectionIds,
           projectId,
           userId,
@@ -450,7 +444,7 @@ export function createMonitoringController(
           },
         });
         await notifyInvalidation(
-          sql,
+          db,
           monitoringScopes(projectId, ["inbox", "agents", "system", "inputs"]),
         );
         return { url: old ? null : hookUrl(input.id, input.commandId) };
@@ -465,9 +459,8 @@ export function createMonitoringController(
       value: z.input<typeof monitoringChange>,
     ) {
       const input = monitoringChange.parse(value);
-      return database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        await projectAuthorityIn(sql, userId, projectId, true);
+      return database.db.transaction(async (db) => {
+        await projectAuthorityIn(db, userId, projectId, true);
         const [updated] = await db
           .update(monitoringHook)
           .set({
@@ -494,7 +487,7 @@ export function createMonitoringController(
           throw new CommandError("conflict", "Webhook changed. Reload before changing it");
         }
         await notifyInvalidation(
-          sql,
+          db,
           monitoringScopes(projectId, ["inbox", "agents", "system", "inputs"]),
         );
         return { url: action === "rotate" ? hookUrl(id, input.commandId) : null };
@@ -513,8 +506,7 @@ export function createMonitoringController(
       if (!rateLimiter.consume(id)) {
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
       }
-      const result = await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
+      const result = await database.db.transaction(async (db) => {
         const hook = await loadAuthenticatedHookIn(db, id, presented);
         const counts = await ingestIncidentSignals(db, hook, id, payloadDigest, signals, true);
         return { projectId: hook.projectId, limited: false, ...counts };
@@ -541,8 +533,7 @@ export function createMonitoringController(
         };
       }
       const parsed = parseOtlpTraces(rawPayload, { capturePayloads: preview.captureOtelPayloads });
-      const outcome = await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
+      const outcome = await database.db.transaction(async (db) => {
         const hook = await loadAuthenticatedHookIn(db, id, presented);
         const incidentCounts = await ingestIncidentSignals(
           db,

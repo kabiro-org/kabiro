@@ -1,5 +1,4 @@
 import { and, eq, sql as expression, inArray } from "drizzle-orm";
-import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { candidateReview, change } from "#db/schema";
 import { candidateReviewResultInput } from "#domain/review";
@@ -155,9 +154,8 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         turnID,
         "completed",
         bounded(summary, 2_000),
-        async (sql) => {
-          const db = drizzleTransaction(sql);
-          await db
+        async (tx) => {
+          await tx
             .update(candidateReview)
             .set({ state: result?.verdict ?? "incomplete", completedAt: expression`now()` })
             .where(
@@ -167,7 +165,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
                 inArray(candidateReview.state, ["pending", "running"]),
               ),
             );
-          await db
+          await tx
             .update(change)
             .set({
               sessionState: "committed",
@@ -175,7 +173,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
               sessionUpdatedAt: expression`now()`,
             })
             .where(workingWhere(changeID, turnID, activeInboxID));
-          await notifyChangeById(sql, changeID);
+          await notifyChangeById(tx, changeID);
         },
       );
       if (!settled)
@@ -185,8 +183,8 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         turnID,
         "completed",
         "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.",
-        async (sql) => {
-          const [accepted] = await drizzleTransaction(sql)
+        async (tx) => {
+          const [accepted] = await tx
             .update(change)
             .set({
               sessionState: "waiting",
@@ -198,8 +196,8 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           if (!accepted) {
             throw new CommandError("conflict", "Build outcome no longer owns this session");
           }
-          await candidates.assertCommitAuthority(sql, turnID);
-          await notifyChangeById(sql, changeID);
+          await candidates.assertCommitAuthority(tx, turnID);
+          await notifyChangeById(tx, changeID);
         },
       );
       if (!settled) {

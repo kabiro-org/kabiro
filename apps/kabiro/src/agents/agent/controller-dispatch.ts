@@ -11,7 +11,6 @@ import {
   notExists,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { drizzleTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
 import { candidateReviewPermissions } from "#domain/review";
@@ -234,9 +233,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     attemptID: string,
     isReview: boolean,
   ): Promise<boolean> {
-    return database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const [active] = await db
+    return database.db.transaction(async (tx) => {
+      const [active] = await tx
         .update(agentTurn)
         .set({
           codingRuntimeAttemptId: expression`CASE WHEN ${agentTurn.codingPromptId} IS NOT NULL AND ${agentTurn.codingRuntimeAttemptId} IS NULL THEN ${attemptID}::uuid ELSE ${agentTurn.codingRuntimeAttemptId} END`,
@@ -245,7 +243,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         .returning({ id: agentTurn.id });
       if (!active) return false;
       const implSessionID = isReview ? null : ctx.intent.sessionID;
-      await db
+      await tx
         .update(changeTable)
         .set({
           sessionRuntimeAttemptId: attemptID,
@@ -266,7 +264,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           )`,
         })
         .where(eq(changeTable.id, ctx.changeID));
-      await notifyChangeById(sql, ctx.changeID);
+      await notifyChangeById(tx, ctx.changeID);
       return true;
     });
   }
@@ -476,9 +474,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     });
     flags.promptSubmitted = true;
     await promptRecordedOpenCodeInput(client, intent, true);
-    const running = await turns.markRunning(turnID, async (sql) => {
-      const db = drizzleTransaction(sql);
-      const [row] = await db
+    const running = await turns.markRunning(turnID, async (tx) => {
+      const [row] = await tx
         .update(changeTable)
         .set(workingChangeSet(intent.promptID))
         .where(
@@ -493,7 +490,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         throw new CommandError("conflict", "Build ownership changed before recording dispatch");
       }
       if (reviewAuthority?.reviewId) {
-        await db
+        await tx
           .update(candidateReview)
           .set({ state: "running" })
           .where(
@@ -504,7 +501,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
             ),
           );
       }
-      await notifyChangeById(sql, changeID);
+      await notifyChangeById(tx, changeID);
     });
     if (!running) {
       throw new CommandError("conflict", "Build authority changed after prompt acceptance");
@@ -808,7 +805,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
 
     async dispatchReadyPending(): Promise<boolean> {
       if (activity.isClosed()) return false;
-      const pending = await database.client<Array<{ id: string }>>`
+      const pending = await database.db.execute<{ id: string }>(expression`
         SELECT turn.id FROM kabiro.agent_turn turn
         LEFT JOIN kabiro.runtime_attempt attempt ON attempt.id=turn.coding_runtime_attempt_id
         WHERE turn.state='pending' AND turn.coding_prompt_id IS NOT NULL AND (
@@ -819,7 +816,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
               AND prepared.change_id=change.id AND prepared.project_id=change.project_id
             WHERE change.id=turn.change_id AND prepared.state IN ('ready','paused','stopped')
           )))
-        ORDER BY turn.created_at LIMIT 16`;
+        ORDER BY turn.created_at LIMIT 16`);
       for (const turn of pending) activity.run(execute(turn.id));
       return pending.length > 0;
     },

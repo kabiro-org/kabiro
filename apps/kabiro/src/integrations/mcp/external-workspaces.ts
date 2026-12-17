@@ -1,6 +1,5 @@
 import { and, desc, eq, isNull, ne, sql as query } from "drizzle-orm";
 import { z } from "zod";
-import { drizzleTransaction } from "#db/client";
 import { change, developmentWorkspace, reviewFeedback, runtimeAttempt, ticket } from "#db/schema";
 import {
   DEFAULT_NATIVE_WORKSPACE_FOLDER,
@@ -54,7 +53,7 @@ export function registerWorkspaceControlTools(
   lifecycle: ReturnType<typeof createWorkspaceLifecycle>,
 ) {
   const { database, kabiroOrigin, runtimeHub } = services;
-  const db = () => drizzleTransaction(database.client);
+  const db = () => database.db;
   const latestAttempt = (workspaceID: string) =>
     db()
       .select({ id: runtimeAttempt.id, meta: runtimeAttempt.meta })
@@ -84,8 +83,8 @@ export function registerWorkspaceControlTools(
   };
 
   const getSsh = async (userID: string, workspaceID: string) => {
-    const access = await database.client.begin((sql) =>
-      workspaceAuthorityIn(sql, workspaceID, userID),
+    const access = await database.db.transaction((tx) =>
+      workspaceAuthorityIn(tx, workspaceID, userID),
     );
     const [attempt] = await latestAttempt(workspaceID);
     const intent =
@@ -150,7 +149,7 @@ export function registerWorkspaceControlTools(
     async (input, call) => {
       if (input.action === "list") {
         const projectID = requireArg(input.projectID, "projectID is required");
-        await projectDevelopmentAuthorityIn(database.client, call.userID, projectID);
+        await projectDevelopmentAuthorityIn(database.db, call.userID, projectID);
         const rows = await db()
           .select({
             changeID: change.id,

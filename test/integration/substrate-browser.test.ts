@@ -130,7 +130,7 @@ run(
   "native Browser provisions once, inspects App, tracks compute, and cleans up on closeTurn",
   async (f) => {
     expect(f.calls).toEqual([]);
-    const before = await computeAllocationIn(f.sql, f.projectID);
+    const before = await computeAllocationIn(f.database.db, f.projectID);
     expect((await f.open()).structuredContent?.headCommit).toBe("a".repeat(40));
     expect(f.calls.filter((c) => c.method.startsWith("Create")).map((c) => c.method)).toEqual([
       "CreateActorTemplate",
@@ -142,7 +142,7 @@ run(
     WHERE runtime_attempt_id=${f.attemptID} AND id=${f.grant.sessionID}`;
     expect(binding?.actor_uid).toBe(f.actor()?.metadata.uid);
     expect(binding?.template_uid).toBe(f.template()?.metadata.uid);
-    expect(await computeAllocationIn(f.sql, f.projectID)).toEqual({
+    expect(await computeAllocationIn(f.database.db, f.projectID)).toEqual({
       sandboxes: before.sandboxes + 1,
       cpuMilli: before.cpuMilli + 1000,
       memoryMiB: before.memoryMiB + 1024,
@@ -154,7 +154,7 @@ run(
       "DeleteActor",
       "DeleteActorTemplate",
     ]);
-    expect(await computeAllocationIn(f.sql, f.projectID)).toEqual(before);
+    expect(await computeAllocationIn(f.database.db, f.projectID)).toEqual(before);
   },
 );
 
@@ -230,7 +230,7 @@ run("Stop during template creation aborts Actor dispatch and cleans up the templ
 run(
   "Preview Desktop uses deterministic actor name, reconciles after restart, and rolls back failed starts",
   async (f) => {
-    const alloc = () => f.sql.begin((tx) => computeAllocationIn(tx, f.projectID));
+    const alloc = () => f.database.db.transaction((tx) => computeAllocationIn(tx, f.projectID));
     const baseline = await alloc();
     const sessionId = await f.native.ensurePreviewDesktop(f.attemptID, f.userID);
     expect(sessionId).toBeTruthy();

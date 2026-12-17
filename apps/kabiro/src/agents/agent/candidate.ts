@@ -1,4 +1,5 @@
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import { sql as expression, type SQL } from "drizzle-orm";
+import type { createDatabase } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { lockChangeIn } from "../../platform/access/workspace";
 
@@ -10,12 +11,12 @@ export async function publishWorkspaceCandidate(
   database: ReturnType<typeof createDatabase>,
   changeID: string,
 ) {
-  await database.client.begin(async (sql) => {
-    const locked = await lockChangeIn(sql, changeID);
+  await database.db.transaction(async (tx) => {
+    const locked = await lockChangeIn(tx, changeID);
     if (!locked.available) return;
     // The exact human receipt authorizes checks, not another Coding turn.
     // A delayed acknowledgement cannot reopen a newer Stop or Session.
-    const updated = await sql<{ id: string }[]>`UPDATE kabiro.change session
+    const updated = await tx.execute<{ id: string }>(expression`UPDATE kabiro.change session
       SET session_state='committed',
         meta=session.meta || jsonb_build_object('sessionLastError', NULL::text),
         session_updated_at=now()
@@ -34,17 +35,18 @@ export async function publishWorkspaceCandidate(
         )
         AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE change_id=session.id
           AND state IN ('pending','dispatching','running'))
-      RETURNING session.id`;
-    if (updated.length > 0) await notifyChangeById(sql, changeID);
+      RETURNING session.id`);
+    if (updated.length > 0) await notifyChangeById(tx, changeID);
   });
 }
 
 // Correlated predicate for Delivery's change alias.
 // Human submission is an explicit receipt, not completion of historical Coding.
-export function submittedCandidate(
-  sql: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
-) {
-  return sql`(
+export function submittedCandidate(): SQL;
+export function submittedCandidate<T>(tag: (strings: TemplateStringsArray) => T): T;
+export function submittedCandidate<T>(tag?: (strings: TemplateStringsArray) => T) {
+  const apply = tag ?? expression;
+  return apply`(
     change.head_sha IS NOT NULL
     AND change.failure IS NULL
     AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=change.id

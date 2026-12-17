@@ -1,4 +1,5 @@
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import { sql as expression, type SQL } from "drizzle-orm";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
@@ -59,7 +60,6 @@ export {
   substrateWorkspaceConfiguration,
 };
 
-type SubstrateSQL = SubstrateDatabase["client"] | DatabaseTransaction;
 type OwnerScope = "workspace" | "isolated" | "verification";
 type ProvisionIntentBase = {
   configuration: SubstrateWorkspaceConfiguration;
@@ -152,24 +152,22 @@ export function createSubstrateOwner<
   const meta = SCOPE_META[scope];
 
   const hydrate = async (
-    sql: SubstrateSQL,
-    where: ReturnType<SubstrateSQL>,
+    db: DbExecutor,
+    where: SQL,
   ): Promise<SavedProvisionRow<Intent> | undefined> => {
-    const [raw] = await sql<
-      {
-        id: string;
-        ownerId: string | null;
-        kind: string | null;
-        projectId: string;
-        generation: number;
-        state: string;
-        actorUid: string | null;
-        intent: Intent | null;
-      }[]
-    >`SELECT id, COALESCE(workspace_id, verification_id, isolated_owner_id) AS "ownerId",
+    const [raw] = await db.execute<{
+      id: string;
+      ownerId: string | null;
+      kind: string | null;
+      projectId: string;
+      generation: number;
+      state: string;
+      actorUid: string | null;
+      intent: Intent | null;
+    }>(expression`SELECT id, COALESCE(workspace_id, verification_id, isolated_owner_id) AS "ownerId",
         isolated_kind AS kind, project_id AS "projectId", generation::int AS generation,
         state, actor_uid AS "actorUid", provision_intent AS intent
-      FROM kabiro.runtime_attempt WHERE provision_intent IS NOT NULL AND ${where}`;
+      FROM kabiro.runtime_attempt WHERE provision_intent IS NOT NULL AND ${where}`);
     if (!raw?.ownerId || !raw.intent) return undefined;
     return {
       ownerId: raw.ownerId,
@@ -184,8 +182,8 @@ export function createSubstrateOwner<
     };
   };
 
-  const loadBy = async (where: ReturnType<SubstrateSQL>, sql: SubstrateSQL = database.client) => {
-    const row = await hydrate(sql, where);
+  const loadBy = async (where: SQL, db: DbExecutor = database.db) => {
+    const row = await hydrate(db, where);
     if (!row) throw new Error(meta.savedError);
     return row;
   };
@@ -218,34 +216,35 @@ export function createSubstrateOwner<
     );
   };
 
-  const forAttempt = async (attemptID: string, sql: SubstrateSQL = database.client) => {
+  const forAttempt = async (attemptID: string, db: DbExecutor = database.db) => {
     const scopeSQL =
       scope === "workspace"
-        ? sql`workspace_id IS NOT NULL`
+        ? expression`workspace_id IS NOT NULL`
         : scope === "verification"
-          ? sql`isolated_kind='verification' AND verification_id IS NOT NULL AND workspace_id IS NULL`
-          : sql`workspace_id IS NULL AND change_id IS NULL AND isolated_kind IN ('staging','publication')`;
+          ? expression`isolated_kind='verification' AND verification_id IS NOT NULL AND workspace_id IS NULL`
+          : expression`workspace_id IS NULL AND change_id IS NULL AND isolated_kind IN ('staging','publication')`;
     const row = await hydrate(
-      sql,
-      sql`id=${attemptID} AND project_id=${config.projectID} AND ${scopeSQL}`,
+      db,
+      expression`id=${attemptID} AND project_id=${config.projectID} AND ${scopeSQL}`,
     );
     return row ? execution(row) : undefined;
   };
 
   const recover = async () => {
-    const sql = database.client;
     const filter =
       scope === "workspace"
-        ? sql`workspace_id IS NOT NULL AND atespace IS NOT NULL AND deleted_at IS NULL
+        ? expression`workspace_id IS NOT NULL AND atespace IS NOT NULL AND deleted_at IS NULL
             AND (state NOT IN ('stopped','failed') OR (state='failed' AND ready_at IS NULL AND failure IS NOT NULL))
             ORDER BY created_at, id`
         : scope === "verification"
-          ? sql`isolated_kind='verification' AND state IN ('starting','ready')`
-          : sql`atespace IS NOT NULL AND deleted_at IS NULL
+          ? expression`isolated_kind='verification' AND state IN ('starting','ready')`
+          : expression`atespace IS NOT NULL AND deleted_at IS NULL
               AND isolated_kind IN ('staging','publication') AND state IN ('starting','ready')`;
-    const rows = await sql<{ id: string; state: string; actorUid: string | null }[]>`
+    const rows = await database.db.execute<{ id: string; state: string; actorUid: string | null }>(
+      expression`
       SELECT id, state, actor_uid AS "actorUid" FROM kabiro.runtime_attempt
-      WHERE project_id=${config.projectID} AND provision_intent IS NOT NULL AND ${filter}`;
+      WHERE project_id=${config.projectID} AND provision_intent IS NOT NULL AND ${filter}`,
+    );
     await runBounded(rows, 8, async (row) => {
       try {
         const rt = await forAttempt(row.id);
@@ -279,7 +278,7 @@ type WorkspaceRecord = {
   branch: string;
   kind: "personal" | "ticket";
 };
-type RecordStart = (sql: DatabaseTransaction, workspaceID: string) => Promise<void>;
+type RecordStart = (tx: DbExecutor, workspaceID: string) => Promise<void>;
 
 async function resolveWorkspaceTarget(
   database: ReturnType<typeof createDatabase>,
@@ -294,8 +293,8 @@ async function resolveWorkspaceTarget(
       : personalWorkspaceIdentity(projectID, userID).workspaceID;
   if (changeID)
     throw new CommandError("conflict", "Ticket Workspace selection is fixed by its Change");
-  const sel = await database.client.begin((sql) =>
-    workspaceWriteAuthorityIn(sql, selectedWorkspaceID, userID),
+  const sel = await database.db.transaction((tx) =>
+    workspaceWriteAuthorityIn(tx, selectedWorkspaceID, userID),
   );
   if (sel.kind !== "personal" || sel.projectID !== projectID || !sel.ownerID)
     throw new CommandError("not-found", "Personal Workspace not found");
@@ -340,11 +339,11 @@ export function createSubstrateWorkspaces(
   });
 
   const { config, editor, owner } = runtime;
-  const saved = (workspaceID: string, generation: number, sql: SubstrateSQL = database.client) =>
-    runtime.loadBy(sql`workspace_id=${workspaceID} AND generation=${generation}`, sql);
+  const saved = (workspaceID: string, generation: number, db: DbExecutor = database.db) =>
+    runtime.loadBy(expression`workspace_id=${workspaceID} AND generation=${generation}`, db);
 
   async function resolveStartupConfig(
-    sql: typeof database.client,
+    db: DbExecutor,
     workspace: WorkspaceRecord | undefined,
     prior: SavedProvisionRow<WorkspaceIntent> | undefined,
     workspaceID: string,
@@ -375,11 +374,11 @@ export function createSubstrateWorkspaces(
           ? await readConfiguration(repository, latestRev, actorTemplatePath).catch(() => null)
           : null;
       if (latestRev && latestCfg?.actorTemplate) {
-        const [updated] = await sql<{ id: string }[]>`
+        const [updated] = await db.execute<{ id: string }>(expression`
           UPDATE kabiro.development_workspace SET source_revision=${latestRev}, updated_at=now()
           WHERE id=${workspaceID} AND kind='personal' AND change_id IS NULL AND source_revision=${revision}
             AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID})
-          RETURNING id`;
+          RETURNING id`);
         if (updated) [revision, startup] = [latestRev, latestCfg];
       }
     }
@@ -397,7 +396,7 @@ export function createSubstrateWorkspaces(
   }
 
   async function resolveGeneration(
-    sql: typeof database.client,
+    db: DbExecutor,
     workspaceID: string,
     userID: string,
     changeID: string | undefined,
@@ -405,24 +404,22 @@ export function createSubstrateWorkspaces(
     sourceOnly: boolean,
   ) {
     const [[latest], projectPolicy, [workspace]] = await Promise.all([
-      sql<
-        {
-          generation: number;
-          state: string;
-          readyAt: Date | null;
-          actorUID: string | null;
-          deletedAt: Date | null;
-          intent: WorkspaceIntent;
-        }[]
-      >`SELECT generation::int AS generation, state, ready_at AS "readyAt", actor_uid AS "actorUID",
+      db.execute<{
+        generation: number;
+        state: string;
+        readyAt: Date | null;
+        actorUID: string | null;
+        deletedAt: Date | null;
+        intent: WorkspaceIntent;
+      }>(expression`SELECT generation::int AS generation, state, ready_at AS "readyAt", actor_uid AS "actorUID",
           deleted_at AS "deletedAt", provision_intent AS intent
         FROM kabiro.runtime_attempt
         WHERE workspace_id=${workspaceID} AND provision_intent IS NOT NULL
-        ORDER BY generation DESC LIMIT 1`,
-      policyIn(sql, config.projectID),
-      sql<WorkspaceRecord[]>`
+        ORDER BY generation DESC LIMIT 1`),
+      policyIn(db, config.projectID),
+      db.execute<WorkspaceRecord>(expression`
         SELECT owner_user_id AS owner, change_id AS "changeID", source_branch AS branch, kind
-        FROM kabiro.development_workspace WHERE id=${workspaceID}`,
+        FROM kabiro.development_workspace WHERE id=${workspaceID}`),
     ]);
     const projectID = latest
       ? retainedSubstrateConfiguration(config, latest.intent.configuration).projectID
@@ -432,7 +429,7 @@ export function createSubstrateWorkspaces(
 
     let startRecorded = false;
     let grant: PreauthorizedSubstrateGrant | undefined;
-    await sql.begin(async (tx) => {
+    await database.db.transaction(async (tx) => {
       if (workspace) {
         const ws = await substrateWorkspaceGrantIn(tx, workspaceID, userID, sourceOnly);
         if (ws.projectID !== projectID)
@@ -462,7 +459,7 @@ export function createSubstrateWorkspaces(
     if (latest && (replaceableFailed || latest.state === "stopped")) {
       if (replaceableFailed)
         await trackNativeOperation(
-          runtime.execution(await saved(workspaceID, generation, sql)).stopUnlocked(sql),
+          runtime.execution(await saved(workspaceID, generation, db)).stopUnlocked(db),
         );
       generation++;
       priorLatest = undefined;
@@ -473,11 +470,9 @@ export function createSubstrateWorkspaces(
       : applyProjectExecutionPolicy(config, projectPolicy.effective, {
           applyTier: true,
           oomStepFrom:
-            generation > 1
-              ? await previousCrashedOomResources(sql, workspaceID, "workspace")
-              : null,
+            generation > 1 ? await previousCrashedOomResources(db, workspaceID, "workspace") : null,
         });
-    const prior = priorLatest ? await saved(workspaceID, generation, sql) : undefined;
+    const prior = priorLatest ? await saved(workspaceID, generation, db) : undefined;
     return {
       generation,
       attemptID: runtimeIdentity(workspaceID, generation).attemptID,
@@ -490,7 +485,7 @@ export function createSubstrateWorkspaces(
   }
 
   async function loadWorkspaceContext(
-    sql: typeof database.client,
+    db: DbExecutor,
     projectID: string,
     workspaceID: string,
     changeID: string | undefined,
@@ -499,20 +494,20 @@ export function createSubstrateWorkspaces(
   ) {
     const [[ticket], [proj], workspaceRevision, environment] = await Promise.all([
       changeID
-        ? sql<{ id: string; revision: string; branch: string }[]>`
+        ? db.execute<{ id: string; revision: string; branch: string }>(expression`
             SELECT c.ticket_id AS id, COALESCE(c.head_sha, c.base_sha) AS revision, c.branch_name AS branch
             FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
             WHERE c.id=${changeID} AND c.project_id=${projectID}
               AND (c.state IN ('active','failed') OR (c.state='starting' AND c.runtime_attempt_id IS NOT NULL))
-              AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL`
+              AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL`)
         : Promise.resolve([]),
-      sql<{ repository: string; branch: string; actorTemplatePath: string }[]>`
+      db.execute<{ repository: string; branch: string; actorTemplatePath: string }>(expression`
         SELECT repository_url AS repository, default_branch AS branch, actor_template_path AS "actorTemplatePath"
-        FROM kabiro.project WHERE id=${projectID}`,
-      hasWorkspace ? substrateWorkspaceRevisionIn(sql, workspaceID) : Promise.resolve(null),
+        FROM kabiro.project WHERE id=${projectID}`),
+      hasWorkspace ? substrateWorkspaceRevisionIn(db, workspaceID) : Promise.resolve(null),
       priorEnv
         ? Promise.resolve(priorEnv)
-        : readProjectEnvironmentIn(sql, projectID, "development").then(
+        : readProjectEnvironmentIn(db, projectID, "development").then(
             (env) => env ?? { version: 0, secretKey: null },
           ),
     ]);
@@ -523,7 +518,7 @@ export function createSubstrateWorkspaces(
   }
 
   async function provisionWorkspace(
-    sql: typeof database.client,
+    db: DbExecutor,
     workspaceID: string,
     userID: string,
     changeID: string | undefined,
@@ -535,7 +530,7 @@ export function createSubstrateWorkspaces(
       resolved;
     const atespace = projectAtespaceName(selectedConfig.projectID);
     const { ticket, proj, workspaceRevision, environment } = await loadWorkspaceContext(
-      sql,
+      db,
       selectedConfig.projectID,
       workspaceID,
       changeID,
@@ -546,7 +541,7 @@ export function createSubstrateWorkspaces(
     const branch = workspace?.branch ?? ticket?.branch ?? proj.branch;
     const actorTemplatePath = prior?.intent.actorTemplatePath ?? proj.actorTemplatePath;
     const startup = await resolveStartupConfig(
-      sql,
+      db,
       workspace,
       prior,
       workspaceID,
@@ -607,21 +602,21 @@ export function createSubstrateWorkspaces(
           revision: startup.revision,
         };
 
-    const ensureWorkspaceInTx = async (tx: DatabaseTransaction) => {
+    const ensureWorkspaceInTx = async (tx: DbExecutor) => {
       if (!workspace) {
-        await tx`
+        await tx.execute(expression`
           INSERT INTO kabiro.development_workspace(
             id, project_id, kind, ticket_id, change_id, owner_user_id, source_branch, source_revision, created_by)
           VALUES(
             ${workspaceID}, ${selectedConfig.projectID}, ${isTicket ? "ticket" : "personal"},
             ${isTicket ? (ticket?.id ?? null) : null}, ${isTicket ? (changeID ?? null) : null},
             ${isTicket ? null : userID}, ${branch}, ${startup.revision}, ${userID})
-          ON CONFLICT DO NOTHING`;
+          ON CONFLICT DO NOTHING`);
       }
       if (!grant) await substrateWorkspaceGrantIn(tx, workspaceID, userID, sourceOnly);
     };
 
-    return runtime.execution(row).startUnlocked(sql, userID, sourceOnly, preGrant, {
+    return runtime.execution(row).startUnlocked(db, userID, sourceOnly, preGrant, {
       provisionIntent: intent,
       beforeInsertInTx: ensureWorkspaceInTx,
       afterInsertInTx: async (tx) => {
@@ -660,9 +655,9 @@ export function createSubstrateWorkspaces(
         selectedWorkspaceID,
       );
       return withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
-        const sql = database.client;
+        const db = database.db;
         const resolved = await resolveGeneration(
-          sql,
+          db,
           workspaceID,
           userID,
           changeID,
@@ -672,9 +667,9 @@ export function createSubstrateWorkspaces(
         if (resolved.prior && resolved.prior.actorUid !== null)
           return runtime
             .execution(resolved.prior)
-            .startUnlocked(sql, userID, sourceOnly, resolved.grant);
+            .startUnlocked(db, userID, sourceOnly, resolved.grant);
         return provisionWorkspace(
-          sql,
+          db,
           workspaceID,
           userID,
           changeID,

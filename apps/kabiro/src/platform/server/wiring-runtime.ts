@@ -227,12 +227,11 @@ export async function wireRuntime({
       !z.uuid().safeParse(attemptID).success
     )
       return;
-    void notifyPersonalWorkspaceInvalidation(database.client, { attemptId: attemptID }).catch(
-      (cause) =>
-        logFailure("Runtime connectivity SSE invalidation failed", cause, {
-          component: "runtime-hub",
-          attemptId: attemptID,
-        }),
+    void notifyPersonalWorkspaceInvalidation(database.db, { attemptId: attemptID }).catch((cause) =>
+      logFailure("Runtime connectivity SSE invalidation failed", cause, {
+        component: "runtime-hub",
+        attemptId: attemptID,
+      }),
     );
   });
 

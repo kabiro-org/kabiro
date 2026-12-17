@@ -479,8 +479,8 @@ export async function admitTestTurn(
       import("../../apps/kabiro/src/agents/conversations/store"),
     ]);
   const ticketId = opts.ticketId ?? null;
-  const conversation = await db.client.begin((sql) =>
-    ensureConversationIn(sql, opts.projectId, ticketId ?? undefined, opts.userId),
+  const conversation = await db.db.transaction((tx) =>
+    ensureConversationIn(tx, opts.projectId, ticketId ?? undefined, opts.userId),
   );
   const command = {
     kind: "project-message" as const,

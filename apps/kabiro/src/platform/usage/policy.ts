@@ -1,5 +1,5 @@
 import { and, eq, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
 import {
   installationSetting,
@@ -29,7 +29,8 @@ type GlobalExecutionPolicyPayload = {
   updatedBy: string;
   updatedAt: string;
 };
-type UsageSQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
+type UsageSQL = DbExecutor;
+const asUsageDb = (target: UsageSQL): DbExecutor => target;
 export type ComputeResources = { cpuMilli: number; memoryMiB: number };
 export type ComputeAllocation = ComputeResources & { sandboxes: number };
 
@@ -52,7 +53,7 @@ async function authorizeUsageScopeIn(
 }
 
 export async function policyIn(sql: UsageSQL, projectID: string | null) {
-  const db = drizzleTransaction(sql);
+  const db = asUsageDb(sql);
   const [[kabiroRow], [projectRow]] = await Promise.all([
     db
       .select({ payload: installationSetting.payload })
@@ -82,16 +83,14 @@ export async function computeScopedAllocationsIn(
   sql: UsageSQL,
   projectID: string | null,
 ): Promise<{ kabiro: ComputeAllocation; project: ComputeAllocation }> {
-  const [row] = await sql<
-    Array<{
-      kabiroSandboxes: number;
-      kabiroCpuMilli: number;
-      kabiroMemoryMiB: number;
-      projectSandboxes: number;
-      projectCpuMilli: number;
-      projectMemoryMiB: number;
-    }>
-  >`
+  const [row] = await asUsageDb(sql).execute<{
+    kabiroSandboxes: number;
+    kabiroCpuMilli: number;
+    kabiroMemoryMiB: number;
+    projectSandboxes: number;
+    projectCpuMilli: number;
+    projectMemoryMiB: number;
+  }>(query`
     WITH allocations AS (
       SELECT attempt.project_id,
         coalesce((attempt.meta#>>'{bindingIntent,resources,cpuMilli}')::int,1500) AS cpu,
@@ -121,7 +120,7 @@ export async function computeScopedAllocationsIn(
       count(*) FILTER (WHERE project_id=${projectID}::uuid)::int AS "projectSandboxes",
       coalesce(sum(cpu) FILTER (WHERE project_id=${projectID}::uuid),0)::int AS "projectCpuMilli",
       coalesce(sum(memory) FILTER (WHERE project_id=${projectID}::uuid),0)::int AS "projectMemoryMiB"
-    FROM allocations`;
+    FROM allocations`);
   if (!row) throw new Error("Compute allocation is unavailable");
   return {
     kabiro: {
@@ -143,7 +142,7 @@ export const computeAllocationIn = async (sql: UsageSQL, projectID: string | nul
 };
 
 async function persistExecutionPolicyIn(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   input: {
     projectID: string | null;
     actorID: string;
@@ -202,13 +201,13 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
     month?: string,
   ): Promise<UsageSettingsView> =>
     readUsageSettingsView({
-      client: database.client,
+      db: database.db,
       actorID,
       projectID,
       rights,
       policy,
       month,
-      allocation: await computeAllocationIn(database.client, projectID),
+      allocation: await computeAllocationIn(database.db, projectID),
     });
 
   return {
@@ -219,17 +218,16 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
     ): Promise<UsageSettingsView> {
       const normalizedMonth = month ? usageMonth.parse(month) : undefined;
       const [rights, policy] = await Promise.all([
-        authorizeUsageScopeIn(database.client, actorID, projectID),
-        policyIn(database.client, projectID),
+        authorizeUsageScopeIn(database.db, actorID, projectID),
+        policyIn(database.db, projectID),
       ]);
       return readView(actorID, projectID, rights, policy, normalizedMonth);
     },
     async set(actorID: string, projectID: string | null, raw: unknown): Promise<UsageSettingsView> {
       const input = executionPolicyCommand.parse(raw);
-      const saved = await database.client.begin(async (sql) => {
-        const rights = await authorizeUsageScopeIn(sql, actorID, projectID, true);
-        const db = drizzleTransaction(sql);
-        const current = await policyIn(sql, projectID);
+      const saved = await database.db.transaction(async (db) => {
+        const rights = await authorizeUsageScopeIn(db, actorID, projectID, true);
+        const current = await policyIn(db, projectID);
         if (current.version !== input.version)
           throw new CommandError("conflict", "Usage settings changed; reload before saving");
         if (
@@ -251,7 +249,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
           { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "usage" },
           ...(projectID ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }] : []),
         ]);
-        return { rights, policy: await policyIn(sql, projectID) };
+        return { rights, policy: await policyIn(db, projectID) };
       });
       return readView(actorID, projectID, saved.rights, saved.policy);
     },

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { sql as expression } from "drizzle-orm";
 import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
@@ -169,10 +170,14 @@ test(
         await archives.savePending();
         expect(listCalls).toBe(1);
 
-        const conversationID = await f.database.client.begin(async (sql) => {
-          const conversation = await ensureConversationIn(sql, f.projectID, f.ticketID, f.userID);
-          await sql`UPDATE kabiro.ticket_conversation SET mode='build' WHERE id=${conversation.id}`;
-          await sql`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`;
+        const conversationID = await f.database.db.transaction(async (tx) => {
+          const conversation = await ensureConversationIn(tx, f.projectID, f.ticketID, f.userID);
+          await tx.execute(
+            expression`UPDATE kabiro.ticket_conversation SET mode='build' WHERE id=${conversation.id}`,
+          );
+          await tx.execute(
+            expression`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${f.userID},session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`,
+          );
           return conversation.id;
         });
         const current = {

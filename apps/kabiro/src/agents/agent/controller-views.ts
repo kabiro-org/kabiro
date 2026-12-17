@@ -1,6 +1,5 @@
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { drizzleTransaction } from "#db/client";
 import { agentTurn, change as changeTable, runtimeAttempt, ticketConversation } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -518,13 +517,13 @@ export function createAgentViews(deps: AgentViewsDeps) {
       commandID: string,
       expectedContextID: string | null,
     ) {
-      await database.client.begin(async (sql) => {
-        const [ch] = await drizzleTransaction(sql)
+      await database.db.transaction(async (tx) => {
+        const [ch] = await tx
           .select({ projectID: changeTable.projectId })
           .from(changeTable)
           .where(eq(changeTable.id, changeID));
         if (!ch) throw new CommandError("not-found", "Change not found");
-        await projectDevelopmentAuthorityIn(sql, userID, ch.projectID);
+        await projectDevelopmentAuthorityIn(tx, userID, ch.projectID);
       });
       const snapshot = await get(changeID, undefined, true, true);
       return createCodingContexts(database)(changeID, userID, commandID, expectedContextID, {

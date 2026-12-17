@@ -1,6 +1,6 @@
 import { sql as query } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import type { ProjectSetupReadinessEntry } from "#db/schema";
 import {
@@ -48,7 +48,7 @@ const isRunningGen = (e: KnowledgeGenerationRecord, genID: string, attemptID: st
   e.id === genID && e.attemptId === attemptID && e.state === "running";
 
 async function saveKnowledgeStateIn(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   projectID: string,
   state: ReturnType<typeof parseKnowledgeState>,
   setupReadiness?: Record<string, ProjectSetupReadinessEntry> | null,
@@ -104,8 +104,8 @@ export async function completedPublications(
   if (!cur || !isRunningGen(cur, generationID, attemptID) || cur.sourceCommitSha !== commitSha)
     throw new Error("Wiki execution no longer owns analysis");
   if (!(cur.pageCount ?? 0)) return [];
-  const rows = await database.client<{ id: string }[]>`
-    SELECT id FROM kabiro.knowledge_page WHERE project_id=${projectID} AND state='active' AND source_commit_sha=${commitSha} ORDER BY id ASC`;
+  const rows = await database.db.execute<{ id: string }>(query`
+    SELECT id FROM kabiro.knowledge_page WHERE project_id=${projectID} AND state='active' AND source_commit_sha=${commitSha} ORDER BY id ASC`);
   return rows.map((p) => p.id);
 }
 
@@ -121,10 +121,9 @@ export async function resolveGenerationConnection(
   const modelId = generation.modelId ?? settings.projectEffective.planning.modelId;
   if (!settings.projectEffective.planning.models.includes(modelId))
     throw new Error("Wiki model is no longer approved");
-  const ref = await database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    const [row] = await sql<{ knowledgeState: unknown }[]>`
-      SELECT knowledge_state AS "knowledgeState" FROM kabiro.project WHERE id=${generation.projectID}`;
+  const ref = await database.db.transaction(async (tx) => {
+    const [row] = await tx.execute<{ knowledgeState: unknown }>(query`
+      SELECT knowledge_state AS "knowledgeState" FROM kabiro.project WHERE id=${generation.projectID}`);
     const state = parseKnowledgeState(row?.knowledgeState);
     const cur = state.generation;
     if (!cur || cur.id !== generationID || cur.attemptId !== attemptId)
@@ -132,9 +131,9 @@ export async function resolveGenerationConnection(
     const pinned =
       cur.modelConnectionId && cur.modelConnectionVersion
         ? { connectionID: cur.modelConnectionId, version: cur.modelConnectionVersion }
-        : await modelConnections.reference("planning", sql);
+        : await modelConnections.reference("planning", tx);
     await saveKnowledgeStateIn(
-      db,
+      tx,
       generation.projectID,
       {
         ...state,
@@ -191,7 +190,7 @@ export function prepareWikiPublication(
 }
 
 const bindWikiAttachments = (
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   input: PublishInput,
   referenceId: string,
   content: string,
@@ -214,7 +213,7 @@ type ExistingPageRow = {
 };
 
 async function updatePublishedPageIn(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   input: PublishInput,
   page: WikiGenerationOutput["pages"][number] & { id: string },
   prev: ExistingPageRow | undefined,
@@ -246,7 +245,7 @@ async function updatePublishedPageIn(
 }
 
 async function upsertPublishedPagesIn(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   existing: readonly ExistingPageRow[],
   input: PublishInput,
 ): Promise<string[]> {
@@ -291,26 +290,29 @@ export async function publishWikiPackage(
   database: ReturnType<typeof createDatabase>,
   input: PublishInput,
 ) {
-  return database.client.begin(async (tx) => {
+  return database.db.transaction(async (tx) => {
     await projectAuthorityIn(tx, input.userID, input.projectID);
-    const db = drizzleTransaction(tx);
-    const [projectRow] = await tx<
-      {
-        knowledgeState: unknown;
-        setupReadiness: Record<string, ProjectSetupReadinessEntry> | null;
-      }[]
-    >`SELECT knowledge_state AS "knowledgeState", setup_readiness AS "setupReadiness" FROM kabiro.project WHERE id=${input.projectID}`;
+    const [projectRow] = await tx.execute<{
+      knowledgeState: unknown;
+      setupReadiness: Record<string, ProjectSetupReadinessEntry> | null;
+    }>(query`
+      SELECT knowledge_state AS "knowledgeState", setup_readiness AS "setupReadiness" FROM kabiro.project WHERE id=${input.projectID}`);
     const knowledgeState = parseKnowledgeState(projectRow?.knowledgeState);
     const activeGen = knowledgeState.generation;
     if (!activeGen || !isRunningGen(activeGen, input.generationID, input.attemptID))
       throw new Error("Wiki execution no longer owns publication");
-    const existing = await tx<
-      { id: string; slug: string; title: string; body: string; generatedBody: string }[]
-    >`SELECT id, slug, title, current_body AS body, generated_body AS "generatedBody" FROM kabiro.knowledge_page WHERE project_id=${input.projectID} ORDER BY id ASC`;
-    const revIds = await upsertPublishedPagesIn(db, existing, input);
+    const existing = await tx.execute<{
+      id: string;
+      slug: string;
+      title: string;
+      body: string;
+      generatedBody: string;
+    }>(query`
+      SELECT id, slug, title, current_body AS body, generated_body AS "generatedBody" FROM kabiro.knowledge_page WHERE project_id=${input.projectID} ORDER BY id ASC`);
+    const revIds = await upsertPublishedPagesIn(tx, existing, input);
     const now = new Date().toISOString();
     await saveKnowledgeStateIn(
-      db,
+      tx,
       input.projectID,
       {
         ...knowledgeState,
@@ -339,6 +341,6 @@ export async function publishWikiPackage(
       input.complete,
       { generationID: input.generationID, attemptID: input.attemptID, requireRunning: true },
     );
-    return selectRawSnapshotsIn(db, input.projectID);
+    return selectRawSnapshotsIn(tx, input.projectID);
   });
 }

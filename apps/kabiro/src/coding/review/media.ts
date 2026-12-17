@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { sql as expression } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import type { ReviewCue } from "#domain/review";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
@@ -8,7 +9,6 @@ import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { reviewChangeIn } from "./controller";
 
-type SQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 export const maximumRecordingBytes = 96 * 1024 * 1024;
 const stillContextInput = z.discriminatedUnion("source", [
   z.strictObject({
@@ -68,30 +68,28 @@ function assertPublishableMediaIntent(
 }
 
 async function resolveStillOrigin(
-  sql: SQL,
+  db: DbExecutor,
   changeID: string,
   input: StillInput,
 ): Promise<{ commitSHA: string | undefined; attemptID: string | null; page: string | undefined }> {
   if (input.source === "preview") {
-    const [attempt] = await sql<{ commitSHA: string }[]>`
+    const [attempt] = await db.execute<{ commitSHA: string }>(expression`
       SELECT revision AS "commitSHA" FROM kabiro.runtime_attempt
-      WHERE id=${input.attemptId} AND change_id=${changeID}`;
+      WHERE id=${input.attemptId} AND change_id=${changeID}`);
     return { commitSHA: attempt?.commitSHA, attemptID: input.attemptId, page: undefined };
   }
-  const [rec] = await sql<
-    {
-      commitSHA: string;
-      attemptID: string | null;
-      duration: number;
-      session: string | null;
-      evidence: unknown;
-    }[]
-  >`
+  const [rec] = await db.execute<{
+    commitSHA: string;
+    attemptID: string | null;
+    duration: number;
+    session: string | null;
+    evidence: unknown;
+  }>(expression`
     SELECT m.commit_sha AS "commitSHA", m.runtime_attempt_id AS "attemptID",
       m.duration_ms AS duration, m.browser_session_id AS session, r.evidence
     FROM kabiro.review_media m JOIN kabiro.candidate_review r ON r.id=m.review_id
     WHERE m.id=${input.recordingId} AND m.change_id=${changeID}
-      AND m.kind='recording' AND m.state IN ('complete','deleted') AND m.sha256 IS NOT NULL`;
+      AND m.kind='recording' AND m.state IN ('complete','deleted') AND m.sha256 IS NOT NULL`);
   if (rec && input.timestampMs > rec.duration + 100)
     throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
   const observed = (Array.isArray(rec?.evidence) ? rec.evidence : [])
@@ -163,20 +161,20 @@ export function createReviewMedia(
   async function complete(
     proof: Awaited<ReturnType<typeof stage>>,
     durationMs: number | undefined,
-    sql: DatabaseTransaction,
+    tx: DbExecutor,
     note?: "Unchanged frames shortened.",
     cues?: readonly ReviewCue[],
   ) {
-    const [completed] = await sql<{ changeId: string }[]>`
+    const [completed] = await tx.execute<{ changeId: string }>(expression`
       UPDATE kabiro.review_media
       SET state='complete', sha256=${proof.sha}, byte_length=${proof.bytes},
         duration_ms=${durationMs ?? null}, reason=${note ?? null}, completed_at=now()
-        ${cues?.length ? sql`, source_context=${JSON.stringify({ cues })}::text::jsonb` : sql``}
+        ${cues?.length ? expression`, source_context=${JSON.stringify({ cues })}::text::jsonb` : expression``}
       WHERE id=${proof.id} AND state IN ('intended','recording') AND (sha256 IS NULL OR sha256=${proof.sha})
-      RETURNING change_id AS "changeId"`;
-    if (completed) return notifyChangeById(sql, completed.changeId);
-    const [latest] = await sql<{ state: string; sha: string | null }[]>`
-      SELECT state, sha256 AS sha FROM kabiro.review_media WHERE id=${proof.id}`;
+      RETURNING change_id AS "changeId"`);
+    if (completed) return notifyChangeById(tx, completed.changeId);
+    const [latest] = await tx.execute<{ state: string; sha: string | null }>(expression`
+      SELECT state, sha256 AS sha FROM kabiro.review_media WHERE id=${proof.id}`);
     if (assertPublishableMediaIntent(latest, proof.sha) === "already-complete") return;
     throw new CommandError("conflict", "QA recording state changed before completion");
   }
@@ -206,17 +204,17 @@ export function createReviewMedia(
     return purged.length;
   }
 
-  const selectStill = (sql: SQL, id: string) =>
-    sql<StillRow[]>`
+  const selectStill = (db: DbExecutor, id: string) =>
+    db.execute<StillRow>(expression`
       SELECT change_id AS "changeID", created_by AS author, kind, source_context AS context, sha256 AS sha, state
-      FROM kabiro.review_media WHERE id=${id}`;
+      FROM kabiro.review_media WHERE id=${id}`);
 
   return {
     stage,
     complete,
     async publish(id: string, data: Uint8Array, durationMs?: number) {
       const proof = await stage(id, data);
-      await client.begin((sql) => complete(proof, durationMs, sql));
+      await database.db.transaction((tx) => complete(proof, durationMs, tx));
     },
     async still(
       changeID: string,
@@ -238,7 +236,7 @@ export function createReviewMedia(
         throw new CommandError("conflict", "Use a JPEG frame up to 2560×1600 and 2 MiB");
       const id = z.uuid().parse(uploadID).toLowerCase();
       const sha = sha256(data);
-      await reviewChangeIn(client, changeID, userID, true);
+      await reviewChangeIn(database.db, changeID, userID, true);
       const matchStill = (row: StillRow) => {
         if (
           row.changeID !== changeID ||
@@ -252,13 +250,13 @@ export function createReviewMedia(
           throw new CommandError("conflict", "This unused frame expired. Capture a frame again.");
         return typeof row.context["page"] === "string" ? row.context["page"] : undefined;
       };
-      const [previous] = await selectStill(client, id);
+      const [previous] = await selectStill(database.db, id);
       if (previous) {
         const previousPage = matchStill(previous);
         if (previous.state === "complete")
           return { id, ...(previousPage ? { page: previousPage } : {}) };
       }
-      const origin = await resolveStillOrigin(client, changeID, input);
+      const origin = await resolveStillOrigin(database.db, changeID, input);
       if (!origin.commitSHA)
         throw new CommandError("conflict", "Original review context is no longer available");
       let page = origin.page;
@@ -273,13 +271,13 @@ export function createReviewMedia(
           : {}),
       };
       await objects.put(await key(id), data, mediaContentType("still"));
-      await client.begin(async (sql) => {
-        const [inserted] = await sql<{ id: string }[]>`
+      await database.db.transaction(async (tx) => {
+        const [inserted] = await tx.execute<{ id: string }>(expression`
           INSERT INTO kabiro.review_media(id,change_id,created_by,kind,commit_sha,runtime_attempt_id,source_context,sha256,byte_length,state,completed_at)
           VALUES(${id},${changeID},${userID},'still',${origin.commitSHA as string},${origin.attemptID},${JSON.stringify(sourceContext)}::text::jsonb,${sha},${data.byteLength},'complete',now())
-          ON CONFLICT DO NOTHING RETURNING id`;
-        if (inserted) return notifyChangeById(sql, changeID);
-        const [existing] = await selectStill(sql, id);
+          ON CONFLICT DO NOTHING RETURNING id`);
+        if (inserted) return notifyChangeById(tx, changeID);
+        const [existing] = await selectStill(tx, id);
         if (!existing) throw new CommandError("conflict", "Frame upload identity changed input");
         page = matchStill(existing);
       });
@@ -287,7 +285,7 @@ export function createReviewMedia(
     },
     async read(changeID: string, userID: string, id: string, range: string | null) {
       const mediaID = z.uuid().parse(id);
-      await reviewChangeIn(client, changeID, userID, false);
+      await reviewChangeIn(database.db, changeID, userID, false);
       const [media] = await client<{ kind: string; bytes: number }[]>`
         SELECT kind, byte_length AS bytes FROM kabiro.review_media
         WHERE id=${mediaID} AND change_id=${changeID} AND state='complete'`;

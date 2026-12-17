@@ -216,14 +216,14 @@ export function createRuntimeController(
         (p) => p.workspaces.start(userID, changeID, undefined, undefined, startOptions?.sourceOnly),
       ),
     async ensureStaging(projectID: string, userID: string) {
-      await requireSetupReady(database.client, projectID);
+      await requireSetupReady(database.db, projectID);
       return recordedAttempt(await project(projectID).isolated.stage(userID));
     },
     async startVerification(verificationID: string, userID: string) {
       const [row] = await database.client<{ projectID: string }[]>`
         SELECT c.project_id AS "projectID" FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id WHERE v.id=${verificationID}`;
       if (!row) return null;
-      await database.client.begin((sql) => projectAuthorityIn(sql, userID, row.projectID));
+      await database.db.transaction((tx) => projectAuthorityIn(tx, userID, row.projectID));
       await resolveVerificationJobHandle(database, options.forge, forgeBinding, verificationID);
       return recordedAttempt(
         await project(row.projectID).verification.start(verificationID, userID),
@@ -270,7 +270,7 @@ export function createRuntimeController(
           await codingStop.confirm(coding.changeID);
         }
       }
-      await requireStoppedAgentInputsIn(database.client, attemptID);
+      await requireStoppedAgentInputsIn(database.db, attemptID);
       await (await execution(attemptID)).stop();
       if (coding && codingStop) await codingStop.confirm(coding.changeID);
       return recordedAttempt(attemptID);
@@ -347,7 +347,7 @@ export function createRuntimeService(options: {
       await access.requireDevelopment(userID, row.projectID);
       if (!row.workspaceID)
         throw new CommandError("conflict", "Prepare workspace source before starting compute");
-      if (await hasActiveCodingTurnIn(options.database.client, changeID))
+      if (await hasActiveCodingTurnIn(options.database.db, changeID))
         throw new CommandError(
           "conflict",
           "Coding agent is working on this Ticket. Stop Coding before editing.",

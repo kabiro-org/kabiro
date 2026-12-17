@@ -1,7 +1,7 @@
 import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { resolveInboxItemsIn, upsertInboxItemsIn } from "#db/inbox";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import {
@@ -93,12 +93,12 @@ const conversationScopeWhere = (
   );
 
 const notifyConversationInvalidation = (
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   row: { projectId: string; ticketId: string | null; createdBy: string },
   audience?: string,
 ) =>
   notifyInvalidation(
-    transaction,
+    db,
     conversationInvalidationEvents({
       projectId: row.projectId,
       ticketId: row.ticketId,
@@ -106,12 +106,9 @@ const notifyConversationInvalidation = (
     }),
   );
 
-const loadContexts = async (
-  conn: Database["client"] | DatabaseTransaction,
-  conversationID: string,
-) =>
+const loadContexts = async (db: DbExecutor, conversationID: string) =>
   (
-    await drizzleTransaction(conn)
+    await db
       .select({ contexts: ticketConversation.contexts })
       .from(ticketConversation)
       .where(eq(ticketConversation.id, conversationID))
@@ -144,13 +141,12 @@ const withResearchContext = (
 };
 
 export async function ensureConversationIn(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   projectID: string,
   ticketID: string | undefined,
   userID: string,
   space?: NonTicketConversationSpace,
 ): Promise<ConversationRow> {
-  const db = drizzleTransaction(transaction);
   const resolvedSpace = resolveSpace(ticketID, space);
   if (ticketID) {
     const [row] = await db
@@ -165,7 +161,7 @@ export async function ensureConversationIn(
       );
     if (!row) throw new CommandError("not-found", "Ticket not found");
   }
-  await projectAuthorityIn(transaction, userID, projectID);
+  await projectAuthorityIn(db, userID, projectID);
   const selectFields = {
     ...conversationFields,
     activeCodingContextId: ticketConversation.activeCodingContextId,
@@ -194,7 +190,7 @@ export async function ensureConversationIn(
     .onConflictDoNothing()
     .returning(selectFields);
   if (created) {
-    await notifyConversationInvalidation(transaction, { ...created, createdBy: userID });
+    await notifyConversationInvalidation(db, { ...created, createdBy: userID });
     return created;
   }
   const [raced] = await selectOne();
@@ -203,14 +199,13 @@ export async function ensureConversationIn(
 }
 
 export async function appendConversationEntry(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   conversationID: string,
   entry: Omit<ConversationEntry, "id" | "ordinal" | "createdAt"> & {
     createdBy?: string;
     contextId?: string;
   },
 ): Promise<ConversationEntry> {
-  const db = drizzleTransaction(transaction);
   const [conv] = await db
     .select({
       id: ticketConversation.id,
@@ -292,17 +287,17 @@ export async function appendConversationEntry(
       await resolveInboxItemsIn(db, { itemKey: `question:${entry.inReplyToEntryId}` });
     }
     const audience = conv.ticketId === null ? conv.createdBy : devOnly ? "developer" : "shared";
-    await notifyConversationInvalidation(transaction, conv, audience);
+    await notifyConversationInvalidation(db, conv, audience);
   }
   return { ...created, createdAt: created.createdAt.toISOString() };
 }
 
 export async function lockConversation(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   conversationID: string,
   contextID?: string,
 ): Promise<ConversationRow | undefined> {
-  const [row] = await drizzleTransaction(transaction)
+  const [row] = await db
     .select({ ...conversationFields, contexts: ticketConversation.contexts })
     .from(ticketConversation)
     .where(eq(ticketConversation.id, conversationID))
@@ -320,7 +315,7 @@ export async function findConversation(
   space?: NonTicketConversationSpace,
 ): Promise<ConversationRow | undefined> {
   return (
-    await drizzleTransaction(database.client)
+    await database.db
       .select(conversationFields)
       .from(ticketConversation)
       .where(conversationScopeWhere(projectID, ticketID, userID, resolveSpace(ticketID, space)))
@@ -333,7 +328,7 @@ export async function readConversation(
   conversationID: string,
   contextID?: string,
 ): Promise<ConversationRow | undefined> {
-  const [row] = await drizzleTransaction(database.client)
+  const [row] = await database.db
     .select({
       ...conversationFields,
       activeCodingContextId: ticketConversation.activeCodingContextId,
@@ -351,10 +346,8 @@ export async function readConversationEntries(
   conversationID: string,
   contextID?: string,
 ): Promise<ConversationEntry[]> {
-  const context = contextID
-    ? await contextIn(database.client, conversationID, contextID)
-    : undefined;
-  const rows = await drizzleTransaction(database.client)
+  const context = contextID ? await contextIn(database.db, conversationID, contextID) : undefined;
+  const rows = await database.db
     .select(entryFields)
     .from(conversationEntry)
     .where(
@@ -385,21 +378,16 @@ function capArchivedContexts(
   return contexts.filter((_item, idx) => !dropped.has(idx));
 }
 
-export async function contextIn(
-  connection: Database["client"] | DatabaseTransaction,
-  conversationID: string,
-  contextID: string,
-) {
+export async function contextIn(db: DbExecutor, conversationID: string, contextID: string) {
   const { id, kind, original, nativeSessionId, mode } = requireContext(
-    await loadContexts(connection, conversationID),
+    await loadContexts(db, conversationID),
     contextID,
   );
   return { id, kind, original, nativeSessionID: nativeSessionId, mode };
 }
 
-export async function contextsIn(transaction: DatabaseTransaction, conversationID: string) {
-  const db = drizzleTransaction(transaction);
-  const contexts = (await loadContexts(transaction, conversationID)) ?? [];
+export async function contextsIn(db: DbExecutor, conversationID: string) {
+  const contexts = (await loadContexts(db, conversationID)) ?? [];
   if (contexts.length === 0) return [];
   const idList = sql.join(
     contexts.map((item) => sql`${item.id}`),
@@ -459,11 +447,11 @@ export async function contextsIn(transaction: DatabaseTransaction, conversationI
 }
 
 export async function contextTranscriptIn(
-  connection: Database["client"] | DatabaseTransaction,
+  db: DbExecutor,
   conversationID: string,
   contextID?: string,
 ) {
-  const contexts = await loadContexts(connection, conversationID);
+  const contexts = await loadContexts(db, conversationID);
   const archive = contexts?.find((c) => (contextID ? c.id === contextID : c.original));
   return archive ? { transcript: archive.transcript as Record<string, unknown> } : undefined;
 }
@@ -474,8 +462,8 @@ type ContextCommand = {
   createdBy: string;
 } & ({ kind: "research" } | { kind: "coding"; changeID: string; previousContextID: string | null });
 
-export async function contextCommandIn(transaction: DatabaseTransaction, command: ContextCommand) {
-  const [row] = await drizzleTransaction(transaction)
+export async function contextCommandIn(db: DbExecutor, command: ContextCommand) {
+  const [row] = await db
     .select({ conversationID: ticketConversation.id, contexts: ticketConversation.contexts })
     .from(ticketConversation)
     .where(
@@ -516,7 +504,7 @@ type ContextInsert = {
 );
 
 async function updateConversationContextsIn(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   conversationID: string,
   transform: (row: {
     contexts: ConversationContextRecord[];
@@ -524,7 +512,6 @@ async function updateConversationContextsIn(
   }) => { contexts: ConversationContextRecord[]; activeCodingContextId?: string | null },
   missingError = () => new CommandError("not-found", "Conversation not found."),
 ) {
-  const db = drizzleTransaction(transaction);
   const [row] = await db
     .select({
       projectId: ticketConversation.projectId,
@@ -550,12 +537,12 @@ async function updateConversationContextsIn(
     .where(eq(ticketConversation.id, conversationID))
     .returning({ id: ticketConversation.id });
   if (!updated) throw new CommandError("conflict", "Conversation context changed.");
-  await notifyConversationInvalidation(transaction, row);
+  await notifyConversationInvalidation(db, row);
 }
 
-export async function insertContextIn(transaction: DatabaseTransaction, context: ContextInsert) {
+export async function insertContextIn(db: DbExecutor, context: ContextInsert) {
   const coding = context.kind === "coding" ? context : undefined;
-  await updateConversationContextsIn(transaction, context.conversationID, (row) => {
+  await updateConversationContextsIn(db, context.conversationID, (row) => {
     const ordinal = row.contexts.reduce((max, item) => Math.max(max, item.ordinal), 0) + 1;
     return {
       contexts: [
@@ -582,14 +569,14 @@ export async function insertContextIn(transaction: DatabaseTransaction, context:
 }
 
 export async function archiveContextIn(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   conversationID: string,
   contextID: string,
   archive: { session: unknown; transcript: unknown },
 ) {
   const conflict = () => new CommandError("conflict", "Conversation context changed.");
   await updateConversationContextsIn(
-    transaction,
+    db,
     conversationID,
     (row) => {
       const index = row.contexts.findIndex((item) => item.id === contextID);
@@ -613,11 +600,11 @@ export async function archiveContextIn(
 }
 
 export async function activateCodingContextIn(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   conversationID: string,
   contextID: string,
 ) {
-  const [updated] = await drizzleTransaction(transaction)
+  const [updated] = await db
     .update(ticketConversation)
     .set({ activeCodingContextId: contextID, updatedAt: sql<Date>`now()` })
     .where(eq(ticketConversation.id, conversationID))
@@ -626,5 +613,5 @@ export async function activateCodingContextIn(
       ticketId: ticketConversation.ticketId,
       createdBy: ticketConversation.createdBy,
     });
-  if (updated) await notifyConversationInvalidation(transaction, updated);
+  if (updated) await notifyConversationInvalidation(db, updated);
 }

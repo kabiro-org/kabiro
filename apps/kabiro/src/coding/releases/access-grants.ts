@@ -1,6 +1,6 @@
 import { eq, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable, type ReleaseAccessGrantRecord } from "#db/schema";
 import { externalAccessInput, releasePackageOwner } from "#domain/project";
@@ -27,19 +27,14 @@ export type ReleaseSecrets = {
 export const createReleaseSecrets = (options?: OpenBaoOptions): ReleaseSecrets =>
   createTypedOpenBaoStore<ReleaseCredential>(undefined, options);
 export const publicationWorkflow = ".forgejo/workflows/kabiro-release.yml";
-export type ReleaseDb =
-  ReturnType<typeof drizzleTransaction> | ReturnType<typeof createDatabase>["db"];
 
-export const notifyReleaseInvalidation = (
-  db: ReleaseDb | DatabaseTransaction | ReturnType<typeof createDatabase>["client"],
-  projectID: string,
-) =>
+export const notifyReleaseInvalidation = (db: DbExecutor, projectID: string) =>
   notifyInvalidation(db, [
     { projectId: projectID, scope: "system" },
     { projectId: projectID, scope: "releases" },
   ]);
 
-export const readProjectReleaseGrants = async (db: ReleaseDb, projectID: string) =>
+export const readProjectReleaseGrants = async (db: DbExecutor, projectID: string) =>
   (
     await db
       .select({ releaseGrants: projectTable.releaseGrants })
@@ -88,13 +83,8 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     return { ...row, repository: repository(row.repositoryURL) };
   }
 
-  async function authorize(
-    sql: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
-    userID: string,
-    projectID: string,
-    manage = false,
-  ) {
-    const caps = await projectAccessIn(sql, userID, projectID);
+  async function authorize(db: DbExecutor, userID: string, projectID: string, manage = false) {
+    const caps = await projectAccessIn(db, userID, projectID);
     if (manage && !caps.manage)
       throw new CommandError("forbidden", "Project Manager access required");
     if (!caps.develop) throw new CommandError("forbidden", "Developer access required");
@@ -105,14 +95,13 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     fn: (grants: ReleaseAccessGrantRecord[]) => ReleaseAccessGrantRecord[],
   ) {
     await releaseLocks.run(`grants:${projectID}`, () =>
-      database.client.begin(async (tx) => {
-        const db = drizzleTransaction(tx);
-        const [row] = await db
+      database.db.transaction(async (tx) => {
+        const [row] = await tx
           .select({ releaseGrants: projectTable.releaseGrants })
           .from(projectTable)
           .where(eq(projectTable.id, projectID));
         if (!row) return;
-        await db
+        await tx
           .update(projectTable)
           .set({ releaseGrants: fn(row.releaseGrants ?? []), updatedAt: query`now()` })
           .where(eq(projectTable.id, projectID));
@@ -252,15 +241,15 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     releaseLocks.run(projectID, fn);
   const withManageLock = <T>(userID: string, projectID: string, fn: () => Promise<T>) =>
     runProjectLock(projectID, async () => {
-      await authorize(database.client, userID, projectID, true);
+      await authorize(database.db, userID, projectID, true);
       return fn();
     });
 
   return {
     access,
     project,
-    lock: <T>(id: string, fn: (sql: ReturnType<typeof createDatabase>["client"]) => Promise<T>) =>
-      releaseLocks.run(`release:${id}`, () => fn(database.client)),
+    lock: <T>(id: string, fn: (db: DbExecutor) => Promise<T>) =>
+      releaseLocks.run(`release:${id}`, () => fn(database.db)),
     runProjectLock,
     authorize,
     provisionMachine,

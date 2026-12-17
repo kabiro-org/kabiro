@@ -1,6 +1,6 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
 import { knowledgeEditInput } from "#domain/knowledge";
@@ -18,18 +18,17 @@ const pageEditColumns = {
 // One versioned write boundary for the editor and an explicitly accepted
 // learning edit. The surrounding command owns its atomic receipt.
 export async function editKnowledgeIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   pageID: string,
   input: typeof knowledgeEditInput._output,
   userID: string,
   revisionID: string = crypto.randomUUID(),
 ) {
   knowledgeEditInput.parse(input);
-  const db = drizzleTransaction(sql);
   const activePage = and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active"));
   const [page] = await db.select(pageEditColumns).from(knowledgePage).where(activePage);
   if (!page) throw new CommandError("not-found", "Wiki page not found");
-  await projectAuthorityIn(sql, userID, page.projectId);
+  await projectAuthorityIn(db, userID, page.projectId);
   if (page.title === input.title && page.body === input.body)
     return {
       id: pageID,
@@ -79,5 +78,5 @@ export async function editKnowledge(
   userID: string,
 ) {
   knowledgeEditInput.parse(input);
-  return database.client.begin((sql) => editKnowledgeIn(sql, pageID, input, userID));
+  return database.db.transaction((tx) => editKnowledgeIn(tx, pageID, input, userID));
 }

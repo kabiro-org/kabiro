@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { chmod, lstat, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
 import type { ServerWebSocket } from "bun";
-import { createDatabase, type DatabaseTransaction } from "#db/client";
+import type postgres from "postgres";
+import { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import type { ProjectEnvironment } from "#domain/project";
 import { canonicalRequirementContent } from "#domain/requirement";
@@ -453,7 +454,7 @@ export function nativeAdapterTemplate(
 type EnvIntent = { environment: ProjectEnvironment; version: number; secretKey: string | null };
 
 export async function recordRuntimeEnvironmentIntent(
-  sql: ReturnType<typeof createDatabase>["client"] | DatabaseTransaction,
+  sql: ReturnType<typeof createDatabase>["client"] | postgres.TransactionSql,
   attemptID: string,
 ): Promise<EnvIntent> {
   const [row] = await sql<

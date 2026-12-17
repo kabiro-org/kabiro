@@ -1,5 +1,5 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { change, conversationEntry, ticket, ticketConversation } from "#db/schema";
 import { appendConversationEntry, ensureConversationIn } from "./store";
 
@@ -58,7 +58,7 @@ const BROADCAST_TEMPLATES: Record<
 
 /** Persists an idempotent Chief-of-Staff broadcast message into the project's Orchestrator conversation(s). */
 export async function broadcastWorkerGateIn(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   input: {
     projectId: string;
     ticketId: string;
@@ -68,7 +68,6 @@ export async function broadcastWorkerGateIn(
     userId?: string | undefined;
   },
 ): Promise<void> {
-  const db = drizzleTransaction(transaction);
   const [ticketRow] = await db
     .select({
       title: ticket.title,
@@ -112,7 +111,7 @@ export async function broadcastWorkerGateIn(
     if (fallbackUserId) {
       try {
         const ensured = await ensureConversationIn(
-          transaction,
+          db,
           input.projectId,
           undefined,
           fallbackUserId,
@@ -146,7 +145,7 @@ export async function broadcastWorkerGateIn(
       )
       .limit(1);
     if (existing.length > 0) continue;
-    await appendConversationEntry(transaction, conv.id, {
+    await appendConversationEntry(db, conv.id, {
       kind: "agent-message",
       actor: "project-agent",
       mode: conv.mode,
@@ -160,7 +159,7 @@ export async function broadcastWorkerGateIn(
 }
 
 export async function broadcastWorkerGateForChangeIn(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   input: {
     changeId: string;
     gate: WorkerGateKind;
@@ -168,13 +167,13 @@ export async function broadcastWorkerGateForChangeIn(
     summary?: string | undefined;
   },
 ): Promise<void> {
-  const [row] = await drizzleTransaction(transaction)
+  const [row] = await db
     .select({ projectId: change.projectId, ticketId: change.ticketId })
     .from(change)
     .where(eq(change.id, input.changeId))
     .limit(1);
   if (!row) return;
-  await broadcastWorkerGateIn(transaction, {
+  await broadcastWorkerGateIn(db, {
     projectId: row.projectId,
     ticketId: row.ticketId,
     gate: input.gate,

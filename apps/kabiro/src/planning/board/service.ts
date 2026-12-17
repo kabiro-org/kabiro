@@ -256,7 +256,7 @@ export function createPlanningService(
       const uid = z.uuid().parse(userID);
       const isManager = access
         ? await access.isSystemManager(uid)
-        : (await requireActiveAccountIn(database.client, uid)).systemManager;
+        : (await requireActiveAccountIn(database.db, uid)).systemManager;
       const { db } = database;
       const [memberships, projectRows] = await Promise.all([
         db

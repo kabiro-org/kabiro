@@ -1,5 +1,5 @@
 import { and, eq, exists, inArray, isNotNull, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, change, project, runtimeAttempt, ticket, ticketConversation } from "#db/schema";
 import { RuntimeParentOperationError, substrateRepositoryCloneURL } from "#domain/runtime";
@@ -26,7 +26,7 @@ export function createAgentCandidates(
   const commitTransport = createAgentCommitTransport(database, hub);
 
   const waitingSessionForTurn = (
-    db: ReturnType<typeof drizzleTransaction>,
+    db: DbExecutor,
     target: { id: string; changeID: string; attemptID: string },
     requireCurrentChange = false,
   ) =>
@@ -100,15 +100,14 @@ export function createAgentCandidates(
         password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
       });
       await turns.observeCommit(row.id, async (tx, current) => {
-        const db = drizzleTransaction(tx);
-        await db
+        await tx
           .update(agentTurn)
           .set({
             meta: query`${agentTurn.meta} || jsonb_build_object('committedSha', ${commitSHA}::text, 'parentSha', ${expectedParentSHA}::text, 'committedAt', now()::text)`,
           })
           .where(eq(agentTurn.id, row.id));
         if (!current) return;
-        const [committed] = await db
+        const [committed] = await tx
           .update(change)
           .set({
             headSha: commitSHA,
@@ -120,7 +119,7 @@ export function createAgentCandidates(
           })
           .where(
             and(
-              waitingSessionForTurn(db, target, true),
+              waitingSessionForTurn(tx, target, true),
               inArray(change.state, ["starting", "active"]),
               query`COALESCE(${change.headSha}, ${change.baseSha}) = ${expectedParentSHA}`,
             ),
@@ -136,21 +135,20 @@ export function createAgentCandidates(
       if (emptyCheckout) {
         const diagnostic = noChangesToSubmit + (row.headSHA ? earlierSubmissionUnchanged : "");
         await turns.observeCommit(row.id, async (tx) => {
-          const db = drizzleTransaction(tx);
-          await db
+          await tx
             .update(agentTurn)
             .set({
               meta: query`${agentTurn.meta} || jsonb_build_object('emptyCommitSummary', ${diagnostic}::text)`,
             })
             .where(eq(agentTurn.id, row.id));
-          const [waited] = await db
+          const [waited] = await tx
             .update(change)
             .set({
               sessionState: "waiting",
               meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${diagnostic}::text, 'sessionActiveInboxId', NULL::text)`,
               sessionUpdatedAt: query`now()`,
             })
-            .where(waitingSessionForTurn(db, target))
+            .where(waitingSessionForTurn(tx, target))
             .returning({ id: change.id });
           if (waited) await notifyChangeById(tx, row.changeID);
         });
@@ -158,8 +156,7 @@ export function createAgentCandidates(
       }
       const detail = bounded(readableError(cause), 2_000);
       await turns.observeCommit(row.id, async (tx) => {
-        const db = drizzleTransaction(tx);
-        const [failed] = await db
+        const [failed] = await tx
           .update(change)
           .set({
             failure: detail,
@@ -167,7 +164,7 @@ export function createAgentCandidates(
             meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${detail}::text)`,
             sessionUpdatedAt: query`now()`,
           })
-          .where(waitingSessionForTurn(db, target, true))
+          .where(waitingSessionForTurn(tx, target, true))
           .returning({ id: change.id });
         if (failed) await notifyChangeById(tx, row.changeID);
       });
@@ -175,8 +172,8 @@ export function createAgentCandidates(
   }
 
   return {
-    async assertCommitAuthority(sql: DatabaseTransaction, turnID: string) {
-      const [allowed] = await sql<Array<{ conversationID: string | null }>>`
+    async assertCommitAuthority(db: DbExecutor, turnID: string) {
+      const [allowed] = await db.execute<{ conversationID: string | null }>(query`
         SELECT turn.conversation_id AS "conversationID"
         FROM kabiro.agent_turn turn JOIN kabiro.change change ON change.id = turn.change_id
         JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
@@ -184,10 +181,10 @@ export function createAgentCandidates(
         WHERE turn.id = ${turnID} AND change.state IN ('starting', 'active')
           AND ticket.trashed_at IS NULL
           AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.ticket_revision
-            WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)`;
+            WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)`);
       if (!allowed) throw new CommandError("conflict", "Build approval changed before committing");
       if (allowed.conversationID) {
-        const [conv] = await drizzleTransaction(sql)
+        const [conv] = await db
           .select({ mode: ticketConversation.mode })
           .from(ticketConversation)
           .where(eq(ticketConversation.id, allowed.conversationID));

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import type { DatabaseTransaction } from "#db/client";
+import { sql as expression } from "drizzle-orm";
+import type { DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -30,39 +31,39 @@ function deterministicIntegrationOperationId(changeID: string, headSHA: string, 
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
 }
 
-const pendingPromotionWhere = (sql: Database["client"] | DatabaseTransaction) => sql`
+const pendingPromotionWhere = expression`
   meta->'merge' IS NOT NULL AND (meta->'merge'->>'state') <> 'failed'
   AND ((meta->'merge'->>'state') <> 'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded')`;
 
 export function createDeliveryCoordination(database: Database) {
   return {
     async claim(projectID: string, changeID: string) {
-      return database.client.begin(async (sql) => {
-        const [slot] = await sql<{ changeID: string | null }[]>`
-          SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${projectID}`;
+      return database.db.transaction(async (tx) => {
+        const [slot] = await tx.execute<{ changeID: string | null }>(expression`
+          SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${projectID}`);
         if (!slot) return false;
-        const [promotion] = await sql<{ changeID: string }[]>`
-          SELECT id AS "changeID" FROM kabiro.change WHERE project_id=${projectID} AND ${pendingPromotionWhere(sql)} ORDER BY id LIMIT 1`;
+        const [promotion] = await tx.execute<{ changeID: string }>(expression`
+          SELECT id AS "changeID" FROM kabiro.change WHERE project_id=${projectID} AND ${pendingPromotionWhere} ORDER BY id LIMIT 1`);
         if (promotion && promotion.changeID !== changeID) return false;
         if (slot.changeID && slot.changeID !== changeID) {
-          const holder = await loadDeliveryState(sql, slot.changeID);
+          const holder = await loadDeliveryState(tx, slot.changeID);
           if (holder && !isBlockedForDelivery(holder, { includeSlotState: true })) return false;
         }
-        const [claimed] = await sql<{ id: string }[]>`
+        const [claimed] = await tx.execute<{ id: string }>(expression`
           UPDATE kabiro.project SET delivery_queue_change_id=${changeID}, updated_at=now()
-          WHERE id=${projectID} AND delivery_queue_change_id IS NOT DISTINCT FROM ${slot.changeID} RETURNING id`;
+          WHERE id=${projectID} AND delivery_queue_change_id IS NOT DISTINCT FROM ${slot.changeID} RETURNING id`);
         if (!claimed) return false;
         if (slot.changeID !== changeID)
-          await notifyInvalidation(sql, { projectId: projectID, scope: "lifecycle" });
+          await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
         return true;
       });
     },
     async release(changeID: string) {
-      const [released] = await database.client<{ id: string }[]>`
+      const [released] = await database.db.execute<{ id: string }>(expression`
         UPDATE kabiro.project SET delivery_queue_change_id=NULL, updated_at=now()
         WHERE delivery_queue_change_id=${changeID}
-          AND NOT EXISTS(SELECT 1 FROM kabiro.change WHERE id=${changeID} AND ${pendingPromotionWhere(database.client)})
-        RETURNING id`;
+          AND NOT EXISTS(SELECT 1 FROM kabiro.change WHERE id=${changeID} AND ${pendingPromotionWhere})
+        RETURNING id`);
       if (released)
         await notifyInvalidation(database.db, { projectId: released.id, scope: "lifecycle" });
     },
@@ -77,12 +78,12 @@ export function createChangeIntegration(
 ) {
   const updateActiveChange = (
     changeID: string,
-    update: (sql: DatabaseTransaction) => PromiseLike<{ id: string }[]>,
+    update: (tx: DbExecutor) => PromiseLike<{ id: string }[]>,
   ) =>
-    database.client.begin(async (sql) => {
-      const locked = await lockChangeIn(sql, changeID);
-      if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID))) return false;
-      return Boolean(await notifyIf(sql, await update(sql), changeID));
+    database.db.transaction(async (tx) => {
+      const locked = await lockChangeIn(tx, changeID);
+      if (!locked.available || (await hasActiveCodingTurnIn(tx, changeID))) return false;
+      return Boolean(await notifyIf(tx, await update(tx), changeID));
     });
 
   async function authorizeIntegration(
@@ -92,20 +93,20 @@ export function createChangeIntegration(
     parentSHA: string,
     repositoryURL: string,
   ) {
-    await database.client.begin(async (sql) => {
-      const locked = await lockChangeIn(sql, changeID, false);
-      await projectAuthorityIn(sql, userID, locked.projectID);
-      if (!locked.available || (await hasActiveCodingTurnIn(sql, changeID)))
+    await database.db.transaction(async (tx) => {
+      const locked = await lockChangeIn(tx, changeID, false);
+      await projectAuthorityIn(tx, userID, locked.projectID);
+      if (!locked.available || (await hasActiveCodingTurnIn(tx, changeID)))
         throw new CommandError(
           "conflict",
           "Integration writing authority changed before dispatch.",
         );
-      const [valid] = await sql<{ repository: string; nativeIntent: unknown }[]>`
+      const [valid] = await tx.execute<{ repository: string; nativeIntent: unknown }>(expression`
         SELECT p.repository_url AS repository, NULLIF(a.meta->'bindingIntent','null'::jsonb) AS "nativeIntent"
         FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id
         WHERE c.id=${changeID} AND p.delivery_queue_change_id=c.id AND c.head_sha=${parentSHA}
           AND c.state='active' AND c.session_state='committed'
-          AND a.id=${attemptID} AND a.state='ready' AND a.atespace IS NOT NULL`;
+          AND a.id=${attemptID} AND a.state='ready' AND a.atespace IS NOT NULL`);
       if (!valid)
         throw new CommandError(
           "conflict",
@@ -126,12 +127,10 @@ export function createChangeIntegration(
             0,
             2000,
           );
-        await updateActiveChange(
-          changeID,
-          (sql) =>
-            sql<
-              { id: string }[]
-            >`UPDATE kabiro.change SET failure=${failure} WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`,
+        await updateActiveChange(changeID, (tx) =>
+          tx.execute<{ id: string }>(
+            expression`UPDATE kabiro.change SET failure=${failure} WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`,
+          ),
         );
       }
       return null;
@@ -194,13 +193,12 @@ export function createChangeIntegration(
             unconfirmedPushError: "Integrated remote commit was not confirmed.",
           },
         );
-        return await updateActiveChange(
-          changeID,
-          (sql) => sql<{ id: string }[]>`
+        return await updateActiveChange(changeID, (tx) =>
+          tx.execute<{ id: string }>(expression`
             UPDATE kabiro.change
             SET head_sha=${integratedSHA}, integration_base_sha=${base}, failure=NULL,
                 meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'integration', 'integrationConflictBaseSha', NULL::text)
-            WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`,
+            WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`),
         );
       } catch (cause) {
         const conflict =
@@ -209,12 +207,11 @@ export function createChangeIntegration(
         const message = (
           cause instanceof Error ? cause.message : "Integration outcome unknown"
         ).slice(0, 2000);
-        const recorded = await updateActiveChange(
-          changeID,
-          (sql) => sql<{ id: string }[]>`
+        const recorded = await updateActiveChange(changeID, (tx) =>
+          tx.execute<{ id: string }>(expression`
             UPDATE kabiro.change
-            SET failure=${message} ${conflict ? sql`, meta = meta || jsonb_build_object('integrationConflictBaseSha', ${base}::text)` : sql``}
-            WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`,
+            SET failure=${message} ${conflict ? expression`, meta = meta || jsonb_build_object('integrationConflictBaseSha', ${base}::text)` : expression``}
+            WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`),
         );
         if (recorded && conflict)
           await agent

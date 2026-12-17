@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { authUser, change, developmentWorkspace, project, runtimeAttempt } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
@@ -17,8 +17,8 @@ import { createKeyedQueue } from "../../shared/singleflight";
 import {
   NO_CHANGES_TO_COMMIT,
   prepareAndPushChangeCommit,
-  readWorkspaceGitStatus,
   type RuntimeHub,
+  readWorkspaceGitStatus,
 } from "../runtime/api";
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
@@ -75,7 +75,7 @@ export function createWorkspaceSubmission(
   let closing = false;
 
   async function scope(userID: string, workspaceID: string): Promise<Saved> {
-    await database.client.begin((sql) => workspaceAuthorityIn(sql, workspaceID, userID));
+    await database.db.transaction((tx) => workspaceAuthorityIn(tx, workspaceID, userID));
     const [row] = await database.db
       .select({
         workspaceID: developmentWorkspace.id,
@@ -162,20 +162,14 @@ export function createWorkspaceSubmission(
       throw new CommandError("conflict", "Submission identity already records different input");
   }
 
-  async function authorize(
-    sql: Parameters<typeof lockChangeIn>[0],
-    saved: Saved,
-    userID: string,
-    expectedCloneURL: string,
-  ) {
-    const locked = await lockChangeIn(sql, saved.changeID, false);
-    await workspaceWriteAuthorityIn(sql, saved.workspaceID, userID);
+  async function authorize(tx: DbExecutor, saved: Saved, userID: string, expectedCloneURL: string) {
+    const locked = await lockChangeIn(tx, saved.changeID, false);
+    await workspaceWriteAuthorityIn(tx, saved.workspaceID, userID);
     if (!locked.available)
       throw new CommandError("conflict", "Shared submission authority changed");
-    const db = drizzleTransaction(sql);
     const attempt = alias(runtimeAttempt, "attempt");
     const destination = alias(project, "project");
-    const [active] = await db
+    const [active] = await tx
       .select({
         id: change.id,
         repositoryURL: destination.repositoryUrl,
@@ -250,10 +244,9 @@ export function createWorkspaceSubmission(
     cloneURL: string,
     commitSHA: string,
   ) {
-    await database.client.begin(async (sql) => {
-      const locked = await lockChangeIn(sql, saved.changeID);
-      const db = drizzleTransaction(sql);
-      await db
+    await database.db.transaction(async (tx) => {
+      const locked = await lockChangeIn(tx, saved.changeID);
+      await tx
         .update(change)
         .set({
           headSha: commitSHA,
@@ -279,7 +272,7 @@ export function createWorkspaceSubmission(
         })
         .where(eq(change.id, saved.changeID));
       if (locked.available)
-        await db
+        await tx
           .update(change)
           .set({ state: "active", failure: null, version: query`${change.version}+1` })
           .where(
@@ -289,7 +282,7 @@ export function createWorkspaceSubmission(
               inArray(change.state, ["starting", "failed"]),
             ),
           );
-      await notifyChangeById(sql, saved.changeID);
+      await notifyChangeById(tx, saved.changeID);
     });
   }
 
@@ -300,10 +293,9 @@ export function createWorkspaceSubmission(
     cloneURL: string,
     message: string,
   ) {
-    const outcome = await database.client.begin(async (sql) => {
-      await lockChangeIn(sql, saved.changeID);
-      const db = drizzleTransaction(sql);
-      const [current] = await db
+    const outcome = await database.db.transaction(async (tx) => {
+      await lockChangeIn(tx, saved.changeID);
+      const [current] = await tx
         .select({
           headSha: change.headSha,
           baseSha: change.baseSha,
@@ -315,7 +307,7 @@ export function createWorkspaceSubmission(
       if (current.headSha !== null || current.submissionState === "succeeded") {
         return "preserve" as const;
       }
-      const rows = await db
+      const rows = await tx
         .update(change)
         .set({
           failure: message,
@@ -343,7 +335,7 @@ export function createWorkspaceSubmission(
           ),
         )
         .returning({ id: change.id });
-      if (rows.length === 1) await notifyChangeById(sql, saved.changeID);
+      if (rows.length === 1) await notifyChangeById(tx, saved.changeID);
       return rows.length === 1 ? ("recorded" as const) : ("head-changed" as const);
     });
     if (outcome === "preserve") throw new CommandError("conflict", message);
@@ -364,7 +356,7 @@ export function createWorkspaceSubmission(
       if (replayed.state === "succeeded" || replayed.state === "failed") return view(replayed);
     }
     try {
-      await database.client.begin((sql) => authorize(sql, saved, userID, cloneURL));
+      await database.db.transaction((tx) => authorize(tx, saved, userID, cloneURL));
       const commitSHA = await prepareAndPushSubmission(saved, input, cloneURL);
       await recordSubmissionSuccess(saved, userID, input, cloneURL, commitSHA);
       return {
@@ -410,8 +402,8 @@ export function createWorkspaceSubmission(
         const input = workspaceSubmissionInput.parse(raw);
         const existing = await findSubmission(input.requestID);
         if (existing) {
-          await database.client.begin((sql) =>
-            workspaceAuthorityIn(sql, input.workspaceID, userID),
+          await database.db.transaction((tx) =>
+            workspaceAuthorityIn(tx, input.workspaceID, userID),
           );
           sameInput(existing, userID, input);
           if (existing.state === "succeeded" || existing.state === "failed") return view(existing);
@@ -441,7 +433,7 @@ export function createWorkspaceSubmission(
     async observe(userID: string, id: string) {
       const record = await findSubmission(z.uuid().parse(id));
       if (!record) throw new CommandError("not-found", "Workspace submission not found");
-      await database.client.begin((sql) => workspaceAuthorityIn(sql, record.workspaceID, userID));
+      await database.db.transaction((tx) => workspaceAuthorityIn(tx, record.workspaceID, userID));
       return view(record);
     },
     async close() {

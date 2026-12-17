@@ -239,8 +239,8 @@ export function createBuildBrowserController(
       const proof = await media.stage(recording.id, bytes);
       signal?.throwIfAborted();
       const cues = parseRecordingCues(manifest.cues);
-      await database.client.begin((sql) =>
-        media.complete(proof, manifest.durationMs, sql, manifest.note, cues),
+      await database.db.transaction((tx) =>
+        media.complete(proof, manifest.durationMs, tx, manifest.note, cues),
       );
     } catch (cause) {
       reportFailure("browser.recording-finish")(cause);

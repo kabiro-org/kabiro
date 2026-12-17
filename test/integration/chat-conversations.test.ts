@@ -61,8 +61,8 @@ describe("chat conversation contexts", () => {
         .client`INSERT INTO kabiro.attachment(id,project_id,owner_id,name,media_type,sha256,byte_length,reserved_bytes,state,text_content,completed_at)
         VALUES(${oldAsset},${owned.projectID},${owned.userID},'original.txt','text/plain',${"a".repeat(64)},1,1,'ready','Original conversation only',now())`;
       const oldFile = `Earlier conversation file: /api/attachments/${oldAsset}`;
-      await owned.database.client.begin((sql) =>
-        appendConversationEntry(sql, conversationID, userEntry(oldFile, owned.userID, "build")),
+      await owned.database.db.transaction((tx) =>
+        appendConversationEntry(tx, conversationID, userEntry(oldFile, owned.userID, "build")),
       );
       const snapshot = {
         messages: [
@@ -169,8 +169,8 @@ describe("chat conversation contexts", () => {
       const owner = await store.claimPending(read.turn.id);
       if (!owner) throw new Error("Owned read owner missing");
       expect(await store.validateExecution(owner.id)).toBe(true);
-      await owned.database.client.begin((sql) =>
-        persistProjectOutput(sql, owner, {
+      await owned.database.db.transaction((tx) =>
+        persistProjectOutput(tx, owner, {
           kind: "answer",
           message: "This separate conversation has no Coding authority.",
           citations: [],
@@ -305,7 +305,7 @@ describe("chat conversation contexts", () => {
   test("conversation_space isolates project, system, and agents studio conversations per user", async () => {
     await withOwned(async (owned) => {
       const ensure = (space: "project" | "system" | "agents") =>
-        owned.database.client.begin((tx) =>
+        owned.database.db.transaction((tx) =>
           ensureConversationIn(tx, owned.projectID, undefined, owned.userID, space),
         );
       const [projectConv, systemConv, agentsConv] = await Promise.all([
@@ -320,7 +320,7 @@ describe("chat conversation contexts", () => {
         "agents",
       ]);
 
-      await owned.database.client.begin(async (tx) => {
+      await owned.database.db.transaction(async (tx) => {
         await appendConversationEntry(
           tx,
           projectConv.id,
@@ -455,8 +455,7 @@ describe("conversation persistence", () => {
     () =>
       withOwned(async (owned) => {
         const db = owned.database;
-        const sql = db.client;
-        const conv = await sql.begin((tx) =>
+        const conv = await db.db.transaction((tx) =>
           ensureConversationIn(tx, owned.projectID, owned.ticketID, owned.userID),
         );
         expect(conv.mode).toBe("build");
@@ -468,7 +467,7 @@ describe("conversation persistence", () => {
 
         // Context insertion, replay receipt, JSON-null archive, and savepoint rollback
         const [ctxA, cmdA, ctxB] = [uid(), uid(), uid()];
-        await sql.begin(async (tx) => {
+        await db.db.transaction(async (tx) => {
           await lockConversation(tx, conv.id);
           await insertContextIn(tx, {
             id: ctxA,
@@ -482,7 +481,7 @@ describe("conversation persistence", () => {
           await activateCodingContextIn(tx, conv.id, ctxA);
           await archiveContextIn(tx, conv.id, ctxA, { session: null, transcript: null });
           await expect(
-            tx.savepoint(async (sp) => {
+            tx.transaction(async (sp) => {
               await insertContextIn(sp, {
                 id: ctxB,
                 conversationID: conv.id,
@@ -496,10 +495,10 @@ describe("conversation persistence", () => {
             }),
           ).rejects.toThrow("savepoint-rollback");
         });
-        const listed = await sql.begin((tx) => contextsIn(tx, conv.id));
+        const listed = await db.db.transaction((tx) => contextsIn(tx, conv.id));
         expect(listed.map((c) => c.id)).toEqual([ctxA]);
         expect(
-          await sql.begin((tx) =>
+          await db.db.transaction((tx) =>
             contextCommandIn(tx, {
               conversationID: conv.id,
               commandID: cmdA,
@@ -508,15 +507,17 @@ describe("conversation persistence", () => {
             }),
           ),
         ).toBe(ctxA);
-        expect(await sql.begin((tx) => contextIn(tx, conv.id, ctxA))).toMatchObject({ id: ctxA });
+        expect(await db.db.transaction((tx) => contextIn(tx, conv.id, ctxA))).toMatchObject({
+          id: ctxA,
+        });
         expect(
-          (await sql.begin((tx) => contextTranscriptIn(tx, conv.id, ctxA)))?.transcript,
+          (await db.db.transaction((tx) => contextTranscriptIn(tx, conv.id, ctxA)))?.transcript,
         ).toBeNull();
 
         // Concurrent entry writers serialize on Conversation lock with unique sequential ordinals
         await Promise.all(
           Array.from({ length: 6 }, (_, i) =>
-            sql.begin((tx) =>
+            db.db.transaction((tx) =>
               appendConversationEntry(
                 tx,
                 conv.id,
@@ -532,7 +533,7 @@ describe("conversation persistence", () => {
         // Archive cap retains at most 10 archived coding contexts while preserving unarchived research & active
         const ctxResearch = uid();
         const codingIds = Array.from({ length: 12 }, () => uid());
-        await sql.begin(async (tx) => {
+        await db.db.transaction(async (tx) => {
           await lockConversation(tx, conv.id);
           await insertContextIn(tx, {
             id: ctxResearch,
@@ -563,7 +564,7 @@ describe("conversation persistence", () => {
               });
           }
         });
-        const after = await sql.begin((tx) => contextsIn(tx, conv.id));
+        const after = await db.db.transaction((tx) => contextsIn(tx, conv.id));
         expect(after.some((c) => c.id === ctxResearch)).toBe(true);
         expect(after.some((c) => c.id === codingIds[11])).toBe(true);
         expect(after.filter((c) => c.kind === "coding").length).toBeLessThanOrEqual(11);

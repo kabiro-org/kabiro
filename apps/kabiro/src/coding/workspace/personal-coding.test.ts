@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { FormInfo } from "@opencode/client";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import type { createDatabase } from "#db/client";
 import { requirementContentInput } from "#domain/requirement";
 import type { createOpenCodeClient } from "../../agents/agent/api";
@@ -92,8 +94,13 @@ function createFakeDatabase() {
       },
     },
   );
+  const dialect = new PgDialect();
   const db = {
-    execute: () => Promise.resolve([]),
+    execute: (query: SQL) => {
+      const { params } = dialect.sqlToQuery(query);
+      notifications.push({ values: [params[0], params.slice(1)] });
+      return Promise.resolve([]);
+    },
     select: () => ({
       from: () => ({
         innerJoin: () => ({

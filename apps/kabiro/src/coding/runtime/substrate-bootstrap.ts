@@ -1,5 +1,6 @@
+import { sql as expression } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import type { ModelProvider } from "#domain/models";
 import {
   runtimeBuildBrowserToken,
@@ -130,12 +131,12 @@ const agentEndpoints = (
 });
 
 async function loadLiveAttemptByActorIn(
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   projectID: string,
   actorUID: string,
   requireEnvironmentIntent: boolean,
 ): Promise<AttemptRecord | undefined> {
-  const [row] = await sql<AttemptRecord[]>`
+  const [row] = await tx.execute<AttemptRecord>(expression`
     SELECT a.id, a.project_id AS "projectID", a.workspace_id AS "workspaceID", a.change_id AS "changeID",
       a.verification_id AS "verificationID", a.isolated_kind AS "isolatedKind", a.isolated_owner_id AS "isolatedOwnerID",
       a.generation::int AS generation, a.revision, a.state, p.repository_url AS repository,
@@ -145,7 +146,7 @@ async function loadLiveAttemptByActorIn(
       AND a.state IN ('starting','ready') AND a.provision_intent IS NOT NULL
       AND (${!requireEnvironmentIntent} OR NULLIF(a.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=a.workspace_id AND n.generation>a.generation)
-    LIMIT 1`;
+    LIMIT 1`);
   return row?.provisionIntent ? row : undefined;
 }
 
@@ -187,28 +188,26 @@ function parseFrozenTemplate(raw: unknown) {
 }
 
 async function workspaceAgentConfigIn(
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   row: AttemptRecord,
   secret: string,
   config: ProvisionConfig,
 ) {
   const [admitted] = row.changeID
-    ? await sql<
-        {
-          modelID: string | null;
-          provider: ModelProvider | null;
-          reasoningEffort: "medium" | "high" | "xhigh" | "max" | null;
-        }[]
-      >`SELECT t.authority->>'modelId' AS "modelID", m.settings->>'provider' AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
+    ? await tx.execute<{
+        modelID: string | null;
+        provider: ModelProvider | null;
+        reasoningEffort: "medium" | "high" | "xhigh" | "max" | null;
+      }>(expression`SELECT t.authority->>'modelId' AS "modelID", m.settings->>'provider' AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
         FROM kabiro.agent_turn t
         LEFT JOIN kabiro.model_settings m ON m.scope_type='connection'
           AND m.connection_id::text=t.authority->'modelConnection'->>'connectionID'
           AND m.connection_version::text=t.authority->'modelConnection'->>'version'
-        WHERE t.change_id=${row.changeID} ORDER BY t.created_at ASC, t.id ASC LIMIT 1`
+        WHERE t.change_id=${row.changeID} ORDER BY t.created_at ASC, t.id ASC LIMIT 1`)
     : [];
   const personal = row.changeID
     ? undefined
-    : await Promise.all([resolveRoleModelConnection(sql, "build"), codingReasoningIn(sql)]).then(
+    : await Promise.all([resolveRoleModelConnection(tx, "build"), codingReasoningIn(tx)]).then(
         ([roleModel, reasoningEffort]) => ({
           modelID: roleModel.defaultModelId ?? undefined,
           provider: roleModel.provider ?? ("openai" as ModelProvider),
@@ -230,7 +229,7 @@ async function workspaceAgentConfigIn(
 }
 
 async function buildRunnerWorkloadIn(
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   secret: string,
   row: AttemptRecord,
   base: Omit<WorkloadResult, "channels" | "processes" | "sourceWorkspaceID" | "branch">,
@@ -241,12 +240,22 @@ async function buildRunnerWorkloadIn(
   if (!isVerification && !isPublication)
     throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
   const [creds] = isVerification
-    ? await sql<{ runnerUUID: string; runnerToken: string; jobHandle: string; version?: string }[]>`
+    ? await tx.execute<{
+        runnerUUID: string;
+        runnerToken: string;
+        jobHandle: string;
+        version?: string;
+      }>(expression`
         SELECT meta->>'runnerUuid' AS "runnerUUID", meta->>'runnerToken' AS "runnerToken", meta->>'runnerJobHandle' AS "jobHandle"
-        FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`
-    : await sql<{ runnerUUID: string; runnerToken: string; jobHandle: string; version: string }[]>`
+        FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`)
+    : await tx.execute<{
+        runnerUUID: string;
+        runnerToken: string;
+        jobHandle: string;
+        version: string;
+      }>(expression`
         SELECT attempt->>'runnerUuid' AS "runnerUUID", attempt->>'runnerToken' AS "runnerToken", attempt->>'jobHandle' AS "jobHandle", version
-        FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`;
+        FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`);
   if (!creds?.runnerUUID || !creds.runnerToken || !creds.jobHandle)
     throw new CommandError(
       "forbidden",
@@ -286,7 +295,7 @@ async function buildRunnerWorkloadIn(
 }
 
 async function buildWorkloadIn(
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   secret: string,
   row: AttemptRecord,
 ): Promise<WorkloadResult> {
@@ -325,7 +334,7 @@ async function buildWorkloadIn(
       processes: [
         ...(appAssignment?.processes ?? []),
         // Start OpenCode lazily on first agent request so opening IDE/Source/Preview never spends idle RAM/CPU.
-        { ...(await workspaceAgentConfigIn(sql, row, secret, config)), autoStart: false },
+        { ...(await workspaceAgentConfigIn(tx, row, secret, config)), autoStart: false },
       ],
       sourceWorkspaceID: row.workspaceID,
       branch: typeof intent["branch"] === "string" ? intent["branch"] : undefined,
@@ -338,20 +347,20 @@ async function buildWorkloadIn(
       : { channels: VERIFICATION_CHANNEL, processes: [] };
     return { ...base, ...appSpec, sourceWorkspaceID: row.id, branch: undefined };
   }
-  return buildRunnerWorkloadIn(sql, secret, row, base);
+  return buildRunnerWorkloadIn(tx, secret, row, base);
 }
 
 export async function resolveActorEnvironmentEntryIn(
   _database: Database,
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   secret: string,
   projectID: string,
   actorUID: string,
   container: string,
 ) {
-  const row = await loadLiveAttemptByActorIn(sql, projectID, actorUID, true);
+  const row = await loadLiveAttemptByActorIn(tx, projectID, actorUID, true);
   if (!row?.environmentPayload) return { ok: false as const, status: 404 as const };
-  const workload = await buildWorkloadIn(sql, secret, row);
+  const workload = await buildWorkloadIn(tx, secret, row);
   if (!workload.projectTemplate.template.containers.some((e) => e.name === container))
     return { ok: false as const, status: 403 as const };
   const isWork = container === "work";
@@ -383,11 +392,11 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
       runtimeProjectParentBootstrapToken(secret, pid),
     );
     if (!auth) return noStoreText("Unauthorized", 401);
-    return database.client
-      .begin(async (sql) => {
-        const row = await loadLiveAttemptByActorIn(sql, auth.projectID, auth.actorUID, false);
+    return database.db
+      .transaction(async (tx) => {
+        const row = await loadLiveAttemptByActorIn(tx, auth.projectID, auth.actorUID, false);
         if (!row) return noStoreText("Not found", 404);
-        const workload = await buildWorkloadIn(sql, secret, row);
+        const workload = await buildWorkloadIn(tx, secret, row);
         const repositoryURL = buildRuntimeSourceURL(workload.config.connectorURL, row.id);
         return json(
           {

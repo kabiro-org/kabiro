@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { sql as expression } from "drizzle-orm";
 import {
   mcpSourceInvalidationEvents,
   membershipInvalidationEvents,
@@ -88,7 +89,7 @@ test(
           userEvents.length = colleagueEvents.length = contributorEvents.length = 0;
         };
         const addMsg = (convId: string, body: string, payload: Record<string, unknown>) =>
-          db.client.begin((tx) =>
+          db.db.transaction((tx) =>
             appendConversationEntry(tx, convId, {
               kind: "user-message",
               actor: "user",
@@ -103,10 +104,12 @@ test(
           );
 
         await expect(
-          db.client.begin(async (sql) => {
-            await sql`UPDATE kabiro.ticket SET title='Rolled back' WHERE id=${ticket}`;
+          db.db.transaction(async (tx) => {
+            await tx.execute(
+              expression`UPDATE kabiro.ticket SET title='Rolled back' WHERE id=${ticket}`,
+            );
             await notifyInvalidation(
-              sql,
+              tx,
               ticketInvalidationEvents({
                 projectId: project,
                 ticketId: ticket,
@@ -175,9 +178,11 @@ test(
         ]).toEqual([true, true]);
         clear();
 
-        await db.client.begin(async (tx) => {
-          await tx`INSERT INTO kabiro.inbox_item(id,user_id,item_key,kind,event_id,project_id,ticket_id,title,preview,target)
-            VALUES(${uid()},${user},${`ticket:${ticket}`},'conversation','evt-1',${project},${ticket},'Update','','ticket')`;
+        await db.db.transaction(async (tx) => {
+          await tx.execute(
+            expression`INSERT INTO kabiro.inbox_item(id,user_id,item_key,kind,event_id,project_id,ticket_id,title,preview,target)
+            VALUES(${uid()},${user},${`ticket:${ticket}`},'conversation','evt-1',${project},${ticket},'Update','','ticket')`,
+          );
           await notifyUserInboxInvalidation(tx, user);
         });
         expect(await waitForInvalidation(userEvents, (e) => e.scope === "inbox")).toBeDefined();
@@ -210,7 +215,7 @@ test(
         await db.client`INSERT INTO kabiro.knowledge_page
         (id,project_id,slug,title,current_body,generated_body,source_commit_sha,created_by)
         VALUES(${pageId},${project},'read-proof','Read Proof','Body','Body',${sha("a")},${user})`;
-        await db.client.begin((tx) =>
+        await db.db.transaction((tx) =>
           editKnowledgeIn(
             tx,
             pageId,
@@ -235,8 +240,10 @@ test(
         ])
           expect(joined).not.toContain(secret);
 
-        await db.client.begin(async (tx) => {
-          await tx`DELETE FROM kabiro.project_membership WHERE project_id=${project} AND user_id=${user}`;
+        await db.db.transaction(async (tx) => {
+          await tx.execute(
+            expression`DELETE FROM kabiro.project_membership WHERE project_id=${project} AND user_id=${user}`,
+          );
           await notifyInvalidation(tx, membershipInvalidationEvents(project, user));
         });
         await Bun.sleep(150);
@@ -409,8 +416,10 @@ test(
         await Bun.sleep(80);
         expect(outsiderEvents.filter((e) => e.scope === "sources")).toEqual([]);
         clear();
-        await database.client.begin(async (tx) => {
-          await tx`UPDATE kabiro.library_item SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('grantedBy',${fixture.userId}::text,'grantedAt',now()::text)) WHERE id=${personalSource.id}`;
+        await database.db.transaction(async (tx) => {
+          await tx.execute(
+            expression`UPDATE kabiro.library_item SET project_grants = jsonb_build_object(${projectId}::text, jsonb_build_object('grantedBy',${fixture.userId}::text,'grantedAt',now()::text)) WHERE id=${personalSource.id}`,
+          );
           await notifyInvalidation(
             tx,
             mcpSourceInvalidationEvents({

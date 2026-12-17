@@ -107,8 +107,8 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
     );
     if (!generation) return;
     signal.throwIfAborted();
-    await database.client.begin((sql) =>
-      projectAuthorityIn(sql, generation.userID, generation.projectID),
+    await database.db.transaction((tx) =>
+      projectAuthorityIn(tx, generation.userID, generation.projectID),
     );
     const { modelId, connection } = await resolveGenerationConnection(
       database,

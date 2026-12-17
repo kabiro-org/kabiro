@@ -21,7 +21,7 @@ function authorizeWorkspace(
   write = false,
   attempt: "none" | "latest" = "none",
 ) {
-  return resolveAuthorizedWorkspaceIn(database.client, { workspaceID, userID }, { write, attempt });
+  return resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }, { write, attempt });
 }
 
 export function pruneMap<K, V>(

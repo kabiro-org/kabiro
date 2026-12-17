@@ -150,7 +150,7 @@ describe("mcp library", () => {
         async (url, init) => handler.fetch(new Request(url, init)),
       );
       const lib = conns.library;
-      const conn = (id: string) => db.client.begin((sql) => lib.connectionIn(sql, id));
+      const conn = (id: string) => db.db.transaction((tx) => lib.connectionIn(tx, id));
       try {
         const mgr = await addUser(db, true);
         const author = await addUser(db);
@@ -430,8 +430,8 @@ describe("mcp cancellation", () => {
             revisionId,
             expectedVersion: 0,
           });
-          const full = await database.client.begin((sql) =>
-            connections.library.connectionIn(sql, id),
+          const full = await database.db.transaction((tx) =>
+            connections.library.connectionIn(tx, id),
           );
           const tool = full.tools[0];
           if (!tool) throw new Error("Owned read tool missing");
@@ -455,7 +455,7 @@ describe("mcp cancellation", () => {
           await expect(work).rejects.toThrow();
           expect(calls).toBe(0);
           expect(
-            (await database.client.begin((sql) => connections.library.connectionIn(sql, id))).state,
+            (await database.db.transaction((tx) => connections.library.connectionIn(tx, id))).state,
           ).toBe("ready");
 
           blocking = false;
@@ -578,7 +578,7 @@ describe("mcp oauth", () => {
         },
         () => now,
       );
-      const conn = () => database.client.begin((sql) => connections.library.connectionIn(sql, id));
+      const conn = () => database.db.transaction((tx) => connections.library.connectionIn(tx, id));
       try {
         const manager = await addUser(database, true, "oauth.test");
         const other = await addUser(database, false, "oauth.test");

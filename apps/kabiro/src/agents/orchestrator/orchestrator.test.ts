@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
-import type { DatabaseTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import type { ModelConnectionReference, ModelRole } from "#domain/models";
 import { planningDesign } from "../../../../../test/fixtures/technical-planning";
 import { CommandError } from "../../shared/command-error";
@@ -274,7 +274,7 @@ describe("interview intent, locale & model resolution", () => {
   test("resolves technical design model and env connection with fallback", async () => {
     const buildC: ModelConnectionReference = { connectionID: uid(), version: 2 };
     const planC: ModelConnectionReference = { connectionID: uid(), version: 1 };
-    const tx = {} as DatabaseTransaction;
+    const tx = {} as DbExecutor;
     const scope = { projectID: uid(), userID: uid() };
     const mkDeps = (buildErr = false) =>
       ({

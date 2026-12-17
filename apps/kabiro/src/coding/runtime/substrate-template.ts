@@ -1,7 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import type { DatabaseTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import type { SystemContract } from "#domain/system-contract";
 import type { NativeRuntime, SubstrateConnection } from "#runtime-kubernetes/substrate-control";
 import {
@@ -535,8 +535,8 @@ export type SubstrateExecutionConfig =
   SubstrateConfiguration | SubstrateVerificationConfiguration | SubstrateIsolatedConfiguration;
 export type StartAttemptHooks = {
   provisionIntent?: unknown;
-  beforeInsertInTx?: (tx: DatabaseTransaction) => Promise<void>;
-  afterInsertInTx?: (tx: DatabaseTransaction) => Promise<void>;
+  beforeInsertInTx?: (tx: DbExecutor) => Promise<void>;
+  afterInsertInTx?: (tx: DbExecutor) => Promise<void>;
   beforeCreate?: () => Promise<void>;
 };
 export const substrateActorSelector = (secret: string, attemptID: string) => ({

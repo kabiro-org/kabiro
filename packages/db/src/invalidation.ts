@@ -1,6 +1,5 @@
 import { and, eq, isNotNull, type SQL, sql } from "drizzle-orm";
-import type postgres from "postgres";
-import { drizzleTransaction } from "./client";
+import type { DbExecutor } from "./client";
 import { change } from "./schema/delivery";
 import { runtimeAttempt } from "./schema/runtime";
 import { developmentWorkspace } from "./schema/workspace";
@@ -40,10 +39,9 @@ export type InvalidationEvent =
       readonly audience?: string;
     };
 
-type DrizzleExecutor = Pick<ReturnType<typeof drizzleTransaction>, "select" | "execute">;
+type DrizzleExecutor = Pick<DbExecutor, "select" | "execute">;
 
-export type InvalidationTarget =
-  postgres.Sql | postgres.TransactionSql | postgres.ReservedSql | DrizzleExecutor;
+export type InvalidationTarget = DrizzleExecutor;
 
 const ev = (
   projectId: string,
@@ -73,10 +71,6 @@ function serializeEvent(event: InvalidationEvent): string | null {
   return JSON.stringify({ projectId: event.projectId, scope: event.scope, resourceId, audience });
 }
 
-function asDrizzle(target: InvalidationTarget): DrizzleExecutor {
-  return typeof target === "function" ? drizzleTransaction(target as postgres.Sql) : target;
-}
-
 /**
  * Emit deduplicated, transaction-scoped `pg_notify('kabiro_read_invalidation', ...)`
  * notifications (delivered on COMMIT, discarded on ROLLBACK).
@@ -93,9 +87,7 @@ export async function notifyInvalidation(
   if (unique.size === 0) return;
   const items = [...unique].map((payload) => sql`${payload}`);
   const query = sql`SELECT pg_notify(${INVALIDATION_CHANNEL}, p) FROM unnest(ARRAY[${sql.join(items, sql`, `)}]::text[]) AS p`;
-  await (typeof target === "function"
-    ? drizzleTransaction(target as postgres.Sql).execute(query)
-    : target.execute(query));
+  await (target as { execute(q: SQL): Promise<unknown> }).execute(query);
 }
 
 async function notifyResolved<Row>(
@@ -107,9 +99,8 @@ async function notifyResolved<Row>(
   ) => InvalidationEvent | readonly (InvalidationEvent | false | null | undefined)[],
 ): Promise<void> {
   if (!id) return;
-  const db = asDrizzle(target);
-  const [row] = await load(db);
-  if (row) await notifyInvalidation(db, toEvents(row));
+  const [row] = await load(target);
+  if (row) await notifyInvalidation(target, toEvents(row));
 }
 
 /** Notify auth refresh (optional) and a single system-scoped `inbox` invalidation for `userId`. */
@@ -119,9 +110,8 @@ export async function notifyUserInboxInvalidation(
   options?: { readonly includeAuth?: boolean; readonly includeShared?: boolean },
 ): Promise<void> {
   if (!userId) return;
-  const db = asDrizzle(target);
   const audiences = options?.includeShared ? [userId, "shared"] : [userId];
-  await notifyInvalidation(db, [
+  await notifyInvalidation(target, [
     options?.includeAuth ? { kind: "auth", userId } : null,
     ...audiences.map((audience) => ev(SYSTEM_PROJECT_ID, "inbox", undefined, audience)),
   ]);

@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import {
   changeInvalidationEvents,
   notifyInvalidation,
@@ -71,9 +71,8 @@ function buildShippedRequirementSpec(input: {
 }
 
 async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRecord) {
-  await database.client.begin(async (tx) => {
-    const db = drizzleTransaction(tx);
-    const [proj] = await db
+  await database.db.transaction(async (tx) => {
+    const [proj] = await tx
       .select({ slug: projectTable.slug })
       .from(projectTable)
       .where(eq(projectTable.id, r.projectID))
@@ -82,7 +81,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
     const description = `Live ${r.spaceLabel} change on branch \`${r.branch}\` (${proj?.slug ?? "project"}).`;
     const baseRow = { projectId: r.projectID, createdBy: r.userID, createdAt: now };
     const bindRef = (kind: "ticket" | "requirement", referenceId: string, content: string) =>
-      bindAttachmentReferencesIn(db, {
+      bindAttachmentReferencesIn(tx, {
         projectId: r.projectID,
         actorId: r.userID,
         kind,
@@ -90,7 +89,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
         content,
         shared: true,
       });
-    await db.insert(ticket).values({
+    await tx.insert(ticket).values({
       ...baseRow,
       id: r.ticketId,
       title: r.title,
@@ -99,7 +98,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       updatedAt: now,
     });
     await bindRef("ticket", r.ticketId, description);
-    await db.insert(ticketRevision).values({
+    await tx.insert(ticketRevision).values({
       id: r.revisionId,
       ticketId: r.ticketId,
       kind: "requirement",
@@ -110,7 +109,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       createdAt: now,
     });
     await bindRef("requirement", r.revisionId, r.canonicalSpec);
-    await db
+    await tx
       .update(ticket)
       .set({
         approvedRequirementRevisionId: r.revisionId,
@@ -118,7 +117,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
         requirementApprovedAt: now,
       })
       .where(eq(ticket.id, r.ticketId));
-    await db.insert(change).values({
+    await tx.insert(change).values({
       ...baseRow,
       id: r.changeId,
       ticketId: r.ticketId,

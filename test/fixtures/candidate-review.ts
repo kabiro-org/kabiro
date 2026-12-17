@@ -1,3 +1,4 @@
+import { sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { candidateReviewPermissions } from "#domain/review";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
@@ -58,8 +59,12 @@ export async function candidateReviewFixture(
       permissions: candidateReviewPermissions,
     });
     await turns.markRunning(turn.id, async (tx) => {
-      await tx`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
-      await tx`UPDATE kabiro.candidate_review SET state='running' WHERE id=${targetID}`;
+      await tx.execute(
+        expression`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`,
+      );
+      await tx.execute(
+        expression`UPDATE kabiro.candidate_review SET state='running' WHERE id=${targetID}`,
+      );
     });
     return { ...turn, sessionID: intent.session };
   }

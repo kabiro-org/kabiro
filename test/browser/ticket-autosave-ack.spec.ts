@@ -83,7 +83,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
     await page.locator(".dock-orchestrator-button").click();
     await criterion.fill("The checklist shows the exact checked count.");
     await capturedAck.promise;
-    await notifyInvalidation(session.database.client, [
+    await notifyInvalidation(session.database.db, [
       { projectId, scope: "ticket", resourceId: ticketID },
     ]);
     await capturedPoll.promise;

@@ -1,5 +1,5 @@
 import { sql as query } from "drizzle-orm";
-import { drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import {
   verificationChangeScope,
   verificationDiagnosisInput,
@@ -18,7 +18,6 @@ import {
   type AgentController,
   bounded,
   type Database,
-  type DrizzleDB,
   type ForgeClient,
   notifyIf,
   type RuntimeController,
@@ -47,7 +46,7 @@ type VerificationRow = Record<"id" | "state", string> &
 
 export async function stopVerificationResources(
   deps: {
-    db: DrizzleDB;
+    db: DbExecutor;
     runtime: Pick<RuntimeController, "stop">;
     forge: Pick<ForgeClient, "deleteRunner">;
   },
@@ -107,7 +106,7 @@ export function createDeliveryVerification(
   agent: Pick<AgentController, "prompt">,
   failedCorrections: (changeID: string) => Promise<number>,
 ) {
-  const db = drizzleTransaction(database.client);
+  const db = database.db;
   const stopOne = (
     repository: ForgeRepository,
     v: { id: string; runtimeAttemptID: string | null; runnerID: string | null },
@@ -149,8 +148,8 @@ export function createDeliveryVerification(
     gateKey: string,
     summary: string,
   ) =>
-    database.client
-      .begin((tx) => broadcastWorkerGateForChangeIn(tx, { changeId, gate, gateKey, summary }))
+    database.db
+      .transaction((tx) => broadcastWorkerGateForChangeIn(tx, { changeId, gate, gateKey, summary }))
       .catch((cause) => reportFailure(`delivery.broadcast-${gate}`, cause));
 
   async function ensureRecord(

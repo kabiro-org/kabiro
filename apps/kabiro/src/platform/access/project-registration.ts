@@ -1,4 +1,4 @@
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import {
   type InvalidationEvent,
   membershipInvalidationEvents,
@@ -7,18 +7,14 @@ import {
 import { projectMembership } from "#db/schema";
 
 export async function commitProjectRegistrationIn<TCreated>(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   input: { id: string; createdBy: string },
   options: {
     createProject: () => Promise<TCreated>;
-    afterAccessEnqueued?: (
-      db: ReturnType<typeof drizzleTransaction>,
-      projectId: string,
-    ) => Promise<void>;
+    afterAccessEnqueued?: (db: DbExecutor, projectId: string) => Promise<void>;
     extraInvalidations?: InvalidationEvent[];
   },
 ): Promise<{ created: TCreated; skippedAdmins: string[] }> {
-  const db = drizzleTransaction(transaction);
   const created = await options.createProject();
   await db.insert(projectMembership).values({
     projectId: input.id,
@@ -28,7 +24,7 @@ export async function commitProjectRegistrationIn<TCreated>(
     updatedBy: input.createdBy,
   });
   await options.afterAccessEnqueued?.(db, input.id);
-  await notifyInvalidation(transaction, [
+  await notifyInvalidation(db, [
     ...membershipInvalidationEvents(input.id, input.createdBy),
     ...(options.extraInvalidations ?? []),
     { projectId: input.id, scope: "lifecycle" },

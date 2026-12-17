@@ -1,7 +1,7 @@
 import { and, desc, eq, exists, gt, notExists, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import {
   authUser,
   conversationEntry,
@@ -127,7 +127,7 @@ export function createTicketService(options: {
           .then(async (rows) => ({
             revisions: rows,
             technicalPlanningPending: await technicalPlanningOutstandingIn(
-              database.client as unknown as DatabaseTransaction,
+              db,
               ticketID,
               rows[0]?.id ?? null,
             ),
@@ -341,7 +341,7 @@ export function createTicketService(options: {
       if (!previous || !requirementRevisionId)
         throw new CommandError("conflict", "The technical design is unavailable.");
       const renders = await renderArchitectureDiagrams(input.content);
-      await database.client.begin((tx) =>
+      await database.db.transaction((tx) =>
         saveTechnicalDesignIn(tx, {
           id: input.commandId,
           ticketID,

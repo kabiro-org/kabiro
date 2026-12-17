@@ -378,9 +378,11 @@ test(
         state: "starting",
         runtimeKind: "staging",
       });
-      expect(await sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID))).toBe(
-        `file://${owned.repo}`,
-      );
+      expect(
+        await f.database.db.transaction((tx) =>
+          authorizeRuntimeSourceIn(f.database, tx, attemptID),
+        ),
+      ).toBe(`file://${owned.repo}`);
       owned.config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
       owned.config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
       expect((await owned.controller().get(attemptID))?.native?.actorUID).toBe(
@@ -399,7 +401,7 @@ test(
       expect((await runtime.resumeForApp(attemptID, otherMemberID))?.state).toBe("starting");
       expect((await runtime.stop(attemptID))?.state).toBe("stopped");
       await expect(
-        sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
+        f.database.db.transaction((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
       ).rejects.toThrow();
       expect((await owned.controller().ensureStaging(f.projectID, f.userID))?.id).toBe(
         runtimeIdentity(substrateStagingOwner(f.projectID), 2).attemptID,
@@ -449,7 +451,7 @@ test(
           expect(JSON.stringify(provision)).not.toContain("parentToken");
           expect((await runtime.stop(attemptID))?.state).toBe("stopped");
           await expect(
-            sql.begin((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
+            f.database.db.transaction((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
           ).rejects.toThrow();
         },
       );

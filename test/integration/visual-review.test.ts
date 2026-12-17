@@ -176,8 +176,8 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
         .client`INSERT INTO kabiro.review_media(id,change_id,review_id,kind,commit_sha,state)
         VALUES(${id},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
       const proof = await media.stage(id, webmHeader);
-      await f.database.client.begin((sql) =>
-        media.complete(proof, 1500, sql, "Unchanged frames shortened.", cues),
+      await f.database.db.transaction((tx) =>
+        media.complete(proof, 1500, tx, "Unchanged frames shortened.", cues),
       );
       await expect(media.publish(id, new Uint8Array([4, 3, 2, 1]))).rejects.toThrow(
         "original content",

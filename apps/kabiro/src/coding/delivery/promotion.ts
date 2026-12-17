@@ -1,5 +1,5 @@
 import { sql as query } from "drizzle-orm";
-import type { DatabaseTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import {
   changeInvalidationEvents,
   notifyChangeById,
@@ -17,7 +17,6 @@ import {
   bounded,
   type Database,
   type DeliveryState,
-  type DrizzleDB,
   type ForgeClient,
   failureMessage,
   notifyIf,
@@ -36,7 +35,7 @@ type MergeMetaRow = {
 };
 
 export async function ensurePullRequest(
-  db: DrizzleDB,
+  db: DbExecutor,
   forge: ForgeClient,
   allowedOwner: string,
   change: DeliveryState,
@@ -81,21 +80,18 @@ export async function ensurePullRequest(
   return { repository, pullRequest };
 }
 
-async function ensurePromotionIn(
-  sql: DatabaseTransaction,
-  change: DeliveryState,
-  merge: MergeMetaRow,
-) {
-  const [proj] = await sql<{ stagingPreview: typeof project.$inferSelect.stagingPreview }[]>`
-    SELECT staging_preview AS "stagingPreview" FROM kabiro.project WHERE id=${change.projectID}`;
+async function ensurePromotionIn(tx: DbExecutor, change: DeliveryState, merge: MergeMetaRow) {
+  const [proj] = await tx.execute<{ stagingPreview: typeof project.$inferSelect.stagingPreview }>(
+    query`SELECT staging_preview AS "stagingPreview" FROM kabiro.project WHERE id=${change.projectID}`,
+  );
   if (!proj) return;
   let preview = proj.stagingPreview;
   if (!preview) {
     preview = { state: "pending", revision: merge.commitSha, runtimeAttemptId: null };
-    const [set] = await sql<{ id: string }[]>`
+    const [set] = await tx.execute<{ id: string }>(query`
       UPDATE kabiro.project SET staging_preview=${JSON.stringify(preview)}::text::jsonb, updated_at=now()
-      WHERE id=${change.projectID} AND staging_preview IS NULL RETURNING id`;
-    if (set) await notifyInvalidation(sql, { projectId: change.projectID, scope: "lifecycle" });
+      WHERE id=${change.projectID} AND staging_preview IS NULL RETURNING id`);
+    if (set) await notifyInvalidation(tx, { projectId: change.projectID, scope: "lifecycle" });
   }
   const record = buildPromotionRecord({
     id: crypto.randomUUID(),
@@ -105,11 +101,11 @@ async function ensurePromotionIn(
     createdBy: change.userID,
   });
   await notifyIf(
-    sql,
-    await sql<{ id: string }[]>`
+    tx,
+    await tx.execute<{ id: string }>(query`
       UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
       WHERE id=${change.id} AND staging_promotion IS NULL AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='succeeded'
-      RETURNING id`,
+      RETURNING id`),
     change.id,
     { releases: true },
   );
@@ -126,7 +122,7 @@ export async function reconcileMerge(
   const merge = row?.merge && row.approvalId === row.merge.approvalId ? row.merge : null;
   if (!merge || merge.state === "failed") return;
   if (merge.state === "succeeded")
-    return database.client.begin((sql) => ensurePromotionIn(sql, change, merge));
+    return database.db.transaction((tx) => ensurePromotionIn(tx, change, merge));
 
   const failPending = async (failure: string) =>
     notifyIf(
@@ -165,15 +161,15 @@ export async function reconcileMerge(
           merge.commitSha,
           change.defaultBranch,
         );
-    await database.client.begin(async (sql) => {
+    await database.db.transaction(async (tx) => {
       const patch = JSON.stringify({ state: "succeeded", mergeSha: merged.headSha });
-      await sql`
+      await tx.execute(query`
         UPDATE kabiro.change SET state='delivering', failure=NULL, version=version+1,
             meta = CASE WHEN meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending'
               THEN jsonb_set(meta, '{merge}', (meta->'merge') || ${patch}::text::jsonb) ELSE meta END
-        WHERE id=${change.id}`;
-      await notifyChangeById(sql, change.id);
-      await ensurePromotionIn(sql, change, merge);
+        WHERE id=${change.id}`);
+      await notifyChangeById(tx, change.id);
+      await ensurePromotionIn(tx, change, merge);
     });
   } catch (cause) {
     if (cause instanceof ForgeAmbiguousWriteError) throw cause;
@@ -296,8 +292,8 @@ export function createDeliveryPromotion(
         { state: "failed", lastError: "Replacement Staging failed before readiness" },
         true,
       );
-      await database.client
-        .begin((tx) =>
+      await database.db
+        .transaction((tx) =>
           broadcastWorkerGateIn(tx, {
             projectId: change.projectID,
             ticketId: change.ticketID,
@@ -311,20 +307,24 @@ export function createDeliveryPromotion(
     }
     if (row.replacementState !== "ready") return;
 
-    const transitioned = await database.client.begin(async (tx) => {
-      const [delivered] = await tx<{ id: string }[]>`
+    const transitioned = await database.db.transaction(async (tx) => {
+      const [delivered] = await tx.execute<{ id: string }>(query`
         UPDATE kabiro.change
         SET staging_promotion = staging_promotion || jsonb_build_object('state', 'succeeded', 'completedAt', NULL::timestamptz, 'updatedAt', now(), 'lastError', NULL::text),
             state='delivered', cancel_requested_at=now(), failure=NULL, version=version+1
-        WHERE id=${change.id} AND state='delivering' AND staging_promotion->>'id'=${cur.id} RETURNING id`;
+        WHERE id=${change.id} AND state='delivering' AND staging_promotion->>'id'=${cur.id} RETURNING id`);
       if (!delivered) return false;
       const previewJson = JSON.stringify({
         state: "attached",
         revision: cur.commitSha,
         runtimeAttemptId: cur.replacementRuntimeAttemptId,
       });
-      await tx`UPDATE kabiro.project SET staging_preview=${previewJson}::text::jsonb, updated_at=now() WHERE id=${change.projectID}`;
-      await tx`UPDATE kabiro.ticket SET state='done', version=version+1, updated_at=now() WHERE id=${change.ticketID}`;
+      await tx.execute(
+        query`UPDATE kabiro.project SET staging_preview=${previewJson}::text::jsonb, updated_at=now() WHERE id=${change.projectID}`,
+      );
+      await tx.execute(
+        query`UPDATE kabiro.ticket SET state='done', version=version+1, updated_at=now() WHERE id=${change.ticketID}`,
+      );
       await broadcastWorkerGateIn(tx, {
         projectId: change.projectID,
         ticketId: change.ticketID,

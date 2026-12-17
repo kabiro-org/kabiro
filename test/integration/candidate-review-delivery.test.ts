@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sql as expression } from "drizzle-orm";
 import type { VerificationDiagnosis } from "#domain/agent-execution";
 import { candidateReviewResultInput } from "#domain/review";
 import type { createForgejoClient } from "#forge/forge";
@@ -121,8 +122,12 @@ async function setupDelivery(f: ReviewFixture) {
   async function complete(result: ReturnType<typeof candidateReviewResultInput.parse>) {
     const turn = await f.activeReview();
     await f.turns.settle(turn.id, "completed", result.summary, async (tx) => {
-      await tx`UPDATE kabiro.candidate_review SET state=${result.verdict}, result=${JSON.stringify(result)}::text::jsonb, completed_at=now() WHERE id=${f.reviewID}`;
-      await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
+      await tx.execute(
+        expression`UPDATE kabiro.candidate_review SET state=${result.verdict}, result=${JSON.stringify(result)}::text::jsonb, completed_at=now() WHERE id=${f.reviewID}`,
+      );
+      await tx.execute(
+        expression`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`,
+      );
     });
   }
 
@@ -306,8 +311,12 @@ describe("Candidate review source tools and Verification diagnostics", () => {
         ).rejects.toMatchObject({ code: "forbidden" });
 
         await f.turns.settle(reviewTurn.id, "completed", "Review finished", async (tx) => {
-          await tx`UPDATE kabiro.candidate_review SET state='incomplete', completed_at=now() WHERE id=${f.reviewID}`;
-          await tx`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
+          await tx.execute(
+            expression`UPDATE kabiro.candidate_review SET state='incomplete', completed_at=now() WHERE id=${f.reviewID}`,
+          );
+          await tx.execute(
+            expression`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`,
+          );
         });
         const failedVerificationID = uid();
         const failedCommit = sha("e");

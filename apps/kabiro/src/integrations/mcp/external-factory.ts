@@ -1,6 +1,5 @@
 import { and, desc, eq, ilike, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { z } from "zod";
-import { drizzleTransaction } from "#db/client";
 import {
   change,
   conversationEntry,
@@ -77,11 +76,11 @@ const ticketToolInput = z.strictObject({
 export function registerFactoryTools({ services, tool }: ExternalToolContext) {
   const { database } = services;
   const planning = services.planning ?? createPlanningService(database);
-  const db = () => drizzleTransaction(database.client);
+  const db = () => database.db;
   const requireMember = (userID: string, projectID: string) =>
-    projectAccessIn(database.client, userID, projectID);
+    projectAccessIn(database.db, userID, projectID);
   const requireDev = (userID: string, projectID: string) =>
-    projectDevelopmentAuthorityIn(database.client, userID, projectID);
+    projectDevelopmentAuthorityIn(database.db, userID, projectID);
 
   const listProjectTickets = async (
     userID: string,

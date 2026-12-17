@@ -295,7 +295,9 @@ test("Build freezes active Project Knowledge and research tools respect executio
       expect(intent.text).toContain("Declared web App details.");
       expect(intent.text).not.toContain("ARCHIVED_SECRET");
       expect(
-        await sql.begin((tx) => buildKnowledgeContext(tx, owned.projectID, "unmatched query")),
+        await owned.database.db.transaction((tx) =>
+          buildKnowledgeContext(tx, owned.projectID, "unmatched query"),
+        ),
       ).toContain("No matching");
 
       let allowed = true;

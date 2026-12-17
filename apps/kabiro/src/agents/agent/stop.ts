@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import {
   agentTurnInvalidationEvents,
   notifyChangeById,
@@ -16,7 +16,6 @@ import {
 } from "./opencode-adapter";
 
 type Database = ReturnType<typeof createDatabase>;
-type SqlExecutor = Database["client"] | DatabaseTransaction;
 type StopOrigin = "user" | "authority-loss";
 
 const ACTIVE_TURN_STATES = ["pending", "dispatching", "running"] as const;
@@ -27,8 +26,8 @@ const stopOutcomeSummary = (origin?: StopOrigin) =>
       ? "Stopped because execution authority could not be renewed"
       : "Execution stopped";
 
-export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: string) {
-  const [unsettled] = await sql`
+export async function requireStoppedAgentInputsIn(db: DbExecutor, attemptID: string) {
+  const [unsettled] = await db.execute<{ id: string }>(query`
     SELECT attempt.id FROM kabiro.runtime_attempt attempt
     WHERE attempt.id = ${attemptID} AND attempt.change_id IS NOT NULL AND (
       EXISTS(SELECT 1 FROM kabiro.agent_turn turn
@@ -37,7 +36,7 @@ export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: s
         WHERE session.id = attempt.change_id AND session.session_runtime_attempt_id = attempt.id
           AND session.session_state IS NOT NULL
           AND session.session_state NOT IN ('committed','stopped'))
-    )`;
+    )`);
   if (unsettled) {
     throw new CommandError(
       "conflict",
@@ -49,8 +48,8 @@ export async function requireStoppedAgentInputsIn(sql: SqlExecutor, attemptID: s
 export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
   const usage = createRecordedOpenCodeUsage(database);
 
-  async function settleActiveTurns(sql: SqlExecutor, changeID: string, origin?: StopOrigin) {
-    const stopped = await drizzleTransaction(sql)
+  async function settleActiveTurns(db: DbExecutor, changeID: string, origin?: StopOrigin) {
+    const stopped = await db
       .update(agentTurn)
       .set({
         state: "stopped",
@@ -61,14 +60,14 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         and(eq(agentTurn.changeId, changeID), inArray(agentTurn.state, [...ACTIVE_TURN_STATES])),
       )
       .returning();
-    for (const turn of stopped) await notifyInvalidation(sql, agentTurnInvalidationEvents(turn));
+    for (const turn of stopped) await notifyInvalidation(db, agentTurnInvalidationEvents(turn));
   }
 
   return {
     async persist(changeID: string, origin: StopOrigin = "user") {
-      await database.client.begin(async (sql) => {
-        await settleActiveTurns(sql, changeID, origin);
-        const [updated] = await drizzleTransaction(sql)
+      await database.db.transaction(async (tx) => {
+        await settleActiveTurns(tx, changeID, origin);
+        const [updated] = await tx
           .update(changeTable)
           .set({
             sessionState: "stopped",
@@ -77,7 +76,7 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
           })
           .where(and(eq(changeTable.id, changeID), query`${changeTable.sessionState} IS NOT NULL`))
           .returning({ id: changeTable.id });
-        if (updated) await notifyChangeById(sql, changeID);
+        if (updated) await notifyChangeById(tx, changeID);
       });
     },
 
@@ -98,7 +97,7 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         .where(eq(changeTable.id, changeID));
 
       if (current?.sessionState !== "stopped") return;
-      await settleActiveTurns(database.client, changeID);
+      await settleActiveTurns(database.db, changeID);
       if (
         current.sessionID &&
         current.runtimeState === "ready" &&

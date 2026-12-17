@@ -1,12 +1,7 @@
 import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  drizzleTransaction,
-  isUniqueViolation,
-} from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import {
   change,
   conversationEntry,
@@ -32,7 +27,6 @@ const proposedDocument = z.object({
   base: z.object({ id: z.uuid(), version: z.number() }),
 });
 
-type TransactionDB = ReturnType<typeof drizzleTransaction>;
 type LockedTicket = {
   projectID: string;
   version: number;
@@ -41,8 +35,7 @@ type LockedTicket = {
 };
 
 async function verifyProposalEntryIn(
-  sql: DatabaseTransaction,
-  db: TransactionDB,
+  tx: DbExecutor,
   ticketID: string,
   userID: string,
   ticket: LockedTicket,
@@ -53,7 +46,7 @@ async function verifyProposalEntryIn(
   if (ticket.approvedRevisionID)
     throw new CommandError("conflict", "These requirements already have implementation scope");
   const newer = alias(conversationEntry, "newer");
-  const [entry] = await db
+  const [entry] = await tx
     .select({ payload: conversationEntry.payload })
     .from(conversationEntry)
     .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
@@ -64,7 +57,7 @@ async function verifyProposalEntryIn(
         eq(conversationEntry.kind, "requirement"),
         eq(conversationEntry.actor, "project-agent"),
         notExists(
-          db
+          tx
             .select({ id: newer.id })
             .from(newer)
             .where(
@@ -79,7 +72,7 @@ async function verifyProposalEntryIn(
     );
   const payload = entry?.payload;
   if (payload?.["visibility"] === "developer")
-    await projectDevelopmentAuthorityIn(sql, userID, ticket.projectID);
+    await projectDevelopmentAuthorityIn(tx, userID, ticket.projectID);
   const fullPlanning = payload?.["fullPlanning"] === true;
   const fullPlanningSource = fullPlanning
     ? z
@@ -112,7 +105,7 @@ async function verifyProposalEntryIn(
 }
 
 async function writeDocumentSaveIn(
-  db: TransactionDB,
+  db: DbExecutor,
   ticketID: string,
   userID: string,
   ticket: LockedTicket,
@@ -178,7 +171,7 @@ async function writeDocumentSaveIn(
 }
 
 async function checkFollowUpReplayIn(
-  db: TransactionDB,
+  db: DbExecutor,
   ticketID: string,
   userID: string,
   input: TicketFollowUpInput,
@@ -205,7 +198,7 @@ async function checkFollowUpReplayIn(
 export function createTicketDocumentController(
   database: ReturnType<typeof createDatabase>,
   continuePlanning?: (
-    sql: DatabaseTransaction,
+    tx: DbExecutor,
     input: {
       commandID: string;
       projectID: string;
@@ -218,9 +211,8 @@ export function createTicketDocumentController(
 ) {
   return {
     async followUp(ticketID: string, userID: string, input: TicketFollowUpInput) {
-      return database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [ticket] = await db
+      return database.db.transaction(async (tx) => {
+        const [ticket] = await tx
           .select({
             projectID: ticketTable.projectId,
             title: ticketTable.title,
@@ -230,14 +222,14 @@ export function createTicketDocumentController(
           .from(ticketTable)
           .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.trashedAt)));
         if (!ticket) throw new CommandError("not-found", "Ticket not found");
-        await projectAuthorityIn(sql, userID, ticket.projectID);
-        const replay = await checkFollowUpReplayIn(db, ticketID, userID, input);
+        await projectAuthorityIn(tx, userID, ticket.projectID);
+        const replay = await checkFollowUpReplayIn(tx, ticketID, userID, input);
         if (replay) return replay;
         if (input.commandId === ticketID)
           throw new CommandError("conflict", "This follow-up command belongs to different work");
 
         const [[delivered], document, [revision]] = await Promise.all([
-          db
+          tx
             .select({ id: change.id })
             .from(change)
             .innerJoin(
@@ -254,8 +246,8 @@ export function createTicketDocumentController(
                 eq(ticketTable.approvedRequirementRevisionId, input.requirementRevisionId),
               ),
             ),
-          latestTicketRevisionIn(db, ticketID, "document"),
-          db
+          latestTicketRevisionIn(tx, ticketID, "document"),
+          tx
             .select({ canonical: ticketRevision.canonicalContent })
             .from(ticketRevision)
             .where(
@@ -276,7 +268,7 @@ export function createTicketDocumentController(
         const canonical = document?.canonical ?? revision?.canonical;
         if (!canonical) throw new CommandError("conflict", "Requirements are unavailable");
 
-        await insertInitialTicketIn(db, {
+        await insertInitialTicketIn(tx, {
           id: input.commandId,
           projectId: ticket.projectID,
           epicId: ticket.epicID,
@@ -301,9 +293,8 @@ export function createTicketDocumentController(
         ? canonicalRequirementContent(complete.data)
         : JSON.stringify(input.requirement);
       try {
-        return await database.client.begin(async (sql) => {
-          const db = drizzleTransaction(sql);
-          const [ticket] = await db
+        return await database.db.transaction(async (tx) => {
+          const [ticket] = await tx
             .select({
               projectID: ticketTable.projectId,
               version: ticketTable.version,
@@ -319,7 +310,7 @@ export function createTicketDocumentController(
               ),
             );
           if (!ticket) throw new CommandError("not-found", "Ticket not found");
-          await projectAuthorityIn(sql, userID, ticket.projectID);
+          await projectAuthorityIn(tx, userID, ticket.projectID);
           if (ticket.version !== input.expectedVersion)
             throw new CommandError(
               "conflict",
@@ -330,8 +321,7 @@ export function createTicketDocumentController(
 
           const planning = input.proposalEntryId
             ? await verifyProposalEntryIn(
-                sql,
-                db,
+                tx,
                 ticketID,
                 userID,
                 ticket,
@@ -341,7 +331,7 @@ export function createTicketDocumentController(
               )
             : {};
           const revisionID = await writeDocumentSaveIn(
-            db,
+            tx,
             ticketID,
             userID,
             ticket,
@@ -350,7 +340,7 @@ export function createTicketDocumentController(
             complete.success,
           );
           if (planning.fullPlanningSource && revisionID) {
-            await continuePlanning?.(sql, {
+            await continuePlanning?.(tx, {
               commandID: input.commandId,
               projectID: ticket.projectID,
               ticketID,

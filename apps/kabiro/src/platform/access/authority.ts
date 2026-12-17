@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import {
   authUser,
   change,
@@ -11,10 +11,9 @@ import {
 import { projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
-type AuthorityDb = Pick<ReturnType<typeof createDatabase>["db"], "select">;
-type AuthoritySQL = DatabaseTransaction | ReturnType<typeof createDatabase>["client"] | AuthorityDb;
-const authorityDb = (target: AuthoritySQL): AuthorityDb =>
-  "select" in target ? target : drizzleTransaction(target);
+type AuthorityDb = Pick<DbExecutor, "select">;
+type AuthoritySQL = AuthorityDb;
+const authorityDb = (target: AuthoritySQL): AuthorityDb => target;
 
 export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string) {
   const [account] = await authorityDb(sql)
@@ -113,7 +112,7 @@ export async function projectDevelopmentAuthorityIn(
     throw new CommandError("forbidden", "Developer access required");
 }
 
-type GuardDB = Pick<ReturnType<typeof drizzleTransaction>, "select">;
+type GuardDB = Pick<DbExecutor, "select">;
 
 export async function assertInstallationAdmittingIn(db: GuardDB): Promise<void> {
   const [maintenance] = await db

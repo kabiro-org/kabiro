@@ -1,10 +1,9 @@
-import type { TransactionSql } from "postgres";
-import type { createDatabase } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { effectiveComputeReservation } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import { type ComputeResources, computeScopedAllocationsIn, policyIn } from "./policy";
 
-type SQL = ReturnType<typeof createDatabase>["client"] | TransactionSql;
+type SQL = DbExecutor;
 
 export class ComputeCapacityError extends CommandError {
   constructor(

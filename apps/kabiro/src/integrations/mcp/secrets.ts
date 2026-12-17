@@ -5,7 +5,7 @@ import type {
   StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression, gt, isNotNull, ne } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { libraryItemWhere, updateMCPItemIn } from "#db/library-item";
 import { libraryItem } from "#db/schema";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
@@ -97,7 +97,7 @@ export async function persistMaterial(
   const encoded = JSON.stringify(value);
   if (Buffer.byteLength(encoded) > 131072)
     throw new CommandError("conflict", "MCP authorization metadata exceeds its storage limit");
-  const connection = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
+  const connection = await ctx.database.db.transaction((tx) => ctx.library.connectionIn(tx, id));
   assertConnectionActive(connection, "MCP connection was disconnected or replaced");
   const writeId = crypto.randomUUID();
   const secretKey = `mcp/${id}/${writeId}`;
@@ -106,8 +106,7 @@ export async function persistMaterial(
     connectionId: id,
     material: JSON.parse(encoded) as Material,
   });
-  const committed = await ctx.database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
+  const committed = await ctx.database.db.transaction(async (db) => {
     const [updated] = await db
       .update(libraryItem)
       .set({ secretKey, connectionUpdatedAt: expression<Date>`now()` })
@@ -131,7 +130,7 @@ export async function persistMaterial(
           ),
         );
     }
-    await notifyMCPItemInvalidation(sql, updated);
+    await notifyMCPItemInvalidation(db, updated);
     return Boolean(updated);
   });
   if (!committed)

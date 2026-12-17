@@ -329,40 +329,32 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
       ...Array.from({ length: 12 }, (_, i) => mkCtx(i + 2)),
     ];
     let written: Array<{ id: string }> = [];
-    const tx = Object.assign(() => Promise.resolve([]), {
-      json: (v: unknown) => v,
-      unsafe(query: string, params: unknown[] = []) {
-        const lower = query.toLowerCase();
-        const rows = lower.startsWith("select ")
-          ? [["proj-1", "tkt-1", "user-1", existing, "ctx-new"]]
-          : lower.startsWith("update ") && lower.includes(" returning ")
-            ? [["conv-1"]]
-            : [];
-        if (lower.startsWith("update ")) {
-          const raw = params[0];
-          written = (typeof raw === "string" ? JSON.parse(raw) : raw) as Array<{ id: string }>;
-        }
-        const enc = new TextEncoder();
-        const raw = Object.assign(
-          rows.map((row) =>
-            row.map((v) =>
-              v == null ? null : enc.encode(typeof v === "string" ? v : JSON.stringify(v)),
-            ),
-          ),
-          {
-            columns: (rows[0] ?? []).map((v, i) => ({
-              name: `c${i}`,
-              type: typeof v === "string" || v == null ? 25 : 3802,
-              parser: typeof v === "string" || v == null ? undefined : (s: string) => JSON.parse(s),
-            })),
-          },
-        );
-        return Object.assign(Promise.resolve(rows), {
-          values: () => Promise.resolve(rows),
-          raw: () => Promise.resolve(raw),
-        });
-      },
-    });
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: async () => [
+            {
+              projectId: "proj-1",
+              ticketId: "tkt-1",
+              createdBy: "user-1",
+              contexts: existing,
+              activeCodingContextId: "ctx-new",
+            },
+          ],
+        }),
+      }),
+      update: () => ({
+        set: (values: { contexts: Array<{ id: string }> }) => {
+          written = values.contexts;
+          return {
+            where: () => ({
+              returning: async () => [{ id: "conv-1" }],
+            }),
+          };
+        },
+      }),
+      execute: async () => [],
+    };
     await insertContextIn(tx as never, {
       id: "ctx-new",
       conversationID: "conv-1",

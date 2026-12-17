@@ -25,7 +25,7 @@ test.beforeEach(async () => {
   const [actor] = await database.client<{ id: string }[]>`
     SELECT id FROM auth."user" WHERE email=${email}`;
   if (!actor) throw new Error("Usage fixture administrator is unavailable");
-  ({ projectId: projectID, projectSlug } = await seedBrowserProject(database.client, actor.id, {
+  ({ projectId: projectID, projectSlug } = await seedBrowserProject(database, actor.id, {
     name: "Usage settings proof",
     slugPrefix: "usage-proof",
     repositoryUrl: "https://example.invalid/owned-usage.git",

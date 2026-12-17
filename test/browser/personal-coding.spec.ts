@@ -82,7 +82,7 @@ async function openSystemPanel(page: Page, projectID: string) {
 const mockIDEHtml = (parentOrigin: string) =>
   `<!doctype html><html><body><div id="mock-ide-status" data-select-count="0">Mock IDE Ready</div><script>const p=${JSON.stringify(parentOrigin)};let n=0;const el=document.getElementById("mock-ide-status");window.addEventListener("message",(e)=>{if(e.origin!==p)return;const d=e.data;if(!d||typeof d!=="object"||d.type!=="kabiro:select-workspace")return;n+=1;if(el){el.dataset.selectCount=String(n);el.textContent="select-workspace:"+n;}if(n>=2)window.parent.postMessage({type:"kabiro:workspace-selected",workspaceID:d.workspaceID},p);});window.parent.postMessage({type:"kabiro:ide-ready"},p);</script></body></html>`;
 const notify = (p: string, s: ReadInvalidationScope, r: string, a = "shared") =>
-  notifyInvalidation(session.database.client, {
+  notifyInvalidation(session.database.db, {
     projectId: p,
     scope: s,
     resourceId: r,

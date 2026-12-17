@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { type ProjectSetupReadinessEntry, project as projectTable } from "#db/schema";
 import type { WikiGenerationProgress, WikiPageSnapshot } from "#domain/knowledge";
@@ -168,7 +168,7 @@ export function parseKnowledgeState(raw: unknown): ProjectKnowledgeState {
   return { generation, lastSucceededCommitSha, sourceUpdate };
 }
 
-export type KnowledgeDb = KnowledgeDatabase["db"] | ReturnType<typeof drizzleTransaction>;
+export type KnowledgeDb = DbExecutor;
 
 export async function readProjectKnowledgeState(
   db: KnowledgeDb,
@@ -248,9 +248,7 @@ export async function mutateProjectKnowledgeState<T>(
     );
     return outcome.result;
   };
-  return options?.tx
-    ? run(options.tx)
-    : database.client.begin((transaction) => run(drizzleTransaction(transaction)));
+  return options?.tx ? run(options.tx) : database.db.transaction((tx) => run(tx));
 }
 
 function selectSeedFiles(

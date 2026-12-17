@@ -2,12 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, exists, sql as expression, inArray, isNotNull, or } from "drizzle-orm";
 import { parse } from "yaml";
 import { z } from "zod";
-import {
-  type createDatabase,
-  type DatabaseTransaction,
-  type DbExecutor,
-  drizzleTransaction,
-} from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import {
   type LibraryItemFailure,
   listVisibleLibraryItemsIn,
@@ -66,26 +61,26 @@ export const parseSkillRevisionRow = (row: {
   skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) });
 
 async function skillCapabilitiesIn(
-  sql: DatabaseTransaction | DbExecutor,
+  db: DbExecutor,
   userId: string,
   projectId?: string,
 ): Promise<LibraryCapabilities> {
-  const { systemManager } = await requireActiveAccountIn(sql, userId);
+  const { systemManager } = await requireActiveAccountIn(db, userId);
   return {
     canManageSystem: systemManager,
     canManageProject: projectId
-      ? await projectAuthorityIn(sql, userId, projectId, false, { systemManager })
+      ? await projectAuthorityIn(db, userId, projectId, false, { systemManager })
       : false,
   };
 }
 
 async function authorizeSkillScopeIn(
-  sql: DatabaseTransaction | DbExecutor,
+  db: DbExecutor,
   userId: string,
   scope: SkillScope,
   projectId?: string,
 ) {
-  const access = await skillCapabilitiesIn(sql, userId, projectId);
+  const access = await skillCapabilitiesIn(db, userId, projectId);
   if (!canManageLibraryScope(access, scope, projectId))
     throw new CommandError(
       "forbidden",
@@ -95,9 +90,8 @@ async function authorizeSkillScopeIn(
     );
 }
 
-async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
+async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
   if (!starterSkillIds.length) return;
-  const db = drizzleTransaction(sql);
   const existing = await db
     .select({ id: libraryItem.id })
     .from(libraryItem)
@@ -146,13 +140,13 @@ async function seedStarterSkillsIn(sql: DatabaseTransaction, userId: string) {
 }
 
 async function viewSkillLibraryIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   userId: string,
   projectId?: string,
   existingAccess?: LibraryCapabilities,
 ): Promise<SkillLibraryView> {
-  const access = existingAccess ?? (await skillCapabilitiesIn(sql, userId, projectId));
-  const visible = await listVisibleLibraryItemsIn(sql, "skill", userId, projectId);
+  const access = existingAccess ?? (await skillCapabilitiesIn(db, userId, projectId));
+  const visible = await listVisibleLibraryItemsIn(db, "skill", userId, projectId);
   const choices = visibleLibraryChoices(visible, userId, projectId).map(
     ({ libraryId, choice: { scope, role, state } }) => ({ libraryId, scope, role, state }),
   );
@@ -180,13 +174,12 @@ async function viewSkillLibraryIn(
 }
 
 async function inspectSkillRevisionIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   revisionId: string,
   userId: string,
   projectId?: string,
 ): Promise<SkillRevision> {
-  await skillCapabilitiesIn(sql, userId, projectId);
-  const db = drizzleTransaction(sql);
+  await skillCapabilitiesIn(db, userId, projectId);
   const [row] = await db
     .select(skillRevisionColumns)
     .from(libraryItem)
@@ -217,14 +210,14 @@ async function inspectSkillRevisionIn(
   return parseSkillRevisionRow(row);
 }
 
-async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: string) {
+async function saveSkillIn(db: DbExecutor, value: unknown, userId: string) {
   const input = skillLibrarySaveInput.parse(value);
-  await authorizeSkillScopeIn(sql, userId, input.scope, input.projectId);
-  const [existing] = await drizzleTransaction(sql)
+  await authorizeSkillScopeIn(db, userId, input.scope, input.projectId);
+  const [existing] = await db
     .select({ latestRevision: libraryItem.latestRevision })
     .from(libraryItem)
     .where(and(eq(libraryItem.kind, "skill"), eq(libraryItem.id, input.libraryId)));
-  const saved = await upsertLibraryCurrentRevisionIn(sql, {
+  const saved = await upsertLibraryCurrentRevisionIn(db, {
     kind: "skill",
     ...input,
     expectedRevision: existing?.latestRevision ?? 0,
@@ -244,21 +237,16 @@ async function saveSkillIn(sql: DatabaseTransaction, value: unknown, userId: str
   return { libraryId: saved.libraryId, revisionId: saved.revisionId };
 }
 
-async function chooseSkillIn(
-  sql: DatabaseTransaction,
-  value: unknown,
-  userId: string,
-  projectId?: string,
-) {
+async function chooseSkillIn(db: DbExecutor, value: unknown, userId: string, projectId?: string) {
   const input = skillChoiceInput.parse(value);
   if (projectId && input.projectId !== projectId)
     throw new CommandError("conflict", "Skill choice Project does not match its context");
-  await authorizeSkillScopeIn(sql, userId, input.scope, input.projectId);
+  await authorizeSkillScopeIn(db, userId, input.scope, input.projectId);
   if (input.scope !== "system" && !input.projectId)
     throw new CommandError("conflict", "Select a Project for skill choices");
   if (input.state === "required" && input.scope === "personal")
     throw new CommandError("conflict", "Only managers can require a skill");
-  await saveLibraryChoiceIn(sql, {
+  await saveLibraryChoiceIn(db, {
     kind: "skill",
     ...input,
     userId,
@@ -266,7 +254,7 @@ async function chooseSkillIn(
     notFoundMessage: "Skill is unavailable at this scope",
     fail,
     async beforeWrite() {
-      const view = await viewSkillLibraryIn(sql, userId, input.projectId);
+      const view = await viewSkillLibraryIn(db, userId, input.projectId);
       const entry = view.entries.find((item) => item.id === input.libraryId);
       if (
         !entry ||
@@ -288,15 +276,15 @@ async function chooseSkillIn(
 }
 
 export function createSkillLibraryController(database: ReturnType<typeof createDatabase>) {
-  const viewIn = async (sql: DatabaseTransaction, userId: string, projectId?: string) => {
-    const access = await skillCapabilitiesIn(sql, userId, projectId);
-    await seedStarterSkillsIn(sql, userId);
-    return viewSkillLibraryIn(sql, userId, projectId, access);
+  const viewIn = async (db: DbExecutor, userId: string, projectId?: string) => {
+    const access = await skillCapabilitiesIn(db, userId, projectId);
+    await seedStarterSkillsIn(db, userId);
+    return viewSkillLibraryIn(db, userId, projectId, access);
   };
   return {
     async checkSource(revisionId: string, userId: string, projectId?: string) {
-      const revision = await database.client.begin((sql) =>
-        inspectSkillRevisionIn(sql, revisionId, userId, projectId),
+      const revision = await database.db.transaction((tx) =>
+        inspectSkillRevisionIn(tx, revisionId, userId, projectId),
       );
       if (!revision.content.origin)
         throw new CommandError("conflict", "This skill has no repository source");
@@ -307,18 +295,18 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
       });
     },
     async preview(value: unknown, userId: string, repository = false) {
-      await requireActiveAccountIn(database.client, userId);
+      await requireActiveAccountIn(database.db, userId);
       return repository ? previewRepositorySkill(value) : previewSkillImport(value);
     },
     viewIn,
     view: (userId: string, projectId?: string) =>
-      database.client.begin((sql) => viewIn(sql, userId, projectId)),
+      database.db.transaction((tx) => viewIn(tx, userId, projectId)),
     saveIn: saveSkillIn,
     save: (value: unknown, userId: string) =>
-      database.client.begin((sql) => saveSkillIn(sql, skillLibrarySaveInput.parse(value), userId)),
+      database.db.transaction((tx) => saveSkillIn(tx, skillLibrarySaveInput.parse(value), userId)),
     chooseIn: chooseSkillIn,
     choose: (value: unknown, userId: string, projectId?: string) =>
-      database.client.begin((sql) => chooseSkillIn(sql, value, userId, projectId)),
+      database.db.transaction((tx) => chooseSkillIn(tx, value, userId, projectId)),
     saveCover: (value: unknown, userId: string) => {
       const input = libraryCoverInput.parse(value);
       return database.db.transaction((tx) =>
@@ -339,7 +327,7 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
       );
     },
     inspect: (revisionId: string, userId: string, projectId?: string) =>
-      database.client.begin((sql) => inspectSkillRevisionIn(sql, revisionId, userId, projectId)),
+      database.db.transaction((tx) => inspectSkillRevisionIn(tx, revisionId, userId, projectId)),
   };
 }
 

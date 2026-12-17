@@ -1,6 +1,6 @@
 import { and, eq, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { change, ticketConversation } from "#db/schema";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
@@ -23,18 +23,17 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
     expectedContextID: string | null,
     transcript: { turn?: { id: string } | null; [key: string]: unknown },
   ) => {
-    return database.client.begin(async (sql) => {
-      const locked = await lockChangeIn(sql, changeID);
-      const db = drizzleTransaction(sql);
-      await projectDevelopmentAuthorityIn(sql, userID, locked.projectID);
-      const [currentChange] = await db
+    return database.db.transaction(async (tx) => {
+      const locked = await lockChangeIn(tx, changeID);
+      await projectDevelopmentAuthorityIn(tx, userID, locked.projectID);
+      const [currentChange] = await tx
         .select({ ticketID: change.ticketId })
         .from(change)
         .where(eq(change.id, changeID));
       if (!currentChange) throw new CommandError("not-found", "Change not found");
-      await ensureConversationIn(sql, locked.projectID, currentChange.ticketID, userID);
+      await ensureConversationIn(tx, locked.projectID, currentChange.ticketID, userID);
       const conv = alias(ticketConversation, "conversation");
-      const [conversation] = await db
+      const [conversation] = await tx
         .select({ id: conv.id, contextID: conv.activeCodingContextId })
         .from(conv)
         .innerJoin(change, eq(change.ticketId, conv.ticketId))
@@ -42,7 +41,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
       if (!conversation) {
         throw new CommandError("conflict", "Open this Ticket's Coding conversation first.");
       }
-      const previous = await contextCommandIn(sql, {
+      const previous = await contextCommandIn(tx, {
         conversationID: conversation.id,
         commandID,
         createdBy: userID,
@@ -57,7 +56,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           "The shared Coding context changed. Keep your draft and reload.",
         );
       }
-      const [settled] = await sql<Array<ArchivedSessionFields & { nativeID: string | null }>>`
+      const [settled] = await tx.execute<ArchivedSessionFields & { nativeID: string | null }>(query`
         SELECT session.opencode_session_id AS "opencodeSessionID",
           session.session_runtime_attempt_id AS "runtimeAttemptID",
           session.session_active_turn_id AS "activeTurnID",
@@ -70,7 +69,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           AND NOT EXISTS(SELECT 1 FROM kabiro.candidate_review WHERE change_id=${changeID} AND state IN ('pending','running'))
           AND (SELECT turn.id::text FROM kabiro.agent_turn turn WHERE turn.change_id=${changeID}
             AND turn.input->>'contextId' IS NOT DISTINCT FROM ${expectedContextID}
-            ORDER BY turn.created_at DESC,turn.id DESC LIMIT 1) IS NOT DISTINCT FROM ${transcript.turn?.id ?? null}`;
+            ORDER BY turn.created_at DESC,turn.id DESC LIMIT 1) IS NOT DISTINCT FROM ${transcript.turn?.id ?? null}`);
       if (!settled) {
         throw new CommandError(
           "conflict",
@@ -87,9 +86,9 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
         transcript,
       };
       if (conversation.contextID) {
-        await archiveContextIn(sql, conversation.id, conversation.contextID, archivedPayload);
+        await archiveContextIn(tx, conversation.id, conversation.contextID, archivedPayload);
       } else {
-        await insertContextIn(sql, {
+        await insertContextIn(tx, {
           id: crypto.randomUUID(),
           conversationID: conversation.id,
           commandID: crypto.randomUUID(),
@@ -105,7 +104,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
       }
       const id = crypto.randomUUID();
       const nativeID = `ses_kabiro_${id.replaceAll("-", "")}`;
-      await insertContextIn(sql, {
+      await insertContextIn(tx, {
         id,
         conversationID: conversation.id,
         commandID,
@@ -117,8 +116,8 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
         previousContextID: expectedContextID,
         mode: "build",
       });
-      await activateCodingContextIn(sql, conversation.id, id);
-      await db
+      await activateCodingContextIn(tx, conversation.id, id);
+      await tx
         .update(change)
         .set({
           sessionState: "stopped",
@@ -136,7 +135,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
           )`,
         })
         .where(eq(change.id, changeID));
-      await notifyChangeById(sql, changeID);
+      await notifyChangeById(tx, changeID);
       return id;
     });
   };

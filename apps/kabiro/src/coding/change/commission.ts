@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import {
   changeInvalidationEvents,
   notifyInvalidation,
@@ -33,7 +33,7 @@ export type ImplementationAdmission = {
   technicalDesignRevisionID?: string;
   codingReasoning?: CodingReasoning;
   expectedBaseSHA?: string;
-  admitBuild(sql: DatabaseTransaction, changeID: string): Promise<unknown>;
+  admitBuild(tx: DbExecutor, changeID: string): Promise<unknown>;
 };
 
 export type ForgeCommissionConfig = {
@@ -105,15 +105,14 @@ function assertStartable<T extends { state: string; trashed: boolean }>(meta: T 
 }
 
 async function ensureImplementationApprovalIn(
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   ticketID: string,
   projectID: string,
   userID: string,
   implementation: ImplementationAdmission,
 ) {
-  const db = drizzleTransaction(sql);
   const [[command], latest, document, technical, [approval], [busy]] = await Promise.all([
-    db
+    tx
       .select({
         ticketID: agentTurn.ticketId,
         userID: agentTurn.createdBy,
@@ -123,17 +122,17 @@ async function ensureImplementationApprovalIn(
       })
       .from(agentTurn)
       .where(eq(agentTurn.commandId, implementation.commandID)),
-    latestTicketRevisionIn(db, ticketID, "requirement"),
-    latestTicketRevisionIn(db, ticketID, "document"),
-    latestTicketRevisionIn(db, ticketID, "technical_design"),
-    db
+    latestTicketRevisionIn(tx, ticketID, "requirement"),
+    latestTicketRevisionIn(tx, ticketID, "document"),
+    latestTicketRevisionIn(tx, ticketID, "technical_design"),
+    tx
       .select({
         revisionID: ticketTable.approvedRequirementRevisionId,
         technicalID: ticketTable.approvedTechnicalDesignRevisionId,
       })
       .from(ticketTable)
       .where(eq(ticketTable.id, ticketID)),
-    db
+    tx
       .select({ id: agentTurn.id })
       .from(agentTurn)
       .where(
@@ -164,7 +163,7 @@ async function ensureImplementationApprovalIn(
   if (document && document.requirementRevisionId !== implementation.revisionID)
     throw new CommandError("conflict", "Finish the current specification before implementing.");
   if (technical || implementation.technicalDesignRevisionID) {
-    await projectDevelopmentAuthorityIn(sql, userID, projectID);
+    await projectDevelopmentAuthorityIn(tx, userID, projectID);
     if (
       technical?.id !== implementation.technicalDesignRevisionID ||
       technical?.requirementRevisionId !== implementation.revisionID
@@ -182,7 +181,7 @@ async function ensureImplementationApprovalIn(
   )
     throw new CommandError("conflict", "This Ticket keeps its approved technical design.");
   if (!approval?.revisionID)
-    await db
+    await tx
       .update(ticketTable)
       .set({
         approvedRequirementRevisionId: implementation.revisionID,
@@ -193,7 +192,7 @@ async function ensureImplementationApprovalIn(
       .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.approvedRequirementRevisionId)));
   if (busy)
     throw new CommandError("conflict", "Wait for the Requirements response before implementing.");
-  await db
+  await tx
     .update(ticketConversation)
     .set({
       mode: "build",
@@ -201,15 +200,15 @@ async function ensureImplementationApprovalIn(
       updatedAt: query`now()`,
     })
     .where(and(eq(ticketConversation.ticketId, ticketID), ne(ticketConversation.mode, "build")));
-  await notifyTicketIn(sql, projectID, ticketID);
+  await notifyTicketIn(tx, projectID, ticketID);
 }
 
 async function admitChangeBuildIn(
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   changeID: string,
   implementation: ImplementationAdmission,
 ) {
-  const [bootstrap] = await drizzleTransaction(sql)
+  const [bootstrap] = await tx
     .select({ commandID: agentTurn.commandId })
     .from(agentTurn)
     .where(
@@ -221,7 +220,7 @@ async function admitChangeBuildIn(
     .orderBy(asc(agentTurn.createdAt))
     .limit(1);
   if (!bootstrap || bootstrap.commandID === implementation.commandID)
-    await implementation.admitBuild(sql, changeID);
+    await implementation.admitBuild(tx, changeID);
 }
 
 export async function commissionChangeIn(
@@ -243,7 +242,7 @@ export async function commissionChangeIn(
 
   let defaultBranch: { name: string; headSha: string } | undefined;
   if (!(await findActiveChange(database.db, ticketID))) {
-    await requireDeliveredPrerequisites(database.client, meta.projectID, ticketID);
+    await requireDeliveredPrerequisites(database.db, meta.projectID, ticketID);
     const repository = validateForgeRepository(
       meta.repositoryURL,
       forgeConfig.forgeOrigins,
@@ -260,18 +259,17 @@ export async function commissionChangeIn(
     defaultBranch = resolved;
   }
 
-  return database.client.begin(async (sql) => {
-    const db = drizzleTransaction(sql);
-    const locked = assertStartable((await ticketProjectQuery(db, ticketID))[0]);
-    await ensureImplementationApprovalIn(sql, ticketID, locked.projectID, userID, implementation);
+  return database.db.transaction(async (tx) => {
+    const locked = assertStartable((await ticketProjectQuery(tx, ticketID))[0]);
+    await ensureImplementationApprovalIn(tx, ticketID, locked.projectID, userID, implementation);
 
-    const existing = await findActiveChange(db, ticketID);
+    const existing = await findActiveChange(tx, ticketID);
     if (existing) {
-      await admitChangeBuildIn(sql, existing.id, implementation);
+      await admitChangeBuildIn(tx, existing.id, implementation);
       return { changeID: existing.id, ...(defaultBranch ? { defaultBranch } : {}) };
     }
 
-    const latestRevision = db
+    const latestRevision = tx
       .select({ id: ticketRevision.id })
       .from(ticketRevision)
       .where(
@@ -279,7 +277,7 @@ export async function commissionChangeIn(
       )
       .orderBy(desc(ticketRevision.ordinal))
       .limit(1);
-    const [approved] = await db
+    const [approved] = await tx
       .select({ revisionID: ticketTable.approvedRequirementRevisionId })
       .from(ticketTable)
       .where(
@@ -291,7 +289,7 @@ export async function commissionChangeIn(
       );
     if (!approved?.revisionID)
       throw new CommandError("conflict", "Ticket requires an approved Requirement Revision");
-    await requireDeliveredPrerequisites(sql, locked.projectID, ticketID);
+    await requireDeliveredPrerequisites(tx, locked.projectID, ticketID);
     if (
       !defaultBranch ||
       locked.repositoryURL !== meta.repositoryURL ||
@@ -300,7 +298,7 @@ export async function commissionChangeIn(
       throw new CommandError("conflict", "Project repository changed during Change commissioning");
 
     const identity = changeIdentity(ticketID, approved.revisionID);
-    await db.insert(changeTable).values({
+    await tx.insert(changeTable).values({
       id: identity.changeID,
       projectId: locked.projectID,
       ticketId: ticketID,
@@ -310,7 +308,7 @@ export async function commissionChangeIn(
       state: "starting",
       createdBy: userID,
     });
-    await db
+    await tx
       .update(ticketTable)
       .set({
         state: "in-progress",
@@ -323,7 +321,7 @@ export async function commissionChangeIn(
           inArray(ticketTable.state, ["inbox", "backlog", "ready"]),
         ),
       );
-    await notifyInvalidation(db, [
+    await notifyInvalidation(tx, [
       ...changeInvalidationEvents({
         projectId: locked.projectID,
         changeId: identity.changeID,
@@ -336,7 +334,7 @@ export async function commissionChangeIn(
         conversation: true,
       }),
     ]);
-    await admitChangeBuildIn(sql, identity.changeID, implementation);
+    await admitChangeBuildIn(tx, identity.changeID, implementation);
     return { changeID: identity.changeID, defaultBranch };
   });
 }

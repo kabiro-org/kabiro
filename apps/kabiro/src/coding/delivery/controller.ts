@@ -1,6 +1,5 @@
 import { sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import type { promotionRetryInput } from "#domain/change";
 import {
@@ -47,7 +46,7 @@ export function createDeliveryController(
   integration?: DeliveryIntegration,
   options?: { access?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment"> },
 ) {
-  const db = drizzleTransaction(database.client);
+  const db = database.db;
   const access = options?.access ?? createAccessController(database);
   const { client: forge, owner: allowedOwner } = forgeBinding;
   const reconcilePromotion = createDeliveryPromotion(database, runtime, forge, retireBranch);
@@ -173,12 +172,12 @@ export function createDeliveryController(
       await coordination.release(change.id);
       return null;
     }
-    const updated = await loadDeliveryState(database.client, change.id);
+    const updated = await loadDeliveryState(db, change.id);
     return updated?.baseSHA === base.headSha ? updated : null;
   }
 
   async function settleReviewSlot(change: DeliveryState) {
-    const refreshed = await loadDeliveryState(database.client, change.id);
+    const refreshed = await loadDeliveryState(db, change.id);
     const review =
       refreshed?.verification?.state === "succeeded" &&
       refreshed.latestReview?.baseSHA === change.baseSHA
@@ -234,10 +233,7 @@ export function createDeliveryController(
     if (action.kind === "reconcile-merge") {
       await reconcileMerge(database, forge, state, pull.repository);
       await reconcilePromotion(state, pull.repository);
-      if (
-        integration &&
-        (await loadDeliveryState(database.client, state.id))?.mergeState === "failed"
-      )
+      if (integration && (await loadDeliveryState(db, state.id))?.mergeState === "failed")
         await coordination.release(state.id);
       return true;
     }
@@ -273,12 +269,12 @@ export function createDeliveryController(
 
   async function reconcilePass(changeID: string): Promise<boolean> {
     try {
-      const initial = await loadDeliveryState(database.client, changeID);
+      const initial = await loadDeliveryState(db, changeID);
       if (!initial) return false;
       if (!integration) return await runReconcile(initial);
       return await projectQueue.run(initial.projectID, async () => {
         if (closed) return false;
-        const current = await loadDeliveryState(database.client, changeID);
+        const current = await loadDeliveryState(db, changeID);
         return current ? await runReconcile(current) : false;
       });
     } catch (cause) {
@@ -321,7 +317,7 @@ export function createDeliveryController(
       return closing;
     },
     async approve(changeID: string, userID: string) {
-      const change = await loadDeliveryState(database.client, changeID);
+      const change = await loadDeliveryState(db, changeID);
       if (!change) throw new CommandError("not-found", "Change not found");
       await access.requireDevelopment(userID, change.projectID);
       const commitSHA = change.commitSHA;
@@ -359,19 +355,19 @@ export function createDeliveryController(
         return rejectIneligible();
       const [approvalID, mergeID] = [crypto.randomUUID(), crypto.randomUUID()];
       try {
-        await database.client.begin(async (sql) => {
+        await database.db.transaction(async (tx) => {
           if (integration) {
-            const [slot] = await sql<{ id: string }[]>`
+            const [slot] = await tx.execute<{ id: string }>(query`
               UPDATE kabiro.project SET delivery_queue_change_id=COALESCE(delivery_queue_change_id, ${changeID}), updated_at=now()
-              WHERE id=${change.projectID} AND (delivery_queue_change_id IS NULL OR delivery_queue_change_id=${changeID}) RETURNING id`;
+              WHERE id=${change.projectID} AND (delivery_queue_change_id IS NULL OR delivery_queue_change_id=${changeID}) RETURNING id`);
             if (!slot)
               throw new CommandError(
                 "conflict",
                 "This candidate no longer owns the Project Delivery slot.",
               );
-            await notifyInvalidation(sql, { projectId: change.projectID, scope: "lifecycle" });
+            await notifyInvalidation(tx, { projectId: change.projectID, scope: "lifecycle" });
           }
-          const fresh = await loadDeliveryState(sql, changeID);
+          const fresh = await loadDeliveryState(tx, changeID);
           const ver = assertReadyForDelivery(fresh, { commitSHA, baseSHA: change.baseSHA });
           const cur = fresh?.deliveryApproval ?? null;
           const reuse =
@@ -406,13 +402,13 @@ export function createDeliveryController(
               })
             : null;
           const transitioned = await notifyIf(
-            sql,
-            await sql<{ id: string }[]>`
+            tx,
+            await tx.execute<{ id: string }>(query`
               UPDATE kabiro.change
               SET state='delivering', failure=NULL, version=version+1,
                   delivery_approval=COALESCE(${approvalJson}::text::jsonb, delivery_approval),
                   meta=CASE WHEN ${mergeJson}::text::jsonb IS NOT NULL THEN meta || jsonb_build_object('merge', ${mergeJson}::text::jsonb) ELSE meta END
-              WHERE id=${changeID} AND state='active' RETURNING id`,
+              WHERE id=${changeID} AND state='active' RETURNING id`),
             changeID,
           );
           if (!transitioned)
@@ -429,7 +425,7 @@ export function createDeliveryController(
       return getDeliveryView(database, changeID);
     },
     async cancel(changeID: string) {
-      const change = await loadDeliveryState(database.client, changeID);
+      const change = await loadDeliveryState(db, changeID);
       if (change) await checks.cancel(changeID, forgeRepositoryFromURL(change.repositoryURL));
     },
     async retryStep(
@@ -458,7 +454,7 @@ export function createDeliveryController(
       return getDeliveryView(database, changeID);
     },
     async stopForTrash(changeID: string) {
-      const change = await loadDeliveryState(database.client, changeID);
+      const change = await loadDeliveryState(db, changeID);
       if (!change) return;
       const repo = forgeRepositoryFromURL(change.repositoryURL);
       await checks.cancel(changeID, repo);

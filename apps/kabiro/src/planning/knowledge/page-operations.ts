@@ -1,5 +1,4 @@
 import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
-import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
 import type { knowledgeEditInput } from "#domain/knowledge";
@@ -95,9 +94,8 @@ export function createKnowledgePages(
   return {
     edit,
     async archive(pageID: string, expectedVersion: number, userID: string) {
-      return database.client.begin(async (tx) => {
-        const db = drizzleTransaction(tx);
-        const [scope] = await db
+      return database.db.transaction(async (tx) => {
+        const [scope] = await tx
           .select({ projectId: knowledgePage.projectId })
           .from(knowledgePage)
           .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")));
@@ -107,7 +105,7 @@ export function createKnowledgePages(
           version: expression`${knowledgePage.version}+1`,
           updatedAt: expression`now()`,
         };
-        const [archived] = await db
+        const [archived] = await tx
           .update(knowledgePage)
           .set({ state: "archived", ...bump })
           .where(
@@ -120,11 +118,11 @@ export function createKnowledgePages(
           .returning({ id: knowledgePage.id, parentId: knowledgePage.parentId });
         if (!archived)
           throw new CommandError("conflict", "Wiki page changed. Refresh before archiving.");
-        await db
+        await tx
           .update(knowledgePage)
           .set({ parentId: archived.parentId, ...bump })
           .where(and(eq(knowledgePage.parentId, pageID), eq(knowledgePage.state, "active")));
-        await notifyInvalidation(db, { projectId: scope.projectId, scope: "knowledge" });
+        await notifyInvalidation(tx, { projectId: scope.projectId, scope: "knowledge" });
         return { id: archived.id };
       });
     },

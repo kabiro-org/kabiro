@@ -190,9 +190,7 @@ describe("project setup integration", () => {
           preview: async () => uid(),
         });
         await readiness.ensureProjectReady(projectID, adminID, false);
-        await expect(requireSetupReady(db.client, projectID)).rejects.toThrow(
-          "Confirm this Project",
-        );
+        await expect(requireSetupReady(db.db, projectID)).rejects.toThrow("Confirm this Project");
 
         const inspection = createSetupInspection({
           database: db,
@@ -213,7 +211,7 @@ describe("project setup integration", () => {
         const complete = await inspection.start(projectID, adminID, uid());
         expect(complete.state).toBe("complete");
         expect(complete.failure).toBeNull();
-        await expect(requireSetupReady(db.client, projectID)).resolves.toBeUndefined();
+        await expect(requireSetupReady(db.db, projectID)).resolves.toBeUndefined();
 
         const tasks = await readiness.status(projectID, adminID);
         expect(tasks.find((t) => t.task === "configuration")?.state).toBe("ready");

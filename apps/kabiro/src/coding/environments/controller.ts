@@ -1,5 +1,5 @@
 import { and, eq, sql as expression } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { project } from "#db/schema";
 import {
   type EnvironmentBundle,
@@ -32,11 +32,11 @@ export function createEnvironmentController(
     new CommandError("conflict", "Environment settings changed. Reload before saving.");
 
   async function current(
-    sql: DatabaseTransaction | Database["client"],
+    db: DbExecutor,
     projectID: string,
     environment: ProjectEnvironment,
   ): Promise<SettingsRow> {
-    const [row] = await drizzleTransaction(sql)
+    const [row] = await db
       .select({ environments: project.environments })
       .from(project)
       .where(eq(project.id, projectID));
@@ -54,10 +54,10 @@ export function createEnvironmentController(
     userID: string,
     environment: ProjectEnvironment,
   ): Promise<EnvironmentSettingsView> {
-    const access = await projectAccessIn(database.client, userID, projectID);
+    const access = await projectAccessIn(database.db, userID, projectID);
     if (!access.manage && !access.develop)
       throw new CommandError("forbidden", "Developer access required");
-    const row = await current(database.client, projectID, environment);
+    const row = await current(database.db, projectID, environment);
     return {
       ...row.manifest,
       environment,
@@ -91,14 +91,14 @@ export function createEnvironmentController(
     value: EnvironmentWriteInput,
   ): Promise<EnvironmentSettingsView> {
     const input = environmentWrite.parse(value);
-    const active = await database.client.begin(async (sql) => {
-      await projectAuthorityIn(sql, userID, projectID, true);
+    const active = await database.db.transaction(async (tx) => {
+      await projectAuthorityIn(tx, userID, projectID, true);
       if (!secrets.configured)
         throw new CommandError(
           "unavailable",
           "OpenBao is not configured. Ask a System Manager to connect the secret store.",
         );
-      return current(sql, projectID, environment);
+      return current(tx, projectID, environment);
     });
     if (active.version !== input.version) throw conflict();
 
@@ -115,9 +115,8 @@ export function createEnvironmentController(
 
     const manifest = environmentMetadata(bundle);
     const nextVersion = input.version + 1;
-    const updated = await database.client.begin(async (sql) => {
-      await projectAuthorityIn(sql, userID, projectID, true);
-      const db = drizzleTransaction(sql);
+    const updated = await database.db.transaction(async (tx) => {
+      await projectAuthorityIn(tx, userID, projectID, true);
       const entry = {
         version: nextVersion,
         manifest,
@@ -125,7 +124,7 @@ export function createEnvironmentController(
         updatedBy: userID,
         updatedAt: new Date().toISOString(),
       };
-      const [saved] = await db
+      const [saved] = await tx
         .update(project)
         .set({
           environments: expression`jsonb_set(COALESCE(${project.environments}, '{}'::jsonb), ARRAY[${environment}::text], ${JSON.stringify(entry)}::text::jsonb, true)`,

@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { sql as expression } from "drizzle-orm";
 import { createDatabase } from "#db/client";
 import { runtimeIdentity } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
@@ -94,16 +95,20 @@ const makeController = (
 
 async function passingReview(f: Fixture) {
   const turn = await f.activeReview();
-  await f.turns.settle(turn.id, "completed", "Passed", async (sql) => {
-    await sql`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({
-      verdict: "passed",
-      delivery: "ordinary",
-      summary: "Checked exact candidate",
-      criteria: [{ criterion: 1, status: "passed", evidence: "Verified" }],
-      findings: [],
-      ui: "not-applicable",
-    })}::text::jsonb,completed_at=now() WHERE id=${f.reviewID}`;
-    await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
+  await f.turns.settle(turn.id, "completed", "Passed", async (tx) => {
+    await tx.execute(
+      expression`UPDATE kabiro.candidate_review SET state='passed',result=${JSON.stringify({
+        verdict: "passed",
+        delivery: "ordinary",
+        summary: "Checked exact candidate",
+        criteria: [{ criterion: 1, status: "passed", evidence: "Verified" }],
+        findings: [],
+        ui: "not-applicable",
+      })}::text::jsonb,completed_at=now() WHERE id=${f.reviewID}`,
+    );
+    await tx.execute(
+      expression`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`,
+    );
   });
 }
 

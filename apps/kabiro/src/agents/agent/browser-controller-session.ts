@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, browserSession, change, runtimeAttempt } from "#db/schema";
 import type { BuildBrowserCall, DesktopCall } from "#domain/agent-execution";
@@ -72,9 +72,9 @@ const liveTurnFilter = () => inArray(agentTurn.state, DISPATCHED_TURN_STATES);
 
 const leaseExpiry = () => new Date(Date.now() + 25_000).toISOString();
 
-async function hasProjectAuthority(sql: DatabaseTransaction, userID: string, projectID: string) {
+async function hasProjectAuthority(db: DbExecutor, userID: string, projectID: string) {
   try {
-    await projectAuthorityIn(sql, userID, projectID);
+    await projectAuthorityIn(db, userID, projectID);
     return true;
   } catch (cause) {
     if (cause instanceof CommandError) return false;
@@ -164,8 +164,8 @@ export function authorizeBrowserLease(
   session: BrowserSession,
   allowClosed = false,
 ): Promise<string | null> {
-  return database.client.begin(async (sql) => {
-    const [active] = await drizzleTransaction(sql)
+  return database.db.transaction(async (tx) => {
+    const [active] = await tx
       .select({ projectId: agentTurn.projectId, userId: agentTurn.createdBy })
       .from(agentTurn)
       .innerJoin(change, eq(change.id, agentTurn.changeId))
@@ -180,7 +180,7 @@ export function authorizeBrowserLease(
         ),
       )
       .limit(1);
-    if (!active || !(await hasProjectAuthority(sql, active.userId, active.projectId))) return null;
+    if (!active || !(await hasProjectAuthority(tx, active.userId, active.projectId))) return null;
     return leaseExpiry();
   });
 }
@@ -194,9 +194,8 @@ export async function prepareBrowserSession(
   const id = deterministicUuidV5(`kabiro-browser-v1:${turnID}`);
   let session: BrowserSession | undefined;
   let bindingIntent: unknown;
-  const allowed = await turns.validateExecution(turnID, async (sql) => {
-    const db = drizzleTransaction(sql);
-    const [turn] = await db
+  const allowed = await turns.validateExecution(turnID, async (tx) => {
+    const [turn] = await tx
       .select({
         changeID: agentTurn.changeId,
         attemptID: agentTurn.codingRuntimeAttemptId,
@@ -207,7 +206,7 @@ export async function prepareBrowserSession(
       .where(eq(agentTurn.id, turnID));
     if (!turn) throw new CommandError("conflict", "Build admission was not found");
     if (!turn.promptID || !turn.attemptID || !turn.changeID || !turn.agentSessionID) return;
-    const [attempt] = await db
+    const [attempt] = await tx
       .select({
         id: runtimeAttempt.id,
         projectId: runtimeAttempt.projectId,
@@ -218,7 +217,7 @@ export async function prepareBrowserSession(
       .from(runtimeAttempt)
       .where(eq(runtimeAttempt.id, turn.attemptID));
     if (!attempt) return;
-    const [inserted] = await db
+    const [inserted] = await tx
       .insert(browserSession)
       .values({
         id,
@@ -239,13 +238,13 @@ export async function prepareBrowserSession(
     const row =
       inserted ??
       (
-        await db
+        await tx
           .select(browserSessionColumns)
           .from(browserSession)
           .where(eq(browserSession.id, id))
           .limit(1)
       )[0];
-    if (inserted) await notifyRuntimeAttemptById(sql, attempt.id);
+    if (inserted) await notifyRuntimeAttemptById(tx, attempt.id);
     session = row ? toBrowserSession(row) : undefined;
     if (attempt.atespace !== null) bindingIntent = attempt.bindingIntent;
   });
@@ -276,8 +275,8 @@ export async function authorizeBrowserTarget(
   ) {
     return null;
   }
-  return database.client.begin(async (sql) => {
-    const [row] = await drizzleTransaction(sql)
+  return database.db.transaction(async (tx) => {
+    const [row] = await tx
       .select({
         session: browserSessionColumns,
         projectId: agentTurn.projectId,
@@ -313,7 +312,7 @@ export async function authorizeBrowserTarget(
           authorization,
           `Bearer ${runtimeBuildBrowserToken(secret, target.attemptID, row.generation)}`,
         )) ||
-      !(await hasProjectAuthority(sql, row.userId, row.projectId))
+      !(await hasProjectAuthority(tx, row.userId, row.projectId))
     ) {
       return null;
     }

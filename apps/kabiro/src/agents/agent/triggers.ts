@@ -98,7 +98,7 @@ export function createOrchestratorTriggerRouter(deps: {
     gateKey: string;
     summary: string;
   }) {
-    await deps.database.client.begin((tx) => broadcastWorkerGateIn(tx, input));
+    await deps.database.db.transaction((tx) => broadcastWorkerGateIn(tx, input));
     return { disposition: "broadcast" as const };
   }
 

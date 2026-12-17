@@ -1,5 +1,5 @@
 import { and, count, eq, exists, isNotNull, or } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import {
   type InvalidationEvent,
   notifyInvalidation,
@@ -25,10 +25,7 @@ export type CreateProjectInInput = Pick<
   "id" | "slug" | "name" | "repositoryUrl" | "defaultBranch" | "actorTemplatePath" | "createdBy"
 >;
 
-type ProjectVisibilityDB = Pick<
-  ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>,
-  "select"
->;
+type ProjectVisibilityDB = Pick<DbExecutor, "select">;
 
 export function visibleProjectsWhere(db: ProjectVisibilityDB, userID: string) {
   return or(
@@ -51,11 +48,7 @@ export function visibleProjectsWhere(db: ProjectVisibilityDB, userID: string) {
 
 // Both registration paths allocate the shared background in their creation transaction.
 // Direct database fixtures use the schema's fixed default, not product selection policy.
-export async function createProjectIn(
-  transaction: DatabaseTransaction,
-  input: CreateProjectInInput,
-) {
-  const db = drizzleTransaction(transaction);
+export async function createProjectIn(db: DbExecutor, input: CreateProjectInInput) {
   const used = await db
     .select({ key: project.desktopBackgroundKey, count: count() })
     .from(project)
@@ -71,36 +64,24 @@ export async function createProjectIn(
     .values({ ...input, desktopBackgroundKey: background })
     .returning(projectFields);
   if (!rows[0]) throw new Error("Project insert returned no row");
-  await notifyInvalidation(
-    transaction,
-    projectCreatedInvalidationEvents(rows[0].id, input.createdBy),
-  );
+  await notifyInvalidation(db, projectCreatedInvalidationEvents(rows[0].id, input.createdBy));
   return rows;
 }
 
 export function commitRegisteredProjectIn<TCreated = Awaited<ReturnType<typeof createProjectIn>>>(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   input: CreateProjectInInput,
   options?: {
-    createProject?: (
-      transaction: DatabaseTransaction,
-      input: CreateProjectInInput,
-    ) => Promise<TCreated>;
-    afterAccessEnqueued?: (
-      db: ReturnType<typeof drizzleTransaction>,
-      projectId: string,
-    ) => Promise<void>;
+    createProject?: (db: DbExecutor, input: CreateProjectInInput) => Promise<TCreated>;
+    afterAccessEnqueued?: (db: DbExecutor, projectId: string) => Promise<void>;
     extraInvalidations?: InvalidationEvent[];
   },
 ): Promise<{ created: TCreated; skippedAdmins: string[] }> {
   const create =
     options?.createProject ??
-    (createProjectIn as (
-      transaction: DatabaseTransaction,
-      input: CreateProjectInInput,
-    ) => Promise<TCreated>);
-  return commitProjectRegistrationIn(transaction, input, {
-    createProject: () => create(transaction, input),
+    (createProjectIn as (db: DbExecutor, input: CreateProjectInInput) => Promise<TCreated>);
+  return commitProjectRegistrationIn(db, input, {
+    createProject: () => create(db, input),
     ...(options?.afterAccessEnqueued ? { afterAccessEnqueued: options.afterAccessEnqueued } : {}),
     ...(options?.extraInvalidations ? { extraInvalidations: options.extraInvalidations } : {}),
   });

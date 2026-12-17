@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { and, asc, eq, sql as expression, inArray, isNotNull, ne } from "drizzle-orm";
 import type { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { agentTurnInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { agentTurn } from "#db/schema";
 import {
@@ -138,7 +138,7 @@ export function assertSameCommandScope(
 }
 
 export async function appendLoadedSkillRevisionIdsIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   turnID: string,
   revisionIDs: readonly string[],
 ) {
@@ -146,7 +146,7 @@ export async function appendLoadedSkillRevisionIdsIn(
   if (!uniqueIDs.length) return;
   const encoded = JSON.stringify(uniqueIDs);
   const existing = expression`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`;
-  await drizzleTransaction(sql)
+  await db
     .update(agentTurn)
     .set({
       meta: expression`jsonb_set(${agentTurn.meta}, '{loadedSkillRevisionIds}', ${existing} || COALESCE((SELECT jsonb_agg(to_jsonb(id) ORDER BY ord) FROM jsonb_array_elements_text(${encoded}::text::jsonb) WITH ORDINALITY AS incoming(id, ord) WHERE NOT (${existing} ? incoming.id)), '[]'::jsonb), true)`,
@@ -160,22 +160,22 @@ export async function appendLoadedSkillRevisionIdsIn(
 }
 
 async function checkTurnExecutionIn(
-  sql: DatabaseTransaction,
+  tx: DbExecutor,
   id: string,
-  forward?: (sql: DatabaseTransaction) => Promise<void>,
+  forward?: (tx: DbExecutor) => Promise<void>,
 ) {
-  const [row] = await drizzleTransaction(sql)
+  const [row] = await tx
     .select({ createdBy: agentTurn.createdBy, projectId: agentTurn.projectId })
     .from(agentTurn)
     .where(turnInStates(id, LIVE_TURN_STATES));
   if (!row) return false;
   try {
-    await projectAuthorityIn(sql, row.createdBy, row.projectId);
+    await projectAuthorityIn(tx, row.createdBy, row.projectId);
   } catch (cause) {
     if (cause instanceof CommandError) return false;
     throw cause;
   }
-  await forward?.(sql);
+  await forward?.(tx);
   return true;
 }
 
@@ -186,15 +186,15 @@ export function createAgentTurnAuthority(database: Database) {
       return row ? toTurnRecord(row) : null;
     },
     validateExecutionIn: checkTurnExecutionIn,
-    validateExecution: (id: string, forward?: (sql: DatabaseTransaction) => Promise<void>) =>
-      database.client.begin((sql) => checkTurnExecutionIn(sql, id, forward)),
+    validateExecution: (id: string, forward?: (tx: DbExecutor) => Promise<void>) =>
+      database.db.transaction((tx) => checkTurnExecutionIn(tx, id, forward)),
   };
 }
 
 export type TurnMcpBinding = {
   admitMcpIn?: (
     database: Database,
-    transaction: DatabaseTransaction,
+    tx: DbExecutor,
     turnId: string,
     projectId: string,
     userId: string,
@@ -203,7 +203,7 @@ export type TurnMcpBinding = {
   ) => Promise<void>;
   inputTicketAssignmentsIn?: (
     database: Database,
-    transaction: DatabaseTransaction,
+    tx: DbExecutor,
     ticketId: string,
     projectId: string,
     userId: string,
@@ -218,16 +218,15 @@ export function configureDefaultTurnMcpBinding(binding: TurnMcpBinding | undefin
 
 async function bindAdmittedTurnMcpIn(
   database: Database,
-  transaction: DatabaseTransaction,
+  tx: DbExecutor,
   record: AgentTurnRecord,
   mcpBinding?: TurnMcpBinding,
 ) {
   const { command, authority } = record;
   if (authority.mode === "build" && authority.review) return;
-  const db = drizzleTransaction(transaction);
   const [initial] =
     authority.mode === "build" && "changeId" in command
-      ? await db
+      ? await tx
           .select({ meta: agentTurn.meta })
           .from(agentTurn)
           .where(
@@ -244,7 +243,7 @@ async function bindAdmittedTurnMcpIn(
     const entries = Object.entries(initial.meta.admittedMcp ?? {});
     if (entries.length) {
       const copied = Object.fromEntries(entries.map(([k, v]) => [k, { ...v, turnId: record.id }]));
-      await db
+      await tx
         .update(agentTurn)
         .set({
           meta: expression`${agentTurn.meta} || jsonb_build_object('admittedMcp', ${JSON.stringify(copied)}::text::jsonb)`,
@@ -258,7 +257,7 @@ async function bindAdmittedTurnMcpIn(
     authority.mode === "build" && command.ticketId && binding?.inputTicketAssignmentsIn
       ? await binding.inputTicketAssignmentsIn(
           database,
-          transaction,
+          tx,
           command.ticketId,
           command.projectId,
           command.createdBy,
@@ -268,7 +267,7 @@ async function bindAdmittedTurnMcpIn(
     const admitted = Object.fromEntries(
       inputSources.map((s) => [s.connectionId, { ...s, turnId: record.id, required: true }]),
     );
-    await db
+    await tx
       .update(agentTurn)
       .set({
         meta: expression`jsonb_set(${agentTurn.meta}, '{admittedMcp}', COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) || ${JSON.stringify(admitted)}::text::jsonb, true)`,
@@ -277,7 +276,7 @@ async function bindAdmittedTurnMcpIn(
   }
   await binding?.admitMcpIn?.(
     database,
-    transaction,
+    tx,
     record.id,
     command.projectId,
     command.createdBy,
@@ -288,18 +287,17 @@ async function bindAdmittedTurnMcpIn(
 
 async function admitTurnIn(
   database: Database,
-  transaction: DatabaseTransaction,
+  tx: DbExecutor,
   rawCommand: AgentTurnCommand,
   rawAuthority: z.input<typeof agentTurnAuthorityInput>,
-  persistInput?: (transaction: DatabaseTransaction, record: AgentTurnRecord) => Promise<void>,
+  persistInput?: (tx: DbExecutor, record: AgentTurnRecord) => Promise<void>,
   mcpBinding?: TurnMcpBinding,
 ) {
   const command = agentTurnCommandInput.parse(rawCommand);
   const authority = agentTurnAuthorityInput.parse(rawAuthority);
   assertAgentTurnAuthority(command, authority);
-  const db = drizzleTransaction(transaction);
   const replay = async () => {
-    const [row] = await db
+    const [row] = await tx
       .select()
       .from(agentTurn)
       .where(eq(agentTurn.commandId, command.commandId));
@@ -310,9 +308,9 @@ async function admitTurnIn(
   };
   const existing = await replay();
   if (existing) return existing;
-  await assertInstallationAdmittingIn(db);
-  if (command.ticketId !== null) await assertUntrashedTicketIn(db, command.ticketId);
-  const [inserted] = await db
+  await assertInstallationAdmittingIn(tx);
+  if (command.ticketId !== null) await assertUntrashedTicketIn(tx, command.ticketId);
+  const [inserted] = await tx
     .insert(agentTurn)
     .values({
       id: crypto.randomUUID(),
@@ -340,20 +338,20 @@ async function admitTurnIn(
     );
   }
   const record = toTurnRecord(inserted);
-  await bindAdmittedTurnMcpIn(database, transaction, record, mcpBinding);
-  await persistInput?.(transaction, record);
-  await freezeAttachmentContextIn(transaction, record);
-  await notifyInvalidation(transaction, agentTurnInvalidationEvents(inserted));
+  await bindAdmittedTurnMcpIn(database, tx, record, mcpBinding);
+  await persistInput?.(tx, record);
+  await freezeAttachmentContextIn(tx, record);
+  await notifyInvalidation(tx, agentTurnInvalidationEvents(inserted));
   return { turn: record, replayed: false };
 }
 
 export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBinding) {
   const claimedPending = new Set<string>();
   const admitIn = (
-    tx: DatabaseTransaction,
+    tx: DbExecutor,
     cmd: AgentTurnCommand,
     auth: z.input<typeof agentTurnAuthorityInput>,
-    persist?: (tx: DatabaseTransaction, record: AgentTurnRecord) => Promise<void>,
+    persist?: (tx: DbExecutor, record: AgentTurnRecord) => Promise<void>,
   ) => admitTurnIn(database, tx, cmd, auth, persist, mcpBinding);
 
   return {
@@ -362,11 +360,11 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
     admit: (
       command: AgentTurnCommand,
       authority: z.input<typeof agentTurnAuthorityInput>,
-      persistInput?: (transaction: DatabaseTransaction, record: AgentTurnRecord) => Promise<void>,
-    ) => database.client.begin((tx) => admitIn(tx, command, authority, persistInput)),
+      persistInput?: (tx: DbExecutor, record: AgentTurnRecord) => Promise<void>,
+    ) => database.db.transaction((tx) => admitIn(tx, command, authority, persistInput)),
 
-    async getByCommand(commandID: string, transaction?: DatabaseTransaction) {
-      const [row] = await drizzleTransaction(transaction ?? database.client)
+    async getByCommand(commandID: string, tx?: DbExecutor) {
+      const [row] = await (tx ?? database.db)
         .select()
         .from(agentTurn)
         .where(eq(agentTurn.commandId, commandID));
@@ -409,12 +407,9 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
       return row ? toTurnRecord(row) : null;
     },
 
-    observeCommit: (
-      id: string,
-      persist: (sql: DatabaseTransaction, current: boolean) => Promise<void>,
-    ) =>
-      database.client.begin(async (sql) => {
-        const [row] = await drizzleTransaction(sql)
+    observeCommit: (id: string, persist: (tx: DbExecutor, current: boolean) => Promise<void>) =>
+      database.db.transaction(async (tx) => {
+        const [row] = await tx
           .select({ id: agentTurn.id })
           .from(agentTurn)
           .where(
@@ -425,21 +420,17 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
             ),
           );
         if (!row) return false;
-        await persist(sql, true);
+        await persist(tx, true);
         return true;
       }),
 
     quarantineExpiredProject: (id: string) => quarantineExpiredProjectTurn(database, id),
 
-    async failPending(
-      id: string,
-      summary: string,
-      onFailed?: (transaction: DatabaseTransaction) => Promise<void>,
-    ) {
+    async failPending(id: string, summary: string, onFailed?: (tx: DbExecutor) => Promise<void>) {
       claimedPending.delete(id);
       const fields = settledFields("failed", summary);
-      return database.client.begin(async (tx) => {
-        const [row] = await drizzleTransaction(tx)
+      return database.db.transaction(async (tx) => {
+        const [row] = await tx
           .update(agentTurn)
           .set(fields)
           .where(turnInStates(id, "pending"))
@@ -451,16 +442,16 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
       });
     },
 
-    markRunning: (id: string, persistOutcome: (sql: DatabaseTransaction) => Promise<void>) =>
-      database.client.begin(async (sql) => {
-        const [updated] = await drizzleTransaction(sql)
+    markRunning: (id: string, persistOutcome: (tx: DbExecutor) => Promise<void>) =>
+      database.db.transaction(async (tx) => {
+        const [updated] = await tx
           .update(agentTurn)
           .set({ state: "running", updatedAt: expression`now()` })
           .where(turnInStates(id, "dispatching"))
           .returning();
         if (!updated) return false;
-        await persistOutcome(sql);
-        await notifyInvalidation(sql, agentTurnInvalidationEvents(updated));
+        await persistOutcome(tx);
+        await notifyInvalidation(tx, agentTurnInvalidationEvents(updated));
         return true;
       }),
 
@@ -468,23 +459,23 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
       id: string,
       state: "completed" | "failed" | "stopped",
       summary: string,
-      persistOutcome?: (transaction: DatabaseTransaction) => Promise<void>,
-      onSettled?: (transaction: DatabaseTransaction) => Promise<void>,
+      persistOutcome?: (tx: DbExecutor) => Promise<void>,
+      onSettled?: (tx: DbExecutor) => Promise<void>,
     ) {
       if (persistOutcome && state !== "completed") {
         throw new Error("Only a completed Agent turn may publish product effects");
       }
       const fields = settledFields(state, summary);
-      return database.client.begin(async (transaction) => {
-        const [owned] = await drizzleTransaction(transaction)
+      return database.db.transaction(async (tx) => {
+        const [owned] = await tx
           .update(agentTurn)
           .set(fields)
           .where(turnInStates(id, DISPATCHED_TURN_STATES))
           .returning();
         if (!owned) return false;
-        await persistOutcome?.(transaction);
-        await onSettled?.(transaction);
-        await notifyInvalidation(transaction, agentTurnInvalidationEvents(owned));
+        await persistOutcome?.(tx);
+        await onSettled?.(tx);
+        await notifyInvalidation(tx, agentTurnInvalidationEvents(owned));
         return true;
       });
     },

@@ -31,19 +31,19 @@ export function createWorkspaceLifecycle(
   return {
     async start(userID: string, input: StartInput): Promise<unknown> {
       if (input.workspaceID) {
-        const access = await workspaceWriteAuthorityIn(database.client, input.workspaceID, userID);
+        const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
         return access.changeID
           ? runtimes.startPersisted(access.changeID, userID)
           : runtimes.start(access.projectID, userID, input.workspaceID);
       }
       const projectID = input.projectID ?? "";
-      await projectDevelopmentAuthorityIn(database.client, userID, projectID);
+      await projectDevelopmentAuthorityIn(database.db, userID, projectID);
       return runtimes.start(projectID, userID);
     },
 
     async pause(userID: string, input: LifecycleInput): Promise<unknown> {
       const target = await resolveAuthorizedWorkspaceIn(
-        database.client,
+        database.db,
         { workspaceID: input.workspaceID, userID },
         { write: true, attempt: "active-change" },
       );
@@ -119,7 +119,7 @@ export function createDeveloperIDERuntime(
     return toContext(
       workspaceID,
       await resolveAuthorizedWorkspaceIn(
-        database.client,
+        database.db,
         { workspaceID, userID },
         { write, attempt: "active-change" },
       ),
@@ -184,13 +184,13 @@ export function createDeveloperIDERuntime(
 
   async function handleWriter(wsID: string, req: Request, userID: string) {
     if (req.method !== "GET") return new Response(null, { status: 405 });
-    const source = await resolveAuthorizedWorkspaceIn(database.client, {
+    const source = await resolveAuthorizedWorkspaceIn(database.db, {
       workspaceID: wsID,
       userID,
     });
     const active =
       source.available && source.changeID
-        ? await hasActiveCodingTurnIn(database.client, source.changeID)
+        ? await hasActiveCodingTurnIn(database.db, source.changeID)
         : false;
     const canWrite = source.available && !active;
     const state = !source.available ? "unavailable" : active ? "agent" : "human";
@@ -223,7 +223,7 @@ export function createDeveloperIDERuntime(
         : new Response(null, { status: 405 });
     if (req.method !== "POST") return new Response(null, { status: 405 });
     const source = await resolveAuthorizedWorkspaceIn(
-      database.client,
+      database.db,
       { workspaceID: wsID, userID },
       { write: true, attempt: sub === "ensure" ? "none" : "active-change" },
     );

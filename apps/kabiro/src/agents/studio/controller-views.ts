@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import type { createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { projectAgentEvalResult, projectAgentRun } from "#db/schema";
 import type {
@@ -27,7 +27,6 @@ import type { createProjectAgentRepoSync } from "./repo-sync";
 
 export type EvalResultRow = typeof projectAgentEvalResult.$inferSelect;
 export type RunRow = typeof projectAgentRun.$inferSelect;
-type DrizzleDB = ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
 
 export type ProjectAgentsControllerDependencies = {
   database: ReturnType<typeof createDatabase>;
@@ -119,7 +118,7 @@ export function resolveCompatibleModelId(
 }
 
 export async function upsertEvalResultRow(
-  db: DrizzleDB,
+  db: DbExecutor,
   values: {
     projectId: string;
     agentSlug: string;
@@ -167,7 +166,7 @@ export async function upsertEvalResultRow(
 }
 
 export async function deleteEvalResultRow(
-  db: DrizzleDB,
+  db: DbExecutor,
   projectId: string,
   agentSlug: string,
   evalKey: string,

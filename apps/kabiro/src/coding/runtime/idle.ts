@@ -1,4 +1,5 @@
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import { sql as expression } from "drizzle-orm";
+import type { createDatabase } from "#db/client";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import {
   withRuntimeSingleflight,
@@ -61,37 +62,34 @@ export const rankIdlePreemptionCandidates = <T extends IdlePreemptionCandidate>(
     );
 
 /** Unified SQL idle predicate shared by periodic idle sweeps and capacity preemption. */
-function idleAttemptSQL(
-  sql: Database["client"] | DatabaseTransaction,
-  opts: { mode: "preemption" | "periodic"; reviewMS?: number | undefined },
-) {
+function idleAttemptSQL(opts: { mode: "preemption" | "periodic"; reviewMS?: number | undefined }) {
   const reviewSec = (opts.reviewMS ?? 0) / 1000;
-  const capacityBlockedVerification = sql`EXISTS(
+  const capacityBlockedVerification = expression`EXISTS(
     SELECT 1 FROM kabiro.verification v JOIN kabiro.runtime_attempt vr ON vr.id=v.runtime_attempt_id
     WHERE v.change_id=a.change_id AND v.state IN ('pending','runner-starting')
       AND vr.state='starting' AND vr.meta->>'computeWaitReason'='compute-capacity')`;
   const ticketReviewBusy =
     opts.mode === "preemption"
-      ? sql`AND (NOT EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.change_id=a.change_id AND v.state IN ('pending','runner-starting','running'))
+      ? expression`AND (NOT EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.change_id=a.change_id AND v.state IN ('pending','runner-starting','running'))
           OR ${capacityBlockedVerification})
           AND NOT EXISTS(SELECT 1 FROM kabiro.candidate_review r WHERE r.change_id=a.change_id AND r.state IN ('pending','running'))`
       : reviewSec > 0
-        ? sql`AND NOT (
+        ? expression`AND NOT (
             (EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.change_id=a.change_id
                 AND (v.state IN ('pending','runner-starting','running') OR v.updated_at > now() - make_interval(secs => ${reviewSec})))
               OR EXISTS(SELECT 1 FROM kabiro.change c WHERE c.id=a.change_id AND c.head_sha IS NOT NULL AND c.failure IS NULL
                 AND COALESCE((c.meta->>'committedAt')::timestamptz, c.session_updated_at, c.created_at) > now() - make_interval(secs => ${reviewSec})))
             AND NOT ${capacityBlockedVerification})`
-        : sql``;
+        : expression``;
   const stagingBranch =
     opts.mode === "preemption"
-      ? sql`OR (a.isolated_kind='staging' AND a.workspace_id IS NULL AND NOT EXISTS(
+      ? expression`OR (a.isolated_kind='staging' AND a.workspace_id IS NULL AND NOT EXISTS(
           SELECT 1 FROM kabiro.change c WHERE c.project_id=a.project_id AND (c.state='delivering'
             OR (c.staging_promotion->>'state' IN ('pending','starting')
               AND (c.staging_promotion->>'replacementRuntimeAttemptId'=a.id::text
                 OR c.staging_promotion->>'previousRuntimeAttemptId'=a.id::text)))))`
-      : sql``;
-  return sql`(
+      : expression``;
+  return expression`(
     (w.kind='personal' AND NOT EXISTS(
       SELECT 1 FROM kabiro.workspace_coding_session s
       WHERE (s.workspace_id=a.workspace_id OR s.runtime_attempt_id=a.id)
@@ -129,15 +127,15 @@ async function claimAndPauseAttempt(
   let claimed = false;
   const runClaim = async () => {
     try {
-      return await database.client.begin(async (tx) => {
+      return await database.db.transaction(async (tx) => {
         const [idle] = preemption
-          ? await tx<{ id: string }[]>`
+          ? await tx.execute<{ id: string }>(expression`
               SELECT a.id FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
               WHERE a.id=${attemptID} AND a.state='ready' AND a.deleted_at IS NULL
-                AND ${idleAttemptSQL(tx, { mode: "preemption" })}`
-          : await tx<{ id: string }[]>`
+                AND ${idleAttemptSQL({ mode: "preemption" })}`)
+          : await tx.execute<{ id: string }>(expression`
               SELECT a.id FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-              WHERE a.id=${attemptID} AND a.state='ready' AND ${idleAttemptSQL(tx, { mode: "periodic", reviewMS })}`;
+              WHERE a.id=${attemptID} AND a.state='ready' AND ${idleAttemptSQL({ mode: "periodic", reviewMS })}`);
         if (!idle) return false;
         if (!hub) return true;
         if (preemption && hub.connected?.(attemptID) === false) return false;
@@ -212,24 +210,21 @@ export async function preemptIdleAttemptForCapacity(
   excludeAttemptID: string,
   options?: CapacityPreemptionOptions,
 ): Promise<boolean> {
-  const sql = database.client;
-  const rows = await sql<
-    {
-      id: string;
-      workspaceID: string | null;
-      isolatedOwnerID: string | null;
-      changeID: string | null;
-      isolatedKind: string | null;
-      workspaceKind: string | null;
-      lastActivityAt: Date;
-    }[]
-  >`SELECT a.id, a.workspace_id AS "workspaceID", a.isolated_owner_id AS "isolatedOwnerID",
+  const rows = await database.db.execute<{
+    id: string;
+    workspaceID: string | null;
+    isolatedOwnerID: string | null;
+    changeID: string | null;
+    isolatedKind: string | null;
+    workspaceKind: string | null;
+    lastActivityAt: Date;
+  }>(expression`SELECT a.id, a.workspace_id AS "workspaceID", a.isolated_owner_id AS "isolatedOwnerID",
       a.change_id AS "changeID", a.isolated_kind AS "isolatedKind", w.kind AS "workspaceKind",
       COALESCE(a.updated_at, a.ready_at, a.created_at) AS "lastActivityAt"
     FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
     WHERE a.state='ready' AND a.id<>${excludeAttemptID} AND a.deleted_at IS NULL
-      AND ${idleAttemptSQL(sql, { mode: "preemption" })}
-    LIMIT 32`;
+      AND ${idleAttemptSQL({ mode: "preemption" })}
+    LIMIT 32`);
   const candidates = rankIdlePreemptionCandidates(
     rows.flatMap((row): IdlePreemptionCandidate[] => {
       const kind: IdlePreemptionKind | null =

@@ -17,7 +17,7 @@ test.beforeEach(async () => {
   const [administrator] = await database.client<{ id: string }[]>`
     SELECT id FROM auth."user" WHERE administrator_since IS NOT NULL LIMIT 1`;
   if (!administrator) throw new Error("Owned browser administrator is missing");
-  await seedBrowserProject(database.client, administrator.id, {
+  await seedBrowserProject(database, administrator.id, {
     id: projectID,
     slug: `document-loading-${projectID}`,
     name: "Document loading",

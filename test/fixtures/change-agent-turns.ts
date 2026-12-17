@@ -1,5 +1,8 @@
 import { expect } from "bun:test";
-import type { createDatabase, DatabaseTransaction } from "#db/client";
+import { and, eq, sql as expression } from "drizzle-orm";
+import type postgres from "postgres";
+import type { createDatabase, DbExecutor } from "#db/client";
+import { libraryItem } from "#db/schema";
 import { ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { runtimeIdentity } from "#domain/runtime";
@@ -22,12 +25,12 @@ import { fixtureValue } from "./value";
 export const buildModelID = process.env["KABIRO_AGENT_MODEL_ID"] ?? "kabiro-coding-model";
 
 export async function disableStarterSkillsIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   userID: string,
   projectID: string,
   database: ReturnType<typeof createDatabase>,
 ) {
-  const view = await createSkillController(database).getLibraryIn(sql, userID, projectID);
+  const view = await createSkillController(database).getLibraryIn(db, userID, projectID);
   const now = new Date().toISOString();
   const nilUser = "00000000-0000-0000-0000-000000000000";
   for (const c of view.choices.filter((i) => i.scope === "system" && i.state === "enable")) {
@@ -44,7 +47,12 @@ export async function disableStarterSkillsIn(
       createdAt: now,
       updatedAt: now,
     };
-    await sql`UPDATE kabiro.library_item SET choices = CASE WHEN choices ? ${key} THEN choices ELSE jsonb_set(choices, ARRAY[${key}::text], ${JSON.stringify(rec)}::text::jsonb, true) END WHERE id = ${c.libraryId} AND kind = 'skill'`;
+    await db
+      .update(libraryItem)
+      .set({
+        choices: expression`CASE WHEN ${libraryItem.choices} ? ${key} THEN ${libraryItem.choices} ELSE jsonb_set(${libraryItem.choices}, ARRAY[${key}::text], ${JSON.stringify(rec)}::text::jsonb, true) END`,
+      })
+      .where(and(eq(libraryItem.id, c.libraryId), eq(libraryItem.kind, "skill")));
   }
 }
 
@@ -58,7 +66,7 @@ export async function fixture(
   externalDatabase?: ReturnType<typeof createDatabase>,
   connector?: { runtime: "deferred-native" },
   environmentSetup?: (
-    sql: DatabaseTransaction,
+    sql: postgres.TransactionSql,
     context: { userID: string; projectID: string },
   ) => Promise<void>,
 ) {
@@ -97,7 +105,6 @@ export async function fixture(
         membership: { role: "developer", manageProject: false },
         ticket: { id: ticketID, title: "Owned Build regression" },
       });
-      if (host) await disableStarterSkillsIn(sql, userID, projectID, database);
       await environmentSetup?.(sql, { userID, projectID });
       await approveTicketRequirement(sql, ticketID, userID, canonical, 1, revisionID);
       const branch = `kabiro/change-${suffix}`;
@@ -120,6 +127,8 @@ export async function fixture(
       }
       throw cause;
     });
+  if (host)
+    await database.db.transaction((tx) => disableStarterSkillsIn(tx, userID, projectID, database));
 
   let [requested, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   let [payloadStart, acceptedPrompts, interruptRequests] = [0, 0, 0];

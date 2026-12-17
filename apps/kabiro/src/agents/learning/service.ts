@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { ticketConversation } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
@@ -35,17 +35,16 @@ export function createLearningService(database: LearningDatabase) {
   return {
     async auditRepository(userId: string, projectId: string): Promise<{ ticketId: string }> {
       const pid = z.uuid().parse(projectId);
-      return database.client.begin(async (sql) => {
-        const authority = await projectAccessIn(sql, userId, pid);
+      return database.db.transaction(async (tx) => {
+        const authority = await projectAccessIn(tx, userId, pid);
         if (!authority.develop && !authority.manage)
           throw new CommandError(
             "forbidden",
             "Project Developer or Manager access is required to start a repository audit.",
           );
-        await requireSetupReady(sql, pid);
-        const db = drizzleTransaction(sql);
+        await requireSetupReady(tx, pid);
         const ticketId = crypto.randomUUID();
-        await insertInitialTicketIn(db, {
+        await insertInitialTicketIn(tx, {
           id: ticketId,
           projectId: pid,
           title: AUDIT_TITLE,
@@ -65,7 +64,7 @@ export function createLearningService(database: LearningDatabase) {
             document: { id: crypto.randomUUID(), authorKind: "ai" },
           },
         });
-        await db.insert(ticketConversation).values({
+        await tx.insert(ticketConversation).values({
           id: crypto.randomUUID(),
           projectId: pid,
           ticketId,
@@ -73,7 +72,7 @@ export function createLearningService(database: LearningDatabase) {
           createdBy: userId,
         });
         await notifyInvalidation(
-          db,
+          tx,
           conversationInvalidationEvents({ projectId: pid, ticketId, audience: "shared" }),
         );
         return { ticketId };

@@ -10,7 +10,7 @@ import {
   or,
 } from "drizzle-orm";
 import { z } from "zod";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import {
   agentTurn,
   candidateReview,
@@ -39,12 +39,11 @@ const ticketContext = z
   .strict();
 
 export async function admittedTicketContext(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   projectID: string,
   ticketID: string | null,
 ) {
   if (!ticketID) return undefined;
-  const db = drizzleTransaction(sql);
   const document = db
     .select({
       id: ticketRevision.id,
@@ -89,11 +88,10 @@ export async function admittedTicketContext(
 }
 
 export async function admittedProjectContext(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   projectID: string,
   ticketID: string | null,
 ) {
-  const db = drizzleTransaction(sql);
   const [project] = await db
     .select({
       id: projectModel.id,

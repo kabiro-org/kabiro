@@ -44,7 +44,7 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
             ticketID = fixtureValue(tickets[index], "tickets[index]"),
             questionID = fixtureValue(questions[index], "questions[index]");
           const conversationID = crypto.randomUUID();
-          await seedBrowserProject(database.client, administrator.id, {
+          await seedBrowserProject(database, administrator.id, {
             id: projectID,
             slug: `inbox-${projectID}`,
             name: `Inbox proof ${index + 1}`,
@@ -62,7 +62,7 @@ test("the Home Needs you strip surfaces questions and archives receipts without 
             VALUES(${questionID},${conversationID},1,'question','project-agent','plan',
               ${`Which customer flow for Project ${index + 1}?`},
               ${JSON.stringify({ question: { type: "free-text", prompt: `Which customer flow for Project ${index + 1}?`, placeholder: "Describe the customer flow" } })}::text::jsonb)`;
-          await notifyInvalidation(database.client, [
+          await notifyInvalidation(database.db, [
             { projectId: projectID, scope: "inbox" },
             { projectId: projectID, scope: "conversation" },
           ]);

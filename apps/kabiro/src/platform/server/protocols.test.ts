@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import type postgres from "postgres";
-import { drizzleTransaction } from "#db/client";
+import { defineRelations } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import * as dbSchema from "#db/schema";
 import type { DesktopVncSocketData } from "../../coding/runtime/desktop-vnc";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../coding/runtime/hub";
@@ -634,6 +636,7 @@ describe("internal and health protocols", () => {
       },
     ) as unknown as postgres.TransactionSql;
     const client = {
+      options: { parsers: {}, serializers: {} },
       async begin<T>(callback: (sql: postgres.TransactionSql) => Promise<T>) {
         transactions++;
         return callback(transaction);
@@ -641,7 +644,7 @@ describe("internal and health protocols", () => {
     } as unknown as postgres.Sql;
     const protocol = createInternalProtocol({
       kabiroOrigin: "https://kabiro.test",
-      database: { client, db: drizzleTransaction(client) },
+      database: { client, db: drizzle({ client, relations: defineRelations(dbSchema) }) },
     } as unknown as Parameters<typeof createInternalProtocol>[0]);
     const req = (cap = runtimeSourceCapability(attemptID)) =>
       new Request(`https://kabiro.test/internal/runtime-source/${attemptID}/${cap}/info/refs`);

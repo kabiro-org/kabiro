@@ -118,13 +118,13 @@ async function admitPlanTurn(
     recordUserMessage?: boolean;
   },
 ) {
-  const conv = await db.client.begin((sql) =>
-    ensureConversationIn(sql, projectId, ticketId ?? undefined, userId),
+  const conv = await db.db.transaction((tx) =>
+    ensureConversationIn(tx, projectId, ticketId ?? undefined, userId),
   );
   const turns = createAgentTurnStore(db);
-  const { turn } = await db.client.begin(async (sql) =>
+  const { turn } = await db.db.transaction(async (tx) =>
     turns.admitIn(
-      sql,
+      tx,
       {
         kind: "project-message",
         commandId: uid(),
@@ -139,15 +139,15 @@ async function admitPlanTurn(
         modelId: opts.modelId,
         conversationVersion: conv.version,
         skillRevisionIds: opts.resolveSkills
-          ? await opts.resolveSkills.resolve("planning", sql, {
+          ? await opts.resolveSkills.resolve("planning", tx, {
               projectID: projectId,
               userID: userId,
             })
           : (opts.skillRevisionIds ?? []),
       },
       opts.recordUserMessage
-        ? (tx, rec) =>
-            appendConversationEntry(tx, conv.id, {
+        ? (innerTx, rec) =>
+            appendConversationEntry(innerTx, conv.id, {
               kind: "user-message",
               actor: "user",
               mode: "plan",
@@ -265,7 +265,7 @@ async function createSkillFixture(live = false) {
       membership: false,
     });
     await seedMember(db.client, pid, u, { role: "developer", updatedBy: admin });
-    await db.client.begin((sql) => disableStarterSkillsIn(sql, u, pid, db));
+    await db.db.transaction((tx) => disableStarterSkillsIn(tx, u, pid, db));
     const sysCookie = await proc.signIn();
     const devCookie = await signInWithAdminPassword(db.client, proc.base, u, devEmail, admin);
     const cmd = async (name: string, args: unknown[], actor: "system" | "developer" = "system") =>
@@ -331,8 +331,8 @@ describe("skill library", () => {
         }
         const skills = createSkillController(database);
         const resolvePlan = (projectID: string) =>
-          database.client.begin((sql) =>
-            skills.resolve("planning", sql, { projectID, userID: author }),
+          database.db.transaction((tx) =>
+            skills.resolve("planning", tx, { projectID, userID: author }),
           );
         const hasEntry = async (actor: string, id: string, proj = project, byRev = false) =>
           (await skills.getLibrary(actor, proj)).entries.some((e) =>
@@ -650,8 +650,8 @@ describe("skill planning", () => {
           expect(await o.cmd(name, [...args], actor)).toMatchObject(expected);
 
         expect(
-          await o.db.client.begin((sql) =>
-            o.skills.resolve("planning", sql, { projectID: o.pid, userID: o.u }),
+          await o.db.db.transaction((tx) =>
+            o.skills.resolve("planning", tx, { projectID: o.pid, userID: o.u }),
           ),
         ).toEqual([pub.revisionId]);
         const otherPid = uid();
@@ -682,8 +682,8 @@ describe("skill planning", () => {
           () => buildFixture(undefined, undefined, db),
           async (cur) => {
             const skills = createSkillController(cur.database);
-            await cur.database.client.begin((sql) =>
-              disableStarterSkillsIn(sql, cur.userID, cur.projectID, cur.database),
+            await cur.database.db.transaction((tx) =>
+              disableStarterSkillsIn(tx, cur.userID, cur.projectID, cur.database),
             );
             const revID = uid();
             const content = {
@@ -778,8 +778,8 @@ describe("skill planning", () => {
               "Updated build guidance",
             );
             expect(
-              await cur.database.client.begin((sql) =>
-                skills.resolve("build", sql, { projectID: cur.projectID, userID: cur.userID }),
+              await cur.database.db.transaction((tx) =>
+                skills.resolve("build", tx, { projectID: cur.projectID, userID: cur.userID }),
               ),
             ).toEqual([replID]);
           },

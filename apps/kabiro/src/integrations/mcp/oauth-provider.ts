@@ -346,7 +346,7 @@ function createOAuthProvider(
       request.method === "POST" &&
       new URLSearchParams(await request.clone().text()).get("grant_type") === "refresh_token"
     ) {
-      const current = await ctx.database.client.begin((sql) => ctx.library.connectionIn(sql, id));
+      const current = await ctx.database.db.transaction((tx) => ctx.library.connectionIn(tx, id));
       assertConnectionActive(current);
       if (current.state === "reconnect")
         throw new CommandError(

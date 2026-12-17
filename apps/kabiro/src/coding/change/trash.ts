@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { type createDatabase, drizzleTransaction } from "#db/client";
+import type { createDatabase } from "#db/client";
 import {
   agentTurnInvalidationEvents,
   changeInvalidationEvents,
@@ -114,9 +114,8 @@ export function createTicketTrashController(
 
   return {
     async trash(ticketID: string, userID: string) {
-      await database.client.begin(async (tx) => {
-        const db = drizzleTransaction(tx);
-        const [savedTicket] = await db
+      await database.db.transaction(async (tx) => {
+        const [savedTicket] = await tx
           .update(ticket)
           .set({
             trashedAt: sql<Date>`COALESCE(${ticket.trashedAt},now())`,
@@ -130,7 +129,7 @@ export function createTicketTrashController(
           .returning({ projectID: ticket.projectId });
         if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(tx, userID, savedTicket.projectID);
-        const changes = await db
+        const changes = await tx
           .select({ id: change.id, state: change.state })
           .from(change)
           .where(eq(change.ticketId, ticketID));
@@ -139,7 +138,7 @@ export function createTicketTrashController(
             "conflict",
             "Wait for the approved Delivery to finish before moving this Ticket to Trash",
           );
-        const cancelledVerifications = await db
+        const cancelledVerifications = await tx
           .update(verificationRecord)
           .set({
             state: "cancelled",
@@ -150,7 +149,7 @@ export function createTicketTrashController(
             and(
               inArray(
                 verificationRecord.changeId,
-                db.select({ id: change.id }).from(change).where(eq(change.ticketId, ticketID)),
+                tx.select({ id: change.id }).from(change).where(eq(change.ticketId, ticketID)),
               ),
               inArray(verificationRecord.state, ["pending", "runner-starting", "running"]),
             ),
@@ -175,9 +174,8 @@ export function createTicketTrashController(
       void reconcile(ticketID);
     },
     async restore(ticketID: string, userID: string, expectedVersion: number) {
-      return database.client.begin(async (tx) => {
-        const db = drizzleTransaction(tx);
-        const [saved] = await db
+      return database.db.transaction(async (tx) => {
+        const [saved] = await tx
           .select({
             projectID: ticket.projectId,
             pending: ticket.trashStopPending,
@@ -194,7 +192,7 @@ export function createTicketTrashController(
             "conflict",
             "Wait for Workspace stop confirmation before restoring",
           );
-        const [restored] = await db
+        const [restored] = await tx
           .update(ticket)
           .set({
             trashedAt: null,
@@ -213,7 +211,7 @@ export function createTicketTrashController(
           )
           .returning({ id: ticket.id });
         if (!restored) {
-          const [again] = await db
+          const [again] = await tx
             .select({ trashedAt: ticket.trashedAt, pending: ticket.trashStopPending })
             .from(ticket)
             .where(eq(ticket.id, ticketID));

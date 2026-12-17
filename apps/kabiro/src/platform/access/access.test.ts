@@ -582,11 +582,20 @@ describe("access profile contracts", () => {
         return chain;
       };
       const database = {
-        client: {
-          // Used by drizzleTransaction in access.canDevelop -> select auth_user/project/membership
-        },
+        client: {},
         db: {
-          select() {
+          select(fields?: Record<string, unknown>) {
+            if (fields && "disabledAt" in fields) {
+              return makeSelectChain(() => [
+                {
+                  disabledAt: null,
+                  administratorSince: new Date(),
+                  projectId: projectID,
+                  role: "developer",
+                  manageProject: false,
+                },
+              ]);
+            }
             const idx = queryIndex++ % 2;
             if (idx === 0) return makeSelectChain(() => []);
             return makeSelectChain(() => [
@@ -603,21 +612,6 @@ describe("access profile contracts", () => {
           },
         },
       } as unknown as ReturnType<typeof createDatabase>;
-
-      // Stub authority query on database.client via a lightweight select-bearing db object:
-      // createAccessController calls projectAccessIn(database.client, ...), which accepts { select } directly.
-      (database as unknown as { client: unknown }).client = {
-        select: () =>
-          makeSelectChain(() => [
-            {
-              disabledAt: null,
-              administratorSince: new Date(),
-              projectId: projectID,
-              role: "developer",
-              manageProject: false,
-            },
-          ]),
-      };
 
       const contractJson = JSON.stringify({
         version: 1,

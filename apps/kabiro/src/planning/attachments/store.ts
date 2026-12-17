@@ -1,6 +1,6 @@
 import { and, asc, eq, sql as expression, inArray, lt, ne } from "drizzle-orm";
 import { z } from "zod";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { attachment, installationSetting } from "#db/schema";
 import { attachmentIDs, attachmentInput } from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -116,9 +116,9 @@ async function beginAttachmentUpload(
     throw new CommandError("conflict", `Each file must be at most ${limits.fileBytes} bytes.`);
   if (/[\\/\r\n\0]/.test(input.name))
     throw new CommandError("conflict", "Use a plain file name without path separators.");
-  return database.client.begin(async (sql) => {
-    await projectAuthorityIn(sql, userID, input.projectId);
-    const [inserted] = await drizzleTransaction(sql)
+  return database.db.transaction(async (tx) => {
+    await projectAuthorityIn(tx, userID, input.projectId);
+    const [inserted] = await tx
       .insert(attachment)
       .values({
         id: input.id,
@@ -134,7 +134,7 @@ async function beginAttachmentUpload(
       })
       .onConflictDoNothing({ target: attachment.id })
       .returning({ id: attachment.id });
-    const row = await readableAttachmentIn(sql, userID, input.id);
+    const row = await readableAttachmentIn(tx, userID, input.id);
     if (
       !inserted &&
       (row.ownerId !== userID ||
@@ -159,8 +159,8 @@ async function uploadAttachmentData(
   data: Uint8Array,
 ) {
   let uploadDigest: string | undefined;
-  const row = await database.client.begin(async (sql) => {
-    const r = await readableAttachmentIn(sql, userID, id, true);
+  const row = await database.db.transaction(async (tx) => {
+    const r = await readableAttachmentIn(tx, userID, id, true);
     if (r.ownerId !== userID) throw new CommandError("not-found", "Upload not found");
     if (r.bytes !== data.byteLength)
       throw new CommandError(
@@ -180,7 +180,7 @@ async function uploadAttachmentData(
         "This file is already being processed. Check its status before retrying.",
       );
     activeUploads.add(id);
-    const [claimed] = await drizzleTransaction(sql)
+    const [claimed] = await tx
       .update(attachment)
       .set({ state: "uploading", failure: null })
       .where(and(eq(attachment.id, id), inArray(attachment.state, ["uploading", "failed"])))
@@ -213,9 +213,9 @@ async function uploadAttachmentData(
     });
     const reserved =
       manifest.reduce((sum, i) => sum + i.bytes, 0) + Buffer.byteLength(converted.text);
-    await database.client.begin(async (sql) => {
-      await projectAuthorityIn(sql, userID, row.projectId);
-      const [updated] = await drizzleTransaction(sql)
+    await database.db.transaction(async (tx) => {
+      await projectAuthorityIn(tx, userID, row.projectId);
+      const [updated] = await tx
         .update(attachment)
         .set({
           reservedBytes: reserved,
@@ -232,16 +232,16 @@ async function uploadAttachmentData(
       if (!stored) throw new Error("Attachment processing lost its recorded object");
       await objects.put(stored.key, part.data, part.mediaType);
     });
-    return await database.client.begin(async (sql) => {
-      await projectAuthorityIn(sql, userID, row.projectId);
-      const [published] = await drizzleTransaction(sql)
+    return await database.db.transaction(async (tx) => {
+      await projectAuthorityIn(tx, userID, row.projectId);
+      const [published] = await tx
         .update(attachment)
         .set({ state: "ready", completedAt: expression`now()` })
         .where(uploadingWhere(id))
         .returning({ id: attachment.id });
       if (!published)
         throw new CommandError("conflict", "Attachment publication is no longer current.");
-      return attachmentSummaryFromRow(await readableAttachmentIn(sql, userID, id));
+      return attachmentSummaryFromRow(await readableAttachmentIn(tx, userID, id));
     });
   } catch (cause) {
     const message =
@@ -264,7 +264,7 @@ async function uploadAttachmentData(
 }
 
 export async function assertMessageAttachmentsIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   projectID: string,
   userID: string,
   content: string,
@@ -273,7 +273,7 @@ export async function assertMessageAttachmentsIn(
   for (const id of attachmentIDs(content))
     bytes += (
       await requireReadyProjectAttachmentIn(
-        sql,
+        db,
         userID,
         projectID,
         id,

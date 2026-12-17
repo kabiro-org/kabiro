@@ -91,10 +91,10 @@ export function createProjectService(dependencies: ProjectServiceDependencies) {
             "Project branch must match the repository default branch.",
           );
         const id = crypto.randomUUID();
-        const rows = await dependencies.database.client.begin(async (client) => {
+        const rows = await dependencies.database.db.transaction(async (tx) => {
           const now = new Date().toISOString();
           const { created } = await commitRegisteredProjectIn(
-            client,
+            tx,
             {
               id,
               ...input,

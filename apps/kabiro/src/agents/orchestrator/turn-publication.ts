@@ -1,6 +1,6 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { conversationEntry, ticket } from "#db/schema";
 import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
@@ -71,7 +71,7 @@ function nextCharAfterCitations(
 }
 
 async function resolveProposedTicket(
-  db: ReturnType<typeof drizzleTransaction>,
+  db: DbExecutor,
   output: ProjectAgentOutput,
   ticketId: string | null,
   projectId: string,
@@ -99,7 +99,7 @@ async function resolveProposedTicket(
 }
 
 export async function persistProjectOutput(
-  transaction: DatabaseTransaction,
+  db: DbExecutor,
   turn: AgentTurnRecord,
   output: ProjectAgentOutput,
   developerOnly = false,
@@ -113,7 +113,7 @@ export async function persistProjectOutput(
   if (authority.mode === "build" || !command.conversationId) {
     throw new Error("Project turn required");
   }
-  const current = await lockConversation(transaction, command.conversationId, command.contextId);
+  const current = await lockConversation(db, command.conversationId, command.contextId);
   if (
     !current ||
     current.mode !== authority.mode ||
@@ -134,7 +134,7 @@ export async function persistProjectOutput(
     payload: Record<string, unknown>,
     mode: "plan" | "build" = current.mode,
   ) =>
-    appendConversationEntry(transaction, current.id, {
+    appendConversationEntry(db, current.id, {
       kind,
       actor: "project-agent",
       mode: mode as "plan",
@@ -150,7 +150,7 @@ export async function persistProjectOutput(
     if (!technical || !command.ticketId || current.mode !== "plan") {
       throw new Error("Technical designs require an admitted Technical Planning task.");
     }
-    await saveTechnicalDesignIn(transaction, {
+    await saveTechnicalDesignIn(db, {
       id: turn.id,
       ticketID: command.ticketId,
       userID: command.createdBy,
@@ -171,7 +171,6 @@ export async function persistProjectOutput(
     return;
   }
 
-  const db = drizzleTransaction(transaction);
   const [input] = await db
     .select({ payload: conversationEntry.payload })
     .from(conversationEntry)
@@ -197,7 +196,7 @@ export async function persistProjectOutput(
 
   const broadcastNeedsReply = (entryId: string, prompt: string) =>
     current.ticketId
-      ? broadcastWorkerGateIn(transaction, {
+      ? broadcastWorkerGateIn(db, {
           projectId: command.projectId,
           ticketId: current.ticketId,
           gate: "needs-reply",

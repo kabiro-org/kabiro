@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, eq, isNotNull } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import {
   isAdministratorIn,
   type LibraryItemRow,
@@ -42,43 +42,40 @@ export const normalizeMCPTools = (raw: unknown): MCPTool[] =>
   Array.isArray(raw) ? (raw as MCPTool[]) : [];
 
 export async function capabilitiesIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   userId: string,
   projectId?: string,
 ): Promise<LibraryCapabilities> {
-  const { systemManager } = await requireActiveAccountIn(sql, userId);
+  const { systemManager } = await requireActiveAccountIn(db, userId);
   return {
     canManageSystem: systemManager,
     canManageProject: projectId
-      ? await projectAuthorityIn(sql, userId, projectId, false, { systemManager })
+      ? await projectAuthorityIn(db, userId, projectId, false, { systemManager })
       : false,
   };
 }
 
-async function entryIn(sql: DatabaseTransaction, id: string): Promise<LibraryItemRow> {
-  const [entry] = await drizzleTransaction(sql)
-    .select()
-    .from(libraryItem)
-    .where(libraryItemWhere("mcp", id));
+async function entryIn(db: DbExecutor, id: string): Promise<LibraryItemRow> {
+  const [entry] = await db.select().from(libraryItem).where(libraryItemWhere("mcp", id));
   if (!entry) throw new CommandError("not-found", "MCP library entry not found");
   return entry;
 }
 
-export async function authorizeIn(sql: DatabaseTransaction, id: string, userId: string) {
-  const entry = await entryIn(sql, id);
+export async function authorizeIn(db: DbExecutor, id: string, userId: string) {
+  const entry = await entryIn(db, id);
   if (
     !canEditLibraryEntry(
       entry,
       userId,
-      await capabilitiesIn(sql, userId, entry.projectId ?? undefined),
+      await capabilitiesIn(db, userId, entry.projectId ?? undefined),
     )
   )
     throw new CommandError("forbidden", "You cannot manage this MCP connection");
   return entry;
 }
 
-export async function connectionIn(sql: DatabaseTransaction, id: string): Promise<MCPConnection> {
-  const [conn] = await drizzleTransaction(sql)
+export async function connectionIn(db: DbExecutor, id: string): Promise<MCPConnection> {
+  const [conn] = await db
     .select({
       id: libraryItem.id,
       revisionId: libraryItem.connectionRevisionId,
@@ -122,8 +119,8 @@ export const parseCurrentMCPRevision = (
       })
     : null;
 
-export async function revisionIn(sql: DatabaseTransaction, id: string) {
-  const [item] = await drizzleTransaction(sql)
+export async function revisionIn(db: DbExecutor, id: string) {
+  const [item] = await db
     .select({
       id: libraryItem.id,
       currentRevisionId: libraryItem.currentRevisionId,
@@ -140,23 +137,23 @@ export async function revisionIn(sql: DatabaseTransaction, id: string) {
 }
 
 export async function usableIn(
-  sql: DatabaseTransaction,
+  db: DbExecutor,
   connection: MCPConnection,
   projectId: string,
   userId: string,
 ) {
-  await projectAuthorityIn(sql, userId, projectId);
-  await requireActiveAccountIn(sql, connection.authorizedBy);
-  const entry = await entryIn(sql, connection.id);
+  await projectAuthorityIn(db, userId, projectId);
+  await requireActiveAccountIn(db, connection.authorizedBy);
+  const entry = await entryIn(db, connection.id);
   if (entry.scope === "personal") {
     if (entry.ownerId !== userId)
       throw new CommandError("forbidden", "Personal MCP access is private");
   } else if (entry.scope === "project") {
     if (entry.projectId !== projectId)
       throw new CommandError("forbidden", "MCP connection belongs to another Project");
-    await projectAuthorityIn(sql, connection.authorizedBy, projectId, true);
+    await projectAuthorityIn(db, connection.authorizedBy, projectId, true);
   } else if (
-    !(await isAdministratorIn(sql, connection.authorizedBy)) ||
+    !(await isAdministratorIn(db, connection.authorizedBy)) ||
     !connection.projectGrants[projectId]
   )
     throw new CommandError("forbidden", "This MCP connection has not been granted to the Project");

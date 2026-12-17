@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, exists, sql as query } from "drizzle-orm";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import {
   changeInvalidationEvents,
   notifyInvalidation,
@@ -8,9 +8,7 @@ import {
 import { change, ticket, ticketDependency, ticketRevision } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 
-export type ChangeDb =
-  ReturnType<typeof createDatabase>["db"] | ReturnType<typeof drizzleTransaction>;
-export type InvalidationTarget = ChangeDb | DatabaseTransaction;
+export type ChangeDb = DbExecutor;
 
 export async function stopChangeWork(tasks: Array<Promise<unknown>>): Promise<void> {
   const failed = (await Promise.allSettled(tasks)).find((item) => item.status === "rejected");
@@ -18,20 +16,20 @@ export async function stopChangeWork(tasks: Array<Promise<unknown>>): Promise<vo
 }
 
 export const notifyChangeIn = (
-  target: InvalidationTarget,
+  target: DbExecutor,
   projectId: string,
   changeId: string,
   ticketId: string,
 ) => notifyInvalidation(target, changeInvalidationEvents({ projectId, changeId, ticketId }));
 
-export const notifyTicketIn = (target: InvalidationTarget, projectId: string, ticketId: string) =>
+export const notifyTicketIn = (target: DbExecutor, projectId: string, ticketId: string) =>
   notifyInvalidation(
     target,
     ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
   );
 
 export async function latestTicketRevisionIn(
-  db: ChangeDb,
+  db: DbExecutor,
   ticketID: string,
   kind: "requirement" | "document" | "technical_design",
 ) {
@@ -52,11 +50,10 @@ export async function latestTicketRevisionIn(
 
 // Call after acquiring the dependent Ticket lock and checking Project access.
 export async function requireDeliveredPrerequisites(
-  sql: DatabaseTransaction | ReturnType<typeof createDatabase>["client"],
+  db: DbExecutor,
   projectID: string,
   ticketID: string,
 ) {
-  const db = drizzleTransaction(sql);
   const deliveredChange = db
     .select({ id: change.id })
     .from(change)

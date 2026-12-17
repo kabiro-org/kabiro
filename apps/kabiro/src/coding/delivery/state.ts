@@ -1,5 +1,5 @@
 import { DrizzleQueryError, sql as query } from "drizzle-orm";
-import type { createDatabase, DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import type { DeliveryApprovalRecord, StagingPromotionRecord } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
@@ -11,8 +11,6 @@ import type { DeliveryView } from "./contracts";
 import type { createChangeIntegration } from "./integration";
 
 export type Database = ReturnType<typeof createDatabase>;
-export type DrizzleDB = ReturnType<typeof drizzleTransaction>;
-export type SqlExecutor = Database["client"] | DatabaseTransaction;
 export type ForgeClient = ReturnType<typeof createForgejoClient>;
 export type DeliveryIntegration = Pick<ReturnType<typeof createChangeIntegration>, "reconcile">;
 
@@ -43,7 +41,7 @@ export function failureMessage(cause: unknown, fallback: string): string {
 }
 
 export async function notifyIf<T extends { id?: string; changeId?: string }>(
-  db: DrizzleDB | SqlExecutor,
+  db: DbExecutor,
   rows: readonly T[],
   changeID?: string,
   options?: { releases?: boolean },
@@ -54,14 +52,14 @@ export async function notifyIf<T extends { id?: string; changeId?: string }>(
   return row;
 }
 
-export const hasActiveAgentTurn = (db: DrizzleDB, changeID: string) =>
+export const hasActiveAgentTurn = (db: DbExecutor, changeID: string) =>
   db
     .execute<{ id: string }>(
       query`SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running') LIMIT 1`,
     )
     .then((rows) => rows.length > 0);
 
-export async function countFailedCorrections(db: DrizzleDB, changeID: string) {
+export async function countFailedCorrections(db: DbExecutor, changeID: string) {
   const [row] = await db.execute<{ count: number }>(query`
     SELECT ((SELECT count(*) FROM kabiro.verification WHERE change_id=${changeID} AND state='failed' AND (meta->>'repairPromptedAt') IS NOT NULL)
       + (SELECT count(*) FROM kabiro.candidate_review WHERE change_id=${changeID} AND state='changes-requested' AND repair_prompted_at IS NOT NULL))::int AS count`);
@@ -110,8 +108,8 @@ type RawStateRow = StrMap<
 
 export type DeliveryState = NonNullable<Awaited<ReturnType<typeof loadDeliveryState>>>;
 
-export async function loadDeliveryState(sql: SqlExecutor, changeID: string) {
-  const [r] = await sql<RawStateRow[]>`
+export async function loadDeliveryState(db: DbExecutor, changeID: string) {
+  const [r] = await db.execute<RawStateRow>(query`
     SELECT c.id, c.project_id AS "projectID", c.ticket_id AS "ticketID", t.title, t.description,
       c.branch_name AS "branchName", COALESCE(c.integration_base_sha, c.base_sha) AS "baseSHA",
       c.state, (t.trashed_at IS NOT NULL) AS trashed, c.created_by AS "userID",
@@ -138,7 +136,7 @@ export async function loadDeliveryState(sql: SqlExecutor, changeID: string) {
     LEFT JOIN LATERAL (SELECT id, state, base_sha, repair_prompted_at, result, turn_id FROM kabiro.candidate_review
       WHERE verification_id=v.id ORDER BY ordinal DESC LIMIT 1) rev ON v.id IS NOT NULL
     LEFT JOIN kabiro.agent_turn rt ON rt.id=rev.turn_id
-    WHERE c.id=${changeID} LIMIT 1`;
+    WHERE c.id=${changeID} LIMIT 1`);
   if (!r) return null;
   const meta = r.meta ?? {};
   const sub = meta["submission"] as { state?: string; commitSha?: string } | null | undefined;
@@ -293,7 +291,7 @@ export function assertReadyForDelivery(
   return { id: v.id, commitSHA: v.commitSHA, reviewID: r.id };
 }
 
-export const listReconcilableChanges = (db: DrizzleDB) =>
+export const listReconcilableChanges = (db: DbExecutor) =>
   db.execute<{ id: string; projectID: string; createdAt: string }>(query`
     SELECT DISTINCT c.id, c.project_id AS "projectID", c.created_at AS "createdAt"
     FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
@@ -455,7 +453,7 @@ export async function getDeliveryView(
   const f = deriveCheckFlags(r, diag);
   const verificationComputeWait =
     f.computeWait && r.verificationCreatedBy
-      ? await projectAccessIn(database.client, r.verificationCreatedBy, r.projectId).then(
+      ? await projectAccessIn(database.db, r.verificationCreatedBy, r.projectId).then(
           () => true,
           () => false,
         )

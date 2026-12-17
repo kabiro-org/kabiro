@@ -110,8 +110,8 @@ describe("technical planning", () => {
           ],
           renders: await renderArchitectureDiagrams(planningDesign),
         };
-        await db.client.begin((sql) => saveTechnicalDesignIn(sql, input));
-        await db.client.begin((sql) => saveTechnicalDesignIn(sql, input));
+        await db.db.transaction((tx) => saveTechnicalDesignIn(tx, input));
+        await db.db.transaction((tx) => saveTechnicalDesignIn(tx, input));
         expect(
           await db.client`SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${tid} AND kind='technical_design'`,
         ).toHaveLength(1);
@@ -170,8 +170,8 @@ describe("technical planning", () => {
         });
         expect(changed.requirementRevisionId).not.toBe(prod.requirementRevisionId);
         await expect(
-          db.client.begin((sql) =>
-            saveTechnicalDesignIn(sql, {
+          db.db.transaction((tx) =>
+            saveTechnicalDesignIn(tx, {
               ...input,
               id: uid(),
               base: { ...base, previousDesignId: id },
@@ -217,9 +217,9 @@ describe("technical planning", () => {
           requiredSkillRevisionIds: [],
         },
       };
-      await db.client.begin(async (sql) => {
-        const ticketContext = await admittedTicketContext(sql, o.projectID, tid);
-        await appendConversationEntry(sql, convID, {
+      await db.db.transaction(async (tx) => {
+        const ticketContext = await admittedTicketContext(tx, o.projectID, tid);
+        await appendConversationEntry(tx, convID, {
           kind: "user-message",
           actor: "user",
           mode: "plan",
@@ -235,7 +235,7 @@ describe("technical planning", () => {
           requirementRevisionId: null,
         });
         await persistProjectOutput(
-          sql,
+          tx,
           turn,
           {
             kind: "requirement",
@@ -294,15 +294,15 @@ describe("technical planning", () => {
       });
       expect(entry?.payload["ticketContext"]).toMatchObject({ description: details });
       const outstanding = () =>
-        db.client.begin((sql) =>
-          technicalPlanningOutstandingIn(sql, tid, confirmed.requirementRevisionId),
+        db.db.transaction((tx) =>
+          technicalPlanningOutstandingIn(tx, tid, confirmed.requirementRevisionId),
         );
       expect(await outstanding()).toBe(true);
 
       const designID = uid();
       const techBase = technicalPlanningBaseInput.parse(entry?.payload["technicalBase"]);
-      await db.client.begin((sql) =>
-        saveTechnicalDesignIn(sql, {
+      await db.db.transaction((tx) =>
+        saveTechnicalDesignIn(tx, {
           id: designID,
           ticketID: tid,
           userID: o.userID,
@@ -357,8 +357,8 @@ describe("technical planning", () => {
           const prod = await saveProduct(docs, tid, o.userID);
           const designID = uid();
           const revID = must(prod.requirementRevisionId);
-          await db.client.begin((sql) =>
-            saveTechnicalDesignIn(sql, {
+          await db.db.transaction((tx) =>
+            saveTechnicalDesignIn(tx, {
               id: designID,
               ticketID: tid,
               userID: o.userID,
@@ -575,8 +575,8 @@ describe("technical planning publication", () => {
                   ]);
                   expect(result?.entries.at(-1)?.body).toContain("source is retained");
                   expect(
-                    await database.client.begin((sql) =>
-                      technicalPlanningOutstandingIn(sql, ticketID, product.requirementRevisionId),
+                    await database.db.transaction((tx) =>
+                      technicalPlanningOutstandingIn(tx, ticketID, product.requirementRevisionId),
                     ),
                   ).toBe(false);
                   expect(

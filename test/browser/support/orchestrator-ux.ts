@@ -16,27 +16,27 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
   const changeID = crypto.randomUUID();
   const revID = crypto.randomUUID();
 
+  await seedBrowserProject(database, userID, {
+    id: projectID,
+    slug,
+    name: "Orchestrator UX Proof",
+    repositoryUrl: "https://example.invalid/ux.git",
+    tickets: [
+      {
+        id: questionTicketID,
+        title: "Clarify billing flow",
+        description: "Need to decide invoice trigger.",
+        state: "ready",
+      },
+      {
+        id: buildTicketID,
+        title: "Ship dark theme tokens",
+        description: "Apply warm dark surface tokens.",
+        state: "in-progress",
+      },
+    ],
+  });
   await database.client.begin(async (sql) => {
-    await seedBrowserProject(sql, userID, {
-      id: projectID,
-      slug,
-      name: "Orchestrator UX Proof",
-      repositoryUrl: "https://example.invalid/ux.git",
-      tickets: [
-        {
-          id: questionTicketID,
-          title: "Clarify billing flow",
-          description: "Need to decide invoice trigger.",
-          state: "ready",
-        },
-        {
-          id: buildTicketID,
-          title: "Ship dark theme tokens",
-          description: "Apply warm dark surface tokens.",
-          state: "in-progress",
-        },
-      ],
-    });
     await sql`
       INSERT INTO kabiro.ticket_conversation(id, project_id, ticket_id, mode, created_by)
       VALUES
@@ -85,11 +85,11 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
         ${changeID}, ${projectID}, ${buildTicketID}, ${revID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
       )
     `;
-    await notifyInvalidation(sql, [
-      { projectId: projectID, scope: "inbox" },
-      { projectId: projectID, scope: "conversation" },
-    ]);
   });
+  await notifyInvalidation(database.db, [
+    { projectId: projectID, scope: "inbox" },
+    { projectId: projectID, scope: "conversation" },
+  ]);
 
   return { projectID, slug, questionTicketID };
 }
@@ -101,28 +101,26 @@ export async function seedLinearCraftProject(database: Database, userID: string)
   const wikiPageID = crypto.randomUUID();
   const commit = "b".repeat(40);
 
-  await database.client.begin(async (sql) => {
-    await seedBrowserProject(sql, userID, {
-      id: projectID,
-      slug,
-      name: "Linear Craft Studio",
-      repositoryUrl: "https://example.invalid/craft.git",
-      ticket: {
-        id: ticketID,
-        title: "Instant optimistic ticket paint",
-        description: "Rendered straight from local planning cache.",
-        state: "ready",
-      },
-    });
-    await seedKnowledgePage(sql, {
-      id: wikiPageID,
-      projectId: projectID,
-      userId: userID,
-      slug: "architecture-notes",
-      title: "Architecture Notes",
-      body: "Improve retry jitter for webhook delivery.",
-      commitSha: commit,
-    });
+  await seedBrowserProject(database, userID, {
+    id: projectID,
+    slug,
+    name: "Linear Craft Studio",
+    repositoryUrl: "https://example.invalid/craft.git",
+    ticket: {
+      id: ticketID,
+      title: "Instant optimistic ticket paint",
+      description: "Rendered straight from local planning cache.",
+      state: "ready",
+    },
+  });
+  await seedKnowledgePage(database.client, {
+    id: wikiPageID,
+    projectId: projectID,
+    userId: userID,
+    slug: "architecture-notes",
+    title: "Architecture Notes",
+    body: "Improve retry jitter for webhook delivery.",
+    commitSha: commit,
   });
 
   return { projectID, slug, ticketID };

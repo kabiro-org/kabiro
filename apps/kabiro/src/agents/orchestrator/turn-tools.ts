@@ -247,7 +247,7 @@ export async function assembleTurnTools(
       canDevelop !== undefined
         ? Promise.resolve(canDevelop)
         : access.canDevelop(command.createdBy, command.projectId),
-      database.client.begin((tx) => attachmentContextIn(tx, owner.id)),
+      database.db.transaction((tx) => attachmentContextIn(tx, owner.id)),
       deps.mcp
         ? mcpSourceTools(
             deps.mcp,
@@ -283,7 +283,7 @@ export async function assembleTurnTools(
       skillsLoaded: async (revisionIDs: string[]) => {
         const uniqueIDs = [...new Set(revisionIDs)];
         if (uniqueIDs.length) {
-          await database.client.begin((tx) =>
+          await database.db.transaction((tx) =>
             appendLoadedSkillRevisionIdsIn(tx, owner.id, uniqueIDs),
           );
         }

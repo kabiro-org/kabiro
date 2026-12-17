@@ -100,8 +100,8 @@ export async function personalGitRepository(
       ),
     );
   if (!record) return null;
-  await database.client.begin((sql) =>
-    workspaceAuthorityIn(sql, active.workspaceID, active.userID),
+  await database.db.transaction((tx) =>
+    workspaceAuthorityIn(tx, active.workspaceID, active.userID),
   );
   return { repository: active.repository, allowPush: active.allowPush };
 }

@@ -1,11 +1,10 @@
 import { and, eq, or, sql as query } from "drizzle-orm";
-import type { Sql, TransactionSql } from "postgres";
-import { drizzleTransaction } from "#db/client";
+import type { DbExecutor } from "#db/client";
 import { project } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 
-export async function requireSetupReady(sql: Sql | TransactionSql, projectID: string) {
-  const [blocked] = await drizzleTransaction(sql)
+export async function requireSetupReady(db: DbExecutor, projectID: string) {
+  const [blocked] = await db
     .select({ id: project.id })
     .from(project)
     .where(

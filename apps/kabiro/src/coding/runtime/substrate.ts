@@ -1,4 +1,5 @@
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import { sql as expression } from "drizzle-orm";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById, notifyInvalidation, notifyRuntimeAttemptById } from "#db/invalidation";
 import type { RuntimeActorObservation } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
@@ -46,7 +47,6 @@ import {
   retainedSourceIn,
   runtimePrincipalIn,
   type SubstrateActorObservation,
-  type SubstrateDatabase,
   substrateActorView,
   substrateIsolatedAuthorityIn,
   substrateVerificationAuthorityIn,
@@ -85,8 +85,6 @@ export {
 export { withRuntimeSingleflight };
 
 type Database = ReturnType<typeof createDatabase>;
-type Tx = DatabaseTransaction;
-type SubstrateSQL = SubstrateDatabase["client"] | Tx;
 type AttemptRow = {
   actorUID: string | null;
   state: string;
@@ -147,10 +145,8 @@ export function createSubstrateExecution(
     isolated: isolated?.isolatedKind === "publication",
   });
 
-  const locked = <T>(action: (sql: Database["client"]) => Promise<T>) =>
-    trackNativeOperation(
-      withRuntimeSingleflight(`runtime:${ownerID}`, () => action(database.client)),
-    );
+  const locked = <T>(action: (db: DbExecutor) => Promise<T>) =>
+    trackNativeOperation(withRuntimeSingleflight(`runtime:${ownerID}`, () => action(database.db)));
   const getActor = () => absentBoundNativeResource(call, "GetActor", { actor: ref });
   const ensureEgress = (readyAt?: Date | null) =>
     readyAt != null ? Promise.resolve() : ensureActorEgressPolicy(call, ref, egressRules);
@@ -162,83 +158,79 @@ export function createSubstrateExecution(
       hashConnectorToken(tokens.child),
       uid,
     );
-  const notifyUpdated = async (sql: SubstrateSQL, rows: { id: string }[]) => {
-    if (rows.length) await notifyRuntimeAttemptById(sql, attemptID);
+  const notifyUpdated = async (db: DbExecutor, rows: { id: string }[]) => {
+    if (rows.length) await notifyRuntimeAttemptById(db, attemptID);
   };
 
-  const findAttemptRow = async (sql: SubstrateSQL = database.client): Promise<AttemptRow | null> =>
+  const findAttemptRow = async (db: DbExecutor = database.db): Promise<AttemptRow | null> =>
     (
-      await sql<AttemptRow[]>`
+      await db.execute<AttemptRow>(expression`
         SELECT a.actor_uid AS "actorUID", a.state, a.ready_at AS "readyAt",
           a.state = 'stopped' AS stopped, a.deleted_at IS NOT NULL AS deleted,
           NULLIF(a.meta->'checkpoint','null'::jsonb) AS checkpoint, a.observation, w.kind AS "workspaceKind"
         FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-        WHERE a.id=${attemptID} AND a.atespace IS NOT NULL`
+        WHERE a.id=${attemptID} AND a.atespace IS NOT NULL`)
     )[0] ?? null;
-  const loadAttemptRow = async (sql: SubstrateSQL = database.client): Promise<AttemptRow> => {
-    const row = await findAttemptRow(sql);
+  const loadAttemptRow = async (db: DbExecutor = database.db): Promise<AttemptRow> => {
+    const row = await findAttemptRow(db);
     if (!row) throw new Error("Native attempt binding not found");
     return row;
   };
 
-  async function remember(sql: SubstrateSQL, value: unknown): Promise<NativeActor> {
+  async function remember(db: DbExecutor, value: unknown): Promise<NativeActor> {
     const actor = nativeActor.parse(value);
-    const [res] = await sql<{ id: string }[]>`
+    const [res] = await db.execute<{ id: string }>(expression`
       UPDATE kabiro.runtime_attempt
       SET actor_uid = COALESCE(actor_uid, ${actor.metadata.uid}::uuid),
           observation = ${JSON.stringify(toRuntimeActorObservation(actor))}::text::jsonb
       WHERE id=${attemptID} AND deleted_at IS NULL AND (actor_uid IS NULL OR actor_uid=${actor.metadata.uid}::uuid)
-      RETURNING id`;
+      RETURNING id`);
     if (!res) throw new Error("Native current Actor UID binding changed");
     return actor;
   }
 
-  async function observeValue(sql: SubstrateSQL, value: unknown, clearWait = true) {
-    const actor = await remember(sql, value);
+  async function observeValue(db: DbExecutor, value: unknown, clearWait = true) {
+    const actor = await remember(db, value);
     if (
       clearWait &&
       (verificationID || workspaceID) &&
       ["ACTOR_STATE_RESUMING", "ACTOR_STATE_RUNNING"].includes(actor.status.state)
     ) {
       await notifyUpdated(
-        sql,
-        await sql<{ id: string }[]>`
+        db,
+        await db.execute<{ id: string }>(expression`
           UPDATE kabiro.runtime_attempt SET meta = meta - 'computeWaitReason', updated_at = now()
           WHERE id=${attemptID} AND meta->>'computeWaitReason' = 'compute-capacity' AND state IN ('starting','ready')
-          RETURNING id`,
+          RETURNING id`),
       );
     }
     return actor;
   }
 
-  async function observe(sql: SubstrateSQL): Promise<NativeActor> {
+  async function observe(db: DbExecutor): Promise<NativeActor> {
     const value = await getActor();
     if (!value) throw new Error("Original native Actor not observed");
-    return observeValue(sql, value);
+    return observeValue(db, value);
   }
 
-  async function recordCrash(sql: Database["client"], actor: NativeActor) {
+  async function recordCrash(db: DbExecutor, actor: NativeActor) {
     if (actor.status.state !== "ACTOR_STATE_CRASHED") return;
     const failure =
       actor.status.crash?.message === "killed for exceeding its memory limit"
         ? "Native execution exceeded its memory limit. Its latest filesystem state is not a confirmed recovery point; retained resources were not reverted or replaced."
         : "Native execution crashed. A pending snapshot is not a confirmed recovery point; retained resources were not reverted or replaced.";
     await notifyUpdated(
-      sql,
-      await sql<{ id: string }[]>`
+      db,
+      await db.execute<{ id: string }>(expression`
         UPDATE kabiro.runtime_attempt SET state='failed', failure=${failure}, updated_at=now()
         WHERE id=${attemptID} AND state IN ('starting','ready','paused','failed')
           AND (state <> 'failed' OR failure IS DISTINCT FROM ${failure})
-        RETURNING id`,
+        RETURNING id`),
     );
   }
 
-  const authorizeGrant = (
-    sql: Database["client"],
-    userID: string,
-    sourceOnly: boolean | "start" = false,
-  ) =>
-    sql.begin(async (tx) => {
+  const authorizeGrant = (userID: string, sourceOnly: boolean | "start" = false) =>
+    database.db.transaction(async (tx) => {
       if (sourceOnly === true) {
         if (!workspaceID || verificationID || isolated)
           throw new CommandError("forbidden", "Current Workspace Source grant required");
@@ -266,17 +258,17 @@ export function createSubstrateExecution(
     });
 
   async function linkIsolatedOwnerIn(
-    tx: Tx,
+    tx: DbExecutor,
     pid: string,
     owner: SubstrateIsolatedConfiguration,
     revision: string,
   ) {
     if (owner.isolatedKind === "publication") {
-      const [linked] = await tx<{ id: string }[]>`
+      const [linked] = await tx.execute<{ id: string }>(expression`
         UPDATE kabiro.project_release
         SET attempt = attempt || jsonb_build_object('runtimeAttemptId', ${attemptID}::text, 'updatedAt', now()::text)
         WHERE attempt IS NOT NULL AND (id=${owner.isolatedID} OR attempt->>'id'=${owner.isolatedID})
-          AND (attempt->>'runtimeAttemptId') IS NULL AND attempt->>'state'='running' RETURNING id`;
+          AND (attempt->>'runtimeAttemptId') IS NULL AND attempt->>'state'='running' RETURNING id`);
       if (!linked) throw new Error("Publication execution owner changed before binding");
       await notifyInvalidation(tx, [
         { projectId: pid, scope: "system" },
@@ -289,14 +281,14 @@ export function createSubstrateExecution(
       await notifyChangeById(tx, cid, { releases: true });
       return;
     }
-    const [linked] = await tx<{ id: string }[]>`
+    const [linked] = await tx.execute<{ id: string }>(expression`
       UPDATE kabiro.project
       SET staging_preview = jsonb_set(jsonb_set(staging_preview, '{state}', '"attached"'::jsonb), '{runtimeAttemptId}', to_jsonb(${attemptID}::text)),
           updated_at = now()
       WHERE id=${pid} AND staging_preview IS NOT NULL AND staging_preview->>'revision'=${revision}
         AND ((staging_preview->>'runtimeAttemptId') IS NULL
           OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt p WHERE p.id=(staging_preview->>'runtimeAttemptId')::uuid AND p.state='stopped'))
-      RETURNING id`;
+      RETURNING id`);
     if (!linked) throw new Error("Staging Preview changed before binding");
     await notifyInvalidation(tx, { projectId: pid, scope: "lifecycle" });
   }
@@ -314,7 +306,7 @@ export function createSubstrateExecution(
   };
 
   async function insertIntentIn(
-    tx: Tx,
+    tx: DbExecutor,
     fields: {
       pid: string;
       revision: string;
@@ -325,8 +317,7 @@ export function createSubstrateExecution(
     },
   ) {
     await admitComputeIn(tx, fields.pid, substrateResourceReservation(config));
-    if (fields.changeId)
-      await assertUntrashedChangeTicketIn(drizzleTransaction(tx), fields.changeId);
+    if (fields.changeId) await assertUntrashedChangeTicketIn(tx, fields.changeId);
     const environmentIntent = buildEnvironmentIntent();
     const metaJson = JSON.stringify({
       parentConnectorTokenHash: hashConnectorToken(tokens.parent),
@@ -338,29 +329,29 @@ export function createSubstrateExecution(
     const appsJson = JSON.stringify(config.declaredApps ?? []);
     const provisionJson =
       fields.provisionIntent !== undefined ? JSON.stringify(fields.provisionIntent) : null;
-    const [promoted] = await tx<{ id: string }[]>`
+    const [promoted] = await tx.execute<{ id: string }>(expression`
       UPDATE kabiro.runtime_attempt
       SET state='starting', atespace=${atespace}, declared_apps=${appsJson}::text::jsonb,
           revision=${fields.revision}, created_by=${fields.userID}, meta=${metaJson}::text::jsonb,
           provision_intent=COALESCE(provision_intent, ${provisionJson}::text::jsonb), updated_at=now()
       WHERE id=${attemptID} AND project_id=${fields.pid} AND generation=${config.generation} AND atespace IS NULL
-      RETURNING id`;
+      RETURNING id`);
     if (!promoted) {
       const isoKind = verificationID ? "verification" : (isolated?.isolatedKind ?? null);
-      await tx`
+      await tx.execute(expression`
         INSERT INTO kabiro.runtime_attempt(
           id, project_id, workspace_id, verification_id, isolated_owner_id, isolated_kind,
           change_id, declared_apps, generation, revision, state, created_by, atespace, meta, provision_intent)
         VALUES(
           ${attemptID}, ${fields.pid}, ${workspaceID ?? null}, ${verificationID ?? null}, ${isolated?.isolatedID ?? null},
           ${isoKind}, ${fields.changeId}, ${appsJson}::text::jsonb, ${config.generation}, ${fields.revision},
-          'starting', ${fields.userID}, ${atespace}, ${metaJson}::text::jsonb, ${provisionJson}::text::jsonb)`;
+          'starting', ${fields.userID}, ${atespace}, ${metaJson}::text::jsonb, ${provisionJson}::text::jsonb)`);
     }
     await notifyRuntimeAttemptById(tx, attemptID);
   }
 
   async function linkOwnerAndInsertIntentIn(
-    tx: Tx,
+    tx: DbExecutor,
     userID: string,
     grant: PreauthorizedSubstrateGrant,
     sourceOnly: boolean,
@@ -385,26 +376,26 @@ export function createSubstrateExecution(
       provisionIntent: hooks?.provisionIntent,
     });
     if (verificationID) {
-      const [bound] = await tx<{ changeId: string }[]>`
+      const [bound] = await tx.execute<{ changeId: string }>(expression`
         UPDATE kabiro.verification SET runtime_attempt_id=${attemptID}, state='runner-starting', updated_at=now()
         WHERE id=${verificationID} AND runtime_attempt_id IS NULL AND state IN ('pending','runner-starting','running')
-        RETURNING change_id AS "changeId"`;
+        RETURNING change_id AS "changeId"`);
       if (!bound) throw new CommandError("conflict", "Verification is no longer active");
       await notifyChangeById(tx, bound.changeId);
     } else if (isolated) {
       await linkIsolatedOwnerIn(tx, pid, isolated, revision);
     } else if (grant.changeID) {
-      const [updatedChange] = await tx<{ id: string }[]>`
+      const [updatedChange] = await tx.execute<{ id: string }>(expression`
         UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, state='starting', failure=NULL, version=version+1
         WHERE id=${grant.changeID} AND cancel_requested_at IS NULL AND state NOT IN ('cancelling','cancelled','delivered')
-        RETURNING id`;
+        RETURNING id`);
       if (!updatedChange) throw new CommandError("conflict", "Change is no longer startable");
       await notifyChangeById(tx, grant.changeID);
     }
     await hooks?.afterInsertInTx?.(tx);
   }
 
-  async function createActorOnce(sql: Database["client"], saved: AttemptRow) {
+  async function createActorOnce(db: DbExecutor, saved: AttemptRow) {
     const create = (includeTag: boolean) =>
       createOrGetNativeResource(call, "Actor", ref, {
         actor: {
@@ -420,17 +411,19 @@ export function createSubstrateExecution(
     } catch (error) {
       if (!config.sourceTag || !isSourceTagFallbackRPC(error)) throw error;
       delete config.sourceTag;
-      await sql`UPDATE kabiro.runtime_attempt SET provision_intent = provision_intent - 'sourceTag' WHERE id=${attemptID} AND provision_intent IS NOT NULL`;
+      await db.execute(
+        expression`UPDATE kabiro.runtime_attempt SET provision_intent = provision_intent - 'sourceTag' WHERE id=${attemptID} AND provision_intent IS NOT NULL`,
+      );
       created = await create(false);
     }
-    const actor = await remember(sql, created);
+    const actor = await remember(db, created);
     return { saved: { ...saved, actorUID: actor.metadata.uid }, actor };
   }
 
-  async function suspendIn(sql: Database["client"]) {
-    const saved = await loadAttemptRow(sql);
+  async function suspendIn(db: DbExecutor) {
+    const saved = await loadAttemptRow(db);
     if (saved.stopped || saved.deleted) throw new Error("Native Actor is stopped");
-    const before = await observe(sql);
+    const before = await observe(db);
     if (
       !["ACTOR_STATE_RUNNING", "ACTOR_STATE_SUSPENDED", "ACTOR_STATE_SUSPENDING"].includes(
         before.status.state,
@@ -442,10 +435,10 @@ export function createSubstrateExecution(
       );
     const alreadySuspended = before.status.state === "ACTOR_STATE_SUSPENDED";
     if (before.status.state === "ACTOR_STATE_RUNNING" && workspaceID) {
-      const [active] = await sql<{ id: string }[]>`
+      const [active] = await db.execute<{ id: string }>(expression`
         SELECT a.id FROM kabiro.runtime_attempt a WHERE a.id=${attemptID}
           AND (EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running'))
-            OR EXISTS(SELECT 1 FROM kabiro.change s WHERE s.session_runtime_attempt_id=a.id AND s.session_state IN ('starting','working')))`;
+            OR EXISTS(SELECT 1 FROM kabiro.change s WHERE s.session_runtime_attempt_id=a.id AND s.session_state IN ('starting','working')))`);
       if (active)
         throw new CommandError(
           "conflict",
@@ -468,15 +461,15 @@ export function createSubstrateExecution(
     hub.revoke(attemptID);
     const checkpointJson = JSON.stringify(extractPauseCheckpoint(returned));
     await notifyUpdated(
-      sql,
-      await sql<{ id: string }[]>`
+      db,
+      await db.execute<{ id: string }>(expression`
         UPDATE kabiro.runtime_attempt
         SET state='paused',
             meta = meta || jsonb_build_object('checkpoint', ${checkpointJson}::text::jsonb),
-            observation = ${alreadySuspended ? sql`observation` : sql`${JSON.stringify(toRuntimeActorObservation(returned))}::text::jsonb`},
+            observation = ${alreadySuspended ? expression`observation` : expression`${JSON.stringify(toRuntimeActorObservation(returned))}::text::jsonb`},
             failure = CASE WHEN ready_at IS NULL THEN failure ELSE NULL END,
             updated_at = now()
-        WHERE id=${attemptID} AND state <> 'stopped' RETURNING id`,
+        WHERE id=${attemptID} AND state <> 'stopped' RETURNING id`),
     );
     const envVersion = config.environment?.version;
     if (
@@ -499,10 +492,10 @@ export function createSubstrateExecution(
     }
   }
 
-  async function stopIn(sql: Database["client"]) {
-    const saved = await loadAttemptRow(sql);
+  async function stopIn(db: DbExecutor) {
+    const saved = await loadAttemptRow(db);
     if (!saved.deleted) {
-      if (workspaceID) await requireStoppedAgentInputsIn(sql, attemptID);
+      if (workspaceID) await requireStoppedAgentInputsIn(db, attemptID);
       await shutdownCoding(attemptID);
       hub.suspend(attemptID);
       hub.revoke(attemptID);
@@ -512,7 +505,7 @@ export function createSubstrateExecution(
         ref,
         saved.actorUID ?? undefined,
         saved.observation?.version,
-        { onObserved: (v) => remember(sql, v).then(() => {}), throwOnError: true },
+        { onObserved: (v) => remember(db, v).then(() => {}), throwOnError: true },
       );
       await removeRuntimeRepository(attemptID).catch(
         reportFailure("Runtime repository cleanup failed"),
@@ -520,22 +513,23 @@ export function createSubstrateExecution(
     }
     if (!saved.deleted || !saved.stopped) {
       await notifyUpdated(
-        sql,
-        await sql<{ id: string }[]>`
+        db,
+        await db.execute<{ id: string }>(expression`
           UPDATE kabiro.runtime_attempt
           SET state='stopped', deleted_at = COALESCE(deleted_at, now()), updated_at=now()
-          WHERE id=${attemptID} RETURNING id`,
+          WHERE id=${attemptID} RETURNING id`),
       );
     }
   }
 
-  async function handleResumeError(sql: Database["client"], cause: unknown, canWait: boolean) {
+  async function handleResumeError(db: DbExecutor, cause: unknown, canWait: boolean) {
     if (isResourceExhaustedError(cause)) {
       if (canWait) {
-        await sql<{ id: string }[]>`
+        await db
+          .execute<{ id: string }>(expression`
           UPDATE kabiro.runtime_attempt SET meta = meta || '{"computeWaitReason":"compute-capacity"}'::jsonb, updated_at=now()
-          WHERE id=${attemptID} AND state='starting' RETURNING id`
-          .then((rows) => notifyUpdated(sql, rows))
+          WHERE id=${attemptID} AND state='starting' RETURNING id`)
+          .then((rows) => notifyUpdated(db, rows))
           .catch(() => {});
         if (workspaceID)
           throw new CommandError(
@@ -544,29 +538,30 @@ export function createSubstrateExecution(
           );
       }
       if (isolated?.isolatedKind === "staging") {
-        await sql<{ id: string }[]>`
+        await db
+          .execute<{ id: string }>(expression`
           UPDATE kabiro.runtime_attempt SET state='failed', failure=${STAGING_CAPACITY_FAILURE}, updated_at=now()
-          WHERE id=${attemptID} AND state='starting' AND ready_at IS NULL RETURNING id`
-          .then((rows) => notifyUpdated(sql, rows))
+          WHERE id=${attemptID} AND state='starting' AND ready_at IS NULL RETURNING id`)
+          .then((rows) => notifyUpdated(db, rows))
           .catch(() => {});
       }
     }
     try {
       const parsed = nativeActor.safeParse(await getActor());
       if (parsed.success && parsed.data.status.state === "ACTOR_STATE_CRASHED")
-        await recordCrash(sql, await observeValue(sql, parsed.data));
+        await recordCrash(db, await observeValue(db, parsed.data));
     } catch {
       /* Preserve original ResumeActor error if re-observation fails. */
     }
     throw cause;
   }
 
-  const consumeResume = (sql: Database["client"], res: unknown, clearWait = true) => {
+  const consumeResume = (db: DbExecutor, res: unknown, clearWait = true) => {
     const returned = extractReturnedActor(res);
-    return returned ? observeValue(sql, returned, clearWait) : observe(sql);
+    return returned ? observeValue(db, returned, clearWait) : observe(db);
   };
 
-  async function dispatchResume(sql: Database["client"], userID: string | null) {
+  async function dispatchResume(db: DbExecutor, userID: string | null) {
     const canWait = Boolean((verificationID || workspaceID) && userID);
     const canPreempt = Boolean(canWait || verificationID || isolated?.isolatedKind === "staging");
     let resumedResponse: unknown;
@@ -578,15 +573,15 @@ export function createSubstrateExecution(
         preemptIdle,
       );
     } catch (cause) {
-      await handleResumeError(sql, cause, canWait);
+      await handleResumeError(db, cause, canWait);
     }
-    const observed = await consumeResume(sql, resumedResponse, false);
-    await recordCrash(sql, observed);
+    const observed = await consumeResume(db, resumedResponse, false);
+    await recordCrash(db, observed);
     return observed;
   }
 
   async function resumeActor(
-    sql: Database["client"],
+    db: DbExecutor,
     initialSaved: AttemptRow,
     initialBefore: NativeActor,
     userID: string | null,
@@ -597,8 +592,8 @@ export function createSubstrateExecution(
       const savedUUID = (initialSaved.checkpoint as { uuid?: string } | null)?.uuid ?? null;
       const actual = extractPauseSnapshot(before);
       if (actual && actual.uuid !== savedUUID) {
-        await suspendIn(sql);
-        before = await observe(sql);
+        await suspendIn(db);
+        before = await observe(db);
       }
     }
     if (before.status.state === "ACTOR_STATE_RUNNING") {
@@ -612,9 +607,9 @@ export function createSubstrateExecution(
       }
       if (!egressEnsured) await ensureEgress(initialSaved.readyAt);
       allow(before.metadata.uid);
-      return consumeResume(sql, await call("ResumeActor", { actor: ref }));
+      return consumeResume(db, await call("ResumeActor", { actor: ref }));
     }
-    if (before.status.state === "ACTOR_STATE_CRASHED") await recordCrash(sql, before);
+    if (before.status.state === "ACTOR_STATE_CRASHED") await recordCrash(db, before);
     if (before.status.state !== "ACTOR_STATE_SUSPENDED")
       throw new CommandError(
         "unavailable",
@@ -622,22 +617,25 @@ export function createSubstrateExecution(
       );
     if (!egressEnsured) await ensureEgress(initialSaved.readyAt);
     await notifyUpdated(
-      sql,
-      await sql<{ id: string }[]>`
+      db,
+      await db.execute<{ id: string }>(expression`
         UPDATE kabiro.runtime_attempt
         SET state='starting', failure=NULL, meta = meta - 'computeWaitReason', updated_at=now()
-        WHERE id=${attemptID} AND state <> 'stopped' RETURNING id`,
+        WHERE id=${attemptID} AND state <> 'stopped' RETURNING id`),
     );
     allow(before.metadata.uid);
-    return dispatchResume(sql, userID);
+    return dispatchResume(db, userID);
   }
 
-  async function ensureSuccessorEligible(sql: Database["client"]) {
-    const [prior] = await sql<
-      { id: string; generation: number; state: string; actorUID: string | null }[]
-    >`SELECT id, generation::int AS generation, state, actor_uid AS "actorUID" FROM kabiro.runtime_attempt
-      WHERE atespace IS NOT NULL AND (${workspaceID ? sql`workspace_id=${workspaceID} OR id=${attemptID}` : sql`id=${attemptID}`})
-      ORDER BY generation DESC LIMIT 1`;
+  async function ensureSuccessorEligible(db: DbExecutor) {
+    const [prior] = await db.execute<{
+      id: string;
+      generation: number;
+      state: string;
+      actorUID: string | null;
+    }>(expression`SELECT id, generation::int AS generation, state, actor_uid AS "actorUID" FROM kabiro.runtime_attempt
+      WHERE atespace IS NOT NULL AND (${workspaceID ? expression`workspace_id=${workspaceID} OR id=${attemptID}` : expression`id=${attemptID}`})
+      ORDER BY generation DESC LIMIT 1`);
     if (!prior) {
       if (workspaceID && config.generation !== 1)
         throw new Error("Native Workspace begins with generation one");
@@ -653,34 +651,35 @@ export function createSubstrateExecution(
       throw new Error("Native Workspace successor requires confirmed cleanup of its predecessor");
   }
 
-  async function recoverIn(sql: Database["client"]) {
-    const saved = await findAttemptRow(sql);
+  async function recoverIn(db: DbExecutor) {
+    const saved = await findAttemptRow(db);
     if (!saved) return;
     if (saved.deleted) {
-      if (!saved.stopped) await stopIn(sql);
+      if (!saved.stopped) await stopIn(db);
       return;
     }
     if (saved.stopped || !saved.actorUID) return;
-    const actor = await observe(sql);
+    const actor = await observe(db);
     switch (actor.status.state) {
       case "ACTOR_STATE_CRASHED":
-        return recordCrash(sql, actor);
+        return recordCrash(db, actor);
       case "ACTOR_STATE_RESUMING": {
-        const principal = await sql.begin((tx) =>
+        const principal = await database.db.transaction((tx) =>
           verificationID
             ? isolatedPrincipalIn(tx, attemptID, ["verification"])
             : isolated
               ? isolatedPrincipalIn(tx, attemptID, ["staging", "publication"])
               : runtimePrincipalIn(tx, attemptID, Boolean(workspaceID)),
         );
-        return void (await resumeActor(sql, saved, actor, principal));
+        return void (await resumeActor(db, saved, actor, principal));
       }
       case "ACTOR_STATE_SUSPENDED":
-        if (saved.state === "ready") await suspendIn(sql);
+        if (saved.state === "ready") await suspendIn(db);
         return;
       case "ACTOR_STATE_RUNNING": {
         const retained =
-          workspaceID && (await sql.begin((tx) => retainedSourceIn(tx, workspaceID, attemptID)));
+          workspaceID &&
+          (await database.db.transaction((tx) => retainedSourceIn(tx, workspaceID, attemptID)));
         if (retained || ["starting", "ready"].includes(saved.state)) allow(actor.metadata.uid);
         return;
       }
@@ -694,14 +693,14 @@ export function createSubstrateExecution(
     hooks?: StartAttemptHooks,
   ];
   async function startIn(
-    sql: Database["client"],
+    db: DbExecutor,
     userID: string,
     sourceOnly = false,
     preauthorizedGrant?: PreauthorizedSubstrateGrant,
     hooks?: StartAttemptHooks,
   ) {
     const grant: PreauthorizedSubstrateGrant =
-      preauthorizedGrant ?? (await authorizeGrant(sql, userID, sourceOnly ? "start" : false));
+      preauthorizedGrant ?? (await authorizeGrant(userID, sourceOnly ? "start" : false));
     if (grant.projectID !== config.projectID)
       throw new CommandError("forbidden", "Substrate grant project mismatch");
     if (
@@ -711,52 +710,54 @@ export function createSubstrateExecution(
         personalWorkspaceIdentity(config.projectID, grant.ownerID).workspaceID !== workspaceID)
     )
       throw new CommandError("forbidden", "Native owned Workspace identity differs");
-    let saved = await findAttemptRow(sql);
+    let saved = await findAttemptRow(db);
     if (!saved) {
-      await ensureSuccessorEligible(sql);
-      await sql.begin((tx) => linkOwnerAndInsertIntentIn(tx, userID, grant, sourceOnly, hooks));
-      saved = await loadAttemptRow(sql);
+      await ensureSuccessorEligible(db);
+      await database.db.transaction((tx) =>
+        linkOwnerAndInsertIntentIn(tx, userID, grant, sourceOnly, hooks),
+      );
+      saved = await loadAttemptRow(db);
     }
     if (saved.stopped || saved.deleted)
       throw new Error("Native name is retired; it cannot be recreated");
     if (!saved.actorUID) await hooks?.beforeCreate?.();
     let actor: NativeActor;
-    if (!saved.actorUID) ({ saved, actor } = await createActorOnce(sql, saved));
-    else actor = await observe(sql);
+    if (!saved.actorUID) ({ saved, actor } = await createActorOnce(db, saved));
+    else actor = await observe(db);
     await ensureEgress(saved.readyAt);
-    actor = await resumeActor(sql, saved, actor, userID, true);
+    actor = await resumeActor(db, saved, actor, userID, true);
     if (actor.status.state === "ACTOR_STATE_RUNNING") allow(actor.metadata.uid);
     return attemptID;
   }
 
   return {
     recover: () => locked(recoverIn),
-    start: (...args: StartArgs) => locked((sql) => startIn(sql, ...args)),
-    startUnlocked: (sql: Database["client"], ...args: StartArgs) =>
-      trackNativeOperation(startIn(sql, ...args)),
+    start: (...args: StartArgs) => locked((db) => startIn(db, ...args)),
+    startUnlocked: (db: DbExecutor, ...args: StartArgs) =>
+      trackNativeOperation(startIn(db, ...args)),
     get: (): Promise<SubstrateActorObservation> =>
-      locked(async (sql) => {
-        const saved = await loadAttemptRow(sql);
+      locked(async (db) => {
+        const saved = await loadAttemptRow(db);
         if (saved.deleted) return { engine: "substrate", state: "deleted" };
         const actor = saved.actorUID
-          ? await observe(sql)
-          : await getActor().then((v) => (v ? remember(sql, v) : null));
+          ? await observe(db)
+          : await getActor().then((v) => (v ? remember(db, v) : null));
         if (!actor) return { engine: "substrate", state: "pending" };
-        await recordCrash(sql, actor);
+        await recordCrash(db, actor);
         return substrateActorView(actor);
       }),
     resume: (userID: string, sourceOnly = false) =>
-      locked(async (sql) => {
-        await authorizeGrant(sql, userID, sourceOnly);
-        const saved = await loadAttemptRow(sql);
+      locked(async (db) => {
+        await authorizeGrant(userID, sourceOnly);
+        const saved = await loadAttemptRow(db);
         if (saved.stopped || saved.deleted) throw new Error("Native Actor is stopped");
-        const actor = await resumeActor(sql, saved, await observe(sql), userID);
-        await recordCrash(sql, actor);
+        const actor = await resumeActor(db, saved, await observe(db), userID);
+        await recordCrash(db, actor);
         return substrateActorView(actor);
       }),
     suspend: () => locked(suspendIn),
     stop: () => locked(stopIn),
-    stopUnlocked: (sql: Database["client"]) => stopIn(sql),
+    stopUnlocked: (db: DbExecutor) => stopIn(db),
     authorizeConnector(request: Request) {
       if (
         request.headers.get("x-kabiro-runtime-attempt") !== attemptID ||

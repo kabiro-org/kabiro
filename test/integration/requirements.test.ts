@@ -220,9 +220,9 @@ describe("requirements proposal", () => {
           },
           citations: [],
         };
-        await db.client.begin(async (sql) => {
-          const ticketContext = await admittedTicketContext(sql, owned.projectID, ticketID);
-          await appendConversationEntry(sql, conversationID, {
+        await db.db.transaction(async (tx) => {
+          const ticketContext = await admittedTicketContext(tx, owned.projectID, ticketID);
+          await appendConversationEntry(tx, conversationID, {
             kind: "user-message",
             actor: "user",
             mode: "plan",
@@ -232,7 +232,7 @@ describe("requirements proposal", () => {
             inReplyToEntryId: null,
             requirementRevisionId: null,
           });
-          await persistProjectOutput(sql, turn, output);
+          await persistProjectOutput(tx, turn, output);
         });
 
         const [before] = await db.client`
