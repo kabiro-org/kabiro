@@ -42,6 +42,12 @@ function openCodeModelMetadata(provider: ModelProvider | undefined, modelID: str
   return { name: modelID };
 }
 
+const PROVIDER_PACKAGES: Record<Exclude<ModelProvider, "openai">, string> = {
+  anthropic: "@opencode/ai/providers/anthropic",
+  deepseek: "@opencode/ai/providers/deepseek",
+  google: "@opencode/ai/providers/google",
+};
+
 // Used by both the native access probe and the runtime composition. Absence of
 // reasoning identifies a frozen historical configuration, never a new default.
 export function openCodeModelConfiguration(input: {
@@ -50,29 +56,20 @@ export function openCodeModelConfiguration(input: {
   reasoningEffort?: CodingReasoning;
 }) {
   const provider = input.provider ?? "openai";
+  if (provider !== "openai") return { package: PROVIDER_PACKAGES[provider], settings: {} };
   return {
-    package:
-      provider === "anthropic"
-        ? "@opencode/ai/providers/anthropic"
-        : provider === "deepseek"
-          ? "@opencode/ai/providers/deepseek"
-          : provider === "google"
-            ? "@opencode/ai/providers/google"
-            : input.reasoningEffort
-              ? "@opencode/ai/providers/openai/responses"
-              : "@opencode/ai/providers/openai/chat",
-    settings:
-      provider !== "openai"
-        ? {}
-        : input.reasoningEffort
-          ? {
-              reasoningEffort: input.reasoningEffort,
-              store: false,
-              include: ["reasoning.encrypted_content"],
-            }
-          : input.modelID === "gpt-5.6-terra"
-            ? { reasoningEffort: "none" as const }
-            : {},
+    package: input.reasoningEffort
+      ? "@opencode/ai/providers/openai/responses"
+      : "@opencode/ai/providers/openai/chat",
+    settings: input.reasoningEffort
+      ? {
+          reasoningEffort: input.reasoningEffort,
+          store: false,
+          include: ["reasoning.encrypted_content"],
+        }
+      : input.modelID === "gpt-5.6-terra"
+        ? { reasoningEffort: "none" as const }
+        : {},
   };
 }
 
@@ -89,6 +86,7 @@ interface RuntimeAgentConfiguration {
 
 // The pinned OpenCode process inside the native Work container.
 export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
+  const modelConfig = openCodeModelConfiguration(agent);
   return {
     name: "agent",
     command: [
@@ -110,7 +108,7 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install /opt/kabiro
         model: `kabiro/${agent.modelID}`,
         providers: {
           kabiro: {
-            package: openCodeModelConfiguration(agent).package,
+            package: modelConfig.package,
             canonical: agent.provider ?? "openai",
             env: ["KABIRO_OPENCODE_TOKEN"],
             name: "Kabiro",
@@ -119,7 +117,7 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install /opt/kabiro
               compaction: { type: "summary" },
               baseURL: agent.modelBaseURL,
               apiKey: agent.modelToken,
-              ...openCodeModelConfiguration(agent).settings,
+              ...modelConfig.settings,
             },
             models: Object.fromEntries(
               agent.modelIDs.map((id) => [id, openCodeModelMetadata(agent.provider, id)]),
@@ -199,19 +197,21 @@ interface RuntimeVerification {
 // The pinned one-job owner inside the Substrate-owned native Work container.
 export function runtimeVerificationProcess(input: RuntimeVerification) {
   const publication = input.publication;
-  const publicationEnvironment = publication
-    ? {
-        // Node's fetch must use the existing native egress proxy. This enables
-        // its standard proxy support without changing destinations or TLS trust.
-        NODE_USE_ENV_PROXY: "1",
-        KABIRO_RELEASE_ID: publication.id,
-        KABIRO_RELEASE_VERSION: publication.version,
-        KABIRO_RELEASE_CREDENTIAL_URL: publication.credentialURL,
-        KABIRO_RELEASE_CREDENTIAL_TOKEN: publication.credentialToken,
-        KABIRO_RELEASE_REGISTRY: new URL(publication.registryURL ?? input.forgeURL).host,
-        KABIRO_RELEASE_REGISTRY_URL: new URL(publication.registryURL ?? input.forgeURL).origin,
-      }
-    : {};
+  const registryURL = publication ? new URL(publication.registryURL ?? input.forgeURL) : undefined;
+  const publicationEnvironment =
+    publication && registryURL
+      ? {
+          // Node's fetch must use the existing native egress proxy. This enables
+          // its standard proxy support without changing destinations or TLS trust.
+          NODE_USE_ENV_PROXY: "1",
+          KABIRO_RELEASE_ID: publication.id,
+          KABIRO_RELEASE_VERSION: publication.version,
+          KABIRO_RELEASE_CREDENTIAL_URL: publication.credentialURL,
+          KABIRO_RELEASE_CREDENTIAL_TOKEN: publication.credentialToken,
+          KABIRO_RELEASE_REGISTRY: registryURL.host,
+          KABIRO_RELEASE_REGISTRY_URL: registryURL.origin,
+        }
+      : {};
   return {
     name: "verification",
     command: [

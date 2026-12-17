@@ -2,11 +2,9 @@ import { z } from "zod";
 import type { BranchState, ForgeRepository, PullRequestState } from "./contracts";
 import type { ForgeBranches } from "./forge-files";
 import {
-  ForgeAmbiguousWriteError,
-  ForgeConflictError,
+  ensureIdempotent,
   ForgeHttpError,
   type ForgeTransport,
-  isAmbiguousError,
   nonEmpty,
   nullOnNotFound,
   posInt,
@@ -68,14 +66,15 @@ export function createForgePullRequests(
     // Forgejo answers 405 while it still computes whether the pull request can merge.
     for (let attempt = 0, waitedMs = 0; ; attempt += 1) {
       try {
-        await transport.response(`${repositoryPath(repository)}/pulls/${pullRequestNumber}/merge`, {
-          method: "POST",
-          body: JSON.stringify({
+        await transport.sendBody(
+          `${repositoryPath(repository)}/pulls/${pullRequestNumber}/merge`,
+          "POST",
+          {
             Do: "fast-forward-only",
             head_commit_id: expectedHeadSha,
             delete_branch_after_merge: false,
-          }),
-        });
+          },
+        );
         return;
       } catch (error) {
         const delayMs =
@@ -91,63 +90,50 @@ export function createForgePullRequests(
     }
   }
 
-  async function mergeFastForward(
-    repository: ForgeRepository,
-    pullRequestNumber: number,
-    expectedHeadSha: string,
-    defaultBranch: string,
-    knownBranch?: BranchState | null,
-  ) {
-    const current =
-      knownBranch !== undefined ? knownBranch : await branches.getBranch(repository, defaultBranch);
-    if (current?.headSha === expectedHeadSha) return current;
-    await withAmbiguousWrite("Pull request merge outcome is unknown", () =>
-      postFastForwardMerge(repository, pullRequestNumber, expectedHeadSha),
-    );
-    return { name: defaultBranch, headSha: expectedHeadSha };
-  }
-
   return {
     getPullRequest,
-    async ensurePullRequest(input: {
+    ensurePullRequest: (input: {
       repository: ForgeRepository;
       baseBranch: string;
       headBranch: string;
       expectedHeadSha: string;
       title: string;
       body: string;
-    }) {
-      const existing = await getPullRequest(input.repository, input.baseBranch, input.headBranch);
-      if (existing) {
-        if (existing.headSha !== input.expectedHeadSha)
-          throw new ForgeConflictError("Existing pull request does not match the Change commit");
-        return existing;
-      }
-      try {
-        return parsePullRequest(
-          await transport.jsonBody(`${repositoryPath(input.repository)}/pulls`, "POST", {
-            base: input.baseBranch,
-            head: input.headBranch,
-            title: input.title,
-            body: input.body,
-          }),
-        );
-      } catch (error) {
-        if (error instanceof ForgeHttpError && (error.status === 409 || error.status === 422)) {
-          const recovered = await getPullRequest(
-            input.repository,
-            input.baseBranch,
-            input.headBranch,
-          );
-          if (recovered?.headSha === input.expectedHeadSha) return recovered;
-          if (recovered)
-            throw new ForgeConflictError("Recovered pull request has an unexpected head commit");
-        }
-        if (isAmbiguousError(error))
-          throw new ForgeAmbiguousWriteError("Pull request creation outcome is unknown");
-        throw error;
-      }
+    }) =>
+      ensureIdempotent({
+        find: () => getPullRequest(input.repository, input.baseBranch, input.headBranch),
+        matches: (existing) => existing.headSha === input.expectedHeadSha,
+        create: async () =>
+          parsePullRequest(
+            await transport.jsonBody(`${repositoryPath(input.repository)}/pulls`, "POST", {
+              base: input.baseBranch,
+              head: input.headBranch,
+              title: input.title,
+              body: input.body,
+            }),
+          ),
+        conflictMessage: (_value, recovered) =>
+          recovered
+            ? "Recovered pull request has an unexpected head commit"
+            : "Existing pull request does not match the Change commit",
+        ambiguousMessage: "Pull request creation outcome is unknown",
+      }),
+    async mergeFastForward(
+      repository: ForgeRepository,
+      pullRequestNumber: number,
+      expectedHeadSha: string,
+      defaultBranch: string,
+      knownBranch?: BranchState | null,
+    ) {
+      const current =
+        knownBranch !== undefined
+          ? knownBranch
+          : await branches.getBranch(repository, defaultBranch);
+      if (current?.headSha === expectedHeadSha) return current;
+      await withAmbiguousWrite("Pull request merge outcome is unknown", () =>
+        postFastForwardMerge(repository, pullRequestNumber, expectedHeadSha),
+      );
+      return { name: defaultBranch, headSha: expectedHeadSha };
     },
-    mergeFastForward,
   };
 }

@@ -22,11 +22,20 @@ export class SubstrateRPCError extends Error {
 }
 export type SubstrateCall = (method: string, request: unknown) => Promise<unknown>;
 
-const serveFrameSchema = z.object({
-  id: z.string().min(1),
-  result: z.unknown().optional(),
-  error: z.object({ code: z.string(), message: z.string() }).optional(),
-});
+async function readTextStream(stream: unknown, onChunk: (chunk: string) => boolean) {
+  if (!stream || typeof stream === "number") return;
+  const reader = (stream as ReadableStream<Uint8Array>).getReader();
+  const decoder = new TextDecoder();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!onChunk(decoder.decode(value, { stream: true }))) return;
+    }
+  } catch {
+    // Ignore stream teardown errors during bridge shutdown.
+  }
+}
 
 class PersistentSubstrateBridge {
   readonly #bridge: string;
@@ -51,11 +60,14 @@ class PersistentSubstrateBridge {
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
     });
     this.#child = child;
-    void this.#drainStderr(child.stderr);
+    void readTextStream(child.stderr, (chunk) => {
+      if (this.#stderr.length < 4096) this.#stderr += chunk;
+      return true;
+    });
     void this.#readStdout(child.stdout);
     void child.exited.then((exit) => {
       if (this.#child === child) this.#child = null;
-      this.#failAll(
+      this.#pending.failAll(
         new Error(
           `Native persistent control bridge exited (${exit}): ${this.#stderr.slice(0, 300)}`,
         ),
@@ -65,78 +77,57 @@ class PersistentSubstrateBridge {
     return child;
   }
 
-  async #drainStderr(stream: unknown) {
-    if (!stream || typeof stream === "number") return;
-    try {
-      const reader = (stream as ReadableStream<Uint8Array>).getReader();
-      const decoder = new TextDecoder();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (this.#stderr.length < 4096) {
-          this.#stderr += decoder.decode(value, { stream: true });
-        }
-      }
-    } catch {
-      // Ignore stream teardown errors during bridge shutdown.
-    }
-  }
-
   async #readStdout(stream: unknown) {
-    if (!stream || typeof stream === "number") return;
-    const reader = (stream as ReadableStream<Uint8Array>).getReader();
-    const decoder = new TextDecoder();
     let buffer = "";
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        if (buffer.length > 4 << 20) {
-          this.close();
-          return;
-        }
-        let newline = buffer.indexOf("\n");
-        while (newline !== -1) {
-          const line = buffer.slice(0, newline).trim();
-          buffer = buffer.slice(newline + 1);
-          if (line) this.#handleLine(line);
-          newline = buffer.indexOf("\n");
-        }
+    await readTextStream(stream, (chunk) => {
+      buffer += chunk;
+      if (buffer.length > 4 << 20) {
+        this.close();
+        return false;
       }
-      const tail = buffer.trim();
-      if (tail) this.#handleLine(tail);
-    } catch {
-      // Process exit handler fails any remaining pending RPCs.
-    }
+      for (let nl = buffer.indexOf("\n"); nl !== -1; nl = buffer.indexOf("\n")) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) this.#handleLine(line);
+      }
+      return true;
+    });
+    const tail = buffer.trim();
+    if (tail) this.#handleLine(tail);
   }
 
   #handleLine(line: string) {
-    let parsed: unknown;
+    let frame: { id?: unknown; result?: unknown; error?: { code?: unknown; message?: unknown } };
     try {
-      parsed = JSON.parse(line);
+      frame = JSON.parse(line) as typeof frame;
     } catch {
-      this.#failAll(new Error("Native control bridge emitted an invalid frame"));
+      this.#pending.failAll(new Error("Native control bridge emitted an invalid frame"));
       this.close();
       return;
     }
-    const frame = serveFrameSchema.safeParse(parsed);
-    if (!frame.success) {
-      this.#failAll(new Error("Native control bridge emitted an unexpected frame"));
+    if (
+      !frame ||
+      typeof frame !== "object" ||
+      typeof frame.id !== "string" ||
+      !frame.id ||
+      (frame.error !== undefined &&
+        (!frame.error ||
+          typeof frame.error.code !== "string" ||
+          typeof frame.error.message !== "string"))
+    ) {
+      this.#pending.failAll(new Error("Native control bridge emitted an unexpected frame"));
       this.close();
       return;
     }
-    const entry = this.#pending.take(frame.data.id);
+    const entry = this.#pending.take(frame.id);
     if (!entry) return;
-    if (frame.data.error) {
-      entry.reject(new SubstrateRPCError(frame.data.error.code, frame.data.error.message));
+    if (frame.error) {
+      entry.reject(
+        new SubstrateRPCError(frame.error.code as string, frame.error.message as string),
+      );
       return;
     }
-    entry.resolve(frame.data.result);
-  }
-
-  #failAll(error: Error) {
-    this.#pending.failAll(error);
+    entry.resolve(frame.result);
   }
 
   call(
@@ -150,7 +141,6 @@ class PersistentSubstrateBridge {
     if (!stdin || typeof stdin === "number")
       return Promise.reject(new Error("Native control bridge stdin is unavailable"));
     const id = crypto.randomUUID();
-    const payload = `${JSON.stringify({ id, ...connection, method, request })}\n`;
     const timeoutMs =
       method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
         ? 20 * 60_000
@@ -162,7 +152,7 @@ class PersistentSubstrateBridge {
       `Native control RPC ${method} timed out`,
     );
     try {
-      stdin.write(payload);
+      stdin.write(`${JSON.stringify({ id, ...connection, method, request })}\n`);
       void stdin.flush();
     } catch (cause) {
       this.#pending.cancel(id, cause instanceof Error ? cause : new Error(String(cause)), entry);
@@ -177,8 +167,7 @@ class PersistentSubstrateBridge {
     this.#child = null;
     if (child) {
       try {
-        const stdin = child.stdin;
-        if (stdin && typeof stdin !== "number") stdin.end();
+        if (child.stdin && typeof child.stdin !== "number") child.stdin.end();
       } catch {
         // Ignore already-closed stdin.
       }
@@ -191,7 +180,7 @@ class PersistentSubstrateBridge {
         void child.exited.finally(() => clearTimeout(killTimer));
       }
     }
-    this.#failAll(new Error("Native control bridge closed"));
+    this.#pending.failAll(new Error("Native control bridge closed"));
   }
 }
 
@@ -293,12 +282,7 @@ export const nativeTag = z
         actorTemplateUid: z.string().optional(),
         snapshot: z
           .object({
-            durableSnapshot: z
-              .object({
-                state: z.string().optional(),
-              })
-              .loose()
-              .optional(),
+            durableSnapshot: z.object({ state: z.string().optional() }).loose().optional(),
           })
           .loose()
           .optional(),
@@ -326,11 +310,7 @@ export type SubstrateControl = {
 export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
   return {
     call,
-    async createTag(request) {
-      return nativeTag.parse(await call("CreateTag", request));
-    },
-    async getTag(tag) {
-      return nativeTag.parse(await call("GetTag", { tag }));
-    },
+    createTag: (request) => call("CreateTag", request) as Promise<NativeTag>,
+    getTag: (tag) => call("GetTag", { tag }) as Promise<NativeTag>,
   };
 }

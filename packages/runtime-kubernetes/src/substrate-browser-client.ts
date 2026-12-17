@@ -19,6 +19,7 @@ const BIN_VNC_DATA = 0x01;
 const BIN_APP_DATA = 0x02;
 const BIN_APP_SOCKET = 0x03;
 const ID_ERR = "Native Browser binary stream ID is invalid";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class SubstrateBrowserOperationError extends Error {
   constructor(
@@ -34,40 +35,27 @@ const NativeWebSocket = WebSocket as typeof WebSocket & {
   new (url: string | URL, options: Bun.WebSocketOptions): Bun.WebSocket;
 };
 
-const scopeInput = z.object({
-  sessionId: z.uuid(),
-  turnId: z.uuid(),
-  agentSessionId: z.string().startsWith("ses").max(200),
-  ownerId: z.string().regex(/^[a-f0-9]{64}$/),
-});
-
-const frameInput = z.object({
-  type: z.string(),
-  id: z.uuid().optional(),
-  actorUID: z.uuid().optional(),
-  sessionID: z.uuid().optional(),
-  operation: z
-    .object({
-      type: z.literal("operation-response"),
-      operationId: z.uuid(),
-      action: z.string(),
-      data: z.string().optional(),
-      error: z.string().max(1024).optional(),
-    })
-    .optional(),
-  app: z.string().optional(),
-  method: z.string().optional(),
-  path: z
-    .string()
-    .max(16 << 10)
-    .optional(),
-  headers: z.record(z.string(), z.array(z.string())).optional(),
-  data: z.string().optional(),
-  messageType: z.union([z.literal(1), z.literal(2)]).optional(),
-  protocol: z.string().max(128).optional(),
-  error: z.string().max(1024).optional(),
-});
-type BrowserFrame = z.infer<typeof frameInput>;
+interface BrowserFrame {
+  type: string;
+  id?: string;
+  actorUID?: string;
+  sessionID?: string;
+  operation?: {
+    type: "operation-response";
+    operationId: string;
+    action: string;
+    data?: string;
+    error?: string;
+  };
+  app?: string;
+  method?: string;
+  path?: string;
+  headers?: Record<string, string[]>;
+  data?: string;
+  messageType?: 1 | 2;
+  protocol?: string;
+  error?: string;
+}
 
 const configurationInput = z.strictObject({
   routerURL: z.url().refine((v) => {
@@ -88,7 +76,12 @@ const configurationInput = z.strictObject({
   actorUID: z.uuid(),
   runtimeAttemptId: z.uuid(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  scope: scopeInput,
+  scope: z.object({
+    sessionId: z.uuid(),
+    turnId: z.uuid(),
+    agentSessionId: z.string().startsWith("ses").max(200),
+    ownerId: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
   token: z.string().regex(/^[a-f0-9]{64}$/),
   apps: z
     .array(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/))
@@ -214,9 +207,7 @@ async function openNativeBrowserSocket(
   socket.binaryType = "arraybuffer";
   let confirmed = false;
   let closed = false;
-  let sawMessage = false;
-  let protocolMismatch = false;
-  let timedOut = false;
+  let retryable = true;
   const ready = Promise.withResolvers<void>();
   const pending = createPendingRpcMap<{ data?: string }, { action: string }>();
   const active = new Map<string, AbortController>();
@@ -233,30 +224,36 @@ async function openNativeBrowserSocket(
     }
   >();
 
+  const closeVnc = (id: string, reason?: string) => {
+    const stream = vncStreams.get(id);
+    if (!stream) return;
+    vncStreams.delete(id);
+    stream.ready.reject(new Error(reason ?? "VNC session closed"));
+    stream.onClose(reason);
+  };
+
   const end = (reason = "Native Browser connection ended; do not replay unknown operations") => {
     if (closed) return;
     closed = true;
     clearTimeout(connectTimer);
     signal?.removeEventListener("abort", aborted);
     socket.terminate();
-    const retryable =
-      !confirmed && !sawMessage && !protocolMismatch && !timedOut && !signal?.aborted;
-    ready.reject(retryable ? new RetryableBrowserConnectError(reason) : new Error(reason));
+    ready.reject(
+      retryable && !confirmed && !signal?.aborted
+        ? new RetryableBrowserConnectError(reason)
+        : new Error(reason),
+    );
     for (const c of active.values()) c.abort(reason);
     active.clear();
     appSockets.clear();
-    for (const s of vncStreams.values()) {
-      s.ready.reject(new Error(reason));
-      s.onClose(reason);
-    }
-    vncStreams.clear();
+    for (const id of [...vncStreams.keys()]) closeVnc(id, reason);
     pending.failAll(new Error(reason));
   };
   const aborted = () =>
     end("Native Browser request was cancelled; do not replay unknown operations");
   signal?.addEventListener("abort", aborted, { once: true });
   const connectTimer = setTimeout(() => {
-    timedOut = true;
+    retryable = false;
     end("Native Browser identity was not confirmed");
   }, 25_000);
 
@@ -273,6 +270,10 @@ async function openNativeBrowserSocket(
     socket.send(payload);
   };
   const send = (frame: unknown) => transmit(JSON.stringify(frame));
+  const transmitChunks = (opcode: number, id: string, data: Uint8Array, chunkSize: number) => {
+    for (let off = 0; off < data.byteLength; off += chunkSize)
+      transmit(encodeBinaryStreamFrame(opcode, id, data.subarray(off, off + chunkSize), ID_ERR));
+  };
 
   async function forwardAppSocket(
     frame: BrowserFrame,
@@ -352,12 +353,7 @@ async function openNativeBrowserSocket(
         controller,
         (v) => v.byteLength,
         "Native Browser App response exceeds its bound",
-        (v) => {
-          for (let off = 0; off < v.byteLength; off += 32 << 10)
-            transmit(
-              encodeBinaryStreamFrame(BIN_APP_DATA, id, v.subarray(off, off + (32 << 10)), ID_ERR),
-            );
-        },
+        (v) => transmitChunks(BIN_APP_DATA, id, v, 32 << 10),
       );
     }
     controller.signal.throwIfAborted();
@@ -407,17 +403,6 @@ async function openNativeBrowserSocket(
       });
   }
 
-  function handleVncFrame(frame: BrowserFrame, id: string) {
-    const stream = vncStreams.get(id);
-    if (frame.type === "vnc-ready") stream?.ready.resolve();
-    else if (frame.type === "vnc-close" && stream) {
-      vncStreams.delete(id);
-      stream.ready.reject(new Error(frame.error ?? "VNC session closed"));
-      stream.onClose(frame.error);
-    } else if (frame.type === "vnc-data")
-      throw new Error("Native Browser VNC data requires binary framing");
-  }
-
   function dispatchConfirmedFrame(frame: BrowserFrame) {
     if (frame.type === "operation-response" && frame.operation) {
       const op = frame.operation;
@@ -431,7 +416,13 @@ async function openNativeBrowserSocket(
       active.get(frame.id)?.abort("Original Browser request ended");
       return;
     }
-    if (frame.id && frame.type.startsWith("vnc-")) return handleVncFrame(frame, frame.id);
+    if (frame.id && frame.type.startsWith("vnc-")) {
+      if (frame.type === "vnc-ready") vncStreams.get(frame.id)?.ready.resolve();
+      else if (frame.type === "vnc-close") closeVnc(frame.id, frame.error);
+      else if (frame.type === "vnc-data")
+        throw new Error("Native Browser VNC data requires binary framing");
+      return;
+    }
     if (FORWARDABLE.has(frame.type))
       return void forwardRelayFrame(frame).catch(() =>
         end("Native Browser relay scope was not confirmed"),
@@ -455,18 +446,20 @@ async function openNativeBrowserSocket(
 
   socket.addEventListener("open", () => {
     if (socket.protocol !== PROTOCOL) {
-      protocolMismatch = true;
+      retryable = false;
       end("Native Browser protocol was not confirmed");
     }
   });
   socket.addEventListener("message", (event) => {
-    sawMessage = true;
+    retryable = false;
     try {
       if (event.data instanceof ArrayBuffer || ArrayBuffer.isView(event.data))
         return handleBinaryEvent(event.data);
       if (typeof event.data !== "string" || Buffer.byteLength(event.data) > MAX_FRAME)
         throw new Error("Native Browser frame is invalid");
-      const frame = frameInput.parse(JSON.parse(event.data));
+      const frame = JSON.parse(event.data) as BrowserFrame;
+      if (!frame || typeof frame !== "object" || typeof frame.type !== "string")
+        throw new Error("Native Browser frame is invalid");
       if (!confirmed) {
         if (
           frame.type !== "browser-connected" ||
@@ -495,7 +488,7 @@ async function openNativeBrowserSocket(
       if (
         operation.runtimeAttemptId !== config.runtimeAttemptId ||
         operation.generation !== config.generation ||
-        !z.uuid().safeParse(operation.operationId).success ||
+        !UUID_RE.test(operation.operationId) ||
         pending.has(operation.operationId)
       )
         throw new Error("Native Browser operation does not match its execution");
@@ -541,16 +534,7 @@ async function openNativeBrowserSocket(
       }
       return {
         send(chunk: Uint8Array) {
-          if (closed || !vncStreams.has(id)) return;
-          for (let off = 0; off < chunk.byteLength; off += 48 << 10)
-            transmit(
-              encodeBinaryStreamFrame(
-                BIN_VNC_DATA,
-                id,
-                chunk.subarray(off, off + (48 << 10)),
-                ID_ERR,
-              ),
-            );
+          if (!closed && vncStreams.has(id)) transmitChunks(BIN_VNC_DATA, id, chunk, 48 << 10);
         },
         close() {
           if (!vncStreams.delete(id) || closed) return;

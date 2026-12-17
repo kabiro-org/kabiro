@@ -169,14 +169,8 @@ export function createForgejoAccess(options: {
     },
     async repositoryGrant(owner: string, repository: string, userID: string, enabled: boolean) {
       const path = `${repositoryPath({ owner, name: repository })}/collaborators/${segment(forgeUsername(userID))}`;
-      if (enabled) {
-        await transport.response(path, {
-          method: "PUT",
-          body: JSON.stringify({ permission: "write" }),
-        });
-      } else {
-        await transport.deleteOptional(path);
-      }
+      if (enabled) await transport.sendBody(path, "PUT", { permission: "write" });
+      else await transport.deleteOptional(path);
     },
     async protectBranch(input: {
       owner: string;

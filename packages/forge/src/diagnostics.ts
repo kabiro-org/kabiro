@@ -1,9 +1,5 @@
 import { z } from "zod";
-import {
-  type VerificationDiagnosis,
-  type VerificationReceipt,
-  verificationReceiptInput,
-} from "#domain/agent-execution";
+import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-execution";
 import type { ForgeRepository } from "./contracts";
 import {
   boundedJson,
@@ -61,6 +57,9 @@ export function createForgejoDiagnostics(
   const job = async (repo: ForgeRepository, id: number) =>
     jobInput.parse(await readJson(`${actionsPath(repo)}/jobs/${id}`));
 
+  const listJobs = async (repo: ForgeRepository, runID: number) =>
+    z.array(jobInput).parse(await readJson(`${actionsPath(repo)}/runs/${runID}/jobs`));
+
   async function diagnoseFailedJob(
     repo: ForgeRepository,
     item: z.infer<typeof jobInput>,
@@ -112,9 +111,7 @@ export function createForgejoDiagnostics(
         summary: `Verification was ${current.status}. No application defect was established.`,
         jobs: [],
       };
-    const listed = z
-      .array(jobInput)
-      .parse(await readJson(`${actionsPath(repo)}/runs/${runID}/jobs`));
+    const listed = await listJobs(repo, runID);
     if (!listed.length) throw new Error("Verification jobs are unavailable");
     if (!terminal.has(current.status) || listed.some((item) => !terminal.has(item.status)))
       return {
@@ -165,9 +162,7 @@ export function createForgejoDiagnostics(
       try {
         const current = await run(repo, runID, commit);
         receipt.status = mapStatus(current.status);
-        const listed = z
-          .array(jobInput)
-          .parse(await readJson(`${actionsPath(repo)}/runs/${runID}/jobs`));
+        const listed = await listJobs(repo, runID);
         if (!listed.length || listed.length > 8)
           throw new Error("Verification job observations are incomplete");
         const details = await mapBounded(listed, 4, (item) => job(repo, item.id));
@@ -198,7 +193,7 @@ export function createForgejoDiagnostics(
       } catch {
         receipt.complete = false;
       }
-      return verificationReceiptInput.parse(receipt);
+      return receipt;
     },
     async diagnoseVerification(
       repo: ForgeRepository,

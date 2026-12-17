@@ -1,4 +1,5 @@
-import { z } from "zod";
+import type { z } from "zod";
+import { z as zod } from "zod";
 import type { ForgeRepository } from "./contracts";
 
 export const VERIFICATION_WORKFLOW_PATH = ".forgejo/workflows/kabiro-verification.yml";
@@ -13,16 +14,16 @@ export class ForgeHttpError extends Error {
   constructor(
     readonly status: number,
     message = `Forge request failed with HTTP ${status}`,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
   }
 }
-class ForgeTransportError extends Error {}
 
-export const sha = z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
-export const posInt = z.int().positive();
-export const nonNegInt = z.int().nonnegative();
-export const nonEmpty = z.string().min(1);
+export const sha = zod.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
+export const posInt = zod.int().positive();
+export const nonNegInt = zod.int().nonnegative();
+export const nonEmpty = zod.string().min(1);
 export const RESTRICTED_ACCOUNT_PATCH = {
   admin: false,
   restricted: true,
@@ -39,27 +40,22 @@ export function segment(value: string) {
   return encodeURIComponent(value);
 }
 
-export function repositoryPath(repository: ForgeRepository) {
-  return `repos/${segment(repository.owner)}/${segment(repository.name)}`;
-}
+export const repositoryPath = (repository: ForgeRepository) =>
+  `repos/${segment(repository.owner)}/${segment(repository.name)}`;
 
-export function branchProtectionPath(repository: ForgeRepository, branch?: string) {
+export const branchProtectionPath = (repository: ForgeRepository, branch?: string) => {
   const base = `${repositoryPath(repository)}/branch_protections`;
   return branch === undefined ? base : `${base}/${segment(branch)}`;
-}
+};
 
 export const splitProtectedPatterns = (patterns: string | undefined) =>
   (patterns ?? "").split(";").filter(Boolean);
 
-export function encodeRepoFilePath(path: string) {
-  return path.split("/").filter(Boolean).map(segment).join("/");
-}
+export const encodeRepoFilePath = (path: string) =>
+  path.split("/").filter(Boolean).map(segment).join("/");
 
-export function hasInvalidRelativePath(path: string) {
-  return (
-    path.split("/").some((part) => !part || part === "." || part === "..") || path.includes("\\")
-  );
-}
+export const hasInvalidRelativePath = (path: string) =>
+  path.split("/").some((part) => !part || part === "." || part === "..") || path.includes("\\");
 
 export const basicAuth = (user: string, secret: string) =>
   `Basic ${Buffer.from(`${user}:${secret}`).toString("base64")}`;
@@ -70,11 +66,10 @@ export const excerptBytes = (text: string, bytes: number) =>
 export const isNotFound = (error: unknown) =>
   error instanceof ForgeHttpError && error.status === 404;
 
-export const isAmbiguousError = (error: unknown) =>
-  error instanceof ForgeTransportError ||
+const isAmbiguousError = (error: unknown) =>
   error instanceof DOMException ||
   (error instanceof ForgeHttpError &&
-    (error.status === 408 || error.status === 429 || error.status >= 500));
+    (error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500));
 
 export async function withAmbiguousWrite<T>(
   message: string,
@@ -93,14 +88,43 @@ export async function withAmbiguousWrite<T>(
   }
 }
 
-export async function nullOnNotFound<T>(fn: () => Promise<T>): Promise<T | null> {
+export async function ensureIdempotent<T>(options: {
+  find: () => Promise<T | null>;
+  matches: (value: T) => boolean;
+  create: () => Promise<T>;
+  conflictMessage: (value: T, recovered: boolean) => string;
+  ambiguousMessage: string;
+}): Promise<T> {
+  const verify = (value: T, recovered: boolean) => {
+    if (options.matches(value)) return value;
+    throw new ForgeConflictError(options.conflictMessage(value, recovered));
+  };
+  const existing = await options.find();
+  if (existing) return verify(existing, false);
+  return withAmbiguousWrite(options.ambiguousMessage, async () => {
+    try {
+      return await options.create();
+    } catch (error) {
+      if (error instanceof ForgeHttpError && (error.status === 409 || error.status === 422)) {
+        const recovered = await options.find();
+        if (recovered) return verify(recovered, true);
+      }
+      throw error;
+    }
+  });
+}
+
+export async function onNotFound<T, F>(fn: () => Promise<T>, fallback: () => F): Promise<T | F> {
   try {
     return await fn();
   } catch (error) {
-    if (isNotFound(error)) return null;
+    if (isNotFound(error)) return fallback();
     throw error;
   }
 }
+
+export const nullOnNotFound = <T>(fn: () => Promise<T>): Promise<T | null> =>
+  onNotFound(fn, () => null);
 
 export async function mapBounded<T, R>(
   items: readonly T[],
@@ -148,8 +172,14 @@ export interface ForgeClientOptions {
 export interface ForgeTransport {
   send(path: string, init?: RequestInit): Promise<Response>;
   response(path: string, init?: RequestInit): Promise<Response>;
-  json(path: string, init?: RequestInit): Promise<unknown>;
-  jsonBody(path: string, method: string, payload: unknown, init?: RequestInit): Promise<unknown>;
+  sendBody(path: string, method: string, payload?: unknown, init?: RequestInit): Promise<Response>;
+  json<T = unknown>(path: string, init?: RequestInit): Promise<T>;
+  jsonBody<T = unknown>(
+    path: string,
+    method: string,
+    payload: unknown,
+    init?: RequestInit,
+  ): Promise<T>;
   parse<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T>;
   parseBody<T>(
     path: string,
@@ -217,7 +247,7 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
       });
     } catch (cause) {
       if (cause instanceof TypeError)
-        throw new ForgeTransportError("Forge request reply is unavailable", { cause });
+        throw new ForgeHttpError(0, "Forge request reply is unavailable", { cause });
       throw cause;
     }
   }
@@ -231,11 +261,22 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
     return result;
   }
 
-  const json = async (path: string, init: RequestInit = {}) =>
-    (await response(path, init)).json() as Promise<unknown>;
+  const sendBody = (path: string, method: string, payload?: unknown, init: RequestInit = {}) =>
+    response(path, {
+      ...init,
+      method,
+      ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    });
 
-  const jsonBody = (path: string, method: string, payload: unknown, init: RequestInit = {}) =>
-    json(path, { ...init, method, body: JSON.stringify(payload) });
+  const json = async <T = unknown>(path: string, init: RequestInit = {}) =>
+    (await response(path, init)).json() as Promise<T>;
+
+  const jsonBody = async <T = unknown>(
+    path: string,
+    method: string,
+    payload: unknown,
+    init: RequestInit = {},
+  ) => (await sendBody(path, method, payload, init)).json() as Promise<T>;
 
   const parse = async <T>(path: string, schema: z.ZodType<T>, init?: RequestInit) =>
     schema.parse(await json(path, init));
@@ -248,9 +289,9 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
     init?: RequestInit,
   ) => schema.parse(await jsonBody(path, method, payload, init));
 
-  async function deleteOptional(path: string) {
+  const deleteOptional = async (path: string) => {
     await nullOnNotFound(() => response(path, { method: "DELETE" }));
-  }
+  };
 
-  return { send, response, json, jsonBody, parse, parseBody, deleteOptional };
+  return { send, response, sendBody, json, jsonBody, parse, parseBody, deleteOptional };
 }

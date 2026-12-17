@@ -7,7 +7,7 @@ import {
   type SetupInspectionRecord,
   type SetupStateRecord,
 } from "#db/schema";
-import { setupInspectionView } from "#domain/project";
+import type { SetupInspectionView } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
@@ -17,25 +17,41 @@ import { requiredConfiguration, validateAdoptionFiles } from "./configuration";
 
 type Database = ReturnType<typeof createDatabase>;
 
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  Boolean(v && typeof v === "object" && !Array.isArray(v));
+const INSPECT_PATHS = [
+  "package.json",
+  "mise.toml",
+  ".nvmrc",
+  ".node-version",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+  "compose.yaml",
+  "compose.yml",
+  ".env.example",
+  ".kabiro/system.json",
+  ".kabiro/actor-template.json",
+  ".forgejo/workflows/kabiro-verification.yml",
+] as const;
 
-function readInspection(raw: unknown): SetupInspectionRecord | undefined {
-  if (!isObj(raw)) return undefined;
-  const candidate = (raw as SetupStateRecord).inspection;
-  return isObj(candidate) ? (candidate as SetupInspectionRecord) : undefined;
-}
-
-const toView = (r: SetupInspectionRecord) => {
-  const rawState = r.state as string;
-  return setupInspectionView.parse({
-    id: r.id,
-    projectID: r.projectId,
-    sourceCommit: r.sourceCommit ?? "",
-    state: rawState === "complete" || rawState === "confirmed" ? "complete" : "failed",
-    failure: typeof r.failure === "string" ? r.failure : null,
-  });
+const readInspection = (raw: unknown): SetupInspectionRecord | undefined => {
+  const candidate =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as SetupStateRecord).inspection
+      : undefined;
+  return candidate && typeof candidate === "object" && !Array.isArray(candidate)
+    ? (candidate as SetupInspectionRecord)
+    : undefined;
 };
+
+const toView = (r: SetupInspectionRecord): SetupInspectionView => ({
+  id: r.id,
+  projectID: r.projectId,
+  sourceCommit: r.sourceCommit ?? "",
+  state:
+    (r.state as string) === "complete" || (r.state as string) === "confirmed"
+      ? "complete"
+      : "failed",
+  failure: typeof r.failure === "string" ? r.failure : null,
+});
 
 /**
  * Deterministic repository configuration checker.
@@ -89,14 +105,13 @@ export function createSetupInspection(input: {
     return record ? toView(record) : null;
   }
 
-  async function start(projectID: string, userID: string, id: string = crypto.randomUUID()) {
+  async function loadProjectRepo(projectID: string, userID: string) {
     await access.requireProject(userID, projectID, true);
     const [row] = await db
       .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
     if (!row) throw new CommandError("not-found", "Project not found");
-
     const repository = input.resolveForgeSource(
       row.url,
       input.forgeURL,
@@ -105,6 +120,11 @@ export function createSetupInspection(input: {
     );
     const branch = await input.forge.getBranch(repository, row.branch);
     if (!branch) throw new CommandError("conflict", "Project default branch is not available");
+    return { row, repository, branch };
+  }
+
+  async function start(projectID: string, userID: string, id: string = crypto.randomUUID()) {
+    const { repository, branch } = await loadProjectRepo(projectID, userID);
 
     const files = await input.forge.listFiles(repository, branch.headSha);
     const paths = new Set(files.map((f) => f.path));
@@ -143,39 +163,6 @@ export function createSetupInspection(input: {
     if (!failure) await input.ready(projectID, userID);
     return toView(record);
   }
-
-  async function loadProjectRepo(projectID: string, userID: string) {
-    await access.requireProject(userID, projectID, true);
-    const [row] = await db
-      .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectID));
-    if (!row) throw new CommandError("not-found", "Project not found");
-    const repository = input.resolveForgeSource(
-      row.url,
-      input.forgeURL,
-      input.forgeOwner,
-      input.forgePublicURL,
-    );
-    const branch = await input.forge.getBranch(repository, row.branch);
-    if (!branch) throw new CommandError("conflict", "Project default branch is not available");
-    return { row, repository, branch };
-  }
-
-  const INSPECT_PATHS = [
-    "package.json",
-    "mise.toml",
-    ".nvmrc",
-    ".node-version",
-    "docker-compose.yml",
-    "docker-compose.yaml",
-    "compose.yaml",
-    "compose.yml",
-    ".env.example",
-    ".kabiro/system.json",
-    ".kabiro/actor-template.json",
-    ".forgejo/workflows/kabiro-verification.yml",
-  ] as const;
 
   async function proposeFromRepo(
     repository: ForgeRepository,

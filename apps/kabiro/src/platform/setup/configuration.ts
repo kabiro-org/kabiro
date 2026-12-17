@@ -123,10 +123,7 @@ function validateWorkflow(content: string) {
 
 const setupFilesList = z.array(setupFile).max(6);
 
-export function validateConfiguration(
-  files: readonly { path: string; content: string }[],
-  _paths: readonly string[] = [],
-) {
+export function validateConfiguration(files: readonly { path: string; content: string }[]) {
   for (const file of setupFilesList.parse(files)) {
     if (file.path === ".kabiro/actor-template.json") validateActorTemplate(file.content);
     else if (file.path === ".kabiro/system.json") parseSystemContract(file.content);
@@ -190,14 +187,7 @@ function adoptionRecommendations(input: {
     list.push(
       "Translate existing CI test/lint checks into .forgejo/workflows/kabiro-verification.yml (runs-on: kabiro-verification).",
     );
-  const { pulumi, terraform, kubernetes, compose, platformConfig } = input.iac;
-  if (
-    pulumi.length ||
-    terraform.length ||
-    kubernetes.length ||
-    compose.length ||
-    platformConfig.length
-  )
+  if (Object.values(input.iac).some((entries) => entries.length > 0))
     list.push(
       "Existing infrastructure/hosting config detected. Author production IaC and CI/CD delivery workflows through Kabiro's Orchestrator for GitOps handover from immutable Releases.",
     );
@@ -324,7 +314,7 @@ export function validateAdoptionFiles(files: readonly { path: string; content: s
     }
     seen.add(file.path);
     try {
-      validateConfiguration([file], []);
+      validateConfiguration([file]);
     } catch (cause) {
       errors.push({
         path: file.path,

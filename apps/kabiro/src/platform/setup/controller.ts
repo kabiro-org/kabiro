@@ -12,7 +12,6 @@ import {
   type ProjectSetupView,
   projectImportURL,
   projectSetupCreate,
-  projectSetupView,
 } from "#domain/project";
 import { formatUuidV5 } from "#domain/schema-primitives";
 import { type createForgejoClient, ForgeConflictError } from "#forge/forge";
@@ -204,28 +203,20 @@ export function createProjectSetupController(options: {
   const toView = (
     row: { id: string; name: string; slug: string; kind: string | null },
     fallbackKind: "starter" | "import",
-  ) =>
-    projectSetupView.parse({
-      projectID: row.id,
-      name: row.name,
-      slug: row.slug,
-      kind: row.kind === "import" || row.kind === "starter" ? row.kind : fallbackKind,
-    });
+  ): ProjectSetupView => ({
+    projectID: row.id,
+    name: row.name,
+    slug: row.slug,
+    kind: row.kind === "import" || row.kind === "starter" ? row.kind : fallbackKind,
+  });
 
-  async function resolveUniqueConflict(
-    projectID: string,
-    slug: string,
-    kind: "starter" | "import",
-  ): Promise<ProjectSetupView | undefined> {
-    const [existing] = await selectCommitted(db, projectID);
-    if (existing) return toView(existing, kind);
+  async function assertSlugAvailable(slug: string) {
     const [taken] = await db
       .select({ id: project.id })
       .from(project)
       .where(eq(project.slug, slug))
       .limit(1);
     if (taken) throw new CommandError("conflict", "A Project with that slug already exists.");
-    return undefined;
   }
 
   async function create(userID: string, input: unknown): Promise<ProjectSetupView> {
@@ -239,14 +230,7 @@ export function createProjectSetupController(options: {
     const projectID = deterministicSetupUUID("project-setup-project", userID, value.commandID);
     const [replayed] = await selectCommitted(db, projectID);
     if (replayed) return toView(replayed, value.kind);
-
-    const [slugConflict] = await db
-      .select({ id: project.id })
-      .from(project)
-      .where(eq(project.slug, value.slug))
-      .limit(1);
-    if (slugConflict)
-      throw new CommandError("conflict", "A Project with that slug already exists.");
+    await assertSlugAvailable(value.slug);
 
     try {
       const branch = await ensureRepository(
@@ -270,8 +254,9 @@ export function createProjectSetupController(options: {
       );
     } catch (error) {
       if (isUniqueViolation(error)) {
-        const recovered = await resolveUniqueConflict(projectID, value.slug, value.kind);
-        if (recovered) return recovered;
+        const [existing] = await selectCommitted(db, projectID);
+        if (existing) return toView(existing, value.kind);
+        await assertSlugAvailable(value.slug);
       }
       logFailure("Project setup failed", error, {
         userId: userID,

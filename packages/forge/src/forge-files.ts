@@ -3,12 +3,10 @@ import type { BranchState, ForgeRepository } from "./contracts";
 import {
   branchProtectionPath,
   encodeRepoFilePath,
-  ForgeAmbiguousWriteError,
+  ensureIdempotent,
   ForgeConflictError,
-  ForgeHttpError,
   type ForgeTransport,
   hasInvalidRelativePath,
-  isAmbiguousError,
   mapBounded,
   nonEmpty,
   nonNegInt,
@@ -26,26 +24,72 @@ const treeResponse = z.looseObject({
   truncated: z.boolean().optional(),
   total_count: nonNegInt.optional(),
   tree: z.array(
-    z.looseObject({
-      path: nonEmpty,
-      type: z.string(),
-      size: nonNegInt.optional(),
-      sha,
-    }),
+    z.looseObject({ path: nonEmpty, type: z.string(), size: nonNegInt.optional(), sha }),
   ),
+});
+const branchResponse = z.looseObject({ name: nonEmpty, commit: z.looseObject({ id: sha }) });
+const repositoryResponse = z.looseObject({ default_branch: nonEmpty });
+const branchProtectionResponse = z.looseObject({
+  enable_push: z.boolean(),
+  protected_file_patterns: z.string().optional(),
 });
 
 type TreeEntry = z.infer<typeof treeResponse>["tree"][number];
 type ListedFile = { path: string; sha: string; size: number };
 const MAXIMUM_TREE_ENTRIES = 100_000;
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
-const MAX_COMMIT_FILE_CACHE_ENTRIES = 256;
-const MAX_COMMIT_FILE_CACHE_BYTES = 64 * 1024;
-const MAX_COMMIT_TREE_CACHE_ENTRIES = 32;
-const MAX_COMMIT_TREE_TOTAL_FILES = 100_000;
 
 const repositoryCacheKey = (repository: ForgeRepository) =>
   `${repository.owner}\0${repository.name}`;
+
+function createCoalescedLru<T>(opts: {
+  maxEntries: number;
+  maxItemWeight: number;
+  maxTotalWeight?: number;
+  weight: (value: T) => number;
+  clone: (value: T) => T;
+}) {
+  const cache = new Map<string, { value: T; weight: number }>();
+  const inFlight = new Map<string, Promise<T>>();
+  let totalWeight = 0;
+
+  return async (key: string, load: () => Promise<T>): Promise<T> => {
+    const hit = cache.get(key);
+    if (hit) {
+      cache.delete(key);
+      cache.set(key, hit);
+      return opts.clone(hit.value);
+    }
+    let req = inFlight.get(key);
+    if (!req) {
+      req = load()
+        .then((value) => {
+          const weight = opts.weight(value);
+          if (weight <= opts.maxItemWeight) {
+            while (
+              cache.size >= opts.maxEntries ||
+              (opts.maxTotalWeight !== undefined &&
+                cache.size > 0 &&
+                totalWeight + weight > opts.maxTotalWeight)
+            ) {
+              const oldestKey = cache.keys().next().value;
+              if (oldestKey === undefined) break;
+              totalWeight -= cache.get(oldestKey)?.weight ?? 0;
+              cache.delete(oldestKey);
+            }
+            cache.set(key, { value, weight });
+            totalWeight += weight;
+          }
+          return value;
+        })
+        .finally(() => {
+          if (inFlight.get(key) === req) inFlight.delete(key);
+        });
+      inFlight.set(key, req);
+    }
+    return opts.clone(await req);
+  };
+}
 
 function isLastTreePage(
   result: Response,
@@ -59,11 +103,19 @@ function isLastTreePage(
 }
 
 export function createForgeFiles(transport: ForgeTransport) {
-  const commitFileCache = new Map<string, { content: string; sha: string }>();
-  const inFlightCommitFiles = new Map<string, Promise<{ content: string; sha: string }>>();
-  const commitTreeCache = new Map<string, ListedFile[]>();
-  const inFlightCommitTrees = new Map<string, Promise<ListedFile[]>>();
-  let commitTreeTotalFiles = 0;
+  const fileCache = createCoalescedLru<{ content: string; sha: string }>({
+    maxEntries: 256,
+    maxItemWeight: 64 * 1024,
+    weight: (r) => Buffer.byteLength(r.content),
+    clone: (r) => ({ content: r.content, sha: r.sha }),
+  });
+  const treeCache = createCoalescedLru<ListedFile[]>({
+    maxEntries: 32,
+    maxItemWeight: 100_000,
+    maxTotalWeight: 100_000,
+    weight: (r) => r.length,
+    clone: (r) => r.slice(),
+  });
 
   async function fetchFileInfo(repository: ForgeRepository, path: string, ref: string) {
     const value = await transport.parse(
@@ -73,38 +125,12 @@ export function createForgeFiles(transport: ForgeTransport) {
     return { content: Buffer.from(value.content, "base64").toString(), sha: value.sha };
   }
 
-  async function getFileInfo(repository: ForgeRepository, path: string, ref: string) {
-    if (!COMMIT_SHA_PATTERN.test(ref)) return fetchFileInfo(repository, path, ref);
-    const key = `${repositoryCacheKey(repository)}\0${ref}\0${path}`;
-    const cached = commitFileCache.get(key);
-    if (cached) {
-      commitFileCache.delete(key);
-      commitFileCache.set(key, cached);
-      return { content: cached.content, sha: cached.sha };
-    }
-    const pending = inFlightCommitFiles.get(key);
-    if (pending) {
-      const resolved = await pending;
-      return { content: resolved.content, sha: resolved.sha };
-    }
-    const request = fetchFileInfo(repository, path, ref)
-      .then((result) => {
-        if (Buffer.byteLength(result.content) <= MAX_COMMIT_FILE_CACHE_BYTES) {
-          if (commitFileCache.size >= MAX_COMMIT_FILE_CACHE_ENTRIES) {
-            const oldest = commitFileCache.keys().next().value;
-            if (oldest !== undefined) commitFileCache.delete(oldest);
-          }
-          commitFileCache.set(key, result);
-        }
-        return result;
-      })
-      .finally(() => {
-        if (inFlightCommitFiles.get(key) === request) inFlightCommitFiles.delete(key);
-      });
-    inFlightCommitFiles.set(key, request);
-    const resolved = await request;
-    return { content: resolved.content, sha: resolved.sha };
-  }
+  const getFileInfo = (repository: ForgeRepository, path: string, ref: string) =>
+    COMMIT_SHA_PATTERN.test(ref)
+      ? fileCache(`${repositoryCacheKey(repository)}\0${ref}\0${path}`, () =>
+          fetchFileInfo(repository, path, ref),
+        )
+      : fetchFileInfo(repository, path, ref);
 
   async function readTreePage(repository: ForgeRepository, ref: string, recursive: boolean) {
     const entries = new Map<string, TreeEntry>();
@@ -176,42 +202,12 @@ export function createForgeFiles(transport: ForgeTransport) {
       .map((entry) => ({ path: entry.path, sha: entry.sha, size: entry.size ?? 0 }));
   }
 
-  async function listFiles(repository: ForgeRepository, commitSha: string): Promise<ListedFile[]> {
-    if (!COMMIT_SHA_PATTERN.test(commitSha)) return fetchListFiles(repository, commitSha);
-    const key = `${repositoryCacheKey(repository)}\0${commitSha}`;
-    const cached = commitTreeCache.get(key);
-    if (cached) {
-      commitTreeCache.delete(key);
-      commitTreeCache.set(key, cached);
-      return cached.slice();
-    }
-    const pending = inFlightCommitTrees.get(key);
-    if (pending) return (await pending).slice();
-    const request = fetchListFiles(repository, commitSha)
-      .then((result) => {
-        if (result.length <= MAX_COMMIT_TREE_TOTAL_FILES) {
-          while (
-            commitTreeCache.size >= MAX_COMMIT_TREE_CACHE_ENTRIES ||
-            (commitTreeCache.size > 0 &&
-              commitTreeTotalFiles + result.length > MAX_COMMIT_TREE_TOTAL_FILES)
-          ) {
-            const oldestKey = commitTreeCache.keys().next().value;
-            if (oldestKey === undefined) break;
-            const oldest = commitTreeCache.get(oldestKey);
-            commitTreeCache.delete(oldestKey);
-            if (oldest) commitTreeTotalFiles -= oldest.length;
-          }
-          commitTreeCache.set(key, result);
-          commitTreeTotalFiles += result.length;
-        }
-        return result;
-      })
-      .finally(() => {
-        if (inFlightCommitTrees.get(key) === request) inFlightCommitTrees.delete(key);
-      });
-    inFlightCommitTrees.set(key, request);
-    return (await request).slice();
-  }
+  const listFiles = (repository: ForgeRepository, commitSha: string): Promise<ListedFile[]> =>
+    COMMIT_SHA_PATTERN.test(commitSha)
+      ? treeCache(`${repositoryCacheKey(repository)}\0${commitSha}`, () =>
+          fetchListFiles(repository, commitSha),
+        )
+      : fetchListFiles(repository, commitSha);
 
   const getFile = async (repository: ForgeRepository, path: string, ref: string) =>
     (await getFileInfo(repository, path, ref)).content;
@@ -243,9 +239,8 @@ export function createForgeFiles(transport: ForgeTransport) {
       for (const file of input.files) {
         const existingSha = shaByPath.get(file.path);
         if ("delete" in file) {
-          if (existingSha !== undefined) {
+          if (existingSha !== undefined)
             batch.push({ operation: "delete", path: file.path, sha: existingSha });
-          }
           continue;
         }
         const content = Buffer.from(file.content).toString("base64");
@@ -266,9 +261,6 @@ export function createForgeFiles(transport: ForgeTransport) {
     },
   };
 }
-
-const branchResponse = z.looseObject({ name: nonEmpty, commit: z.looseObject({ id: sha }) });
-const repositoryResponse = z.looseObject({ default_branch: nonEmpty });
 
 export function createForgeBranches(transport: ForgeTransport) {
   const inFlightDefaultBranch = new Map<string, Promise<BranchState>>();
@@ -291,12 +283,13 @@ export function createForgeBranches(transport: ForgeTransport) {
 
   function getDefaultBranchCached(repository: ForgeRepository): Promise<BranchState> {
     const key = repositoryCacheKey(repository);
-    const pending = inFlightDefaultBranch.get(key);
-    if (pending) return pending;
-    const request = getDefaultBranch(repository).finally(() => {
-      if (inFlightDefaultBranch.get(key) === request) inFlightDefaultBranch.delete(key);
-    });
-    inFlightDefaultBranch.set(key, request);
+    let request = inFlightDefaultBranch.get(key);
+    if (!request) {
+      request = getDefaultBranch(repository).finally(() => {
+        if (inFlightDefaultBranch.get(key) === request) inFlightDefaultBranch.delete(key);
+      });
+      inFlightDefaultBranch.set(key, request);
+    }
     return request;
   }
 
@@ -304,48 +297,33 @@ export function createForgeBranches(transport: ForgeTransport) {
     getBranch,
     getDefaultBranch,
     getDefaultBranchCached,
-    async ensureBranch(repository: ForgeRepository, branch: string, startSha: string) {
-      const existing = await getBranch(repository, branch);
-      if (existing) {
-        if (existing.headSha !== startSha)
-          throw new ForgeConflictError(
-            `Branch ${branch} exists at ${existing.headSha}, expected ${startSha}`,
+    ensureBranch: (repository: ForgeRepository, branch: string, startSha: string) =>
+      ensureIdempotent({
+        find: () => getBranch(repository, branch),
+        matches: (existing) => existing.headSha === startSha,
+        create: async () => {
+          const value = await transport.parseBody(
+            `${repositoryPath(repository)}/branches`,
+            "POST",
+            { new_branch_name: branch, old_ref_name: startSha },
+            branchResponse,
           );
-        return existing;
-      }
-      try {
-        const value = await transport.parseBody(
-          `${repositoryPath(repository)}/branches`,
-          "POST",
-          { new_branch_name: branch, old_ref_name: startSha },
-          branchResponse,
-        );
-        return { name: value.name, headSha: value.commit.id };
-      } catch (error) {
-        if (error instanceof ForgeHttpError && (error.status === 409 || error.status === 422)) {
-          const recovered = await getBranch(repository, branch);
-          if (recovered?.headSha === startSha) return recovered;
-          if (recovered)
-            throw new ForgeConflictError(
-              `Branch ${branch} exists at ${recovered.headSha}, expected ${startSha}`,
-            );
-        }
-        if (isAmbiguousError(error))
-          throw new ForgeAmbiguousWriteError(`Branch creation outcome for ${branch} is unknown`);
-        throw error;
-      }
-    },
+          return { name: value.name, headSha: value.commit.id };
+        },
+        conflictMessage: (existing) =>
+          `Branch ${branch} exists at ${existing.headSha}, expected ${startSha}`,
+        ambiguousMessage: `Branch creation outcome for ${branch} is unknown`,
+      }),
     async ensureDefaultBranchProtection(
       repository: ForgeRepository,
       branch: string,
       protectWorkflow = true,
     ) {
-      const endpoint = branchProtectionPath(repository, branch);
-      const existing = await nullOnNotFound(() => transport.json(endpoint));
+      const existing = await nullOnNotFound(() =>
+        transport.json(branchProtectionPath(repository, branch)),
+      );
       if (existing !== null) {
-        const observed = z
-          .looseObject({ enable_push: z.boolean(), protected_file_patterns: z.string().optional() })
-          .safeParse(existing);
+        const observed = branchProtectionResponse.safeParse(existing);
         if (
           !observed.success ||
           observed.data.enable_push ||
@@ -368,10 +346,7 @@ export function createForgeBranches(transport: ForgeTransport) {
     },
     async protectSetupWorkflow(repository: ForgeRepository, branch: string) {
       const endpoint = branchProtectionPath(repository, branch);
-      const value = await transport.parse(
-        endpoint,
-        z.looseObject({ enable_push: z.boolean(), protected_file_patterns: z.string().optional() }),
-      );
+      const value = await transport.parse(endpoint, branchProtectionResponse);
       if (value.enable_push)
         throw new ForgeConflictError("Main branch protection permits direct pushes");
       if (
