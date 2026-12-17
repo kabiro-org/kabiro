@@ -13,7 +13,7 @@ import {
   ticketDependency,
   ticketRevision,
 } from "#db/schema";
-import { insertInitialTicketIn, lockTicketDependenciesIn } from "#db/ticket-authoring";
+import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { confirmEpicProposalInput, epicProposalInput } from "#domain/conversation";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { dependencyWouldCycle } from "#domain/ticket";
@@ -341,7 +341,6 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
     return database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, userID, projectID);
       const db = drizzleTransaction(sql);
-      await lockTicketDependenciesIn(db, projectID);
       const [replay] = await db
         .select({
           id: epic.id,

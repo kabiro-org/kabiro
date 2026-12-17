@@ -418,22 +418,17 @@ async function sweepUnreferencedAttachments(
     .limit(100);
   let swept = false;
   for (const c of candidates) {
-    const row = await database.client.begin(async (sql) => {
-      const db = drizzleTransaction(sql);
-      const [r] = await db
-        .select({ objects: attachmentFields.objects })
-        .from(attachment)
-        .where(and(eq(attachment.id, c.id), ne(attachment.state, "deleted")))
-        .for("update");
-      const [ref] = await db
-        .select({ attachmentId: attachmentReference.attachmentId })
-        .from(attachmentReference)
-        .where(eq(attachmentReference.attachmentId, c.id))
-        .limit(1);
-      if (!r || ref) return undefined;
-      await db.update(attachment).set({ state: "deleting" }).where(eq(attachment.id, c.id));
-      return r;
-    });
+    const [row] = await database.db
+      .update(attachment)
+      .set({ state: "deleting" })
+      .where(
+        and(
+          eq(attachment.id, c.id),
+          ne(attachment.state, "deleted"),
+          expression`NOT EXISTS (SELECT 1 FROM kabiro.attachment_reference WHERE attachment_id = ${attachment.id})`,
+        ),
+      )
+      .returning({ objects: attachmentFields.objects });
     if (!row) continue;
     swept = true;
     await runBounded(row.objects, 16, (obj) => objects.remove(obj.key));

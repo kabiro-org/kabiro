@@ -184,8 +184,7 @@ export function createAgentCandidates(
         WHERE turn.id = ${turnID} AND change.state IN ('starting', 'active')
           AND ticket.trashed_at IS NULL
           AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.ticket_revision
-            WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)
-        FOR UPDATE OF change, ticket`;
+            WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)`;
       if (!allowed) throw new CommandError("conflict", "Build approval changed before committing");
       if (allowed.conversationID) {
         const [conv] = await drizzleTransaction(sql)

@@ -136,7 +136,7 @@ export function createCandidateReviewController(
     turnID: string,
     _ownerToken: string,
     use: (sql: DatabaseTransaction, scope: ReviewScope) => Promise<T>,
-    lock = true,
+    _lock = true,
   ) {
     return database.client.begin(async (sql) => {
       const [row] = await sql<ReviewScope[]>`
@@ -157,8 +157,7 @@ export function createCandidateReviewController(
         JOIN kabiro.agent_turn turn ON turn.id=review.turn_id
         WHERE review.turn_id=${turnID} AND review.state IN ('pending','running')
           AND turn.state IN ('dispatching','running')
-          AND change.session_active_turn_id=turn.id
-        ${lock ? sql`FOR UPDATE OF review` : sql``}`;
+          AND change.session_active_turn_id=turn.id`;
       if (!row) throw new CommandError("conflict", "Independent review authority changed");
       return use(sql, row);
     });

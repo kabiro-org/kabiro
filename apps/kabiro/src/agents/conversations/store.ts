@@ -125,8 +125,7 @@ export async function ensureConversationIn(
           eq(ticket.projectId, projectID),
           isNull(ticket.convertedToEpicId),
         ),
-      )
-      .for("share");
+      );
     if (!row) throw new CommandError("not-found", "Ticket not found");
   }
   await projectAuthorityIn(transaction, userID, projectID);

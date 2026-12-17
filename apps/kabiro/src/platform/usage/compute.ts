@@ -22,7 +22,6 @@ export async function admitComputeIn(
 ) {
   if (Object.values(resources).some((value) => !Number.isSafeInteger(value) || value <= 0))
     throw new Error("Compute resource reservation must be positive finite integers");
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended('kabiro-execution-capacity', 0))`;
   const [policy, allocations] = await Promise.all([
     policyIn(sql, projectID),
     computeScopedAllocationsIn(sql, projectID),

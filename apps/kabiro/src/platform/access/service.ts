@@ -13,7 +13,7 @@ import {
   notifyInvalidation,
   notifyUserInboxInvalidation,
 } from "#db/invalidation";
-import { authAccount, authSession, authUser, project, projectMembership } from "#db/schema";
+import { authAccount, authSession, authUser, projectMembership } from "#db/schema";
 import type { ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 import { reportFailure } from "../server/failure-log";
@@ -431,11 +431,6 @@ export function createMembershipCommands(database: ReturnType<typeof createDatab
     return database.client.begin(async (sql) => {
       await projectAuthorityIn(sql, input.actorID, input.projectID, true);
       const db = drizzleTransaction(sql);
-      await db
-        .select({ id: project.id })
-        .from(project)
-        .where(eq(project.id, input.projectID))
-        .for("update");
       const [target] = await db
         .select({ id: authUser.id })
         .from(authUser)

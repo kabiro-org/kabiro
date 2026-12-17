@@ -107,8 +107,7 @@ export async function saveTechnicalDesignIn(
       admitted: expression<boolean>`${ticket.approvedRequirementRevisionId} IS NOT NULL`,
     })
     .from(ticket)
-    .where(eq(ticket.id, input.ticketID))
-    .for("update");
+    .where(eq(ticket.id, input.ticketID));
   if (!savedTicket) throw new CommandError("not-found", "Ticket not found.");
   await projectDevelopmentAuthorityIn(sql, input.userID, savedTicket.projectID);
   const content = technicalDesignContentInput.parse(input.content);

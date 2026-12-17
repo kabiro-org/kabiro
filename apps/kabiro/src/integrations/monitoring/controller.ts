@@ -577,7 +577,6 @@ export function createMonitoringController(
             .select({ otelTopology: project.otelTopology })
             .from(project)
             .where(eq(project.id, hook.projectId))
-            .for("update")
             .limit(1);
           const mergedTopology = mergeObservedOtelTopology(
             (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,

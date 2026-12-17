@@ -220,8 +220,10 @@ async function writeDocumentSaveIn(
       version: query`${ticketTable.version} + 1`,
       updatedAt: query`now()`,
     })
-    .where(eq(ticketTable.id, ticketID))
+    .where(and(eq(ticketTable.id, ticketID), eq(ticketTable.version, input.expectedVersion)))
     .returning({ projectId: ticketTable.projectId });
+  if (!updatedTicket)
+    throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
   if (updatedTicket) {
     await notifyInvalidation(
       db,
@@ -262,8 +264,7 @@ export function createTicketDocumentController(
             epicID: ticketTable.epicId,
           })
           .from(ticketTable)
-          .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.trashedAt)))
-          .for("update");
+          .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.trashedAt)));
         if (!ticket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(sql, userID, ticket.projectID);
         const replay = await findFollowUpReplayIn(db, ticketID, userID, input);
@@ -357,8 +358,7 @@ export function createTicketDocumentController(
                 isNull(ticketTable.trashedAt),
                 isNull(ticketTable.convertedToEpicId),
               ),
-            )
-            .for("update");
+            );
           if (!ticket) throw new CommandError("not-found", "Ticket not found");
           await projectAuthorityIn(sql, userID, ticket.projectID);
           if (ticket.version !== input.expectedVersion)

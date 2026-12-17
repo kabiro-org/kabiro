@@ -1,8 +1,7 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { epic, ticket, ticketDependency } from "#db/schema";
-import { lockTicketDependenciesIn } from "#db/ticket-authoring";
 import { hasParentCycle } from "#domain/schema-primitives";
 import { dependencyWouldCycle } from "#domain/ticket";
 import { CommandError } from "../../shared/command-error";
@@ -16,19 +15,12 @@ import type {
 import { type PlanningTransaction, requireProjectAccess } from "./knowledge-mutations";
 import { dependencyFields, epicFields, mapDependency, mapEpic } from "./projections";
 
-async function lockEpicHierarchy(tx: PlanningTransaction, projectId: string) {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`epic-hierarchy:${projectId}`}, 0))`,
-  );
-}
-
 async function lockTicketForDependency(
   tx: PlanningTransaction,
   projectId: string,
   ticketId: string,
   expectedVersion: number,
 ) {
-  await lockTicketDependenciesIn(tx, projectId);
   const [current] = await tx
     .select({ version: ticket.version })
     .from(ticket)
@@ -95,7 +87,6 @@ export async function createEpic(
 ): Promise<PlanningEpic> {
   await requireProjectAccess(tx, userID, args.projectId);
   if (args.parentId) {
-    await lockEpicHierarchy(tx, args.projectId);
     await assertValidEpicParent(tx, args.projectId, null, args.parentId);
   }
   const [inserted] = await tx
@@ -113,9 +104,6 @@ export async function updateEpic(
   args: z.output<typeof updateEpicInput>,
 ): Promise<PlanningEpic> {
   await requireProjectAccess(tx, userID, args.projectId);
-  if (args.parentId !== undefined) {
-    await lockEpicHierarchy(tx, args.projectId);
-  }
   const current = await tx.query.epic.findFirst({
     where: { id: args.epicId, projectId: args.projectId },
   });

@@ -80,8 +80,7 @@ async function selectPendingBatch(
     .from(caseTable)
     .where(eligiblePendingCasePredicate(projectId))
     .orderBy(caseTable.settledAt, caseTable.id)
-    .limit(request?.cases ?? learningBatchSize)
-    .for("update");
+    .limit(request?.cases ?? learningBatchSize);
   if (!rows.length) return null;
   const cases = rows.map((r) => {
     const item = learningCase.parse(r.snapshot);

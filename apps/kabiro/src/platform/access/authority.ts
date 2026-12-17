@@ -125,8 +125,7 @@ export async function assertInstallationAdmittingIn(db: GuardDB): Promise<void> 
   const [maintenance] = await db
     .select({ state: installationSetting.state })
     .from(installationSetting)
-    .where(eq(installationSetting.key, "maintenance"))
-    .for("share");
+    .where(eq(installationSetting.key, "maintenance"));
   if (!maintenance) throw new Error("Installation maintenance state is unavailable");
   if (maintenance.state === "enabled")
     throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
@@ -136,8 +135,7 @@ export async function assertUntrashedTicketIn(db: GuardDB, ticketId: string): Pr
   const [row] = await db
     .select({ trashedAt: ticket.trashedAt })
     .from(ticket)
-    .where(eq(ticket.id, ticketId))
-    .for("share");
+    .where(eq(ticket.id, ticketId));
   if (row && row.trashedAt !== null)
     throw new CommandError("conflict", "Restore the Ticket before starting work");
 }

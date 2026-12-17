@@ -1,5 +1,4 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import {
   agentTurnInvalidationEvents,
@@ -147,12 +146,10 @@ export function createTicketTrashController(
           .returning({ projectID: ticket.projectId });
         if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(transaction, userID, savedTicket.projectID);
-        const lockedChange = alias(change, "locked_change");
         const changes = await db
-          .select({ id: lockedChange.id, state: lockedChange.state })
-          .from(lockedChange)
-          .where(eq(lockedChange.ticketId, ticketID))
-          .for("update", { of: lockedChange });
+          .select({ id: change.id, state: change.state })
+          .from(change)
+          .where(eq(change.ticketId, ticketID));
         if (changes.some((row) => row.state === "delivering"))
           throw new CommandError(
             "conflict",

@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
@@ -193,23 +193,6 @@ export async function insertInitialTicketIn(
     );
   }
   return created;
-}
-
-export async function lockTicketDependenciesIn(
-  db: Pick<Database, "execute">,
-  projectId: string,
-): Promise<void> {
-  await db.execute(
-    sql`SELECT pg_advisory_xact_lock(hashtextextended(${`ticket-dependencies:${projectId}`}, 0))`,
-  );
-}
-
-/** Serialize cross-row Wiki tree mutations (move / archive) per project to prevent cycles & orphaned parents. */
-export async function lockWikiTreeIn(
-  db: Pick<Database, "execute">,
-  projectId: string,
-): Promise<void> {
-  await db.execute(sql`SELECT id FROM kabiro.project WHERE id=${projectId}::uuid FOR UPDATE`);
 }
 
 /** The authoritative create command shared by planning sync and Kabiro MCP. */

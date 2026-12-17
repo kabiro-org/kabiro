@@ -131,7 +131,7 @@ export async function commissionChangeIn(
 
   return database.client.begin(async (sql) => {
     const db = drizzleTransaction(sql);
-    const [locked] = await ticketProjectQuery(db, ticketID).for("update", { of: lockedTicket });
+    const [locked] = await ticketProjectQuery(db, ticketID);
     if (!locked) throw new CommandError("not-found", "Ticket not found");
     assertTicketStartable(locked);
     await ensureImplementationApprovalIn(sql, ticketID, locked.projectID, userID, implementation);

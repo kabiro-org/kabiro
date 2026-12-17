@@ -210,11 +210,11 @@ export async function workspaceAuthorityIn(
   };
 }
 
-export async function lockChangeIn(sql: DatabaseTransaction, changeID: string, lock = true) {
+export async function lockChangeIn(sql: DatabaseTransaction, changeID: string, _lock = true) {
   const db = drizzleTransaction(sql);
   const lockedChange = alias(change, "change");
   const lockedTicket = alias(ticket, "ticket");
-  const base = db
+  const [locked] = await db
     .select({
       projectID: lockedChange.projectId,
       available: expression<boolean>`${lockedChange.state} IN ('starting','active','failed') AND ${lockedChange.cancelRequestedAt} IS NULL AND ${lockedTicket.trashedAt} IS NULL`,
@@ -222,7 +222,6 @@ export async function lockChangeIn(sql: DatabaseTransaction, changeID: string, l
     .from(lockedChange)
     .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
     .where(eq(lockedChange.id, changeID));
-  const [locked] = await (lock ? base.for("update", { of: [lockedChange, lockedTicket] }) : base);
   if (!locked) throw new CommandError("not-found", "Change not found");
   return locked;
 }

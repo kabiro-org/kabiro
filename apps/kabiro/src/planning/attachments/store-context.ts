@@ -90,7 +90,7 @@ export async function readableAttachmentIn(
   sql: DatabaseTransaction | AttachmentDatabase["db"],
   userID: string,
   id: string,
-  write = false,
+  _write = false,
 ) {
   const db = "select" in sql ? sql : drizzleTransaction(sql);
   const parsedId = z.uuid().parse(id);
@@ -100,15 +100,7 @@ export async function readableAttachmentIn(
     .where(eq(attachment.id, parsedId));
   if (!initial) throw new CommandError("not-found", "Attachment not found");
   await projectAuthorityIn(sql, userID, initial.projectId);
-  const row = write
-    ? (
-        await db
-          .select(attachmentFields)
-          .from(attachment)
-          .where(eq(attachment.id, parsedId))
-          .for("update")
-      )[0]
-    : initial;
+  const row = initial;
   if (!row || row.state === "deleted" || row.state === "deleting")
     throw new CommandError("not-found", "Attachment not found");
   if (row.ownerId !== userID) {

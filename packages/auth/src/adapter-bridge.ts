@@ -171,7 +171,6 @@ export async function reconcileDirectoryAccess(
             })
             .from(authUser)
             .where(eq(authUser.id, userId))
-            .for("no key update")
         )[0] ?? null,
       updateDirectoryDisabled: async (directoryDisabledAt, updatedAt) => {
         await tx

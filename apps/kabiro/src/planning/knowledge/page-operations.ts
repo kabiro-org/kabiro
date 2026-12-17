@@ -2,7 +2,6 @@ import { and, asc, desc, eq, sql as expression } from "drizzle-orm";
 import { drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { knowledgePage } from "#db/schema";
-import { lockWikiTreeIn } from "#db/ticket-authoring";
 import type { knowledgeEditInput } from "#domain/knowledge";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -141,7 +140,6 @@ export function createKnowledgePages(
           .where(and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active")));
         if (!scope) throw new CommandError("not-found", "Wiki page not found");
         await projectAuthorityIn(tx, userID, scope.projectId);
-        await lockWikiTreeIn(db, scope.projectId);
         const bump = {
           version: expression`${knowledgePage.version}+1`,
           updatedAt: expression`now()`,

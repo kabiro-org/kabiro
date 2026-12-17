@@ -42,8 +42,7 @@ export async function bindAttachmentReferencesIn(
     })
     .from(attachment)
     .where(inArray(attachment.id, ids))
-    .orderBy(asc(attachment.id))
-    .for("share");
+    .orderBy(asc(attachment.id));
   const byId = new Map(assets.map((a) => [a.id, a]));
   const needSharedCheck = ids.filter((id) => {
     const a = byId.get(id);

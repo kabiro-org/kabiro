@@ -33,7 +33,7 @@ Living architectural checklist for eliminating structural bloat across Kabiro (~
 
 ### [ ] Wave 1 — Foundation, Data Model & RPC Root (~9.5–12.5k LOC)
 - [ ] **Schema (`packages/db`):** Drop 14 unreferenced SCIM/OAuth tables in `schema/auth.ts`; eliminate hidden JSONB state-machine/history blobs (`project.setupReadiness`, `project.releaseGrants` 6× CAS, `ticket_conversation.contexts[]` full-JSONB CAS, dead `change.meta` fields, redundant JSONB GINs); add direct `cpu_milli`/`memory_mib` columns on `runtime_attempt`; regenerate `0001_baseline.sql`.
-- [ ] **DB Locks:** Eliminate all 4 `FOR SHARE`, 3 non-migration `pg_advisory_*lock` (incl. global `'kabiro-execution-capacity'`), and ~14 redundant `FOR UPDATE` locks; tighten `hygiene.ts` ratchets.
+- [x] **DB Locks:** Eliminate all 4 `FOR SHARE`, 3 non-migration `pg_advisory_*lock` (incl. global `'kabiro-execution-capacity'`), and ~14 redundant `FOR UPDATE` locks; tighten `hygiene.ts` ratchets (`18/4/4 → 2/0/1`).
 - [ ] **5-Layer RPC Collapse:** Delete thin `create*Service` pass-through wrappers, stop Output-DTO Zod `.parse()` on trusted DB reads, replace `wiring-runtime.ts`/`wiring-services.ts` + `WiringRefs` cycle hacks with a clean lazy container.
 - [ ] **`packages/domain` Diet:** Delete 28 zero-consumer exports, move single-consumer LLM prompts & repo scanners into their owning server modules, unify Skill/MCP types into `LibraryView<T>`.
 - [ ] **Server & Auth Cleanup:** Shrink `invalidation-hub.ts` (drop in-memory RBAC mirror), replace `access/runtime.ts` grant cache & 30s `revocation.ts` sweeper, drop duplicate LISTEN-epoch caches, replace `usage/journal.ts` WeakMap OpenCode crawler with direct `modelRelay` usage recording, collapse dual OAuth provider & 4× fresh-auth helpers.

@@ -34,7 +34,7 @@ export function createDeliveryCoordination(database: Database) {
     async claim(projectID: string, changeID: string) {
       return database.client.begin(async (sql) => {
         const [slot] = await sql<{ changeID: string | null }[]>`
-          SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${projectID} FOR UPDATE`;
+          SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${projectID}`;
         if (!slot) return false;
         const [promotion] = await sql<{ changeID: string }[]>`
           SELECT id AS "changeID" FROM kabiro.change
@@ -50,8 +50,12 @@ export function createDeliveryCoordination(database: Database) {
         }
         const [claimed] = await sql<{ id: string }[]>`
           UPDATE kabiro.project SET delivery_queue_change_id=${changeID}, updated_at=now()
-          WHERE id=${projectID} AND delivery_queue_change_id IS DISTINCT FROM ${changeID} RETURNING id`;
-        if (claimed) await notifyInvalidation(sql, { projectId: projectID, scope: "lifecycle" });
+          WHERE id=${projectID}
+            AND delivery_queue_change_id IS NOT DISTINCT FROM ${slot.changeID}
+          RETURNING id`;
+        if (!claimed) return false;
+        if (slot.changeID !== changeID)
+          await notifyInvalidation(sql, { projectId: projectID, scope: "lifecycle" });
         return true;
       });
     },
