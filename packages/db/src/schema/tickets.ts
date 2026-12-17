@@ -12,7 +12,6 @@ import {
   text,
   timestamp,
   unique,
-  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import type { TicketState } from "#domain/ticket";
@@ -23,8 +22,6 @@ import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
 type EpicConfirmationRecord = {
-  commandId: string;
-  proposalEntryId: string;
   originTicketId: string | null;
   inputDigest: string;
   members: string[];
@@ -46,6 +43,8 @@ export const epic = kabiroSchema.table(
     title: text("title").notNull(),
     description: text("description").default("").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
+    confirmationCommandId: uuid("confirmation_command_id"),
+    confirmationProposalEntryId: uuid("confirmation_proposal_entry_id"),
     confirmation: jsonb("confirmation").$type<EpicConfirmationRecord | null>(),
     createdBy: uuid("created_by")
       .notNull()
@@ -57,12 +56,8 @@ export const epic = kabiroSchema.table(
     index("epic_project_parent_idx").on(t.projectId, t.parentId),
     index("epic_research_idx").using("gin", sql`research_vector(title, description) tsvector_ops`),
     index("epic_title_trgm_idx").using("gin", sql`lower(title) gin_trgm_ops`),
-    uniqueIndex("epic_confirmation_command_uidx")
-      .on(sql`((${t.confirmation} ->> 'commandId'::text))`)
-      .where(sql`${t.confirmation} IS NOT NULL`),
-    uniqueIndex("epic_confirmation_proposal_uidx")
-      .on(sql`((${t.confirmation} ->> 'proposalEntryId'::text))`)
-      .where(sql`${t.confirmation} IS NOT NULL`),
+    unique("epic_confirmation_command_id_key").on(t.confirmationCommandId),
+    unique("epic_confirmation_proposal_entry_id_key").on(t.confirmationProposalEntryId),
     foreignKey({
       columns: [t.parentId],
       foreignColumns: [epic.id],

@@ -343,22 +343,21 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           id: epic.id,
           projectId: epic.projectId,
           createdBy: epic.createdBy,
+          confirmationCommandId: epic.confirmationCommandId,
+          confirmationProposalEntryId: epic.confirmationProposalEntryId,
           confirmation: epic.confirmation,
         })
         .from(epic)
         .where(
-          and(
-            isNotNull(epic.confirmation),
-            or(
-              query`${epic.confirmation}->>'commandId' = ${input.commandId}`,
-              query`${epic.confirmation}->>'proposalEntryId' = ${entryID}`,
-            ),
+          or(
+            eq(epic.confirmationCommandId, input.commandId),
+            eq(epic.confirmationProposalEntryId, entryID),
           ),
         );
       if (replay?.confirmation) {
         if (
-          replay.confirmation.commandId !== input.commandId ||
-          replay.confirmation.proposalEntryId !== entryID ||
+          replay.confirmationCommandId !== input.commandId ||
+          replay.confirmationProposalEntryId !== entryID ||
           replay.projectId !== projectID ||
           replay.createdBy !== userID ||
           replay.confirmation.inputDigest !== digest
@@ -392,9 +391,9 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         title: input.proposal.epic.title,
         description: input.proposal.epic.description,
         createdBy: userID,
+        confirmationCommandId: input.commandId,
+        confirmationProposalEntryId: entryID,
         confirmation: {
-          commandId: input.commandId,
-          proposalEntryId: entryID,
           originTicketId: entry.ticketID,
           inputDigest: digest,
           members,

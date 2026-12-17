@@ -76,6 +76,15 @@ CREATE TABLE "auth"."account" (
 	CONSTRAINT "account_provider_id_account_id_key" UNIQUE("provider_id","account_id")
 );
 
+CREATE TABLE "auth"."external_identity" (
+	"id" uuid PRIMARY KEY,
+	"user_id" uuid NOT NULL,
+	"issuer" text NOT NULL,
+	"subject" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "external_identity_issuer_subject_key" UNIQUE("issuer","subject")
+);
+
 CREATE TABLE "auth"."session" (
 	"id" uuid PRIMARY KEY,
 	"expires_at" timestamp with time zone NOT NULL,
@@ -98,7 +107,6 @@ CREATE TABLE "auth"."user" (
 	"disabled_at" timestamp with time zone,
 	"disabled_by" uuid,
 	"administrator_since" timestamp with time zone,
-	"external_identities" jsonb DEFAULT '[]' NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -242,6 +250,8 @@ CREATE TABLE "kabiro"."epic" (
 	"title" text NOT NULL,
 	"description" text DEFAULT '' NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
+	"confirmation_command_id" uuid CONSTRAINT "epic_confirmation_command_id_key" UNIQUE,
+	"confirmation_proposal_entry_id" uuid CONSTRAINT "epic_confirmation_proposal_entry_id_key" UNIQUE,
 	"confirmation" jsonb,
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -895,9 +905,9 @@ CREATE UNIQUE INDEX "agent_turn_unresolved_change_boundary_uidx" ON "kabiro"."ag
 CREATE INDEX "attachment_project_storage" ON "kabiro"."attachment" ("project_id","state");
 CREATE INDEX "attachment_sweep_idx" ON "kabiro"."attachment" ("created_at","id") WHERE "state" <> 'deleted'::text;
 CREATE INDEX "auth_account_user_idx" ON "auth"."account" ("user_id");
+CREATE INDEX "external_identity_user_idx" ON "auth"."external_identity" ("user_id");
 CREATE INDEX "auth_session_user_idx" ON "auth"."session" ("user_id");
 CREATE INDEX "session_expires_at_idx" ON "auth"."session" ("expires_at");
-CREATE INDEX "user_external_identities_gin_idx" ON "auth"."user" USING gin ("external_identities" jsonb_path_ops) WHERE "external_identities" <> '[]'::jsonb;
 CREATE INDEX "auth_verification_identifier_idx" ON "auth"."verification" ("identifier");
 CREATE INDEX "auth_verification_expires_at_idx" ON "auth"."verification" ("expires_at");
 CREATE UNIQUE INDEX "browser_session_one_open_per_turn_uidx" ON "kabiro"."browser_session" ("turn_id") WHERE "state" <> 'closed'::text;
@@ -923,8 +933,6 @@ CREATE INDEX "development_workspace_personal_owner_idx" ON "kabiro"."development
 CREATE INDEX "epic_project_parent_idx" ON "kabiro"."epic" ("project_id","parent_id");
 CREATE INDEX "epic_research_idx" ON "kabiro"."epic" USING gin (research_vector(title, description) tsvector_ops);
 CREATE INDEX "epic_title_trgm_idx" ON "kabiro"."epic" USING gin (lower(title) gin_trgm_ops);
-CREATE UNIQUE INDEX "epic_confirmation_command_uidx" ON "kabiro"."epic" ((("confirmation" ->> 'commandId'::text))) WHERE "confirmation" IS NOT NULL;
-CREATE UNIQUE INDEX "epic_confirmation_proposal_uidx" ON "kabiro"."epic" ((("confirmation" ->> 'proposalEntryId'::text))) WHERE "confirmation" IS NOT NULL;
 CREATE INDEX "inbox_item_user_updated_idx" ON "kabiro"."inbox_item" ("user_id","updated_at");
 CREATE INDEX "inbox_item_project_idx" ON "kabiro"."inbox_item" ("project_id");
 CREATE INDEX "inbox_item_ticket_idx" ON "kabiro"."inbox_item" ("ticket_id");
@@ -1012,6 +1020,7 @@ ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_coding_runtime_atte
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."attachment" ADD CONSTRAINT "attachment_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "auth"."user"("id");
 ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
+ALTER TABLE "auth"."external_identity" ADD CONSTRAINT "external_identity_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "auth"."session" ADD CONSTRAINT "session_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "auth"."user" ADD CONSTRAINT "user_disabled_by_fkey" FOREIGN KEY ("disabled_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_runtime_attempt_id_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE CASCADE;
@@ -1144,5 +1153,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'966c785b026a1a91752f1ffcc26995f66b0ee0d6f61695ce1e33743e724fb0ec');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'10fd21270f345a96fc6bd35d364b8cecb43547db23847bb317f91a4d6c366e06');
 COMMIT;

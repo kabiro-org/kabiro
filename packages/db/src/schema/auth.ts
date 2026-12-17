@@ -1,4 +1,3 @@
-import { sql } from "drizzle-orm";
 import {
   boolean,
   foreignKey,
@@ -13,13 +12,6 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authSchema } from "./namespaces";
-
-export type AccountExternalIdentityRecord = {
-  id: string;
-  issuer: string;
-  subject: string;
-  createdAt: string;
-};
 
 export const jwks = authSchema.table("jwks", {
   id: text("id").primaryKey().notNull(),
@@ -92,23 +84,33 @@ export const authUser = authSchema.table(
     disabledAt: timestamp("disabled_at", { withTimezone: true }),
     disabledBy: uuid("disabled_by"),
     administratorSince: timestamp("administrator_since", { withTimezone: true }),
-    externalIdentities: jsonb("external_identities")
-      .$type<AccountExternalIdentityRecord[]>()
-      .default([])
-      .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table): PgTableExtraConfigValue[] => [
     unique("user_email_key").on(table.email),
-    index("user_external_identities_gin_idx")
-      .using("gin", table.externalIdentities.op("jsonb_path_ops"))
-      .where(sql`${table.externalIdentities} <> '[]'::jsonb`),
     foreignKey({
       columns: [table.disabledBy],
       foreignColumns: [table.id],
       name: "user_disabled_by_fkey",
     }),
+  ],
+);
+
+export const authExternalIdentity = authSchema.table(
+  "external_identity",
+  {
+    id: uuid("id").primaryKey().notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => authUser.id, { onDelete: "cascade" }),
+    issuer: text("issuer").notNull(),
+    subject: text("subject").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table): PgTableExtraConfigValue[] => [
+    unique("external_identity_issuer_subject_key").on(table.issuer, table.subject),
+    index("external_identity_user_idx").on(table.userId),
   ],
 );
 

@@ -122,7 +122,6 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
       user: {
         fields: {
           disabledAt: { type: "date", required: false, input: false, returned: false },
-          externalIdentities: { type: "json", required: false, input: false, returned: false },
         },
       },
     },
