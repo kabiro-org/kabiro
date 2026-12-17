@@ -20,9 +20,9 @@ import {
   createPersistentSubstrateControl,
   createSubstrateControl,
   type NativeActor,
+  type NativeSnapshot,
   type NativeTagRef,
   nativeRuntime,
-  nativeSnapshot,
   type SubstrateCall,
   type SubstrateControl,
   SubstrateRPCError,
@@ -535,32 +535,33 @@ export async function renderOwnedProjectTemplate(opts: {
   };
 }
 
-const recordedPauseSnapshot = nativeSnapshot.extend({
-  durableSnapshot: nativeSnapshot.shape.durableSnapshot.extend({
-    state: z.enum(["SNAPSHOT_STORAGE_STATE_PENDING", "SNAPSHOT_STORAGE_STATE_COMPLETED"]),
-  }),
-});
-const currentGenerationSnapshot = (actor: NativeActor) =>
+const currentGenerationSnapshot = (actor: NativeActor): NativeSnapshot | undefined =>
   actor.status.lastAssignedGeneration === undefined
     ? undefined
-    : (actor.status.snapshots ?? []).find(
+    : ((actor.status.snapshots ?? []).find(
         (s) =>
           typeof s === "object" &&
           s !== null &&
           (s as { generation?: unknown }).generation === actor.status.lastAssignedGeneration,
-      );
+      ) as NativeSnapshot | undefined);
 
 export function extractPauseSnapshot(
   actor: NativeActor,
 ): NonNullable<RuntimeActorObservation["pauseSnapshot"]> | null {
-  const parsed = recordedPauseSnapshot.safeParse(currentGenerationSnapshot(actor));
-  if (!parsed.success) return null;
-  const { uuid, generation, durableSnapshot } = parsed.data;
+  const snap = currentGenerationSnapshot(actor);
+  if (
+    !snap?.uuid ||
+    typeof snap.generation !== "number" ||
+    !snap.durableSnapshot?.object?.snapshotUri ||
+    (snap.durableSnapshot.state !== "SNAPSHOT_STORAGE_STATE_PENDING" &&
+      snap.durableSnapshot.state !== "SNAPSHOT_STORAGE_STATE_COMPLETED")
+  )
+    return null;
   return {
-    uuid,
-    generation,
-    state: durableSnapshot.state,
-    snapshotUri: durableSnapshot.object.snapshotUri,
+    uuid: snap.uuid,
+    generation: snap.generation,
+    state: snap.durableSnapshot.state,
+    snapshotUri: snap.durableSnapshot.object.snapshotUri,
   };
 }
 

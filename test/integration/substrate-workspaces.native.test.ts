@@ -8,7 +8,6 @@ import { personalWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity } from "#domain/runtime";
 import {
   createPersistentSubstrateControl,
-  nativeActor,
   nativeRuntime,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
@@ -242,7 +241,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     const liveActor = await editor("GetActor", { actor: { atespace, name: actorName } }).catch(
       () => null,
     );
-    expect(liveActor ? nativeActor.parse(liveActor) : null).toBeNull();
+    expect(liveActor).toBeNull();
   } finally {
     if (attemptID) await removeRuntimeRepository(attemptID).catch(() => {});
     await closeBackground?.();

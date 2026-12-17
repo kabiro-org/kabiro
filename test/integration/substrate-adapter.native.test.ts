@@ -8,7 +8,7 @@ import { hashConnectorToken } from "#domain/runtime";
 import {
   createPersistentSubstrateControl,
   nativeRuntime,
-  nativeSnapshot,
+  type NativeSnapshot,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
@@ -386,9 +386,10 @@ async function runNativeAdapterProof(
     });
     const [checkpoint] =
       await sql`SELECT NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-    const snapshot = nativeSnapshot
-      .extend({ actorUID: z.uuid(), templateUID: z.uuid() })
-      .parse(checkpoint?.["checkpoint"]);
+    const snapshot = checkpoint?.["checkpoint"] as NativeSnapshot & {
+      actorUID: string;
+      templateUID: string;
+    };
     expect(snapshot).toMatchObject({
       actorUID: originalUID,
       templateUID: actualTemplate.metadata.uid,
@@ -402,18 +403,18 @@ async function runNativeAdapterProof(
         mode: 0o600,
       },
     );
-    const observedSchema = z.object({
-      metadata: z.object({ uid: z.uuid() }),
-      status: z.object({
-        state: z.string(),
-        assignedNode: z.string().optional(),
-        snapshots: z.array(nativeSnapshot.extend({ locality: z.string().optional() })),
-      }),
-    });
+    type ObservedActor = {
+      metadata: { uid: string };
+      status: {
+        state: string;
+        assignedNode?: string;
+        snapshots: Array<NativeSnapshot & { locality?: string }>;
+      };
+    };
     const actorUID = originalUID;
     const detached = await pollUntil(
       async () => {
-        const observed = observedSchema.parse(await rpc("GetActor", { actor: actorRef }));
+        const observed = (await rpc("GetActor", { actor: actorRef })) as ObservedActor;
         expect(observed.metadata.uid).toBe(actorUID);
         expect(observed.status.state).toBe("ACTOR_STATE_SUSPENDED");
         const current = observed.status.snapshots.find((item) => item.uuid === snapshot.uuid);

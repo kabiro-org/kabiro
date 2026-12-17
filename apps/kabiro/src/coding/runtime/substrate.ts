@@ -9,11 +9,7 @@ import {
   runtimeConnectorTokens,
   runtimeIdentity,
 } from "#domain/runtime";
-import {
-  type NativeActor,
-  nativeActor,
-  type SubstrateCall,
-} from "#runtime-kubernetes/substrate-control";
+import type { NativeActor, SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { type CodingRuntimeShutdown, requireStoppedAgentInputsIn } from "../../agents/agent/api";
 import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import {
@@ -99,13 +95,18 @@ type AttemptRow = {
 const STAGING_CAPACITY_FAILURE =
   "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.";
 
+const isNativeActor = (value: unknown): value is NativeActor =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as NativeActor).metadata?.uid === "string" &&
+  typeof (value as NativeActor).status?.state === "string";
+
 const extractReturnedActor = (response: unknown): NativeActor | null => {
   const raw =
     response && typeof response === "object" && "actor" in response
       ? (response as { actor?: unknown }).actor
       : response;
-  const parsed = nativeActor.safeParse(raw);
-  return parsed.success ? parsed.data : null;
+  return isNativeActor(raw) ? raw : null;
 };
 
 export function createSubstrateExecution(
@@ -178,7 +179,8 @@ export function createSubstrateExecution(
   };
 
   async function remember(db: DbExecutor, value: unknown): Promise<NativeActor> {
-    const actor = nativeActor.parse(value);
+    if (!isNativeActor(value)) throw new Error("Native Actor response is invalid");
+    const actor = value;
     const [res] = await db.execute<{ id: string }>(expression`
       UPDATE kabiro.runtime_attempt
       SET actor_uid = COALESCE(actor_uid, ${actor.metadata.uid}::uuid),
@@ -453,15 +455,13 @@ export function createSubstrateExecution(
     hub.suspend(attemptID);
     const returned = alreadySuspended
       ? before
-      : nativeActor.parse(
-          (
-            (await call("SuspendActor", {
-              actor: ref,
-              options: { mode: "DURABILITY_MODE_ASYNCHRONOUS" },
-            })) as { actor?: unknown }
-          )?.actor,
+      : extractReturnedActor(
+          await call("SuspendActor", {
+            actor: ref,
+            options: { mode: "DURABILITY_MODE_ASYNCHRONOUS" },
+          }),
         );
-    if (returned.status.state !== "ACTOR_STATE_SUSPENDED")
+    if (returned?.status.state !== "ACTOR_STATE_SUSPENDED")
       throw new Error("Original native Actor is not suspended");
     hub.revoke(attemptID);
     const checkpointJson = JSON.stringify(extractPauseCheckpoint(returned));
@@ -552,9 +552,9 @@ export function createSubstrateExecution(
       }
     }
     try {
-      const parsed = nativeActor.safeParse(await getActor());
-      if (parsed.success && parsed.data.status.state === "ACTOR_STATE_CRASHED")
-        await recordCrash(db, await observeValue(db, parsed.data));
+      const current = extractReturnedActor(await getActor());
+      if (current?.status.state === "ACTOR_STATE_CRASHED")
+        await recordCrash(db, await observeValue(db, current));
     } catch {
       /* Preserve original ResumeActor error if re-observation fails. */
     }

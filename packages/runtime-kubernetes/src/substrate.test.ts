@@ -3,8 +3,6 @@ import example from "../../../test/fixtures/native-project/actor-template.json";
 import {
   closePersistentSubstrateBridges,
   createPersistentSubstrateControl,
-  nativeActor,
-  nativeSnapshot,
   SubstrateRPCError,
 } from "./substrate-control";
 import { nativeRuntimeArchitecture } from "./substrate-profile";
@@ -13,52 +11,7 @@ import {
   substrateProjectSource,
 } from "./substrate-project-template";
 
-describe("Substrate control, snapshot schemas, project template, and architecture", () => {
-  const snap = nativeSnapshot.parse({
-    uuid: crypto.randomUUID(),
-    generation: 1,
-    owner: "SNAPSHOT_OWNER_ACTOR",
-    fidelity: "SNAPSHOT_FIDELITY_MEMORY",
-    actorTemplateUid: crypto.randomUUID(),
-    sandboxRuntime: {
-      sandboxClass: "gvisor",
-      version: { schemaVersion: "v1", attributes: [{ key: "architecture", value: "amd64" }] },
-    },
-    durableSnapshot: {
-      state: "SNAPSHOT_STORAGE_STATE_COMPLETED",
-      object: { snapshotUri: "s3://owned/snapshot" },
-    },
-  });
-
-  test("native actor and snapshot schemas validate states and reject invalid fields", () => {
-    const actor = nativeActor.parse({
-      metadata: {
-        uid: crypto.randomUUID(),
-        name: "owned",
-        atespace: "owned",
-        version: "2",
-        createTime: "2026-11-25T00:00:00.000Z",
-      },
-      actorTemplate: { atespace: "owned", name: "runtime" },
-      status: { state: "ACTOR_STATE_SUSPENDED", assignedNode: "node-1", snapshots: [snap] },
-    });
-    expect(actor.status.assignedNode).toBe("node-1");
-    expect(nativeSnapshot.parse({ ...snap, fidelity: "SNAPSHOT_FIDELITY_ROOTFS" }).fidelity).toBe(
-      "SNAPSHOT_FIDELITY_ROOTFS",
-    );
-    for (const bad of [
-      { ...snap, fidelity: "UNKNOWN" },
-      {
-        ...snap,
-        durableSnapshot: { ...snap.durableSnapshot, state: "SNAPSHOT_STORAGE_STATE_PENDING" },
-      },
-      { ...snap, uuid: "not-a-uuid" },
-      { ...snap, generation: 0 },
-      { ...snap, sandboxRuntime: { ...snap.sandboxRuntime, sandboxClass: "other" } },
-    ])
-      expect(nativeSnapshot.safeParse(bad).success).toBe(false);
-  });
-
+describe("Substrate control, project template, and architecture", () => {
   test("persistent bridge enforces minimal env and multiplexes RPCs over --serve", async () => {
     let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
     let exitRes: ((code: number) => void) | undefined;

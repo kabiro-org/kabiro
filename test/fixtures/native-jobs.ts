@@ -8,7 +8,7 @@ import { type SystemContract, systemContract } from "#domain/system-contract";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import type { ProjectConfigurationReader } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import { createSubstrateIsolated } from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
-import { createSubstrateVerification } from "../../apps/kabiro/src/coding/runtime/substrate-verification";
+import { createSubstrateVerification } from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
 import type { SubstrateWorkspaceConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeInstallationFixture, nativeProjectTemplate } from "./native-project";
 import { createControlledSubstrateRpc } from "./substrate";

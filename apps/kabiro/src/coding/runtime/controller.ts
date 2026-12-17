@@ -29,7 +29,7 @@ import {
 import type { RuntimeHub } from "./hub";
 import { type IdlePreemptHandler, preemptIdleAttemptForCapacity } from "./idle";
 import { createSubstrateIsolated } from "./substrate-isolated";
-import { createSubstrateVerification } from "./substrate-verification";
+import { createSubstrateVerification } from "./substrate-isolated";
 import {
   configuredSubstrateInstallation,
   createSubstrateWorkspaces,

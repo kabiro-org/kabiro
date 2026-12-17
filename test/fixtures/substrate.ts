@@ -14,9 +14,8 @@ import {
 } from "#domain/runtime";
 import {
   type NativeActor,
-  nativeActor,
-  nativeSnapshot,
-  nativeTag,
+  type NativeSnapshot,
+  type NativeTag,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
@@ -232,15 +231,14 @@ export async function substrateFixture(
     profile: "nightly-20261109-975fb172241c",
     runtime: structuredClone(fixtureRuntime),
   };
-  const actor = (id = uid()) =>
-    nativeActor.parse({
-      metadata: mkMeta(name, id, atespace),
-      actorTemplate: { atespace, name: "runtime" },
-      workerSelector: {
-        matchLabels: config.workerSelector ?? substrateActorSelector(SECRET, attemptID),
-      },
-      status: { state: "ACTOR_STATE_SUSPENDED" },
-    });
+  const actor = (id = uid()): NativeActor => ({
+    metadata: mkMeta(name, id, atespace),
+    actorTemplate: { atespace, name: "runtime" },
+    workerSelector: {
+      matchLabels: config.workerSelector ?? substrateActorSelector(SECRET, attemptID),
+    },
+    status: { state: "ACTOR_STATE_SUSPENDED" },
+  });
   const createdActor = async () => {
     const created = actor();
     created.metadata.createTime = await dbClock(database.client);
@@ -595,16 +593,16 @@ export function createMockSubstrateStore(
       if (!src?.atespace || !src.name) return rpcErr("InvalidArgument", "sourceActor required");
       const rawSrc = bucket(src.atespace).get(`Actor:${src.name}`);
       if (!rawSrc) rpcErr("NotFound", "source actor not found");
-      const tUid = tplUid(nativeActor.parse(rawSrc).actorTemplate);
+      const tUid = tplUid((rawSrc as NativeActor).actorTemplate);
       creates.set(kind, (creates.get(kind) ?? 0) + 1);
-      const value = nativeTag.parse({
+      const value: NativeTag = {
         ...spec,
-        metadata: stampMeta(spec["metadata"], await now()),
+        metadata: stampMeta(spec["metadata"], await now()) as NativeTag["metadata"],
         status: {
           ...(tUid && { actorTemplateUid: tUid }),
           snapshot: { durableSnapshot: { state: COMPLETED } },
         },
-      });
+      };
       setObj(objects, kind, objectName, key, value);
       return structuredClone(value);
     }
@@ -615,7 +613,7 @@ export function createMockSubstrateStore(
     if (srcTag) {
       const rawTag = bucket(srcTag.atespace ?? "").get(`Tag:${srcTag.name ?? ""}`);
       if (!rawTag) rpcErr("NotFound", "source tag not found");
-      const parsed = nativeTag.parse(rawTag);
+      const parsed = rawTag as NativeTag;
       if (parsed.status?.snapshot?.durableSnapshot?.state !== COMPLETED)
         rpcErr("FailedPrecondition", "source tag snapshot is not completed");
       const tUid = tplUid(
@@ -657,7 +655,7 @@ export function createMockSubstrateStore(
     if (method === "ResumeActor" || method === "SuspendActor") {
       const raw = objects.get(t.key);
       if (!raw) rpcErr("NotFound", `actor ${t.objectName} absent`);
-      const actor = nativeActor.parse(raw);
+      const actor = structuredClone(raw) as NativeActor;
       if (method === "ResumeActor" && opts.onResume) {
         const handled = await opts.onResume(actor, (next) =>
           setObj(objects, "Actor", t.objectName, t.key, next),
@@ -675,7 +673,7 @@ export function createMockSubstrateStore(
       }
       const generation = (actor.status.lastAssignedGeneration ?? 0) + 1;
       const snapUID = uid();
-      const snapshot = nativeSnapshot.parse({
+      const snapshot: NativeSnapshot = {
         uuid: snapUID,
         generation,
         owner: "SNAPSHOT_OWNER_ACTOR",
@@ -688,7 +686,7 @@ export function createMockSubstrateStore(
             snapshotUri: `s3://owned/atespaces/${t.space}/actors/${actor.metadata.uid}/snapshots/${snapUID}`,
           },
         },
-      });
+      };
       actor.status = {
         state: "ACTOR_STATE_SUSPENDED",
         lastAssignedGeneration: generation,

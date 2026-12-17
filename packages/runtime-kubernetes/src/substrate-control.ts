@@ -220,13 +220,6 @@ export function createPersistentSubstrateControl(
   return (method, request) => persistentBridgeFor(bridge).call(connection, method, request);
 }
 
-const nativeMetadata = z.object({
-  name: z.string(),
-  atespace: z.string().optional(),
-  uid: z.uuid(),
-  version: z.string().regex(/^[1-9][0-9]*$/),
-  createTime: z.iso.datetime(),
-});
 export const nativeRuntime = z.object({
   sandboxClass: z.enum(["gvisor", "microvm"]),
   version: z.object({
@@ -234,64 +227,68 @@ export const nativeRuntime = z.object({
     attributes: z.array(z.object({ key: z.string(), value: z.string() })).min(1),
   }),
 });
-export const nativeSnapshot = z.object({
-  uuid: z.uuid(),
-  generation: z.number().int().positive(),
-  owner: z.literal("SNAPSHOT_OWNER_ACTOR"),
-  fidelity: z.enum(["SNAPSHOT_FIDELITY_ROOTFS", "SNAPSHOT_FIDELITY_MEMORY"]),
-  actorTemplateUid: z.uuid(),
-  sandboxRuntime: nativeRuntime,
-  durableSnapshot: z.object({
-    state: z.literal("SNAPSHOT_STORAGE_STATE_COMPLETED"),
-    object: z.object({ snapshotUri: z.string().min(1) }),
-  }),
-});
-export const nativeActor = z.object({
-  metadata: nativeMetadata,
-  actorTemplate: z.object({ atespace: z.string(), name: z.string() }),
-  workerSelector: z.object({ matchLabels: z.record(z.string(), z.string()) }).optional(),
-  sourceTag: z.unknown().optional(),
-  status: z.object({
-    state: z.string(),
+
+type NativeMetadata = {
+  name: string;
+  atespace?: string | undefined;
+  uid: string;
+  version: string;
+  createTime: string;
+};
+
+export type NativeSnapshot = {
+  uuid: string;
+  generation: number;
+  owner: "SNAPSHOT_OWNER_ACTOR";
+  fidelity: "SNAPSHOT_FIDELITY_ROOTFS" | "SNAPSHOT_FIDELITY_MEMORY";
+  actorTemplateUid: string;
+  sandboxRuntime: NativeRuntime;
+  durableSnapshot: {
+    state: "SNAPSHOT_STORAGE_STATE_PENDING" | "SNAPSHOT_STORAGE_STATE_COMPLETED";
+    object: { snapshotUri: string };
+  };
+};
+
+export type NativeActor = {
+  metadata: NativeMetadata;
+  actorTemplate: { atespace: string; name: string };
+  workerSelector?: { matchLabels: Record<string, string> } | undefined;
+  sourceTag?: unknown;
+  status: {
+    state: string;
     // A suspended Actor can release its worker assignment while its checkpoint
     // remains attached to this node. Absence of the assignment is not detach.
-    assignedNode: z.string().min(1).optional(),
-    crash: z
-      .object({ message: z.string().max(4096), crashTime: z.iso.datetime().optional() })
-      .optional(),
-    lastAssignedGeneration: z.number().int().nonnegative().optional(),
-    snapshots: z.array(z.unknown()).optional(),
-    workerAssignment: z.object({ sandboxRuntime: nativeRuntime }).loose().optional(),
-  }),
-});
-export type NativeActor = z.infer<typeof nativeActor>;
+    assignedNode?: string | undefined;
+    crash?: { message: string; crashTime?: string | undefined } | undefined;
+    lastAssignedGeneration?: number | undefined;
+    snapshots?: unknown[] | undefined;
+    workerAssignment?: { sandboxRuntime: NativeRuntime; [key: string]: unknown } | undefined;
+  };
+};
 
-const nativeTagRef = z.strictObject({
-  atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-});
-export type NativeTagRef = z.infer<typeof nativeTagRef>;
+export type NativeTagRef = {
+  atespace: string;
+  name: string;
+};
 
-export const nativeTag = z
-  .object({
-    metadata: nativeMetadata,
-    scope: z.enum(["TAG_SCOPE_ATESPACE", "TAG_SCOPE_PUBLISHED"]).optional(),
-    sourceActor: nativeTagRef.optional(),
-    status: z
-      .object({
-        actorTemplateUid: z.string().optional(),
-        snapshot: z
-          .object({
-            durableSnapshot: z.object({ state: z.string().optional() }).loose().optional(),
-          })
-          .loose()
-          .optional(),
-      })
-      .loose()
-      .optional(),
-  })
-  .loose();
-type NativeTag = z.infer<typeof nativeTag>;
+export type NativeTag = {
+  metadata: NativeMetadata;
+  scope?: "TAG_SCOPE_ATESPACE" | "TAG_SCOPE_PUBLISHED" | undefined;
+  sourceActor?: NativeTagRef | undefined;
+  status?:
+    | {
+        actorTemplateUid?: string | undefined;
+        snapshot?:
+          | {
+              durableSnapshot?: { state?: string | undefined; [key: string]: unknown } | undefined;
+              [key: string]: unknown;
+            }
+          | undefined;
+        [key: string]: unknown;
+      }
+    | undefined;
+  [key: string]: unknown;
+};
 
 type CreateTagRequest = {
   tag: {

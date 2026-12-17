@@ -6,7 +6,6 @@ import { hashConnectorToken, runtimeConnectorTokens, runtimeIdentity } from "#do
 import { parseSystemContract } from "#domain/system-contract";
 import {
   type NativeActor,
-  nativeActor,
   type SubstrateCall,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
@@ -284,7 +283,7 @@ test(
         state: "failed",
         failure: expect.stringContaining("capacity"),
       });
-      const actor = nativeActor.parse(owned.objects(attemptID).get("Actor"));
+      const actor = owned.objects(attemptID).get("Actor") as NativeActor;
       expect(await runtime.ensureStaging(owned.f.projectID, owned.f.userID)).toMatchObject({
         id: attemptID,
         state: "failed",
@@ -341,7 +340,7 @@ test.each(["admitted", "stopped"] as const)(
       let authorization: Promise<boolean> | undefined;
       try {
         await held.reached;
-        originalActor = nativeActor.parse(owned.objects(attemptID).get("Actor"));
+        originalActor = owned.objects(attemptID).get("Actor") as NativeActor;
         const request = parentConnectReq(attemptID, originalActor.metadata.uid);
         expect(f.hub.authorize(request, hashConnectorToken)).not.toBeNull();
         if (scenario === "stopped") {
@@ -386,14 +385,14 @@ test(
       owned.config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
       owned.config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
       expect((await owned.controller().get(attemptID))?.native?.actorUID).toBe(
-        nativeActor.parse(owned.objects(attemptID).get("Actor")).metadata.uid,
+        (owned.objects(attemptID).get("Actor") as NativeActor).metadata.uid,
       );
       const otherMemberID = await seedDeveloper(sql, f.projectID, f.userID, {
         name: "member-2",
         role: "product-contributor",
       });
       const nonMemberID = await seedUser(sql, { name: "outsider" });
-      const stagingActor = nativeActor.parse(owned.objects(attemptID).get("Actor"));
+      const stagingActor = structuredClone(owned.objects(attemptID).get("Actor")) as NativeActor;
       stagingActor.status.state = "ACTOR_STATE_SUSPENDED";
       owned.objects(attemptID).set("Actor", stagingActor);
       await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${attemptID}`;
