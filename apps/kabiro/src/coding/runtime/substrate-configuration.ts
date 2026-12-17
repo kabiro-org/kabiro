@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
-import { agentTurn, project, type RuntimeActorObservation } from "#db/schema";
+import type { createDatabase, DatabaseTransaction } from "#db/client";
+import type { RuntimeActorObservation } from "#db/schema";
 import {
   runtimeIdentity,
   runtimeProjectEntryTokenV2,
@@ -199,10 +198,7 @@ export function applyProjectExecutionPolicy(
   const egressHosts = [...new Set([...base.egressHosts, ...policy.egressHosts])];
   let resources = base.resources;
   if (options.applyTier) {
-    const kind = options.kind ?? "workspace";
-    // Always honor the selected computeTier as the single source of truth so
-    // installation defaults never silently inflate small-tier workspaces.
-    const tierBase = computeTierResources(policy.computeTier, kind);
+    const tierBase = computeTierResources(policy.computeTier, options.kind ?? "workspace");
     resources = tierBase;
     if (options.oomStepFrom) {
       const tc = tierOomCeiling(policy.computeTier);
@@ -401,9 +397,8 @@ async function createIdempotent(call: SubstrateCall, method: string, request: un
 
 const ensuredAtespaces = new Set<string>();
 const ensuredTemplates = new Set<string>();
-const MAX_ENSURED_CACHE = 512;
 const rememberEnsured = (cache: Set<string>, key: string) => {
-  if (cache.size >= MAX_ENSURED_CACHE) {
+  if (cache.size >= 512) {
     const oldest = cache.values().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
@@ -419,7 +414,6 @@ export async function ensureSubstrateResources(input: {
   projectID?: string;
 }): Promise<void> {
   const { atespace, editorPrincipal, template } = input;
-  // Memoize only for real persistent Substrate connections (tests pass mock functions).
   const cacheable =
     persistentControlCache.size > 0 && [...persistentControlCache.values()].includes(input.editor);
   const atespaceKey = `${atespace}\0${editorPrincipal}`;
@@ -483,10 +477,9 @@ export async function readProjectEnvironmentIn(
   projectID: string,
   environmentName: "development" | "main-preview",
 ) {
-  const [row] = await drizzleTransaction(sql)
-    .select({ environments: project.environments })
-    .from(project)
-    .where(eq(project.id, projectID));
+  const [row] = await sql<
+    { environments: Record<string, { version: number; secretKey?: string | null }> | null }[]
+  >`SELECT environments FROM kabiro.project WHERE id=${projectID}`;
   const env = row?.environments?.[environmentName];
   return env ? { version: Number(env.version), secretKey: env.secretKey ?? null } : undefined;
 }
@@ -608,17 +601,41 @@ export function toRuntimeActorObservation(actor: NativeActor): RuntimeActorObser
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
 
+const requireRow = <T>(rows: T[], code: "forbidden" | "conflict" | "not-found", msg: string): T => {
+  if (!rows[0]) throw new CommandError(code, msg);
+  return rows[0];
+};
+const latestAttempt = (sql: Tx, by: "workspace" | "owner") =>
+  by === "workspace"
+    ? sql`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=w.id AND n.generation>a.generation)`
+    : sql`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.generation>a.generation AND ((a.workspace_id IS NOT NULL AND n.workspace_id=a.workspace_id) OR (a.isolated_owner_id IS NOT NULL AND n.isolated_owner_id=a.isolated_owner_id)))`;
+const NULL_RUNNER = (sql: Tx) =>
+  sql`NULL::text AS "runnerUUID", NULL::text AS "runnerToken", NULL::text AS "jobHandle", NULL::text AS version`;
+
+async function queryProjectScope<T extends Record<string, unknown>>(
+  sql: Tx,
+  projectID: string,
+  userID: string,
+  devOnly: boolean,
+  body: ReturnType<Tx>,
+  conflict: string,
+): Promise<T & { projectID: string; changeID: null }> {
+  await (devOnly ? projectDevelopmentAuthorityIn : projectAuthorityIn)(sql, userID, projectID);
+  const rows = await sql<
+    T[]
+  >`SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", ${body}`;
+  return { ...requireRow(rows, "conflict", conflict), projectID, changeID: null };
+}
+
 export async function runtimePrincipalIn(sql: Tx, attemptID: string, retained = false) {
   const [row] = await sql<{ userID: string | null }[]>`
     SELECT COALESCE(CASE WHEN w.kind='personal' THEN w.owner_user_id END,
-      (SELECT turn.created_by FROM kabiro.agent_turn turn WHERE turn.change_id=c.id AND turn.state IN ('pending','dispatching','running') ORDER BY turn.created_at DESC LIMIT 1),
+      (SELECT turn.created_by FROM kabiro.agent_turn turn WHERE turn.change_id=c.id AND turn.state IN ${sql(LIVE_TURN_STATES)} ORDER BY turn.created_at DESC LIMIT 1),
       a.created_by, c.created_by) AS "userID"
-    FROM kabiro.runtime_attempt a
-    JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
+    FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
     LEFT JOIN kabiro.change c ON c.id=w.change_id AND c.runtime_attempt_id=a.id
-    WHERE a.id=${attemptID}
-      AND (a.state IN ('starting','ready') OR (${retained} AND a.state='failed' AND w.kind='personal' AND a.actor_uid IS NOT NULL))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=w.id AND n.generation>a.generation)`;
+    WHERE a.id=${attemptID} AND (a.state IN ('starting','ready') OR (${retained} AND a.state='failed' AND w.kind='personal' AND a.actor_uid IS NOT NULL))
+      AND ${latestAttempt(sql, "workspace")}`;
   if (!row?.userID)
     throw new CommandError("forbidden", "Current native execution principal is unavailable");
   return row.userID;
@@ -630,9 +647,8 @@ export async function retainedSourceIn(sql: Tx, workspaceID: string, attemptID: 
     JOIN kabiro.development_workspace w ON w.id=a.workspace_id AND w.project_id=a.project_id
     LEFT JOIN kabiro.change c ON c.id=w.change_id LEFT JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL
     WHERE w.id=${workspaceID} AND a.id=${attemptID} AND a.ready_at IS NOT NULL AND a.actor_uid IS NOT NULL AND a.deleted_at IS NULL
-      AND a.state IN ('paused','starting','ready')
-      AND (w.kind='personal' OR (t.id IS NOT NULL AND (c.cancel_requested_at IS NULL OR c.state='delivered')))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=w.id AND n.generation>a.generation)`;
+      AND a.state IN ('paused','starting','ready') AND (w.kind='personal' OR (t.id IS NOT NULL AND (c.cancel_requested_at IS NULL OR c.state='delivered')))
+      AND ${latestAttempt(sql, "workspace")}`;
   return source ?? null;
 }
 
@@ -641,15 +657,11 @@ export async function isolatedPrincipalIn(
   id: string,
   kinds: readonly ("verification" | "staging" | "publication" | "learning")[],
 ) {
-  const [a] = await sql<{ userID: string }[]>`
+  const rows = await sql<{ userID: string }[]>`
     SELECT created_by AS "userID" FROM kabiro.runtime_attempt
     WHERE id=${id} AND isolated_kind IN ${sql(kinds)} AND workspace_id IS NULL AND state IN ('starting','ready')`;
-  if (!a)
-    throw new CommandError(
-      "forbidden",
-      "Current native isolated execution principal is unavailable",
-    );
-  return a.userID;
+  return requireRow(rows, "forbidden", "Current native isolated execution principal is unavailable")
+    .userID;
 }
 
 export async function substrateWorkspaceGrantIn(
@@ -660,11 +672,15 @@ export async function substrateWorkspaceGrantIn(
   newExecution = false,
   sourceOnly = false,
 ) {
-  const [ws] = await sql<
-    { projectID: string; kind: string; ownerID: string | null; changeID: string | null }[]
-  >`SELECT project_id AS "projectID", kind, owner_user_id AS "ownerID", change_id AS "changeID"
-    FROM kabiro.development_workspace WHERE id=${workspaceID}`;
-  if (!ws) throw new CommandError("forbidden", "Current native Workspace grant required");
+  const ws = requireRow(
+    await sql<
+      { projectID: string; kind: string; ownerID: string | null; changeID: string | null }[]
+    >`
+      SELECT project_id AS "projectID", kind, owner_user_id AS "ownerID", change_id AS "changeID"
+      FROM kabiro.development_workspace WHERE id=${workspaceID}`,
+    "forbidden",
+    "Current native Workspace grant required",
+  );
   if (ws.kind === "personal") {
     await workspaceWriteAuthorityIn(sql, workspaceID, userID);
     return ws;
@@ -676,44 +692,33 @@ export async function substrateWorkspaceGrantIn(
     await workspaceAuthorityIn(sql, workspaceID, userID);
     return ws;
   }
-  const [activeTurn] = await drizzleTransaction(sql)
-    .select({
-      row: agentTurn,
-      leaseLive: expression<boolean>`${agentTurn.ownerToken} IS NOT NULL AND ${agentTurn.ownerExpiresAt} > clock_timestamp()`,
-    })
-    .from(agentTurn)
-    .where(and(eq(agentTurn.changeId, ws.changeID), inArray(agentTurn.state, LIVE_TURN_STATES)))
-    .orderBy(desc(agentTurn.createdAt))
-    .limit(1);
-  if (activeTurn) {
+  const [turn] = await sql<{ createdBy: string; leaseLive: boolean }[]>`
+    SELECT created_by AS "createdBy", (owner_token IS NOT NULL AND owner_expires_at > clock_timestamp()) AS "leaseLive"
+    FROM kabiro.agent_turn WHERE change_id=${ws.changeID} AND state IN ${sql(LIVE_TURN_STATES)} ORDER BY created_at DESC LIMIT 1`;
+  if (turn) {
     await projectAuthorityIn(sql, userID, ws.projectID);
-    if (activeTurn.row.createdBy !== userID || (newExecution && !activeTurn.leaseLive))
+    if (turn.createdBy !== userID || (newExecution && !turn.leaseLive))
       throw new CommandError("forbidden", "Ticket execution requires its current admitted turn");
     return ws;
   }
   const [integration] = await sql<{ id: string }[]>`
     SELECT c.id FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id AND p.delivery_queue_change_id=c.id
     WHERE c.id=${ws.changeID} AND c.state='active' AND c.cancel_requested_at IS NULL AND c.created_by=${userID} AND c.session_state='committed'`;
-  if (integration) {
-    await projectAuthorityIn(sql, userID, ws.projectID);
-    return ws;
-  }
-  await workspaceWriteAuthorityIn(sql, workspaceID, userID);
+  await (integration
+    ? projectAuthorityIn(sql, userID, ws.projectID)
+    : workspaceWriteAuthorityIn(sql, workspaceID, userID));
   return ws;
 }
 
 export async function substrateWorkspaceRevisionIn(sql: SubstrateSQL, workspaceID: string) {
-  const [ws] = await sql<{ revision: string }[]>`
+  const rows = await sql<{ revision: string }[]>`
     SELECT COALESCE(c.head_sha, c.base_sha, w.source_revision) AS revision
     FROM kabiro.development_workspace w LEFT JOIN kabiro.change c ON c.id=w.change_id WHERE w.id=${workspaceID}`;
-  if (!ws) throw new CommandError("not-found", "Native Workspace not found");
-  return ws.revision;
+  return requireRow(rows, "not-found", "Native Workspace not found").revision;
 }
 
-type IsolatedScope = {
-  revision: string;
-  repository: string;
-  actorTemplatePath: string;
+type ScopeBase = { revision: string; repository: string; actorTemplatePath: string };
+type IsolatedScope = ScopeBase & {
   runnerUUID: string | null;
   runnerToken: string | null;
   jobHandle: string | null;
@@ -727,116 +732,87 @@ export async function substrateIsolatedAuthorityIn(
   userID: string,
   attemptID: string,
 ): Promise<IsolatedScope & { projectID: string; changeID: null }> {
-  if (owner.isolatedKind === "learning") {
-    if (owner.promotionID) throw new CommandError("conflict", "Learning owner is invalid");
-    await projectDevelopmentAuthorityIn(sql, userID, projectID);
-    const [scope] = await sql<IsolatedScope[]>`
-      SELECT r.commit_sha AS revision, p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-        NULL::text AS "runnerUUID", NULL::text AS "runnerToken", NULL::text AS "jobHandle", NULL::text AS version
-      FROM kabiro.learning_review r JOIN kabiro.project p ON p.id=r.project_id
-      WHERE r.id=${owner.isolatedID} AND r.project_id=${projectID} AND r.state='running'
-        AND r.commit_sha IS NOT NULL AND r.owner_expires_at > clock_timestamp()`;
-    if (!scope) throw new CommandError("conflict", "Active learning review authority is required");
-    return { ...scope, projectID, changeID: null };
-  }
-  if (owner.isolatedKind === "publication") {
-    if (owner.promotionID) throw new CommandError("conflict", "Publication owner is invalid");
-    await projectDevelopmentAuthorityIn(sql, userID, projectID);
-    const [scope] = await sql<IsolatedScope[]>`
-      SELECT r.commit_sha AS revision, p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-        r.attempt->>'runnerUuid' AS "runnerUUID", r.attempt->>'runnerToken' AS "runnerToken", r.attempt->>'jobHandle' AS "jobHandle", r.version
-      FROM kabiro.project_release r JOIN kabiro.project p ON p.id=r.project_id
-      WHERE (r.id=${owner.isolatedID} OR r.attempt->>'id'=${owner.isolatedID}) AND r.attempt IS NOT NULL
-        AND r.project_id=${projectID} AND r.created_by=${userID} AND r.state='running' AND r.attempt->>'state'='running'
-        AND (r.attempt->>'runId') IS NOT NULL AND (r.attempt->>'runnerUuid') IS NOT NULL
-        AND (r.attempt->>'runnerToken') IS NOT NULL AND (r.attempt->>'jobHandle') IS NOT NULL
-        AND ((r.attempt->>'runtimeAttemptId') IS NULL OR r.attempt->>'runtimeAttemptId'=${attemptID})`;
-    if (!scope)
-      throw new CommandError("conflict", "Current exact native publication job is required");
-    return { ...scope, projectID, changeID: null };
-  }
-  await projectAuthorityIn(sql, userID, projectID);
-  if (owner.promotionID) {
-    const [scope] = await sql<IsolatedScope[]>`
-      SELECT c.staging_promotion->>'commitSha' AS revision, p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-        NULL::text AS "runnerUUID", NULL::text AS "runnerToken", NULL::text AS "jobHandle", NULL::text AS version
-      FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL JOIN kabiro.project p ON p.id=c.project_id
-      WHERE c.project_id=${projectID} AND c.staging_promotion->>'id'=${owner.promotionID}
-        AND c.meta->'merge'->>'state'='succeeded' AND c.meta->'merge'->>'commitSha'=c.staging_promotion->>'commitSha'
-        AND (((c.staging_promotion->>'state') IN ('pending','starting') AND c.state='delivering' AND c.cancel_requested_at IS NULL)
-          OR (c.staging_promotion->>'state'='succeeded' AND c.state='delivered' AND p.staging_preview->>'runtimeAttemptId'=${attemptID}))
-        AND ((${owner.isolatedID === owner.promotionID} AND (c.staging_promotion->>'replacementRuntimeAttemptId') IS NULL) OR c.staging_promotion->>'replacementRuntimeAttemptId'=${attemptID})`;
-    if (!scope)
-      throw new CommandError(
-        "conflict",
-        "Current approved exact-commit native promotion is required",
-      );
-    return { ...scope, projectID, changeID: null };
-  }
-  if (owner.isolatedID !== substrateStagingOwner(projectID))
+  const devOnly = owner.isolatedKind !== "staging";
+  if (devOnly && owner.promotionID)
+    throw new CommandError(
+      "conflict",
+      `${owner.isolatedKind === "learning" ? "Learning" : "Publication"} owner is invalid`,
+    );
+  if (!devOnly && !owner.promotionID && owner.isolatedID !== substrateStagingOwner(projectID))
     throw new CommandError("conflict", "Initial Staging execution identity is invalid");
-  const [scope] = await sql<IsolatedScope[]>`
-    SELECT p.staging_preview->>'revision' AS revision, p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-      NULL::text AS "runnerUUID", NULL::text AS "runnerToken", NULL::text AS "jobHandle", NULL::text AS version
-    FROM kabiro.project p WHERE p.id=${projectID} AND p.staging_preview IS NOT NULL
-      AND ((p.staging_preview->>'runtimeAttemptId') IS NULL OR (p.staging_preview->>'runtimeAttemptId')=${attemptID}
-        OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt pred WHERE pred.id=(p.staging_preview->>'runtimeAttemptId')::uuid AND pred.state='stopped'))`;
-  if (!scope)
-    throw new CommandError("conflict", "Current native Staging Preview intent is required");
-  return { ...scope, projectID, changeID: null };
+  const [body, conflict]: [ReturnType<Tx>, string] =
+    owner.isolatedKind === "learning"
+      ? [
+          sql`r.commit_sha AS revision, ${NULL_RUNNER(sql)} FROM kabiro.learning_review r JOIN kabiro.project p ON p.id=r.project_id
+            WHERE r.id=${owner.isolatedID} AND r.project_id=${projectID} AND r.state='running' AND r.commit_sha IS NOT NULL AND r.owner_expires_at > clock_timestamp()`,
+          "Active learning review authority is required",
+        ]
+      : owner.isolatedKind === "publication"
+        ? [
+            sql`r.commit_sha AS revision, r.attempt->>'runnerUuid' AS "runnerUUID", r.attempt->>'runnerToken' AS "runnerToken", r.attempt->>'jobHandle' AS "jobHandle", r.version
+              FROM kabiro.project_release r JOIN kabiro.project p ON p.id=r.project_id
+              WHERE (r.id=${owner.isolatedID} OR r.attempt->>'id'=${owner.isolatedID}) AND r.attempt IS NOT NULL AND r.project_id=${projectID} AND r.created_by=${userID}
+                AND r.state='running' AND r.attempt->>'state'='running' AND (r.attempt->>'runId') IS NOT NULL AND (r.attempt->>'runnerUuid') IS NOT NULL
+                AND (r.attempt->>'runnerToken') IS NOT NULL AND (r.attempt->>'jobHandle') IS NOT NULL AND ((r.attempt->>'runtimeAttemptId') IS NULL OR r.attempt->>'runtimeAttemptId'=${attemptID})`,
+            "Current exact native publication job is required",
+          ]
+        : owner.promotionID
+          ? [
+              sql`c.staging_promotion->>'commitSha' AS revision, ${NULL_RUNNER(sql)}
+                FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL JOIN kabiro.project p ON p.id=c.project_id
+                WHERE c.project_id=${projectID} AND c.staging_promotion->>'id'=${owner.promotionID} AND c.meta->'merge'->>'state'='succeeded' AND c.meta->'merge'->>'commitSha'=c.staging_promotion->>'commitSha'
+                  AND (((c.staging_promotion->>'state') IN ('pending','starting') AND c.state='delivering' AND c.cancel_requested_at IS NULL) OR (c.staging_promotion->>'state'='succeeded' AND c.state='delivered' AND p.staging_preview->>'runtimeAttemptId'=${attemptID}))
+                  AND ((${owner.isolatedID === owner.promotionID} AND (c.staging_promotion->>'replacementRuntimeAttemptId') IS NULL) OR c.staging_promotion->>'replacementRuntimeAttemptId'=${attemptID})`,
+              "Current approved exact-commit native promotion is required",
+            ]
+          : [
+              sql`p.staging_preview->>'revision' AS revision, ${NULL_RUNNER(sql)} FROM kabiro.project p
+                WHERE p.id=${projectID} AND p.staging_preview IS NOT NULL AND ((p.staging_preview->>'runtimeAttemptId') IS NULL OR (p.staging_preview->>'runtimeAttemptId')=${attemptID}
+                  OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt pred WHERE pred.id=(p.staging_preview->>'runtimeAttemptId')::uuid AND pred.state='stopped'))`,
+              "Current native Staging Preview intent is required",
+            ];
+  return queryProjectScope<IsolatedScope>(sql, projectID, userID, devOnly, body, conflict);
 }
 
-export async function substrateVerificationAuthorityIn(
+export const substrateVerificationAuthorityIn = (
   sql: Tx,
   projectID: string,
   verificationID: string,
   userID: string,
   attemptID?: string,
-) {
-  await projectAuthorityIn(sql, userID, projectID);
-  const [row] = await sql<
-    {
-      revision: string;
-      repository: string;
-      actorTemplatePath: string;
+) =>
+  queryProjectScope<
+    ScopeBase & {
       attemptID: string | null;
       runnerUUID: string;
       runnerToken: string;
       jobHandle: string;
-    }[]
-  >`
-    SELECT v.commit_sha AS revision, p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath",
-      v.runtime_attempt_id AS "attemptID", v.meta->>'runnerUuid' AS "runnerUUID", v.meta->>'runnerToken' AS "runnerToken", v.meta->>'runnerJobHandle' AS "jobHandle"
-    FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL
-    JOIN kabiro.project p ON p.id=c.project_id JOIN kabiro.verification v ON v.change_id=c.id AND v.id=${verificationID}
-    WHERE c.project_id=${projectID} AND c.state='active' AND c.cancel_requested_at IS NULL
-      AND c.session_state IS DISTINCT FROM 'stopped'
-      AND v.created_by=${userID} AND v.state IN ('pending','runner-starting','running') AND v.action_run_id IS NOT NULL
-      AND (v.meta->>'runnerUuid') IS NOT NULL AND (v.meta->>'runnerToken') IS NOT NULL AND (v.meta->>'runnerJobHandle') IS NOT NULL
-      AND (${attemptID ? sql`(v.runtime_attempt_id IS NULL OR v.runtime_attempt_id=${attemptID})` : sql`v.runtime_attempt_id IS NULL`})`;
-  if (!row)
-    throw new CommandError("conflict", "Current exact native Verification authority is required");
-  return { ...row, projectID, changeID: null };
-}
+    }
+  >(
+    sql,
+    projectID,
+    userID,
+    false,
+    sql`v.commit_sha AS revision, v.runtime_attempt_id AS "attemptID", v.meta->>'runnerUuid' AS "runnerUUID", v.meta->>'runnerToken' AS "runnerToken", v.meta->>'runnerJobHandle' AS "jobHandle"
+      FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL JOIN kabiro.project p ON p.id=c.project_id JOIN kabiro.verification v ON v.change_id=c.id AND v.id=${verificationID}
+      WHERE c.project_id=${projectID} AND c.state='active' AND c.cancel_requested_at IS NULL AND c.session_state IS DISTINCT FROM 'stopped'
+        AND v.created_by=${userID} AND v.state IN ('pending','runner-starting','running') AND v.action_run_id IS NOT NULL
+        AND (v.meta->>'runnerUuid') IS NOT NULL AND (v.meta->>'runnerToken') IS NOT NULL AND (v.meta->>'runnerJobHandle') IS NOT NULL
+        AND (${attemptID ? sql`(v.runtime_attempt_id IS NULL OR v.runtime_attempt_id=${attemptID})` : sql`v.runtime_attempt_id IS NULL`})`,
+    "Current exact native Verification authority is required",
+  );
 
 export async function authorizeRuntimeSourceIn(
   _database: SubstrateDatabase,
   sql: Tx,
   attemptID: string,
 ): Promise<string> {
-  const [a] = await sql<{ repository: string }[]>`
-    SELECT p.repository_url AS repository FROM kabiro.runtime_attempt a
-    JOIN kabiro.project p ON p.id=a.project_id
+  const rows = await sql<{ repository: string }[]>`
+    SELECT p.repository_url AS repository FROM kabiro.runtime_attempt a JOIN kabiro.project p ON p.id=a.project_id
     LEFT JOIN kabiro.change c ON c.id=a.change_id LEFT JOIN kabiro.ticket t ON t.id=c.ticket_id
-    WHERE a.id=${attemptID} AND a.provision_intent IS NOT NULL AND a.actor_uid IS NOT NULL
-      AND a.state IN ('starting','ready') AND a.deleted_at IS NULL AND a.ready_at IS NULL
-      AND (a.change_id IS NULL OR (c.id IS NOT NULL AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n
-        WHERE n.generation>a.generation
-          AND ((a.workspace_id IS NOT NULL AND n.workspace_id=a.workspace_id)
-            OR (a.isolated_owner_id IS NOT NULL AND n.isolated_owner_id=a.isolated_owner_id)))`;
-  if (!a) throw new CommandError("forbidden", "Current native Source grant required");
-  return a.repository;
+    WHERE a.id=${attemptID} AND a.provision_intent IS NOT NULL AND a.actor_uid IS NOT NULL AND a.state IN ('starting','ready') AND a.deleted_at IS NULL AND a.ready_at IS NULL
+      AND (a.change_id IS NULL OR (c.id IS NOT NULL AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL)) AND ${latestAttempt(sql, "owner")}`;
+  return requireRow(rows, "forbidden", "Current native Source grant required").repository;
 }
 
 export async function bindStagingPromotionAttemptIn(

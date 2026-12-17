@@ -1,34 +1,14 @@
 import { createHash } from "node:crypto";
-import {
-  and,
-  eq,
-  exists,
-  sql as expression,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  notExists,
-  or,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
-import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
+import type { createDatabase, DatabaseTransaction } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import {
-  candidateReview,
-  change,
-  installationSetting,
-  reviewFeedback,
-  reviewMedia,
-  runtimeAttempt,
-} from "#db/schema";
 import type { ReviewCue } from "#domain/review";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { reviewChangeIn } from "./controller";
 
+type SQL = ReturnType<typeof createDatabase>["client"] | DatabaseTransaction;
 export const maximumRecordingBytes = 96 * 1024 * 1024;
 const stillContextInput = z.discriminatedUnion("source", [
   z.strictObject({
@@ -43,8 +23,17 @@ const stillContextInput = z.discriminatedUnion("source", [
   }),
 ]);
 type StillInput = z.output<typeof stillContextInput>;
+type StillRow = {
+  changeID: string;
+  author: string | null;
+  kind: string;
+  context: Record<string, unknown>;
+  sha: string | null;
+  state: string;
+};
 
 const mediaContentType = (kind: string) => (kind === "still" ? "image/jpeg" : "video/webm");
+const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 
 // Parse JPEG dimensions without trusting the browser's supplied MIME or size.
 export function jpegDimensions(data: Uint8Array) {
@@ -66,33 +55,6 @@ export function jpegDimensions(data: Uint8Array) {
   return null;
 }
 
-function assertMatchingPreviousStill(
-  previous: {
-    changeID: string;
-    author: string | null;
-    kind: string;
-    context: Record<string, unknown>;
-    sha: string | null;
-    state: string;
-  },
-  changeID: string,
-  userID: string,
-  sha: string,
-  input: StillInput,
-): string | undefined {
-  if (
-    previous.changeID !== changeID ||
-    previous.author !== userID ||
-    previous.kind !== "still" ||
-    previous.sha !== sha ||
-    Object.entries(input).some(([k, v]) => previous.context?.[k] !== v)
-  )
-    throw new CommandError("conflict", "Frame upload identity changed input");
-  if (!["intended", "complete"].includes(previous.state))
-    throw new CommandError("conflict", "This unused frame expired. Capture a frame again.");
-  return typeof previous.context["page"] === "string" ? previous.context["page"] : undefined;
-}
-
 function assertPublishableMediaIntent(
   intent: { state: string; sha: string | null } | undefined,
   sha: string,
@@ -106,61 +68,54 @@ function assertPublishableMediaIntent(
 }
 
 async function resolveStillOrigin(
-  db: ReturnType<typeof createDatabase>["db"],
+  sql: SQL,
   changeID: string,
   input: StillInput,
 ): Promise<{ commitSHA: string | undefined; attemptID: string | null; page: string | undefined }> {
   if (input.source === "preview") {
-    const [attempt] = await db
-      .select({ commitSHA: runtimeAttempt.revision })
-      .from(runtimeAttempt)
-      .where(and(eq(runtimeAttempt.id, input.attemptId), eq(runtimeAttempt.changeId, changeID)));
+    const [attempt] = await sql<{ commitSHA: string }[]>`
+      SELECT revision AS "commitSHA" FROM kabiro.runtime_attempt
+      WHERE id=${input.attemptId} AND change_id=${changeID}`;
     return { commitSHA: attempt?.commitSHA, attemptID: input.attemptId, page: undefined };
   }
-  const [recording] = await db
-    .select({
-      commitSHA: reviewMedia.commitSha,
-      attemptID: reviewMedia.runtimeAttemptId,
-      duration: expression<number>`${reviewMedia.durationMs}`,
-      session: reviewMedia.browserSessionId,
-      evidence: expression<unknown>`${candidateReview.evidence}`,
-    })
-    .from(reviewMedia)
-    .innerJoin(candidateReview, eq(candidateReview.id, reviewMedia.reviewId))
-    .where(
-      and(
-        eq(reviewMedia.id, input.recordingId),
-        eq(reviewMedia.changeId, changeID),
-        eq(reviewMedia.kind, "recording"),
-        inArray(reviewMedia.state, ["complete", "deleted"]),
-        isNotNull(reviewMedia.sha256),
-      ),
-    );
-  if (recording && input.timestampMs > recording.duration + 100)
+  const [rec] = await sql<
+    {
+      commitSHA: string;
+      attemptID: string | null;
+      duration: number;
+      session: string | null;
+      evidence: unknown;
+    }[]
+  >`
+    SELECT m.commit_sha AS "commitSHA", m.runtime_attempt_id AS "attemptID",
+      m.duration_ms AS duration, m.browser_session_id AS session, r.evidence
+    FROM kabiro.review_media m JOIN kabiro.candidate_review r ON r.id=m.review_id
+    WHERE m.id=${input.recordingId} AND m.change_id=${changeID}
+      AND m.kind='recording' AND m.state IN ('complete','deleted') AND m.sha256 IS NOT NULL`;
+  if (rec && input.timestampMs > rec.duration + 100)
     throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
-  const decoded = recording?.evidence;
-  const observed = (Array.isArray(decoded) ? decoded : [])
-    .flatMap((item) => {
-      const ctx =
-        item &&
-        typeof item === "object" &&
-        "context" in item &&
-        item.context &&
-        typeof item.context === "object"
-          ? (item.context as Record<string, unknown>)
-          : null;
-      return ctx &&
-        ctx["sessionId"] === recording?.session &&
+  const observed = (Array.isArray(rec?.evidence) ? rec.evidence : [])
+    .map((item) =>
+      item &&
+      typeof item === "object" &&
+      "context" in item &&
+      item.context &&
+      typeof item.context === "object"
+        ? (item.context as Record<string, unknown>)
+        : null,
+    )
+    .filter(
+      (ctx): ctx is Record<string, unknown> =>
+        ctx !== null &&
+        ctx["sessionId"] === rec?.session &&
         typeof ctx["page"] === "string" &&
         typeof ctx["recordingTimeMs"] === "number" &&
-        ctx["recordingTimeMs"] <= input.timestampMs
-        ? [ctx]
-        : [];
-    })
+        ctx["recordingTimeMs"] <= input.timestampMs,
+    )
     .at(-1);
   return {
-    commitSHA: recording?.commitSHA,
-    attemptID: recording?.attemptID ?? null,
+    commitSHA: rec?.commitSHA,
+    attemptID: rec?.attemptID ?? null,
     page: observed
       ? `Last observed page: ${String(observed["app"])}${String(observed["page"])}`
       : undefined,
@@ -171,52 +126,37 @@ export function createReviewMedia(
   database: ReturnType<typeof createDatabase>,
   objects: PrivateObjects = createPrivateObjects(),
 ) {
+  const client = database.client;
   let cachedPrefix: string | null = null;
   async function storagePrefix(): Promise<string> {
     if (cachedPrefix) return cachedPrefix;
-    const [storage] = await database.db
-      .select({ key: installationSetting.key, payload: installationSetting.payload })
-      .from(installationSetting)
-      .where(eq(installationSetting.key, "attachment_storage"));
-    if (!storage) throw new Error("Installation storage identity is unavailable");
-    const id =
-      typeof storage.payload["id"] === "string" && storage.payload["id"].length > 0
-        ? storage.payload["id"]
-        : storage.key;
-    cachedPrefix = `kabiro-review/${id}/`;
+    const [row] = await client<{ key: string; id: string | null }[]>`
+      SELECT key, NULLIF(payload->>'id', '') AS id FROM kabiro.installation_setting WHERE key='attachment_storage'`;
+    if (!row) throw new Error("Installation storage identity is unavailable");
+    cachedPrefix = `kabiro-review/${row.id ?? row.key}/`;
     return cachedPrefix;
   }
   const key = async (id: string) => `${await storagePrefix()}${z.uuid().parse(id).toLowerCase()}`;
 
   async function stage(id: string, data: Uint8Array) {
-    const sha = createHash("sha256").update(data).digest("hex");
+    const sha = sha256(data);
     const proof = { id, sha, bytes: data.byteLength };
-    const [intent] = await database.db
-      .select({ state: reviewMedia.state, sha: reviewMedia.sha256, kind: reviewMedia.kind })
-      .from(reviewMedia)
-      .where(eq(reviewMedia.id, id));
+    const [intent] = await client<{ state: string; sha: string | null; kind: string }[]>`
+      SELECT state, sha256 AS sha, kind FROM kabiro.review_media WHERE id=${id}`;
     if (assertPublishableMediaIntent(intent, sha) === "already-complete") return proof;
     if (data.byteLength < 1 || data.byteLength > maximumRecordingBytes)
       throw new CommandError("conflict", "Media publication exceeds its size bound");
-    const [claimed] = await database.db
-      .update(reviewMedia)
-      .set({ sha256: sha, byteLength: data.byteLength })
-      .where(
-        and(
-          eq(reviewMedia.id, id),
-          inArray(reviewMedia.state, ["intended", "recording"]),
-          or(isNull(reviewMedia.sha256), eq(reviewMedia.sha256, sha)),
-        ),
-      )
-      .returning({ id: reviewMedia.id, changeId: reviewMedia.changeId });
+    const [claimed] = await client<{ changeId: string }[]>`
+      UPDATE kabiro.review_media SET sha256=${sha}, byte_length=${data.byteLength}
+      WHERE id=${id} AND state IN ('intended','recording') AND (sha256 IS NULL OR sha256=${sha})
+      RETURNING change_id AS "changeId"`;
     if (!claimed)
       throw new CommandError("conflict", "Media publication changed its original content");
     await notifyChangeById(database.db, claimed.changeId);
     await objects.put(await key(id), data, mediaContentType(intent?.kind ?? "recording"));
-    await database.db
-      .update(reviewMedia)
-      .set({ objectDeletedAt: null, deletedAt: expression`clock_timestamp()` })
-      .where(and(eq(reviewMedia.id, id), inArray(reviewMedia.state, ["deleted", "unavailable"])));
+    await client`
+      UPDATE kabiro.review_media SET object_deleted_at=NULL, deleted_at=clock_timestamp()
+      WHERE id=${id} AND state IN ('deleted','unavailable')`;
     return proof;
   }
 
@@ -227,60 +167,27 @@ export function createReviewMedia(
     note?: "Unchanged frames shortened.",
     cues?: readonly ReviewCue[],
   ) {
-    const db = drizzleTransaction(sql);
-    const [intent] = await db
-      .select({ state: reviewMedia.state, sha: reviewMedia.sha256, changeId: reviewMedia.changeId })
-      .from(reviewMedia)
-      .where(eq(reviewMedia.id, proof.id));
-    if (assertPublishableMediaIntent(intent, proof.sha) === "already-complete") return;
-    const [completed] = await db
-      .update(reviewMedia)
-      .set({
-        state: "complete",
-        sha256: proof.sha,
-        byteLength: proof.bytes,
-        durationMs: durationMs ?? null,
-        reason: note ?? null,
-        ...(cues?.length ? { sourceContext: { cues } } : {}),
-        completedAt: expression`now()`,
-      })
-      .where(
-        and(eq(reviewMedia.id, proof.id), inArray(reviewMedia.state, ["intended", "recording"])),
-      )
-      .returning({ id: reviewMedia.id });
-    if (!completed) {
-      const [latest] = await db
-        .select({
-          state: reviewMedia.state,
-          sha: reviewMedia.sha256,
-          changeId: reviewMedia.changeId,
-        })
-        .from(reviewMedia)
-        .where(eq(reviewMedia.id, proof.id));
-      if (assertPublishableMediaIntent(latest, proof.sha) === "already-complete") return;
-      throw new CommandError("conflict", "QA recording state changed before completion");
-    }
-    if (intent) await notifyChangeById(sql, intent.changeId);
+    const [completed] = await sql<{ changeId: string }[]>`
+      UPDATE kabiro.review_media
+      SET state='complete', sha256=${proof.sha}, byte_length=${proof.bytes},
+        duration_ms=${durationMs ?? null}, reason=${note ?? null}, completed_at=now()
+        ${cues?.length ? sql`, source_context=${JSON.stringify({ cues })}::text::jsonb` : sql``}
+      WHERE id=${proof.id} AND state IN ('intended','recording') AND (sha256 IS NULL OR sha256=${proof.sha})
+      RETURNING change_id AS "changeId"`;
+    if (completed) return notifyChangeById(sql, completed.changeId);
+    const [latest] = await sql<{ state: string; sha: string | null }[]>`
+      SELECT state, sha256 AS sha FROM kabiro.review_media WHERE id=${proof.id}`;
+    if (assertPublishableMediaIntent(latest, proof.sha) === "already-complete") return;
+    throw new CommandError("conflict", "QA recording state changed before completion");
   }
 
   async function purgeDeletedObjects(): Promise<number> {
-    const db = database.db;
-    const deleted = await db
-      .select({
-        id: reviewMedia.id,
-        deletedAt: expression<string | null>`${reviewMedia.deletedAt}::text`,
-      })
-      .from(reviewMedia)
-      .where(
-        and(
-          inArray(reviewMedia.state, ["deleted", "unavailable"]),
-          isNull(reviewMedia.objectDeletedAt),
-        ),
-      )
-      .limit(64);
+    const deleted = await client<{ id: string; deletedAt: string | null }[]>`
+      SELECT id, deleted_at::text AS "deletedAt" FROM kabiro.review_media
+      WHERE state IN ('deleted','unavailable') AND object_deleted_at IS NULL LIMIT 64`;
     if (!deleted.length) return 0;
     const prefix = await storagePrefix();
-    const purged: typeof deleted = [];
+    const purged: { id: string; deletedAt: string | null }[] = [];
     let purgeError: unknown;
     await runBounded(deleted, 8, async (item) => {
       try {
@@ -290,42 +197,26 @@ export function createReviewMedia(
         purgeError ??= cause;
       }
     });
-    if (purged.length) {
-      await db
-        .update(reviewMedia)
-        .set({ objectDeletedAt: expression`now()` })
-        .where(
-          or(
-            ...purged.map((item) =>
-              and(
-                eq(reviewMedia.id, item.id),
-                item.deletedAt === null
-                  ? isNull(reviewMedia.deletedAt)
-                  : expression`${reviewMedia.deletedAt} IS NOT DISTINCT FROM ${item.deletedAt}::timestamptz`,
-              ),
-            ),
-          ),
-        );
-    }
+    if (purged.length)
+      await client`
+        UPDATE kabiro.review_media m SET object_deleted_at=now()
+        FROM unnest(${purged.map((p) => p.id)}::uuid[], ${purged.map((p) => p.deletedAt)}::timestamptz[]) AS t(id, d)
+        WHERE m.id=t.id AND m.deleted_at IS NOT DISTINCT FROM t.d`;
     if (purgeError !== undefined) throw purgeError;
     return purged.length;
   }
 
-  const stillSelect = {
-    changeID: reviewMedia.changeId,
-    author: reviewMedia.createdBy,
-    kind: reviewMedia.kind,
-    context: expression<Record<string, unknown>>`${reviewMedia.sourceContext}`,
-    sha: reviewMedia.sha256,
-    state: reviewMedia.state,
-  };
+  const selectStill = (sql: SQL, id: string) =>
+    sql<StillRow[]>`
+      SELECT change_id AS "changeID", created_by AS author, kind, source_context AS context, sha256 AS sha, state
+      FROM kabiro.review_media WHERE id=${id}`;
 
   return {
     stage,
     complete,
     async publish(id: string, data: Uint8Array, durationMs?: number) {
       const proof = await stage(id, data);
-      await database.client.begin((sql) => complete(proof, durationMs, sql));
+      await client.begin((sql) => complete(proof, durationMs, sql));
     },
     async still(
       changeID: string,
@@ -346,18 +237,28 @@ export function createReviewMedia(
       )
         throw new CommandError("conflict", "Use a JPEG frame up to 2560×1600 and 2 MiB");
       const id = z.uuid().parse(uploadID).toLowerCase();
-      const sha = createHash("sha256").update(data).digest("hex");
-      await reviewChangeIn(database.client, changeID, userID, true);
-      const [previous] = await database.db
-        .select(stillSelect)
-        .from(reviewMedia)
-        .where(eq(reviewMedia.id, id));
+      const sha = sha256(data);
+      await reviewChangeIn(client, changeID, userID, true);
+      const matchStill = (row: StillRow) => {
+        if (
+          row.changeID !== changeID ||
+          row.author !== userID ||
+          row.kind !== "still" ||
+          row.sha !== sha ||
+          Object.entries(input).some(([k, v]) => row.context?.[k] !== v)
+        )
+          throw new CommandError("conflict", "Frame upload identity changed input");
+        if (!["intended", "complete"].includes(row.state))
+          throw new CommandError("conflict", "This unused frame expired. Capture a frame again.");
+        return typeof row.context["page"] === "string" ? row.context["page"] : undefined;
+      };
+      const [previous] = await selectStill(client, id);
       if (previous) {
-        const previousPage = assertMatchingPreviousStill(previous, changeID, userID, sha, input);
+        const previousPage = matchStill(previous);
         if (previous.state === "complete")
           return { id, ...(previousPage ? { page: previousPage } : {}) };
       }
-      const origin = await resolveStillOrigin(database.db, changeID, input);
+      const origin = await resolveStillOrigin(client, changeID, input);
       if (!origin.commitSHA)
         throw new CommandError("conflict", "Original review context is no longer available");
       let page = origin.page;
@@ -372,48 +273,24 @@ export function createReviewMedia(
           : {}),
       };
       await objects.put(await key(id), data, mediaContentType("still"));
-      await database.client.begin(async (sql) => {
-        const db = drizzleTransaction(sql);
-        const [inserted] = await db
-          .insert(reviewMedia)
-          .values({
-            id,
-            changeId: changeID,
-            createdBy: userID,
-            kind: "still",
-            commitSha: origin.commitSHA as string,
-            runtimeAttemptId: origin.attemptID,
-            sourceContext,
-            sha256: sha,
-            byteLength: data.byteLength,
-            state: "complete",
-            completedAt: expression`now()`,
-          })
-          .onConflictDoNothing()
-          .returning({ id: reviewMedia.id });
+      await client.begin(async (sql) => {
+        const [inserted] = await sql<{ id: string }[]>`
+          INSERT INTO kabiro.review_media(id,change_id,created_by,kind,commit_sha,runtime_attempt_id,source_context,sha256,byte_length,state,completed_at)
+          VALUES(${id},${changeID},${userID},'still',${origin.commitSHA as string},${origin.attemptID},${JSON.stringify(sourceContext)}::text::jsonb,${sha},${data.byteLength},'complete',now())
+          ON CONFLICT DO NOTHING RETURNING id`;
         if (inserted) return notifyChangeById(sql, changeID);
-        const [existing] = await db
-          .select(stillSelect)
-          .from(reviewMedia)
-          .where(eq(reviewMedia.id, id));
+        const [existing] = await selectStill(sql, id);
         if (!existing) throw new CommandError("conflict", "Frame upload identity changed input");
-        page = assertMatchingPreviousStill(existing, changeID, userID, sha, input);
+        page = matchStill(existing);
       });
       return { id, ...(page ? { page } : {}) };
     },
     async read(changeID: string, userID: string, id: string, range: string | null) {
       const mediaID = z.uuid().parse(id);
-      await reviewChangeIn(database.client, changeID, userID, false);
-      const [media] = await database.db
-        .select({ kind: reviewMedia.kind, bytes: expression<number>`${reviewMedia.byteLength}` })
-        .from(reviewMedia)
-        .where(
-          and(
-            eq(reviewMedia.id, mediaID),
-            eq(reviewMedia.changeId, changeID),
-            eq(reviewMedia.state, "complete"),
-          ),
-        );
+      await reviewChangeIn(client, changeID, userID, false);
+      const [media] = await client<{ kind: string; bytes: number }[]>`
+        SELECT kind, byte_length AS bytes FROM kabiro.review_media
+        WHERE id=${mediaID} AND change_id=${changeID} AND state='complete'`;
       if (!media) return new Response(null, { status: 404 });
       const headers = new Headers({
         "content-type": mediaContentType(media.kind),
@@ -423,11 +300,11 @@ export function createReviewMedia(
       });
       let requested: { start: number; end: number } | undefined;
       if (range) {
-        const match = /^bytes=(\d+)-(\d*)$/.exec(range);
-        const start = Number(match?.[1]);
-        const end = match?.[2] ? Number(match[2]) : media.bytes - 1;
+        const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+        const start = Number(m?.[1]);
+        const end = m?.[2] ? Number(m[2]) : media.bytes - 1;
         if (
-          !match ||
+          !m ||
           !Number.isSafeInteger(start) ||
           !Number.isSafeInteger(end) ||
           start < 0 ||
@@ -447,114 +324,43 @@ export function createReviewMedia(
         await response.body?.cancel();
         return new Response(null, { status: 404 });
       }
-      if (
-        response.status !== (requested ? 206 : 200) ||
-        response.headers.get("content-length") !== headers.get("content-length") ||
-        (requested && response.headers.get("content-range") !== headers.get("content-range"))
-      ) {
-        await response.body?.cancel();
-        throw new CommandError("unavailable", "Stored review media could not be verified.");
-      }
       return new Response(response.body, { status: requested ? 206 : 200, headers });
     },
     async bytes(id: string) {
-      const [media] = await database.db
-        .select({ id: reviewMedia.id })
-        .from(reviewMedia)
-        .where(and(eq(reviewMedia.id, z.uuid().parse(id)), eq(reviewMedia.state, "complete")));
+      const [media] = await client<{ id: string }[]>`
+        SELECT id FROM kabiro.review_media WHERE id=${z.uuid().parse(id)} AND state='complete'`;
       if (!media) throw new CommandError("unavailable", "Review media is unavailable.");
       return objects.read(await key(id));
     },
     async sweep() {
-      const db = database.db;
-      const newer = alias(reviewMedia, "newer");
-      const expiredRecordings = await db
-        .update(reviewMedia)
-        .set({ state: "deleted", deletedAt: expression`now()` })
-        .where(
-          and(
-            eq(reviewMedia.kind, "recording"),
-            eq(reviewMedia.state, "complete"),
-            or(
-              exists(
-                db
-                  .select({ id: newer.id })
-                  .from(newer)
-                  .where(
-                    and(
-                      eq(newer.changeId, reviewMedia.changeId),
-                      eq(newer.kind, "recording"),
-                      eq(newer.state, "complete"),
-                      expression`(${newer.createdAt},${newer.id})>(${reviewMedia.createdAt},${reviewMedia.id})`,
-                    ),
-                  ),
-              ),
-              exists(
-                db
-                  .select({ id: change.id })
-                  .from(change)
-                  .where(
-                    and(
-                      eq(change.id, reviewMedia.changeId),
-                      inArray(change.state, ["delivered", "cancelled"]),
-                      expression`COALESCE(${change.cancelledAt},${change.cancelRequestedAt})<now()-interval '30 days'`,
-                    ),
-                  ),
-              ),
-            ),
-          ),
+      const affected = await client<{ changeId: string }[]>`
+        WITH expired_rec AS (
+          UPDATE kabiro.review_media m SET state='deleted', deleted_at=now()
+          WHERE m.kind='recording' AND m.state='complete' AND (
+            EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.change_id=m.change_id AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (m.created_at, m.id))
+            OR EXISTS (SELECT 1 FROM kabiro.change c WHERE c.id=m.change_id AND c.state IN ('delivered','cancelled') AND COALESCE(c.cancelled_at, c.cancel_requested_at) < now() - interval '30 days')
+          ) RETURNING m.change_id
+        ), expired_still AS (
+          UPDATE kabiro.review_media m SET state='deleted', deleted_at=now()
+          WHERE m.kind='still' AND m.state IN ('intended','complete') AND m.created_at < now() - interval '1 day'
+            AND NOT EXISTS (SELECT 1 FROM kabiro.review_feedback f WHERE f.media_id=m.id)
+          RETURNING m.change_id
+        ), interrupted AS (
+          UPDATE kabiro.review_media m SET state='unavailable', reason='Recording interrupted. Review results are separate.', deleted_at=clock_timestamp()
+          WHERE m.kind='recording' AND m.state IN ('intended','recording')
+            AND NOT EXISTS (
+              SELECT 1 FROM kabiro.browser_session s JOIN kabiro.agent_turn t ON t.id=s.turn_id
+              WHERE (m.runtime_attempt_id IS NULL OR s.runtime_attempt_id=m.runtime_attempt_id)
+                AND m.browser_session_id IS NOT NULL AND s.id=m.browser_session_id
+                AND s.state IN ('intended','active') AND t.state IN ('dispatching','running') AND t.owner_expires_at > now()
+            )
+          RETURNING m.change_id
         )
-        .returning({ changeId: reviewMedia.changeId });
-      const expiredStills = await db
-        .update(reviewMedia)
-        .set({ state: "deleted", deletedAt: expression`now()` })
-        .where(
-          and(
-            eq(reviewMedia.kind, "still"),
-            lt(reviewMedia.createdAt, expression`now()-interval '1 day'`),
-            inArray(reviewMedia.state, ["intended", "complete"]),
-            notExists(
-              db
-                .select({ id: reviewFeedback.id })
-                .from(reviewFeedback)
-                .where(eq(reviewFeedback.mediaId, reviewMedia.id)),
-            ),
-          ),
-        )
-        .returning({ changeId: reviewMedia.changeId });
-      const interruptedRecordings = await db
-        .update(reviewMedia)
-        .set({
-          state: "unavailable",
-          reason: "Recording interrupted. Review results are separate.",
-          deletedAt: expression`clock_timestamp()`,
-        })
-        .where(
-          and(
-            eq(reviewMedia.kind, "recording"),
-            inArray(reviewMedia.state, ["intended", "recording"]),
-            expression`NOT EXISTS (
-              SELECT 1 FROM kabiro.browser_session session
-              JOIN kabiro.agent_turn turn ON turn.id = session.turn_id
-              WHERE (${reviewMedia.runtimeAttemptId} IS NULL OR session.runtime_attempt_id = ${reviewMedia.runtimeAttemptId})
-                AND ${reviewMedia.browserSessionId} IS NOT NULL AND session.id = ${reviewMedia.browserSessionId}
-                AND session.state IN ('intended', 'active') AND turn.state IN ('dispatching', 'running')
-                AND turn.owner_expires_at > now()
-            )`,
-          ),
-        )
-        .returning({ changeId: reviewMedia.changeId });
-      for (const changeId of new Set(
-        [...expiredRecordings, ...expiredStills, ...interruptedRecordings].map((r) => r.changeId),
-      ))
-        await notifyChangeById(db, changeId);
-      const purgedCount = await purgeDeletedObjects();
-      return (
-        expiredRecordings.length > 0 ||
-        expiredStills.length > 0 ||
-        interruptedRecordings.length > 0 ||
-        purgedCount > 0
-      );
+        SELECT DISTINCT change_id AS "changeId" FROM (
+          SELECT change_id FROM expired_rec UNION ALL SELECT change_id FROM expired_still UNION ALL SELECT change_id FROM interrupted
+        ) u`;
+      for (const { changeId } of affected) await notifyChangeById(database.db, changeId);
+      return (await purgeDeletedObjects()) > 0 || affected.length > 0;
     },
   };
 }

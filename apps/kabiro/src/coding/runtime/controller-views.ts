@@ -119,68 +119,51 @@ export async function resolveVerificationJobHandle(
   return saved.handle;
 }
 
-const OBSERVED_PHASE_KIND: Record<string, "ready" | "failed" | "reconnecting"> = {
+const PHASE_STATE: Record<string, "ready" | "failed" | "starting"> = {
   ready: "ready",
   failed: "failed",
   stopped: "failed",
-  disconnected: "reconnecting",
-  reconnecting: "reconnecting",
+  disconnected: "starting",
+  reconnecting: "starting",
 };
 const RECONNECT_MSG = "Waiting for runtime connectors";
 
-function buildObservedPatch(
+function statusUpdateValues(
   hub: RuntimeHub,
   attemptID: string,
   phase: string,
-  kind: "ready" | "failed" | "reconnecting",
-  observedState: string,
-  error: string | undefined,
+  state: "ready" | "failed" | "starting",
+  error?: string,
 ) {
-  const reconnecting = kind === "reconnecting";
-  const ready = kind === "ready" && observedState === "ACTOR_STATE_RUNNING" && hub.ready(attemptID);
-  const apps = ready ? hub.appChannels(attemptID) : [];
-  const healthy = ready
-    ? Object.fromEntries(
-        hub
-          .processes(attemptID)
-          .filter((p) => p.state === "running" && apps.includes(p.name))
-          .map((p) => [p.name, new Date().toISOString()]),
-      )
-    : {};
-  const failure = ready
-    ? null
-    : reconnecting && phase === "disconnected" && observedState === "ACTOR_STATE_RUNNING"
-      ? RECONNECT_MSG
-      : (error ??
-        (reconnecting
+  if (state !== "ready") {
+    const failure =
+      state === "starting"
+        ? phase === "disconnected"
           ? RECONNECT_MSG
-          : `Native observation: ${observedState}; Connector ${phase}`));
+          : (error ?? RECONNECT_MSG)
+        : (error ?? `Connector ${phase}`);
+    return { state, failure, updatedAt: query`now()` };
+  }
+  const apps = hub.appChannels(attemptID);
+  const healthy = Object.fromEntries(
+    hub
+      .processes(attemptID)
+      .filter((p) => p.state === "running" && apps.includes(p.name))
+      .map((p) => [p.name, new Date().toISOString()]),
+  );
   return {
-    ready,
-    values: {
-      state: ready
-        ? ("ready" as const)
-        : kind === "failed"
-          ? ("failed" as const)
-          : reconnecting
-            ? ("starting" as const)
-            : runtimeAttempt.state,
-      readyAt: ready ? query`coalesce(${runtimeAttempt.readyAt}, now())` : runtimeAttempt.readyAt,
-      appReadyAt: ready
-        ? query`${JSON.stringify(healthy)}::text::jsonb || ${runtimeAttempt.appReadyAt}`
-        : runtimeAttempt.appReadyAt,
-      failure,
-      updatedAt: query`now()`,
-    },
+    state,
+    readyAt: query`coalesce(${runtimeAttempt.readyAt}, now())`,
+    appReadyAt: query`${JSON.stringify(healthy)}::text::jsonb || ${runtimeAttempt.appReadyAt}`,
+    failure: null,
+    updatedAt: query`now()`,
   };
 }
 
 export function createStatusObserver(
   database: Database,
   hub: RuntimeHub,
-  execution: (
-    attemptID: string,
-  ) => Promise<{ recover(): Promise<void>; get(): Promise<{ state: string }> }>,
+  execution: (attemptID: string) => Promise<{ recover(): Promise<void> }>,
 ) {
   hub.onAppRunning((attemptID, app) => {
     void database.client<{ id: string }[]>`
@@ -193,37 +176,27 @@ export function createStatusObserver(
   });
 
   return async function status(attemptID: string, phase: string, error?: string) {
-    const native = await execution(attemptID);
-    if (phase === "source-ready") return native.recover();
-    const kind = OBSERVED_PHASE_KIND[phase];
-    if (!kind || (kind === "reconnecting" && hub.ready(attemptID))) return;
-    const observed = await native.get();
-    if (kind === "reconnecting" && hub.ready(attemptID)) return;
-    const { ready, values } = buildObservedPatch(
-      hub,
-      attemptID,
-      phase,
-      kind,
-      observed.state,
-      error,
-    );
+    if (phase === "source-ready") return (await execution(attemptID)).recover();
+    const state = PHASE_STATE[phase];
+    if (!state) return;
+    if (state === "ready" ? !hub.ready(attemptID) : state === "starting" && hub.ready(attemptID))
+      return;
     const [changed] = await database.db
       .update(runtimeAttempt)
-      .set(values)
+      .set(statusUpdateValues(hub, attemptID, phase, state, error))
       .where(
         and(eq(runtimeAttempt.id, attemptID), inArray(runtimeAttempt.state, ["starting", "ready"])),
       )
       .returning({ id: runtimeAttempt.id });
     if (!changed) return;
     await notifyRuntimeAttemptById(database.db, attemptID);
-    if (ready) {
-      const activated = await database.db
-        .update(changeModel)
-        .set({ state: "active", version: query`${changeModel.version} + 1` })
-        .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")))
-        .returning({ id: changeModel.id });
-      for (const row of activated) await notifyChangeById(database.db, row.id);
-    }
+    if (state !== "ready") return;
+    const activated = await database.db
+      .update(changeModel)
+      .set({ state: "active", version: query`${changeModel.version} + 1` })
+      .where(and(eq(changeModel.runtimeAttemptId, attemptID), eq(changeModel.state, "starting")))
+      .returning({ id: changeModel.id });
+    for (const row of activated) await notifyChangeById(database.db, row.id);
   };
 }
 
