@@ -1,17 +1,16 @@
-import { z } from "zod";
 import type { RepositoryMirror } from "#domain/project";
 import type { ForgeRepository } from "./contracts";
 import { boundedJson, collectPages, repositoryPath, segment } from "./forge-http";
 
-const mirrorSchema = z.object({
-  remote_name: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
-  remote_address: z.string().max(4096),
-  sync_on_commit: z.boolean(),
-  interval: z.string(),
-  branch_filter: z.string().default(""),
-  last_update: z.string(),
-  last_error: z.string(),
-});
+type MirrorResponse = {
+  remote_name: string;
+  remote_address: string;
+  sync_on_commit: boolean;
+  interval: string;
+  branch_filter?: string;
+  last_update: string;
+  last_error: string;
+};
 
 export class ForgeMirrorWriteError extends Error {
   constructor(readonly unconfirmed: boolean) {
@@ -23,7 +22,7 @@ export class ForgeMirrorWriteError extends Error {
   }
 }
 
-function metadata(value: z.output<typeof mirrorSchema>): RepositoryMirror {
+function metadata(value: MirrorResponse): RepositoryMirror {
   // Forgejo stores the native remote's credentials. Never forward userinfo,
   // URL parameters or native Git errors to a browser.
   const url = new URL(value.remote_address);
@@ -34,7 +33,7 @@ function metadata(value: z.output<typeof mirrorSchema>): RepositoryMirror {
     targetURL: url.toString(),
     syncOnCommit: value.sync_on_commit,
     interval: value.interval,
-    branchFilter: value.branch_filter,
+    branchFilter: value.branch_filter ?? "",
     lastAttempt:
       Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp).toISOString() : null,
     failed: value.last_error.length > 0,
@@ -74,10 +73,7 @@ export function createForgejoPushMirrors(
             await response.body?.cancel();
             throw new Error("Forgejo mirror status is unavailable");
           }
-          return z
-            .array(mirrorSchema)
-            .parse(await parseBody(response))
-            .map(metadata);
+          return ((await parseBody(response)) as MirrorResponse[]).map(metadata);
         },
       }),
     async create(
@@ -97,7 +93,7 @@ export function createForgejoPushMirrors(
         }),
       });
       try {
-        return metadata(mirrorSchema.parse(await parseBody(response)));
+        return metadata((await parseBody(response)) as MirrorResponse);
       } catch {
         throw new ForgeMirrorWriteError(true);
       }

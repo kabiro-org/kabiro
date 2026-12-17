@@ -1,5 +1,5 @@
 import { eq, sql as query } from "drizzle-orm";
-import { z } from "zod";
+import type { z } from "zod";
 import { type createDatabase, type DatabaseTransaction, drizzleTransaction } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable, type ReleaseAccessGrantRecord } from "#db/schema";
@@ -14,17 +14,18 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 
-const credential = z
-  .object({ username: z.string(), password: z.string(), token: z.string().optional() })
-  .strict();
-export type ReleaseCredential = z.output<typeof credential>;
+export type ReleaseCredential = {
+  username: string;
+  password: string;
+  token?: string | undefined;
+};
 export type ReleaseSecrets = {
   configured: boolean;
   read(key: string): Promise<ReleaseCredential | undefined>;
   create(key: string, value: ReleaseCredential): Promise<void>;
 };
 export const createReleaseSecrets = (options?: OpenBaoOptions): ReleaseSecrets =>
-  createTypedOpenBaoStore(credential, undefined, options);
+  createTypedOpenBaoStore<ReleaseCredential>(undefined, options);
 export const publicationWorkflow = ".forgejo/workflows/kabiro-release.yml";
 export type ReleaseDb =
   ReturnType<typeof drizzleTransaction> | ReturnType<typeof createDatabase>["db"];

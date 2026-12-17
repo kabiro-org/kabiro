@@ -1,5 +1,3 @@
-import type { z } from "zod";
-import { z as zod } from "zod";
 import type { ForgeRepository } from "./contracts";
 
 export const VERIFICATION_WORKFLOW_PATH = ".forgejo/workflows/kabiro-verification.yml";
@@ -20,10 +18,6 @@ export class ForgeHttpError extends Error {
   }
 }
 
-export const sha = zod.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
-export const posInt = zod.int().positive();
-export const nonNegInt = zod.int().nonnegative();
-export const nonEmpty = zod.string().min(1);
 export const RESTRICTED_ACCOUNT_PATCH = {
   admin: false,
   restricted: true,
@@ -180,14 +174,6 @@ export interface ForgeTransport {
     payload: unknown,
     init?: RequestInit,
   ): Promise<T>;
-  parse<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T>;
-  parseBody<T>(
-    path: string,
-    method: string,
-    payload: unknown,
-    schema: z.ZodType<T>,
-    init?: RequestInit,
-  ): Promise<T>;
   deleteOptional(path: string): Promise<void>;
 }
 
@@ -278,20 +264,9 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
     init: RequestInit = {},
   ) => (await sendBody(path, method, payload, init)).json() as Promise<T>;
 
-  const parse = async <T>(path: string, schema: z.ZodType<T>, init?: RequestInit) =>
-    schema.parse(await json(path, init));
-
-  const parseBody = async <T>(
-    path: string,
-    method: string,
-    payload: unknown,
-    schema: z.ZodType<T>,
-    init?: RequestInit,
-  ) => schema.parse(await jsonBody(path, method, payload, init));
-
   const deleteOptional = async (path: string) => {
     await nullOnNotFound(() => response(path, { method: "DELETE" }));
   };
 
-  return { send, response, sendBody, json, jsonBody, parse, parseBody, deleteOptional };
+  return { send, response, sendBody, json, jsonBody, deleteOptional };
 }

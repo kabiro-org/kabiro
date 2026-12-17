@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type { BranchState, ForgeRepository } from "./contracts";
 import {
   branchProtectionPath,
@@ -8,33 +7,20 @@ import {
   type ForgeTransport,
   hasInvalidRelativePath,
   mapBounded,
-  nonEmpty,
-  nonNegInt,
   nullOnNotFound,
   repositoryPath,
   segment,
-  sha,
   splitProtectedPatterns,
   VERIFICATION_WORKFLOW_PATH,
   withAmbiguousWrite,
 } from "./forge-http";
 
-const contentResponse = z.looseObject({ content: z.string(), encoding: z.literal("base64"), sha });
-const treeResponse = z.looseObject({
-  truncated: z.boolean().optional(),
-  total_count: nonNegInt.optional(),
-  tree: z.array(
-    z.looseObject({ path: nonEmpty, type: z.string(), size: nonNegInt.optional(), sha }),
-  ),
-});
-const branchResponse = z.looseObject({ name: nonEmpty, commit: z.looseObject({ id: sha }) });
-const repositoryResponse = z.looseObject({ default_branch: nonEmpty });
-const branchProtectionResponse = z.looseObject({
-  enable_push: z.boolean(),
-  protected_file_patterns: z.string().optional(),
-});
-
-type TreeEntry = z.infer<typeof treeResponse>["tree"][number];
+type ContentResponse = { content: string; encoding: string; sha: string };
+type TreeEntry = { path: string; type: string; size?: number; sha: string };
+type TreeResponse = { truncated?: boolean; total_count?: number; tree: TreeEntry[] };
+type BranchResponse = { name: string; commit: { id: string } };
+type RepositoryResponse = { default_branch: string };
+type BranchProtectionResponse = { enable_push: boolean; protected_file_patterns?: string };
 type ListedFile = { path: string; sha: string; size: number };
 const MAXIMUM_TREE_ENTRIES = 100_000;
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
@@ -91,11 +77,7 @@ function createCoalescedLru<T>(opts: {
   };
 }
 
-function isLastTreePage(
-  result: Response,
-  value: z.infer<typeof treeResponse>,
-  entriesSize: number,
-): boolean {
+function isLastTreePage(result: Response, value: TreeResponse, entriesSize: number): boolean {
   if (/rel="next"/.test(result.headers.get("link") ?? "")) return false;
   return value.total_count !== undefined
     ? entriesSize >= value.total_count
@@ -118,9 +100,8 @@ export function createForgeFiles(transport: ForgeTransport) {
   });
 
   async function fetchFileInfo(repository: ForgeRepository, path: string, ref: string) {
-    const value = await transport.parse(
+    const value = await transport.json<ContentResponse>(
       `${repositoryPath(repository)}/contents/${encodeRepoFilePath(path)}?ref=${encodeURIComponent(ref)}`,
-      contentResponse,
     );
     return { content: Buffer.from(value.content, "base64").toString(), sha: value.sha };
   }
@@ -138,7 +119,7 @@ export function createForgeFiles(transport: ForgeTransport) {
       const result = await transport.response(
         `${repositoryPath(repository)}/git/trees/${segment(ref)}?recursive=${recursive}&page=${page}&per_page=1000`,
       );
-      const value = treeResponse.parse(await result.json());
+      const value = (await result.json()) as TreeResponse;
       if (value.truncated) return { entries: [...entries.values()], truncated: true };
       const before = entries.size;
       for (const entry of value.tree) entries.set(entry.path, entry);
@@ -251,11 +232,10 @@ export function createForgeFiles(transport: ForgeTransport) {
         );
       }
       if (batch.length === 0) throw new Error("No repository file changes to commit");
-      const response = await transport.parseBody(
+      const response = await transport.jsonBody<{ commit: { sha: string } }>(
         `${repositoryPath(input.repository)}/contents`,
         "POST",
         { branch: input.branch, message: input.message, files: batch },
-        z.looseObject({ commit: z.looseObject({ sha }) }),
       );
       return { commitSha: response.commit.sha };
     },
@@ -267,15 +247,14 @@ export function createForgeBranches(transport: ForgeTransport) {
 
   const getBranch = (repository: ForgeRepository, branch: string): Promise<BranchState | null> =>
     nullOnNotFound(async () => {
-      const value = await transport.parse(
+      const value = await transport.json<BranchResponse>(
         `${repositoryPath(repository)}/branches/${segment(branch)}`,
-        branchResponse,
       );
       return { name: value.name, headSha: value.commit.id };
     });
 
   async function getDefaultBranch(repository: ForgeRepository): Promise<BranchState> {
-    const value = await transport.parse(repositoryPath(repository), repositoryResponse);
+    const value = await transport.json<RepositoryResponse>(repositoryPath(repository));
     const branch = await getBranch(repository, value.default_branch);
     if (!branch) throw new Error("Forge default branch does not exist");
     return branch;
@@ -302,11 +281,10 @@ export function createForgeBranches(transport: ForgeTransport) {
         find: () => getBranch(repository, branch),
         matches: (existing) => existing.headSha === startSha,
         create: async () => {
-          const value = await transport.parseBody(
+          const value = await transport.jsonBody<BranchResponse>(
             `${repositoryPath(repository)}/branches`,
             "POST",
             { new_branch_name: branch, old_ref_name: startSha },
-            branchResponse,
           );
           return { name: value.name, headSha: value.commit.id };
         },
@@ -320,15 +298,13 @@ export function createForgeBranches(transport: ForgeTransport) {
       protectWorkflow = true,
     ) {
       const existing = await nullOnNotFound(() =>
-        transport.json(branchProtectionPath(repository, branch)),
+        transport.json<BranchProtectionResponse>(branchProtectionPath(repository, branch)),
       );
       if (existing !== null) {
-        const observed = branchProtectionResponse.safeParse(existing);
         if (
-          !observed.success ||
-          observed.data.enable_push ||
+          existing.enable_push ||
           (protectWorkflow &&
-            !splitProtectedPatterns(observed.data.protected_file_patterns).includes(
+            !splitProtectedPatterns(existing.protected_file_patterns).includes(
               VERIFICATION_WORKFLOW_PATH,
             ))
         )
@@ -346,7 +322,7 @@ export function createForgeBranches(transport: ForgeTransport) {
     },
     async protectSetupWorkflow(repository: ForgeRepository, branch: string) {
       const endpoint = branchProtectionPath(repository, branch);
-      const value = await transport.parse(endpoint, branchProtectionResponse);
+      const value = await transport.json<BranchProtectionResponse>(endpoint);
       if (value.enable_push)
         throw new ForgeConflictError("Main branch protection permits direct pushes");
       if (

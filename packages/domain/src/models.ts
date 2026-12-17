@@ -60,7 +60,7 @@ export const approvedModelCatalogue = (input: {
 export const modelProvider = z.enum(["openai", "anthropic", "deepseek", "google"]);
 export type ModelProvider = z.output<typeof modelProvider>;
 
-export const modelConnectionMetadata = z.strictObject({
+const modelConnectionMetadata = z.strictObject({
   provider: modelProvider,
   endpoint: z.string().max(500).nullable(),
 });

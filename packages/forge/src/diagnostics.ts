@@ -1,31 +1,28 @@
-import { z } from "zod";
 import type { VerificationDiagnosis, VerificationReceipt } from "#domain/agent-execution";
 import type { ForgeRepository } from "./contracts";
 import {
   boundedJson,
   excerptBytes,
   mapBounded,
-  nonNegInt,
-  posInt,
   readBoundedResponseBytes,
   repositoryPath,
 } from "./forge-http";
 
-const runInput = z.object({
-  id: posInt,
-  commit_sha: z.string(),
-  workflow_id: z.string(),
-  event: z.string(),
-  status: z.string(),
-});
-const jobInput = z.object({
-  id: posInt,
-  run_id: posInt,
-  attempt: posInt,
-  name: z.string().max(200),
-  status: z.string(),
-  steps: z.array(z.object({ number: nonNegInt, name: z.string(), status: z.string() })).optional(),
-});
+type RunResponse = {
+  id: number;
+  commit_sha: string;
+  workflow_id: string;
+  event: string;
+  status: string;
+};
+type JobResponse = {
+  id: number;
+  run_id: number;
+  attempt: number;
+  name: string;
+  status: string;
+  steps?: Array<{ number: number; name: string; status: string }>;
+};
 const terminal = new Set(["success", "failure", "cancelled", "skipped"]);
 const MAX_DIAGNOSTIC_STREAM_BYTES = 2 * 1024 * 1024;
 const DIAGNOSTIC_OUTPUT_MAX_BYTES = 2_400;
@@ -48,21 +45,21 @@ export function createForgejoDiagnostics(
     excerptBytes(sanitizeVerificationOutput(name, credential), maxBytes);
 
   async function run(repo: ForgeRepository, id: number, commit: string) {
-    const value = runInput.parse(await readJson(`${actionsPath(repo)}/runs/${id}`));
+    const value = (await readJson(`${actionsPath(repo)}/runs/${id}`)) as RunResponse;
     if (value.commit_sha !== commit)
       throw new Error("Verification run does not match its admitted candidate");
     return value;
   }
 
   const job = async (repo: ForgeRepository, id: number) =>
-    jobInput.parse(await readJson(`${actionsPath(repo)}/jobs/${id}`));
+    (await readJson(`${actionsPath(repo)}/jobs/${id}`)) as JobResponse;
 
   const listJobs = async (repo: ForgeRepository, runID: number) =>
-    z.array(jobInput).parse(await readJson(`${actionsPath(repo)}/runs/${runID}/jobs`));
+    (await readJson(`${actionsPath(repo)}/runs/${runID}/jobs`)) as JobResponse[];
 
   async function diagnoseFailedJob(
     repo: ForgeRepository,
-    item: z.infer<typeof jobInput>,
+    item: JobResponse,
   ): Promise<
     | { status: "pending" }
     | { status: "execution-failed" | "check-failed"; entry: VerificationDiagnosis["jobs"][number] }

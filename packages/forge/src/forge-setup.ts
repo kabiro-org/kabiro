@@ -1,24 +1,17 @@
-import { z } from "zod";
 import type { ActionRunState, ForgeRepository, RunnerRegistration } from "./contracts";
 import {
   collectPages,
   ForgeConflictError,
   type ForgeTransport,
   hasInvalidRelativePath,
-  nonEmpty,
   nullOnNotFound,
-  posInt,
   repositoryPath,
-  sha,
   withAmbiguousWrite,
 } from "./forge-http";
 
-const setupRepositoryResponse = z.looseObject({
-  default_branch: nonEmpty,
-  empty: z.boolean().optional(),
-});
+type SetupRepositoryResponse = { default_branch: string; empty?: boolean };
 
-const toSetupRepository = (value: z.infer<typeof setupRepositoryResponse>) => ({
+const toSetupRepository = (value: SetupRepositoryResponse) => ({
   defaultBranch: value.default_branch,
   empty: value.empty === true,
 });
@@ -28,7 +21,7 @@ export function createForgeSetup(transport: ForgeTransport) {
     setupRepository: (repository: ForgeRepository, _setupID: string) =>
       nullOnNotFound(async () =>
         toSetupRepository(
-          await transport.parse(repositoryPath(repository), setupRepositoryResponse),
+          await transport.json<SetupRepositoryResponse>(repositoryPath(repository)),
         ),
       ),
     createSetupRepository: (input: {
@@ -67,11 +60,10 @@ export function createForgeSetup(transport: ForgeTransport) {
                 auto_init: false,
               };
           return toSetupRepository(
-            await transport.parseBody(
+            await transport.jsonBody<SetupRepositoryResponse>(
               input.sourceURL ? "repos/migrate" : "user/repos",
               "POST",
               payload,
-              setupRepositoryResponse,
               { signal: AbortSignal.timeout(input.sourceURL ? 300_000 : 10_000) },
             ),
           );
@@ -106,14 +98,14 @@ export function createForgeSetup(transport: ForgeTransport) {
   };
 }
 
-const hookResponse = z.looseObject({
-  id: posInt,
-  active: z.boolean(),
-  events: z.array(z.string()),
-  config: z.record(z.string(), z.string()).optional(),
-  url: z.string().optional(),
-  branch_filter: z.string().optional(),
-});
+type HookResponse = {
+  id: number;
+  active: boolean;
+  events: string[];
+  config?: Record<string, string>;
+  url?: string;
+  branch_filter?: string;
+};
 
 type RepositoryPushHook = {
   id: number;
@@ -142,9 +134,8 @@ export function createForgeHooks(transport: ForgeTransport) {
         maxPages: 20,
         overflowMessage: "Repository hook inventory exceeds the supported limit",
         async fetchPage(page) {
-          const values = await transport.parse(
+          const values = await transport.json<HookResponse[]>(
             `${repositoryPath(repository)}/hooks?limit=50&page=${page}`,
-            z.array(hookResponse),
           );
           return values.map((v) => ({
             id: v.id,
@@ -166,12 +157,10 @@ export function createForgeHooks(transport: ForgeTransport) {
         "Push hook create outcome is unknown",
         async () =>
           (
-            await transport.parseBody(
-              `${repositoryPath(repository)}/hooks`,
-              "POST",
-              { type: "forgejo", ...pushHookConfig(targetURL, secret, branch, events) },
-              hookResponse,
-            )
+            await transport.jsonBody<HookResponse>(`${repositoryPath(repository)}/hooks`, "POST", {
+              type: "forgejo",
+              ...pushHookConfig(targetURL, secret, branch, events),
+            })
           ).id,
       ),
     configurePushHook: async (
@@ -183,40 +172,31 @@ export function createForgeHooks(transport: ForgeTransport) {
       events: string[] = ["push"],
     ) =>
       (
-        await transport.parseBody(
+        await transport.jsonBody<HookResponse>(
           `${repositoryPath(repository)}/hooks/${id}`,
           "PATCH",
           pushHookConfig(targetURL, secret, branch, events),
-          hookResponse,
         )
       ).id,
   };
 }
 
-const actionRunsResponse = z.looseObject({
-  workflow_runs: z.array(
-    z.looseObject({
-      id: posInt,
-      html_url: z.url(),
-      commit_sha: sha,
-      workflow_id: nonEmpty,
-      event: nonEmpty,
-      status: nonEmpty,
-    }),
-  ),
-});
-const runnerRegistrationResponse = z.object({
-  id: posInt,
-  uuid: z.uuid(),
-  token: z.string().min(20),
-});
+type ActionRunsResponse = {
+  workflow_runs: Array<{
+    id: number;
+    html_url: string;
+    commit_sha: string;
+    workflow_id: string;
+    event: string;
+    status: string;
+  }>;
+};
 
 export function createForgeActions(transport: ForgeTransport) {
   return {
     async listActionRuns(repository: ForgeRepository, commitSha: string) {
-      const value = await transport.parse(
+      const value = await transport.json<ActionRunsResponse>(
         `${repositoryPath(repository)}/actions/runs?head_sha=${encodeURIComponent(commitSha)}&limit=20`,
-        actionRunsResponse,
       );
       // Forgejo's event filter omits synchronized PR runs. Check the returned exact context here.
       return value.workflow_runs
@@ -266,11 +246,10 @@ export function createForgeActions(transport: ForgeTransport) {
       name: string,
     ): Promise<RunnerRegistration> =>
       withAmbiguousWrite("Runner registration outcome is unknown", () =>
-        transport.parseBody(
+        transport.jsonBody<RunnerRegistration>(
           `${repositoryPath(repository)}/actions/runners`,
           "POST",
           { name, description: "Kabiro Verification Sandbox", ephemeral: true },
-          runnerRegistrationResponse,
         ),
       ),
     deleteRunner: (repository: ForgeRepository, runnerID: number) =>

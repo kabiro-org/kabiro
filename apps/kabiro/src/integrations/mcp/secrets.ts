@@ -5,7 +5,6 @@ import type {
   StoredOAuthTokens,
 } from "@modelcontextprotocol/client";
 import { and, eq, sql as expression, gt, isNotNull, ne } from "drizzle-orm";
-import { z } from "zod";
 import { type createDatabase, drizzleTransaction } from "#db/client";
 import { libraryItemWhere, updateMCPItemIn } from "#db/library-item";
 import { libraryItem } from "#db/schema";
@@ -14,21 +13,19 @@ import { CommandError } from "../../shared/command-error";
 import { mcpInvalidationReturning, notifyMCPItemInvalidation } from "./controller-library";
 import type { createMCPLibrary } from "./library-service";
 
-const mcpSecret = z.strictObject({
-  connectionId: z.uuid(),
-  commandId: z.uuid(),
-  digest: z.string().optional(),
-  material: z.record(z.string(), z.unknown()),
-});
-
-export type MCPSecret = z.infer<typeof mcpSecret>;
+export type MCPSecret = {
+  connectionId: string;
+  commandId: string;
+  digest?: string | undefined;
+  material: Record<string, unknown>;
+};
 export type MCPSecrets = {
   configured: boolean;
   read(key: string): Promise<MCPSecret | undefined>;
   create(key: string, value: MCPSecret): Promise<void>;
 };
 export const createMCPSecrets = (options?: OpenBaoOptions): MCPSecrets =>
-  createTypedOpenBaoStore(mcpSecret, undefined, options);
+  createTypedOpenBaoStore<MCPSecret>(undefined, options);
 
 export type MCPDatabase = ReturnType<typeof createDatabase>;
 export type Material = {

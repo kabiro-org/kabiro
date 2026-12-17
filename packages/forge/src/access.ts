@@ -1,4 +1,3 @@
-import { z } from "zod";
 import {
   branchProtectionPath,
   collectPages,
@@ -6,29 +5,24 @@ import {
   isNotFound,
   mapBounded,
   nullOnNotFound,
-  posInt,
   RESTRICTED_ACCOUNT_PATCH,
   repositoryPath,
   segment,
 } from "./forge-http";
 
-const accountSchema = z.looseObject({
-  id: posInt,
-  login: z.string(),
-  login_name: z.string(),
-  source_id: z.int(),
-  active: z.boolean(),
-  prohibit_login: z.boolean(),
-  is_admin: z.boolean(),
-  restricted: z.boolean(),
-});
-const repositoryIdentitySchema = z.looseObject({
-  private: z.boolean(),
-  name: z.string(),
-  owner: z.looseObject({ login: z.string() }),
-});
-const repositorySearchSchema = z.looseObject({ data: z.array(repositoryIdentitySchema) });
-const orgListSchema = z.array(z.looseObject({ username: z.string() }));
+type AccountResponse = {
+  id: number;
+  login: string;
+  login_name: string;
+  source_id: number;
+  active: boolean;
+  prohibit_login: boolean;
+  is_admin: boolean;
+  restricted: boolean;
+};
+type RepositoryIdentity = { private: boolean; name: string; owner: { login: string } };
+type RepositorySearchResponse = { data: RepositoryIdentity[] };
+type OrgSummary = { username: string };
 
 export function forgeUsername(userID: string) {
   if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(userID))
@@ -50,7 +44,7 @@ export function createForgejoAccess(options: {
   });
 
   const readAccount = async (username: string) =>
-    (await nullOnNotFound(() => transport.parse(`users/${segment(username)}`, accountSchema))) ??
+    (await nullOnNotFound(() => transport.json<AccountResponse>(`users/${segment(username)}`))) ??
     undefined;
 
   const listOrgs = (username: string) =>
@@ -58,7 +52,7 @@ export function createForgejoAccess(options: {
       overflowMessage: "Forge access inventory exceeds its bound",
       async fetchPage(page) {
         const result = await nullOnNotFound(() =>
-          transport.parse(`users/${segment(username)}/orgs?limit=50&page=${page}`, orgListSchema),
+          transport.json<OrgSummary[]>(`users/${segment(username)}/orgs?limit=50&page=${page}`),
         );
         if (!result) throw new Error("Forge access inventory is unavailable");
         return result;
@@ -70,22 +64,17 @@ export function createForgejoAccess(options: {
     input: { userID: string; sourceID: number; email: string; name: string },
   ) {
     try {
-      return await transport.parseBody(
-        "admin/users",
-        "POST",
-        {
-          username,
-          email: input.email,
-          full_name: input.name,
-          source_id: input.sourceID,
-          login_name: input.userID,
-          restricted: true,
-          must_change_password: false,
-          send_notify: false,
-          visibility: "private",
-        },
-        accountSchema,
-      );
+      return await transport.jsonBody<AccountResponse>("admin/users", "POST", {
+        username,
+        email: input.email,
+        full_name: input.name,
+        source_id: input.sourceID,
+        login_name: input.userID,
+        restricted: true,
+        must_change_password: false,
+        send_notify: false,
+        visibility: "private",
+      });
     } catch (cause) {
       const existing = await readAccount(username);
       if (existing) return existing;
@@ -115,7 +104,7 @@ export function createForgejoAccess(options: {
       )
         throw new Error("Forge identity differs from the recorded Kabiro identity");
       const active = input.enabled || input.suspended === true;
-      const observed = await transport.parseBody(
+      const observed = await transport.jsonBody<AccountResponse>(
         `admin/users/${segment(username)}`,
         "PATCH",
         {
@@ -127,7 +116,6 @@ export function createForgejoAccess(options: {
           hide_email: true,
           ...RESTRICTED_ACCOUNT_PATCH,
         },
-        accountSchema,
       );
       return observed.id;
     },
@@ -147,9 +135,8 @@ export function createForgejoAccess(options: {
         overflowMessage: "Forge repository grants exceed their inventory bound",
         fetchPage: async (page) =>
           (
-            await transport.parse(
+            await transport.json<RepositorySearchResponse>(
               `repos/search?uid=${person.id}&private=true&limit=50&page=${page}`,
-              repositorySearchSchema,
             )
           ).data,
       });

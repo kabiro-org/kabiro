@@ -1,31 +1,26 @@
-import { z } from "zod";
 import type { BranchState, ForgeRepository, PullRequestState } from "./contracts";
 import type { ForgeBranches } from "./forge-files";
 import {
   ensureIdempotent,
   ForgeHttpError,
   type ForgeTransport,
-  nonEmpty,
   nullOnNotFound,
-  posInt,
   repositoryPath,
   segment,
-  sha,
   withAmbiguousWrite,
 } from "./forge-http";
 
-const refSha = z.looseObject({ ref: nonEmpty, sha });
-const pullRequestResponse = z.looseObject({
-  number: posInt,
-  html_url: z.url(),
-  state: z.string(),
-  merged: z.boolean(),
-  base: refSha,
-  head: refSha,
-});
+type RefSha = { ref: string; sha: string };
+type PullRequestResponse = {
+  number: number;
+  html_url: string;
+  state: string;
+  merged: boolean;
+  base: RefSha;
+  head: RefSha;
+};
 
-function parsePullRequest(value: unknown): PullRequestState {
-  const parsed = pullRequestResponse.parse(value);
+function toPullRequest(parsed: PullRequestResponse): PullRequestState {
   return {
     number: parsed.number,
     url: parsed.html_url,
@@ -51,8 +46,8 @@ export function createForgePullRequests(
     head: string,
   ): Promise<PullRequestState | null> =>
     nullOnNotFound(async () =>
-      parsePullRequest(
-        await transport.json(
+      toPullRequest(
+        await transport.json<PullRequestResponse>(
           `${repositoryPath(repository)}/pulls/${segment(base)}/${segment(head)}`,
         ),
       ),
@@ -104,13 +99,17 @@ export function createForgePullRequests(
         find: () => getPullRequest(input.repository, input.baseBranch, input.headBranch),
         matches: (existing) => existing.headSha === input.expectedHeadSha,
         create: async () =>
-          parsePullRequest(
-            await transport.jsonBody(`${repositoryPath(input.repository)}/pulls`, "POST", {
-              base: input.baseBranch,
-              head: input.headBranch,
-              title: input.title,
-              body: input.body,
-            }),
+          toPullRequest(
+            await transport.jsonBody<PullRequestResponse>(
+              `${repositoryPath(input.repository)}/pulls`,
+              "POST",
+              {
+                base: input.baseBranch,
+                head: input.headBranch,
+                title: input.title,
+                body: input.body,
+              },
+            ),
           ),
         conflictMessage: (_value, recovered) =>
           recovered

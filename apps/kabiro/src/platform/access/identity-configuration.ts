@@ -12,7 +12,7 @@ import { authSession, installationSetting } from "#db/schema";
 import {
   type IdentityConfiguration,
   type IdentityConfigurationView,
-  identityConfiguration,
+  type identityConfiguration,
   identityConfigurationWrite,
   identityMetadata,
 } from "#domain/identity";
@@ -23,22 +23,15 @@ import { requireSystemManagerIn } from "./authority";
 
 const IDENTITY_CONFIGURATION_KEY = "identity_configuration";
 
-const storedIdentity = z
-  .object({
-    commandID: z.uuid(),
-    fingerprint: z.string().optional(),
-    configuration: identityConfiguration,
-  })
-  .strict();
-type StoredIdentity = z.output<typeof storedIdentity>;
+type StoredIdentity = {
+  commandID: string;
+  fingerprint?: string | undefined;
+  configuration: z.output<typeof identityConfiguration>;
+};
 type SecretStore = {
   configured: boolean;
-  read(key: string, schema: typeof storedIdentity): Promise<StoredIdentity | undefined>;
-  create(
-    key: string,
-    value: StoredIdentity & { fingerprint: string },
-    schema: typeof storedIdentity,
-  ): Promise<void>;
+  read(key: string): Promise<StoredIdentity | undefined>;
+  create(key: string, value: StoredIdentity): Promise<void>;
 };
 
 type ActiveSettingPayload = {
@@ -153,7 +146,7 @@ export function createIdentityConfiguration(
 
   async function applyActiveConfiguration(current: ActiveSettingPayload) {
     try {
-      const value = await secrets.read(current.secretKey, storedIdentity);
+      const value = await secrets.read(current.secretKey);
       if (!value || value.commandID !== current.setupId)
         throw new CommandError(
           "unavailable",
@@ -293,11 +286,11 @@ export function createIdentityConfiguration(
       createKabiroAuth(database, policy(input.configuration));
 
       const secretKey = `identity/${input.commandID}`;
-      await secrets.create(
-        secretKey,
-        { commandID: input.commandID, fingerprint: "", configuration: input.configuration },
-        storedIdentity,
-      );
+      await secrets.create(secretKey, {
+        commandID: input.commandID,
+        fingerprint: "",
+        configuration: input.configuration,
+      });
 
       const activatedPayload: ActiveSettingPayload = {
         version: input.version + 1,

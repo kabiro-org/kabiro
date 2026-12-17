@@ -1,15 +1,11 @@
-import { z } from "zod";
-import { type EnvironmentBundle, environmentBundle } from "#domain/project";
+import type { EnvironmentBundle } from "#domain/project";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 
-const storedEnvironment = z
-  .object({
-    commandID: z.uuid(),
-    fingerprint: z.string().optional(),
-    bundle: environmentBundle,
-  })
-  .strict();
-export type StoredEnvironment = z.output<typeof storedEnvironment>;
+export type StoredEnvironment = {
+  commandID: string;
+  fingerprint?: string | undefined;
+  bundle: EnvironmentBundle;
+};
 export type EnvironmentSecrets = {
   readonly configured: boolean;
   read(key: string): Promise<StoredEnvironment | undefined>;
@@ -20,15 +16,11 @@ export type EnvironmentSecrets = {
 const MAX_ENV_SECRET_CACHE = 128;
 
 export function createOpenBaoEnvironmentSecrets(input?: OpenBaoOptions): EnvironmentSecrets {
-  const store = createTypedOpenBaoStore(
-    storedEnvironment,
-    (key) => {
-      if (!/^projects\/[0-9a-f-]{36}\/(development|main-preview)\/[0-9a-f-]{36}$/.test(key))
-        throw new Error("Invalid environment secret identity");
-      return key;
-    },
-    input,
-  );
+  const store = createTypedOpenBaoStore<StoredEnvironment>((key) => {
+    if (!/^projects\/[0-9a-f-]{36}\/(development|main-preview)\/[0-9a-f-]{36}$/.test(key))
+      throw new Error("Invalid environment secret identity");
+    return key;
+  }, input);
   // Environment secret keys are immutable (written once with cas: 0 under a fresh
   // commandID UUID), so caching confirmed reads eliminates 3x redundant OpenBao
   // HTTPS round-trips on multi-container Actor boot and every Agents Studio turn.
