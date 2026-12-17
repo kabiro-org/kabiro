@@ -37,7 +37,7 @@ import {
 } from "../models/api";
 import { createSkillController } from "../skills/api";
 import { createEpicConfirmation } from "./epic-confirmation";
-import { createProjectStreamRuntime } from "./stream-runtime";
+import { createProjectStreamRuntime } from "./response-stream";
 import {
   admitProjectTurn,
   filterVisibleEntries,

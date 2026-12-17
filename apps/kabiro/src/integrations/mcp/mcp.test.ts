@@ -21,7 +21,7 @@ import {
   resolvePendingMCPSave,
   syncMCPDetailAfterLoad,
 } from "./library-state";
-import { createMCPOAuthCallback } from "./oauth-callback";
+import { createMCPOAuthCallback } from "./oauth-provider";
 import { createRemoteMCP, publicMCPAddress, secureMCPFetch } from "./oauth-provider";
 import { compileSourceToolSchema, evictCompiledMCPSchemas, mcpSourceAlias } from "./sources";
 

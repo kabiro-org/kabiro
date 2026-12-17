@@ -1,7 +1,7 @@
-import { appRequestFailureResponse } from "../../coding/runtime/app-request-failure";
+import { appRequestFailureResponse } from "../../coding/runtime/embedding";
 import { runtimeDocumentRequest } from "../../coding/runtime/demand";
 import { previewBridgeResponse, scopeRuntimeEmbedding } from "../../coding/runtime/embedding";
-import { previewAttachmentFailure } from "../../coding/runtime/preview-attachment-failure";
+import { previewAttachmentFailure } from "../../coding/runtime/embedding";
 import { CommandError } from "../../shared/command-error";
 import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import type { KabiroApplication } from "./application";

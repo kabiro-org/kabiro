@@ -10,7 +10,7 @@ import { createAccessController, type createProjectAppPreviews } from "../../pla
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { hasActiveCodingTurnIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
-import { requireSetupReady } from "../../platform/setup/execution-gate";
+import { requireSetupReady } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { createChangeController } from "../change/api";
 import { changeSchema, changesResponseSchema } from "../change/contracts";

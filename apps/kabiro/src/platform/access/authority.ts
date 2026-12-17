@@ -1,5 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, or, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
+import {
+  type InvalidationEvent,
+  membershipInvalidationEvents,
+  notifyInvalidation,
+} from "#db/invalidation";
 import {
   authUser,
   change,
@@ -139,4 +144,51 @@ export async function assertUntrashedChangeTicketIn(db: GuardDB, changeId: strin
     .from(change)
     .where(eq(change.id, changeId));
   if (target?.ticketId) await assertUntrashedTicketIn(db, target.ticketId);
+}
+
+export async function requireSetupReady(db: DbExecutor, projectID: string) {
+  const [blocked] = await db
+    .select({ id: project.id })
+    .from(project)
+    .where(
+      and(
+        eq(project.id, projectID),
+        or(
+          query`(${project.setupState}->'repositoryIntent'->>'kind') = 'import'`,
+          query`(${project.setupReadiness}->'configuration') IS NOT NULL`,
+        ),
+        query`(${project.setupReadiness}->'configuration'->>'state') IS DISTINCT FROM 'ready'`,
+      ),
+    );
+  if (blocked)
+    throw new CommandError(
+      "unavailable",
+      "Confirm this Project's configuration before starting its environment. Planning is available.",
+    );
+}
+
+export async function commitProjectRegistrationIn<TCreated>(
+  db: DbExecutor,
+  input: { id: string; createdBy: string },
+  options: {
+    createProject: () => Promise<TCreated>;
+    afterAccessEnqueued?: (db: DbExecutor, projectId: string) => Promise<void>;
+    extraInvalidations?: InvalidationEvent[];
+  },
+): Promise<{ created: TCreated; skippedAdmins: string[] }> {
+  const created = await options.createProject();
+  await db.insert(projectMembership).values({
+    projectId: input.id,
+    userId: input.createdBy,
+    role: "developer",
+    manageProject: true,
+    updatedBy: input.createdBy,
+  });
+  await options.afterAccessEnqueued?.(db, input.id);
+  await notifyInvalidation(db, [
+    ...membershipInvalidationEvents(input.id, input.createdBy),
+    ...(options.extraInvalidations ?? []),
+    { projectId: input.id, scope: "lifecycle" },
+  ]);
+  return { created, skippedAdmins: [] };
 }

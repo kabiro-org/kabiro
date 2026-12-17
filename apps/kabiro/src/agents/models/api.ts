@@ -2,6 +2,8 @@ export {
   createDefaultModelConnections,
   createModelConnections,
   createModelService,
+  createOpenBaoModelSecrets,
+  installationPlanningConnection,
   readRoleConnectionReference,
   resolveRoleModelConnection,
 } from "./connections";
@@ -10,4 +12,3 @@ export {
   createModelSettingsController,
   modelEnvironment,
 } from "./controller";
-export { createOpenBaoModelSecrets } from "./secrets";

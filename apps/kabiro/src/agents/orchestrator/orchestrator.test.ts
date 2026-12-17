@@ -5,7 +5,7 @@ import type { ModelConnectionReference, ModelRole } from "#domain/models";
 import { planningDesign } from "../../../../../test/fixtures/technical-planning";
 import { CommandError } from "../../shared/command-error";
 import type { ConversationEntry } from "../conversations/store";
-import { installationPlanningConnection } from "../models/resolver";
+import { installationPlanningConnection } from "../models/api";
 import {
   compressOmittedBackground,
   ProjectContextLimitError,

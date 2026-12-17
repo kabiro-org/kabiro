@@ -25,7 +25,7 @@ import {
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import type { createSkillController } from "../skills/api";
 import { assertSameCommandScope } from "../turn-authority/api";
-import type { ProjectStreamRuntime } from "./stream-runtime";
+import type { ProjectStreamRuntime } from "./response-stream";
 import { admittedProjectContext, admittedTicketContext } from "./ticket-context";
 
 export type ProjectAgentDatabase = ReturnType<typeof createDatabase>;

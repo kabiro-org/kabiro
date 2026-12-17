@@ -5,7 +5,7 @@ import { nativeInputSize } from "../models/execution-policy";
 import { starterSkills } from "../skills/starters";
 import { generateProjectResponse } from "./adapter";
 import { type compactResearchPrompt, prepareResearchPrompt } from "./research-service";
-import { createProjectStreamRuntime } from "./stream-runtime";
+import { createProjectStreamRuntime } from "./response-stream";
 import { ProjectAgentOutputError } from "./structured-output";
 
 const requirementsInterviewSkill = (() => {

@@ -16,7 +16,7 @@ import { createLearningService } from "../../agents/learning/service";
 import { createModelConnections, createModelService } from "../../agents/models/connections";
 import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
-import { createOpenBaoModelSecrets } from "../../agents/models/secrets";
+import { createOpenBaoModelSecrets } from "../../agents/models/api";
 import { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createSkillController, createSkillService } from "../../agents/skills/controller";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
@@ -49,7 +49,7 @@ import { createWorkspaceSourceProtocol } from "../../coding/workspace/source-pro
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../../coding/workspace/submission";
 import { createMCPConnections } from "../../integrations/mcp/connections";
-import { createMCPOAuthCallback } from "../../integrations/mcp/oauth-callback";
+import { createMCPOAuthCallback } from "../../integrations/mcp/oauth-provider";
 import { createMCPSecrets } from "../../integrations/mcp/secrets";
 import { createMCPSourceEndpoint } from "../../integrations/mcp/sources";
 import { createAttachmentRoutes } from "../../planning/attachments/routes";

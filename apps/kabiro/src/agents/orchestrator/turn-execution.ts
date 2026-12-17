@@ -22,7 +22,7 @@ import {
   readConversationEntries,
 } from "../conversations/api";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
-import { installationPlanningConnection } from "../models/resolver";
+import { installationPlanningConnection } from "../models/api";
 import { generateProjectResponse } from "./adapter";
 import {
   filterVisibleEntries,

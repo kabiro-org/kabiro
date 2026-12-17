@@ -18,7 +18,7 @@ import type {
   createModelSettingsController,
 } from "../../agents/models/api";
 import { knownModelRejection } from "../../agents/models/execution-policy";
-import { installationPlanningConnection } from "../../agents/models/resolver";
+import { installationPlanningConnection } from "../../agents/models/api";
 import type { clarifyProjectInput, InputClarification } from "../../agents/orchestrator/api";
 import type { createSkillController } from "../../agents/skills/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";

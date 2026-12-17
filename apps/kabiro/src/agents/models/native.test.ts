@@ -20,8 +20,7 @@ import * as ep from "./execution-policy";
 import * as nm from "./native";
 import { modelProbeFailure, reportedModelLimits } from "./probe-result";
 import { createModelRelay } from "./relay";
-import { installationPlanningConnection } from "./resolver";
-import type { StoredModelConnection } from "./secrets";
+import { installationPlanningConnection, type StoredModelConnection } from "./connections";
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(async () => {

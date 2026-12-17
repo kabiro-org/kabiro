@@ -13,7 +13,7 @@ import {
   type createModelConnections,
   type createModelSettingsController,
 } from "../../agents/models/api";
-import { installationPlanningConnection } from "../../agents/models/resolver";
+import { installationPlanningConnection } from "../../agents/models/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { WikiGenerationError } from "./generation-support";
 import {

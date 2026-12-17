@@ -4,12 +4,12 @@ import type { ServerWebSocket } from "bun";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { appRequestFailureResponse } from "./app-request-failure";
+import { appRequestFailureResponse } from "./embedding";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";
 import { previewBridgeResponse, scopeRuntimeEmbedding } from "./embedding";
 import { RuntimeHub, type RuntimeSocketData } from "./hub";
-import { previewAttachmentFailure } from "./preview-attachment-failure";
+import { previewAttachmentFailure } from "./embedding";
 import {
   retryableMainPreview,
   runtimeReconnecting,

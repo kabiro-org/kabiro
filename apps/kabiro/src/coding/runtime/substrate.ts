@@ -26,7 +26,7 @@ import {
   isResourceExhaustedError,
   resumeWithIdlePreemption,
 } from "./idle";
-import { trackNativeOperation } from "./native-lock";
+import { trackNativeOperation } from "./substrate-resources";
 import {
   absentBoundNativeResource,
   bindStagingPromotionAttemptIn,

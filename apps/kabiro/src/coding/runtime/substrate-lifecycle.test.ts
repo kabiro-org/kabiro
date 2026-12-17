@@ -16,7 +16,7 @@ import {
   preemptIdleAttemptForCapacity,
   rankIdlePreemptionCandidates,
 } from "./idle";
-import { drainNativeOperations, trackNativeOperation } from "./native-lock";
+import { drainNativeOperations, trackNativeOperation } from "./substrate-resources";
 import {
   absentBoundNativeResource,
   applyProjectExecutionPolicy,

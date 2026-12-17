@@ -19,7 +19,7 @@ import { admitComputeIn } from "../../platform/usage/compute";
 import { runBounded } from "../../shared/run-bounded";
 import { type RuntimeHub, RuntimeParentOperationError } from "./hub";
 import { type IdlePreemptHandler, resumeWithIdlePreemption } from "./idle";
-import { trackNativeOperation } from "./native-lock";
+import { trackNativeOperation } from "./substrate-resources";
 import {
   cachedPersistentControl,
   resolveBrowserComputeSize,

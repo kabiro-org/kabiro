@@ -6,10 +6,12 @@ import type {
 } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
+import {
+  createModelConnections,
+  type StoredModelConnection,
+} from "../../apps/kabiro/src/agents/models/connections";
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
-import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
 import {

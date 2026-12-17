@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { substrateKabiroURL } from "#domain/runtime";
 import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-control";
-import { drainNativeOperations } from "../../coding/runtime/native-lock";
+import { drainNativeOperations } from "../../coding/runtime/substrate-resources";
 import { createUsageJournal } from "../usage/journal";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";

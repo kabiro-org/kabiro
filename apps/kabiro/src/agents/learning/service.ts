@@ -5,7 +5,7 @@ import { ticketConversation } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { projectAccessIn } from "../../platform/access/authority";
-import { requireSetupReady } from "../../platform/setup/execution-gate";
+import { requireSetupReady } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 
 type LearningDatabase = ReturnType<typeof createDatabase>;

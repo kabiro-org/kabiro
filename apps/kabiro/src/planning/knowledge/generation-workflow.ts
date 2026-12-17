@@ -20,7 +20,7 @@ import type {
   ResolvedModelConnection,
 } from "../../agents/models/inference-contracts";
 import { createNativeModel } from "../../agents/models/native";
-import { installationPlanningConnection } from "../../agents/models/resolver";
+import { installationPlanningConnection } from "../../agents/models/api";
 import { createModelUsage } from "../../platform/usage/api";
 import { runBounded } from "../../shared/run-bounded";
 import { findReadableCodePaths } from "./code-read";

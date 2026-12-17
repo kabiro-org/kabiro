@@ -14,7 +14,7 @@ import { runBounded } from "../../shared/run-bounded";
 import { prepareRuntimeRepository, resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import type { IdlePreemptHandler } from "./idle";
-import { trackNativeOperation } from "./native-lock";
+import { trackNativeOperation } from "./substrate-resources";
 import {
   createSubstrateExecution,
   type PreauthorizedSubstrateGrant,

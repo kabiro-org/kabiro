@@ -9,8 +9,10 @@ import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { readTurnObservation } from "../../apps/kabiro/src/agents/agent/turn-observation";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
-import { createModelConnections } from "../../apps/kabiro/src/agents/models/connections";
-import type { StoredModelConnection } from "../../apps/kabiro/src/agents/models/secrets";
+import {
+  createModelConnections,
+  type StoredModelConnection,
+} from "../../apps/kabiro/src/agents/models/connections";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";

@@ -33,7 +33,7 @@ import {
   researchQuery,
   type researchSource,
 } from "./research-service";
-import type { ProjectStreamRuntime } from "./stream-runtime";
+import type { ProjectStreamRuntime } from "./response-stream";
 import {
   isStructuredOutputFailure,
   ProjectAgentOutputError,

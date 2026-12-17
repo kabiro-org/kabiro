@@ -11,7 +11,7 @@ import type {
 import { kabiroForgeSource } from "../../apps/kabiro/src/planning/knowledge/forge-source";
 import { createProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
 import { createProjectSetupController } from "../../apps/kabiro/src/platform/setup/controller";
-import { requireSetupReady } from "../../apps/kabiro/src/platform/setup/execution-gate";
+import { requireSetupReady } from "../../apps/kabiro/src/platform/access/authority";
 import { createSetupInspection } from "../../apps/kabiro/src/platform/setup/inspection";
 import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readiness";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";

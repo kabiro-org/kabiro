@@ -6,6 +6,7 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { modelConnection, modelPreference, usageOperation } from "#db/schema";
 import {
   type CodingReasoning,
+  type ModelConnectionMetadata,
   type ModelConnectionReference,
   type ModelConnectionView,
   type ModelConnectionWrite,
@@ -22,13 +23,52 @@ import { unknownCounters } from "#domain/usage";
 import type { createAccessController } from "../../platform/access/api";
 import { requireSystemManagerIn } from "../../platform/access/authority";
 import { assertInstallationAdmittingIn } from "../../platform/installation/maintenance";
+import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { createUsageJournal, recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { codingReasoningIn, createModelSettingsController, modelEnvironment } from "./controller";
 import type { ResolvedModelConnection } from "./inference-contracts";
 import { providerCatalogue, validateModelEndpoint } from "./native";
 import { probeModel } from "./probe";
-import { createOpenBaoModelSecrets, type ModelSecrets } from "./secrets";
+
+export type StoredModelConnection = ModelConnectionMetadata & {
+  commandID: string;
+  connectionID: string;
+  fingerprint?: string | undefined;
+  apiKey: string;
+};
+export type ModelSecrets = {
+  readonly configured: boolean;
+  read(key: string): Promise<StoredModelConnection | undefined>;
+  create(key: string, value: StoredModelConnection): Promise<void>;
+};
+export function createOpenBaoModelSecrets(input?: OpenBaoOptions): ModelSecrets {
+  return createTypedOpenBaoStore<StoredModelConnection>((key) => {
+    if (!/^models\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/.test(key))
+      throw new Error("Invalid model secret identity");
+    return key;
+  }, input);
+}
+
+export function installationPlanningConnection(): ResolvedModelConnection {
+  const baseURL =
+    process.env["KABIRO_PLANNING_MODEL_BASE_URL"]?.trim() ||
+    process.env["KABIRO_MODEL_BASE_URL"]?.trim();
+  const apiKey =
+    process.env["KABIRO_PLANNING_MODEL_API_KEY"]?.trim() ||
+    process.env["KABIRO_MODEL_API_KEY"]?.trim();
+  if (!apiKey)
+    throw new CommandError(
+      "unavailable",
+      "The Planning model is not configured. Configure a model connection in Settings before continuing.",
+    );
+  const provider = modelProvider.parse(
+    process.env["KABIRO_PLANNING_MODEL_PROVIDER"]?.trim() ||
+      process.env["KABIRO_MODEL_PROVIDER"]?.trim() ||
+      "openai",
+  );
+  return { provider, ...(baseURL ? { baseURL: baseURL.replace(/\/$/, "") } : {}), apiKey };
+}
 
 type ModelsDatabase = ReturnType<typeof createDatabase>;
 type RoleSelectionInput = z.output<typeof modelRoleConnectionInput>;
