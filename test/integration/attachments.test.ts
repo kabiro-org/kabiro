@@ -380,8 +380,11 @@ rTest(
     const tools = createAttachmentTools(f.database, f.turns, store);
     const current = await x.up(store, "current.txt", enc("Owned exact evidence"));
     const stale = await x.up(store, "stale.txt", enc("Stale evidence"));
-    await x.sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha,messages)
-    VALUES(${uid()},${f.changeID},${f.userID},'comment',${sha("a")},${J([{ id: uid(), authorId: f.userID, body: attachmentMarkdown(stale), createdAt: new Date().toISOString() }])}::text::jsonb)`;
+    const staleFeedbackId = uid();
+    await x.sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha)
+    VALUES(${staleFeedbackId},${f.changeID},${f.userID},'comment',${sha("a")})`;
+    await x.sql`INSERT INTO kabiro.review_feedback_message(id,feedback_id,author_id,body)
+    VALUES(${uid()},${staleFeedbackId},${f.userID},${attachmentMarkdown(stale)})`;
     await x.comment("comment", `Evidence for ${f.commit}.\n${attachmentMarkdown(current)}`);
     const active = await f.activeReview();
     const intent = (await x.adm.intent(active.id)).text;

@@ -1,8 +1,8 @@
-import { eq, sql as query } from "drizzle-orm";
+import { and, asc, eq, sql as query } from "drizzle-orm";
 import type { z } from "zod";
-import type { createDatabase, DbExecutor } from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { project as projectTable, type ReleaseAccessGrantRecord } from "#db/schema";
+import { projectReleaseGrant, project as projectTable } from "#db/schema";
 import { externalAccessInput, releasePackageOwner } from "#domain/project";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
@@ -34,13 +34,18 @@ export const notifyReleaseInvalidation = (db: DbExecutor, projectID: string) =>
     { projectId: projectID, scope: "releases" },
   ]);
 
-export const readProjectReleaseGrants = async (db: DbExecutor, projectID: string) =>
-  (
-    await db
-      .select({ releaseGrants: projectTable.releaseGrants })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectID))
-  )[0]?.releaseGrants ?? [];
+export const readProjectReleaseGrants = async (db: DbExecutor, projectID: string) => {
+  const rows = await db
+    .select()
+    .from(projectReleaseGrant)
+    .where(eq(projectReleaseGrant.projectId, projectID))
+    .orderBy(asc(projectReleaseGrant.createdAt), asc(projectReleaseGrant.id));
+  return rows.map((row) => ({
+    ...row,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }));
+};
 
 export type ReleaseControllerOptions = {
   database: ReturnType<typeof createDatabase>;
@@ -90,26 +95,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     if (!caps.develop) throw new CommandError("forbidden", "Developer access required");
   }
 
-  async function mutateGrants(
-    projectID: string,
-    fn: (grants: ReleaseAccessGrantRecord[]) => ReleaseAccessGrantRecord[],
-  ) {
-    await releaseLocks.run(`grants:${projectID}`, () =>
-      database.db.transaction(async (tx) => {
-        const [row] = await tx
-          .select({ releaseGrants: projectTable.releaseGrants })
-          .from(projectTable)
-          .where(eq(projectTable.id, projectID));
-        if (!row) return;
-        await tx
-          .update(projectTable)
-          .set({ releaseGrants: fn(row.releaseGrants ?? []), updatedAt: query`now()` })
-          .where(eq(projectTable.id, projectID));
-        await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
-      }),
-    );
-  }
-
   async function provisionMachine(
     projectID: string,
     repositoryURL: string,
@@ -138,45 +123,81 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
 
   async function saveActiveGrant(
     projectID: string,
-    fields: Omit<
-      ReleaseAccessGrantRecord,
-      "state" | "createdAt" | "updatedAt" | "completedAt" | "revokedAt"
-    > & { createdAt?: string },
+    fields: {
+      id: string;
+      activeKey: string | null;
+      name: string;
+      scope: "git" | "packages" | "publish";
+      username: string;
+      secretKey: string;
+      createdBy: string | null;
+      releaseId: string | null;
+      tokenId: number | null;
+      createdAt?: string;
+    },
   ) {
-    const now = new Date().toISOString();
-    const rec: ReleaseAccessGrantRecord = {
-      ...fields,
-      state: "active",
-      createdAt: fields.createdAt ?? now,
-      updatedAt: now,
-      completedAt: null,
-      revokedAt: null,
-    };
-    await mutateGrants(projectID, (grants) => {
-      if (rec.activeKey && grants.some((g) => g.id !== rec.id && g.activeKey === rec.activeKey))
+    try {
+      await database.db.transaction(async (tx) => {
+        await tx
+          .insert(projectReleaseGrant)
+          .values({
+            id: fields.id,
+            projectId: projectID,
+            activeKey: fields.activeKey,
+            state: "active",
+            name: fields.name,
+            scope: fields.scope,
+            username: fields.username,
+            secretKey: fields.secretKey,
+            createdBy: fields.createdBy,
+            releaseId: fields.releaseId,
+            tokenId: fields.tokenId,
+            ...(fields.createdAt ? { createdAt: new Date(fields.createdAt) } : {}),
+          })
+          .onConflictDoUpdate({
+            target: projectReleaseGrant.id,
+            set: {
+              activeKey: fields.activeKey,
+              state: "active",
+              name: fields.name,
+              scope: fields.scope,
+              username: fields.username,
+              secretKey: fields.secretKey,
+              releaseId: fields.releaseId,
+              tokenId: fields.tokenId,
+              updatedAt: query`now()`,
+            },
+          });
+        await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
+      });
+    } catch (cause) {
+      if (isUniqueViolation(cause))
         throw new CommandError("conflict", "Active release access grant already exists");
-      return grants.some((g) => g.id === rec.id)
-        ? grants.map((g) => (g.id === rec.id ? rec : g))
-        : [...grants, rec];
-    });
+      throw cause;
+    }
   }
 
   async function revoke(projectID: string, id: string) {
     const [ctx] = await database.db
       .select({
         repositoryURL: projectTable.repositoryUrl,
-        releaseGrants: projectTable.releaseGrants,
+        username: projectReleaseGrant.username,
       })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectID));
-    const g = ctx?.releaseGrants.find((item) => item.id === id);
-    if (!ctx || !g) return false;
+      .from(projectReleaseGrant)
+      .innerJoin(projectTable, eq(projectTable.id, projectReleaseGrant.projectId))
+      .where(and(eq(projectReleaseGrant.id, id), eq(projectReleaseGrant.projectId, projectID)));
+    if (!ctx) return false;
     await publication.revokeMachine(
       repository(ctx.repositoryURL),
       releasePackageOwner(projectID),
-      g.username,
+      ctx.username,
     );
-    await mutateGrants(projectID, (grants) => grants.filter((item) => item.id !== id));
+    await database.db.transaction(async (tx) => {
+      await tx
+        .delete(projectReleaseGrant)
+        .where(and(eq(projectReleaseGrant.id, id), eq(projectReleaseGrant.projectId, projectID)));
+      await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
+    });
     return true;
   }
 

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
-import { project, projectRelease } from "#db/schema";
+import { projectRelease, projectReleaseGrant } from "#db/schema";
 import { releaseContract, releasePackageOwner } from "#domain/project";
 import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
@@ -150,10 +150,10 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
   failRevoke = true;
   await expect(ctl.revokeAccess(userID, projectID, rotID)).rejects.toThrow("Lost revocation");
   const [afterFail] = await database.db
-    .select({ g: project.releaseGrants })
-    .from(project)
-    .where(eq(project.id, projectID));
-  expect(afterFail?.g.find((g) => g.id === rotID)?.state).toBe("active");
+    .select({ state: projectReleaseGrant.state })
+    .from(projectReleaseGrant)
+    .where(eq(projectReleaseGrant.id, rotID));
+  expect(afterFail?.state).toBe("active");
   await ctl.revokeAccess(userID, projectID, rotID);
   await expect(ctl.revokeAccess(userID, projectID, rotID)).rejects.toThrow("not found");
   expect([(await ctl.view(userID, projectID)).access, readTokens, removed.length]).toEqual([

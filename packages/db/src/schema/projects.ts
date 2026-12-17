@@ -70,23 +70,6 @@ export type ProjectSetupReadinessEntry = {
   completedAt: string | null;
 };
 
-export type ReleaseAccessGrantRecord = {
-  id: string;
-  activeKey: string | null;
-  state: "pending" | "active" | "revoking" | "revoked";
-  name: string;
-  scope: "git" | "packages" | "publish";
-  username: string;
-  secretKey: string;
-  createdBy: string | null;
-  releaseId: string | null;
-  tokenId: number | null;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-  revokedAt: string | null;
-};
-
 export const project = kabiroSchema.table(
   "project",
   {
@@ -114,10 +97,6 @@ export const project = kabiroSchema.table(
       .notNull(),
     setupState: jsonb("setup_state").$type<SetupStateRecord>().default({}).notNull(),
     knowledgeState: jsonb("knowledge_state").$type<Record<string, unknown>>().default({}).notNull(),
-    releaseGrants: jsonb("release_grants")
-      .$type<ReleaseAccessGrantRecord[]>()
-      .default([])
-      .notNull(),
     executionPolicy: jsonb("execution_policy").$type<ProjectExecutionPolicyRecord | null>(),
     environments: jsonb("environments").$type<ProjectEnvironmentsMap>().default({}).notNull(),
   },

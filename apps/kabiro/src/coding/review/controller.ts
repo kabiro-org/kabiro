@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -7,8 +7,8 @@ import {
   agentTurn,
   candidateReview,
   change,
-  type ReviewMessageRecord,
   reviewFeedback,
+  reviewFeedbackMessage,
   reviewMedia,
   runtimeAttempt,
 } from "#db/schema";
@@ -61,10 +61,11 @@ async function feedbackIn(db: DbExecutor, changeID: string) {
         ELSE 'sent'
       END AS "correctionState",
       COALESCE((SELECT jsonb_agg(jsonb_build_object(
-        'id',message->>'id','author',person.name,'body',message->>'body','createdAt',message->>'createdAt')
-        ORDER BY (message->>'createdAt')::timestamptz,(message->>'id')::uuid)
-        FROM jsonb_array_elements(feedback.messages) message
-        JOIN auth."user" person ON person.id=(message->>'authorId')::uuid),'[]'::jsonb) AS messages
+        'id',message.id,'author',person.name,'body',message.body,'createdAt',message.created_at::text)
+        ORDER BY message.created_at,message.id)
+        FROM kabiro.review_feedback_message message
+        JOIN auth."user" person ON person.id=message.author_id
+        WHERE message.feedback_id=feedback.id),'[]'::jsonb) AS messages
     FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
     LEFT JOIN latest_dispatch dispatch ON dispatch.feedback_id=feedback.id::text
     WHERE feedback.change_id=${changeID} ORDER BY feedback.created_at,feedback.id`);
@@ -99,19 +100,6 @@ type FeedbackAnnotation = NonNullable<FeedbackCreatePayload["annotation"]>;
 type FeedbackToolCall = z.output<typeof feedbackToolCallInput>;
 type FeedbackUpdatePayload = z.output<typeof feedbackUpdateInput>;
 
-function compareReviewMessages(
-  left: Pick<ReviewMessageRecord, "id" | "createdAt">,
-  right: Pick<ReviewMessageRecord, "id" | "createdAt">,
-) {
-  const leftMs = Date.parse(left.createdAt);
-  const rightMs = Date.parse(right.createdAt);
-  if (!Number.isNaN(leftMs) && !Number.isNaN(rightMs) && leftMs !== rightMs) {
-    return leftMs - rightMs;
-  }
-  if (left.createdAt !== right.createdAt) return left.createdAt < right.createdAt ? -1 : 1;
-  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
-}
-
 async function loadFeedbackForTool(db: DbExecutor, selectedID: string, changeID: string) {
   const [feedback] = await db
     .select({
@@ -122,11 +110,15 @@ async function loadFeedbackForTool(db: DbExecutor, selectedID: string, changeID:
       mediaID: reviewFeedback.mediaId,
       commitSha: reviewFeedback.commitSha,
       annotation: reviewFeedback.annotation,
-      messages: reviewFeedback.messages,
     })
     .from(reviewFeedback)
     .where(and(eq(reviewFeedback.id, selectedID), eq(reviewFeedback.changeId, changeID)));
   if (!feedback) return undefined;
+  const messages = await db
+    .select({ body: reviewFeedbackMessage.body })
+    .from(reviewFeedbackMessage)
+    .where(eq(reviewFeedbackMessage.feedbackId, feedback.id))
+    .orderBy(asc(reviewFeedbackMessage.createdAt), asc(reviewFeedbackMessage.id));
   return {
     kind: feedback.kind,
     version: feedback.version,
@@ -136,7 +128,7 @@ async function loadFeedbackForTool(db: DbExecutor, selectedID: string, changeID:
       id: feedback.id,
       commit: feedback.commitSha,
       annotation: feedback.annotation,
-      messages: [...feedback.messages].sort(compareReviewMessages).map((message) => message.body),
+      messages: messages.map((message) => message.body),
     },
   };
 }
@@ -334,8 +326,6 @@ async function resolveFeedbackAnnotation(params: {
 
 type CurrentChange = Awaited<ReturnType<typeof reviewChangeIn>>;
 
-const MAX_REVIEW_FEEDBACK_MESSAGES = 100;
-
 async function updateFeedbackInTx(params: {
   tx: DbExecutor;
   changeID: string;
@@ -349,7 +339,7 @@ async function updateFeedbackInTx(params: {
       kind: reviewFeedback.kind,
       version: reviewFeedback.version,
       authorID: reviewFeedback.authorId,
-      messages: reviewFeedback.messages,
+      mentionedUserIds: reviewFeedback.mentionedUserIds,
     })
     .from(reviewFeedback)
     .where(and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.changeId, changeID)));
@@ -380,23 +370,12 @@ async function updateFeedbackInTx(params: {
   if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
   await assertMessageAttachmentsIn(tx, current.projectID, userID, input.body);
   const messageId = crypto.randomUUID();
-  const createdAt = new Date().toISOString();
-  const existingMessages = Array.isArray(feedback.messages) ? feedback.messages : [];
-  const combined = [
-    ...existingMessages,
-    { id: messageId, authorId: userID, body: input.body, createdAt },
-  ];
-  const boundedMessages =
-    combined.length > MAX_REVIEW_FEEDBACK_MESSAGES
-      ? combined.slice(-MAX_REVIEW_FEEDBACK_MESSAGES)
-      : combined;
   const mentionedUserIds = [
-    ...new Set(boundedMessages.flatMap((message) => mentionedPeople(message.body))),
+    ...new Set([...feedback.mentionedUserIds, ...mentionedPeople(input.body)]),
   ];
   const [replied] = await tx
     .update(reviewFeedback)
     .set({
-      messages: boundedMessages,
       mentionedUserIds,
       version: query`${reviewFeedback.version}+1`,
     })
@@ -404,6 +383,12 @@ async function updateFeedbackInTx(params: {
     .returning({ id: reviewFeedback.id });
   if (!replied)
     throw new CommandError("conflict", "Feedback changed. Reload before replying or resolving.");
+  await tx.insert(reviewFeedbackMessage).values({
+    id: messageId,
+    feedbackId: input.feedbackId,
+    authorId: userID,
+    body: input.body,
+  });
   await bindAttachmentReferencesIn(tx, {
     projectId: current.projectID,
     actorId: userID,
@@ -619,14 +604,12 @@ export function createVisualReviewController(
           annotation: annotation ?? null,
           mediaId: annotationMediaId,
           mentionedUserIds: mentionedPeople(input.body),
-          messages: [
-            {
-              id: messageId,
-              authorId: userID,
-              body: input.body,
-              createdAt: new Date().toISOString(),
-            },
-          ],
+        });
+        await tx.insert(reviewFeedbackMessage).values({
+          id: messageId,
+          feedbackId: id,
+          authorId: userID,
+          body: input.body,
         });
         await bindAttachmentReferencesIn(tx, {
           projectId: current.projectID,
