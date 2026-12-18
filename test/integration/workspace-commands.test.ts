@@ -138,8 +138,6 @@ async function setupPause(kind: "personal" | "ticket" = "personal") {
   const admission = {
     workspaceID: f.workspaceID,
     createdBy: f.userID,
-    parentHash: "a".repeat(64),
-    childHash: "b".repeat(64),
     connectorURL: "wss://owned.kabiro.invalid/internal/runtime-connect",
   };
   await recordUncreatedWorkspaceAttempt(f.database, { ...admission, generation: 1 });

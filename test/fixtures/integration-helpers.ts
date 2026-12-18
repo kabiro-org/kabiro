@@ -35,7 +35,6 @@ export type SeedTicketInput = {
   state?: TicketState;
   epicId?: string | null;
   trashedAt?: Date | null;
-  trashedBy?: string | null;
 };
 export type SeedProjectGraphOptions = {
   existingUserId?: string;
@@ -212,7 +211,7 @@ export async function seedChangePullRequest(
   await sql`UPDATE kabiro.change SET meta = meta || jsonb_build_object(
     'pullRequest', jsonb_build_object(
       'id', ${uid()}::text, 'state', 'succeeded', 'repositoryOwner', 'owned', 'repositoryName', ${opts.repositoryName ?? "review"}::text,
-      'baseBranch', 'main', 'headBranch', branch_name, 'commitSha', ${commitSha}::text, 'firstHeadSha', ${commitSha}::text,
+      'baseBranch', 'main', 'headBranch', branch_name, 'commitSha', ${commitSha}::text,
       'title', ${opts.title ?? "Owned candidate"}::text, 'body', '', 'number', 1, 'url', ${opts.url ?? "https://forge.invalid/owned/review/pulls/1"}::text,
       'error', NULL::text, 'createdBy', created_by::text, 'createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text
     )

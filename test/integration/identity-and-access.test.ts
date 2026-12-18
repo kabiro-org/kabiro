@@ -301,8 +301,6 @@ test("personal App previews stay private until shared and current Project develo
       workspaceID: workspace,
       generation: 1,
       createdBy: owner,
-      parentHash: "b".repeat(64),
-      childHash: "c".repeat(64),
       connectorURL: "wss://owned-preview.kabiro.invalid/internal/runtime-connect",
     });
 

@@ -442,7 +442,7 @@ test(
           await waitScope(memberEvents, projectId, "personal-coding", workspaceId),
         ).toBeDefined();
         await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,meta)
-          VALUES(${attemptId},${projectId},${workspaceId},1,${sha("a")},'starting',${fixture.userId},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text))`;
+          VALUES(${attemptId},${projectId},${workspaceId},1,${sha("a")},'starting',${fixture.userId},'{}'::jsonb)`;
         await notifyRuntimeAttemptById(database.db, attemptId);
         expect(await waitScope(memberEvents, projectId, "lifecycle")).toBeDefined();
         await Bun.sleep(80);

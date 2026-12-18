@@ -2,7 +2,6 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { EnvironmentBundle } from "#domain/project";
 import {
-  hashConnectorToken,
   runtimeConnectorTokens,
   runtimeIdentity,
   runtimeProjectEntryTokenV2,
@@ -140,8 +139,7 @@ async function entryFixture(
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
         VALUES(${attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},
           ${generation},${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
+          jsonb_build_object('actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
           ${provisionIntent}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (f.kind === "ticket")
@@ -265,8 +263,7 @@ async function isolatedEntryFixture(
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
         VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? null : ownerID},${kind === "verification" ? ownerID : null},1,
           ${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
+          jsonb_build_object('actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
           ${JSON.stringify(intent)}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (kind === "verification")
@@ -523,8 +520,6 @@ test.each(["stopped", "failed", "paused", "deleted", "newer-failed-attempt"] as 
           workspaceID: f.workspaceID,
           generation: 2,
           createdBy: f.userID,
-          parentHash: hashConnectorToken("newer-parent"),
-          childHash: hashConnectorToken("newer-child"),
           connectorURL,
           state: "failed",
         });

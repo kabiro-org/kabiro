@@ -156,7 +156,7 @@ fTest(
       ),
     ).json();
     expect(putRes).toMatchObject({ id: input.id, state: "ready" });
-    expect(await x.used()).toBe(bytes.byteLength * 2);
+    expect(await x.used()).toBe(bytes.byteLength);
 
     // Reference parser corpus & cross-project / unauthorized / unpublished rejections
     for (const { content, ids } of attachmentReferenceCases(input.id)) {
@@ -356,7 +356,7 @@ fTest(
       await x.age([input.id]);
       failDelete = true;
       await expect(store.sweep()).rejects.toThrow("uncertain deletion");
-      expect(await x.used()).toBe(bytes.byteLength * 2);
+      expect(await x.used()).toBe(bytes.byteLength);
       failDelete = false;
       expect(await store.sweep()).toBe(true);
       expect(await x.used()).toBe(0);

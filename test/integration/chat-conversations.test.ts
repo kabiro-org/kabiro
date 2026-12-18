@@ -509,8 +509,14 @@ describe("conversation persistence", () => {
           id: ctxA,
         });
         expect(
-          (await db.db.transaction((tx) => contextTranscriptIn(tx, conv.id, ctxA)))?.transcript,
-        ).toBeNull();
+          await db.db.transaction((tx) => contextTranscriptIn(tx, conv.id, ctxA)),
+        ).toBeUndefined();
+        const [rawArchive] = await db.client<{ sessionNull: boolean; transcriptNull: boolean }[]>`
+          SELECT
+            (archived_session IS NULL OR archived_session = 'null'::jsonb) AS "sessionNull",
+            (transcript IS NULL OR transcript = 'null'::jsonb) AS "transcriptNull"
+          FROM kabiro.conversation_context WHERE id=${ctxA}`;
+        expect(rawArchive).toEqual({ sessionNull: true, transcriptNull: true });
 
         // Concurrent entry writers serialize on Conversation lock with unique sequential ordinals
         await Promise.all(

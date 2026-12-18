@@ -2,9 +2,8 @@ import { spawn, spawnSync } from "node:child_process";
 
 // Only local clients created by this invocation are ours. Cancelling one never
 // substitutes for native Stop or deletes resources managed by another process.
-export type Output = { stdout: string; stderr: string; code: number };
-export type RunOptions = {
-  input?: string | Uint8Array | Blob;
+type Output = { stdout: string; stderr: string; code: number };
+type RunOptions = {
   allowFailure?: boolean;
   cwd?: string;
   signal?: AbortSignal | undefined;

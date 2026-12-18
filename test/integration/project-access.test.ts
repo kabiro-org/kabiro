@@ -352,8 +352,6 @@ test(
           workspaceID: personalWorkspaceID,
           generation: 1,
           createdBy: administrator,
-          parentHash: "b".repeat(64),
-          childHash: "c".repeat(64),
           connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
         });
         expect(

@@ -104,11 +104,11 @@ export async function fixture(
       if (deferredRuntime) return;
       await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta, provision_intent)
         VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'starting', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},
-          jsonb_build_object('parentConnectorTokenHash', ${"b".repeat(64)}::text, 'createIntendedAt', now()::text, 'actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text),
+          jsonb_build_object('actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text),
           '{"configuration":{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}}'::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-      await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, session_runtime_attempt_id=${attemptID}, opencode_session_id=${sessionID}, session_state='committed', session_updated_at=now(), meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${changeID}`;
+      await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, session_runtime_attempt_id=${attemptID}, opencode_session_id=${sessionID}, session_state='committed', session_updated_at=now(), meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text) WHERE id=${changeID}`;
     })
     .catch(async (cause: unknown) => {
       try {

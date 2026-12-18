@@ -309,7 +309,7 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
         beforeCreate: async () => {
           const sql = f.database.client;
           if (previousSession === "absent")
-            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionCreatedAt','sessionStopId','sessionStopTurnId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,meta=meta - ARRAY['sessionActiveInboxId','sessionLastError','sessionStopId','sessionNativeSessionConfirmedAt','sessionImplementationSessionId','sessionImplementationSessionConfirmedAt'] WHERE id=${f.changeID}`;
           else
             await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"}, meta=meta || jsonb_build_object('sessionStopId', ${stopID}::text),session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
@@ -485,8 +485,6 @@ test(
             workspaceID,
             generation: 1,
             createdBy: owned.userID,
-            parentHash: "c".repeat(64),
-            childHash: "d".repeat(64),
             connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
           });
 

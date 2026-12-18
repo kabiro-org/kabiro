@@ -610,7 +610,6 @@ describe("Change Agent turns admission, observation & transport", () => {
             currentContent: { name: `Public Skill ${i}`, instructions: "private-skill-body" },
             currentContentDigest: "a".repeat(64),
             currentCreatedBy: owned.userID,
-            currentCreatedAt: new Date(),
           })),
         );
         await owned.database.db.insert(agentTurn).values({

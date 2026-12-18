@@ -27,6 +27,8 @@ const MAX_CREATE_CHANGE_EFFECT = 29;
 const MAX_FOR_UPDATE_LOCKS = 2;
 const MAX_FOR_SHARE_LOCKS = 0;
 const MAX_ADVISORY_LOCKS = 1;
+const RETIRED_SCHEMA_KEYS_RE =
+  /\b(?:parentConnectorTokenHash|mcpObservations|codingTerminalOutcome|projectAgentEvalResult|project_agent_eval_result|sessionCreatedAt|parentSha|createIntendedAt|sessionStopTurnId|firstHeadSha|reserved_bytes|reservedBytes|trashed_by|trashedBy|session_created_by|sessionCreatedBy|current_created_at|currentCreatedAt|connection_updated_at|connectionUpdatedAt)\b/;
 
 type FileEntry = { file: string; source: string; clean: string };
 
@@ -255,7 +257,8 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
         `distributed ownerToken/ownerExpiresAt lease machinery is forbidden in production code: ${file}`,
       );
     if (
-      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness|serveFileGitCgi|prepareRuntimeRepository|GIT_HTTP_EXPORT_ALL|mentioned_user_ids|createBoundedReviewCache|decodeBuildBrowserCall|postWorkspaceSelection|getLiveQueryCache|registerDesktopWebMCP|createRegisterProjectInput|activeCitationMap|activeWikiPageMap|tableObserver|RestoreFocus|EnvironmentActionsMenu|sortAnchor|pendingComponents|projectAgentEvalResult|project_agent_eval_result|parentConnectorTokenHash|mcpObservations|codingTerminalOutcome|openCodingOptions|implementationPreparation|correctionTarget|codingOptionsOpen|useKabiroReadConnection|spaceIconFor|BUSY_UPLOAD_MESSAGE|KABIRO_VOICE_REALTIME_URL|onRequestCustomReply|isImplementationPreparing)\b|http-backend|kabiro-backup|kabiro-review-changed|kabiro-ide-backend-module/.test(
+      RETIRED_SCHEMA_KEYS_RE.test(clean) ||
+      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness|serveFileGitCgi|prepareRuntimeRepository|GIT_HTTP_EXPORT_ALL|mentioned_user_ids|createBoundedReviewCache|decodeBuildBrowserCall|postWorkspaceSelection|getLiveQueryCache|registerDesktopWebMCP|createRegisterProjectInput|activeCitationMap|activeWikiPageMap|tableObserver|RestoreFocus|EnvironmentActionsMenu|sortAnchor|pendingComponents|openCodingOptions|implementationPreparation|correctionTarget|codingOptionsOpen|useKabiroReadConnection|spaceIconFor|BUSY_UPLOAD_MESSAGE|KABIRO_VOICE_REALTIME_URL|onRequestCustomReply|isImplementationPreparing)\b|http-backend|kabiro-backup|kabiro-review-changed|kabiro-ide-backend-module/.test(
         clean,
       )
     )
@@ -293,8 +296,8 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
 
     if (file.startsWith("apps/kabiro/src/")) {
       checkSingleAppFile(e, syntax, violations, browserIntervals);
-      createEffects += source.match(/\bcreateEffect\s*\(/g)?.length ?? 0;
-      createChangeEffects += source.match(/\bcreateChangeEffect\s*\(/g)?.length ?? 0;
+      createEffects += clean.match(/\bcreateEffect\s*\(/g)?.length ?? 0;
+      createChangeEffects += clean.match(/\bcreateChangeEffect\s*\(/g)?.length ?? 0;
     }
   }
 
@@ -370,8 +373,9 @@ async function checkStarterAndGoAndDocker(violations: string[]) {
 }
 
 async function checkTestAndConfigAndDbBoundaries(violations: string[]) {
-  const [integrations, specs] = await Promise.all([
+  const [integrations, fixtures, specs] = await Promise.all([
     loadGlob("test/integration/**/*.test.ts"),
+    loadGlob("test/fixtures/**/*.ts"),
     loadGlob("test/browser/**/*.spec.ts"),
   ]);
 
@@ -389,6 +393,13 @@ async function checkTestAndConfigAndDbBoundaries(violations: string[]) {
       violations.push(`synthetic HTML harness forbidden in test/integration/: ${file}`);
     if (/\bsession_replication_role\b/.test(clean))
       violations.push(`trigger-era session_replication_role hack forbidden in tests: ${file}`);
+    if (RETIRED_SCHEMA_KEYS_RE.test(clean))
+      violations.push(`retired dropped DB column/JSONB key forbidden in tests: ${file}`);
+  }
+  for (const file of fixtures) {
+    const clean = ast.stripComments(await readFile(resolve(root, file), "utf8"));
+    if (RETIRED_SCHEMA_KEYS_RE.test(clean))
+      violations.push(`retired dropped DB column/JSONB key forbidden in test fixtures: ${file}`);
   }
   for (const entry of backendPlaywrightIntegrationFiles)
     if (!foundPlaywright.has(entry))

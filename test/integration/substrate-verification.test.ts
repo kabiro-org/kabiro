@@ -42,7 +42,7 @@ const seedCommittedSession = (
   _userID: string,
   sessionID: string,
 ) =>
-  sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${attemptID},opencode_session_id=${sessionID},session_state='committed',session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${changeID}`;
+  sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${attemptID},opencode_session_id=${sessionID},session_state='committed',session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text) WHERE id=${changeID}`;
 
 test(
   "native Verification provisions isolated Actor, handles capacity retry, preserves workloadImage on upgrade, and cleans up on stop",
@@ -373,7 +373,7 @@ test.each([
             'committedAt', now()::text, 'commitSource', 'agent',
             'pullRequest', jsonb_build_object(
               'id', ${uid()}::text, 'state', 'succeeded', 'repositoryOwner', 'owned', 'repositoryName', 'build',
-              'baseBranch', 'main', 'headBranch', branch_name, 'commitSha', ${commitSHA}::text, 'firstHeadSha', ${commitSHA}::text,
+              'baseBranch', 'main', 'headBranch', branch_name, 'commitSha', ${commitSHA}::text,
               'title', 'Owned', 'body', '', 'number', 1, 'url', 'http://forge.invalid/pr/1', 'error', NULL::text,
               'createdBy', created_by::text, 'createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text
             )

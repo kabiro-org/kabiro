@@ -123,8 +123,6 @@ describe("native declared Apps and bootstrap", () => {
           workspaceID: f.workspaceID,
           generation: 1,
           createdBy: f.userID,
-          parentHash: "a".repeat(64),
-          childHash: "b".repeat(64),
           connectorURL: "wss://owned.kabiro.invalid/internal/runtime-connect",
         });
         expect(attemptID).toBe(runtimeIdentity(f.workspaceID, 1).attemptID);
@@ -144,8 +142,6 @@ describe("native declared Apps and bootstrap", () => {
             workspaceID: crypto.randomUUID(),
             generation: 1,
             createdBy: f.userID,
-            parentHash: "a".repeat(64),
-            childHash: "b".repeat(64),
             connectorURL: "wss://owned.kabiro.invalid/internal/runtime-connect",
           }),
         ).rejects.toThrow("owned database and Workspace");

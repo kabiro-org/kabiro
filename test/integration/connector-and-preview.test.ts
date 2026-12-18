@@ -100,8 +100,6 @@ test.each(["ready", "paused", "unavailable"] as const)(
             workspaceID,
             createdBy,
             generation: 1,
-            parentHash: "c".repeat(64),
-            childHash: "d".repeat(64),
             connectorURL: "wss://owned-app-preview.invalid/internal/runtime-connect",
           });
           await database.client`UPDATE kabiro.runtime_attempt

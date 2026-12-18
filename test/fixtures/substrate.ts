@@ -486,8 +486,6 @@ export async function recordUncreatedWorkspaceAttempt(
     generation: number;
     createdBy: string;
     revision?: string;
-    parentHash: string;
-    childHash?: string;
     connectorURL: string;
     state?: "starting" | "ready" | "paused" | "stopped" | "failed";
     recordEnvironment?: boolean;
@@ -516,7 +514,7 @@ export async function recordUncreatedWorkspaceAttempt(
     });
     await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,meta,provision_intent)
       VALUES(${attemptID},${scope.projectID},${scope.changeID},${value.workspaceID},${value.generation},${value.revision ?? scope.revision},'starting',${value.createdBy},${`proj-${scope.projectID.replaceAll("-", "")}`},
-        jsonb_build_object('parentConnectorTokenHash',${value.parentHash}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
+        jsonb_build_object('actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
         ${provision}::text::jsonb)`;
     if (value.recordEnvironment !== false) await recordRuntimeEnvironmentIntent(sql, attemptID);
     if (state !== "starting")
@@ -801,7 +799,7 @@ export async function prepareSubstrateBrowserRuntime(
     JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.approved_requirement_revision_id=c.approved_requirement_revision_id WHERE c.id=${f.changeID}`;
   if (!approval) throw new Error("Requirement approval missing");
   const bindSession = (turnID: string, agentSessionID: string) =>
-    sql`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_updated_at=now(),session_active_turn_id=${turnID},meta=meta || jsonb_build_object('sessionCreatedAt', COALESCE(meta->>'sessionCreatedAt', now()::text), 'sessionNativeSessionConfirmedAt', COALESCE(meta->>'sessionNativeSessionConfirmedAt', now()::text)) WHERE id=${f.changeID}`;
+    sql`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_updated_at=now(),session_active_turn_id=${turnID},meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', COALESCE(meta->>'sessionNativeSessionConfirmedAt', now()::text)) WHERE id=${f.changeID}`;
   return {
     installation,
     admitTurn: async (runtimeReady: boolean) => {

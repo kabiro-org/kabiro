@@ -32,7 +32,7 @@ export async function candidateReviewFixture(
   await turns.settle(initial.turn.id, "completed", "Owned implementation completed");
   const [commit, verificationID, reviewID] = ["d".repeat(40), uid(), uid()];
   await sql`UPDATE kabiro.change SET head_sha=${commit}, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent', 'sessionImplementationSessionId', opencode_session_id, 'sessionImplementationSessionConfirmedAt', meta->>'sessionNativeSessionConfirmedAt'), session_active_turn_id=${initial.turn.id} WHERE id=${owned.changeID}`;
-  await sql`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${commit}::text, 'parentSha', ${"a".repeat(40)}::text, 'committedAt', now()::text) WHERE id=${initial.turn.id}`;
+  await sql`UPDATE kabiro.agent_turn SET meta=meta || jsonb_build_object('committedSha', ${commit}::text, 'committedAt', now()::text) WHERE id=${initial.turn.id}`;
   await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at) VALUES(${verificationID},${owned.changeID},${commit},1,1,${owned.userID},'succeeded','Owned exact CI',now())`;
   await sql`INSERT INTO kabiro.candidate_review(id,verification_id,change_id,commit_sha,base_sha,created_by) VALUES(${reviewID},${verificationID},${owned.changeID},${commit},${"a".repeat(40)},${owned.userID})`;
 
@@ -125,7 +125,6 @@ export function createBuildBrowserFixture(
           turnId: scope.turnID,
           agentSessionId: scope.agentSessionID,
           ownerId: scope.ownerID,
-          expiresAt: new Date(0).toISOString(),
           call: { name: "", arguments: {} },
         }),
       });

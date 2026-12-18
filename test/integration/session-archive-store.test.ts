@@ -127,7 +127,7 @@ test(
         const sessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
         const promptID = `msg_owned_${turn.id.replaceAll("-", "")}`;
         await f.database.client.begin(async (sql) => {
-          await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'starting',${f.userID},${f.atespace},${uid()},jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text),${JSON.stringify({ configuration: f.config })}::text::jsonb)`;
+          await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent) VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.changeID},1,${"a".repeat(40)},'starting',${f.userID},${f.atespace},${uid()},jsonb_build_object('actorName',${`runtime-${f.attemptID.replaceAll("-", "")}`}::text),${JSON.stringify({ configuration: f.config })}::text::jsonb)`;
           await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
           await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.agent_turn SET coding_session_id=${sessionID},coding_prompt_id=${promptID},coding_runtime_attempt_id=${f.attemptID},meta=meta || jsonb_build_object('codingPromptText','Owned checkpoint','codingBootstrap',true,'codingSessionTitle','Owned retained transcript','codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
@@ -181,7 +181,7 @@ test(
             expression`UPDATE kabiro.ticket_conversation SET mode='build' WHERE id=${conversation.id}`,
           );
           await tx.execute(
-            expression`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionCreatedAt', now()::text, 'sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`,
+            expression`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${sessionID},session_state='committed',session_updated_at=now(),session_active_turn_id=${turn.id},meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text) WHERE id=${f.changeID}`,
           );
           return conversation.id;
         });

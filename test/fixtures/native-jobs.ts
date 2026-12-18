@@ -7,8 +7,10 @@ import { runtimeConnectorTokens } from "#domain/runtime";
 import { type SystemContract, systemContract } from "#domain/system-contract";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import type { ProjectConfigurationReader } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
-import { createSubstrateIsolated } from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
-import { createSubstrateVerification } from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
+import {
+  createSubstrateIsolated,
+  createSubstrateVerification,
+} from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
 import type { SubstrateWorkspaceConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeInstallationFixture, nativeProjectTemplate } from "./native-project";
 import { createControlledSubstrateRpc } from "./substrate";
@@ -18,7 +20,7 @@ type Database = ReturnType<typeof createDatabase>;
 // Real Kabiro Verification/Staging owners and baseline constraints with an
 // in-memory official-RPC peer. No native server, Actor, worker or model is used.
 // The peer only answers operations dispatched by the existing product owners;
-// this fixture never inserts an isolated Attempt or bypasses its owner trigger.
+// this fixture never inserts an isolated Attempt directly.
 export async function nativeJobsFixture(
   database: Database,
   projectID: string,

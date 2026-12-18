@@ -1,4 +1,4 @@
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
@@ -53,6 +53,7 @@ export async function starterApplication() {
     await Promise.all(logs);
     await database?.dispose();
     await server.dispose();
+    await rm(directory, { recursive: true, force: true });
   }
   try {
     database = await ownedTestDatabase(server.identity, id, "template0");
