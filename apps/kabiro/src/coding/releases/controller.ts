@@ -558,7 +558,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         const username = existing?.username ?? `fr-${grantID.replaceAll("-", "")}`;
         const secretKey = existing?.secretKey ?? `release-access/${row.projectID}/${grantID}`;
         let cred = await secrets.read(`release-publish/${row.projectID}/${grantID}`);
-        let tokenId = existing?.tokenId ?? null;
         try {
           if (!cred?.token) {
             const account = await grants.provisionMachine(
@@ -577,7 +576,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
             );
             cred = { username: account.username, password: account.password, token: token.sha1 };
             await secrets.create(`release-publish/${row.projectID}/${grantID}`, cred);
-            tokenId = token.id;
           }
           await grants.saveActiveGrant(row.projectID, {
             id: grantID,
@@ -588,7 +586,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
             secretKey,
             createdBy: row.createdBy,
             releaseId: row.id,
-            tokenId,
             ...(existing?.createdAt ? { createdAt: existing.createdAt } : {}),
           });
         } catch (cause) {

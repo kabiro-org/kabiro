@@ -13,7 +13,6 @@ import {
 } from "#domain/agent-execution";
 import type { AgentTurnState, NonTicketConversationSpace } from "#domain/conversation";
 import { formatUuidV5 } from "#domain/schema-primitives";
-import { mentionedPeople } from "#domain/ticket";
 import { freezeAttachmentContextIn } from "../../planning/attachments/api";
 import {
   assertInstallationAdmittingIn,
@@ -322,9 +321,6 @@ async function admitTurnIn(
       createdBy: command.createdBy,
       input: command,
       authority,
-      mentionedUserIds: mentionedPeople(
-        "text" in command && typeof command.text === "string" ? command.text : "",
-      ),
       meta: {},
     })
     .onConflictDoNothing()

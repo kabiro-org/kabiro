@@ -37,7 +37,6 @@ export const skill = kabiroSchema.table(
     currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
     currentContentDigest: text("current_content_digest"),
     currentCreatedBy: uuid("current_created_by").references(() => authUser.id),
-    currentCreatedAt: timestamp("current_created_at", { withTimezone: true }),
   },
   (t) => [
     index("skill_project_idx").on(t.projectId),
@@ -60,7 +59,6 @@ export const mcpServer = kabiroSchema.table(
     currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
     currentContentDigest: text("current_content_digest"),
     currentCreatedBy: uuid("current_created_by").references(() => authUser.id),
-    currentCreatedAt: timestamp("current_created_at", { withTimezone: true }),
     connectionRevisionId: uuid("connection_revision_id"),
     connectionState: text("connection_state").$type<
       "authorizing" | "ready" | "reconnect" | "revoked"
@@ -74,7 +72,6 @@ export const mcpServer = kabiroSchema.table(
       .default({})
       .notNull(),
     authorizedBy: uuid("authorized_by").references(() => authUser.id),
-    connectionUpdatedAt: timestamp("connection_updated_at", { withTimezone: true }),
   },
   (t) => [
     index("mcp_server_project_idx").on(t.projectId),
@@ -105,7 +102,6 @@ export const libraryChoice = kabiroSchema.table(
       columns: [t.itemKind, t.itemId, t.scope, t.contextId, t.userId, t.role],
       name: "library_choice_pkey",
     }),
-    index("library_choice_item_idx").on(t.itemKind, t.itemId),
     index("library_choice_context_idx").on(t.contextId),
   ],
 );

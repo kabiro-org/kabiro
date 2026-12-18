@@ -121,7 +121,6 @@ export const change = kabiroSchema.table(
     sessionRuntimeAttemptId: uuid("session_runtime_attempt_id"),
     opencodeSessionId: text("opencode_session_id"),
     sessionState: text("session_state").$type<ChangeAgentState>(),
-    sessionCreatedBy: uuid("session_created_by").references(() => authUser.id),
     sessionUpdatedAt: timestamp("session_updated_at", { withTimezone: true }),
     sessionActiveTurnId: uuid("session_active_turn_id"),
     meta: jsonb("meta").$type<ChangeMeta>().default({}).notNull(),

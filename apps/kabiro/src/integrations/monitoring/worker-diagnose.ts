@@ -102,7 +102,6 @@ async function settleIncidentFailure(
     .set({
       state: "blocked",
       reason: reason.slice(0, 2_000),
-      settledAt: query<Date>`now()`,
     })
     .where(
       and(
@@ -275,9 +274,6 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
           .set({
             state: "diagnosing",
             startedAt: query<Date>`now()`,
-            modelId,
-            modelConnection: (reference ?? null) as Record<string, unknown> | null,
-            skillAssignment: skillAssignment as Record<string, unknown>,
           })
           .where(
             and(eq(monitoringIncident.id, incident.id), eq(monitoringIncident.state, "queued")),
@@ -310,14 +306,10 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
       if (!current)
         throw new CommandError("conflict", "Monitoring result lost execution ownership");
       await monitoringAuthorityIn(database, db, incident.id);
-      const settledBase = {
-        diagnosis: result as unknown as Record<string, unknown>,
-        settledAt: query<Date>`now()`,
-      };
       if (result.outcome !== "fix" && result.outcome !== "ticket") {
         const [updated] = await db
           .update(monitoringIncident)
-          .set({ ...settledBase, state: result.outcome, reason: result.explanation })
+          .set({ state: result.outcome, reason: result.explanation })
           .where(diagnosingWhere)
           .returning({ id: monitoringIncident.id });
         if (!updated)
@@ -328,7 +320,7 @@ export function createIncidentDiagnoser(database: Database, deps: DiagnosisDeps)
       const ticketId = await insertClarifiedTicketIn(db, incident, result, userId);
       const [updated] = await db
         .update(monitoringIncident)
-        .set({ ...settledBase, state: "prepared", ticketId, reason: null })
+        .set({ state: "prepared", ticketId, reason: null })
         .where(diagnosingWhere)
         .returning({ id: monitoringIncident.id });
       if (!updated)

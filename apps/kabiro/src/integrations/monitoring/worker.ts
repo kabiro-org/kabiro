@@ -93,7 +93,6 @@ export function createMonitoringWorker(
         .set({
           state: "blocked",
           reason: "Diagnosis timed out before completing. No automatic retry was started.",
-          settledAt: query<Date>`now()`,
         })
         .where(
           and(

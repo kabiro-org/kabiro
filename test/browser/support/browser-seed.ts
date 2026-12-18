@@ -200,11 +200,11 @@ export async function createBrowserSession(
     async addTicket(projectId: string, ticket: SeedTicketInput) {
       const id = ticket.id ?? crypto.randomUUID();
       await database.client`
-        INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by, trashed_at, trashed_by)
+        INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by, trashed_at)
         VALUES(
           ${id}, ${projectId}, ${ticket.title ?? `Fixture Ticket ${id.slice(0, 8)}`},
           ${ticket.description ?? ""}, ${ticket.state ?? "inbox"}, ${userID},
-          ${ticket.trashedAt ?? null}, ${ticket.trashedBy ?? null}
+          ${ticket.trashedAt ?? null}
         )
       `;
       await notifyInvalidation(database.db, [{ projectId, scope: "planning" }]);

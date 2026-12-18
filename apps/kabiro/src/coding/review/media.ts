@@ -168,7 +168,7 @@ export function createReviewMedia(
     const [completed] = await tx.execute<{ changeId: string }>(expression`
       UPDATE kabiro.review_media
       SET state='complete', sha256=${proof.sha}, byte_length=${proof.bytes},
-        duration_ms=${durationMs ?? null}, reason=${note ?? null}, completed_at=now()
+        duration_ms=${durationMs ?? null}, reason=${note ?? null}
         ${cues?.length ? expression`, source_context=${JSON.stringify({ cues })}::text::jsonb` : expression``}
       WHERE id=${proof.id} AND state IN ('intended','recording') AND (sha256 IS NULL OR sha256=${proof.sha})
       RETURNING change_id AS "changeId"`);
@@ -273,8 +273,8 @@ export function createReviewMedia(
       await objects.put(await key(id), data, mediaContentType("still"));
       await database.db.transaction(async (tx) => {
         const [inserted] = await tx.execute<{ id: string }>(expression`
-          INSERT INTO kabiro.review_media(id,change_id,created_by,kind,commit_sha,runtime_attempt_id,source_context,sha256,byte_length,state,completed_at)
-          VALUES(${id},${changeID},${userID},'still',${origin.commitSHA as string},${origin.attemptID},${JSON.stringify(sourceContext)}::text::jsonb,${sha},${data.byteLength},'complete',now())
+          INSERT INTO kabiro.review_media(id,change_id,created_by,kind,commit_sha,runtime_attempt_id,source_context,sha256,byte_length,state)
+          VALUES(${id},${changeID},${userID},'still',${origin.commitSHA as string},${origin.attemptID},${JSON.stringify(sourceContext)}::text::jsonb,${sha},${data.byteLength},'complete')
           ON CONFLICT DO NOTHING RETURNING id`);
         if (inserted) return notifyChangeById(tx, changeID);
         const [existing] = await selectStill(tx, id);

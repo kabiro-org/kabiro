@@ -219,7 +219,6 @@ async function upsertRevisionIn<Row extends SkillRow>(
       currentContent: p.storedContent,
       currentContentDigest: p.digest,
       currentCreatedBy: p.userId,
-      currentCreatedAt: new Date(),
     })
     .where(and(eq(table.id, item.id), eq(table.latestRevision, p.expectedRevision)))
     .returning()) as Row[];

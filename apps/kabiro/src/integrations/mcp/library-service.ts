@@ -48,7 +48,6 @@ const fail: LibraryItemFailure = (code, message) => {
 };
 const bumpVersion = () => ({
   connectionVersion: expression<number>`${mcpServer.connectionVersion}+1`,
-  connectionUpdatedAt: expression<Date>`now()`,
 });
 const filterAllowedTools = (tools: readonly MCPTool[], allowed: readonly { name: string }[]) => {
   const names = new Set(allowed.map((a) => a.name));

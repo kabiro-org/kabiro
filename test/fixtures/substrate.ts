@@ -804,7 +804,7 @@ export async function prepareSubstrateBrowserRuntime(
     JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.approved_requirement_revision_id=c.approved_requirement_revision_id WHERE c.id=${f.changeID}`;
   if (!approval) throw new Error("Requirement approval missing");
   const bindSession = (turnID: string, agentSessionID: string) =>
-    sql`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_created_by=COALESCE(session_created_by,${f.userID}),session_updated_at=now(),session_active_turn_id=${turnID},meta=meta || jsonb_build_object('sessionCreatedAt', COALESCE(meta->>'sessionCreatedAt', now()::text), 'sessionNativeSessionConfirmedAt', COALESCE(meta->>'sessionNativeSessionConfirmedAt', now()::text)) WHERE id=${f.changeID}`;
+    sql`UPDATE kabiro.change SET session_runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_updated_at=now(),session_active_turn_id=${turnID},meta=meta || jsonb_build_object('sessionCreatedAt', COALESCE(meta->>'sessionCreatedAt', now()::text), 'sessionNativeSessionConfirmedAt', COALESCE(meta->>'sessionNativeSessionConfirmedAt', now()::text)) WHERE id=${f.changeID}`;
   return {
     installation,
     admitTurn: async (runtimeReady: boolean) => {

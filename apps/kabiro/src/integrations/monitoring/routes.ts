@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
 import { json, readBoundedRequestBody } from "../../platform/server/http";
@@ -26,13 +25,12 @@ async function dispatchPayload(
   hookId: string,
   credential: string,
   isOtlp: boolean,
-  digest: string,
   payload: unknown,
   auth: AuthenticatedHookPreview,
 ): Promise<Response> {
   if (isOtlp) {
     try {
-      const res = await controller.receiveOtel(hookId, credential, digest, payload, auth);
+      const res = await controller.receiveOtel(hookId, credential, payload, auth);
       return res.limited
         ? rateLimited()
         : response(
@@ -57,7 +55,7 @@ async function dispatchPayload(
   } catch (cause) {
     return response({ error: cause instanceof Error ? cause.message : "Invalid alert" }, 400);
   }
-  const res = await controller.receive(hookId, credential, digest, signals, auth);
+  const res = await controller.receive(hookId, credential, signals, auth);
   return res.limited
     ? rateLimited()
     : response({ accepted: res.accepted, duplicates: res.duplicates, ignored: res.ignored }, 202);
@@ -85,10 +83,7 @@ async function readPayloadBody(request: Request, maxBytes: number, gzip: boolean
       throw new SyntaxError("Invalid gzip body");
     }
   }
-  return {
-    payload: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as unknown,
-    digest: createHash("sha256").update(raw).digest("hex"),
-  };
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as unknown;
 }
 
 function mapIntakeError(cause: unknown): Response {
@@ -144,20 +139,12 @@ export function createMonitoringRoutes(controller: MonitoringController) {
       const headers = parseIntakeHeaders(request);
       if (!headers.ok) return headers.response;
       try {
-        const { payload, digest } = await readPayloadBody(
+        const payload = await readPayloadBody(
           request,
           otlp ? 512 * 1024 : 128 * 1024,
           headers.gzip,
         );
-        return await dispatchPayload(
-          controller,
-          hookId,
-          credential,
-          Boolean(otlp),
-          digest,
-          payload,
-          auth,
-        );
+        return await dispatchPayload(controller, hookId, credential, Boolean(otlp), payload, auth);
       } catch (cause) {
         return mapIntakeError(cause);
       }

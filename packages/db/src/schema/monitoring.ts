@@ -63,17 +63,11 @@ export const monitoringIncident = kabiroSchema.table(
       .default("queued")
       .notNull(),
     reason: text("reason"),
-    modelId: text("model_id"),
     ticketId: uuid("ticket_id").references(() => ticket.id, { onDelete: "set null" }),
-    payloadDigest: text("payload_digest"),
     context: text("context"),
-    diagnosis: jsonb("diagnosis").$type<Record<string, unknown> | null>(),
-    modelConnection: jsonb("model_connection").$type<Record<string, unknown> | null>(),
-    skillAssignment: jsonb("skill_assignment").$type<Record<string, unknown> | null>(),
     receivedAt: timestamp("received_at", { withTimezone: true }).defaultNow().notNull(),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }),
-    settledAt: timestamp("settled_at", { withTimezone: true }),
   },
   (t) => [
     index("monitoring_incident_project_seen_idx").on(t.projectId, t.lastSeenAt),

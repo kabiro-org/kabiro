@@ -56,8 +56,8 @@ describe("chat conversation contexts", () => {
         .client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by)
         VALUES(${conversationID},${owned.projectID},${owned.ticketID},'build',${owned.userID})`;
       await owned.database
-        .client`INSERT INTO kabiro.attachment(id,project_id,owner_id,name,media_type,sha256,byte_length,reserved_bytes,state,text_content,completed_at)
-        VALUES(${oldAsset},${owned.projectID},${owned.userID},'original.txt','text/plain',${"a".repeat(64)},1,1,'ready','Original conversation only',now())`;
+        .client`INSERT INTO kabiro.attachment(id,project_id,owner_id,name,media_type,sha256,byte_length,state,text_content)
+        VALUES(${oldAsset},${owned.projectID},${owned.userID},'original.txt','text/plain',${"a".repeat(64)},1,'ready','Original conversation only')`;
       const oldFile = `Earlier conversation file: /api/attachments/${oldAsset}`;
       await owned.database.db.transaction((tx) =>
         appendConversationEntry(tx, conversationID, userEntry(oldFile, owned.userID, "build")),

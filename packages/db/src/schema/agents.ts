@@ -35,10 +35,7 @@ export const projectAgentEvalResult = kabiroSchema.table(
     lastRunAt: timestamp("last_run_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (t) => [
-    unique("project_agent_eval_result_key").on(t.projectId, t.agentSlug, t.evalKey),
-    index("project_agent_eval_result_project_slug_idx").on(t.projectId, t.agentSlug),
-  ],
+  (t) => [unique("project_agent_eval_result_key").on(t.projectId, t.agentSlug, t.evalKey)],
 );
 
 export const projectAgentRun = kabiroSchema.table(

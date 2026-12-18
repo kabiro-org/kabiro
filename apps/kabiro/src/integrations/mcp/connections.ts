@@ -42,7 +42,6 @@ const markConnectionReady = (db: DbExecutor, id: string, tools: MCPTool[]) =>
       tools,
       allowedTools: tools.map(({ name, digest }) => ({ name, digest })),
       connectionVersion: expression<number>`${mcpServer.connectionVersion}+1`,
-      connectionUpdatedAt: expression<Date>`now()`,
     },
     eq(mcpServer.connectionState, "authorizing"),
   );
@@ -72,7 +71,6 @@ async function connectMCP(ctx: MCPConnectionContext, id: string, userId: string,
         tools: [],
         allowedTools: [],
         authorizedBy: userId,
-        connectionUpdatedAt: expression<Date>`now()`,
       });
       return revision.content.authentication;
     });

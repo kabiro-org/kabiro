@@ -79,12 +79,11 @@ export const conversationContext = kabiroSchema.table(
     previousContextId: uuid("previous_context_id"),
     original: boolean("original").default(false).notNull(),
     archivedSession: jsonb("archived_session"),
-    transcript: jsonb("transcript").default([]),
+    transcript: jsonb("transcript").$type<Record<string, unknown> | null>(),
   },
   (t): PgTableExtraConfigValue[] => [
     unique("conversation_context_command_id_key").on(t.commandId),
     unique("conversation_context_conv_ordinal_key").on(t.conversationId, t.ordinal),
-    index("conversation_context_conv_idx").on(t.conversationId, t.ordinal),
   ],
 );
 
@@ -109,7 +108,6 @@ export const conversationEntry = kabiroSchema.table(
     }),
     createdBy: uuid("created_by").references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    mentionedUserIds: uuid("mentioned_user_ids").array().default(sql`'{}'::uuid[]`).notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
     index("conversation_entry_conversation_kind_ordinal_idx").on(
@@ -120,7 +118,6 @@ export const conversationEntry = kabiroSchema.table(
     index("conversation_entry_created_by_idx")
       .on(t.createdBy)
       .where(sql`${t.createdBy} IS NOT NULL`),
-    index("conversation_entry_mentioned_user_ids_idx").using("gin", t.mentionedUserIds),
     uniqueIndex("conversation_entry_question_answer_uidx")
       .on(t.inReplyToEntryId)
       .where(sql`${t.kind} = 'answer'::text AND ${t.inReplyToEntryId} IS NOT NULL`),

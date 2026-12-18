@@ -160,7 +160,6 @@ export const ticket = kabiroSchema.table(
     epicId: uuid("epic_id").references(() => epic.id),
     sourceTicketId: uuid("source_ticket_id"),
     trashedAt: timestamp("trashed_at", { withTimezone: true }),
-    trashedBy: uuid("trashed_by").references(() => authUser.id),
     trashStopPending: boolean("trash_stop_pending").default(false).notNull(),
     trashError: text("trash_error"),
     convertedToEpicId: uuid("converted_to_epic_id").references(() => epic.id),

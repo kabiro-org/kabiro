@@ -242,7 +242,6 @@ export async function appendConversationEntry(
       inReplyToEntryId: entry.inReplyToEntryId,
       requirementRevisionId: entry.requirementRevisionId,
       createdBy: entry.createdBy ?? null,
-      mentionedUserIds: mentioned,
     })
     .returning(entryFields);
   if (!created) throw new Error("Conversation Entry could not be created");
@@ -547,7 +546,7 @@ export async function insertContextIn(db: DbExecutor, context: ContextInsert) {
     previousContextId: coding?.previousContextID ?? null,
     original: coding?.original ?? false,
     archivedSession: coding?.archive?.session ?? null,
-    transcript: coding?.archive?.transcript !== undefined ? coding.archive.transcript : [],
+    transcript: (coding?.archive?.transcript as Record<string, unknown> | undefined) ?? null,
   });
   await pruneArchivedContextsIn(db, context.conversationID, row.activeCodingContextId);
   await db
@@ -577,7 +576,9 @@ export async function archiveContextIn(
     .update(conversationContext)
     .set({
       ...(archive.session !== undefined ? { archivedSession: archive.session } : {}),
-      ...(archive.transcript !== undefined ? { transcript: archive.transcript } : {}),
+      ...(archive.transcript !== undefined
+        ? { transcript: (archive.transcript as Record<string, unknown> | null) ?? null }
+        : {}),
     })
     .where(
       and(

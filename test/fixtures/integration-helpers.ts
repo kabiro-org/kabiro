@@ -322,9 +322,9 @@ export async function seedTicket(
   opts: SeedTicketInput = {},
 ): Promise<string> {
   const id = opts.id ?? uid();
-  await sql`INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by, epic_id, trashed_at, trashed_by)
+  await sql`INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by, epic_id, trashed_at)
     VALUES(${id}, ${projectId}, ${opts.title ?? `Fixture Ticket ${id.slice(0, 8)}`}, ${opts.description ?? ""}, ${opts.state ?? "inbox"}, ${createdBy},
-      ${opts.epicId ?? null}, ${opts.trashedAt ?? null}, ${opts.trashedBy ?? null})`;
+      ${opts.epicId ?? null}, ${opts.trashedAt ?? null})`;
   return id;
 }
 
@@ -760,7 +760,7 @@ export const reservedAttachmentBytes = async (
   projectID: string,
 ): Promise<number> => {
   const rows =
-    await sql`SELECT COALESCE(sum(reserved_bytes),0)::float8 AS used FROM kabiro.attachment WHERE project_id=${projectID} AND state<>'deleted'`;
+    await sql`SELECT COALESCE(sum(byte_length),0)::float8 AS used FROM kabiro.attachment WHERE project_id=${projectID} AND state<>'deleted'`;
   return Number(rows[0]?.["used"] ?? 0);
 };
 

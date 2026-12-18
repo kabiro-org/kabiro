@@ -102,7 +102,6 @@ async function ingestIncidentSignals(
   db: DrizzleTx,
   hook: AuthenticatedHookPreview,
   hookId: string,
-  payloadDigest: string,
   signals: readonly MonitoringSignal[],
   throwOnQueueFull: boolean,
 ) {
@@ -154,7 +153,6 @@ async function ingestIncidentSignals(
           title: signal.title,
           reference: signal.reference,
           occurrences,
-          payloadDigest,
           context: signal.context,
         })),
       )
@@ -488,7 +486,6 @@ export function createMonitoringController(
     async receive(
       id: string,
       presented: string,
-      payloadDigest: string,
       signals: MonitoringSignal[],
       preauthenticated?: AuthenticatedHookPreview,
     ) {
@@ -499,7 +496,7 @@ export function createMonitoringController(
       }
       const result = await monitoringHookLocks.run(id, () =>
         database.db.transaction(async (db) => {
-          const counts = await ingestIncidentSignals(db, auth, id, payloadDigest, signals, true);
+          const counts = await ingestIncidentSignals(db, auth, id, signals, true);
           return { projectId: auth.projectId, limited: false, ...counts };
         }),
       );
@@ -510,7 +507,6 @@ export function createMonitoringController(
     async receiveOtel(
       id: string,
       presented: string,
-      payloadDigest: string,
       rawPayload: unknown,
       preauthenticated?: AuthenticatedHookPreview,
     ) {
@@ -526,14 +522,7 @@ export function createMonitoringController(
       }
       const parsed = parseOtlpTraces(rawPayload, { capturePayloads: preview.captureOtelPayloads });
       const outcome = await database.db.transaction(async (db) => {
-        const incidentCounts = await ingestIncidentSignals(
-          db,
-          preview,
-          id,
-          payloadDigest,
-          parsed.signals,
-          false,
-        );
+        const incidentCounts = await ingestIncidentSignals(db, preview, id, parsed.signals, false);
         const tracesAccepted = await ingestProductionTraces(
           db,
           preview.projectId,

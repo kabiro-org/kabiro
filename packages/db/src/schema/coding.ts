@@ -73,7 +73,6 @@ export const agentTurn = kabiroSchema.table(
     codingRuntimeAttemptId: uuid("coding_runtime_attempt_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    mentionedUserIds: uuid("mentioned_user_ids").array().default(sql`'{}'::uuid[]`).notNull(),
     meta: jsonb("meta").$type<AgentTurnMeta>().default({}).notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
@@ -82,7 +81,6 @@ export const agentTurn = kabiroSchema.table(
     index("agent_turn_ticket_id_idx").on(t.ticketId),
     index("agent_turn_project_state_idx").on(t.projectId, t.state),
     index("agent_turn_project_created_by_idx").on(t.projectId, t.createdBy),
-    index("agent_turn_mentioned_user_ids_idx").using("gin", t.mentionedUserIds),
     index("agent_turn_coding_runtime_attempt_idx")
       .on(t.codingRuntimeAttemptId)
       .where(sql`${t.codingRuntimeAttemptId} IS NOT NULL`),

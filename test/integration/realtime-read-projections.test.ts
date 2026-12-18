@@ -284,7 +284,7 @@ test(
           ${index === 0 ? "Old invoice history" : `Completed ${index}`},'done',${user},${new Date(index * 1000).toISOString()}::timestamptz)`;
       await db.client`INSERT INTO kabiro.ticket(id,project_id,title,created_by)
       VALUES(${active},${project},'Current invoice',${user}),(${removed},${project},'Removed invoice',${user})`;
-      await db.client`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${user} WHERE id=${removed}`;
+      await db.client`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${removed}`;
       const planning = createPlanningService(db);
       const board = await planning.getProjectBoard(user, project, {
         activeLimit: 3,

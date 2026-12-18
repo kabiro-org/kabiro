@@ -129,7 +129,6 @@ async function beginAttachmentUpload(
         mediaType: input.mediaType,
         sha256: input.sha256,
         byteLength: input.bytes,
-        reservedBytes: input.bytes,
         state: "uploading",
       })
       .onConflictDoNothing({ target: attachment.id })
@@ -211,14 +210,11 @@ async function uploadAttachmentData(
         sha256,
       };
     });
-    const reserved =
-      manifest.reduce((sum, i) => sum + i.bytes, 0) + Buffer.byteLength(converted.text);
     await database.db.transaction(async (tx) => {
       await projectAuthorityIn(tx, userID, row.projectId);
       const [updated] = await tx
         .update(attachment)
         .set({
-          reservedBytes: reserved,
           objects: manifest,
           textContent: converted.text,
           textCharacters: converted.text.length,
@@ -236,7 +232,7 @@ async function uploadAttachmentData(
       await projectAuthorityIn(tx, userID, row.projectId);
       const [published] = await tx
         .update(attachment)
-        .set({ state: "ready", completedAt: expression`now()` })
+        .set({ state: "ready" })
         .where(uploadingWhere(id))
         .returning({ id: attachment.id });
       if (!published)

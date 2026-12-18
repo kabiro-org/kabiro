@@ -119,7 +119,6 @@ export function createTicketTrashController(
           .update(ticket)
           .set({
             trashedAt: sql<Date>`COALESCE(${ticket.trashedAt},now())`,
-            trashedBy: sql<string>`COALESCE(${ticket.trashedBy},${userID})`,
             version: sql<number>`CASE WHEN ${ticket.trashedAt} IS NULL THEN ${ticket.version}+1 ELSE ${ticket.version} END`,
             trashStopPending: true,
             trashError: null,
@@ -196,7 +195,6 @@ export function createTicketTrashController(
           .update(ticket)
           .set({
             trashedAt: null,
-            trashedBy: null,
             trashError: null,
             version: sql<number>`${ticket.version}+1`,
             updatedAt: sql<Date>`now()`,

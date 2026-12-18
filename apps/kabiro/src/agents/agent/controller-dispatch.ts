@@ -241,7 +241,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         .update(changeTable)
         .set({
           sessionRuntimeAttemptId: attemptID,
-          sessionCreatedBy: expression`COALESCE(${changeTable.sessionCreatedBy}, ${ctx.userID}::uuid)`,
           opencodeSessionId: ctx.intent.sessionID,
           sessionState: "starting",
           sessionActiveTurnId: ctx.turnID,

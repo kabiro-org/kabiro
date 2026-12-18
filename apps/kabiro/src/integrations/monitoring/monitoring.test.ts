@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { monitoringSourceAvailable } from "#domain/monitoring";
 import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
@@ -500,11 +499,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
       expect(res?.headers.get("referrer-policy")).toBe("no-referrer");
     }
     expect(received).toHaveLength(2);
-    expect(received[0]?.slice(0, 3)).toEqual([
-      id,
-      key,
-      createHash("sha256").update(body).digest("hex"),
-    ]);
+    expect(received[0]?.slice(0, 2)).toEqual([id, key]);
     expect(
       (
         await routes.intake(
@@ -583,7 +578,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
         )
       )?.status,
     ).toBe(202);
-    expect(forwardedAlert[0]?.[4]).toEqual(preview);
+    expect(forwardedAlert[0]?.[3]).toEqual(preview);
     expect(
       (
         await singleAuthRoutes.intake(
@@ -595,7 +590,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
         )
       )?.status,
     ).toBe(200);
-    expect(forwardedOtel[0]?.[4]).toEqual(preview);
+    expect(forwardedOtel[0]?.[3]).toEqual(preview);
   });
 
   test("monitoringSaveNotice formats disclaimers and createMonitoringDraft initializes defaults", () => {

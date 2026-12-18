@@ -74,7 +74,6 @@ export const projectReleaseGrant = kabiroSchema.table(
     secretKey: text("secret_key").notNull(),
     createdBy: uuid("created_by").references(() => authUser.id),
     releaseId: uuid("release_id").references(() => projectRelease.id, { onDelete: "cascade" }),
-    tokenId: bigint("token_id", { mode: "number" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

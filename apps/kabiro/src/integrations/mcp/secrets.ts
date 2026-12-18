@@ -109,7 +109,7 @@ export async function persistMaterial(
   const committed = await ctx.database.db.transaction(async (db) => {
     const [updated] = await db
       .update(mcpServer)
-      .set({ secretKey, connectionUpdatedAt: expression<Date>`now()` })
+      .set({ secretKey })
       .where(
         and(
           eq(mcpServer.id, id),

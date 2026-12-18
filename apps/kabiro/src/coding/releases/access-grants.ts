@@ -132,7 +132,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       secretKey: string;
       createdBy: string | null;
       releaseId: string | null;
-      tokenId: number | null;
       createdAt?: string;
     },
   ) {
@@ -151,7 +150,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
             secretKey: fields.secretKey,
             createdBy: fields.createdBy,
             releaseId: fields.releaseId,
-            tokenId: fields.tokenId,
             ...(fields.createdAt ? { createdAt: new Date(fields.createdAt) } : {}),
           })
           .onConflictDoUpdate({
@@ -164,7 +162,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
               username: fields.username,
               secretKey: fields.secretKey,
               releaseId: fields.releaseId,
-              tokenId: fields.tokenId,
               updatedAt: query`now()`,
             },
           });
@@ -238,7 +235,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
         secretKey,
         createdBy: userID,
         releaseId: null,
-        tokenId: token.id,
       });
       created = { username: cred.username, token: token.sha1 };
     } catch (cause) {

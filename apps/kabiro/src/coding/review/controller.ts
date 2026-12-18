@@ -25,7 +25,6 @@ import {
   reviewCueSchema,
   type VisualReview,
 } from "#domain/review";
-import { mentionedPeople } from "#domain/ticket";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import {
   assertMessageAttachmentsIn,
@@ -338,7 +337,6 @@ async function updateFeedbackInTx(params: {
       kind: reviewFeedback.kind,
       version: reviewFeedback.version,
       authorID: reviewFeedback.authorId,
-      mentionedUserIds: reviewFeedback.mentionedUserIds,
     })
     .from(reviewFeedback)
     .where(and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.changeId, changeID)));
@@ -356,7 +354,6 @@ async function updateFeedbackInTx(params: {
       .update(reviewFeedback)
       .set({
         state: input.action === "resolve" ? "resolved" : "open",
-        resolvedBy: input.action === "resolve" ? userID : null,
         version: query`${reviewFeedback.version}+1`,
       })
       .where(versionMatch)
@@ -369,13 +366,9 @@ async function updateFeedbackInTx(params: {
   if (!input.body) throw new CommandError("conflict", "Reply cannot be empty");
   await assertMessageAttachmentsIn(tx, current.projectID, userID, input.body);
   const messageId = crypto.randomUUID();
-  const mentionedUserIds = [
-    ...new Set([...feedback.mentionedUserIds, ...mentionedPeople(input.body)]),
-  ];
   const [replied] = await tx
     .update(reviewFeedback)
     .set({
-      mentionedUserIds,
       version: query`${reviewFeedback.version}+1`,
     })
     .where(versionMatch)
@@ -600,7 +593,6 @@ export function createVisualReviewController(
           commitSha: commitSHA,
           annotation: annotation ?? null,
           mediaId: annotationMediaId,
-          mentionedUserIds: mentionedPeople(input.body),
         });
         await tx.insert(reviewFeedbackMessage).values({
           id: messageId,

@@ -90,7 +90,6 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
     .orderBy(authUser.id)
     .limit(1);
   const authorId = admin?.id ?? userId;
-  const now = new Date();
   for (const starter of missing) {
     const parsedContent = skillContentInput.parse(starter.content);
     const [inserted] = await db
@@ -103,7 +102,6 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
         currentContent: parsedContent,
         currentContentDigest: hashSkillContent(parsedContent),
         currentCreatedBy: authorId,
-        currentCreatedAt: now,
       })
       .onConflictDoNothing()
       .returning({ id: skill.id });

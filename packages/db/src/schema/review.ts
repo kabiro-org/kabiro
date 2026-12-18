@@ -90,7 +90,6 @@ export const reviewMedia = kabiroSchema.table(
     createdAt: timestamp("created_at", { withTimezone: true })
       .default(sql`clock_timestamp()`)
       .notNull(),
-    completedAt: timestamp("completed_at", { withTimezone: true }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
     objectDeletedAt: timestamp("object_deleted_at", { withTimezone: true }),
   },
@@ -118,14 +117,11 @@ export const reviewFeedback = kabiroSchema.table(
     version: integer("version").default(1).notNull(),
     commitSha: text("commit_sha").notNull(),
     annotation: jsonb("annotation"),
-    mentionedUserIds: uuid("mentioned_user_ids").array().default(sql`'{}'::uuid[]`).notNull(),
     mediaId: uuid("media_id").references(() => reviewMedia.id),
-    resolvedBy: uuid("resolved_by").references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
     index("review_feedback_change_idx").on(t.changeId, t.createdAt),
-    index("review_feedback_mentioned_user_ids_idx").using("gin", t.mentionedUserIds),
   ],
 );
 

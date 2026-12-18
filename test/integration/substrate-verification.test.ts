@@ -39,10 +39,10 @@ const seedCommittedSession = (
   sql: SqlExecutor,
   changeID: string,
   attemptID: string,
-  userID: string,
+  _userID: string,
   sessionID: string,
 ) =>
-  sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${attemptID},opencode_session_id=${sessionID},session_state='committed',session_created_by=${userID},session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${changeID}`;
+  sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${attemptID},opencode_session_id=${sessionID},session_state='committed',session_updated_at=now(),meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${changeID}`;
 
 test(
   "native Verification provisions isolated Actor, handles capacity retry, preserves workloadImage on upgrade, and cleans up on stop",
@@ -565,7 +565,7 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
         else if (cancelled === "change")
           await sql`UPDATE kabiro.change SET state='cancelling',cancel_requested_at=now() WHERE id=${owned.changeID}`;
         else if (cancelled === "trashed")
-          await sql`UPDATE kabiro.ticket SET trashed_at=now(),trashed_by=${owned.userID} WHERE id=${owned.ticketID}`;
+          await sql`UPDATE kabiro.ticket SET trashed_at=now() WHERE id=${owned.ticketID}`;
         else await createChangeAgentStop(database, owned.hub).persist(owned.changeID);
         await expect(runtime.startVerification(verificationID, owned.userID)).rejects.toThrow(
           "Verification authority",
