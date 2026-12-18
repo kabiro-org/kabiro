@@ -27,7 +27,7 @@
     "build": "theia build --mode production"
   },
   "theia": {
-    "target": "browser",
+    "target": "browser-only",
     "frontend": {
       "config": {
         "applicationName": "Kabiro IDE",

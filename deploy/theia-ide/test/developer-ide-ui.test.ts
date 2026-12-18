@@ -1,4 +1,9 @@
 import { describe, expect, mock, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import {
   KabiroSourceClient,
   SourceResponseError,
@@ -268,6 +273,71 @@ describe("developer IDE status bar", () => {
     } finally {
       if (previous) Object.defineProperty(globalThis, "HTMLElement", previous);
       else Reflect.deleteProperty(globalThis, "HTMLElement");
+    }
+  });
+
+  test("static IDE server serves precompressed assets, no-cache HTML/extensions.json, and rejects traversal/POST", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "kabiro-static-ide-"));
+    const server = http.createServer();
+    try {
+      await writeFile(path.join(dir, "index.html"), "<html>ok</html>");
+      await writeFile(path.join(dir, "extensions.json"), "[]");
+      await writeFile(path.join(dir, "bundle.js"), "console.log(1);");
+      await writeFile(path.join(dir, "bundle.js.br"), Buffer.from("br-bytes"));
+      await writeFile(path.join(dir, "bundle.js.gz"), Buffer.from("gz-bytes"));
+      const mod = (await import(new URL("../static-server.mjs", import.meta.url).href)) as {
+        createStaticIdeHandler(rootDir: string): Promise<http.RequestListener>;
+      };
+      const handler = await mod.createStaticIdeHandler(dir);
+      server.on("request", (req, res) => void handler(req, res));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      const base = `http://127.0.0.1:${port}`;
+
+      const root = await fetch(`${base}/`, { headers: { "accept-encoding": "identity" } });
+      expect(root.status).toBe(200);
+      expect(root.headers.get("cache-control")).toBe("no-cache");
+      expect(await root.text()).toBe("<html>ok</html>");
+
+      const exts = await fetch(`${base}/extensions.json`, {
+        headers: { "accept-encoding": "identity" },
+      });
+      expect(exts.status).toBe(200);
+      expect(exts.headers.get("cache-control")).toBe("no-cache");
+
+      const br = await fetch(`${base}/bundle.js`, {
+        headers: { "accept-encoding": "gzip, br" },
+        decompress: false,
+      });
+      expect(br.status).toBe(200);
+      expect(br.headers.get("content-encoding")).toBe("br");
+      expect(br.headers.get("vary")).toBe("Accept-Encoding");
+      expect(br.headers.get("cache-control")).toContain("immutable");
+      expect(await br.text()).toBe("br-bytes");
+
+      const gz = await fetch(`${base}/bundle.js`, {
+        headers: { "accept-encoding": "gzip" },
+        decompress: false,
+      });
+      expect(gz.status).toBe(200);
+      expect(gz.headers.get("content-encoding")).toBe("gzip");
+      expect(await gz.text()).toBe("gz-bytes");
+
+      const head = await fetch(`${base}/bundle.js`, {
+        method: "HEAD",
+        headers: { "accept-encoding": "identity" },
+      });
+      expect(head.status).toBe(200);
+      expect(await head.text()).toBe("");
+
+      const post = await fetch(`${base}/`, { method: "POST" });
+      expect(post.status).toBe(405);
+
+      const trav = await fetch(`${base}/%2e%2e/package.json`);
+      expect([400, 403, 404]).toContain(trav.status);
+    } finally {
+      server.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

@@ -89,21 +89,20 @@ COPY deploy/theia-ide/browser-app/esbuild.mjs ./browser-app/esbuild.mjs
 COPY deploy/theia-ide/kabiro-ide-extension/package.json ./kabiro-ide-extension/package.json
 RUN npm ci --no-audit --no-fund
 COPY deploy/theia-ide/kabiro-ide-extension ./kabiro-ide-extension
+COPY deploy/theia-ide/static-server.mjs ./static-server.mjs
 # Source checkouts can have a restrictive umask. Normalize modes before copying
 # into developer-ide so UID 1000 can read the bundle without a copy-up layer.
 RUN npm run build \
-  && chmod -R u=rwX,go=rX /src/deploy/theia-ide/browser-app/lib /src/deploy/theia-ide/browser-app/package.json
+  && chmod -R u=rwX,go=rX /src/deploy/theia-ide/browser-app/lib/frontend /src/deploy/theia-ide/browser-app/package.json /src/deploy/theia-ide/static-server.mjs
 
-# Stay on glibc trixie-slim: Theia's browser-app/lib bundles glibc native addons
-# (watcher.node, drivelist.node, keytar.node, pty.node), and @theia/bundle-plugin@1.77.0
-# fails to resolve musl @parcel/watcher packages on Alpine (detect-libc@2 family vs familySync).
+# Static browser-only Theia bundle served by a zero-dependency Node static HTTP server
+# (no Theia Node backend, no native addons, no Socket.IO state).
 FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS developer-ide
-COPY --from=theia /src/deploy/theia-ide/browser-app/lib /opt/kabiro/theia/lib
+COPY --from=theia /src/deploy/theia-ide/browser-app/lib/frontend /opt/kabiro/theia/lib/frontend
 COPY --from=theia /src/deploy/theia-ide/browser-app/package.json /opt/kabiro/theia/package.json
+COPY --from=theia /src/deploy/theia-ide/static-server.mjs /opt/kabiro/theia/static-server.mjs
 USER 1000:1000
-ENV XDG_CONFIG_HOME=/home/node/.kabiro-theia
-ENV THEIA_CONFIG_DIR=/home/node/.kabiro-theia
-ENTRYPOINT ["node", "/opt/kabiro/theia/lib/backend/main.js", "--hostname", "0.0.0.0", "--port", "4400", "--session-preference", "security.workspace.trust.enabled=false"]
+ENTRYPOINT ["node", "/opt/kabiro/theia/static-server.mjs", "--hostname", "0.0.0.0", "--port", "4400"]
 
 FROM docker.io/library/alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS runtime-host-base
 

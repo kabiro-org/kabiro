@@ -41,8 +41,7 @@
   },
   "theiaExtensions": [
     {
-      "frontend": "lib/browser/kabiro-ide-frontend-module",
-      "backend": "lib/node/kabiro-ide-backend-module"
+      "frontend": "lib/browser/kabiro-ide-frontend-module"
     }
   ]
 }

@@ -4,19 +4,27 @@ import { ApplicationShellOptions } from "@theia/core/lib/browser/shell/applicati
 import { bindViewContribution } from "@theia/core/lib/browser/shell/view-contribution";
 import { StatusBar, StatusBarImpl } from "@theia/core/lib/browser/status-bar/status-bar";
 import { WidgetFactory } from "@theia/core/lib/browser/widget-manager";
-import { CommandContribution, MenuContribution } from "@theia/core/lib/common";
+import { CommandContribution, Disposable, Emitter, MenuContribution } from "@theia/core/lib/common";
 import { ResourceResolver } from "@theia/core/lib/common/resource";
 import { ContainerModule } from "@theia/core/shared/inversify";
 import { FileSearchService } from "@theia/file-search/lib/common/file-search-service";
 import { FileServiceContribution } from "@theia/filesystem/lib/browser/file-service";
+import {
+  createFileSystemProviderError,
+  FileSystemProvider,
+  FileSystemProviderCapabilities,
+  FileSystemProviderErrorCode,
+} from "@theia/filesystem/lib/common/files";
 import { LanguageGrammarDefinitionContribution } from "@theia/monaco/lib/browser/textmate/textmate-contribution";
 import { createFileNavigatorContainer } from "@theia/navigator/lib/browser/navigator-container";
 import { FileNavigatorModel } from "@theia/navigator/lib/browser/navigator-model";
 import { FileNavigatorTree } from "@theia/navigator/lib/browser/navigator-tree";
 import { FileNavigatorWidget } from "@theia/navigator/lib/browser/navigator-widget";
+import { CliPreferences } from "@theia/preferences/lib/common/cli-preferences";
 import { SearchInWorkspaceClientImpl } from "@theia/search-in-workspace/lib/browser/search-in-workspace-service";
 import { SearchInWorkspaceServer } from "@theia/search-in-workspace/lib/common/search-in-workspace-interface";
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
+import { WorkspaceServer } from "@theia/workspace/lib/common/workspace-protocol";
 import { KabiroActivityNavigation } from "./kabiro-activity-navigation";
 import { KabiroChromeContribution } from "./kabiro-chrome";
 import { KabiroComputeStatusContribution } from "./kabiro-compute-status";
@@ -43,22 +51,42 @@ import {
   kabiroGitScheme,
 } from "./kabiro-scm-provider";
 
-// After a network loss Theia closes its pending requests with this reason and reconnects by itself.
-// Nobody awaits those requests, so the rejections would only surface as uncaught page errors.
-window.addEventListener("unhandledrejection", (event) => {
-  const reason: unknown = event.reason;
-  const text =
-    typeof reason === "string"
-      ? reason
-      : reason && typeof reason === "object" && "reason" in reason
-        ? String((reason as { reason: unknown }).reason)
-        : reason instanceof Error
-          ? reason.message
-          : "";
-  if (text === "reconnecting channel") event.preventDefault();
-});
+const emptyEvent = new Emitter<never>().event;
+const disabledLocalFileErr = (code: FileSystemProviderErrorCode) => async (): Promise<never> => {
+  throw createFileSystemProviderError(
+    "Local browser filesystem is disabled on the shared developer IDE",
+    code,
+  );
+};
+const disabledLocalFileProvider: FileSystemProvider = {
+  capabilities: FileSystemProviderCapabilities.Readonly,
+  onDidChangeCapabilities: emptyEvent,
+  onDidChangeFile: emptyEvent,
+  onFileWatchError: emptyEvent,
+  watch: () => Disposable.NULL,
+  stat: disabledLocalFileErr(FileSystemProviderErrorCode.FileNotFound),
+  readdir: disabledLocalFileErr(FileSystemProviderErrorCode.FileNotFound),
+  readFile: disabledLocalFileErr(FileSystemProviderErrorCode.FileNotFound),
+  mkdir: disabledLocalFileErr(FileSystemProviderErrorCode.NoPermissions),
+  delete: disabledLocalFileErr(FileSystemProviderErrorCode.NoPermissions),
+  rename: disabledLocalFileErr(FileSystemProviderErrorCode.NoPermissions),
+  writeFile: disabledLocalFileErr(FileSystemProviderErrorCode.NoPermissions),
+};
 
-export default new ContainerModule((bind, _unbind, _isBound, rebind) => {
+export default new ContainerModule((bind, _unbind, isBound, rebind) => {
+  const bindOrRebind = <T>(id: Parameters<typeof bind<T>>[0], value: T) =>
+    (isBound(id) ? rebind(id) : bind(id)).toConstantValue(value);
+  bindOrRebind(CliPreferences, {
+    getPreferences: async () => [],
+    getSessionPreferences: async () => [],
+  });
+  bindOrRebind(WorkspaceServer, {
+    getMostRecentlyUsedWorkspace: async () => undefined,
+    setMostRecentlyUsedWorkspace: async () => {},
+    removeRecentWorkspace: async () => {},
+    getRecentWorkspaces: async () => [],
+  });
+  bindOrRebind(FileSystemProvider, disabledLocalFileProvider);
   bind(KabiroLanguageGrammars).toSelf().inSingletonScope();
   bind(LanguageGrammarDefinitionContribution).toService(KabiroLanguageGrammars);
   rebind(ApplicationShellOptions).toConstantValue({

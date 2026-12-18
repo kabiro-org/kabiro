@@ -6,7 +6,6 @@ import { promisify } from 'node:util';
 import zlib from 'node:zlib';
 import esbuild from 'esbuild';
 import { browserOptions, compression, watch } from './gen-esbuild.browser.mjs';
-import { nodeOptions } from './gen-esbuild.node.mjs';
 
 const gzipAsync = promisify(zlib.gzip);
 const brotliAsync = promisify(zlib.brotliCompress);
@@ -108,7 +107,12 @@ async function cleanStaleFrontendAssets(outdir) {
     await Promise.all(
         entries.map(async (entry) => {
             if (!entry.isFile()) return;
-            if (entry.name === 'index.html' || entry.name === 'secondary-window.html') return;
+            if (
+                entry.name === 'index.html' ||
+                entry.name === 'secondary-window.html' ||
+                entry.name === 'extensions.json'
+            )
+                return;
             const ext = path.extname(entry.name);
             if (!CLEANABLE_EXTENSIONS.has(ext)) return;
             await fs.rm(path.join(outdir, entry.name), { force: true });
@@ -227,13 +231,11 @@ const auxBrowserOptions = {
 
 const mainBrowserContext = await esbuild.context(mainBrowserOptions);
 const auxBrowserContext = await esbuild.context(auxBrowserOptions);
-const nodeContext = await esbuild.context(nodeOptions);
 
 if (watch) {
     await Promise.all([
         mainBrowserContext.watch(),
         auxBrowserContext.watch(),
-        nodeContext.watch(),
     ]);
 } else {
     try {
@@ -243,8 +245,6 @@ if (watch) {
         await auxBrowserContext.rebuild();
         await auxBrowserContext.dispose();
         await compressFrontendAssets(outdir, compression);
-        await nodeContext.rebuild();
-        await nodeContext.dispose();
     } catch (error) {
         console.error(error);
         process.exit(1);

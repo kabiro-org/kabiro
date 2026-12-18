@@ -26,12 +26,6 @@
   max-width: min(360px, 38vw);
   min-width: 0;
 }
-#status-bar-session-preference-status {
-  /* biome-ignore lint/complexity/noImportantStyles: Theia sets this entry's colors inline. */
-  background-color: transparent !important;
-  /* biome-ignore lint/complexity/noImportantStyles: Theia sets this entry's colors inline. */
-  color: inherit !important;
-}
 #status-bar-kabiro-compute-corner {
   background: color-mix(in srgb, var(--kabiro-ring) 22%, transparent);
   color: var(--theia-editor-foreground);
@@ -430,11 +424,6 @@
   #status-bar-editor-status-encoding,
   #status-bar-editor-status-eol,
   #status-bar-editor-status-tabbing-config {
-    display: none;
-  }
-}
-@media (max-width: 1000px) {
-  #status-bar-session-preference-status {
     display: none;
   }
 }

@@ -10,7 +10,6 @@ metadata:
     {{- include "kabiro.labels" . | nindent 4 }}
 spec:
   type: ClusterIP
-  sessionAffinity: ClientIP
   selector:
     app.kubernetes.io/instance: {{ .Release.Name | quote }}
     app.kubernetes.io/component: developer-ide
@@ -54,13 +53,11 @@ spec:
           imagePullPolicy: {{ .Values.imagePullPolicy }}
           command:
             - node
-            - /opt/kabiro/theia/lib/backend/main.js
+            - /opt/kabiro/theia/static-server.mjs
             - --hostname
             - 0.0.0.0
             - --port
             - "3000"
-            - --session-preference
-            - security.workspace.trust.enabled=false
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000
@@ -93,11 +90,8 @@ spec:
           resources:
             {{- toYaml (default (dict "requests" (dict "cpu" "100m" "memory" "256Mi") "limits" (dict "cpu" "1" "memory" "768Mi")) $ide.resources) | nindent 12 }}
           volumeMounts:
-            - {name: home, mountPath: /home/node, readOnly: true}
             - {name: temporary, mountPath: /tmp}
       volumes:
-        - name: home
-          emptyDir: {sizeLimit: 1Mi}
         - name: temporary
           emptyDir: {sizeLimit: 256Mi}
 {{- end }}
