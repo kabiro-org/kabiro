@@ -98,9 +98,18 @@ export function zodArgs<T extends [z.ZodType, ...z.ZodType[]]>(
 }
 
 const emptyTuple = z.tuple([]);
-export const noArgs = (args: never[]): never[] => emptyTuple.parse(args) as never[];
+export const noArgs = (args: never[]): [] => emptyTuple.parse(args) as [];
 export const idArg = zodArgs(z.uuid());
 export const twoIdArgs = zodArgs(z.uuid(), z.uuid());
+export const idAnd = <T extends z.ZodType>(schema: T) => zodArgs(z.uuid(), schema);
+export const twoIdsAnd = <T extends z.ZodType>(schema: T) => zodArgs(z.uuid(), z.uuid(), schema);
+
+export const withActor =
+  <TArgs extends unknown[], TResult>(
+    run: (kabiro: KabiroFunctionContext, actor: string, args: TArgs) => TResult,
+  ) =>
+  ({ data, context: { kabiro } }: { data: TArgs; context: { kabiro: KabiroFunctionContext } }) =>
+    run(kabiro, kabiro.actorID, data);
 
 function requireKabiroContext(context: unknown): KabiroFunctionContext {
   const kabiro = (context as { kabiro?: KabiroFunctionContext } | undefined)?.kabiro;

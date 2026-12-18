@@ -10,7 +10,7 @@ import {
   ownProfileInput,
   passwordChangeInput,
 } from "../access/contracts";
-import { idArg, noArgs, twoIdArgs, writeMiddleware, zodArgs } from "./context";
+import { idAnd, idArg, noArgs, twoIdArgs, withActor, writeMiddleware, zodArgs } from "./context";
 
 // --- Bootstrap ---
 
@@ -18,10 +18,9 @@ const bootstrapArgs = z.union([z.tuple([]), z.tuple([z.string().max(2048)])]);
 
 export const getBootstrap = createServerFn({ method: "POST" })
   .validator((args: never[] | [string]): [] | [string] => bootstrapArgs.parse(args))
-  .handler(({ data, context: { kabiro } }) => {
-    const pathname = data[0];
-    return kabiro.readBootstrap(pathname !== undefined ? { pathname } : undefined);
-  });
+  .handler(({ data: [pathname], context: { kabiro } }) =>
+    kabiro.readBootstrap(pathname !== undefined ? { pathname } : undefined),
+  );
 
 export const getModelAvailability = createServerFn({ method: "POST" })
   .validator(noArgs)
@@ -34,28 +33,20 @@ export const getModelAvailability = createServerFn({ method: "POST" })
 export const createSetupProject = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(projectSetupCreate))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.setup.controller.create(kabiro.actorID, input),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.setup.controller.create(actor, ...args)));
 
 export const getSetupInspection = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.setup.inspection.view(projectID, kabiro.actorID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.setup.inspection.view(...args, actor)));
 
 export const startSetupInspection = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.setup.inspection.start(projectID, kabiro.actorID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.setup.inspection.start(...args, actor)));
 
 export const proposeProjectSetup = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.setup.inspection.propose(projectID, kabiro.actorID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.setup.inspection.propose(...args, actor)));
 
 const setupCommitInput = z.strictObject({
   mode: z.enum(["main", "pr"]),
@@ -67,43 +58,43 @@ const setupCommitInput = z.strictObject({
 
 export const commitProjectSetup = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), setupCommitInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.setup.inspection.commitProposal(projectID, kabiro.actorID, input),
+  .validator(idAnd(setupCommitInput))
+  .handler(
+    withActor((kabiro, actor, [projectID, input]) =>
+      kabiro.setup.inspection.commitProposal(projectID, actor, input),
+    ),
   );
 
 export const getSetupReadiness = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.setup.readiness.status(projectID, kabiro.actorID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.setup.readiness.status(...args, actor)));
 
 export const retrySetupTask = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), setupTask))
-  .handler(({ data: [projectID, task], context: { kabiro } }) =>
-    kabiro.setup.readiness.retryTask(kabiro.actorID, projectID, task),
-  );
+  .validator(idAnd(setupTask))
+  .handler(withActor((kabiro, actor, args) => kabiro.setup.readiness.retryTask(actor, ...args)));
 
 // --- Usage ---
 
 export const getUsage = createServerFn({ method: "POST" })
   .validator(zodArgs(z.uuid().nullable(), usageMonth.nullable().optional()))
-  .handler(({ data: [projectID, month], context: { kabiro } }) =>
-    kabiro.usage.get(kabiro.actorID, projectID, month ?? undefined),
+  .handler(
+    withActor((kabiro, actor, [projectID, month]) =>
+      kabiro.usage.get(actor, projectID, month ?? undefined),
+    ),
   );
 
 export const saveUsage = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid().nullable(), executionPolicyCommand))
   .handler(
-    async ({ data: [projectID, input], context: { kabiro } }): Promise<UsageSettingsView> => {
-      const updated = await kabiro.usage.set(kabiro.actorID, projectID, input);
+    withActor(async (kabiro, actor, [projectID, input]): Promise<UsageSettingsView> => {
+      const updated = await kabiro.usage.set(actor, projectID, input);
       if (updated && typeof updated === "object" && "scopes" in updated) {
         return updated as UsageSettingsView;
       }
-      return kabiro.usage.get(kabiro.actorID, projectID);
-    },
+      return kabiro.usage.get(actor, projectID);
+    }),
   );
 
 // --- Access & Identity ---
@@ -122,21 +113,21 @@ export const getSecurityPolicy = createServerFn({ method: "POST" })
 
 export const getPasswordChangeState = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.access.passwordChange(kabiro.actorID));
+  .handler(withActor((kabiro, actor) => kabiro.access.passwordChange(actor)));
 
 export const changeOwnPassword = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(passwordChangeInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.access.changePassword(kabiro.actorID, kabiro.sessionID, input),
+  .handler(
+    withActor((kabiro, actor, [input]) =>
+      kabiro.access.changePassword(actor, kabiro.sessionID, input),
+    ),
   );
 
 export const updateOwnProfile = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(ownProfileInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.access.updateOwnProfile(kabiro.actorID, input),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.access.updateOwnProfile(actor, ...args)));
 
 export const getSignOutDestination = createServerFn({ method: "POST" })
   .validator(noArgs)
@@ -145,52 +136,40 @@ export const getSignOutDestination = createServerFn({ method: "POST" })
 export const endOwnSessions = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.access.endOwnSessions(kabiro.actorID));
+  .handler(withActor((kabiro, actor) => kabiro.access.endOwnSessions(actor)));
 
 export const getAccounts = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.access.users(kabiro.actorID));
+  .handler(withActor((kabiro, actor) => kabiro.access.users(actor)));
 
 export const createAccount = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(managedUserInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.access.createUser(kabiro.actorID, input),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.access.createUser(actor, ...args)));
 
 export const setAccountAccess = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), z.boolean()))
-  .handler(({ data: [userID, disabled], context: { kabiro } }) =>
-    kabiro.access.setAccountAccess(kabiro.actorID, userID, disabled),
-  );
+  .validator(idAnd(z.boolean()))
+  .handler(withActor((kabiro, actor, args) => kabiro.access.setAccountAccess(actor, ...args)));
 
 export const endAccountSessions = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(({ data: [userID], context: { kabiro } }) =>
-    kabiro.access.endAccountSessions(kabiro.actorID, userID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.access.endAccountSessions(actor, ...args)));
 
 export const getProjectMembers = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.access.members(kabiro.actorID, projectID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.access.members(actor, ...args)));
 
 export const saveProjectMember = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), memberInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.access.setMember(kabiro.actorID, projectID, input),
-  );
+  .validator(idAnd(memberInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.access.setMember(actor, ...args)));
 
 export const removeProjectMember = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(twoIdArgs)
-  .handler(({ data: [projectID, userID], context: { kabiro } }) =>
-    kabiro.access.removeMember(kabiro.actorID, projectID, userID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.access.removeMember(actor, ...args)));
 
 const addSSHKeyInput = z.object({
   title: z.string().trim().max(80).optional(),
@@ -199,30 +178,30 @@ const addSSHKeyInput = z.object({
 
 export const listSSHKeys = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(async ({ context: { kabiro } }) => {
-    if (!kabiro.sshKeys) return [];
-    return kabiro.sshKeys.list(kabiro.actorID);
-  });
+  .handler(withActor(async (kabiro, actor) => (kabiro.sshKeys ? kabiro.sshKeys.list(actor) : [])));
 
 export const addSSHKey = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(addSSHKeyInput))
-  .handler(async ({ data: [input], context: { kabiro } }) => {
-    if (!kabiro.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");
-    return kabiro.sshKeys.add(kabiro.actorID, input);
-  });
+  .handler(
+    withActor(async (kabiro, actor, args) => {
+      if (!kabiro.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");
+      return kabiro.sshKeys.add(actor, ...args);
+    }),
+  );
 
 export const removeSSHKey = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(async ({ data: [keyID], context: { kabiro } }) => {
-    if (!kabiro.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");
-    return kabiro.sshKeys.remove(kabiro.actorID, keyID);
-  });
+  .handler(
+    withActor(async (kabiro, actor, args) => {
+      if (!kabiro.sshKeys) throw new CommandError("unavailable", "SSH keys are unavailable");
+      return kabiro.sshKeys.remove(actor, ...args);
+    }),
+  );
 
 export const getSSHGatewayInfo = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(async ({ context: { kabiro } }) => {
-    if (!kabiro.sshGateway) return { enabled: false, host: "", port: 2222 };
-    return kabiro.sshGateway.publicConfig();
-  });
+  .handler(async ({ context: { kabiro } }) =>
+    kabiro.sshGateway ? kabiro.sshGateway.publicConfig() : { enabled: false, host: "", port: 2222 },
+  );

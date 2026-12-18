@@ -33,7 +33,7 @@ import {
   conversationObserveInput,
   conversationReadInput,
 } from "../../agents/orchestrator/contracts";
-import { idArg, noArgs, writeMiddleware, zodArgs } from "./context";
+import { idAnd, idArg, noArgs, twoIdsAnd, withActor, writeMiddleware, zodArgs } from "./context";
 
 // --- Coding Agent ---
 
@@ -41,43 +41,35 @@ const agentViewArgs = z.tuple([z.uuid(), z.boolean().default(true)]);
 
 export const getAgentView = createServerFn({ method: "POST" })
   .validator((args: [changeID: string, history?: boolean]) => agentViewArgs.parse(args))
-  .handler(({ data: [changeID, history], context: { kabiro } }) =>
-    kabiro.agent.get(kabiro.actorID, changeID, history),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.agent.get(actor, ...args)));
 
 export const getAgentActivity = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(({ data: [changeID], context: { kabiro } }) =>
-    kabiro.agent.activity(kabiro.actorID, changeID, kabiro.signal, kabiro.assertSession),
+  .handler(
+    withActor((kabiro, actor, [changeID]) =>
+      kabiro.agent.activity(actor, changeID, kabiro.signal, kabiro.assertSession),
+    ),
   );
 
 export const startCoding = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), changeAgentStartInput))
-  .handler(({ data: [changeID, input], context: { kabiro } }) =>
-    kabiro.agent.start(kabiro.actorID, changeID, input),
-  );
+  .validator(idAnd(changeAgentStartInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.agent.start(actor, ...args)));
 
 export const stopCoding = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(({ data: [changeID], context: { kabiro } }) =>
-    kabiro.agent.stop(kabiro.actorID, changeID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.agent.stop(actor, ...args)));
 
 export const sendCodingPrompt = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), changeAgentPromptInput))
-  .handler(({ data: [changeID, input], context: { kabiro } }) =>
-    kabiro.agent.prompt(kabiro.actorID, changeID, input),
-  );
+  .validator(idAnd(changeAgentPromptInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.agent.prompt(actor, ...args)));
 
 export const requestCodingChanges = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), changeAgentPromptInput))
-  .handler(({ data: [changeID, input], context: { kabiro } }) =>
-    kabiro.agent.requestChanges(kabiro.actorID, changeID, input),
-  );
+  .validator(idAnd(changeAgentPromptInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.agent.requestChanges(actor, ...args)));
 
 // --- Conversations ---
 
@@ -87,18 +79,16 @@ export const getConversation = createServerFn({ method: "POST", strict: { output
   .validator((args: [projectID: string, input?: z.input<typeof conversationReadInput>]) =>
     conversationReadArgs.parse(args),
   )
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.conversations.get(kabiro.actorID, projectID, input),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.conversations.get(actor, ...args)));
 
 export const sendConversationMessage = createServerFn({
   method: "POST",
   strict: { output: false },
 })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), conversationMessageInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.conversations.message(kabiro.actorID, projectID, input, kabiro.signal),
+  .validator(idAnd(conversationMessageInput))
+  .handler(
+    withActor((kabiro, actor, args) => kabiro.conversations.message(actor, ...args, kabiro.signal)),
   );
 
 export const answerConversationQuestion = createServerFn({
@@ -106,84 +96,68 @@ export const answerConversationQuestion = createServerFn({
   strict: { output: false },
 })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), interviewAnswerCommandInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.conversations.answer(kabiro.actorID, projectID, input),
-  );
+  .validator(idAnd(interviewAnswerCommandInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.conversations.answer(actor, ...args)));
 
 export const confirmEpicProposal = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), z.uuid(), confirmEpicProposalInput))
-  .handler(({ data: [projectID, entryID, input], context: { kabiro } }) =>
-    kabiro.conversations.confirmEpic(kabiro.actorID, projectID, entryID, input),
-  );
+  .validator(twoIdsAnd(confirmEpicProposalInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.conversations.confirmEpic(actor, ...args)));
 
 export const observeConversationTurn = createServerFn({
   method: "POST",
   strict: { output: false },
 })
-  .validator(zodArgs(z.uuid(), conversationObserveInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.conversations.observe(kabiro.actorID, projectID, input, kabiro.signal),
+  .validator(idAnd(conversationObserveInput))
+  .handler(
+    withActor((kabiro, actor, args) => kabiro.conversations.observe(actor, ...args, kabiro.signal)),
   );
 
 export const stopConversationTurn = createServerFn({ method: "POST", strict: { output: false } })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), conversationObserveInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.conversations.stop(kabiro.actorID, projectID, input),
-  );
+  .validator(idAnd(conversationObserveInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.conversations.stop(actor, ...args)));
 
 // --- On-demand Repository Audit ---
 
 export const runRepositoryAudit = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(({ data: [projectId], context: { kabiro } }) =>
-    kabiro.learning.auditRepository(kabiro.actorID, projectId),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.learning.auditRepository(actor, ...args)));
 
 // --- Models ---
 
 export const getModelSettings = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.models.get(kabiro.actorID));
+  .handler(withActor((kabiro, actor) => kabiro.models.get(actor)));
 
 export const saveModelSettings = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(modelDefaultsInput))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.models.set(kabiro.actorID, input));
+  .handler(withActor((kabiro, actor, args) => kabiro.models.set(actor, ...args)));
 
 export const getProjectModels = createServerFn({ method: "POST" })
   .validator(idArg)
-  .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.models.inherited(kabiro.actorID, projectID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.models.inherited(actor, ...args)));
 
 export const saveProjectModels = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), projectModelInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.models.setProject(kabiro.actorID, projectID, input),
-  );
+  .validator(idAnd(projectModelInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.models.setProject(actor, ...args)));
 
 export const savePersonalModels = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), personalModelInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.models.setPersonal(kabiro.actorID, projectID, input),
-  );
+  .validator(idAnd(personalModelInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.models.setPersonal(actor, ...args)));
 
 export const getModelConnections = createServerFn({ method: "POST" })
   .validator(noArgs)
-  .handler(({ context: { kabiro } }) => kabiro.models.catalogue(kabiro.actorID));
+  .handler(withActor((kabiro, actor) => kabiro.models.catalogue(actor)));
 
 export const saveModelConnection = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(modelConnectionWrite))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.models.saveConnection(kabiro.actorID, input),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.models.saveConnection(actor, ...args)));
 
 const adoptDeploymentInput = z
   .object({
@@ -196,15 +170,13 @@ const adoptDeploymentInput = z
 export const adoptDeploymentModelConnection = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(adoptDeploymentInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.models.adoptDeployment(kabiro.actorID, input),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.models.adoptDeployment(actor, ...args)));
 
 export const selectModelRole = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(modelRoleConnectionInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.models.selectRole(kabiro.actorID, input, kabiro.signal),
+  .handler(
+    withActor((kabiro, actor, [input]) => kabiro.models.selectRole(actor, input, kabiro.signal)),
   );
 
 // --- Skills ---
@@ -213,9 +185,7 @@ const skillLibraryArgs = z.tuple([z.uuid().optional()]);
 
 export const getSkillLibrary = createServerFn({ method: "POST", strict: { input: false } })
   .validator((args: [projectID?: string | undefined]) => skillLibraryArgs.parse(args))
-  .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.skills.getLibrary(kabiro.actorID, projectID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.skills.getLibrary(actor, ...args)));
 
 const skillInvocationsArgs = z.tuple([z.uuid(), skillRoleInput, z.uuid().optional()]);
 
@@ -223,37 +193,35 @@ export const getSkillInvocations = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, role: SkillRole, changeID?: string | undefined]) =>
     skillInvocationsArgs.parse(args),
   )
-  .handler(({ data: [projectID, role, changeID], context: { kabiro } }) =>
-    kabiro.skills.invocations(projectID, kabiro.actorID, role, changeID),
+  .handler(
+    withActor((kabiro, actor, [projectID, role, changeID]) =>
+      kabiro.skills.invocations(projectID, actor, role, changeID),
+    ),
   );
 
 export const previewSkillImport = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(skillImportInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.skills.library.preview(input, kabiro.actorID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.skills.library.preview(...args, actor)));
 
 export const saveSkill = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(skillLibrarySaveInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.skills.library.save(input, kabiro.actorID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.skills.library.save(...args, actor)));
 
 export const saveSkillChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(skillChoiceInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.skills.chooseLibrary(input, kabiro.actorID, input.projectId),
+  .handler(
+    withActor((kabiro, actor, [input]) =>
+      kabiro.skills.chooseLibrary(input, actor, input.projectId),
+    ),
   );
 
 export const saveSkillCover = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(libraryCoverInput))
-  .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.skills.library.saveCover(input, kabiro.actorID),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.skills.library.saveCover(...args, actor)));
 
 // --- Project Agents Studio ---
 
@@ -265,64 +233,59 @@ const projectAgentsStudioSnapshotOptions = z
   .strict();
 
 const projectAgentsStudioArgs = z.tuple([z.uuid(), projectAgentsStudioSnapshotOptions.optional()]);
+const slugAnd = <T extends z.ZodType>(schema: T) => zodArgs(z.uuid(), studioAgentSlugInput, schema);
 
 export const getProjectAgentsStudio = createServerFn({ method: "POST" })
   .validator(
     (args: [projectID: string, options?: z.input<typeof projectAgentsStudioSnapshotOptions>]) =>
       projectAgentsStudioArgs.parse(args),
   )
-  .handler(({ data: [projectID, options], context: { kabiro } }) =>
-    kabiro.projectAgents.snapshot(kabiro.actorID, projectID, options),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.projectAgents.snapshot(actor, ...args)));
 
 export const scaffoldProjectAgent = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioScaffoldAgentInput))
-  .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.projectAgents.scaffoldAgent(kabiro.actorID, projectID, input),
-  );
+  .validator(idAnd(studioScaffoldAgentInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.projectAgents.scaffoldAgent(actor, ...args)));
 
 export const saveProjectAgentInstructions = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioAgentSlugInput, studioSaveInstructionsInput))
-  .handler(({ data: [projectID, agentSlug, input], context: { kabiro } }) =>
-    kabiro.projectAgents.saveInstructions(kabiro.actorID, projectID, agentSlug, input.instructions),
+  .validator(slugAnd(studioSaveInstructionsInput))
+  .handler(
+    withActor((kabiro, actor, [projectID, agentSlug, input]) =>
+      kabiro.projectAgents.saveInstructions(actor, projectID, agentSlug, input.instructions),
+    ),
   );
 
 export const uploadProjectAgentKnowledge = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioAgentSlugInput, studioKnowledgeUploadInput))
-  .handler(({ data: [projectID, agentSlug, input], context: { kabiro } }) =>
-    kabiro.projectAgents.uploadKnowledge(kabiro.actorID, projectID, agentSlug, input),
+  .validator(slugAnd(studioKnowledgeUploadInput))
+  .handler(
+    withActor((kabiro, actor, args) => kabiro.projectAgents.uploadKnowledge(actor, ...args)),
   );
 
 export const deleteProjectAgentKnowledge = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioAgentSlugInput, z.string().min(1).max(240)))
-  .handler(({ data: [projectID, agentSlug, docPath], context: { kabiro } }) =>
-    kabiro.projectAgents.deleteKnowledge(kabiro.actorID, projectID, agentSlug, docPath),
+  .validator(slugAnd(z.string().min(1).max(240)))
+  .handler(
+    withActor((kabiro, actor, args) => kabiro.projectAgents.deleteKnowledge(actor, ...args)),
   );
 
 export const upsertProjectAgentEval = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioAgentSlugInput, studioEvalUpsertInput))
-  .handler(({ data: [projectID, agentSlug, input], context: { kabiro } }) =>
-    kabiro.projectAgents.upsertEval(kabiro.actorID, projectID, agentSlug, input),
-  );
+  .validator(slugAnd(studioEvalUpsertInput))
+  .handler(withActor((kabiro, actor, args) => kabiro.projectAgents.upsertEval(actor, ...args)));
 
 export const upsertProjectAgentEvalBatch = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioAgentSlugInput, studioEvalBatchUpsertInput))
-  .handler(({ data: [projectID, agentSlug, input], context: { kabiro } }) =>
-    kabiro.projectAgents.upsertEvalBatch(kabiro.actorID, projectID, agentSlug, input),
+  .validator(slugAnd(studioEvalBatchUpsertInput))
+  .handler(
+    withActor((kabiro, actor, args) => kabiro.projectAgents.upsertEvalBatch(actor, ...args)),
   );
 
 export const deleteProjectAgentEval = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioAgentSlugInput, z.string().min(1).max(120)))
-  .handler(({ data: [projectID, agentSlug, evalKey], context: { kabiro } }) =>
-    kabiro.projectAgents.deleteEval(kabiro.actorID, projectID, agentSlug, evalKey),
-  );
+  .validator(slugAnd(z.string().min(1).max(120)))
+  .handler(withActor((kabiro, actor, args) => kabiro.projectAgents.deleteEval(actor, ...args)));
 
 const runProjectAgentEvalsArgs = z.tuple([
   z.uuid(),
@@ -338,20 +301,16 @@ export const runProjectAgentEvals = createServerFn({ method: "POST" })
   .validator((args: [projectID: string, agentSlug: string, evalKey?: string]) =>
     runProjectAgentEvalsArgs.parse(args),
   )
-  .handler(({ data: [projectID, agentSlug, evalKey], context: { kabiro } }) =>
-    kabiro.projectAgents.runEvals(kabiro.actorID, projectID, agentSlug, evalKey),
-  );
+  .handler(withActor((kabiro, actor, args) => kabiro.projectAgents.runEvals(actor, ...args)));
 
 export const runProjectAgentRepoEvalSuite = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioAgentSlugInput))
-  .handler(({ data: [projectID, agentSlug], context: { kabiro } }) =>
-    kabiro.projectAgents.runRepoEvalSuite(kabiro.actorID, projectID, agentSlug),
+  .validator(idAnd(studioAgentSlugInput))
+  .handler(
+    withActor((kabiro, actor, args) => kabiro.projectAgents.runRepoEvalSuite(actor, ...args)),
   );
 
 export const compareProjectAgentPrompt = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), studioAgentSlugInput, z.string().trim().min(1).max(8_000)))
-  .handler(({ data: [projectID, agentSlug, message], context: { kabiro } }) =>
-    kabiro.projectAgents.comparePrompt(kabiro.actorID, projectID, agentSlug, message),
-  );
+  .validator(slugAnd(z.string().trim().min(1).max(8_000)))
+  .handler(withActor((kabiro, actor, args) => kabiro.projectAgents.comparePrompt(actor, ...args)));
