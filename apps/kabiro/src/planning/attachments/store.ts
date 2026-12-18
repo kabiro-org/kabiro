@@ -1,5 +1,4 @@
 import { and, asc, eq, sql as expression, inArray, lt, ne } from "drizzle-orm";
-import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { attachment, installationSetting } from "#db/schema";
 import { attachmentIDs, attachmentInput } from "#domain/conversation";
@@ -314,15 +313,14 @@ async function readAttachmentContentForModel(
   page = 0,
   offset = 0,
 ) {
-  z.number().int().nonnegative().parse(page);
-  z.number().int().nonnegative().parse(offset);
+  if (!Number.isInteger(page) || page < 0 || !Number.isInteger(offset) || offset < 0)
+    throw new CommandError("invalid", "Attachment page and offset must be non-negative integers");
   const preview = asset.objects[page + 1];
   if (page > 0 && !preview) throw new CommandError("not-found", "Attachment page not found");
-  if (asset.textCharacters !== null && offset > asset.textCharacters)
-    z.number().int().nonnegative().max(asset.textCharacters).parse(offset);
   const text = asset.text;
+  if (offset > (asset.textCharacters ?? text.length) || offset > text.length)
+    throw new CommandError("invalid", "Attachment offset exceeds text length");
   const image = preview ? await readVerifiedAttachmentBytes(objects, preview) : undefined;
-  z.number().int().nonnegative().max(text.length).parse(offset);
   if (offset > 0 && text.charCodeAt(offset) >= 0xdc00 && text.charCodeAt(offset) <= 0xdfff)
     throw new CommandError(
       "conflict",

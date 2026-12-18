@@ -177,41 +177,21 @@ export function createUsageJournal(database: Database) {
   };
 }
 
-const nonNegSafeInt = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const optCount = nonNegSafeInt.optional();
-const rawInput = z.object({ raw: z.unknown().optional() }).loose();
-const chatSchema = z.object({
-  prompt_tokens: optCount,
-  completion_tokens: optCount,
-  prompt_tokens_details: z
-    .object({ cached_tokens: optCount, cache_write_tokens: optCount })
-    .optional(),
-  completion_tokens_details: z.object({ reasoning_tokens: optCount }).optional(),
-  prompt_cache_hit_tokens: optCount,
-  prompt_cache_miss_tokens: optCount,
-});
-const messagesSchema = z.object({
-  input_tokens: optCount,
-  output_tokens: optCount,
-  cache_read_input_tokens: optCount,
-  cache_creation_input_tokens: optCount,
-  output_tokens_details: z
-    .object({ thinking_tokens: optCount, reasoning_tokens: optCount })
-    .optional(),
-  input_tokens_details: z.object({ cached_tokens: optCount }).optional(),
-});
+const nonNegInt = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : undefined;
+const asObj = (v: unknown): Record<string, unknown> | undefined =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 
 function normalizedUsageCounters(usage: unknown): UsageCounters | undefined {
-  if (!usage || typeof usage !== "object") return undefined;
-  const u = usage as Record<string, unknown>;
-  const num = (key: string) => (typeof u[key] === "number" ? (u[key] as number) : undefined);
+  const u = asObj(usage);
+  if (!u) return undefined;
   const [nonCached, totalIn, output, read, write, reasoning] = [
-    num("nonCachedInputTokens"),
-    num("inputTokens"),
-    num("outputTokens"),
-    num("cacheReadInputTokens"),
-    num("cacheWriteInputTokens"),
-    num("reasoningTokens"),
+    nonNegInt(u["nonCachedInputTokens"]),
+    nonNegInt(u["inputTokens"]),
+    nonNegInt(u["outputTokens"]),
+    nonNegInt(u["cacheReadInputTokens"]),
+    nonNegInt(u["cacheWriteInputTokens"]),
+    nonNegInt(u["reasoningTokens"]),
   ];
   if (nonCached === undefined && totalIn === undefined && output === undefined) return undefined;
   return {
@@ -228,43 +208,41 @@ function normalizedUsageCounters(usage: unknown): UsageCounters | undefined {
 function modelCounters(usage: unknown, provider: string): UsageCounters {
   const direct = normalizedUsageCounters(usage);
   if (direct) return direct;
-  let raw = usage;
-  for (let i = 0; i < 3; i++) {
-    const w = rawInput.safeParse(raw);
-    if (!w.success || w.data.raw === undefined) break;
-    raw = w.data.raw;
-  }
-  const msg = messagesSchema.safeParse(raw);
-  if (provider === "anthropic" && msg.success && "input_tokens" in msg.data) {
-    const d = msg.data;
+  let cur = asObj(usage);
+  for (let i = 0; i < 3 && cur && cur["raw"] !== undefined; i++) cur = asObj(cur["raw"]);
+  if (!cur) return unknownCounters();
+  if (provider === "anthropic" && "input_tokens" in cur) {
+    const outDetails = asObj(cur["output_tokens_details"]);
     return {
-      input: d.input_tokens ?? null,
-      output: d.output_tokens ?? null,
-      cacheRead: d.cache_read_input_tokens ?? null,
-      cacheWrite: d.cache_creation_input_tokens ?? null,
-      reasoning: d.output_tokens_details?.thinking_tokens ?? null,
+      input: nonNegInt(cur["input_tokens"]) ?? null,
+      output: nonNegInt(cur["output_tokens"]) ?? null,
+      cacheRead: nonNegInt(cur["cache_read_input_tokens"]) ?? null,
+      cacheWrite: nonNegInt(cur["cache_creation_input_tokens"]) ?? null,
+      reasoning: nonNegInt(outDetails?.["thinking_tokens"]) ?? null,
     };
   }
-  const c = chatSchema.safeParse(raw).data;
-  const r = msg.success ? msg.data : undefined;
+  const promptDetails = asObj(cur["prompt_tokens_details"]);
+  const completionDetails = asObj(cur["completion_tokens_details"]);
+  const inDetails = asObj(cur["input_tokens_details"]);
+  const outDetails = asObj(cur["output_tokens_details"]);
   const read =
-    c?.prompt_tokens_details?.cached_tokens ??
-    c?.prompt_cache_hit_tokens ??
-    r?.input_tokens_details?.cached_tokens;
-  const write = c?.prompt_tokens_details?.cache_write_tokens ?? 0;
-  const total = c?.prompt_tokens ?? r?.input_tokens;
+    nonNegInt(promptDetails?.["cached_tokens"]) ??
+    nonNegInt(cur["prompt_cache_hit_tokens"]) ??
+    nonNegInt(inDetails?.["cached_tokens"]);
+  const write = nonNegInt(promptDetails?.["cache_write_tokens"]) ?? 0;
+  const total = nonNegInt(cur["prompt_tokens"]) ?? nonNegInt(cur["input_tokens"]);
   return {
     input:
-      c?.prompt_cache_miss_tokens ??
+      nonNegInt(cur["prompt_cache_miss_tokens"]) ??
       (total !== undefined && read !== undefined && total >= read + write
         ? total - read - write
         : null),
-    output: c?.completion_tokens ?? r?.output_tokens ?? null,
+    output: nonNegInt(cur["completion_tokens"]) ?? nonNegInt(cur["output_tokens"]) ?? null,
     cacheRead: read ?? null,
     cacheWrite: write,
     reasoning:
-      c?.completion_tokens_details?.reasoning_tokens ??
-      r?.output_tokens_details?.reasoning_tokens ??
+      nonNegInt(completionDetails?.["reasoning_tokens"]) ??
+      nonNegInt(outDetails?.["reasoning_tokens"]) ??
       null,
   };
 }
@@ -328,27 +306,28 @@ export function createModelUsage(
 }
 
 const nativeDirectory = z.string().trim().min(1).max(1_024);
-const tokensSchema = z.object({
-  input: nonNegSafeInt,
-  output: nonNegSafeInt,
-  reasoning: nonNegSafeInt,
-  cache: z.object({ read: nonNegSafeInt, write: nonNegSafeInt }),
-});
 
 function openCodeCounters(input: unknown): UsageCounters {
-  const parsed = tokensSchema.safeParse(input);
-  if (!parsed.success) return unknownCounters();
-  const v = parsed.data;
-  const output = v.output + v.reasoning;
-  if (!(v.input + output + v.cache.read + v.cache.write) || !Number.isSafeInteger(output))
+  const v = asObj(input);
+  const cache = asObj(v?.["cache"]);
+  const [inTok, outTok, reasoning, read, write] = [
+    nonNegInt(v?.["input"]),
+    nonNegInt(v?.["output"]),
+    nonNegInt(v?.["reasoning"]),
+    nonNegInt(cache?.["read"]),
+    nonNegInt(cache?.["write"]),
+  ];
+  if (
+    inTok === undefined ||
+    outTok === undefined ||
+    reasoning === undefined ||
+    read === undefined ||
+    write === undefined
+  )
     return unknownCounters();
-  return {
-    input: v.input,
-    output,
-    reasoning: v.reasoning,
-    cacheRead: v.cache.read,
-    cacheWrite: v.cache.write,
-  };
+  const output = outTok + reasoning;
+  if (!(inTok + output + read + write) || !Number.isSafeInteger(output)) return unknownCounters();
+  return { input: inTok, output, reasoning, cacheRead: read, cacheWrite: write };
 }
 
 export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): UsageEntry | null {
