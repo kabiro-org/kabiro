@@ -20,7 +20,7 @@ import { WorkspaceActionBar } from "./workspace-actions";
 const PANE_SCROLL_BASE =
   "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] [&[hidden]]:hidden!";
 export const LIBRARY_SCREEN_CLASS = `skill-editor-screen ${PANE_SCROLL_BASE}`;
-export const LIBRARY_SCROLL_CLASS = `skill-gallery-scroll ${PANE_SCROLL_BASE}`;
+const LIBRARY_SCROLL_CLASS = `skill-gallery-scroll ${PANE_SCROLL_BASE}`;
 export const LIBRARY_GALLERY_CLASS = {
   skills: `skill-gallery ${GALLERY_GRID_CLASS.skills}`,
   mcp: `skill-gallery mcp-gallery ${GALLERY_GRID_CLASS.mcp}`,
@@ -302,7 +302,7 @@ const AUTHORITY_META = (scope: SkillScope, projectName?: string) =>
           detail: t("settingsOps.authorityPersonalDetail"),
         };
 
-export function LibraryScopeHeader(props: {
+function LibraryScopeHeader(props: {
   visible: boolean;
   skeleton?: boolean | undefined;
   label: string;
@@ -387,7 +387,7 @@ export function LibraryCoverCard(props: {
   );
 }
 
-export function LibraryGalleryGrid(props: {
+function LibraryGalleryGrid(props: {
   variant: "skills" | "mcp";
   loaded: boolean;
   ariaLabel: string;
@@ -517,6 +517,63 @@ export function LibraryAvailabilitySelect(props: {
         below={props.below}
       />
       {props.trailing}
+    </div>
+  );
+}
+
+export function LibraryBrowserShell(props: {
+  variant: "skills" | "mcp";
+  hidden: boolean;
+  detailOpen: boolean;
+  scopeVisible: boolean;
+  scopeSkeleton: boolean;
+  scopeLabel: string;
+  scopeOptions: SettingsScopeOption<SkillScope>[];
+  scopeValue: SkillScope;
+  projectName?: string | undefined;
+  onScopeChange: (next: SkillScope) => void;
+  loaded: boolean;
+  galleryAriaLabel: string;
+  showEmpty: boolean;
+  emptyTitle: string;
+  emptyBody: string;
+  onClearFilters: () => void;
+  onScrollRef: (el: HTMLDivElement) => void;
+  afterGallery?: JSX.Element | undefined;
+  detail?: JSX.Element | undefined;
+  children: JSX.Element;
+}) {
+  return (
+    <div
+      class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
+      hidden={props.hidden}
+    >
+      <LibraryScopeHeader
+        visible={props.scopeVisible}
+        skeleton={props.scopeSkeleton}
+        label={props.scopeLabel}
+        options={props.scopeOptions}
+        value={props.scopeValue}
+        projectName={props.projectName}
+        onChange={props.onScopeChange}
+      />
+      <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
+        <div class={LIBRARY_SCROLL_CLASS} hidden={props.detailOpen} ref={props.onScrollRef}>
+          <LibraryGalleryGrid
+            variant={props.variant}
+            loaded={props.loaded}
+            ariaLabel={props.galleryAriaLabel}
+            showEmpty={props.showEmpty}
+            emptyTitle={props.emptyTitle}
+            emptyBody={props.emptyBody}
+            onClearFilters={props.onClearFilters}
+            after={props.afterGallery}
+          >
+            {props.children}
+          </LibraryGalleryGrid>
+        </div>
+        {props.detail}
+      </div>
     </div>
   );
 }

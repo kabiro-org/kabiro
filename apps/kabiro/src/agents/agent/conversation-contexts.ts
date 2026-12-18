@@ -130,8 +130,7 @@ export function createCodingContexts(database: ReturnType<typeof createDatabase>
             'sessionImplementationSessionConfirmedAt', NULL::text,
             'sessionActiveInboxId', NULL::text,
             'sessionLastError', NULL::text,
-            'sessionStopId', NULL::text,
-            'sessionStopTurnId', NULL::text
+            'sessionStopId', NULL::text
           )`,
         })
         .where(eq(change.id, changeID));

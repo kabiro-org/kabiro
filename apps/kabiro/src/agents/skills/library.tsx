@@ -13,14 +13,12 @@ import { createLiveQuery } from "../../app/realtime/reads";
 import {
   createLibraryFilters,
   LIBRARY_SCREEN_CLASS,
-  LIBRARY_SCROLL_CLASS,
   LibraryAvailabilitySelect,
+  LibraryBrowserShell,
   LibraryCoverCard,
   LibraryDetailShell,
   LibraryFilterSelect,
-  LibraryGalleryGrid,
   LibraryHeader,
-  LibraryScopeHeader,
   LibraryStatusFooter,
   libraryAvailabilityHeading,
   libraryScopeOptions,
@@ -604,59 +602,35 @@ export function SkillLibrary(props: {
           }}
         />
       </div>
-      <div
-        class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
+      <LibraryBrowserShell
+        variant="skills"
         hidden={panel() !== "browser"}
-      >
-        <LibraryScopeHeader
-          visible={!selectedEntry() && canManage()}
-          skeleton={!selectedEntry() && !view() && Boolean(props.canManageHint)}
-          label={t("settingsOps.skillsScopeAria")}
-          options={scopeOptions()}
-          value={managing() ? managementScope() : "personal"}
-          projectName={props.projectName}
-          onChange={(next) => {
-            setSelectedId(undefined);
-            if (next === "personal") return setManaging(false);
-            const entering = !managing();
-            setManaging(true);
-            setManageTarget(next);
-            filters.patch({ owner: "all" });
-            if (entering) void query.reload();
-          }}
-        />
-        <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
-          <div
-            class={LIBRARY_SCROLL_CLASS}
-            hidden={Boolean(selectedEntry())}
-            ref={(el) => {
-              galleryScroll = el;
-            }}
-          >
-            <LibraryGalleryGrid
-              variant="skills"
-              loaded={Boolean(view())}
-              ariaLabel={t("settingsOps.skillsGalleryAria")}
-              showEmpty={Boolean(view()) && !entries().length}
-              emptyTitle={t("settingsOps.skillsEmptyTitle")}
-              emptyBody={t("settingsOps.skillsEmptyBody")}
-              onClearFilters={filters.reset}
-            >
-              <For each={entries()}>
-                {(entry) => (
-                  <LibraryCoverCard
-                    variant="skill"
-                    id={`skill-open-${entry.id}`}
-                    src={skillCover(entry.id, entry.coverKey)}
-                    title={entry.current.content.name}
-                    description={skillSummary(entry.current.content)}
-                    pressed={selectedId() === entry.id}
-                    onClick={() => openSkill(entry.id)}
-                  />
-                )}
-              </For>
-            </LibraryGalleryGrid>
-          </div>
+        detailOpen={Boolean(selectedEntry())}
+        scopeVisible={!selectedEntry() && canManage()}
+        scopeSkeleton={!selectedEntry() && !view() && Boolean(props.canManageHint)}
+        scopeLabel={t("settingsOps.skillsScopeAria")}
+        scopeOptions={scopeOptions()}
+        scopeValue={managing() ? managementScope() : "personal"}
+        projectName={props.projectName}
+        onScopeChange={(next) => {
+          setSelectedId(undefined);
+          if (next === "personal") return setManaging(false);
+          const entering = !managing();
+          setManaging(true);
+          setManageTarget(next);
+          filters.patch({ owner: "all" });
+          if (entering) void query.reload();
+        }}
+        loaded={Boolean(view())}
+        galleryAriaLabel={t("settingsOps.skillsGalleryAria")}
+        showEmpty={Boolean(view()) && !entries().length}
+        emptyTitle={t("settingsOps.skillsEmptyTitle")}
+        emptyBody={t("settingsOps.skillsEmptyBody")}
+        onClearFilters={filters.reset}
+        onScrollRef={(el) => {
+          galleryScroll = el;
+        }}
+        detail={
           <Show when={selectedEntry()}>
             {(entry) => (
               <Show when={view()}>
@@ -688,8 +662,22 @@ export function SkillLibrary(props: {
               </Show>
             )}
           </Show>
-        </div>
-      </div>
+        }
+      >
+        <For each={entries()} keyed={(entry) => entry.id}>
+          {(entry) => (
+            <LibraryCoverCard
+              variant="skill"
+              id={`skill-open-${entry().id}`}
+              src={skillCover(entry().id, entry().coverKey)}
+              title={entry().current.content.name}
+              description={skillSummary(entry().current.content)}
+              pressed={selectedId() === entry().id}
+              onClick={() => openSkill(entry().id)}
+            />
+          )}
+        </For>
+      </LibraryBrowserShell>
       <LibraryStatusFooter
         statusText={
           mutation.busy()

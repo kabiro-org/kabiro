@@ -13,13 +13,11 @@ import { Input, Textarea } from "../../app/ui/input";
 import {
   LIBRARY_GALLERY_CLASS,
   LIBRARY_SCREEN_CLASS,
-  LIBRARY_SCROLL_CLASS,
+  LibraryBrowserShell,
   LibraryCoverCard,
   LibraryFilterSelect,
-  LibraryGalleryGrid,
   LibraryHeader,
   LibraryRoleFieldset,
-  LibraryScopeHeader,
   LibraryStatusFooter,
   libraryScopeOptions,
   localizedLibraryScope,
@@ -543,109 +541,73 @@ export function MCPLibrary(props: {
           )}
         </Show>
       </div>
-      <div
-        class="skill-library-browser flex min-h-0 flex-1 flex-col gap-0 [&[hidden]]:hidden!"
+      <LibraryBrowserShell
+        variant="mcp"
         hidden={editor()}
-      >
-        <LibraryScopeHeader
-          visible={
-            !props.monitoringSetup &&
-            !entry() &&
-            (Boolean(view()?.canManageProject) || Boolean(view()?.canManageSystem))
-          }
-          skeleton={!props.monitoringSetup && !entry() && !view() && Boolean(props.canManageHint)}
-          label={t("settingsOps.mcpScopeAria")}
-          options={scopeOptions()}
-          value={nav.scope()}
-          projectName={props.projectName}
-          onChange={nav.setScope}
-        />
-        <div class="skill-library-layout flex min-h-0 flex-1 flex-col">
-          <div
-            class={LIBRARY_SCROLL_CLASS}
-            hidden={Boolean(entry())}
-            ref={(el) => {
-              gallery = el;
-            }}
+        detailOpen={Boolean(entry())}
+        scopeVisible={
+          !props.monitoringSetup &&
+          !entry() &&
+          (Boolean(view()?.canManageProject) || Boolean(view()?.canManageSystem))
+        }
+        scopeSkeleton={
+          !props.monitoringSetup && !entry() && !view() && Boolean(props.canManageHint)
+        }
+        scopeLabel={t("settingsOps.mcpScopeAria")}
+        scopeOptions={scopeOptions()}
+        scopeValue={nav.scope()}
+        projectName={props.projectName}
+        onScopeChange={nav.setScope}
+        loaded={Boolean(view())}
+        galleryAriaLabel={t("settingsOps.mcpGalleryAria")}
+        showEmpty={Boolean(view()) && !entries().length && Boolean(nav.query() || activeFilters())}
+        emptyTitle={t("settingsOps.mcpEmptyTitle")}
+        emptyBody={t("settingsOps.mcpEmptyBody")}
+        onClearFilters={clearFilters}
+        onScrollRef={(el) => {
+          gallery = el;
+        }}
+        afterGallery={
+          <section
+            class="mcp-recommendations has-[>h3]:mt-6 [&>h3+.skill-gallery]:mt-4 [&>p]:mt-2 [&>p]:mb-4 [&>p]:max-w-[65ch] [&>p]:text-ink-muted"
+            aria-label={t("settingsOps.mcpRecommendationsAria")}
           >
-            <LibraryGalleryGrid
-              variant="mcp"
-              loaded={Boolean(view())}
-              ariaLabel={t("settingsOps.mcpGalleryAria")}
-              showEmpty={
-                Boolean(view()) && !entries().length && Boolean(nav.query() || activeFilters())
-              }
-              emptyTitle={t("settingsOps.mcpEmptyTitle")}
-              emptyBody={t("settingsOps.mcpEmptyBody")}
-              onClearFilters={clearFilters}
-              after={
-                <section
-                  class="mcp-recommendations has-[>h3]:mt-6 [&>h3+.skill-gallery]:mt-4 [&>p]:mt-2 [&>p]:mb-4 [&>p]:max-w-[65ch] [&>p]:text-ink-muted"
-                  aria-label={t("settingsOps.mcpRecommendationsAria")}
-                >
-                  <Show when={props.monitoringSetup || entries().length}>
-                    <h3>
-                      {props.monitoringSetup
-                        ? t("settingsOps.mcpConnectServiceHeading")
-                        : t("settingsOps.mcpRecommendedHeading")}
-                    </h3>
-                  </Show>
-                  <Show when={props.monitoringSetup}>
-                    <p>{t("settingsOps.mcpMonitoringRecommendationsDesc")}</p>
-                  </Show>
-                  <div class={LIBRARY_GALLERY_CLASS.mcp}>
-                    <For each={recommendedMCPs}>
-                      {(suggestion) => (
-                        <LibraryCoverCard
-                          variant="mcp"
-                          src={cover(suggestion.provider)}
-                          title={suggestion.name}
-                          subtitle={endpointHost(suggestion.endpoint)}
-                          description={
-                            suggestion.provider in RECOMMENDED_DESC_KEYS
-                              ? t(
-                                  RECOMMENDED_DESC_KEYS[
-                                    suggestion.provider as keyof typeof RECOMMENDED_DESC_KEYS
-                                  ],
-                                )
-                              : suggestion.description
-                          }
-                          disabled={Boolean(draft()) || setupBlocked()}
-                          onClick={() => edit(suggestion)}
-                        />
-                      )}
-                    </For>
-                  </div>
-                </section>
-              }
-            >
-              <For each={entries()} keyed={(item) => item.id}>
-                {(item) => (
+            <Show when={props.monitoringSetup || entries().length}>
+              <h3>
+                {props.monitoringSetup
+                  ? t("settingsOps.mcpConnectServiceHeading")
+                  : t("settingsOps.mcpRecommendedHeading")}
+              </h3>
+            </Show>
+            <Show when={props.monitoringSetup}>
+              <p>{t("settingsOps.mcpMonitoringRecommendationsDesc")}</p>
+            </Show>
+            <div class={LIBRARY_GALLERY_CLASS.mcp}>
+              <For each={recommendedMCPs}>
+                {(suggestion) => (
                   <LibraryCoverCard
                     variant="mcp"
-                    id={`mcp-open-${item().id}`}
-                    src={cover(item().current.content.provider, item().coverKey)}
-                    title={item().current.content.name}
-                    subtitle={endpointHost(item().current.content.endpoint)}
-                    description={item().current.content.description}
-                    onClick={() => open(item())}
-                    footer={
-                      <div class="mcp-card-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
-                        <span
-                          class="mcp-connection-state flex items-center gap-1 data-[state=ready]:text-river-deep [&_svg]:size-[14px]! [&_svg]:shrink-0"
-                          data-state={item().connection?.state ?? "disconnected"}
-                        >
-                          <Icon name="link" />
-                          {localizedMCPState(item().connection?.state)}
-                        </span>
-                        <span>{localizedLibraryScope(item().scope, "personal")}</span>
-                      </div>
+                    src={cover(suggestion.provider)}
+                    title={suggestion.name}
+                    subtitle={endpointHost(suggestion.endpoint)}
+                    description={
+                      suggestion.provider in RECOMMENDED_DESC_KEYS
+                        ? t(
+                            RECOMMENDED_DESC_KEYS[
+                              suggestion.provider as keyof typeof RECOMMENDED_DESC_KEYS
+                            ],
+                          )
+                        : suggestion.description
                     }
+                    disabled={Boolean(draft()) || setupBlocked()}
+                    onClick={() => edit(suggestion)}
                   />
                 )}
               </For>
-            </LibraryGalleryGrid>
-          </div>
+            </div>
+          </section>
+        }
+        detail={
           <Show when={entry()}>
             {(item) => (
               <MCPLibraryDetail
@@ -670,8 +632,34 @@ export function MCPLibrary(props: {
               />
             )}
           </Show>
-        </div>
-      </div>
+        }
+      >
+        <For each={entries()} keyed={(item) => item.id}>
+          {(item) => (
+            <LibraryCoverCard
+              variant="mcp"
+              id={`mcp-open-${item().id}`}
+              src={cover(item().current.content.provider, item().coverKey)}
+              title={item().current.content.name}
+              subtitle={endpointHost(item().current.content.endpoint)}
+              description={item().current.content.description}
+              onClick={() => open(item())}
+              footer={
+                <div class="mcp-card-meta mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
+                  <span
+                    class="mcp-connection-state flex items-center gap-1 data-[state=ready]:text-river-deep [&_svg]:size-[14px]! [&_svg]:shrink-0"
+                    data-state={item().connection?.state ?? "disconnected"}
+                  >
+                    <Icon name="link" />
+                    {localizedMCPState(item().connection?.state)}
+                  </span>
+                  <span>{localizedLibraryScope(item().scope, "personal")}</span>
+                </div>
+              }
+            />
+          )}
+        </For>
+      </LibraryBrowserShell>
     </div>
   );
 }
