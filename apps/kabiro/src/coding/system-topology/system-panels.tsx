@@ -178,7 +178,7 @@ export function SystemReleasesPanel(props: {
           {/* Immutable Release Ledger & Access */}
           <div class="px-6 py-4">
             <PaneBoundary>
-              <ReleaseSettings projectID={props.projectID} active={props.active} embedded />
+              <ReleaseSettings projectID={props.projectID} active={props.active} />
             </PaneBoundary>
           </div>
         </div>

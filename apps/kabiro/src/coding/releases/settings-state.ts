@@ -156,7 +156,6 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     versionError,
     versionHint: () => Boolean(!version() && publishReady()),
     canReview: () => Boolean(publishReady() && version() && !versionError()),
-    refresh: () => runAction(async () => undefined),
     reviewPublication: (commitSHA: string) => {
       if (!untrack(() => Boolean(publishReady() && version() && !versionError()))) return;
       setDialog({
@@ -167,7 +166,10 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         commandID: crypto.randomUUID(),
       });
     },
-    confirmPublish: (p: Extract<ReleaseDialog, { kind: "confirm-publish" }>) =>
+    confirmPublish: (
+      p: Extract<ReleaseDialog, { kind: "confirm-publish" }>,
+      onPublished?: () => void,
+    ) =>
       runAction(async (cur) => {
         await publishProjectRelease({
           data: [
@@ -179,6 +181,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         setDialog({ kind: "none" });
         setVersion("");
         setNotes("");
+        onPublished?.();
         return "Publication requested. Check Release history for its outcome.";
       }),
     reconcileRelease: (releaseID: string) =>

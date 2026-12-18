@@ -172,7 +172,7 @@ export async function wirePlatform({
       signingKey: runtimeSecret,
     }),
     environmentSecrets,
-    environmentController: createEnvironmentController(database, environmentSecrets, runtimeSecret),
+    environmentController: createEnvironmentController(database, environmentSecrets),
     skillController: createSkillController(database),
     mcpConnections,
     mcpOAuthCallback: createMCPOAuthCallback(mcpConnections),

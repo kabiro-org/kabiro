@@ -46,9 +46,7 @@ function ReleasePublishPanel(props: {
   state: ReleaseSettingsState;
 }) {
   let versionInput: HTMLInputElement | undefined;
-  const [publishOpen, setPublishOpen] = createSignal((prev = false) =>
-    props.state.notice().startsWith("Publication requested.") ? false : prev,
-  );
+  const [publishOpen, setPublishOpen] = createSignal(false);
   const [selectedID, setSelectedID] = createSignal<string | undefined>();
 
   const confirmPublish = (): Extract<ReleaseDialog, { kind: "confirm-publish" }> | undefined => {
@@ -274,7 +272,9 @@ function ReleasePublishPanel(props: {
                   }
                   cancelLabel={t("settingsOps.releaseEditVersionBtn")}
                   busy={props.state.busy()}
-                  onConfirm={() => props.state.confirmPublish(confirmed())}
+                  onConfirm={() =>
+                    props.state.confirmPublish(confirmed(), () => setPublishOpen(false))
+                  }
                   onCancel={() => {
                     props.state.setDialog({ kind: "none" });
                     queueMicrotask(() => versionInput?.focus());
@@ -384,24 +384,28 @@ function ReleasePublishPanel(props: {
               <Show when={release().failure}>
                 <p class={RELEASE_ERR}>{plainErrorMessage(release().failure ?? "")}</p>
               </Show>
-              <For each={release().artifacts}>
+              <For each={release().artifacts} keyed={(a) => `${a.kind}:${a.name}:${a.digest}`}>
                 {(artifact) => (
                   <div class="release-artifact grid gap-3 min-w-0">
                     <strong>
-                      {t(ARTIFACT_LABELS[artifact.kind])} · {artifact.name}
+                      {t(ARTIFACT_LABELS[artifact().kind])} · {artifact().name}
                     </strong>
                     <RefRow
                       value={
-                        artifact.kind === "file"
-                          ? `${props.data.registryURL}/api/packages/${props.data.packageOwner}/generic/${artifact.name}/${release().version}/${artifact.filename}`
-                          : `${props.data.registryURL.replace(/^https?:\/\//, "")}/${props.data.packageOwner}/${artifact.name}@${artifact.digest}`
+                        artifact().kind === "file"
+                          ? `${props.data.registryURL}/api/packages/${props.data.packageOwner}/generic/${artifact().name}/${release().version}/${artifact().filename}`
+                          : `${props.data.registryURL.replace(/^https?:\/\//, "")}/${props.data.packageOwner}/${artifact().name}@${artifact().digest}`
                       }
-                      label={t("settingsOps.releaseRefArtifactReference", { name: artifact.name })}
+                      label={t("settingsOps.releaseRefArtifactReference", {
+                        name: artifact().name,
+                      })}
                     />
-                    <Show when={artifact.kind === "file"}>
+                    <Show when={artifact().kind === "file"}>
                       <RefRow
-                        value={artifact.digest}
-                        label={t("settingsOps.releaseRefArtifactChecksum", { name: artifact.name })}
+                        value={artifact().digest}
+                        label={t("settingsOps.releaseRefArtifactChecksum", {
+                          name: artifact().name,
+                        })}
                       />
                     </Show>
                   </div>
@@ -467,40 +471,17 @@ function ReleasePublishPanel(props: {
   );
 }
 
-export function ReleaseSettings(props: {
-  projectID: string;
-  active: boolean;
-  embedded?: boolean | undefined;
-  onRegisterRefresh?: ((refresh: () => void) => void) | undefined;
-}) {
+export function ReleaseSettings(props: { projectID: string; active: boolean }) {
   const state = createReleaseSettingsState(props);
-  props.onRegisterRefresh?.(state.refresh);
 
   return (
     <section
-      class={`release-settings grid gap-5 min-w-0 text-sm leading-[var(--leading-body)] max-[760px]:px-4${
-        props.embedded
-          ? " [&_.settings-card]:max-w-none [&_.settings-card]:rounded-none [&_.settings-card]:border-0 [&_.settings-card]:border-t [&_.settings-card]:border-line-subtle [&_.settings-card]:bg-transparent [&_.settings-card]:shadow-none [&_.settings-card-header]:px-0 [&_.settings-card-footer]:px-0 [&_.settings-card-footer]:bg-transparent"
-          : ""
-      }`}
+      class="release-settings grid gap-5 min-w-0 text-sm leading-[var(--leading-body)] max-[760px]:px-4 [&_.settings-card]:max-w-none [&_.settings-card]:rounded-none [&_.settings-card]:border-0 [&_.settings-card]:border-t [&_.settings-card]:border-line-subtle [&_.settings-card]:bg-transparent [&_.settings-card]:shadow-none [&_.settings-card-header]:px-0 [&_.settings-card-footer]:px-0 [&_.settings-card-footer]:bg-transparent"
       aria-label={t("settingsOps.releaseSectionAria")}
       aria-busy={state.busy() ? "true" : "false"}
     >
-      <div
-        class={
-          props.embedded
-            ? "flex flex-wrap items-center justify-between gap-3 pt-1"
-            : "settings-scope-bar"
-        }
-      >
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
         <p class={`${RELEASE_NOTE} text-xs`}>{t("settingsOps.releaseIntro")}</p>
-        <Show when={!props.embedded}>
-          <div class="settings-section-actions">
-            <Btn disabled={state.busy()} onClick={() => state.refresh()}>
-              {t("settingsOps.releaseRefreshBtn")}
-            </Btn>
-          </div>
-        </Show>
       </div>
       <Show when={state.loadError()}>
         <p role="alert" class={RELEASE_ERR}>

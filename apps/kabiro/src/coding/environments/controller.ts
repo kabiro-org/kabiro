@@ -23,11 +23,7 @@ type SettingsRow = {
   secretKey: string | null;
 };
 
-export function createEnvironmentController(
-  database: Database,
-  secrets: EnvironmentSecrets,
-  _signingKey?: string,
-) {
+export function createEnvironmentController(database: Database, secrets: EnvironmentSecrets) {
   const conflict = () =>
     new CommandError("conflict", "Environment settings changed. Reload before saving.");
 

@@ -1,4 +1,4 @@
-import { and, asc, eq, sql as query } from "drizzle-orm";
+import { and, asc, eq, ne, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
@@ -206,9 +206,16 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   ) {
     if (!secrets.configured || !publication.configuredAccess)
       throw new CommandError("unavailable", "Machine access is unavailable");
-    const existing = (await readProjectReleaseGrants(database.db, projectID)).find(
-      (g) => g.id === cmd.commandID,
-    );
+    const [existing] = await database.db
+      .select({ username: projectReleaseGrant.username })
+      .from(projectReleaseGrant)
+      .where(
+        and(
+          eq(projectReleaseGrant.projectId, projectID),
+          eq(projectReleaseGrant.id, cmd.commandID),
+        ),
+      )
+      .limit(1);
     if (existing) {
       if (replacesID) await revoke(projectID, replacesID);
       return { id: cmd.commandID, username: existing.username, token: null };
@@ -248,9 +255,21 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   }
 
   const requireExternal = async (projectID: string, id: string) => {
-    const grant = (await readProjectReleaseGrants(database.db, projectID)).find(
-      (g) => g.id === id && g.scope !== "publish",
-    );
+    const [grant] = await database.db
+      .select({
+        id: projectReleaseGrant.id,
+        name: projectReleaseGrant.name,
+        scope: projectReleaseGrant.scope,
+      })
+      .from(projectReleaseGrant)
+      .where(
+        and(
+          eq(projectReleaseGrant.projectId, projectID),
+          eq(projectReleaseGrant.id, id),
+          ne(projectReleaseGrant.scope, "publish"),
+        ),
+      )
+      .limit(1);
     if (!grant) throw new CommandError("not-found", "Machine access not found");
     return grant;
   };

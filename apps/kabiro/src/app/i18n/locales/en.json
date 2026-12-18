@@ -1752,7 +1752,6 @@
   "settingsOps.releaseRefRegistryUrl": "registry URL",
   "settingsOps.releaseRefRepoUrl": "repository URL",
   "settingsOps.releaseRefVersionCommit": "{{ version }} commit",
-  "settingsOps.releaseRefreshBtn": "Refresh releases",
   "settingsOps.releaseRequestingPublish": "Requesting publication…",
   "settingsOps.releaseReviewPublishBtn": "Review publication",
   "settingsOps.releaseRevokeBtn": "Revoke",

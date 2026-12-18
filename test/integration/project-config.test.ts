@@ -62,7 +62,7 @@ test(
         read: async (k) => stored.get(k),
         create: async (k, v) => void stored.set(k, v),
       };
-      const controller = createEnvironmentController(db, secrets, "env-signing-key");
+      const controller = createEnvironmentController(db, secrets);
       const input = {
         commandID: uid(),
         version: 0,
@@ -120,18 +120,14 @@ test(
       ).toBe("secret-runtime-value");
 
       const [blocked, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-      const delayed = createEnvironmentController(
-        db,
-        {
-          ...secrets,
-          async create(k, v) {
-            stored.set(k, v);
-            blocked.resolve();
-            await release.promise;
-          },
+      const delayed = createEnvironmentController(db, {
+        ...secrets,
+        async create(k, v) {
+          stored.set(k, v);
+          blocked.resolve();
+          await release.promise;
         },
-        "env-signing-key",
-      );
+      });
       const pending = delayed.save(projectID, manager, "development", {
         ...next,
         version: 2,
@@ -144,11 +140,11 @@ test(
       await db.client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${projectID} AND user_id=${manager}`;
       expect((await controller.get(projectID, manager, "development")).version).toBe(2);
 
-      const unavailable = createEnvironmentController(
-        db,
-        { configured: false, read: secrets.read, create: secrets.create },
-        "env-signing-key",
-      );
+      const unavailable = createEnvironmentController(db, {
+        configured: false,
+        read: secrets.read,
+        create: secrets.create,
+      });
       await expect(
         unavailable.save(projectID, manager, "main-preview", { ...input, commandID: uid() }),
       ).rejects.toThrow("not configured");

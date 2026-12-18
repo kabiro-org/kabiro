@@ -109,7 +109,7 @@ async function entryFixture(
     };
     await f.database
       .client`UPDATE kabiro.project_membership SET manage_project=true WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-    const environments = createEnvironmentController(f.database, secrets, secret);
+    const environments = createEnvironmentController(f.database, secrets);
     const variables = [
       { name: "RUNTIME", runtime: true, verification: false },
       { name: "UNUSED", runtime: false, verification: false },

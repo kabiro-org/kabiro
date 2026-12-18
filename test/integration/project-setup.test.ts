@@ -179,7 +179,7 @@ describe("project setup integration", () => {
           },
         });
 
-        const envs = createEnvironmentController(db, fakeEnvStore(), "test-signing-secret");
+        const envs = createEnvironmentController(db, fakeEnvStore());
         const readiness = createSetupReadiness({
           database: db,
           environments: envs,
