@@ -317,13 +317,25 @@ export function createSubstrateBrowsers(
     const ref = { atespace: session.atespace, name: session.actorName };
     const { image, ...transport } = session.installation;
     const { scope, atespace, actorName, workerSelector, resources, apps, signal } = session;
-    const templateUid = await ensureNativeResourceUid(call, {
-      kind: "ActorTemplate",
-      ref,
-      existing: session.existing?.templateUid,
-      label: "Native Browser",
-      signal,
-      createReq: {
+    const ensure = (
+      kind: "Actor" | "ActorTemplate",
+      existing: string | null | undefined,
+      createReq: unknown,
+      patchKey: "actorUid" | "templateUid",
+    ) =>
+      ensureNativeResourceUid(call, {
+        kind,
+        ref,
+        existing,
+        label: "Native Browser",
+        signal,
+        createReq,
+        onCreated: (uid) => session.onPatch?.({ [patchKey]: uid }) ?? Promise.resolve(),
+      });
+    const templateUid = await ensure(
+      "ActorTemplate",
+      session.existing?.templateUid,
+      {
         actorTemplate: renderSubstrateBrowserTemplate({
           atespace,
           actorName,
@@ -337,23 +349,20 @@ export function createSubstrateBrowsers(
           apps,
         }),
       },
-      onCreated: (uid) => session.onPatch?.({ templateUid: uid }) ?? Promise.resolve(),
-    });
-    const actorUid = await ensureNativeResourceUid(call, {
-      kind: "Actor",
-      ref,
-      existing: session.existing?.actorUid,
-      label: "Native Browser",
-      signal,
-      createReq: {
+      "templateUid",
+    );
+    const actorUid = await ensure(
+      "Actor",
+      session.existing?.actorUid,
+      {
         actor: {
           metadata: ref,
           actorTemplate: ref,
           workerSelector: { matchLabels: workerSelector },
         },
       },
-      onCreated: (uid) => session.onPatch?.({ actorUid: uid }) ?? Promise.resolve(),
-    });
+      "actorUid",
+    );
     await resumeBrowserActor(ref, session);
     await session.onPatch?.({ state: "active" });
     try {

@@ -294,20 +294,39 @@ export class RuntimeStreamManager {
     }
   }
 
-  checkBrowserApps(attemptID: string) {
+  #closeWsWhere(
+    match: (e: WsTunnel) => boolean,
+    reason?: string,
+    code?: number,
+    notify?: boolean | ((e: WsTunnel) => boolean),
+  ) {
     for (const [id, e] of this.#ws)
-      if (e.attemptID === attemptID && e.stale?.())
-        this.#closeWs(id, "Browser App WebSocket execution changed");
+      if (match(e))
+        this.#closeWs(
+          id,
+          reason,
+          code,
+          typeof notify === "function" ? notify(e) : (notify ?? true),
+        );
+  }
+
+  #failHttpWhere(match: (e: HTTPStream) => boolean, message: string) {
+    for (const [id, e] of this.#http) if (match(e)) this.#failHTTP(id, e, message);
+  }
+
+  checkBrowserApps(attemptID: string) {
+    this.#closeWsWhere(
+      (e) => e.attemptID === attemptID && Boolean(e.stale?.()),
+      "Browser App WebSocket execution changed",
+    );
   }
 
   closeBrowserApps(attemptID: string, reason: string, connector?: WS) {
-    for (const [id, e] of this.#ws)
-      if (
-        e.kind === "app" &&
-        e.attemptID === attemptID &&
-        (!connector || e.connector === connector)
-      )
-        this.#closeWs(id, reason);
+    this.#closeWsWhere(
+      (e) =>
+        e.kind === "app" && e.attemptID === attemptID && (!connector || e.connector === connector),
+      reason,
+    );
   }
 
   messageBrowser(socket: WS, raw: string | Uint8Array) {
@@ -531,10 +550,8 @@ export class RuntimeStreamManager {
   }
 
   revokeAccess(accessToken: string) {
-    for (const [id, e] of this.#ws)
-      if (e.accessToken === accessToken) this.#closeWs(id, "Runtime access revoked", 1008);
-    for (const [id, e] of this.#http)
-      if (e.accessToken === accessToken) this.#failHTTP(id, e, "Runtime access revoked");
+    this.#closeWsWhere((e) => e.accessToken === accessToken, "Runtime access revoked", 1008);
+    this.#failHttpWhere((e) => e.accessToken === accessToken, "Runtime access revoked");
   }
 
   attended = (id: string) =>
@@ -546,12 +563,10 @@ export class RuntimeStreamManager {
   failAttemptStreams(attemptID: string, message: string, connector?: WS) {
     if (!connector || (connector.data.kind === "connector" && connector.data.role === "child"))
       this.#channels.processEvents.closeAttempt(attemptID);
-    for (const [id, e] of this.#ws)
-      if (e.attemptID === attemptID && (!connector || e.connector === connector))
-        this.#closeWs(id, message, 1012, e.kind === "app");
-    for (const [id, e] of this.#http)
-      if (e.attemptID === attemptID && (!connector || e.connector === connector))
-        this.#failHTTP(id, e, message);
+    const matches = (e: StreamBase) =>
+      e.attemptID === attemptID && (!connector || e.connector === connector);
+    this.#closeWsWhere(matches, message, 1012, (e) => e.kind === "app");
+    this.#failHttpWhere(matches, message);
   }
 
   #releaseHTTP(id: string, e: HTTPStream) {

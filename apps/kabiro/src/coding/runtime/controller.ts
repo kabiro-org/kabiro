@@ -92,12 +92,10 @@ export function createRuntimeController(
       const cfg = substrateWorkspaceConfiguration({ ...installation, projectID });
       const { call, provisionerCall: pCall } = options;
       const readCfg = repository.readWorkspaceConfiguration;
+      const base = [database, hub, connectorSecret, cfg] as const;
       owners = {
         workspaces: createSubstrateWorkspaces(
-          database,
-          hub,
-          connectorSecret,
-          cfg,
+          ...base,
           call,
           pCall,
           readCfg,
@@ -105,10 +103,7 @@ export function createRuntimeController(
           preemptIdle,
         ),
         verification: createSubstrateVerification(
-          database,
-          hub,
-          connectorSecret,
-          cfg,
+          ...base,
           call,
           pCall,
           shutdownCoding,
@@ -116,10 +111,7 @@ export function createRuntimeController(
           preemptIdle,
         ),
         isolated: createSubstrateIsolated(
-          database,
-          hub,
-          connectorSecret,
-          cfg,
+          ...base,
           repository.readContract,
           call,
           pCall,
