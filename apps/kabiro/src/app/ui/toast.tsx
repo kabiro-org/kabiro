@@ -9,7 +9,7 @@ import {
   ToastTitle,
   type ToastType,
 } from "@ui-sdk/solid/toast";
-import { onSettled, Show } from "solid-js";
+import { Match, onCleanup, Show, Switch } from "solid-js";
 import { t } from "../i18n/client";
 import { joinClass } from "./client";
 import { Icon, type IconName } from "./icon";
@@ -19,10 +19,9 @@ interface KabiroToastMeta {
   readonly role?: "status" | "alert" | undefined;
   readonly ariaLabel?: string | undefined;
   readonly className?: string | undefined;
-  readonly transient?: boolean | undefined;
   readonly badge?: string | undefined;
 }
-export interface KabiroToastOptions {
+interface KabiroToastOptions {
   readonly id?: string | undefined;
   readonly description?: string | undefined;
   readonly duration?: number | undefined;
@@ -84,7 +83,7 @@ const ToastBodyContent = (props: { toastItem: ToastData<unknown>; badge?: string
 );
 
 export function KabiroToastHost() {
-  onSettled(() => () => kabiroToaster.dismiss());
+  onCleanup(() => kabiroToaster.dismiss());
   return (
     <ToastRegion
       toaster={kabiroToaster}
@@ -100,10 +99,7 @@ export function KabiroToastHost() {
             ? (toastItem.data as KabiroToastMeta)
             : undefined;
         return (
-          <Toast
-            class={joinClass("kabiro-toast", meta()?.className)}
-            data-transient={meta()?.transient ? "true" : undefined}
-          >
+          <Toast class={joinClass("kabiro-toast", meta()?.className)}>
             <span class="kabiro-toast-icon" data-type={toastItem.type} aria-hidden="true">
               <Show
                 when={toastItem.type === "loading"}
@@ -112,18 +108,24 @@ export function KabiroToastHost() {
                 <span class="kabiro-toast-spinner" />
               </Show>
             </span>
-            <Show
-              when={meta()?.role === "status"}
+            <Switch
               fallback={
                 <div class="kabiro-toast-body">
                   <ToastBodyContent toastItem={toastItem} badge={meta()?.badge} />
                 </div>
               }
             >
-              <output class="kabiro-toast-body" aria-label={meta()?.ariaLabel}>
-                <ToastBodyContent toastItem={toastItem} badge={meta()?.badge} />
-              </output>
-            </Show>
+              <Match when={meta()?.role === "status"}>
+                <output class="kabiro-toast-body" aria-label={meta()?.ariaLabel}>
+                  <ToastBodyContent toastItem={toastItem} badge={meta()?.badge} />
+                </output>
+              </Match>
+              <Match when={meta()?.role === "alert"}>
+                <div class="kabiro-toast-body" role="alert" aria-label={meta()?.ariaLabel}>
+                  <ToastBodyContent toastItem={toastItem} badge={meta()?.badge} />
+                </div>
+              </Match>
+            </Switch>
             <Show when={toastItem.action || toastItem.dismissible !== false}>
               <div class="kabiro-toast-controls">
                 <Show when={toastItem.action}>

@@ -10,7 +10,7 @@ import {
 } from "@ui-sdk/solid/menu";
 import type { ComponentProps } from "solid-js";
 import { createSignal, For, omit, Show } from "solid-js";
-import { mergePartClass } from "./client";
+import { FLOATING_MENU_ITEM_CLASS, FLOATING_SURFACE_CLASS, mergePartClass } from "./client";
 import { Icon, type IconName } from "./icon";
 
 export const Menu = PrimitiveMenu;
@@ -25,10 +25,8 @@ export const HEADER_TRIGGER_CHEVRON_CLASS =
 export const MENU_ACTIVE_ITEM_CLASS =
   "data-[selected=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[selected=true]:text-river-deep data-[selected=true]:data-[highlighted]:bg-accent-strong";
 
-const MENU_CONTENT_CLASS =
-  "glass-menu m-0 grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] max-w-[calc(100vw-16px)] gap-0.5 overflow-y-auto overscroll-contain outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none";
-const MENU_ITEM_CLASS =
-  "group flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sm font-medium leading-[1.25] text-ink shadow-none outline-none transition-[background-color,color] duration-150 ease-standard data-[highlighted]:bg-accent data-[highlighted]:text-river-deep focus-visible:bg-accent focus-visible:text-river-deep data-[disabled]:cursor-default data-[disabled]:opacity-45 data-[danger=true]:text-danger data-[danger=true]:data-[highlighted]:bg-danger-surface data-[danger=true]:data-[highlighted]:text-danger data-[danger=true]:focus-visible:bg-danger-surface data-[danger=true]:focus-visible:text-danger pointer-coarse:min-h-11 [&_svg]:size-3.5 [&_svg]:flex-none";
+const MENU_CONTENT_CLASS = `glass-menu grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] gap-0.5 ${FLOATING_SURFACE_CLASS}`;
+const MENU_ITEM_CLASS = `${FLOATING_MENU_ITEM_CLASS} px-2 focus-visible:bg-accent focus-visible:text-river-deep data-[danger=true]:text-danger data-[danger=true]:data-[highlighted]:bg-danger-surface data-[danger=true]:data-[highlighted]:text-danger data-[danger=true]:focus-visible:bg-danger-surface data-[danger=true]:focus-visible:text-danger pointer-coarse:min-h-11 [&_svg]:size-3.5 [&_svg]:flex-none`;
 
 export const MenuContent = (props: ComponentProps<typeof PrimitiveMenuContent>) => (
   <PrimitiveMenuContent
@@ -76,7 +74,7 @@ export type ContextMenuItem =
     }
   | { kind: "separator"; id: string };
 
-export interface ContextMenuState {
+interface ContextMenuState {
   x: number;
   y: number;
   label: string;

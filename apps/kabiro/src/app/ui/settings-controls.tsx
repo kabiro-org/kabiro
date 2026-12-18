@@ -8,7 +8,7 @@ import { Toggle, ToggleGroup } from "./tabs";
 const scopeKey = (v: unknown): string =>
   v === undefined ? "undefined" : typeof v === "object" ? JSON.stringify(v) : String(v);
 
-export interface SettingsDraftStoreOptions<Draft extends object, Source, Scope = undefined> {
+interface SettingsDraftStoreOptions<Draft extends object, Source, Scope = undefined> {
   scope?: () => Scope;
   source: () => Source | undefined;
   toDraft: (source: Source | undefined) => Draft;
@@ -16,10 +16,9 @@ export interface SettingsDraftStoreOptions<Draft extends object, Source, Scope =
   onScopeChange?: (scope: Scope, previous: Scope | undefined) => void;
 }
 
-export interface SettingsDraftStore<Draft extends object, Source, Scope = undefined> {
+interface SettingsDraftStore<Draft extends object, Source, Scope = undefined> {
   readonly draft: Draft;
   readonly baseline: () => Source | undefined;
-  readonly syncKey: () => number;
   readonly dirty: () => boolean;
   update: (updater: (draft: Draft) => void) => void;
   patch: (partial: Partial<Draft>) => void;
@@ -40,8 +39,7 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
   const [store, setStore] = createStore<{
     baseline: Source | undefined;
     draft: Draft;
-    syncKey: number;
-  }>({ baseline: initial, draft: options.toDraft(initial), syncKey: 0 });
+  }>({ baseline: initial, draft: options.toDraft(initial) });
 
   const dirty = () => (options.isDirty ? options.isDirty(store.draft, store.baseline) : false);
   const sync = (next: Source | undefined, targetScope: Scope = untrack(readScope)) => {
@@ -49,7 +47,6 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
     setStore((s) => {
       s.baseline = next;
       s.draft = options.toDraft(next);
-      s.syncKey += 1;
     });
   };
 
@@ -76,7 +73,6 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
       return store.draft;
     },
     baseline: () => store.baseline,
-    syncKey: () => store.syncKey,
     dirty,
     update: (updater) => setStore((s) => updater(s.draft)),
     patch: (partial) => setStore((s) => void Object.assign(s.draft, partial)),
@@ -165,7 +161,6 @@ export function SettingsAuthorityBadge(props: {
 
 export function SettingsCard(props: {
   title?: string | undefined;
-  titleId?: string | undefined;
   description?: string | undefined;
   actions?: JSX.Element | undefined;
   footer?: JSX.Element | undefined;
@@ -175,19 +170,12 @@ export function SettingsCard(props: {
   children: JSX.Element;
 }) {
   return (
-    <section
-      class={joinClass(CARD_SHELL_CLASS, props.class)}
-      aria-labelledby={props.title && props.titleId ? props.titleId : undefined}
-      aria-label={props.ariaLabel}
-    >
+    <section class={joinClass(CARD_SHELL_CLASS, props.class)} aria-label={props.ariaLabel}>
       <Show when={props.title || props.description || props.actions}>
         <header class="settings-card-header flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-t-[calc(var(--radius-md)-1px)] border-b border-line-subtle px-5 pt-4 pb-3 max-[600px]:px-4">
           <div class="settings-card-heading grid min-w-0 flex-[1_1_16rem] gap-1">
             <Show when={props.title}>
-              <h3
-                id={props.titleId}
-                class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.01em] text-ink"
-              >
+              <h3 class="m-0 font-sans text-md font-semibold leading-[var(--leading-label)] tracking-[-0.01em] text-ink">
                 {props.title}
               </h3>
             </Show>
@@ -236,14 +224,9 @@ export function SettingsCardSkeleton(props: {
   showHeader?: boolean;
   hasFooter?: boolean;
   label?: string;
-  class?: string;
 }) {
   return (
-    <div
-      class={joinClass(CARD_SHELL_CLASS, props.class)}
-      role={props.label ? "status" : undefined}
-      aria-busy="true"
-    >
+    <div class={CARD_SHELL_CLASS} role={props.label ? "status" : undefined} aria-busy="true">
       <Show when={props.label}>
         <span class="sr-only">{props.label}</span>
       </Show>
@@ -278,12 +261,9 @@ export function SettingsCardSkeleton(props: {
   );
 }
 
-export const SettingsScopeBarSkeleton = (props: { class?: string }) => (
+export const SettingsScopeBarSkeleton = () => (
   <div
-    class={joinClass(
-      "mb-4 flex min-h-[42px] flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3",
-      props.class,
-    )}
+    class="mb-4 flex min-h-[42px] flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3"
     aria-hidden="true"
   >
     <SkeletonBar class="h-9 w-64 max-w-full rounded-pill" />
@@ -291,21 +271,10 @@ export const SettingsScopeBarSkeleton = (props: { class?: string }) => (
   </div>
 );
 
-export function SettingsGallerySkeleton(props: {
-  count?: number;
-  variant: "skills" | "mcp";
-  label?: string;
-}) {
+export function SettingsGallerySkeleton(props: { variant: "skills" | "mcp" }) {
   return (
-    <div
-      class={GALLERY_GRID_CLASS[props.variant]}
-      role={props.label ? "status" : undefined}
-      aria-busy="true"
-    >
-      <Show when={props.label}>
-        <span class="sr-only">{props.label}</span>
-      </Show>
-      <Repeat count={props.count ?? (props.variant === "skills" ? 8 : 6)}>
+    <div class={GALLERY_GRID_CLASS[props.variant]} aria-busy="true">
+      <Repeat count={props.variant === "skills" ? 8 : 6}>
         {() => (
           <div class="grid min-w-0 gap-2" aria-hidden="true">
             <SkeletonBar
@@ -355,15 +324,11 @@ export function SettingsField(props: {
   for: string;
   hint?: string | undefined;
   class?: string | undefined;
-  labelClass?: string | undefined;
   children: JSX.Element;
 }) {
   return (
     <div class={joinClass("model-role grid gap-1.5 border-t-0 py-0", props.class)}>
-      <label
-        for={props.for}
-        class={props.labelClass ?? "grid gap-1 text-xs font-medium text-ink-muted"}
-      >
+      <label for={props.for} class="grid gap-1 text-xs font-medium text-ink-muted">
         {props.label}
       </label>
       {props.children}

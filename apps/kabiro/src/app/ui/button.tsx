@@ -3,7 +3,7 @@ import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
 import { mergePartClass } from "./client";
 
-type ButtonVariant = "primary" | "quiet" | "ghost" | "danger" | "icon" | "pill" | "link";
+type ButtonVariant = "primary" | "quiet" | "ghost" | "danger" | "icon" | "pill";
 
 type ButtonSize = "xs" | "sm" | "md";
 
@@ -15,10 +15,9 @@ const VARIANT_CLASSES: Readonly<Record<ButtonVariant, string>> = {
   ghost:
     "inline-flex items-center justify-center gap-1.5 rounded-sm border border-transparent bg-transparent font-sans font-medium leading-[var(--leading-label)] text-ink-muted shadow-none transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-disabled:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45",
   danger:
-    "inline-flex items-center justify-center gap-1.5 rounded-pill border border-danger/35 bg-danger-surface font-sans font-medium leading-[var(--leading-label)] text-danger shadow-none transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-danger/60 hover:not-disabled:bg-danger/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45",
+    "danger-button inline-flex items-center justify-center gap-1.5 rounded-pill font-sans font-medium leading-[var(--leading-label)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45",
   icon: "inline-grid flex-none place-items-center rounded-sm border border-transparent bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:not-disabled:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-35",
   pill: "inline-flex items-center justify-center gap-1.5 rounded-pill border border-line-subtle bg-glass-subtle font-sans font-medium leading-[var(--leading-label)] text-ink shadow-none transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-accent hover:not-disabled:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45",
-  link: "inline-flex min-h-0 items-center gap-1 border-0 bg-transparent p-0 font-sans font-medium text-river-deep shadow-none underline-offset-4 hover:not-disabled:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45",
 };
 
 const SIZE_CLASSES: Readonly<Record<ButtonSize, string>> = {
@@ -33,7 +32,7 @@ const ICON_SIZE_CLASSES: Readonly<Record<ButtonSize, string>> = {
   md: "size-8 min-h-8 [&_svg]:size-4 pointer-coarse:size-[var(--touch-target)]",
 };
 
-export type ButtonProps = ComponentProps<typeof PrimitiveButton> & {
+type ButtonProps = ComponentProps<typeof PrimitiveButton> & {
   variant?: ButtonVariant | undefined;
   size?: ButtonSize | undefined;
 };

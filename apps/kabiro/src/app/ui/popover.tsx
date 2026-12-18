@@ -7,14 +7,13 @@ import {
 } from "@ui-sdk/solid/popover";
 import type { ComponentProps } from "solid-js";
 import { omit } from "solid-js";
-import { mergePartClass } from "./client";
+import { FLOATING_SURFACE_CLASS, mergePartClass } from "./client";
 
 export const Popover = PrimitivePopover;
 export const PopoverTrigger = PrimitivePopoverTrigger;
 export const PopoverClose = PrimitivePopoverClose;
 
-const POPOVER_CONTENT_CLASS =
-  "glass-popover m-0 max-h-[var(--available-height,calc(100dvh-16px))] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none";
+const POPOVER_CONTENT_CLASS = `glass-popover max-h-[var(--available-height,calc(100dvh-16px))] ${FLOATING_SURFACE_CLASS}`;
 
 export function PopoverContent(props: ComponentProps<typeof PrimitivePopoverContent>) {
   return (
@@ -98,7 +97,6 @@ export function bindSurfaceLayer(
   element: HTMLElement,
   options: {
     opener?: HTMLElement | undefined;
-    contains?: ((target: Node) => boolean) | undefined;
     onDismiss: () => void;
     closeOnFocusOut?: boolean | undefined;
     autoFocus?: boolean | undefined;
@@ -106,7 +104,7 @@ export function bindSurfaceLayer(
 ) {
   let disposed = false;
   const unbindLayer = bindLayer(element, {
-    contains: (t) => Boolean(options.opener?.contains(t)) || Boolean(options.contains?.(t)),
+    contains: (t) => Boolean(options.opener?.contains(t)),
     onDismiss: (reason) => {
       options.onDismiss();
       if (reason === "escape-key") focusNoScroll(options.opener);
@@ -118,12 +116,8 @@ export function bindSurfaceLayer(
       if (event.key !== "ArrowDown") return;
       event.preventDefault();
       focusNoScroll(
-        element.querySelector<HTMLElement>(
-          '[aria-current="true"], [aria-current="page"], [data-popover-option]:not(:disabled)',
-        ) ??
-          (event.target.hasAttribute("data-popover-search")
-            ? undefined
-            : focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0]),
+        element.querySelector<HTMLElement>('[aria-current="true"], [aria-current="page"]') ??
+          focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0],
       );
       return;
     }
@@ -134,13 +128,7 @@ export function bindSurfaceLayer(
     if (options.closeOnFocusOut === false) return;
     requestAnimationFrame(() => {
       const active = document.activeElement;
-      if (
-        !disposed &&
-        !element.contains(active) &&
-        active !== options.opener &&
-        !(active instanceof Node && options.contains?.(active))
-      )
-        options.onDismiss();
+      if (!disposed && !element.contains(active) && active !== options.opener) options.onDismiss();
     });
   };
 
@@ -152,7 +140,7 @@ export function bindSurfaceLayer(
       focusNoScroll(
         element.querySelector<HTMLElement>("input:not(:disabled)") ??
           element.querySelector<HTMLElement>(
-            '[aria-current="true"], [aria-current="page"], [aria-pressed="true"]:not(.background-option)',
+            '[aria-current="true"], [aria-current="page"], [aria-pressed="true"]',
           ) ??
           focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0],
       );

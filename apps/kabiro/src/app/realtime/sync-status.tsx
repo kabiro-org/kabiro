@@ -123,7 +123,6 @@ export function PlanningSyncStatus(props: {
           role: "status" as const,
           ariaLabel: t("settingsOps.syncAriaLabel"),
           className: "sync-notice",
-          transient: snapshot.isProgress,
         },
       };
       const show = snapshot.isProgress

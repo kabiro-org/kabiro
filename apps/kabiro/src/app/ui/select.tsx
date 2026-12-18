@@ -5,19 +5,17 @@ import {
   SelectTrigger as PrimitiveSelectTrigger,
 } from "@ui-sdk/solid/select";
 import { For, Show } from "solid-js";
-import { joinClass } from "./client";
+import { FLOATING_MENU_ITEM_CLASS, FLOATING_SURFACE_CLASS, joinClass } from "./client";
 import { Icon } from "./icon";
 
-export interface ChoiceSelectOption {
+interface ChoiceSelectOption {
   readonly value: string;
   readonly label: string;
   readonly disabled?: boolean | undefined;
 }
 
-const SELECT_CONTENT_CLASS =
-  "glass-menu m-0 grid max-h-[var(--available-height,min(360px,calc(100dvh-24px)))] min-w-[var(--anchor-width,12rem)] max-w-[calc(100vw-16px)] gap-0.5 overflow-y-auto overscroll-contain outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none";
-const SELECT_ITEM_CLASS =
-  "group flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent px-2.5 py-1.5 text-left font-sans text-sm font-medium leading-[1.25] text-ink shadow-none outline-none transition-[background-color,color] duration-150 ease-standard data-[highlighted]:bg-accent data-[highlighted]:text-river-deep aria-selected:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] aria-selected:text-river-deep aria-selected:data-[highlighted]:bg-accent-strong data-[disabled]:cursor-default data-[disabled]:opacity-45 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:px-2.5 pointer-coarse:py-2";
+const SELECT_CONTENT_CLASS = `glass-menu grid max-h-[var(--available-height,min(360px,calc(100dvh-24px)))] min-w-[var(--anchor-width,12rem)] gap-0.5 ${FLOATING_SURFACE_CLASS}`;
+const SELECT_ITEM_CLASS = `${FLOATING_MENU_ITEM_CLASS} px-2.5 aria-selected:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] aria-selected:text-river-deep aria-selected:data-[highlighted]:bg-accent-strong pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:px-2.5 pointer-coarse:py-2`;
 
 export function ChoiceSelect(props: {
   options: readonly ChoiceSelectOption[];
@@ -26,17 +24,12 @@ export function ChoiceSelect(props: {
   name?: string | undefined;
   id?: string | undefined;
   disabled?: boolean | undefined;
-  required?: boolean | undefined;
-  placeholder?: string | undefined;
   size?: "default" | "compact" | undefined;
   variant?: "default" | "ghost" | undefined;
   class?: string | undefined;
   "aria-label"?: string | undefined;
   "aria-labelledby"?: string | undefined;
-  "aria-describedby"?: string | undefined;
-  "aria-invalid"?: "true" | "false" | undefined;
   title?: string | undefined;
-  triggerDataAttributes?: Readonly<Record<`data-${string}`, string>> | undefined;
 }) {
   return (
     <PrimitiveSelect
@@ -47,9 +40,7 @@ export function ChoiceSelect(props: {
       }))}
       value={props.value}
       disabled={Boolean(props.disabled)}
-      required={Boolean(props.required)}
       {...(props.name !== undefined ? { name: props.name } : {})}
-      {...(props.placeholder !== undefined ? { placeholder: props.placeholder } : {})}
       onValueChange={(next) => next !== null && next !== props.value && props.onChange?.(next)}
     >
       <PrimitiveSelectTrigger
@@ -70,15 +61,10 @@ export function ChoiceSelect(props: {
         {...(props["aria-labelledby"] !== undefined
           ? { "aria-labelledby": props["aria-labelledby"] }
           : {})}
-        {...(props["aria-describedby"] !== undefined
-          ? { "aria-describedby": props["aria-describedby"] }
-          : {})}
-        {...(props["aria-invalid"] !== undefined ? { "aria-invalid": props["aria-invalid"] } : {})}
         {...(props.title !== undefined ? { title: props.title } : {})}
-        {...(props.triggerDataAttributes ?? {})}
       >
         <span class="min-w-0 flex-1 truncate">
-          {props.options.find((o) => o.value === props.value)?.label ?? props.placeholder ?? ""}
+          {props.options.find((o) => o.value === props.value)?.label ?? ""}
         </span>
         <span
           class="inline-grid size-3.5 flex-none place-items-center text-ink-muted transition-transform duration-150 ease-spring group-aria-expanded/select:rotate-180 [&_svg]:size-3.5"

@@ -556,7 +556,7 @@ function buildDesktopContext(
             id: "kabiro:nav-pending",
             duration: Infinity,
             dismissible: false,
-            meta: { role: "status", className: "sync-notice", transient: true },
+            meta: { role: "status", className: "sync-notice" },
           })
         : notify.dismiss("kabiro:nav-pending"),
     onFailure: (message, onAction) =>

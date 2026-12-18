@@ -3,7 +3,7 @@ import { ICONS, type IconName, type IconWeight } from "./icon-glyphs";
 
 export type { IconName };
 
-export interface IconProps {
+interface IconProps {
   /** Semantic Kabiro icon key backed by Phosphor Icons v2.1.1 (256×256 grid). */
   readonly name: IconName;
   /**

@@ -1,5 +1,4 @@
-import type { JSX } from "@solidjs/web";
-import { children, createSignal, For, onSettled } from "solid-js";
+import { createSignal, For, onCleanup } from "solid-js";
 import { type TranslationKey, t } from "../i18n/client";
 import { useAttachmentPending, WorkspaceActionBar } from "./workspace-actions";
 
@@ -49,15 +48,12 @@ export type TicketHeaderAction = {
 
 export function TicketActionBar(props: {
   actions: readonly TicketHeaderAction[];
-  menu?: JSX.Element;
-  people?: JSX.Element;
   collapsible?: boolean;
 }) {
-  const menu = children(() => props.menu);
   const uploading = useAttachmentPending();
   const [impact, setImpact] = createSignal<{ id: string; tone: "success" | "accent" | "danger" }>();
   let impactTimer: ReturnType<typeof setTimeout> | undefined;
-  onSettled(() => () => clearTimeout(impactTimer));
+  onCleanup(() => clearTimeout(impactTimer));
   const primary = () => props.actions.find((a) => a.primary)?.id;
   const ordered = () => [
     ...props.actions.filter((a) => a.id === primary()),
@@ -66,10 +62,10 @@ export function TicketActionBar(props: {
 
   return (
     <WorkspaceActionBar
-      class="ticket-header-actions [&>.ticket-attention-controls]:min-w-[calc(6ch+var(--space-4)+var(--space-2))] max-[760px]:data-[has-primary=true]:data-[collapsible=true]:[&>.ticket-header-action:not([data-primary='true'],[data-persistent='true'])]:hidden"
+      class="ticket-header-actions max-[760px]:data-[has-primary=true]:data-[collapsible=true]:[&>.ticket-header-action:not([data-primary='true'],[data-persistent='true'])]:hidden"
       label={t("tickets.ticketActions")}
       hasPrimary={Boolean(primary())}
-      collapsible={props.collapsible ?? Boolean(menu())}
+      collapsible={Boolean(props.collapsible)}
     >
       <For each={ordered()} keyed={(a) => a.id}>
         {(action) => (
@@ -99,8 +95,6 @@ export function TicketActionBar(props: {
           </button>
         )}
       </For>
-      {props.people}
-      {menu()}
     </WorkspaceActionBar>
   );
 }

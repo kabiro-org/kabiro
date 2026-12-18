@@ -21,13 +21,11 @@ export function WorkspaceActionBar(props: {
   label: string;
   children: JSX.Element;
   leading?: JSX.Element;
-  status?: JSX.Element;
   class?: string;
   hasPrimary?: boolean;
   collapsible?: boolean;
 }) {
   const content = children(() => props.children);
-  const status = children(() => props.status);
   const leading = children(() => props.leading);
   return (
     <fieldset
@@ -38,11 +36,6 @@ export function WorkspaceActionBar(props: {
     >
       <Show when={leading()}>
         <div class="workspace-action-leading">{leading()}</div>
-      </Show>
-      <Show when={status()}>
-        <div class="workspace-action-status mr-auto min-w-0 text-sm text-ink-muted [overflow-wrap:anywhere]">
-          {status()}
-        </div>
       </Show>
       {content()}
     </fieldset>

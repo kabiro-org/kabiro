@@ -1,5 +1,6 @@
 import { createContext, createSignal, onCleanup, untrack } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
+import { type TranslationKey, t } from "../i18n/client";
 
 export type MentionBinder = (
   element: HTMLTextAreaElement,
@@ -8,9 +9,14 @@ export type MentionBinder = (
 
 export const MentionContext = createContext<MentionBinder | undefined>(undefined);
 
+export const FLOATING_SURFACE_CLASS =
+  "m-0 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none";
+export const FLOATING_MENU_ITEM_CLASS =
+  "group flex min-h-[30px] w-full cursor-pointer items-center gap-2 rounded-menu-item border-0 bg-transparent py-1.5 text-left font-sans text-sm font-medium leading-[1.25] text-ink shadow-none outline-none transition-[background-color,color] duration-150 ease-standard data-[highlighted]:bg-accent data-[highlighted]:text-river-deep data-[disabled]:cursor-default data-[disabled]:opacity-45";
+
 export type FeedbackState = "idle" | "pending" | "success" | "error";
 export type SaveFeedbackState = "idle" | "dirty" | "saving" | "saved" | "error";
-export type TooltipSpeed = "normal" | "quick";
+type TooltipSpeed = "normal" | "quick";
 export type TooltipAnchorMode = "edge" | "pointer";
 
 export const feedbackAcknowledgementMs = 2_400;
@@ -98,18 +104,18 @@ export function createClipboardFeedback(
   };
 }
 
-const COPY_STATE_LABELS: Record<FeedbackState, string> = {
-  idle: "Copy",
-  pending: "Copying…",
-  success: "Copied",
-  error: "Copy failed",
+const COPY_STATE_KEYS: Record<FeedbackState, TranslationKey> = {
+  idle: "common.copy",
+  pending: "common.copying",
+  success: "common.copied",
+  error: "common.copyFailed",
 };
 
 export function setCopyButtonState(button: HTMLButtonElement, state: FeedbackState) {
   button.dataset["feedback"] = state;
   button.setAttribute("aria-busy", String(state === "pending"));
   const label = button.querySelector("[data-copy-label]");
-  if (label) label.textContent = COPY_STATE_LABELS[state];
+  if (label) label.textContent = t(COPY_STATE_KEYS[state]);
 }
 
 interface TooltipTimingConfig {

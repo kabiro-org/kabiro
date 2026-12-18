@@ -105,7 +105,6 @@ export function CopyButton(props: {
   iconOnly?: boolean;
   scope?: unknown;
   class?: string;
-  disabled?: boolean;
   successMessage?: string;
   errorMessage?: string;
 }) {
@@ -125,7 +124,6 @@ export function CopyButton(props: {
         aria-busy={clipboard.state() === "pending" ? "true" : "false"}
         data-feedback={clipboard.state()}
         data-icon-only={props.iconOnly ? "true" : undefined}
-        {...(props.disabled !== undefined ? { disabled: props.disabled } : {})}
         onClick={() => void clipboard.copy(props.value)}
       >
         <span class="feedback-mark" aria-hidden="true" />
@@ -165,9 +163,6 @@ const isChunkLoadError = (cause: unknown) =>
 export function PaneBoundary(props: {
   loading?: JSX.Element;
   loadingOn?: unknown;
-  loadingLabel?: string;
-  errorLabel?: string;
-  class?: string;
   children: JSX.Element;
 }) {
   return (
@@ -176,16 +171,11 @@ export function PaneBoundary(props: {
         const stale = () => isChunkLoadError(cause());
         return (
           <div
-            class={joinClass(
-              "pane-error-fallback empty-workspace flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ink-muted",
-              props.class,
-            )}
+            class="pane-error-fallback empty-workspace flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ink-muted"
             role="alert"
           >
             <p class="m-0 max-w-[36ch] [overflow-wrap:anywhere]">
-              {stale()
-                ? t("common.appUpdatedReload")
-                : (props.errorLabel ?? plainErrorFor(cause()))}
+              {stale() ? t("common.appUpdatedReload") : plainErrorFor(cause())}
             </p>
             <Button
               class="quiet-button"
@@ -202,13 +192,10 @@ export function PaneBoundary(props: {
         fallback={
           props.loading ?? (
             <div
-              class={joinClass(
-                "pane-loading-fallback empty-workspace flex flex-1 items-center justify-center p-6 text-sm text-ink-muted",
-                props.class,
-              )}
+              class="pane-loading-fallback empty-workspace flex flex-1 items-center justify-center p-6 text-sm text-ink-muted"
               role="status"
             >
-              <p class="m-0">{props.loadingLabel ?? t("common.loading")}</p>
+              <p class="m-0">{t("common.loading")}</p>
             </div>
           )
         }

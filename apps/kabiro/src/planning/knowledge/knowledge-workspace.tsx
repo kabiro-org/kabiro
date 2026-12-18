@@ -282,7 +282,7 @@ export function KnowledgeWorkspace(props: {
     >
       <div
         ref={workspace}
-        class="knowledge-workspace relative col-span-full grid h-full min-h-0 min-w-0 grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)] max-[761px]:grid-cols-[minmax(0,1fr)] max-[761px]:grid-rows-[minmax(0,1fr)] max-[761px]:[&_.workspace-action-leading]:flex max-[761px]:[&_.workspace-action-status]:order-2 max-[761px]:[&_.workspace-action-status]:basis-full max-[761px]:[&_.workspace-navigation-trigger]:inline-flex"
+        class="knowledge-workspace relative col-span-full grid h-full min-h-0 min-w-0 grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)] max-[761px]:grid-cols-[minmax(0,1fr)] max-[761px]:grid-rows-[minmax(0,1fr)] max-[761px]:[&_.workspace-action-leading]:flex max-[761px]:[&_.workspace-navigation-trigger]:inline-flex"
       >
         <aside
           ref={sidebar}
