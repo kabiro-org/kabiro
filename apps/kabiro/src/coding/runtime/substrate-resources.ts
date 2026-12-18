@@ -19,8 +19,8 @@ export async function drainNativeOperations(timeoutMs: number) {
     try {
       await Promise.race([
         Promise.allSettled([...inFlightOperations]),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, Math.max(1, deadline - Date.now()));
+        new Promise<void>((r) => {
+          timer = setTimeout(r, Math.max(1, deadline - Date.now()));
         }),
       ]);
     } finally {
@@ -77,30 +77,25 @@ export async function deleteNativeResource(
   const isActor = kind === "actor";
   const req = isActor ? { actor: ref } : { actorTemplate: ref };
   const suffix = isActor ? "Actor" : "ActorTemplate";
-  const tryDelete = (uid: string, version: string) =>
+  const del = (uid: string, version: string) =>
     call(`Delete${suffix}`, { ...req, options: { uid, version } });
-  const tryKnownDelete = async (): Promise<"deleted" | "retry" | "failed"> => {
-    if (!expectedUid || !expectedVersion) return "retry";
-    try {
-      await tryDelete(expectedUid, expectedVersion);
-      return "deleted";
-    } catch (cause) {
-      if (isRPC(cause, "NotFound")) return "deleted";
-      if (isRPC(cause, "FailedPrecondition")) return "retry";
-      if (options?.throwOnError) throw cause;
-      return "failed";
-    }
-  };
   try {
-    const known = await tryKnownDelete();
-    if (known !== "retry") return known === "deleted";
+    if (expectedUid && expectedVersion) {
+      try {
+        await del(expectedUid, expectedVersion);
+        return true;
+      } catch (cause) {
+        if (isRPC(cause, "NotFound")) return true;
+        if (!isRPC(cause, "FailedPrecondition")) throw cause;
+      }
+    }
     const existing = await absentBoundNativeResource(call, `Get${suffix}`, req);
     if (!existing) return true;
     await options?.onObserved?.(existing);
     const meta = (existing as { metadata?: { uid?: unknown; version?: unknown } }).metadata;
     if (typeof meta?.uid !== "string" || typeof meta?.version !== "string") return false;
     if (expectedUid && !options?.onObserved && meta.uid !== expectedUid) return true;
-    await tryDelete(meta.uid, meta.version);
+    await del(meta.uid, meta.version);
     return true;
   } catch (cause) {
     if (isRPC(cause, "NotFound")) return true;
@@ -138,9 +133,7 @@ export async function ensureNativeResourceUid(
     options.kind,
     options.ref,
     options.createReq,
-  )) as {
-    metadata?: { uid?: string };
-  };
+  )) as { metadata?: { uid?: string } };
   const uid = res.metadata?.uid ?? "";
   if (!uid) throw new Error(`${options.label} ${options.kind} UID is missing`);
   await options.onCreated?.(uid);

@@ -6,17 +6,21 @@ import { environmentManifest } from "#domain/project";
 // Placement, credentials, Kabiro containers/tools and golden snapshot policy
 // belong to Kabiro's admitted Attempt; Projects may select snapshot fidelity.
 const name = z.string().regex(/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
-const image = z
+export const substrateDigestImageSchema = z
   .string()
   .max(512)
   .regex(/^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/, "Use an immutable OCI image digest");
+
+export const pathsOverlap = (first: string, second: string): boolean =>
+  first === second || first.startsWith(`${second}/`) || second.startsWith(`${first}/`);
+
 const argument = z
   .string()
   .min(1)
   .max(4096)
-  .refine((value) => !value.includes("\0"));
+  .refine((v) => !v.includes("\0"));
 const argumentsList = z.array(argument).min(1).max(64);
-const reservedNames = new Set([
+const RESERVED_NAMES = new Set([
   "kabiro-control",
   "kabiro-tools",
   "kabiro-trust",
@@ -25,7 +29,7 @@ const reservedNames = new Set([
   "kabiro-public",
   "kabiro-skills",
 ]);
-const reservedPaths = [
+const RESERVED_PATHS = [
   "/opt/kabiro",
   "/opt/kabiro-tools",
   "/run/kabiro-public",
@@ -35,38 +39,35 @@ const reservedPaths = [
   "/sys",
   "/dev",
 ];
+const TRANSPORT_VARS = new Set([
+  "SSL_CERT_FILE",
+  "GIT_SSL_CAINFO",
+  "NODE_EXTRA_CA_CERTS",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+]);
 const mountPath = z
   .string()
   .max(512)
   .refine(
-    (value) =>
-      value !== "/" &&
-      !value.endsWith("/") &&
-      posix.isAbsolute(value) &&
-      posix.normalize(value) === value &&
-      !/[\0\\]/.test(value) &&
-      reservedPaths.every(
-        (path) => value !== path && !value.startsWith(`${path}/`) && !path.startsWith(`${value}/`),
-      ),
+    (v) =>
+      v !== "/" &&
+      !v.endsWith("/") &&
+      posix.isAbsolute(v) &&
+      posix.normalize(v) === v &&
+      !/[\0\\]/.test(v) &&
+      RESERVED_PATHS.every((p) => !pathsOverlap(v, p)),
     "Use a clean absolute mount path outside Kabiro and system paths",
   );
 const variableName = environmentManifest.shape.variables.element.shape.name.refine(
-  (value) =>
-    !value.startsWith("ATE_") &&
-    ![
-      "SSL_CERT_FILE",
-      "GIT_SSL_CAINFO",
-      "NODE_EXTRA_CA_CERTS",
-      "HTTP_PROXY",
-      "HTTPS_PROXY",
-      "ALL_PROXY",
-      "NO_PROXY",
-    ].includes(value.toUpperCase()),
+  (v) => !v.startsWith("ATE_") && !TRANSPORT_VARS.has(v.toUpperCase()),
   "This variable belongs to Kabiro's native transport",
 );
 const container = z.strictObject({
   name,
-  image,
+  image: substrateDigestImageSchema,
   command: argumentsList.optional(),
   args: argumentsList.optional(),
   env: z
@@ -76,7 +77,7 @@ const container = z.strictObject({
         value: z
           .string()
           .max(32768)
-          .refine((value) => !value.includes("\0")),
+          .refine((v) => !v.includes("\0")),
       }),
     )
     .max(32)
@@ -88,9 +89,7 @@ const container = z.strictObject({
         path: z
           .string()
           .max(256)
-          .refine(
-            (value) => value.startsWith("/") && !value.startsWith("//") && !/[?#\0]/.test(value),
-          ),
+          .refine((v) => v.startsWith("/") && !v.startsWith("//") && !/[?#\0]/.test(v)),
         port: z.number().int().min(1024).max(65535),
       }),
       timeoutSeconds: z.number().int().min(1).max(3600).optional(),
@@ -98,71 +97,67 @@ const container = z.strictObject({
     .optional(),
 });
 
-type IssueReporter = (path: (string | number)[], message: string) => void;
-type TemplateContainer = z.infer<typeof container>;
+const projectVolume = z.union([
+  z.strictObject({ name, durableDir: z.strictObject({}) }),
+  z.strictObject({ name, image: z.strictObject({ reference: substrateDigestImageSchema }) }),
+]);
 
-function pathsOverlap(first: string, second: string): boolean {
-  return first === second || first.startsWith(`${second}/`) || second.startsWith(`${first}/`);
-}
-
-function validateWorkContainer(item: TemplateContainer, index: number, issue: IssueReporter): void {
-  if (item.wakeupProbe) issue(["containers", index], "Kabiro owns the work container readiness");
-  if (item.args && !item.command)
-    issue(["containers", index, "args"], "Work arguments require an explicit preparation command");
-  if (item.volumeMounts?.filter((mount) => mount.name === "source").length !== 1)
-    issue(
-      ["containers", index, "volumeMounts"],
-      "The work container must mount source exactly once",
-    );
-}
-
-function validateContainerVolumeMounts(
-  item: TemplateContainer,
+const validateContainerMounts = (
+  item: z.infer<typeof container>,
   index: number,
-  volumeNames: readonly string[],
+  volumeNames: ReadonlySet<string>,
   workVolumes: ReadonlySet<string>,
   mounted: Set<string>,
-  issue: IssueReporter,
-): void {
-  const paths: string[] = [];
-  const mountNames = new Set<string>();
-  for (const [mountIndex, mount] of (item.volumeMounts ?? []).entries()) {
-    const mountPath = ["containers", index, "volumeMounts", mountIndex];
-    if (item.name !== "work" && workVolumes.has(mount.name))
+  issue: (path: (string | number)[], message: string) => void,
+) => {
+  const [paths, seen] = [[] as string[], new Set<string>()];
+  for (const [mi, m] of (item.volumeMounts ?? []).entries()) {
+    const mp = ["containers", index, "volumeMounts", mi];
+    if (item.name !== "work" && workVolumes.has(m.name))
       issue(
-        mountPath,
+        mp,
         "Source and work directories must not be shared with native services; run source-based Apps in work",
       );
-    if (!volumeNames.includes(mount.name)) issue(mountPath, "Mount names an undeclared volume");
-    if (mountNames.has(mount.name)) issue(mountPath, "Mount a volume once per container");
-    if (paths.some((path) => pathsOverlap(path, mount.mountPath)))
-      issue(mountPath, "Native volume mounts must not overlap");
-    mountNames.add(mount.name);
-    mounted.add(mount.name);
-    paths.push(mount.mountPath);
+    if (!volumeNames.has(m.name)) issue(mp, "Mount names an undeclared volume");
+    if (seen.has(m.name)) issue(mp, "Mount a volume once per container");
+    if (paths.some((p) => pathsOverlap(p, m.mountPath)))
+      issue(mp, "Native volume mounts must not overlap");
+    seen.add(m.name);
+    mounted.add(m.name);
+    paths.push(m.mountPath);
   }
-}
+};
 
-function validateContainer(
-  item: TemplateContainer,
+const validateTemplateContainer = (
+  item: z.infer<typeof container>,
   index: number,
-  volumeNames: readonly string[],
+  volumeNames: ReadonlySet<string>,
   workVolumes: ReadonlySet<string>,
   mounted: Set<string>,
   ports: Set<number>,
-  issue: IssueReporter,
-): void {
-  if (reservedNames.has(item.name))
+  issue: (path: (string | number)[], message: string) => void,
+) => {
+  if (RESERVED_NAMES.has(item.name))
     issue(["containers", index, "name"], "Container name is reserved by Kabiro");
   if (item.name === "work") {
-    validateWorkContainer(item, index, issue);
+    if (item.wakeupProbe) issue(["containers", index], "Kabiro owns the work container readiness");
+    if (item.args && !item.command)
+      issue(
+        ["containers", index, "args"],
+        "Work arguments require an explicit preparation command",
+      );
+    if (item.volumeMounts?.filter((m) => m.name === "source").length !== 1)
+      issue(
+        ["containers", index, "volumeMounts"],
+        "The work container must mount source exactly once",
+      );
   } else if (!item.command) {
     issue(["containers", index, "command"], "Native services need an explicit entrypoint command");
   }
-  const variables = item.env?.map((variable) => variable.name) ?? [];
-  if (new Set(variables).size !== variables.length)
+  const vars = item.env?.map((v) => v.name) ?? [];
+  if (new Set(vars).size !== vars.length)
     issue(["containers", index, "env"], "Environment variable names must be unique");
-  validateContainerVolumeMounts(item, index, volumeNames, workVolumes, mounted, issue);
+  validateContainerMounts(item, index, volumeNames, workVolumes, mounted, issue);
   const port = item.wakeupProbe?.httpGet.port;
   if (port !== undefined) {
     if (port === 18081 || port === 18082 || ports.has(port))
@@ -172,12 +167,7 @@ function validateContainer(
       );
     ports.add(port);
   }
-}
-
-const projectVolume = z.union([
-  z.strictObject({ name, durableDir: z.strictObject({}) }),
-  z.strictObject({ name, image: z.strictObject({ reference: image }) }),
-]);
+};
 
 const substrateProjectTemplate = z
   .strictObject({
@@ -193,38 +183,34 @@ const substrateProjectTemplate = z
       .optional(),
   })
   .superRefine((value, context) => {
-    const issue: IssueReporter = (path, message) =>
+    const issue = (path: (string | number)[], message: string) =>
       context.addIssue({ code: "custom", path, message });
-    const containerNames = value.containers.map((item) => item.name);
-    const volumeNames = value.volumes.map((item) => item.name);
+    const containerNames = value.containers.map((c) => c.name);
+    const volumeNames = new Set(value.volumes.map((v) => v.name));
     if (new Set(containerNames).size !== containerNames.length)
       issue(["containers"], "Container names must be unique");
-    if (new Set(volumeNames).size !== volumeNames.length)
+    if (volumeNames.size !== value.volumes.length)
       issue(["volumes"], "Volume names must be unique");
     if (!containerNames.includes("work"))
       issue(["containers"], "One native work container is required");
-    const sourceVolume = value.volumes.find((volume) => volume.name === "source");
-    if (!sourceVolume || !("durableDir" in sourceVolume))
+    const sourceVol = value.volumes.find((v) => v.name === "source");
+    if (!sourceVol || !("durableDir" in sourceVol))
       issue(["volumes"], "One source durable directory is required");
 
-    const mounted = new Set<string>();
-    const ports = new Set<number>();
-    const durableVolumeNames = new Set(
-      value.volumes.filter((volume) => "durableDir" in volume).map((volume) => volume.name),
-    );
+    const [mounted, ports] = [new Set<string>(), new Set<number>()];
+    const durableNames = new Set(value.volumes.filter((v) => "durableDir" in v).map((v) => v.name));
     const workVolumes = new Set(
       value.containers
-        .find((item) => item.name === "work")
-        ?.volumeMounts?.map((mount) => mount.name)
-        .filter((volumeName) => durableVolumeNames.has(volumeName)),
+        .find((c) => c.name === "work")
+        ?.volumeMounts?.map((m) => m.name)
+        .filter((n) => durableNames.has(n)),
     );
-    for (const [index, item] of value.containers.entries()) {
-      validateContainer(item, index, volumeNames, workVolumes, mounted, ports, issue);
-    }
-    for (const [index, volume] of value.volumes.entries()) {
-      if (reservedNames.has(volume.name))
+    for (const [index, item] of value.containers.entries())
+      validateTemplateContainer(item, index, volumeNames, workVolumes, mounted, ports, issue);
+    for (const [index, vol] of value.volumes.entries()) {
+      if (RESERVED_NAMES.has(vol.name))
         issue(["volumes", index, "name"], "Volume name is reserved by Kabiro");
-      if (!mounted.has(volume.name))
+      if (!mounted.has(vol.name))
         issue(["volumes", index], "Every declared volume must be mounted");
     }
   });
@@ -255,8 +241,9 @@ export function parseSubstrateProjectTemplate(content: string): SubstrateProject
 }
 
 export function substrateProjectSource(template: SubstrateProjectTemplate) {
-  const work = template.containers.find((item) => item.name === "work");
-  const source = work?.volumeMounts?.find((item) => item.name === "source");
+  const source = template.containers
+    .find((c) => c.name === "work")
+    ?.volumeMounts?.find((m) => m.name === "source");
   if (!source) throw new Error("The native work Source mount is unavailable");
   return source.mountPath;
 }

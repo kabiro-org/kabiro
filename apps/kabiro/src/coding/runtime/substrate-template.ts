@@ -6,8 +6,10 @@ import type { SystemContract } from "#domain/system-contract";
 import type { NativeRuntime, SubstrateConnection } from "#runtime-kubernetes/substrate-control";
 import {
   parseSubstrateProjectTemplate,
+  pathsOverlap,
   type SubstrateProjectTemplate,
   SubstrateProjectTemplateError,
+  substrateDigestImageSchema,
   substrateProjectSource,
 } from "#runtime-kubernetes/substrate-project-template";
 import { CommandError } from "../../shared/command-error";
@@ -26,16 +28,16 @@ export const isOomOrMemoryCrash = (cause: unknown, actorState?: string): boolean
   );
 };
 
-const canonicalJSON = (value: unknown): unknown =>
-  Array.isArray(value)
-    ? value.map(canonicalJSON)
-    : value && typeof value === "object"
+const canonicalJSON = (v: unknown): unknown =>
+  Array.isArray(v)
+    ? v.map(canonicalJSON)
+    : v && typeof v === "object"
       ? Object.fromEntries(
-          Object.entries(value)
+          Object.entries(v)
             .sort(([a], [b]) => a.localeCompare(b))
-            .map(([k, v]) => [k, canonicalJSON(v)]),
+            .map(([k, val]) => [k, canonicalJSON(val)]),
         )
-      : value;
+      : v;
 
 export function substrateTemplateSHA256(value: unknown) {
   const { metadata: _m, status: _s, ...spec } = z.record(z.string(), z.unknown()).parse(value);
@@ -55,6 +57,7 @@ const actorIdentityVolume = (name: string) => ({
     ],
   },
 });
+const capDropAll = (add: string[]) => ({ capabilities: { drop: ["ALL"], add } });
 
 type SubstrateDynamicBootstrap = {
   version: 2;
@@ -122,69 +125,57 @@ export function renderSubstrateTemplate(
   projectTemplate: SubstrateProjectTemplate,
   templateName?: string,
 ) {
-  const resources = substrateResourceReservation(config);
   const project = structuredClone(projectTemplate);
   if (project.volumes.some((v) => RESERVED_VOLUMES.has(v.name)))
     throw new Error("Kabiro state and public trust volumes belong to Kabiro control");
-  const sourceVolume = project.volumes.find((v) => v.name === "source");
-  if (!sourceVolume || !("durableDir" in sourceVolume))
+  const sourceVol = project.volumes.find((v) => v.name === "source");
+  if (!sourceVol || !("durableDir" in sourceVol))
     throw new Error("Project source volume must be a durable directory");
   const projectCheckout = `${substrateProjectSource(project)}/project`;
-  const containers = project.containers.map(
-    ({ command, args, env, volumeMounts, ...container }) => {
-      const entryToken = bootstrap.entryTokens[container.name];
-      if (!entryToken) throw new Error(`Native Project entry token is missing: ${container.name}`);
-      if (
-        volumeMounts?.some(({ mountPath }) =>
-          [TOOLS_PATH, PUBLIC_TRUST_PATH, SKILLS_PATH].some(
-            (p) =>
-              mountPath === p || mountPath.startsWith(`${p}/`) || p.startsWith(`${mountPath}/`),
-          ),
-        )
+  const containers = project.containers.map(({ command, args, env, volumeMounts, ...c }) => {
+    const entryToken = bootstrap.entryTokens[c.name];
+    if (!entryToken) throw new Error(`Native Project entry token is missing: ${c.name}`);
+    if (
+      volumeMounts?.some(({ mountPath }) =>
+        [TOOLS_PATH, PUBLIC_TRUST_PATH, SKILLS_PATH].some((p) => pathsOverlap(mountPath, p)),
       )
-        throw new Error("Project volumes must not overlap Kabiro tools, public trust or Skills");
-      const work = container.name === "work";
-      const argv = [...(command ?? []), ...(args ?? [])];
-      const nativeProject = {
-        version: 2 as const,
-        projectId: bootstrap.projectId,
-        container: container.name,
-        controlUrl: bootstrap.controlUrl,
-        entryToken,
-        kabiroCA: bootstrap.kabiroCA,
-        ...(work
-          ? {
-              workspaceFolder: projectCheckout,
-              ...(command ? { preparation: { command: argv } } : {}),
-            }
-          : { command: argv }),
-      };
-      return {
-        ...container,
-        command: [`${TOOLS_PATH}/usr/local/bin/kabiro-runtime-connector`, "native-project"],
-        env: [
-          ...(env ?? []).filter(({ name }) => !RESERVED_ENV.has(name)),
-          { name: "KABIRO_NATIVE_PROJECT", value: JSON.stringify(nativeProject) },
-          ...structuredClone(TRANSPORT_ENV),
-        ],
-        // Allow SETUID/SETGID (plus CHOWN on non-work data services like postgres)
-        // solely so native-project PID1 can chown durable data mounts and perform a
-        // one-way drop to non-root UID 1000 (or service user) before clearing caps.
-        securityContext: {
-          capabilities: {
-            drop: ["ALL"],
-            add: work ? ["SETUID", "SETGID"] : ["CHOWN", "SETUID", "SETGID"],
-          },
-        },
-        volumeMounts: [
-          ...(volumeMounts ?? []),
-          { name: "kabiro-tools", mountPath: TOOLS_PATH },
-          ...(work ? [{ name: "kabiro-skills", mountPath: SKILLS_PATH }] : []),
-          ...structuredClone(NATIVE_MOUNTS),
-        ],
-      };
-    },
-  );
+    )
+      throw new Error("Project volumes must not overlap Kabiro tools, public trust or Skills");
+    const work = c.name === "work";
+    const argv = [...(command ?? []), ...(args ?? [])];
+    const nativeProject = {
+      version: 2 as const,
+      projectId: bootstrap.projectId,
+      container: c.name,
+      controlUrl: bootstrap.controlUrl,
+      entryToken,
+      kabiroCA: bootstrap.kabiroCA,
+      ...(work
+        ? {
+            workspaceFolder: projectCheckout,
+            ...(command ? { preparation: { command: argv } } : {}),
+          }
+        : { command: argv }),
+    };
+    return {
+      ...c,
+      command: [`${TOOLS_PATH}/usr/local/bin/kabiro-runtime-connector`, "native-project"],
+      env: [
+        ...(env ?? []).filter(({ name }) => !RESERVED_ENV.has(name)),
+        { name: "KABIRO_NATIVE_PROJECT", value: JSON.stringify(nativeProject) },
+        ...structuredClone(TRANSPORT_ENV),
+      ],
+      // Allow SETUID/SETGID (plus CHOWN on non-work data services) so native-project PID1 can
+      // chown durable data mounts and drop one-way to non-root before clearing capabilities.
+      securityContext: capDropAll(work ? ["SETUID", "SETGID"] : ["CHOWN", "SETUID", "SETGID"]),
+      volumeMounts: [
+        ...(volumeMounts ?? []),
+        { name: "kabiro-tools", mountPath: TOOLS_PATH },
+        ...(work ? [{ name: "kabiro-skills", mountPath: SKILLS_PATH }] : []),
+        ...structuredClone(NATIVE_MOUNTS),
+      ],
+    };
+  });
   const spec = {
     containers: [
       {
@@ -205,12 +196,14 @@ export function renderSubstrateTemplate(
             }),
           },
         ],
-        securityContext: {
-          capabilities: {
-            drop: ["ALL"],
-            add: ["CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER", "KILL"],
-          },
-        },
+        securityContext: capDropAll([
+          "CHOWN",
+          "SETUID",
+          "SETGID",
+          "DAC_OVERRIDE",
+          "FOWNER",
+          "KILL",
+        ]),
         volumeMounts: [
           { name: "source", mountPath: "/var/lib/kabiro/source" },
           { name: "kabiro-state", mountPath: "/var/lib/kabiro/control" },
@@ -221,7 +214,7 @@ export function renderSubstrateTemplate(
       },
       ...containers,
     ],
-    resources: actorResourceLimits(resources),
+    resources: actorResourceLimits(substrateResourceReservation(config)),
     snapshotConfig: {
       preferredFidelity: project.snapshotConfig?.preferredFidelity ?? "SNAPSHOT_FIDELITY_MEMORY",
       goldenSnapshotConfig: {
@@ -269,7 +262,7 @@ const browserInput = z.strictObject({
     .string()
     .regex(/^(?:browser|preview-browser)-[a-f0-9]{32}$/)
     .optional(),
-  image: z.string().regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/),
+  image: substrateDigestImageSchema,
   workerSelector: z.record(z.string(), z.string()).refine((v) => Object.keys(v).length > 0),
   resources: substrateResources.optional(),
   runtimeAttemptId: z.uuid(),
@@ -293,46 +286,46 @@ const browserInput = z.strictObject({
 });
 
 export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInput>) {
-  const value = browserInput.parse(input);
-  const [names, targets] = [new Set<string>(), new Set<string>()];
-  for (const app of value.apps) {
-    const target = new URL(app.target);
+  const v = browserInput.parse(input);
+  const [names, ports] = [new Set<string>(), new Set<string>()];
+  for (const app of v.apps) {
+    const t = new URL(app.target);
     if (
-      target.protocol !== "http:" ||
-      !["127.0.0.1", "localhost"].includes(target.hostname) ||
-      !target.port ||
-      target.username ||
-      target.password ||
-      target.search ||
-      target.hash ||
-      target.pathname !== "/" ||
+      t.protocol !== "http:" ||
+      !["127.0.0.1", "localhost"].includes(t.hostname) ||
+      !t.port ||
+      t.username ||
+      t.password ||
+      t.search ||
+      t.hash ||
+      t.pathname !== "/" ||
       names.has(app.name) ||
-      targets.has(target.port)
+      ports.has(t.port)
     )
       throw new Error("Native Browser requires unique declared local Apps");
     names.add(app.name);
-    targets.add(target.port);
+    ports.add(t.port);
   }
   const bootstrap = {
     version: 1,
-    runtimeAttemptId: value.runtimeAttemptId,
-    generation: value.generation,
+    runtimeAttemptId: v.runtimeAttemptId,
+    generation: v.generation,
     scope: {
-      sessionId: value.sessionId,
-      turnId: value.turnId,
-      agentSessionId: value.agentSessionId,
-      ownerId: value.ownerId,
+      sessionId: v.sessionId,
+      turnId: v.turnId,
+      agentSessionId: v.agentSessionId,
+      ownerId: v.ownerId,
     },
-    apps: value.apps,
-    token: value.token,
+    apps: v.apps,
+    token: v.token,
   };
   return {
     metadata: {
-      atespace: value.atespace,
-      name: value.actorName ?? `browser-${value.sessionId.replaceAll("-", "")}`,
+      atespace: v.atespace,
+      name: v.actorName ?? `browser-${v.sessionId.replaceAll("-", "")}`,
     },
-    workerSelector: { matchLabels: { ...value.workerSelector } },
-    resources: actorResourceLimits(value.resources ?? substrateBrowserResources),
+    workerSelector: { matchLabels: { ...v.workerSelector } },
+    resources: actorResourceLimits(v.resources ?? substrateBrowserResources),
     snapshotConfig: {
       preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS",
       goldenSnapshotConfig: { mode: "GOLDEN_SNAPSHOT_MODE_DISABLED" },
@@ -340,15 +333,10 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
     containers: [
       {
         name: "browser",
-        image: value.image,
+        image: v.image,
         command: ["/usr/local/bin/kabiro-native-browser"],
         env: [{ name: "KABIRO_NATIVE_BROWSER_BOOTSTRAP", value: JSON.stringify(bootstrap) }],
-        securityContext: {
-          capabilities: {
-            drop: ["ALL"],
-            add: ["SETUID", "SETGID", "CHOWN", "KILL", "NET_BIND_SERVICE"],
-          },
-        },
+        securityContext: capDropAll(["SETUID", "SETGID", "CHOWN", "KILL", "NET_BIND_SERVICE"]),
         wakeupProbe: { httpGet: { path: "/readyz", port: 80 }, timeoutSeconds: 120 },
         volumeMounts: [{ name: "identity", mountPath: "/run/ate/identity" }],
       },

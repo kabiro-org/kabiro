@@ -28,7 +28,10 @@ import {
   SubstrateRPCError,
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
-import type { SubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import {
+  type SubstrateProjectTemplate,
+  substrateDigestImageSchema,
+} from "#runtime-kubernetes/substrate-project-template";
 import { LIVE_TURN_STATES } from "../../agents/turn-authority/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import {
@@ -74,9 +77,6 @@ const applyOomStepUp = (base: ComputeSize, prior: ComputeSize | null): ComputeSi
     ? { cpuMilli: Math.max(base.cpuMilli, prior.cpuMilli), memoryMiB: prior.memoryMiB }
     : base;
 export const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
-export const substrateDigestImageSchema = z
-  .string()
-  .regex(/^[a-zA-Z0-9.:/_-]+@sha256:[a-f0-9]{64}$/);
 
 const installationConfiguration = z.strictObject({
   deployment: z.string().optional(),
@@ -120,14 +120,25 @@ const workspaceConfiguration = installationConfiguration.extend({ projectID: z.u
 export type SubstrateInstallationConfiguration = z.infer<typeof installationConfiguration>;
 export type SubstrateWorkspaceConfiguration = z.infer<typeof workspaceConfiguration>;
 
+const parsedWorkspaceConfigs = new WeakSet<SubstrateWorkspaceConfiguration>();
+
 export function substrateInstallationConfiguration(
   input: unknown,
 ): SubstrateInstallationConfiguration {
   const parsed = installationConfiguration.parse(input);
   return { ...parsed, resources: parsed.resources ?? computeTierResources("small", "workspace") };
 }
-export const substrateWorkspaceConfiguration = (input: unknown) =>
-  workspaceConfiguration.parse(input);
+export function substrateWorkspaceConfiguration(input: unknown): SubstrateWorkspaceConfiguration {
+  if (
+    input &&
+    typeof input === "object" &&
+    parsedWorkspaceConfigs.has(input as SubstrateWorkspaceConfiguration)
+  )
+    return input as SubstrateWorkspaceConfiguration;
+  const parsed = workspaceConfiguration.parse(input);
+  parsedWorkspaceConfigs.add(parsed);
+  return parsed;
+}
 
 const persistentControlCache = new Map<string, SubstrateCall>();
 
@@ -225,20 +236,18 @@ export async function previousCrashedOomResources(
   ownerID: string,
   kind: "workspace" | "staging" | "publication" | "verification",
 ): Promise<ComputeSize | null> {
+  const where =
+    kind === "workspace"
+      ? expression`workspace_id=${ownerID}`
+      : kind === "verification"
+        ? expression`verification_id=${ownerID} AND isolated_kind='verification'`
+        : expression`isolated_owner_id=${ownerID} AND isolated_kind=${kind}`;
   const [row] = await db.execute<{
     failure: string | null;
     observation: { state?: string; crashMessage?: string } | null;
     resources: ComputeSize | null;
   }>(expression`SELECT failure, observation, provision_intent->'configuration'->'resources' AS resources
-    FROM kabiro.runtime_attempt
-    WHERE provision_intent IS NOT NULL AND ${
-      kind === "workspace"
-        ? expression`workspace_id=${ownerID}`
-        : kind === "verification"
-          ? expression`verification_id=${ownerID} AND isolated_kind='verification'`
-          : expression`isolated_owner_id=${ownerID} AND isolated_kind=${kind}`
-    }
-    ORDER BY generation DESC LIMIT 1`);
+    FROM kabiro.runtime_attempt WHERE provision_intent IS NOT NULL AND ${where} ORDER BY generation DESC LIMIT 1`);
   const size = readComputeSize(row?.resources);
   return size &&
     (OOM_CRASH_PATTERN.test(row?.failure ?? "") ||
@@ -576,20 +585,16 @@ export function extractPauseSnapshot(
   actor: NativeActor,
 ): NonNullable<RuntimeActorObservation["pauseSnapshot"]> | null {
   const snap = currentGenerationSnapshot(actor);
+  const st = snap?.durableSnapshot?.state;
+  const uri = snap?.durableSnapshot?.object?.snapshotUri;
   if (
     !snap?.uuid ||
     typeof snap.generation !== "number" ||
-    !snap.durableSnapshot?.object?.snapshotUri ||
-    (snap.durableSnapshot.state !== "SNAPSHOT_STORAGE_STATE_PENDING" &&
-      snap.durableSnapshot.state !== "SNAPSHOT_STORAGE_STATE_COMPLETED")
+    !uri ||
+    (st !== "SNAPSHOT_STORAGE_STATE_PENDING" && st !== "SNAPSHOT_STORAGE_STATE_COMPLETED")
   )
     return null;
-  return {
-    uuid: snap.uuid,
-    generation: snap.generation,
-    state: snap.durableSnapshot.state,
-    snapshotUri: snap.durableSnapshot.object.snapshotUri,
-  };
+  return { uuid: snap.uuid, generation: snap.generation, state: st, snapshotUri: uri };
 }
 
 export function extractPauseCheckpoint(actor: NativeActor): Record<string, unknown> {
@@ -701,8 +706,7 @@ export async function substrateWorkspaceGrantIn(
       kind: string;
       ownerID: string | null;
       changeID: string | null;
-    }>(expression`
-      SELECT project_id AS "projectID", kind, owner_user_id AS "ownerID", change_id AS "changeID"
+    }>(expression`SELECT project_id AS "projectID", kind, owner_user_id AS "ownerID", change_id AS "changeID"
       FROM kabiro.development_workspace WHERE id=${workspaceID}`),
     "forbidden",
     "Current native Workspace grant required",

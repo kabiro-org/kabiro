@@ -117,18 +117,6 @@ const cleanProcesses = (processes: readonly SubstrateAssignmentProcess[]) =>
     };
   });
 
-const agentEndpoints = (
-  secret: string,
-  attemptID: string,
-  generation: number,
-  binding: unknown,
-) => ({
-  modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
-  modelToken: runtimeModelToken(secret, attemptID, generation),
-  browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
-  browserToken: runtimeBuildBrowserToken(secret, attemptID, generation),
-});
-
 async function loadLiveAttemptByActorIn(
   tx: DbExecutor,
   projectID: string,
@@ -218,7 +206,10 @@ async function workspaceAgentConfigIn(
     (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
   const reasoningEffort = admitted?.reasoningEffort ?? personal?.reasoningEffort;
   return runtimeAgentProcess({
-    ...agentEndpoints(secret, row.id, row.generation, config),
+    modelBaseURL: substrateKabiroURL(`/internal/model/${row.id}/v1`, config),
+    modelToken: runtimeModelToken(secret, row.id, row.generation),
+    browserURL: substrateKabiroURL(`/internal/build-browser/${row.id}`, config),
+    browserToken: runtimeBuildBrowserToken(secret, row.id, row.generation),
     modelID,
     modelIDs: admitted || personal?.modelID ? [modelID] : modelEnvironment().models,
     provider: admitted?.provider ?? personal?.provider ?? "openai",
@@ -243,17 +234,19 @@ async function buildRunnerWorkloadIn(
         runnerToken: string;
         jobHandle: string;
         version?: string;
-      }>(expression`
-        SELECT meta->>'runnerUuid' AS "runnerUUID", meta->>'runnerToken' AS "runnerToken", meta->>'runnerJobHandle' AS "jobHandle"
-        FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`)
+      }>(
+        expression`SELECT meta->>'runnerUuid' AS "runnerUUID", meta->>'runnerToken' AS "runnerToken", meta->>'runnerJobHandle' AS "jobHandle"
+          FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`,
+      )
     : await tx.execute<{
         runnerUUID: string;
         runnerToken: string;
         jobHandle: string;
         version: string;
-      }>(expression`
-        SELECT attempt->>'runnerUuid' AS "runnerUUID", attempt->>'runnerToken' AS "runnerToken", attempt->>'jobHandle' AS "jobHandle", version
-        FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`);
+      }>(
+        expression`SELECT attempt->>'runnerUuid' AS "runnerUUID", attempt->>'runnerToken' AS "runnerToken", attempt->>'jobHandle' AS "jobHandle", version
+          FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`,
+      );
   if (!creds?.runnerUUID || !creds.runnerToken || !creds.jobHandle)
     throw new CommandError(
       "forbidden",
