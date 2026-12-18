@@ -16,11 +16,7 @@ import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
 import type { PersonalCodingController } from "./personal-coding-state";
 import type { ComposerStopConfig, ComposerSubmitConfig } from "./chat-primitives";
-import {
-  type DesktopContext,
-  type InterviewReplyTarget,
-  spaceLabelFor,
-} from "./desktop-space-state";
+import type { DesktopContext, InterviewReplyTarget } from "./desktop-space-state";
 import {
   buildAgentHint,
   buildAgentNeedsStart,
@@ -359,14 +355,14 @@ export function resolveStageContext(desktop: DesktopContext) {
     };
   }
   if (view !== "ide" || !permissions.canDevelopProject()) return undefined;
-  if (target.kind === "coding" && target.space === "ide") return undefined;
-  const label = spaceLabelFor("ide");
+  if (target.kind === "coding") return undefined;
+  const label = t("desktop.ide");
   return {
     key: "studio:ide",
     emphasis: label,
     subtitle: undefined,
     actionLabel: t("desktop.openSpaceThread", { space: label }),
-    onAction: () => void spaceActions.selectChatTarget({ kind: "coding", space: "ide" }),
+    onAction: () => void spaceActions.selectChatTarget({ kind: "coding" }),
   };
 }
 
@@ -379,7 +375,7 @@ function resolveCodingControls(coding: PersonalCodingController) {
           coding.mode() === "plan"
             ? "desktop.codingPlanPlaceholder"
             : "desktop.codingBuildPlaceholder",
-          { space: spaceLabelFor(coding.space()) },
+          { space: t("desktop.ide") },
         ),
     stop: {
       show: working,

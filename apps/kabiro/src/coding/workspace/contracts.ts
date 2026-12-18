@@ -1,7 +1,5 @@
 import { z } from "zod";
 
-export type PersonalCodingSpace = "ide";
-
 export type PersonalCodingMessage = {
   id: string;
   role: "user" | "assistant";
@@ -12,7 +10,6 @@ export type PersonalCodingMessage = {
 
 export type PersonalCodingSessionSummary = {
   id: string;
-  space: PersonalCodingSpace;
   title: string;
   state: "idle" | "working" | "failed";
   updatedAt: string;
@@ -50,7 +47,6 @@ export type PersonalCodingPendingForm = {
 
 export type PersonalCodingView = {
   workspaceID: string;
-  space: PersonalCodingSpace;
   sessionId: string | null;
   sessionTitle: string;
   sessions: PersonalCodingSessionSummary[];

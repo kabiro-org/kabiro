@@ -18,8 +18,8 @@ type ProbeWin = Window & {
   __codingIntervalCount?: number;
   __activeCodingIntervals?: Set<number>;
 };
-type QueryOpts = { space?: string; sessionId?: string };
-type PromptLog = { text: string; mode?: string | undefined; space?: string | undefined };
+type QueryOpts = { sessionId?: string };
+type PromptLog = { text: string; mode?: string | undefined };
 let session: Awaited<ReturnType<typeof createBrowserSession>>;
 let errors: string[] = [];
 const expectReturn = <T>(actual: string, expected: string, value: T): T => {
@@ -46,7 +46,6 @@ const msg = (
 ): PersonalCodingMessage => ({ id, role, text, tools });
 const sessionItem = (id: string, title: string) => ({
   id,
-  space: "ide" as const,
   title,
   state: "idle" as const,
   updatedAt: new Date().toISOString(),
@@ -106,7 +105,6 @@ async function mountCodingStore(
 ) {
   let view: PersonalCodingView = {
     workspaceID,
-    space: "ide",
     sessionId: null,
     sessionTitle: "",
     sessions: [],
@@ -137,10 +135,10 @@ async function mountCodingStore(
     sendPersonalCodingPrompt: async (
       _a: string,
       id: string,
-      input: { text: string; mode?: string; space?: string },
+      input: { text: string; mode?: string },
     ) => {
       expect(id).toBe(workspaceID);
-      prompts.push({ text: input.text, mode: input.mode, space: input.space });
+      prompts.push({ text: input.text, mode: input.mode });
       view = {
         ...view,
         ...(opts.onPrompt?.() ?? {}),
@@ -288,9 +286,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await expect(text("Proposed a 5xx alert policy for api-gateway.")).toBeVisible();
   await btn(/^read Done/).click();
   await expect(text("Read infra/otel.ts")).toBeVisible();
-  expect(store.prompts).toEqual([
-    { text: "Plan an alert rule for 5xx spikes", mode: "plan", space: "ide" },
-  ]);
+  expect(store.prompts).toEqual([{ text: "Plan an alert rule for 5xx spikes", mode: "plan" }]);
   await modeTrigger.click();
   await page.getByRole("menuitem", { name: /Build/ }).click();
   await expect(modeTrigger).toHaveText("Build");
@@ -393,7 +389,7 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   await panel.locator('textarea[name="message"]').fill(promptText);
   await panel.getByRole("button", { name: "Send", exact: true }).click();
   await expect(panel.getByText(replyText)).toBeVisible();
-  expect(store.prompts).toEqual([{ text: promptText, mode: "build", space: "ide" }]);
+  expect(store.prompts).toEqual([{ text: promptText, mode: "build" }]);
   expect(store.calls()).toBeGreaterThanOrEqual(2);
   expect(await page.evaluate(() => (window as ProbeWin).__codingIntervalCount ?? -1)).toBe(0);
   expect(errors).toEqual([]);

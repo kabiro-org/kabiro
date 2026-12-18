@@ -1,13 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
-import type {
-  PersonalCodingSessionSummary,
-  PersonalCodingSpace,
-} from "../../coding/workspace/contracts";
+import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
-import { formatPlural, type TranslationKey, t } from "../i18n/client";
+import { formatPlural, t } from "../i18n/client";
 import { Button } from "../ui/button";
 import { Icon, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
@@ -25,7 +22,6 @@ import {
   type FlatCodingThreadEntry,
   matchesSwitcherText,
   resolveFlatCodingThreads,
-  spaceLabelFor,
 } from "./window-header";
 
 const RUNNING_DOT =
@@ -34,9 +30,6 @@ const THREAD_ROW =
   "chat-thread-row flex-auto flex items-center gap-2 min-w-0 py-1.5 px-2 rounded-menu-item text-ink text-left cursor-pointer hover:bg-accent data-[active=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[active=true]:text-river-deep";
 const THREAD_META =
   "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto text-left [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-sm [&>strong]:font-medium [&>strong]:text-ink [&>strong>span:last-child]:truncate [&>small]:truncate [&>small]:text-xs [&>small]:text-ink-faint [&>small]:font-normal [&>small]:normal-case [&>small]:tracking-normal";
-const SPACE_META: readonly [PersonalCodingSpace, TranslationKey, TranslationKey][] = [
-  ["ide", "desktop.ide", "desktop.paletteKeywordsIde"],
-];
 
 type ThreadRow = {
   readonly id: string;
@@ -98,7 +91,7 @@ export function RunningTasksFooter(props: {
   excludeCodingSessionId?: string | undefined;
   variant?: "chat" | "home";
   onOpenThread: (ticketID: string) => void;
-  onOpenCodingSession?: ((space: PersonalCodingSpace, sessionId: string) => void) | undefined;
+  onOpenCodingSession?: ((sessionId: string) => void) | undefined;
 }) {
   const tasks = createMemo(() => {
     const pid = props.projectID;
@@ -118,10 +111,10 @@ export function RunningTasksFooter(props: {
         .filter((s) => s.state === "working" && s.id !== props.excludeCodingSessionId)
         .map((s) => ({
           id: `coding:${s.id}`,
-          ref: spaceLabelFor(s.space),
+          ref: t("desktop.ide"),
           title: s.title,
           summary: t("desktop.sessionStateWorking"),
-          open: () => props.onOpenCodingSession?.(s.space, s.id),
+          open: () => props.onOpenCodingSession?.(s.id),
         })),
     ];
   });
@@ -259,13 +252,10 @@ function buildThreadListModel(
     const target = desktop.core.signals.chatTarget();
     const coding = getCoding();
     return resolveFlatCodingThreads({
-      spaces: SPACE_META.map(([space, labelKey, kwKey]) => ({
-        space,
-        label: t(labelKey),
-        keywords: `${t(kwKey)} coding`,
-        sessions: coding?.sessionsFor(space) ?? [],
-      })),
-      activeSpace: target.kind === "coding" ? target.space : undefined,
+      label: t("desktop.ide"),
+      keywords: `${t("desktop.paletteKeywordsIde")} coding`,
+      sessions: coding?.sessions() ?? [],
+      active: target.kind === "coding",
       activeSessionId: coding?.activeSessionId(),
       query: q(),
     });
@@ -427,7 +417,7 @@ function ThreadSections(props: {
   };
   const codingRow = (e: FlatCodingThreadEntry): ThreadRow => ({
     id: `coding:${e.id}`,
-    icon: e.space,
+    icon: "ide",
     iconClass:
       e.state === "working" || e.active
         ? "text-river-deep"
@@ -448,9 +438,9 @@ function ThreadSections(props: {
     stamp: formatStamp(e.updatedAt),
     onSelect: () => {
       if (e.sessionId && props.codingSessions) {
-        props.codingSessions.onSelectSession(e.space, e.sessionId);
+        props.codingSessions.onSelectSession(e.sessionId);
         props.onClose();
-      } else selectTarget({ kind: "coding", space: e.space });
+      } else selectTarget({ kind: "coding" });
     },
   });
   const inboxRow = (

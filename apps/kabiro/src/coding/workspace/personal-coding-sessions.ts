@@ -27,7 +27,6 @@ import type {
   PersonalCodingFormOption,
   PersonalCodingMessage,
   PersonalCodingPendingForm,
-  PersonalCodingSpace,
 } from "./contracts";
 import type { createPersonalGit } from "./personal-git";
 
@@ -36,31 +35,24 @@ type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type ModelSettings = ReturnType<typeof createModelSettingsController>;
 type PersonalGit = ReturnType<typeof createPersonalGit>;
 
-const personalCodingSpaceInput = z.literal("ide");
-
 export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
   mode: z.enum(["build", "plan"]).default("build"),
-  space: personalCodingSpaceInput.optional(),
   sessionId: z.uuid().optional(),
   delivery: z.enum(["steer", "queue"]).optional(),
 });
 export const personalCodingViewInput = z.strictObject({
-  space: personalCodingSpaceInput.optional(),
   sessionId: z.uuid().optional(),
 });
 export const personalCodingShipInput = z.strictObject({
   title: z.string().trim().min(1).max(180).optional(),
-  space: personalCodingSpaceInput.optional(),
 });
 export const personalCodingFormReplyInput = z.object({
-  space: personalCodingSpaceInput.optional(),
   sessionId: z.string().min(1).optional(),
   formID: z.string().min(1),
   answer: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
 });
 export const personalCodingFormCancelInput = z.object({
-  space: personalCodingSpaceInput.optional(),
   sessionId: z.string().min(1).optional(),
   formID: z.string().min(1),
   message: z.string().max(400).optional(),
@@ -250,16 +242,11 @@ export async function resolvePersonalWorkspace(
   };
 }
 
-export const loadPersonalSessions = (
-  database: Database,
-  workspaceID: string,
-  space: PersonalCodingSpace,
-) =>
+export const loadPersonalSessions = (database: Database, workspaceID: string) =>
   database.db
     .select({
       id: workspaceCodingSession.id,
       workspaceId: workspaceCodingSession.workspaceId,
-      space: workspaceCodingSession.space,
       title: workspaceCodingSession.title,
       opencodeSessionId: workspaceCodingSession.opencodeSessionId,
       state: workspaceCodingSession.state,
@@ -268,33 +255,9 @@ export const loadPersonalSessions = (
       updatedAt: workspaceCodingSession.updatedAt,
     })
     .from(workspaceCodingSession)
-    .where(
-      and(
-        eq(workspaceCodingSession.workspaceId, workspaceID),
-        eq(workspaceCodingSession.space, space),
-      ),
-    )
+    .where(eq(workspaceCodingSession.workspaceId, workspaceID))
     .orderBy(desc(workspaceCodingSession.updatedAt))
     .limit(20);
-
-export const loadAllPersonalSessions = (database: Database, workspaceID: string) =>
-  database.db
-    .select({
-      id: workspaceCodingSession.id,
-      space: workspaceCodingSession.space,
-      title: workspaceCodingSession.title,
-      state: workspaceCodingSession.state,
-      updatedAt: workspaceCodingSession.updatedAt,
-    })
-    .from(workspaceCodingSession)
-    .where(
-      and(
-        eq(workspaceCodingSession.workspaceId, workspaceID),
-        eq(workspaceCodingSession.space, "ide"),
-      ),
-    )
-    .orderBy(desc(workspaceCodingSession.updatedAt))
-    .limit(40);
 
 export async function loadSessionCachedMessages(
   database: Database,
@@ -594,7 +557,6 @@ export async function upsertCodingSession(
     existing: boolean;
     rowID: string;
     workspaceID: string;
-    space: PersonalCodingSpace;
     title: string;
     attemptID: string;
     sessionID: string;
@@ -627,7 +589,6 @@ export async function upsertCodingSession(
     await database.db.insert(workspaceCodingSession).values({
       id: params.rowID,
       workspaceId: params.workspaceID,
-      space: params.space,
       ...fields,
     });
   await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: params.workspaceID });

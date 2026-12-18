@@ -12,14 +12,12 @@ import type {
   PersonalCodingMessage,
   PersonalCodingPendingForm,
   PersonalCodingSessionSummary,
-  PersonalCodingSpace,
   PersonalCodingView,
 } from "./contracts";
 import {
   createPersonalCodingStream,
   deriveSessionTitle,
   ensureOpenCodeSession,
-  loadAllPersonalSessions,
   loadPersonalSessions,
   loadSessionCachedMessages,
   newPromptID,
@@ -62,15 +60,7 @@ type PersonalCodingDeps = Partial<{
   stream: ReturnType<typeof createPersonalCodingStream>;
   resolveWorkspace: typeof resolvePersonalWorkspace;
   resolveModel: typeof resolveCodingModel;
-  loadSessions: (
-    database: Database,
-    workspaceID: string,
-    space: PersonalCodingSpace,
-  ) => Promise<SessionRow[]>;
-  loadAllSessions: (
-    database: Database,
-    workspaceID: string,
-  ) => Promise<Awaited<ReturnType<typeof loadAllPersonalSessions>>>;
+  loadSessions: (database: Database, workspaceID: string) => Promise<SessionRow[]>;
   readGitStatus: typeof readPersonalGitStatus;
   prepareUsage: (input: {
     operationID: string;
@@ -90,7 +80,6 @@ type PersonalCodingDeps = Partial<{
 const mapSessionSummaries = (
   rows: ReadonlyArray<{
     id: string;
-    space: string;
     title: string;
     state: PersonalCodingSessionSummary["state"];
     updatedAt: Date;
@@ -98,7 +87,6 @@ const mapSessionSummaries = (
 ): PersonalCodingSessionSummary[] =>
   rows.map((s) => ({
     id: s.id,
-    space: "ide",
     title: s.title || "New session",
     state: s.state,
     updatedAt: s.updatedAt.toISOString(),
@@ -118,7 +106,7 @@ const pickSession = (
 const buildReadyView = (
   base: Pick<
     PersonalCodingView,
-    "workspaceID" | "space" | "sessionId" | "sessionTitle" | "sessions" | "lastError"
+    "workspaceID" | "sessionId" | "sessionTitle" | "sessions" | "lastError"
   >,
   live: {
     state: PersonalCodingView["state"];
@@ -161,7 +149,6 @@ export function createPersonalCoding(
   const resolveWorkspace = deps?.resolveWorkspace ?? resolvePersonalWorkspace;
   const resolveModel = deps?.resolveModel ?? resolveCodingModel;
   const loadSessions = deps?.loadSessions ?? loadPersonalSessions;
-  const loadAllSessions = deps?.loadAllSessions ?? loadAllPersonalSessions;
   const readGitStatus = deps?.readGitStatus ?? readPersonalGitStatus;
   const prepareUsage: NonNullable<PersonalCodingDeps["prepareUsage"]> =
     deps?.prepareUsage ?? ((input) => openCodeUsage.preparePersonal(input));
@@ -182,9 +169,8 @@ export function createPersonalCoding(
     rawOptions?: z.input<typeof personalCodingViewInput>,
   ) {
     const options = personalCodingViewInput.parse(rawOptions ?? {});
-    const space: PersonalCodingSpace = options.space ?? "ide";
     const target = await resolveWorkspace(database, workspaceID, userID);
-    return { options, space, target };
+    return { options, target };
   }
 
   async function resolveConnectedSession(
@@ -218,12 +204,11 @@ export function createPersonalCoding(
     rawOptions?: z.input<typeof personalCodingViewInput>,
     forceSync = false,
   ): Promise<PersonalCodingView> {
-    const { options, space, target } = await loadViewScope(userID, workspaceID, rawOptions);
-    const sessions = await loadSessions(database, workspaceID, space);
+    const { options, target } = await loadViewScope(userID, workspaceID, rawOptions);
+    const sessions = await loadSessions(database, workspaceID);
     const activeRow = pickSession(sessions, options.sessionId);
     const base = {
       workspaceID,
-      space,
       sessionId: activeRow?.id ?? null,
       sessionTitle: activeRow?.title || "",
       sessions: mapSessionSummaries(sessions),
@@ -268,12 +253,11 @@ export function createPersonalCoding(
     userID: string,
     workspaceID: string,
     projectID: string,
-    space: PersonalCodingSpace,
     sessionId?: string,
     forceSync = false,
   ) {
     await notifyPersonalCoding(database, projectID, workspaceID, userID);
-    return readView(userID, workspaceID, { space, ...(sessionId ? { sessionId } : {}) }, forceSync);
+    return readView(userID, workspaceID, sessionId ? { sessionId } : {}, forceSync);
   }
 
   async function ensureSessionReady(
@@ -325,7 +309,6 @@ export function createPersonalCoding(
       | { kind: "reply"; input: z.infer<typeof personalCodingFormReplyInput> }
       | { kind: "cancel"; input: z.infer<typeof personalCodingFormCancelInput> },
   ): Promise<PersonalCodingView> {
-    const space: PersonalCodingSpace = action.input.space ?? "ide";
     const target = await resolveWorkspace(database, workspaceID, userID);
     if (!isReady(target, true))
       throw new CommandError(
@@ -335,7 +318,7 @@ export function createPersonalCoding(
           : "Workspace must be awake to dismiss this question.",
       );
     const session = pickSession(
-      await loadSessions(database, workspaceID, space),
+      await loadSessions(database, workspaceID),
       action.input.sessionId,
       true,
     );
@@ -370,7 +353,7 @@ export function createPersonalCoding(
       projectID: target.projectID,
       userID,
     });
-    return notifyAndRead(userID, workspaceID, target.projectID, space, session.id);
+    return notifyAndRead(userID, workspaceID, target.projectID, session.id);
   }
 
   const sendOpenCodePrompt = (
@@ -424,7 +407,7 @@ export function createPersonalCoding(
   return {
     async listSessions(userID: string, workspaceID: string) {
       await resolveWorkspace(database, workspaceID, userID);
-      return mapSessionSummaries(await loadAllSessions(database, workspaceID));
+      return mapSessionSummaries(await loadSessions(database, workspaceID));
     },
 
     view: (
@@ -439,13 +422,12 @@ export function createPersonalCoding(
       raw: z.input<typeof personalCodingPromptInput>,
     ): Promise<PersonalCodingView> {
       const input = personalCodingPromptInput.parse(raw);
-      const space: PersonalCodingSpace = input.space ?? "ide";
       const target = await resolveWorkspace(database, workspaceID, userID);
       if (!isReady(target, true))
         throw new CommandError("unavailable", "Workspace is waking up — please retry in a moment.");
       const [resolvedModel, sessions] = await Promise.all([
         resolveModel(database, modelSettings, target.projectID, userID),
-        loadSessions(database, workspaceID, space),
+        loadSessions(database, workspaceID),
       ]);
       const existing = pickSession(sessions, input.sessionId);
       const rowID = existing?.id ?? crypto.randomUUID();
@@ -463,14 +445,14 @@ export function createPersonalCoding(
             );
           },
         );
-        return readView(userID, workspaceID, { space, sessionId: rowID }, true);
+        return readView(userID, workspaceID, { sessionId: rowID }, true);
       }
 
       const prevCached = existing ? await loadSessionCachedMessages(database, existing) : [];
       await ensureSessionReady(client, {
         hasExistingSession: Boolean(existing?.opencodeSessionId),
         sessionID,
-        title: existing?.title || `Kabiro ${space}`,
+        title: existing?.title || "Kabiro IDE",
         modelId: resolvedModel.modelId,
         mode: input.mode,
       });
@@ -492,7 +474,6 @@ export function createPersonalCoding(
         existing: Boolean(existing),
         rowID,
         workspaceID,
-        space,
         title,
         attemptID: target.attemptID,
         sessionID,
@@ -534,13 +515,11 @@ export function createPersonalCoding(
       return buildReadyView(
         {
           workspaceID,
-          space,
           sessionId: rowID,
           sessionTitle: title,
           sessions: [
             {
               id: rowID,
-              space,
               title: title || "New session",
               state: "working",
               updatedAt: new Date(nowMS).toISOString(),
@@ -584,11 +563,8 @@ export function createPersonalCoding(
       workspaceID: string,
       rawOptions?: z.input<typeof personalCodingViewInput>,
     ): Promise<PersonalCodingView> {
-      const { options, space, target } = await loadViewScope(userID, workspaceID, rawOptions);
-      const session = pickSession(
-        await loadSessions(database, workspaceID, space),
-        options.sessionId,
-      );
+      const { options, target } = await loadViewScope(userID, workspaceID, rawOptions);
+      const session = pickSession(await loadSessions(database, workspaceID), options.sessionId);
       if (session) {
         stream.stopWatcher(session.id);
         if (isReady(target, false)) {
@@ -613,13 +589,10 @@ export function createPersonalCoding(
             .update(workspaceCodingSession)
             .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
             .where(eq(workspaceCodingSession.id, session.id));
-          return notifyAndRead(userID, workspaceID, target.projectID, space, session.id);
+          return notifyAndRead(userID, workspaceID, target.projectID, session.id);
         }
       }
-      return readView(userID, workspaceID, {
-        space,
-        ...(session?.id ? { sessionId: session.id } : {}),
-      });
+      return readView(userID, workspaceID, session?.id ? { sessionId: session.id } : {});
     },
 
     async reset(
@@ -627,19 +600,18 @@ export function createPersonalCoding(
       workspaceID: string,
       rawOptions?: z.input<typeof personalCodingViewInput>,
     ): Promise<PersonalCodingView> {
-      const { space, target } = await loadViewScope(userID, workspaceID, rawOptions);
+      const { target } = await loadViewScope(userID, workspaceID, rawOptions);
       const newRowID = crypto.randomUUID();
       await database.db.insert(workspaceCodingSession).values({
         id: newRowID,
         workspaceId: workspaceID,
-        space,
         title: "",
         runtimeAttemptId: target.attemptID ?? null,
         opencodeSessionId: newSessionID(),
         state: "idle",
         cachedMessages: [],
       });
-      return notifyAndRead(userID, workspaceID, target.projectID, space, newRowID);
+      return notifyAndRead(userID, workspaceID, target.projectID, newRowID);
     },
 
     async undoLast(
@@ -647,13 +619,10 @@ export function createPersonalCoding(
       workspaceID: string,
       rawOptions?: z.input<typeof personalCodingViewInput>,
     ): Promise<PersonalCodingView> {
-      const { options, space, target } = await loadViewScope(userID, workspaceID, rawOptions);
+      const { options, target } = await loadViewScope(userID, workspaceID, rawOptions);
       if (!isReady(target, false))
         throw new CommandError("unavailable", "Workspace must be awake to undo the last turn.");
-      const session = pickSession(
-        await loadSessions(database, workspaceID, space),
-        options.sessionId,
-      );
+      const session = pickSession(await loadSessions(database, workspaceID), options.sessionId);
       if (!session?.lastCheckpointTree)
         throw new CommandError("conflict", "No previous turn checkpoint is available to undo.");
       const client = clientFor(target.attemptID);
@@ -667,7 +636,7 @@ export function createPersonalCoding(
         .update(workspaceCodingSession)
         .set({ lastCheckpointTree: null, updatedAt: query`now()` })
         .where(eq(workspaceCodingSession.id, session.id));
-      return notifyAndRead(userID, workspaceID, target.projectID, space, session.id, true);
+      return notifyAndRead(userID, workspaceID, target.projectID, session.id, true);
     },
 
     async diffFile(userID: string, workspaceID: string, path: string) {
@@ -681,7 +650,7 @@ export function createPersonalCoding(
       path?: string,
       rawOptions?: z.input<typeof personalCodingViewInput>,
     ): Promise<PersonalCodingView> {
-      const { options, space, target } = await loadViewScope(userID, workspaceID, rawOptions);
+      const { options, target } = await loadViewScope(userID, workspaceID, rawOptions);
       const status = await readGitStatus(git, workspaceID, userID);
       const matched = path ? (status?.files.filter((i) => i.path === path) ?? []) : [];
       const items = path
@@ -706,7 +675,7 @@ export function createPersonalCoding(
           skipEnrich: true,
           ...(status?.head ? { expectedHead: status.head } : {}),
         });
-      return notifyAndRead(userID, workspaceID, target.projectID, space, options.sessionId);
+      return notifyAndRead(userID, workspaceID, target.projectID, options.sessionId);
     },
 
     async shipToReview(
@@ -722,7 +691,6 @@ export function createPersonalCoding(
         userID,
         workspaceID,
         projectID: target.projectID,
-        space: input.space ?? "ide",
         requestedTitle: input.title,
       });
     },

@@ -411,7 +411,6 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
                     data: [
                       ws,
                       {
-                        space: props.c.space(),
                         sessionId: form().sessionId,
                         formID: form().id,
                         answer,
@@ -426,7 +425,6 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
                     data: [
                       ws,
                       {
-                        space: props.c.space(),
                         sessionId: form().sessionId,
                         formID: form().id,
                         ...(message ? { message } : {}),

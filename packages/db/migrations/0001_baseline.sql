@@ -861,7 +861,6 @@ CREATE TABLE "kabiro"."verification" (
 CREATE TABLE "kabiro"."workspace_coding_session" (
 	"id" uuid PRIMARY KEY,
 	"workspace_id" uuid NOT NULL,
-	"space" text DEFAULT 'ide' NOT NULL,
 	"title" text DEFAULT '' NOT NULL,
 	"runtime_attempt_id" uuid,
 	"opencode_session_id" text NOT NULL,
@@ -989,7 +988,7 @@ CREATE INDEX "usage_operation_user_time_idx" ON "kabiro"."usage_operation" ("use
 CREATE INDEX "usage_operation_created_at_idx" ON "kabiro"."usage_operation" ("created_at");
 CREATE INDEX "user_ssh_key_user_created_idx" ON "kabiro"."user_ssh_key" ("user_id","created_at");
 CREATE UNIQUE INDEX "verification_one_active_per_change" ON "kabiro"."verification" ("change_id") WHERE "state" = ANY (ARRAY['pending'::text, 'runner-starting'::text, 'running'::text]);
-CREATE INDEX "workspace_coding_session_workspace_space_idx" ON "kabiro"."workspace_coding_session" ("workspace_id","space","updated_at");
+CREATE INDEX "workspace_coding_session_workspace_idx" ON "kabiro"."workspace_coding_session" ("workspace_id","updated_at");
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_ticket_id_ticket_id_fkey" FOREIGN KEY ("ticket_id") REFERENCES "kabiro"."ticket"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."agent_turn" ADD CONSTRAINT "agent_turn_conversation_id_ticket_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE CASCADE;
@@ -1128,5 +1127,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'fd272ddd925aa0cee9b75a8a5c6d1ca8f25417692ff05bf6609922d2366ee90e');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'b170167e0a9e21ac86d7a96539fc6ccf8c96b6f17523e2a5c4eb23965b580fc9');
 COMMIT;

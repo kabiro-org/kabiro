@@ -61,7 +61,6 @@ export const workspaceCodingSession = kabiroSchema.table(
     workspaceId: uuid("workspace_id")
       .notNull()
       .references(() => developmentWorkspace.id, { onDelete: "cascade" }),
-    space: text("space").$type<"ide" | "system" | "agents">().default("ide").notNull(),
     title: text("title").default("").notNull(),
     runtimeAttemptId: uuid("runtime_attempt_id"),
     opencodeSessionId: text("opencode_session_id").notNull(),
@@ -80,7 +79,7 @@ export const workspaceCodingSession = kabiroSchema.table(
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    index("workspace_coding_session_workspace_space_idx").on(t.workspaceId, t.space, t.updatedAt),
+    index("workspace_coding_session_workspace_idx").on(t.workspaceId, t.updatedAt),
     foreignKey({
       columns: [t.runtimeAttemptId],
       foreignColumns: [runtimeAttempt.id],

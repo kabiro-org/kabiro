@@ -1,20 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resizable";
 import { createMemo, createSignal, Show } from "solid-js";
-import type {
-  PersonalCodingSessionSummary,
-  PersonalCodingSpace,
-} from "../../coding/workspace/contracts";
+import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import { t } from "../i18n/client";
 import { Icon, type IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
-import {
-  type ChatTarget,
-  MIN_SPLIT_PANE_PX,
-  type SplitPaneSlot,
-  spaceLabelFor,
-} from "./desktop-space-state";
+import { type ChatTarget, MIN_SPLIT_PANE_PX, type SplitPaneSlot } from "./desktop-space-state";
 import { writeDockDragPayload } from "./top-dock";
 
 export interface WindowHeaderProps {
@@ -178,8 +170,6 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
   );
 }
 
-export { spaceLabelFor };
-
 export type CodingComposerMode = "build" | "plan";
 export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>
   mode === "build" ? "plan" : "build";
@@ -188,16 +178,15 @@ export const isCodingModeShortcut = (
 ): boolean => e.key === "Tab" && e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
 
 export interface CodingSwitcherSessions {
-  readonly sessionsFor: (space: PersonalCodingSpace) => readonly PersonalCodingSessionSummary[];
+  readonly sessions: () => readonly PersonalCodingSessionSummary[];
   readonly activeSessionId: () => string | null | undefined;
   readonly canCreateSession: () => boolean;
-  readonly onSelectSession: (space: PersonalCodingSpace, sessionId: string) => void;
-  readonly onNewSession: (space: PersonalCodingSpace) => void;
+  readonly onSelectSession: (sessionId: string) => void;
+  readonly onNewSession: () => void;
 }
 
 export interface FlatCodingThreadEntry {
   readonly id: string;
-  readonly space: PersonalCodingSpace;
   readonly sessionId?: string | undefined;
   readonly title: string;
   readonly spaceLabel: string;
@@ -207,13 +196,10 @@ export interface FlatCodingThreadEntry {
 }
 
 export interface FlatCodingThreadsInput {
-  readonly spaces: readonly {
-    readonly space: PersonalCodingSpace;
-    readonly label: string;
-    readonly keywords: string;
-    readonly sessions: readonly PersonalCodingSessionSummary[];
-  }[];
-  readonly activeSpace: PersonalCodingSpace | undefined;
+  readonly label: string;
+  readonly keywords: string;
+  readonly sessions: readonly PersonalCodingSessionSummary[];
+  readonly active: boolean;
   readonly activeSessionId: string | null | undefined;
   readonly query: string;
 }
@@ -229,34 +215,29 @@ export const matchesSwitcherText = (
 export function resolveFlatCodingThreads(input: FlatCodingThreadsInput): FlatCodingThreadEntry[] {
   const needle = input.query.trim().toLowerCase();
   const entries: FlatCodingThreadEntry[] = [];
-  for (const s of input.spaces) {
-    const activeSpace = input.activeSpace === s.space;
-    if (s.sessions.length > 0) {
-      s.sessions.forEach((sess, i) => {
-        if (!matchesSwitcherText(needle, sess.title, s.label, s.keywords)) return;
-        entries.push({
-          id: `${s.space}:${sess.id}`,
-          space: s.space,
-          sessionId: sess.id,
-          title: sess.title,
-          spaceLabel: s.label,
-          state: sess.state,
-          active:
-            activeSpace && (input.activeSessionId ? sess.id === input.activeSessionId : i === 0),
-          updatedAt: sess.updatedAt,
-        });
-      });
-    } else if (activeSpace || (needle && matchesSwitcherText(needle, s.label, s.keywords))) {
+  if (input.sessions.length > 0) {
+    input.sessions.forEach((sess, i) => {
+      if (!matchesSwitcherText(needle, sess.title, input.label, input.keywords)) return;
       entries.push({
-        id: `${s.space}:default`,
-        space: s.space,
-        title: s.label,
-        spaceLabel: s.label,
-        state: "idle",
-        active: activeSpace,
-        updatedAt: "",
+        id: `ide:${sess.id}`,
+        sessionId: sess.id,
+        title: sess.title,
+        spaceLabel: input.label,
+        state: sess.state,
+        active:
+          input.active && (input.activeSessionId ? sess.id === input.activeSessionId : i === 0),
+        updatedAt: sess.updatedAt,
       });
-    }
+    });
+  } else if (input.active || (needle && matchesSwitcherText(needle, input.label, input.keywords))) {
+    entries.push({
+      id: "ide:default",
+      title: input.label,
+      spaceLabel: input.label,
+      state: "idle",
+      active: input.active,
+      updatedAt: "",
+    });
   }
   return entries.sort(
     (a, b) =>
@@ -282,11 +263,8 @@ export interface ChatHeaderIdentity {
   readonly subtitleMono?: boolean | undefined;
 }
 
-function resolveCodingHeaderIdentity(
-  space: PersonalCodingSpace,
-  input: ChatHeaderIdentityInput,
-): ChatHeaderIdentity {
-  const spaceLabel = spaceLabelFor(space);
+function resolveCodingHeaderIdentity(input: ChatHeaderIdentityInput): ChatHeaderIdentity {
+  const spaceLabel = t("desktop.ide");
   const raw = input.sessionTitle?.trim();
   const title = raw && raw.toLowerCase() !== spaceLabel.toLowerCase() ? raw : undefined;
   const branch = input.branch?.trim() || undefined;
@@ -311,7 +289,7 @@ function resolveCodingHeaderIdentity(
 export function resolveChatHeaderIdentity(input: ChatHeaderIdentityInput): ChatHeaderIdentity {
   if (input.target.kind === "orchestrator")
     return { icon: "agent", title: t("desktop.orchestrator") };
-  if (input.target.kind === "coding") return resolveCodingHeaderIdentity(input.target.space, input);
+  if (input.target.kind === "coding") return resolveCodingHeaderIdentity(input);
   const roleTitle = t(
     input.ticketImplementationSelected ? "desktop.codingAgent" : "desktop.ticketChat",
   );

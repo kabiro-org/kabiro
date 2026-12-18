@@ -1,8 +1,5 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-import type {
-  PersonalCodingSessionSummary,
-  PersonalCodingSpace,
-} from "../../coding/workspace/contracts";
+import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { listPersonalCodingSessions } from "../../platform/server-functions/coding";
 import { t } from "../i18n/client";
@@ -16,9 +13,9 @@ import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
 import { changeStatusLabel } from "./chat-primitives";
 import {
+  type ChatTarget,
   desktopSpaceLabel,
   isRunningProjectChange,
-  spaceLabelFor,
   useDesktopWorkspace,
 } from "./desktop-space-state";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
@@ -237,10 +234,7 @@ function ChatPanelHeader(props: {
         ? signals.detail()?.ticket
         : board.ticketIndex().byID.get(id);
   };
-  const activeCodingSpace = () => {
-    const cur = target();
-    return cur.kind === "coding" ? cur.space : undefined;
-  };
+  const isCodingTarget = () => target().kind === "coding";
   const isTicketOnStage = () =>
     Boolean(
       threadTicketID() &&
@@ -257,9 +251,8 @@ function ChatPanelHeader(props: {
       ? isTicketOnStage()
       : cur.kind === "coding" && windowState.hasPane("ide");
   };
-  const targetRef = (
-    tgt: { kind: "ticket"; ticketID: string } | { kind: "coding"; space: PersonalCodingSpace },
-  ) => (tgt.kind === "ticket" ? ticketReference(tgt.ticketID) : spaceLabelFor(tgt.space));
+  const targetRef = (tgt: Exclude<ChatTarget, { readonly kind: "orchestrator" }>) =>
+    tgt.kind === "ticket" ? ticketReference(tgt.ticketID) : t("desktop.ide");
   const backLabel = () => {
     const cross = signals.crossProjectReturn();
     if (signals.chatHistory().length === 0 && cross)
@@ -304,12 +297,12 @@ function ChatPanelHeader(props: {
   };
   const titleContent = () => {
     const [cur, c] = [target(), props.codingControls];
-    const v = cur.kind === "coding" && c && c.space() === cur.space ? c.view() : undefined;
+    const v = cur.kind === "coding" && c ? c.view() : undefined;
     const sessionTitle =
       cur.kind === "coding"
         ? v?.sessionTitle?.trim() ||
           (v?.sessionId ? v.sessions.find((s) => s.id === v.sessionId)?.title.trim() : "") ||
-          props.codingSessions.sessionsFor(cur.space)[0]?.title.trim() ||
+          props.codingSessions.sessions()[0]?.title.trim() ||
           undefined
         : undefined;
     const id = resolveChatHeaderIdentity({
@@ -375,8 +368,7 @@ function ChatPanelHeader(props: {
           .needsYouItems()
           .find((i) => i.ticketId === threadTicketID() && i.target === "review")
       : undefined;
-  const canNewCoding = () =>
-    Boolean(activeCodingSpace() && props.codingSessions.canCreateSession());
+  const canNewCoding = () => isCodingTarget() && props.codingSessions.canCreateSession();
   const sidebarExpanded = () => props.showExpandedSidebar && props.sidebarOpen;
 
   return (
@@ -495,15 +487,13 @@ function ChatPanelHeader(props: {
         </>
       }
       actions={
-        <Show when={canNewCoding() ? activeCodingSpace() : undefined}>
-          {(space) => (
-            <HeaderIconBtn
-              icon="plus"
-              class="chat-header-new-session rounded-pill text-ink-muted hover:text-ink"
-              label={t("desktop.workspaceNewSession")}
-              onClick={() => props.codingSessions.onNewSession(space())}
-            />
-          )}
+        <Show when={canNewCoding()}>
+          <HeaderIconBtn
+            icon="plus"
+            class="chat-header-new-session rounded-pill text-ink-muted hover:text-ink"
+            label={t("desktop.workspaceNewSession")}
+            onClick={() => props.codingSessions.onNewSession()}
+          />
         </Show>
       }
       windowControls={
@@ -565,14 +555,9 @@ export function AssistantPanel(props: {
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [sidebarOpen, setSidebarOpen] = createSignal(true);
   const threadTicketID = () => signals.assistantTicketID();
-  const codingSpace = () => {
-    const cur = signals.chatTarget();
-    return cur.kind === "coding" ? cur.space : undefined;
-  };
-  const showPersonalCoding = () => Boolean(codingSpace() && permissions.canDevelopProject());
-  const coding = createPersonalCodingController(desktop, () =>
-    showPersonalCoding() ? codingSpace() : undefined,
-  );
+  const isCodingTarget = () => signals.chatTarget().kind === "coding";
+  const showPersonalCoding = () => isCodingTarget() && permissions.canDevelopProject();
+  const coding = createPersonalCodingController(desktop, showPersonalCoding);
   const allSessionsQuery = createLiveQuery<
     PersonalCodingSessionSummary[],
     { projectID: string; workspaceID: string }
@@ -594,12 +579,6 @@ export function AssistantPanel(props: {
     fallbackError: "",
   });
 
-  const preloadedBySpace = createMemo(() => {
-    const grouped: Partial<Record<PersonalCodingSpace, PersonalCodingSessionSummary[]>> = {};
-    for (const s of allSessionsQuery.data() ?? [])
-      grouped[s.space] = [...(grouped[s.space] ?? []), s];
-    return grouped;
-  });
   const runningCoding = createMemo<PersonalCodingSessionSummary[]>(() => {
     const merged = new Map<string, PersonalCodingSessionSummary>();
     for (const s of allSessionsQuery.data() ?? []) merged.set(s.id, s);
@@ -607,27 +586,22 @@ export function AssistantPanel(props: {
     return [...merged.values()].filter((s) => s.state === "working");
   });
   const showExpandedSidebar = () => !props.split && !windowState.narrowViewport();
-  const activateCodingSpace = (space: PersonalCodingSpace) => {
-    if (codingSpace() !== space)
-      void spaceActions.selectChatTarget(
-        { kind: "coding", space },
-        { openDock: !showExpandedSidebar() },
-      );
+  const activateCoding = () => {
+    if (!isCodingTarget())
+      void spaceActions.selectChatTarget({ kind: "coding" }, { openDock: !showExpandedSidebar() });
   };
   const codingSessions: CodingSwitcherSessions = {
-    sessionsFor: (space) =>
-      showPersonalCoding() && coding.space() === space
-        ? (coding.view()?.sessions ?? [])
-        : (preloadedBySpace()[space] ?? []),
+    sessions: () =>
+      showPersonalCoding() ? (coding.view()?.sessions ?? []) : (allSessionsQuery.data() ?? []),
     activeSessionId: () => (showPersonalCoding() ? coding.view()?.sessionId : undefined),
     canCreateSession: () => Boolean(coding.workspaceReady() || derived.personalWorkspaceID()),
-    onSelectSession: (space, sessionId) => {
-      coding.selectSession(space, sessionId);
-      activateCodingSpace(space);
+    onSelectSession: (sessionId) => {
+      coding.selectSession(sessionId);
+      activateCoding();
     },
-    onNewSession: (space) => {
-      activateCodingSpace(space);
-      void coding.newSession(space);
+    onNewSession: () => {
+      activateCoding();
+      void coding.newSession();
     },
   };
   const activeCoding = () => (showPersonalCoding() ? coding : undefined);

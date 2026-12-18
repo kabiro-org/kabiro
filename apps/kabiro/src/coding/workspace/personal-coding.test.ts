@@ -62,7 +62,6 @@ const makeFormInfo = (overrides: Partial<FormInfo> = {}): FormInfo => ({
 const makeSessionRow = (overrides: Record<string, unknown> = {}) => ({
   id: ROW_ID,
   workspaceId: WORKSPACE_ID,
-  space: "ide" as const,
   title: "Build support agent",
   runtimeAttemptId: ATTEMPT_ID,
   opencodeSessionId: OC_SESSION_ID,
@@ -326,9 +325,8 @@ describe("personal coding controller, forms, steer & ship", () => {
     [personalCodingFormCancelInput, { formID: "f1", message: "x".repeat(401) }, false],
     [personalCodingPromptInput, { text: "Switch", delivery: "steer" }, true],
     [personalCodingPromptInput, { text: "Switch", delivery: "interrupt" }, false],
-    [personalCodingPromptInput, { text: "Edit", space: "ide" }, true],
-    [personalCodingPromptInput, { text: "Edit", space: "system" }, false],
-    [personalCodingPromptInput, { text: "Edit", space: "agents" }, false],
+    [personalCodingPromptInput, { text: "Edit" }, true],
+    [personalCodingPromptInput, { text: "Edit", space: "ide" }, false],
   ] as const)("schema validation %#", (schema, payload, valid) => {
     expect(schema.safeParse(payload).success).toBe(valid);
   });
@@ -367,7 +365,6 @@ describe("personal coding controller, forms, steer & ship", () => {
       },
     });
     const view = await pc.replyForm(USER_ID, WORKSPACE_ID, {
-      space: "ide",
       sessionId: OC_SESSION_ID,
       formID: "form_live",
       answer: { storage: "postgres" },
@@ -377,7 +374,6 @@ describe("personal coding controller, forms, steer & ship", () => {
     expect(view.pendingForm).toBeNull();
 
     await pc.cancelForm(USER_ID, WORKSPACE_ID, {
-      space: "ide",
       formID: "form_live",
       message: "Skip",
     });
@@ -447,7 +443,6 @@ describe("personal coding controller, forms, steer & ship", () => {
         },
       });
       await pc.prompt(USER_ID, WORKSPACE_ID, {
-        space: "ide",
         text: "Update",
         mode: "build",
         ...(delivery ? { delivery } : {}),
@@ -475,7 +470,6 @@ describe("personal coding controller, forms, steer & ship", () => {
   test.each([
     [
       "main",
-      "ide",
       [{ path: "src/index.ts", status: "M" }],
       [{ sha: "a".repeat(40), message: "init" }],
       1,
@@ -484,7 +478,6 @@ describe("personal coding controller, forms, steer & ship", () => {
     ],
     [
       "feature/committed",
-      "ide",
       [],
       [
         { sha: "a".repeat(40), message: "feat" },
@@ -496,7 +489,7 @@ describe("personal coding controller, forms, steer & ship", () => {
     ],
   ] as const)(
     "shipWorkspaceToReview (%s) creates change branch and canonical spec",
-    async (initialBranch, space, files, commits, expectedCommits, expectedBase, expectedCommit) => {
+    async (initialBranch, files, commits, expectedCommits, expectedBase, expectedCommit) => {
       const mutations: string[] = [];
       const persisted: ShippedWorkspaceRecord[] = [];
       let branch: string = initialBranch;
@@ -522,7 +515,6 @@ describe("personal coding controller, forms, steer & ship", () => {
           userID: USER_ID,
           workspaceID: WORKSPACE_ID,
           projectID: PROJECT_ID,
-          space,
           requestedTitle: "Ship update",
         },
         async (record) => {

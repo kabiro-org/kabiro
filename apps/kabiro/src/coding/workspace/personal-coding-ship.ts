@@ -17,16 +17,11 @@ import { requirementDigest } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { CommandError } from "../../shared/command-error";
 import { resolveRepositoryRevision } from "../runtime/api";
-import type { PersonalCodingSpace } from "./contracts";
 import { readPersonalGitStatus } from "./personal-coding-sessions";
 import type { createPersonalGit } from "./personal-git";
 
 type Database = ReturnType<typeof createDatabase>;
 type PersonalGit = ReturnType<typeof createPersonalGit>;
-
-const SPACE_LABEL: Record<PersonalCodingSpace, string> = {
-  ide: "Workspace",
-};
 
 export type ShippedWorkspaceRecord = {
   projectID: string;
@@ -209,7 +204,6 @@ export async function shipWorkspaceToReview(
     userID: string;
     workspaceID: string;
     projectID: string;
-    space: PersonalCodingSpace;
     requestedTitle?: string | undefined;
   },
   persist: (record: ShippedWorkspaceRecord) => Promise<void> = (record) =>
@@ -224,7 +218,7 @@ export async function shipWorkspaceToReview(
     status.branch === "master";
   if (status.files.length === 0 && (onDefaultBranch || (status.commits?.length ?? 0) === 0))
     throw new CommandError("conflict", "There are no workspace changes to ship.");
-  const spaceLabel = SPACE_LABEL[params.space];
+  const spaceLabel = "Workspace";
   const fileSummary =
     status.files
       .slice(0, 2)

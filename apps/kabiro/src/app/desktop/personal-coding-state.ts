@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createStore, untrack } from "solid-js";
-import type { PersonalCodingSpace, PersonalCodingView } from "../../coding/workspace/contracts";
+import type { PersonalCodingView } from "../../coding/workspace/contracts";
 import {
   diffPersonalCodingFile,
   discardPersonalCoding,
@@ -46,29 +46,18 @@ const emptyScopeUi = (): ScopeUi => ({
 const errMsg = (cause: unknown) =>
   plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 
-export function createPersonalCodingController(
-  desktop: DesktopContext,
-  activeSpace: () => PersonalCodingSpace | undefined,
-) {
+export function createPersonalCodingController(desktop: DesktopContext, active: () => boolean) {
   const { signals, permissions, studio } = desktop.core;
   const projectID = () => signals.selectedProjectID();
   const wsID = () => desktop.derived.personalWorkspaceID();
-  const space = (): PersonalCodingSpace => activeSpace() ?? "ide";
-  const scopePair = createMemo(() => `${wsID() ?? ""}:${activeSpace() ?? ""}`);
+  const scopeKey = createMemo(() => `${wsID() ?? ""}:${active() ? "1" : "0"}`);
 
-  const [sessions, setSessions] = createSignal<Partial<Record<PersonalCodingSpace, string>>>(() => {
+  const [selectedSessionID, setSelectedSessionID] = createSignal<string | undefined>(() => {
     wsID();
-    return {};
+    return undefined;
   });
-  const setSession = (s: PersonalCodingSpace, id?: string) =>
-    setSessions((prev) => {
-      const next = { ...prev };
-      if (id) next[s] = id;
-      else delete next[s];
-      return next;
-    });
   const [ui, setUi] = createStore<ScopeUi>(() => {
-    scopePair();
+    scopeKey();
     return emptyScopeUi();
   }, emptyScopeUi());
   const patchUi = (partial: Partial<ScopeUi>) => setUi((s) => void Object.assign(s, partial));
@@ -78,12 +67,12 @@ export function createPersonalCodingController(
   const [freshKey, setFreshKey] = createSignal<string | null>(null);
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
 
-  const draftKey = () => `${wsID() ?? "none"}:${space()}`;
+  const draftKey = () => wsID() ?? "none";
   const draft = () => drafts()[draftKey()] ?? "";
   const setDraft = (v: string) => setDrafts((prev) => ({ ...prev, [draftKey()]: v }));
   const isConfirmed = createMemo(() => {
-    const [ws, s] = [wsID(), activeSpace()];
-    return Boolean(ws && s && freshKey() === `${ws}:${s}`);
+    const ws = wsID();
+    return Boolean(ws && active() && freshKey() === ws);
   });
 
   let [wakeCount, lastWakeProj, lastWokenWs] = [
@@ -91,36 +80,32 @@ export function createPersonalCodingController(
     untrack(projectID),
     undefined as string | undefined,
   ];
-  const viewQuery = createLiveQuery<
-    PersonalCodingView,
-    { workspaceID: string; space: PersonalCodingSpace }
-  >({
+  const viewQuery = createLiveQuery<PersonalCodingView, { workspaceID: string }>({
     scope: () => {
-      const [workspaceID, s] = [wsID(), activeSpace()];
-      return workspaceID && s && permissions.canDevelopProject()
-        ? { workspaceID, space: s }
+      const workspaceID = wsID();
+      return workspaceID && active() && permissions.canDevelopProject()
+        ? { workspaceID }
         : undefined;
     },
-    staleCacheKey: ({ workspaceID, space: s }) => `personal-coding:${workspaceID}:${s}`,
+    staleCacheKey: ({ workspaceID }) => `personal-coding:${workspaceID}`,
     readSource: ({ workspaceID }) => {
       const pid = projectID();
       return pid && workspaceID
         ? { projectId: pid, scope: "personal-coding" as const, resourceId: workspaceID }
         : null;
     },
-    fetch: ({ workspaceID, space: s }, signal) => {
-      const sessionId = untrack(() => sessions()[s]);
+    fetch: ({ workspaceID }, signal) => {
+      const sessionId = untrack(selectedSessionID);
       return getPersonalCodingView({
-        data: [workspaceID, { space: s, ...(sessionId ? { sessionId } : {}) }],
+        data: [workspaceID, sessionId ? { sessionId } : {}],
         ...(signal ? { signal } : {}),
       });
     },
     fallbackError: "",
     formatError: errMsg,
     onSuccess: (next, sc) => {
-      if (next.sessionId && !untrack(() => sessions()[sc.space]))
-        setSession(sc.space, next.sessionId);
-      setFreshKey(`${sc.workspaceID}:${sc.space}`);
+      if (next.sessionId && !untrack(selectedSessionID)) setSelectedSessionID(next.sessionId);
+      setFreshKey(sc.workspaceID);
       patchUi({ actionError: next.lastError ?? "" });
       const pid = untrack(projectID);
       if (pid !== lastWakeProj) [lastWakeProj, wakeCount, lastWokenWs] = [pid, 0, undefined];
@@ -136,14 +121,14 @@ export function createPersonalCodingController(
 
   const view = viewQuery.data;
   const error = () => ui.actionError || viewQuery.error();
-  const sessionOpts = (s = space()) => {
-    const id = sessions()[s];
-    return { space: s, ...(id ? { sessionId: id } : {}) };
+  const sessionOpts = () => {
+    const id = selectedSessionID();
+    return id ? { sessionId: id } : {};
   };
-  const applyView = (ws: string, s: PersonalCodingSpace, next: PersonalCodingView) => {
+  const applyView = (ws: string, next: PersonalCodingView) => {
     viewQuery.mutate(next);
-    if (next.sessionId) setSession(s, next.sessionId);
-    setFreshKey(`${ws}:${s}`);
+    if (next.sessionId) setSelectedSessionID(next.sessionId);
+    setFreshKey(ws);
   };
   async function runTask(
     task: (ws: string) => Promise<void>,
@@ -168,17 +153,15 @@ export function createPersonalCodingController(
     runTask(
       async (ws) => {
         patchUi({ shippedResult: null });
-        const s = space();
         applyView(
           ws,
-          s,
           await sendPersonalCodingPrompt({
             data: [
               ws,
               {
                 text: item.text,
                 mode: item.mode,
-                ...sessionOpts(s),
+                ...sessionOpts(),
                 ...(item.delivery ? { delivery: item.delivery } : {}),
               },
             ],
@@ -196,11 +179,11 @@ export function createPersonalCodingController(
     !view()?.pendingForm &&
     busyAction() === "idle" &&
     (working ? isWorking() : !viewQuery.loading() && !isWorking());
-  const queueKey = () => `${wsID() ?? "none"}:${space()}:${sessions()[space()] ?? "default"}`;
+  const queueKey = () => `${wsID() ?? "none"}:${selectedSessionID() ?? "default"}`;
   const promptQueue = createKeyedPromptQueue<QueuedCodingItem>({
     key: queueKey,
     mode: "one",
-    canDrain: () => Boolean(activeSpace()) && canLive(false) && !ui.queueDrainPaused,
+    canDrain: () => active() && canLive(false) && !ui.queueDrainPaused,
     send: ([next]) => {
       if (!next) return Promise.resolve(true);
       setMode(next.mode);
@@ -230,7 +213,6 @@ export function createPersonalCodingController(
   };
 
   return {
-    space,
     view,
     ui,
     patchUi,
@@ -258,20 +240,19 @@ export function createPersonalCodingController(
     busyAction,
     textareaElement,
     setTextareaElement,
-    selectSession(targetSpace: PersonalCodingSpace, sessionId: string) {
-      setSession(targetSpace, sessionId);
+    selectSession(sessionId: string) {
+      setSelectedSessionID(sessionId);
       patchUi({ actionError: "", queueDrainPaused: false });
       const ws = wsID();
-      if (ws && activeSpace() === targetSpace)
-        void viewQuery.reload({ workspaceID: ws, space: targetSpace });
+      if (ws && active()) void viewQuery.reload({ workspaceID: ws });
     },
-    newSession: (targetSpace: PersonalCodingSpace = space()) =>
+    newSession: () =>
       runTask(
         async (ws) => {
           patchUi({ shippedResult: null, queueDrainPaused: false });
-          const next = await resetPersonalCoding({ data: [ws, { space: targetSpace }] });
-          setSession(targetSpace, next.sessionId ?? undefined);
-          if (activeSpace() === targetSpace) applyView(ws, targetSpace, next);
+          const next = await resetPersonalCoding({ data: [ws, {}] });
+          setSelectedSessionID(next.sessionId ?? undefined);
+          if (active()) applyView(ws, next);
         },
         { clearError: true },
       ),
@@ -317,7 +298,7 @@ export function createPersonalCodingController(
             async (ws) => {
               const title = view()?.sessionTitle;
               const res = await shipPersonalCoding({
-                data: [ws, { space: space(), ...(title ? { title } : {}) }],
+                data: [ws, title ? { title } : {}],
               });
               patchUi({
                 shippedResult: { ticketId: res.ticketId, branch: res.branch },
@@ -329,7 +310,7 @@ export function createPersonalCodingController(
             { busy: "shipping" },
           ),
     submitForm: (run: (ws: string) => Promise<PersonalCodingView>) =>
-      runTask(async (ws) => applyView(ws, space(), await run(ws)), { busy: "replying" }),
+      runTask(async (ws) => applyView(ws, await run(ws)), { busy: "replying" }),
     async submit(event?: Event, forceQueue = false) {
       event?.preventDefault();
       const text = draft().trim();

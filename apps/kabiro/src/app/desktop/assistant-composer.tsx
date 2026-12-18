@@ -364,9 +364,7 @@ export function AssistantComposer(props: {
   codingController?: PersonalCodingController | undefined;
   showExpandedSidebar?: boolean | undefined;
   runningCodingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
-  onOpenCodingSession?:
-    | ((space: PersonalCodingSessionSummary["space"], sessionId: string) => void)
-    | undefined;
+  onOpenCodingSession?: ((sessionId: string) => void) | undefined;
 }) {
   const desktop = useDesktopWorkspace();
   const {
