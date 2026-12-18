@@ -21,14 +21,13 @@ import {
   resolveTransportRequest,
 } from "./http";
 import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols";
+import { RUNTIME_ROUTE_RE } from "./runtime-protocol";
 
 const IPV6_UNAVAILABLE = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "EPROTONOSUPPORT"]);
 const AGENT_VOICE_LIVE_RE =
   /^\/api\/project-agents\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/agents\/([a-z0-9][a-z0-9-]{0,79})\/voice\/live$/;
 const BUILD_BROWSER_RE = /^\/internal\/build-browser\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
 const PREVIEW_VNC_RE = /^\/runtime\/([0-9a-f-]+)\/desktop\/vnc$/;
-const APP_SOCKET_RE =
-  /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/;
 const MCP_RESOURCE_PATHS = new Set([
   "/.well-known/oauth-protected-resource",
   "/.well-known/oauth-protected-resource/api/mcp",
@@ -308,7 +307,7 @@ function createWebSocketUpgradeDispatcher(
     const vnc = pathname.match(PREVIEW_VNC_RE);
     if (vnc) return upgradeVnc(req, vnc[1]);
     if (developerIDEEdge.matches(pathname)) return upgradeEditor(req);
-    const appSocket = pathname.match(APP_SOCKET_RE);
+    const appSocket = pathname.match(RUNTIME_ROUTE_RE);
     return appSocket ? upgradeApp(req, appSocket) : undefined;
   };
 }

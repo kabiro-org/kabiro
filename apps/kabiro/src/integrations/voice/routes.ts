@@ -2,7 +2,6 @@ import { json, readBoundedRequestBody } from "../../platform/server/http";
 
 export type VoiceTranscriptionConfig = {
   readonly url: string;
-  readonly realtimeURL?: string;
   readonly model: string;
   readonly apiKey?: string;
   readonly mode: "cluster" | "external";

@@ -76,7 +76,7 @@ export function commitRegisteredProjectIn<TCreated = Awaited<ReturnType<typeof c
     afterAccessEnqueued?: (db: DbExecutor, projectId: string) => Promise<void>;
     extraInvalidations?: InvalidationEvent[];
   },
-): Promise<{ created: TCreated; skippedAdmins: string[] }> {
+): Promise<{ created: TCreated }> {
   const create =
     options?.createProject ??
     (createProjectIn as (db: DbExecutor, input: CreateProjectInInput) => Promise<TCreated>);

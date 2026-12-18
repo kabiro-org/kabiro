@@ -27,7 +27,7 @@ export interface VoiceInputHandle {
   toggle: () => void;
 }
 
-export interface VoiceInputButtonProps {
+interface VoiceInputButtonProps {
   disabled?: boolean | undefined;
   onTranscript: (text: string) => void;
   onInterim?: ((text: string) => void) | undefined;
@@ -87,9 +87,9 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
           </button>
         </Show>
 
-        <Show when={voice.phase() === "connecting" || voice.phase() === "transcribing"}>
+        <Show when={voice.phase() === "transcribing"}>
           <span class={STATUS_PILL_CLASS} role="status" aria-live="polite">
-            {t(voice.phase() === "connecting" ? "common.connecting" : "voice.transcribing")}
+            {t("voice.transcribing")}
           </span>
         </Show>
 

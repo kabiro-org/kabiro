@@ -37,7 +37,6 @@ export type ServerConfig = {
   readonly fallbackModelConfigured: boolean;
   readonly voiceTranscription?: {
     readonly url: string;
-    readonly realtimeURL?: string;
     readonly model: string;
     readonly apiKey?: string;
     readonly mode: "cluster" | "external";
@@ -49,11 +48,9 @@ export type ServerConfig = {
 function readVoiceTranscription(env: NodeJS.ProcessEnv): ServerConfig["voiceTranscription"] {
   const rawVoiceURL = env["KABIRO_VOICE_TRANSCRIPTION_URL"]?.trim();
   if (!rawVoiceURL) return undefined;
-  const rawRealtimeURL = env["KABIRO_VOICE_REALTIME_URL"]?.trim();
   const apiKey = env["KABIRO_VOICE_TRANSCRIPTION_API_KEY"]?.trim();
   return {
     url: new URL(rawVoiceURL).toString(),
-    ...(rawRealtimeURL ? { realtimeURL: new URL(rawRealtimeURL).toString() } : {}),
     model: env["KABIRO_VOICE_TRANSCRIPTION_MODEL"]?.trim() || "Systran/faster-whisper-base",
     ...(apiKey ? { apiKey } : {}),
     mode: env["KABIRO_VOICE_TRANSCRIPTION_MODE"] === "external" ? "external" : "cluster",

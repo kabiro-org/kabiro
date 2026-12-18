@@ -32,7 +32,7 @@ type VoiceServerStatus = {
   maxSeconds: number;
 };
 
-type VoicePhase = "idle" | "connecting" | "recording" | "transcribing";
+type VoicePhase = "idle" | "recording" | "transcribing";
 type VoiceAudioLevels = readonly [number, number, number, number];
 
 const VOICE_CLAIM_EVENT = "kabiro:voice-claim";
@@ -395,7 +395,7 @@ export function useVoiceDictation(opts: {
   }
 
   function cancel() {
-    if (state.phase !== "recording" && state.phase !== "connecting") return;
+    if (state.phase !== "recording") return;
     cancelled = true;
     speechFinalBuffer = "";
     emitInterim("");
@@ -442,7 +442,7 @@ export function useVoiceDictation(opts: {
   });
 
   createChangeEffect(
-    () => state.phase === "recording" || state.phase === "connecting",
+    () => state.phase === "recording",
     (active) => {
       if (!active || typeof window === "undefined") return;
       const onKeyDown = (e: KeyboardEvent) => {
@@ -477,7 +477,6 @@ export function useVoiceDictation(opts: {
     toggle() {
       if (state.phase === "idle") start();
       else if (state.phase === "recording") finish();
-      else if (state.phase === "connecting") cancel();
     },
   };
 }

@@ -75,6 +75,5 @@ export async function editKnowledge(
   input: typeof knowledgeEditInput._output,
   userID: string,
 ) {
-  knowledgeEditInput.parse(input);
   return database.db.transaction((tx) => editKnowledgeIn(tx, pageID, input, userID));
 }

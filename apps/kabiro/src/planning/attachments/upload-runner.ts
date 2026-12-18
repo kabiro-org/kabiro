@@ -16,7 +16,6 @@ import { plainErrorMessage } from "../../shared/command-error";
 import {
   type AttachmentLimits,
   type AttachmentPrivacy,
-  BUSY_UPLOAD_MESSAGE,
   detectAttachmentFileType,
   endSentence,
   type FileTransfer,
@@ -274,7 +273,7 @@ export async function executeAttachmentUpload(input: {
     finish?.();
     insert("");
     drafts.patchPhase(key, (p) => {
-      const cleaned = p.error === BUSY_UPLOAD_MESSAGE ? "" : p.error;
+      const cleaned = p.error === t("common.attachmentBusyUpload") ? "" : p.error;
       if (p.kind === "uploading") return { kind: "idle", status: p.status, error: cleaned };
       return cleaned !== p.error ? { ...p, error: cleaned ?? "" } : p;
     });

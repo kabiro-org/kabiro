@@ -268,7 +268,6 @@ export function SettingsWorkspace(props: {
         <PANELS.setup
           active={tabActive("setup")}
           projectID={props.project?.id ?? ""}
-          userID={props.userID}
           canManage={canManage()}
         />
       ),

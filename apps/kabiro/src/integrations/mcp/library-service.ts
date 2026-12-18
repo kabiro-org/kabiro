@@ -20,7 +20,6 @@ import {
   type MCPRole,
   type MCPTool,
   mcpChoiceInput,
-  mcpDefinition,
   mcpSaveInput,
   parseLibraryCoverKey,
   resolveMCPChoice,
@@ -169,7 +168,7 @@ export function createMCPLibrary(database: MCPDatabase) {
         const access = await libraryCapabilitiesIn(db, userId, input.projectId);
         if (!canManageLibraryScope(access, input.scope, input.projectId))
           throw new CommandError("forbidden", "Manager access is required for shared MCP entries");
-        const content = mcpDefinition.parse(input.content);
+        const content = input.content;
         await upsertMCPCurrentRevisionIn(db, {
           ...input,
           userId,

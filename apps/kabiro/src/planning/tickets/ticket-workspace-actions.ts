@@ -7,7 +7,6 @@ import type { ReviewActions } from "../../coding/review/panel";
 import {
   effectiveOpenReviewThreads,
   isImplementationBusy,
-  isImplementationPreparing,
   isTerminalChangeState,
   technicalDesignStale,
 } from "./ticket-section-state";
@@ -95,7 +94,6 @@ export function createTicketWorkspaceActions(options: {
       implementationState: p.change?.implementationState,
     });
   const implementationBusy = () => isImplementationBusy(p.change, p.buildInProgress);
-  const implementationPreparing = () => isImplementationPreparing(p.change);
   const canDeliver = () => {
     const revState = p.delivery?.reviewState;
     const reviewOk =
@@ -332,10 +330,8 @@ export function createTicketWorkspaceActions(options: {
     canEditSpecification,
     effectiveStatus,
     implementationBusy,
-    implementationPreparing,
     canDeliver,
     canImplement,
-    implementationDisabled,
     requirementsIncomplete,
     get incompleteReason() {
       return t("tickets.incompleteRequirementsReason");

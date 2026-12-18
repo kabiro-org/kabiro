@@ -5,7 +5,7 @@ import {
   monitoringSave,
   monitoringSourceAvailable,
 } from "#domain/monitoring";
-import { type MCPLibraryView, resolveMCPChoice } from "#domain/skills-and-mcp";
+import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import {
@@ -81,16 +81,6 @@ export function createMonitoringSettingsState(props: {
   const sources = () => mcpSources.data()?.entries ?? [];
   const available = () =>
     sources().filter((entry) => monitoringSourceAvailable(entry, props.project?.id ?? ""));
-  const inherited = () =>
-    available().filter((entry) => {
-      const choice = resolveMCPChoice(
-        mcpSources.data()?.choices ?? [],
-        entry.id,
-        "planning",
-        false,
-      );
-      return choice && choice.state !== "disable";
-    });
   const selectedIds = () => draft()?.input.connectionIds ?? [];
   const draftHere = () => draft()?.projectId === props.project?.id;
   const editable = () => Boolean(inputs.data()?.canManage && !action.busy() && draftHere());
@@ -196,9 +186,7 @@ export function createMonitoringSettingsState(props: {
     error: action.error,
     notice: action.notice,
     available,
-    inherited,
     selectedIds,
-    draftHere,
     editable,
     canSave,
     sourceName: (id: string) =>

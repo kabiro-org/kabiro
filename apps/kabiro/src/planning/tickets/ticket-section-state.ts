@@ -24,13 +24,6 @@ export const isImplementationBusy = (c: TicketWorkspaceProps["change"], busy?: b
   isActiveTurnState(c?.buildTurnState) ||
   c?.implementationState === "starting" ||
   c?.implementationState === "working";
-export const isImplementationPreparing = (c: TicketWorkspaceProps["change"]) =>
-  c?.buildTurnPurpose !== "review" &&
-  c?.buildTurnState !== "running" &&
-  c?.implementationState !== "working" &&
-  (c?.state === "starting" ||
-    c?.buildTurnState === "pending" ||
-    c?.implementationState === "starting");
 export const effectiveOpenReviewThreads = (live?: number, delivery?: number) => live ?? delivery;
 export const technicalDesignStale = (
   tech: Pick<TechnicalDesignRevision, "requirementRevisionId"> | undefined,
@@ -47,9 +40,6 @@ export function ticketLifecycleSnapshot(
     converted: Boolean(ticket.convertedToEpicId),
     cancelled: ticket.state === "cancelled" || c?.state === "cancelled",
     delivered: c?.state === "delivered" || ticket.state === "done",
-    terminalChange: isTerminalChangeState(c?.state),
-    implementationBusy: isImplementationBusy(c, ws.buildInProgress),
-    implementationPreparing: isImplementationPreparing(c),
     correctionActive: isActiveTurnState(ws.delivery?.correctionState),
   } as const;
 }

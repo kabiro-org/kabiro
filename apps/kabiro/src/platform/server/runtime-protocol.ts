@@ -1,7 +1,10 @@
-import { appRequestFailureResponse } from "../../coding/runtime/embedding";
 import { runtimeDocumentRequest } from "../../coding/runtime/demand";
-import { previewBridgeResponse, scopeRuntimeEmbedding } from "../../coding/runtime/embedding";
-import { previewAttachmentFailure } from "../../coding/runtime/embedding";
+import {
+  appRequestFailureResponse,
+  previewAttachmentFailure,
+  previewBridgeResponse,
+  scopeRuntimeEmbedding,
+} from "../../coding/runtime/embedding";
 import { CommandError } from "../../shared/command-error";
 import { runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import type { KabiroApplication } from "./application";
@@ -17,7 +20,7 @@ type RuntimeServices = Pick<
   | "sameRuntimeOrigin"
 >;
 
-const RUNTIME_ROUTE_RE =
+export const RUNTIME_ROUTE_RE =
   /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/;
 
 function appAccessRequired(request: Request, url: URL, kabiroOrigin: string) {

@@ -97,9 +97,7 @@ export function WorkspaceGenerationBanner(props: {
           <button
             type="button"
             class="quiet-button"
-            disabled={
-              props.pending || ["pending", "running"].includes(props.generation?.state ?? "")
-            }
+            disabled={props.pending}
             onClick={props.onGenerate}
           >
             {props.hasPublishedPages

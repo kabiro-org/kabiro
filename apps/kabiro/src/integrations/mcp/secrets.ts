@@ -104,7 +104,7 @@ export async function persistMaterial(
   await ctx.secrets.create(secretKey, {
     commandId: writeId,
     connectionId: id,
-    material: JSON.parse(encoded) as Material,
+    material: value,
   });
   const committed = await ctx.database.db.transaction(async (db) => {
     const [updated] = await db

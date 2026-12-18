@@ -96,7 +96,6 @@ export function mentionEndingAt(text: string, caret: number) {
 
 export const ACCEPTED_ATTACHMENTS = ".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md,.markdown";
 export const ACCEPTED_IMAGES = ".png,.jpg,.jpeg,.webp";
-export const BUSY_UPLOAD_MESSAGE = "A file is still uploading. Add the next file when it finishes.";
 
 export type AttachmentPrivacy = "save" | "autosave" | "send" | "personal" | "create" | "feedback";
 export type AttachmentLimits = { fileBytes: number; messageBytes: number };

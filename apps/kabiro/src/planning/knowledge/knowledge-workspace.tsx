@@ -1,4 +1,4 @@
-import { createSignal, onSettled, Show, untrack } from "solid-js";
+import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -129,7 +129,7 @@ export function KnowledgeWorkspace(props: {
   }
   const retainDraft = (current = untrack(draft)) => draftKey && storeDraft(draftKey, current);
 
-  onSettled(() => () => {
+  onCleanup(() => {
     autosave.cancel();
     retainDraft();
   });

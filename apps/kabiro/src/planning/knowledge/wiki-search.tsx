@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import {
   Dialog,
@@ -50,7 +50,7 @@ export function WikiSearch(props: {
       },
     );
   }
-  onSettled(() => () => clearTimeout(timer));
+  onCleanup(() => clearTimeout(timer));
   const results = () =>
     props.results.filter((result) => props.canDevelop || result.kind === "page");
   const dispatchSearch = (query: string) => {

@@ -33,7 +33,6 @@ export function createAccessController(database: Database) {
     const rows = await database.db
       .select({
         projectID: runtimeAttempt.projectId,
-        isolatedKind: runtimeAttempt.isolatedKind,
         kind: developmentWorkspace.kind,
         ownerID: developmentWorkspace.ownerUserId,
         workspaceID: developmentWorkspace.id,

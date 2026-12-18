@@ -335,7 +335,7 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
           latest.kind === "saving" &&
           latest.baseID === revisionID
         ) {
-          localStorage.removeItem(scopeKey);
+          removeLocalDraft(scopeKey);
           setEditorState({ kind: "viewing" });
         }
         return;

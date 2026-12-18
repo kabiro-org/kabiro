@@ -122,7 +122,6 @@ export function UsageSettings(props: {
   projectID?: string | undefined;
   project?: { id: string; name: string } | undefined;
   systemManager?: boolean | undefined;
-  onSelectProject?: ((project: { id: string; name: string }) => void) | undefined;
 }) {
   const effectiveProjectID = () => props.project?.id ?? props.projectID;
   const [rawScope, setRawScope] = createSignal<"project" | "system">(() =>

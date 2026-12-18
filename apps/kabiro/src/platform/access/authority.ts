@@ -189,7 +189,7 @@ export async function commitProjectRegistrationIn<TCreated>(
     afterAccessEnqueued?: (db: DbExecutor, projectId: string) => Promise<void>;
     extraInvalidations?: InvalidationEvent[];
   },
-): Promise<{ created: TCreated; skippedAdmins: string[] }> {
+): Promise<{ created: TCreated }> {
   const created = await options.createProject();
   await db.insert(projectMembership).values({
     projectId: input.id,
@@ -204,5 +204,5 @@ export async function commitProjectRegistrationIn<TCreated>(
     ...(options.extraInvalidations ?? []),
     { projectId: input.id, scope: "lifecycle" },
   ]);
-  return { created, skippedAdmins: [] };
+  return { created };
 }

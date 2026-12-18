@@ -399,7 +399,6 @@ export function SetupReadiness(props: {
 export function ProjectSetupSettings(props: {
   active?: boolean | undefined;
   projectID: string;
-  userID: string;
   canManage: boolean;
 }) {
   return (
