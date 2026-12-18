@@ -19,7 +19,6 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
     // Responsibility assignment writes a responsibility inbox item
     const attn = await svc.responsibility(o.userID, o.ticketID, {
       commandId: crypto.randomUUID(),
-      expectedVersion: 1,
       responsibleId: colleague,
     });
     expect(attn.responsibleId).toBe(colleague);
@@ -37,7 +36,6 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
     // Receipts toggle read / unread / archive on activity items
     await svc.setState(colleague, {
       itemId: `responsibility:${o.ticketID}`,
-      eventId: respItem?.eventId ?? "",
       action: "read",
     });
     expect((await svc.list(colleague)).items.find((i) => i.id === respItem?.id)?.unread).toBe(
@@ -45,7 +43,6 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
     );
     await svc.setState(colleague, {
       itemId: `responsibility:${o.ticketID}`,
-      eventId: respItem?.eventId ?? "",
       action: "archive",
     });
     expect((await svc.list(colleague)).items.find((i) => i.id === respItem?.id)?.archived).toBe(
@@ -90,7 +87,6 @@ test("write-time inbox_item tracks responsibility, mentions, questions, receipts
     await expect(
       svc.setState(o.userID, {
         itemId: `question:${question.id}`,
-        eventId: question.id,
         action: "archive",
       }),
     ).rejects.toThrow("Resolve this request in its source");

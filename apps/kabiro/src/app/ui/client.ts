@@ -32,7 +32,10 @@ export const mergePartClass = <State>(
     ? (state) => joinClass(base, (extra as (s: State) => unknown)(state))
     : joinClass(base, extra);
 
-export function createClipboardFeedback(scope: () => unknown) {
+export function createClipboardFeedback(
+  scope: () => unknown,
+  onState?: (next: FeedbackState) => void,
+) {
   let request = 0;
   let busy = false;
   let disposed = false;
@@ -42,6 +45,10 @@ export function createClipboardFeedback(scope: () => unknown) {
     scope();
     return "idle" as const;
   });
+  const publish = (next: FeedbackState) => {
+    setState(next);
+    onState?.(next);
+  };
   onCleanup(() => {
     disposed = true;
     request += 1;
@@ -61,16 +68,16 @@ export function createClipboardFeedback(scope: () => unknown) {
       const active = () => !disposed && request === current && untrack(scope) === identity;
       busy = true;
       clearTimeout(timer);
-      setState("pending");
+      publish("pending");
       try {
         await navigator.clipboard.writeText(text);
         if (!active()) return;
-        setState("success");
+        publish("success");
         timer = setTimeout(() => {
-          if (active()) setState("idle");
+          if (active()) publish("idle");
         }, feedbackAcknowledgementMs);
       } catch {
-        if (active()) setState("error");
+        if (active()) publish("error");
       } finally {
         if (request === current) busy = false;
       }

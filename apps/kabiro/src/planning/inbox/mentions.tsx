@@ -4,7 +4,6 @@ import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { getAttentionPeople } from "../../platform/server-functions/planning";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
-import { observeFloatingPosition } from "../editor/document-editor-popovers";
 import type { AttentionPerson } from "./contracts";
 
 function handleMentionBackspace(event: KeyboardEvent): boolean {
@@ -77,12 +76,9 @@ export function MentionSupport(props: {
 
   function attachLayer() {
     if (detachLayer) return;
-    const stopPos = observeFloatingPosition({
-      targets: [],
-      scrollTargets: [window],
-      captureScroll: true,
-      place: positionPopup,
-    });
+    const ac = new AbortController();
+    window.addEventListener("resize", positionPopup, { signal: ac.signal });
+    window.addEventListener("scroll", positionPopup, { capture: true, signal: ac.signal });
     let unbind: (() => void) | undefined;
     let disposed = false;
     queueMicrotask(() => {
@@ -91,7 +87,7 @@ export function MentionSupport(props: {
     });
     detachLayer = () => {
       disposed = true;
-      stopPos();
+      ac.abort();
       unbind?.();
     };
   }
@@ -223,7 +219,7 @@ export function MentionSupport(props: {
             </p>
           </Show>
           <div role="listbox" aria-label={t("knowledge.inboxMentionMember")} id={listID}>
-            <For each={options()}>
+            <For each={options()} keyed={(p) => p.id}>
               {(person, index) => (
                 <button
                   type="button"
@@ -232,11 +228,11 @@ export function MentionSupport(props: {
                   aria-selected={selected() === index() ? "true" : "false"}
                   id={`${listID}-${index()}`}
                   onPointerDown={(e) => e.preventDefault()}
-                  onClick={() => choose(person)}
+                  onClick={() => choose(person())}
                 >
-                  <span>{person.name}</span>
+                  <span>{person().name}</span>
                   <small class="text-ink-muted text-[0.75rem]">
-                    {person.develop
+                    {person().develop
                       ? t("common.roleDeveloper")
                       : t("knowledge.inboxRoleContributor")}
                   </small>

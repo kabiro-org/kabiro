@@ -189,7 +189,6 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
                     props.ticketID,
                     {
                       commandId: crypto.randomUUID(),
-                      expectedVersion: current().version,
                       responsibleId,
                     },
                   ],

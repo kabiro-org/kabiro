@@ -362,6 +362,7 @@ export function createDocumentEditor(input: {
       editor.view.dom.setAttribute("data-empty", String(editor.isEmpty));
       publishedValue = editor.getMarkdown();
       input.onInput(publishedValue, editor.view.dom);
+      markTableScroll();
       notifyBlock();
     },
     onSelectionUpdate: () => {
@@ -385,8 +386,6 @@ export function createDocumentEditor(input: {
       w.setAttribute("aria-label", t("tickets.blockTable"));
     }
   };
-  const tableObserver = new MutationObserver(markTableScroll);
-  tableObserver.observe(input.host, { childList: true, subtree: true });
   markTableScroll();
 
   function notifyBlock() {
@@ -492,6 +491,7 @@ export function createDocumentEditor(input: {
         editor.view.dispatch(tr.setMeta("addToHistory", false).setMeta("preventUpdate", true));
       }
       editor.view.dom.setAttribute("data-empty", String(editor.isEmpty));
+      markTableScroll();
     },
     editable: (value) => {
       editor.setEditable(value, false);
@@ -555,7 +555,6 @@ export function createDocumentEditor(input: {
       disposed = true;
       selectingWithPointer = false;
       togglePointerListeners(false);
-      tableObserver.disconnect();
       editor.destroy();
     },
   };

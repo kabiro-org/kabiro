@@ -61,7 +61,6 @@ export type TicketAttention = {
 export const responsibilityInput = z
   .object({
     commandId: z.uuid(),
-    expectedVersion: z.number().int().positive(),
     responsibleId: z.uuid().nullable(),
   })
   .strict();
@@ -69,7 +68,6 @@ export const responsibilityInput = z
 export const inboxStateInput = z
   .object({
     itemId: z.string().min(1).max(200),
-    eventId: z.string().min(1).max(200),
     action: z.enum(["read", "unread", "archive"]),
   })
   .strict();

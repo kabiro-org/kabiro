@@ -1,7 +1,6 @@
-import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { createMemo, onSettled, Show } from "solid-js";
 import { documentationLanguage } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { createClipboardFeedback, setCopyButtonState } from "../../app/ui/client";
 import { markdownHTML } from "./markdown";
 
@@ -21,18 +20,12 @@ export function MarkdownReader(props: {
   const rendered = createMemo(
     () => props.html ?? markdownHTML(props.value, true, [], props.wikiPages),
   );
-  const clipboard = createClipboardFeedback(scope);
-  const [copyButton, setCopyButton] = createSignal<HTMLButtonElement>();
-  createChangeEffect(
-    () => ({ button: copyButton(), state: clipboard.state() }),
-    (current, prev) => {
-      if (prev?.button && prev.button !== current.button) setCopyButtonState(prev.button, "idle");
-      if (current.button) setCopyButtonState(current.button, current.state);
-    },
-  );
+  let activeCopyButton: HTMLButtonElement | undefined;
+  const clipboard = createClipboardFeedback(scope, (next) => {
+    if (activeCopyButton) setCopyButtonState(activeCopyButton, next);
+  });
   onSettled(() => () => {
-    const button = untrack(copyButton);
-    if (button) setCopyButtonState(button, "idle");
+    if (activeCopyButton) setCopyButtonState(activeCopyButton, "idle");
   });
   return (
     <>
@@ -66,7 +59,9 @@ export function MarkdownReader(props: {
           const button = target.closest<HTMLButtonElement>('button[aria-label="Copy code"]');
           if (button) {
             if (clipboard.state() === "pending") return;
-            setCopyButton(button);
+            if (activeCopyButton && activeCopyButton !== button)
+              setCopyButtonState(activeCopyButton, "idle");
+            activeCopyButton = button;
             await clipboard.copy(button.closest("pre")?.querySelector("code")?.textContent ?? "");
             return;
           }

@@ -241,7 +241,11 @@ export function tokenizeToggleBlock<T>(source: string, lexer: BlockLexer<T>, typ
     : undefined;
 }
 
-function createReader(codeControls = false) {
+function createReader(
+  codeControls = false,
+  citationMap?: ReadonlyMap<number, string | undefined>,
+  wikiPageMap?: ReadonlyMap<string, string>,
+) {
   const instance = new Marked({
     gfm: true,
     hooks: { postprocess: (html) => html.replaceAll("<table>", '<table tabindex="0">') },
@@ -317,6 +321,44 @@ function createReader(codeControls = false) {
           return `<details class="document-toggle"${tok["open"] ? " open" : ""}><summary class="document-toggle-summary">${summary}</summary><div class="document-toggle-body">${this.parser.parse(tok.tokens ?? [])}</div></details>\n`;
         },
       },
+      ...(wikiPageMap?.size
+        ? [
+            {
+              name: "kabiroWikiReference",
+              level: "inline" as const,
+              start: (s: string) => s.indexOf("#wiki/"),
+              tokenizer(this: { lexer: { state: { inLink?: boolean } } }, s: string) {
+                if (this.lexer.state.inLink) return;
+                const m = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(s);
+                const title = m?.[1] && wikiPageMap.get(m[1]);
+                return m && title
+                  ? { type: "kabiroWikiReference", raw: m[0], slug: m[1], title }
+                  : undefined;
+              },
+              renderer: (t: Record<string, unknown>) =>
+                `<a href="#wiki/${escapeHTML(String(t["slug"]))}" rel="noopener noreferrer">${escapeHTML(String(t["title"]))}</a>`,
+            },
+          ]
+        : []),
+      ...(citationMap?.size
+        ? [
+            {
+              name: "kabiroCitation",
+              level: "inline" as const,
+              start: (s: string) => s.indexOf("[^"),
+              tokenizer(s: string) {
+                const m = /^\[\^(\d{1,2})\]/.exec(s);
+                const reference = Number(m?.[1]);
+                const label = citationMap.get(reference);
+                return m && label
+                  ? { type: "kabiroCitation", raw: m[0], reference, label }
+                  : undefined;
+              },
+              renderer: (t: Record<string, unknown>) =>
+                `&#8288;<button type="button" class="inline-citation" data-citation="${t["reference"]}" title="${escapeHTML(String(t["label"]))}" aria-label="Source ${t["reference"]}: ${escapeHTML(String(t["label"]))}"><sup>${t["reference"]}</sup></button>`,
+            },
+          ]
+        : []),
     ],
   });
   return instance;
@@ -324,49 +366,6 @@ function createReader(codeControls = false) {
 
 const reader = createReader();
 const documentReader = createReader(true);
-let activeCitationMap: Map<number, string | undefined> | undefined;
-let activeWikiPageMap: Map<string, string> | undefined;
-
-function createAnnotatedReader(codeControls: boolean) {
-  const instance = createReader(codeControls);
-  instance.use({
-    extensions: [
-      {
-        name: "kabiroWikiReference",
-        level: "inline",
-        start: (s) => (activeWikiPageMap?.size ? s.indexOf("#wiki/") : -1),
-        tokenizer(s) {
-          if (!activeWikiPageMap?.size || this.lexer.state.inLink) return;
-          const m = /^#wiki\/([a-z0-9]+(?:-[a-z0-9]+)*)(?![\w/-])/.exec(s);
-          const title = m?.[1] && activeWikiPageMap.get(m[1]);
-          return m && title
-            ? { type: "kabiroWikiReference", raw: m[0], slug: m[1], title }
-            : undefined;
-        },
-        renderer: (t) =>
-          `<a href="#wiki/${escapeHTML(t["slug"])}" rel="noopener noreferrer">${escapeHTML(t["title"])}</a>`,
-      },
-      {
-        name: "kabiroCitation",
-        level: "inline",
-        start: (s) => (activeCitationMap?.size ? s.indexOf("[^") : -1),
-        tokenizer(s) {
-          if (!activeCitationMap?.size) return;
-          const m = /^\[\^(\d{1,2})\]/.exec(s);
-          const reference = Number(m?.[1]);
-          const label = activeCitationMap.get(reference);
-          return m && label ? { type: "kabiroCitation", raw: m[0], reference, label } : undefined;
-        },
-        renderer: (t) =>
-          `&#8288;<button type="button" class="inline-citation" data-citation="${t["reference"]}" title="${escapeHTML(t["label"])}" aria-label="Source ${t["reference"]}: ${escapeHTML(t["label"])}"><sup>${t["reference"]}</sup></button>`,
-      },
-    ],
-  });
-  return instance;
-}
-
-const citedReader = createAnnotatedReader(false);
-const citedDocumentReader = createAnnotatedReader(true);
 
 export function markdownHTML(
   markdown: string,
@@ -384,18 +383,8 @@ export function markdownHTML(
       return (codeControls ? documentReader : reader).parse(markdown, { async: false });
     const refs = new Map<number, string | undefined>();
     for (const c of citations) refs.set(c.reference, refs.has(c.reference) ? undefined : c.label);
-    const prevC = activeCitationMap;
-    const prevP = activeWikiPageMap;
-    activeCitationMap = refs;
-    activeWikiPageMap = wikiPages.length
-      ? new Map(wikiPages.map((p) => [p.slug, p.title]))
-      : undefined;
-    try {
-      return (codeControls ? citedDocumentReader : citedReader).parse(markdown, { async: false });
-    } finally {
-      activeCitationMap = prevC;
-      activeWikiPageMap = prevP;
-    }
+    const pages = wikiPages.length ? new Map(wikiPages.map((p) => [p.slug, p.title])) : undefined;
+    return createReader(codeControls, refs, pages).parse(markdown, { async: false });
   });
 }
 

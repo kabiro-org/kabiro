@@ -277,7 +277,6 @@ export function ReviewPanel(props: {
         await refresh().catch(() => {
           if (currentScope() === scope) setError(t("workspace.reviewSavedRefreshFailed"));
         });
-        window.dispatchEvent(new CustomEvent("kabiro-review-changed", { detail: changeID }));
         return true;
       },
       {

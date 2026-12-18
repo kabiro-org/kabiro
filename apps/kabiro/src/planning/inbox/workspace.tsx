@@ -1,5 +1,6 @@
-import { createMemo, createSignal, For, onSettled, Repeat, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Repeat, Show, untrack } from "solid-js";
 import { formatDateTime, formatNumber, type TranslationKey, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -82,15 +83,9 @@ function markNotice(item: InboxItem, current: InboxItem | undefined, action: Rec
   return undefined;
 }
 
-function RestoreFocus(props: { restore: () => void }) {
-  onSettled(props.restore);
-  return null;
-}
-
 function InboxListRow(props: {
   item: InboxItem;
   pending: boolean;
-  exiting: boolean;
   canMark: boolean;
   onFocus(item: InboxItem): void;
   onOpen(item: InboxItem): void;
@@ -103,7 +98,6 @@ function InboxListRow(props: {
       data-unread={props.item.unread ? "true" : "false"}
       data-needs-action={props.item.needsAction ? "true" : "false"}
       data-pending={props.pending ? "true" : "false"}
-      data-exiting={props.exiting ? "true" : undefined}
       aria-busy={props.pending ? "true" : "false"}
     >
       <button
@@ -243,7 +237,6 @@ export function InboxWorkspace(props: {
   const section = () => props.position.section;
   const project = () => props.position.project;
   const [optionsOpen, setOptionsOpen] = createSignal(false);
-  const [exitingIDs, setExitingIDs] = createSignal<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = createSignal("");
   let root: HTMLElement | undefined;
   let list: HTMLUListElement | undefined;
@@ -263,9 +256,8 @@ export function InboxWorkspace(props: {
     scoped().filter((i) =>
       name === "action" ? i.needsAction : !i.needsAction && !i.archived && i.unread,
     ).length;
-  const isItemPending = (id: string) => exitingIDs().has(id) || Boolean(props.pendingActions?.[id]);
+  const isItemPending = (id: string) => Boolean(props.pendingActions?.[id]);
   const working = () =>
-    exitingIDs().size > 0 ||
     Boolean(props.pendingActions && Object.keys(props.pendingActions).length > 0);
 
   function focusItem(id: string, preserveScroll = false) {
@@ -305,6 +297,12 @@ export function InboxWorkspace(props: {
       if (item) focusItem(item.id, true);
     });
   }
+  createChangeEffect(
+    () => (props.view ? props.restoreKey : undefined),
+    (key) => {
+      if (key !== undefined) restoreSelection();
+    },
+  );
 
   const resetPosition = (patch: Partial<InboxPosition>) => {
     props.onPosition({ ...patch, selectedId: undefined, index: 0, scrollTop: 0 });
@@ -368,15 +366,7 @@ export function InboxWorkspace(props: {
     const scope = `${section()}:${project()}`;
     const index = visible().findIndex((v) => v.id === item.id);
     setNotice("");
-    const willExit = action === "archive" && !item.archived;
-    if (willExit) setExitingIDs((cur) => new Set([...cur, item.id]));
     try {
-      if (willExit) {
-        const reduced =
-          typeof window !== "undefined" &&
-          window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-        await new Promise<void>((resolve) => setTimeout(resolve, reduced ? 1 : 110));
-      }
       await props.onMark(item, action);
       const msg = markNotice(
         item,
@@ -385,13 +375,6 @@ export function InboxWorkspace(props: {
       );
       if (msg) setNotice(msg);
     } finally {
-      if (willExit)
-        setExitingIDs((cur) => {
-          if (!cur.has(item.id)) return cur;
-          const next = new Set(cur);
-          next.delete(item.id);
-          return next;
-        });
       requestAnimationFrame(() => {
         if (
           !root?.isConnected ||
@@ -431,9 +414,6 @@ export function InboxWorkspace(props: {
       aria-label={t("knowledge.inboxPersonal")}
       aria-busy={props.loading || working() ? "true" : "false"}
     >
-      <Show when={props.view ? props.restoreKey + 1 : undefined} keyed>
-        {(_key) => <RestoreFocus restore={restoreSelection} />}
-      </Show>
       <header class="inbox-heading flex items-center justify-between gap-2 flex-none px-6 pt-4 pb-2 max-[600px]:px-4 max-[600px]:pt-3 max-[600px]:pb-1">
         <h2 class="m-0 font-sans text-xl font-medium leading-[var(--leading-label)]">
           {t("knowledge.inboxTitle")}
@@ -601,7 +581,6 @@ export function InboxWorkspace(props: {
                 <InboxListRow
                   item={item()}
                   pending={isItemPending(item().id)}
-                  exiting={exitingIDs().has(item().id)}
                   canMark={Boolean(props.onMark)}
                   onFocus={(focused) =>
                     props.onPosition({

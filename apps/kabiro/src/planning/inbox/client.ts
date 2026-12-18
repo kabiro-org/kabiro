@@ -61,7 +61,7 @@ export function createInboxClient() {
     inbox.reset();
     let failed = false;
     try {
-      await markInboxItem({ data: [{ itemId: item.id, eventId: item.eventId, action }] });
+      await markInboxItem({ data: [{ itemId: item.id, action }] });
       const base = !disposed ? untrack(inbox.data) : undefined;
       if (base)
         inbox.mutate(
@@ -82,15 +82,8 @@ export function createInboxClient() {
     }
   }
 
-  onSettled(() => {
-    const wake = () => {
-      if (!document.hidden && !busy()) void inbox.reload();
-    };
-    window.addEventListener("kabiro-review-changed", wake);
-    return () => {
-      disposed = true;
-      window.removeEventListener("kabiro-review-changed", wake);
-    };
+  onSettled(() => () => {
+    disposed = true;
   });
 
   return {
@@ -107,40 +100,38 @@ export function createInboxClient() {
 
 export function revealInboxSource(selector: string, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    let observer: MutationObserver | undefined;
-    let timer: ReturnType<typeof setTimeout>;
-    const finish = (error?: Error) => {
-      observer?.disconnect();
-      clearTimeout(timer);
+    let frame = 0;
+    let attempts = 0;
+    const cancel = () => {
+      if (frame) cancelAnimationFrame(frame);
       signal.removeEventListener("abort", aborted);
-      if (error) reject(error);
-      else resolve();
     };
-    const aborted = () => finish(new Error("Inbox navigation was cancelled."));
+    const aborted = () => {
+      cancel();
+      reject(new Error("Inbox navigation was cancelled."));
+    };
     const inspect = () => {
       const target = document.querySelector<HTMLElement>(selector);
-      if (!target || target.closest("[hidden]")) return false;
-      const folded = target.closest("details");
-      if (folded) folded.open = true;
-      if (!target.getClientRects().length) return false;
-      target.scrollIntoView({ block: "center", behavior: "instant" });
-      target.focus({ preventScroll: true });
-      finish();
-      return true;
+      if (target && !target.closest("[hidden]")) {
+        const folded = target.closest("details");
+        if (folded) folded.open = true;
+        if (target.getClientRects().length) {
+          target.scrollIntoView({ block: "center", behavior: "instant" });
+          target.focus({ preventScroll: true });
+          cancel();
+          resolve();
+          return;
+        }
+      }
+      if (++attempts >= 60) {
+        cancel();
+        reject(new Error("The requested item is no longer visible. Refresh its source."));
+        return;
+      }
+      frame = requestAnimationFrame(inspect);
     };
     if (signal.aborted) return aborted();
     signal.addEventListener("abort", aborted, { once: true });
-    if (inspect()) return;
-    observer = new MutationObserver(inspect);
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["hidden", "open"],
-    });
-    timer = setTimeout(
-      () => finish(new Error("The requested item is no longer visible. Refresh its source.")),
-      15_000,
-    );
+    inspect();
   });
 }
