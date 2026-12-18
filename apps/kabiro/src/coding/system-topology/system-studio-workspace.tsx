@@ -188,7 +188,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             projectName={props.projectName}
             headerNav={renderTabBar()}
             active={props.active !== false}
-            sharedIncidents={topology()?.recentIncidents ?? null}
             onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
             onOpenMCP={() => props.onOpenSettings?.()}
             onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}

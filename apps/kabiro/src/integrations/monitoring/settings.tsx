@@ -22,6 +22,7 @@ import {
   createMonitoringSettingsState,
   type MonitoringScreen,
   type MonitoringSettingsState,
+  type MonitoringView,
 } from "./settings-state";
 
 type SecretScreen = Extract<MonitoringScreen, { kind: "secret" }>;
@@ -247,13 +248,15 @@ export function MonitoringSettings(props: {
   embedded?: boolean | undefined;
   headerNav?: JSX.Element | undefined;
   windowChrome?: StudioWindowChrome | undefined;
-  topContent?: JSX.Element | undefined;
   footer?: ((projectID: string) => JSX.Element) | undefined;
   project: { id: string; name: string } | undefined;
   onOpenMCP(): void;
   navigation?: JSX.Element;
   sourceRequest?: { id: string; projectId: string; connectionId: string } | undefined;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
+  onFixIncident?:
+    | ((event: MonitoringView["incidents"][number], hookName: string) => void)
+    | undefined;
 }) {
   const state = createMonitoringSettingsState(props);
   const activeSecret = () => {
@@ -306,7 +309,6 @@ export function MonitoringSettings(props: {
       </Show>
 
       <div class={props.embedded ? "min-h-0 flex-1 overflow-y-auto" : ""}>
-        <Show when={props.embedded && !activeSecret()}>{props.topContent}</Show>
         <div class={props.embedded && activeSecret() ? "px-6 py-5" : ""}>
           <Show when={state.readError()}>
             <div class="mb-3 text-danger" role="alert">
@@ -382,6 +384,7 @@ export function MonitoringSettings(props: {
                   projectId={props.project?.id}
                   state={state}
                   onOpenTicket={props.onOpenTicket}
+                  onFixIncident={props.onFixIncident}
                 />
               )}
             </Show>

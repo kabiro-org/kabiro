@@ -35,9 +35,9 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
         savedView,
         { ...defaultVariableFilters(), search: "beta" },
         "name-asc",
-        { kind: "editing", index: 0, sortAnchor: { name: "ALPHA", changed: false } },
+        { kind: "editing", index: 0 },
       ).map((e) => e.index),
-    ).toEqual([0, 1]);
+    ).toEqual([1, 0]);
 
     expect(
       isVariableChanged({ name: "ALPHA", runtime: true, verification: false }, savedView),

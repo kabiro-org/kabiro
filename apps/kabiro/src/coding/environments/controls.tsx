@@ -1,11 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, Show } from "solid-js";
+import { Show } from "solid-js";
 import type { ProjectEnvironment } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
-import { Menu, MenuContent, MenuItem } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsAuthorityBadge, SettingsScopeTabs } from "../../app/ui/settings-controls";
 import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
@@ -173,61 +172,6 @@ export function EnvironmentFilterToolbar(props: {
         />
       </fieldset>
     </search>
-  );
-}
-
-export type EnvironmentActionsMenuHandle = {
-  open(opener: HTMLButtonElement): void;
-  close(): void;
-};
-
-export function EnvironmentActionsMenu(props: {
-  open: boolean;
-  canEditDraft: boolean;
-  ref(handle: EnvironmentActionsMenuHandle): void;
-  onToggle(open: boolean): void;
-  onEdit(): void;
-  onRemove(): void;
-}) {
-  const [opener, setOpener] = createSignal<HTMLButtonElement | undefined>();
-
-  props.ref({
-    open(button) {
-      setOpener(button);
-      props.onToggle(true);
-    },
-    close: () => props.onToggle(false),
-  });
-
-  return (
-    <Menu open={props.open} onOpenChange={props.onToggle}>
-      <MenuContent
-        class="environment-actions-menu min-w-[11rem] max-w-[calc(100vw-var(--space-4))]"
-        anchor={opener() ?? null}
-        align="end"
-        sideOffset={8}
-        aria-label={t("settingsCore.envVariableActionsAria")}
-      >
-        <MenuItem
-          value="edit"
-          class="min-h-[var(--control-height)] px-3 py-1.5 font-normal"
-          disabled={!props.canEditDraft}
-          onSelect={props.onEdit}
-        >
-          {t("settingsCore.envEditVariable")}
-        </MenuItem>
-        <MenuItem
-          value="remove"
-          class="danger-link min-h-[var(--control-height)] px-3 py-1.5 font-normal"
-          destructive={true}
-          data-danger="true"
-          disabled={!props.canEditDraft}
-          onSelect={props.onRemove}
-        >
-          {t("settingsCore.envRemoveVariable")}
-        </MenuItem>
-      </MenuContent>
-    </Menu>
   );
 }
 

@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, For, lazy, Show } from "solid-js";
 import type {
   ObservedOtelService,
-  SystemTopologyIncidentRef,
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import { formatTime, t } from "../../app/i18n/client";
@@ -22,7 +21,6 @@ const ReleaseSettings = lazy(() =>
   import("../releases/settings").then((m) => ({ default: m.ReleaseSettings })),
 );
 
-const OPEN_INCIDENT_STATUSES = new Set(["queued", "diagnosing", "prepared", "blocked"]);
 const ROW_HOVER_CLASS = "hover:bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)]";
 
 function groupObservedByEnvironment(snapshot: SystemTopologySnapshot | null) {
@@ -192,14 +190,11 @@ export function SystemSignalsPanel(props: {
   projectName: string;
   headerNav?: JSX.Element | undefined;
   active: boolean;
-  sharedIncidents: readonly SystemTopologyIncidentRef[] | null;
   onOpenStudioOrchestrator?: ((handoff: StudioOrchestratorHandoff) => void) | undefined;
   onOpenMCP: () => void;
   onOpenTicket?: ((ticketID: string, projectID: string) => void) | undefined;
   windowChrome?: StudioWindowChrome | undefined;
 }) {
-  const incidents = createMemo(() => props.sharedIncidents ?? []);
-
   return (
     <PaneBoundary>
       <MonitoringSettings
@@ -210,87 +205,25 @@ export function SystemSignalsPanel(props: {
         project={{ id: props.projectID, name: props.projectName }}
         onOpenMCP={props.onOpenMCP}
         onOpenTicket={props.onOpenTicket}
-        topContent={
-          <Show when={incidents().length > 0}>
-            <section class="grid border-b border-line-subtle">
-              <div class="px-6 pt-4 pb-2">
-                <h2 class="m-0 font-sans text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                  {t("desktop.systemRecentSignalsTitle")}
-                </h2>
-              </div>
-              <div class="divide-y divide-line-subtle border-t border-line-subtle">
-                <For each={incidents().slice(0, 10)} keyed={(inc) => inc.id}>
-                  {(inc) => (
-                    <div
-                      class={`flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs ${ROW_HOVER_CLASS}`}
-                    >
-                      <div class="flex min-w-0 flex-wrap items-center gap-2">
-                        <span
-                          class={`size-1.5 flex-none rounded-full ${
-                            OPEN_INCIDENT_STATUSES.has(inc().status)
-                              ? "bg-[var(--color-danger)]"
-                              : "bg-ink-faint"
-                          }`}
-                        />
-                        <strong class="truncate text-ink">{inc().title}</strong>
-                        <span class="font-mono text-[10.5px] text-ink-faint">{inc().service}</span>
-                        <Show when={inc().version}>
-                          <span class="font-mono text-[10.5px] text-ink-muted">
-                            {inc().version}
-                          </span>
-                        </Show>
-                        <Show when={inc().route}>
-                          <span class="font-mono text-[10.5px] text-ink-faint">{inc().route}</span>
-                        </Show>
-                      </div>
-                      <div class="flex flex-none items-center gap-2.5">
-                        <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                          {formatTime(inc().createdAt)}
-                        </span>
-                        <Show when={inc().ticketId && props.onOpenTicket}>
-                          <button
-                            type="button"
-                            class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep hover:bg-code"
-                            onClick={() =>
-                              props.onOpenTicket?.(inc().ticketId ?? "", props.projectID)
-                            }
-                          >
-                            {t("desktop.openTicket")}
-                          </button>
-                        </Show>
-                        <button
-                          type="button"
-                          class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
-                          onClick={() => {
-                            const item = inc();
-                            props.onOpenStudioOrchestrator?.({
-                              focus: {
-                                studio: "system",
-                                kind: "incident",
-                                id: item.id,
-                                label: item.service,
-                                subtitle: item.version || item.route || item.status,
-                                meta: {
-                                  incidentId: item.id,
-                                  title: item.title.slice(0, 200),
-                                  ...(item.route ? { route: item.route } : {}),
-                                  ...(item.version ? { version: item.version } : {}),
-                                },
-                              },
-                              message: `Investigate and help fix "${item.title}" on ${item.service}.`,
-                              autoSend: true,
-                            });
-                          }}
-                        >
-                          {t("desktop.systemFixInThread")}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </For>
-              </div>
-            </section>
-          </Show>
+        onFixIncident={
+          props.onOpenStudioOrchestrator
+            ? (item, hookName) =>
+                props.onOpenStudioOrchestrator?.({
+                  focus: {
+                    studio: "system",
+                    kind: "incident",
+                    id: item.id,
+                    label: hookName,
+                    subtitle: item.state,
+                    meta: {
+                      incidentId: item.id,
+                      title: item.title.slice(0, 200),
+                    },
+                  },
+                  message: `Investigate and help fix "${item.title}" from ${hookName}.`,
+                  autoSend: true,
+                })
+            : undefined
         }
       />
     </PaneBoundary>

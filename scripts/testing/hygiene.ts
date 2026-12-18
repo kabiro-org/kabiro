@@ -255,7 +255,7 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
         `distributed ownerToken/ownerExpiresAt lease machinery is forbidden in production code: ${file}`,
       );
     if (
-      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness|serveFileGitCgi|prepareRuntimeRepository|GIT_HTTP_EXPORT_ALL|mentioned_user_ids|createBoundedReviewCache|decodeBuildBrowserCall|postWorkspaceSelection|getLiveQueryCache|registerDesktopWebMCP|createRegisterProjectInput)\b|http-backend|kabiro-backup/.test(
+      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness|serveFileGitCgi|prepareRuntimeRepository|GIT_HTTP_EXPORT_ALL|mentioned_user_ids|createBoundedReviewCache|decodeBuildBrowserCall|postWorkspaceSelection|getLiveQueryCache|registerDesktopWebMCP|createRegisterProjectInput|activeCitationMap|activeWikiPageMap|tableObserver|RestoreFocus|EnvironmentActionsMenu|sortAnchor|pendingComponents|projectAgentEvalResult|project_agent_eval_result|parentConnectorTokenHash|mcpObservations|codingTerminalOutcome)\b|http-backend|kabiro-backup|kabiro-review-changed/.test(
         clean,
       )
     )

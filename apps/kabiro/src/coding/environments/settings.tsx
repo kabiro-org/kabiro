@@ -1,13 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  children,
-  createMemo,
-  createSignal,
-  createStore,
-  createUniqueId,
-  onSettled,
-  Show,
-} from "solid-js";
+import { children, createMemo, createSignal, createUniqueId, onSettled, Show } from "solid-js";
 import type {
   EnvironmentSettingsView,
   EnvironmentWrite,
@@ -20,21 +12,13 @@ import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { getEnvironment, saveEnvironment } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
+import { EnvironmentFilterToolbar, EnvironmentHeader, EnvironmentImportPanel } from "./controls";
 import {
-  EnvironmentActionsMenu,
-  type EnvironmentActionsMenuHandle,
-  EnvironmentFilterToolbar,
-  EnvironmentHeader,
-  EnvironmentImportPanel,
-} from "./controls";
-import {
-  type ActionMenuState,
   defaultVariableFilters,
   type EnvImportState,
   type EnvironmentVariable,
   filterAndSortVariables,
   isEnvironmentDirty,
-  isVariableChanged,
   mergeImportedVariables,
   previewEnvironmentImport,
   type VariableEditorState,
@@ -70,17 +54,12 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   });
   const view = query.data;
   const saveAction = createSettingsAction({ fallbackError: t("settingsCore.envSaveError") });
-  const [menuState, setMenuState] = createStore<ActionMenuState>({
-    open: false,
-    index: undefined,
-  });
   const uid = createUniqueId();
   const [importID, variableAccessID, filtersID] = [
     `environment-import-${uid}`,
     `environment-access-${uid}`,
     `environment-filters-${uid}`,
   ];
-  let menuHandle: EnvironmentActionsMenuHandle | undefined;
   let importButton: HTMLButtonElement | undefined;
   let generation = 0;
 
@@ -118,7 +97,6 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     onScopeChange: () => {
       ++generation;
       saveAction.reset();
-      menuHandle?.close();
     },
   });
 
@@ -140,18 +118,11 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   function editVariable(index: number) {
     const variable = form.draft.variables[index];
     if (!editable() || !variable) return;
-    form.patch({
-      editor: {
-        kind: "editing",
-        index,
-        sortAnchor: { name: variable.name, changed: isVariableChanged(variable, view()) },
-      },
-    });
+    form.patch({ editor: { kind: "editing", index } });
   }
 
   function quickAddVariable(name: string, value: string) {
     if (!editable()) return;
-    menuHandle?.close();
     form.update((d) => {
       d.variables = mergeImportedVariables(d.variables, [{ name, value }]);
     });
@@ -182,7 +153,6 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
 
   function removeVariable(index: number) {
     if (!editable()) return;
-    menuHandle?.close();
     form.update((d) => {
       d.editor = { kind: "idle" };
       d.variables = d.variables.filter((_, position) => position !== index);
@@ -199,7 +169,6 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   }
 
   function publish(value: EnvironmentSettingsView) {
-    menuHandle?.close();
     query.mutate(value);
     form.sync(value);
   }
@@ -367,18 +336,12 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
                 totalCount={form.draft.variables.length}
                 visibleVariables={visibleVariables()}
                 editor={form.draft.editor}
-                menuState={menuState}
                 canEditDraft={editable()}
                 variableAccessID={variableAccessID}
                 onQuickAdd={quickAddVariable}
                 onPasteEnv={pasteEnvInline}
-                onOpenMenu={(index, button) => {
-                  setMenuState((m) => {
-                    m.index = index;
-                  });
-                  menuHandle?.open(button);
-                }}
                 onOpenEdit={editVariable}
+                onRemove={removeVariable}
                 onChangeVariable={changeVariable}
                 onDoneEditing={() => form.patch({ editor: { kind: "idle" } })}
                 onClearFilters={clearFilters}
@@ -407,26 +370,6 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
       <Show when={saveAction.notice()}>
         <p role="status">{saveAction.notice()}</p>
       </Show>
-      <EnvironmentActionsMenu
-        open={menuState.open}
-        canEditDraft={editable()}
-        ref={(handle) => {
-          menuHandle = handle;
-        }}
-        onToggle={(open) =>
-          setMenuState((m) => {
-            m.open = open;
-          })
-        }
-        onEdit={() => {
-          const index = menuState.index;
-          if (index !== undefined) editVariable(index);
-        }}
-        onRemove={() => {
-          const index = menuState.index;
-          if (index !== undefined) removeVariable(index);
-        }}
-      />
       <SettingsDialog
         open={Boolean(form.draft.pendingSwitch)}
         title={t("settingsCore.envConfirmSwitchTitle")}

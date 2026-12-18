@@ -19,6 +19,9 @@ export function MonitoringHookList(props: {
   projectId: string | undefined;
   state: MonitoringSettingsState;
   onOpenTicket?: ((id: string, projectId: string) => void) | undefined;
+  onFixIncident?:
+    | ((event: MonitoringView["incidents"][number], hookName: string) => void)
+    | undefined;
 }) {
   const [detailHookID, setDetailHookID] = createSignal<string | undefined>();
   const detailHook = () =>
@@ -264,22 +267,48 @@ export function MonitoringHookList(props: {
                       {formatMonitoringTime(event().lastSeenAt)}
                     </time>
                   </div>
-                  <Show when={event().reason || (event().ticketId && props.onOpenTicket)}>
+                  <Show
+                    when={
+                      event().reason ||
+                      (event().ticketId && props.onOpenTicket) ||
+                      props.onFixIncident
+                    }
+                  >
                     <div class="mt-2 grid justify-items-start gap-2">
                       <Show when={event().reason}>
                         <p class="m-0 text-xs text-ink-soft">{event().reason}</p>
                       </Show>
-                      <Show when={event().ticketId && props.onOpenTicket}>
-                        <button
-                          type="button"
-                          class="quiet-button h-7.5 px-3 text-xs"
-                          onClick={() => {
-                            const tid = event().ticketId;
-                            if (tid && props.projectId) props.onOpenTicket?.(tid, props.projectId);
-                          }}
-                        >
-                          {t("common.openTicket")}
-                        </button>
+                      <Show when={(event().ticketId && props.onOpenTicket) || props.onFixIncident}>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <Show when={event().ticketId && props.onOpenTicket}>
+                            <button
+                              type="button"
+                              class="quiet-button h-7.5 px-3 text-xs"
+                              onClick={() => {
+                                const tid = event().ticketId;
+                                if (tid && props.projectId)
+                                  props.onOpenTicket?.(tid, props.projectId);
+                              }}
+                            >
+                              {t("common.openTicket")}
+                            </button>
+                          </Show>
+                          <Show when={props.onFixIncident}>
+                            <button
+                              type="button"
+                              class="quiet-button h-7.5 px-3 text-xs"
+                              onClick={() => {
+                                const item = event();
+                                const hookName =
+                                  props.view.hooks.find((h) => h.id === item.hookId)?.name ??
+                                  t("settingsOps.monitoringInputFallbackName");
+                                props.onFixIncident?.(item, hookName);
+                              }}
+                            >
+                              {t("desktop.systemFixInThread")}
+                            </button>
+                          </Show>
+                        </div>
                       </Show>
                     </div>
                   </Show>

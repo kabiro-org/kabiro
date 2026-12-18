@@ -203,6 +203,11 @@ export function createChangeController(
     if (updated) await notifyChangeIn(database.db, updated.projectId, changeID, updated.ticketId);
   }
 
+  async function finishCancellation(changeID: string, attemptID: string | null) {
+    if (attemptID) await stopChangeWork([runtime.stop(attemptID)]);
+    await settleCancellation(changeID);
+  }
+
   async function ensureProtectedBranch(
     changeID: string,
     repositoryURL: string,
@@ -312,12 +317,9 @@ export function createChangeController(
             .catch(reportFailure("Change branch recovery"));
         }
         if (change.state === "cancelling") {
-          void stopChangeWork(
-            change.runtimeAttemptID ? [runtime.stop(change.runtimeAttemptID)] : [],
-          )
-            .catch(reportFailure("Cancelled change runtime stop"))
-            .then(() => settleCancellation(change.id))
-            .catch(reportFailure("Cancelled change settlement"));
+          void finishCancellation(change.id, change.runtimeAttemptID).catch(
+            reportFailure("Cancelled change settlement"),
+          );
         }
       }
       return changes.length > 0;
@@ -361,8 +363,7 @@ export function createChangeController(
         });
       if (cancelled) {
         await notifyChangeIn(database.db, cancelled.projectId, changeID, cancelled.ticketId);
-        if (cancelled.attemptID) await stopChangeWork([runtime.stop(cancelled.attemptID)]);
-        await settleCancellation(changeID);
+        await finishCancellation(changeID, cancelled.attemptID);
       }
       return this.get(changeID);
     },

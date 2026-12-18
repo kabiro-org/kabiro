@@ -864,7 +864,6 @@
   "desktop.systemOpenAgentsStudio": "Open in Agents Studio",
   "desktop.systemOpenReleases": "Manage releases",
   "desktop.systemRecentIncidents": "Recent incidents",
-  "desktop.systemRecentSignalsTitle": "Live production incidents",
   "desktop.systemRefresh": "Refresh",
   "desktop.systemStarterWebPostgres": "Starter: Web + PostgreSQL",
   "desktop.systemStatIncidents": "open incidents",

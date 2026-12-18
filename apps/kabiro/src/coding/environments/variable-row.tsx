@@ -4,9 +4,9 @@ import { t } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
 import { ENV_CHECK_LABEL_CLASS, ENV_PROTECTED_TEXTAREA_CLASS, focusOnMount } from "./controls";
 import {
-  type ActionMenuState,
   type EnvironmentVariable,
   grantLabel,
   grants,
@@ -53,11 +53,10 @@ function EnvironmentVariableRow(props: {
   variable: EnvironmentVariable;
   changed: boolean;
   editing: boolean;
-  menuExpanded: boolean;
   canManage: boolean;
   canEditDraft: boolean;
-  onOpenMenu(opener: HTMLButtonElement): void;
   onOpenEdit(): void;
+  onRemove(): void;
 }) {
   const displayName = () => props.variable.name || t("settingsCore.envNewVariable");
   return (
@@ -105,19 +104,42 @@ function EnvironmentVariableRow(props: {
             .join(" · ") || t("settingsCore.envNoAccess")}
         </span>
         <Show when={props.canManage}>
-          <button
-            type="button"
-            class="bare-icon environment-actions-trigger justify-self-end hover:not-disabled:bg-chrome-hover max-[1100px]:col-[3] max-[1100px]:row-[1/3] max-[600px]:col-[2] max-[600px]:row-[1/4] max-[600px]:w-[var(--touch-target)]! max-[600px]:h-[var(--touch-target)]!"
-            aria-label={t("common.actionsForNamed", {
-              name: props.variable.name || t("settingsCore.envNewVariableLower"),
-            })}
-            aria-haspopup="menu"
-            aria-expanded={props.menuExpanded ? "true" : "false"}
-            disabled={!props.canEditDraft}
-            onClick={(event) => props.onOpenMenu(event.currentTarget)}
-          >
-            <Icon name="more" />
-          </button>
+          <Menu>
+            <MenuTrigger
+              class="bare-icon environment-actions-trigger justify-self-end hover:not-disabled:bg-chrome-hover max-[1100px]:col-[3] max-[1100px]:row-[1/3] max-[600px]:col-[2] max-[600px]:row-[1/4] max-[600px]:w-[var(--touch-target)]! max-[600px]:h-[var(--touch-target)]!"
+              aria-label={t("common.actionsForNamed", {
+                name: props.variable.name || t("settingsCore.envNewVariableLower"),
+              })}
+              disabled={!props.canEditDraft}
+            >
+              <Icon name="more" />
+            </MenuTrigger>
+            <MenuContent
+              class="environment-actions-menu min-w-[11rem] max-w-[calc(100vw-var(--space-4))]"
+              align="end"
+              sideOffset={8}
+              aria-label={t("settingsCore.envVariableActionsAria")}
+            >
+              <MenuItem
+                value="edit"
+                class="min-h-[var(--control-height)] px-3 py-1.5 font-normal"
+                disabled={!props.canEditDraft}
+                onSelect={props.onOpenEdit}
+              >
+                {t("settingsCore.envEditVariable")}
+              </MenuItem>
+              <MenuItem
+                value="remove"
+                class="danger-link min-h-[var(--control-height)] px-3 py-1.5 font-normal"
+                destructive={true}
+                data-danger="true"
+                disabled={!props.canEditDraft}
+                onSelect={props.onRemove}
+              >
+                {t("settingsCore.envRemoveVariable")}
+              </MenuItem>
+            </MenuContent>
+          </Menu>
         </Show>
       </div>
     </article>
@@ -199,13 +221,12 @@ export function EnvironmentVariableList(props: {
   totalCount: number;
   visibleVariables: Array<{ variable: EnvironmentVariable; index: number }>;
   editor: VariableEditorState;
-  menuState: ActionMenuState;
   canEditDraft: boolean;
   variableAccessID: string;
   onQuickAdd(name: string, value: string): void;
   onPasteEnv(text: string): boolean;
-  onOpenMenu(index: number, button: HTMLButtonElement): void;
   onOpenEdit(index: number): void;
+  onRemove(index: number): void;
   onChangeVariable(index: number, patch: Partial<EnvironmentVariable>): void;
   onDoneEditing(): void;
   onClearFilters(): void;
@@ -237,13 +258,12 @@ export function EnvironmentVariableList(props: {
                 variable={entry().variable}
                 changed={isVariableChanged(entry().variable, props.current)}
                 editing={isEditing()}
-                menuExpanded={props.menuState.open && props.menuState.index === entry().index}
                 canManage={props.current.canManage}
                 canEditDraft={props.canEditDraft}
-                onOpenMenu={(button) => props.onOpenMenu(entry().index, button)}
                 onOpenEdit={() =>
                   isEditing() ? props.onDoneEditing() : props.onOpenEdit(entry().index)
                 }
+                onRemove={() => props.onRemove(entry().index)}
               />
               <Show when={isEditing()}>
                 <div class="border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] px-4 py-3.5">

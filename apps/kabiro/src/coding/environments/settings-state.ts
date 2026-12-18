@@ -13,9 +13,7 @@ export const grantLabel = (grant: EnvironmentGrant): string =>
 
 export type EnvironmentVariable = EnvironmentWrite["variables"][number];
 
-export type VariableEditorState =
-  | { kind: "idle" }
-  | { kind: "editing"; index: number; sortAnchor: { name: string; changed: boolean } };
+export type VariableEditorState = { kind: "idle" } | { kind: "editing"; index: number };
 
 export type EnvImportState =
   | { kind: "closed" }
@@ -35,8 +33,6 @@ export type VariableFilters = {
   usage: "all" | EnvironmentGrant;
   state: "all" | "saved" | "draft";
 };
-
-export type ActionMenuState = { open: boolean; index: number | undefined };
 
 export const defaultVariableFilters = (open = false): VariableFilters => ({
   open,
@@ -79,10 +75,6 @@ export function filterAndSortVariables(
 ): Array<{ variable: EnvironmentVariable; index: number }> {
   const query = filters.search.trim().toLowerCase();
   const editingIndex = editor.kind === "editing" ? editor.index : undefined;
-  const sortKey = (entry: { variable: EnvironmentVariable; index: number }) =>
-    editor.kind === "editing" && editor.index === entry.index
-      ? editor.sortAnchor
-      : { name: entry.variable.name, changed: isVariableChanged(entry.variable, savedView) };
   return variables
     .map((variable, index) => ({ variable, index }))
     .filter(({ variable, index }) => {
@@ -95,11 +87,10 @@ export function filterAndSortVariables(
       );
     })
     .sort((left, right) => {
-      // Keep the active editor in place while its name or value changes.
-      const a = sortKey(left);
-      const b = sortKey(right);
-      if (sort === "draft-first" && a.changed !== b.changed) return a.changed ? -1 : 1;
-      const names = a.name.localeCompare(b.name);
+      const aChanged = isVariableChanged(left.variable, savedView);
+      const bChanged = isVariableChanged(right.variable, savedView);
+      if (sort === "draft-first" && aChanged !== bChanged) return aChanged ? -1 : 1;
+      const names = left.variable.name.localeCompare(right.variable.name);
       return sort === "name-desc" ? -names : names;
     });
 }
