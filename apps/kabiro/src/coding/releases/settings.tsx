@@ -1,17 +1,18 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project";
 import { type TranslationKey, t, tRich } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Feedback } from "../../app/ui/feedback";
 import { Input, Textarea } from "../../app/ui/input";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
-  Btn,
   ConfirmBox,
   FactList,
   FormActions,
   RELEASE_ACTIONS,
+  RELEASE_BTN_CLASS,
   RELEASE_ERR,
   RELEASE_NOTE,
   RELEASE_PANEL,
@@ -80,17 +81,19 @@ function ReleasePublishPanel(props: {
           }
           actions={
             <Show when={props.data.canPublish}>
-              <Btn
+              <Button
                 variant={publishOpen() ? "quiet" : "primary"}
+                size="md"
+                class={RELEASE_BTN_CLASS}
                 disabled={props.state.busy()}
-                expanded={publishOpen()}
+                aria-expanded={publishOpen() ? "true" : "false"}
                 onClick={() => {
                   if (publishOpen()) props.state.setDialog({ kind: "none" });
                   setPublishOpen((open) => !open);
                 }}
               >
                 {t(publishOpen() ? "common.cancel" : "settingsOps.releasePublishBtn")}
-              </Btn>
+              </Button>
             </Show>
           }
         />
@@ -335,14 +338,17 @@ function ReleasePublishPanel(props: {
                     </time>
                   </div>
                   <div class={RELEASE_ACTIONS}>
-                    <Btn
-                      ariaLabel={t("settingsOps.releaseRowDetailsAria", {
+                    <Button
+                      variant="quiet"
+                      size="md"
+                      class={RELEASE_BTN_CLASS}
+                      aria-label={t("settingsOps.releaseRowDetailsAria", {
                         version: release().version,
                       })}
                       onClick={() => setSelectedID(release().id)}
                     >
                       {t("settingsOps.details")}
-                    </Btn>
+                    </Button>
                   </div>
                 </li>
               )}
@@ -431,14 +437,19 @@ function ReleasePublishPanel(props: {
                     release().state !== "published" && !release().endedAt && props.data.canPublish
                   }
                 >
-                  <Btn
+                  <Button
+                    variant="quiet"
+                    size="md"
+                    class={RELEASE_BTN_CLASS}
                     disabled={props.state.busy()}
                     onClick={() => props.state.reconcileRelease(release().id)}
                   >
                     {t("settingsOps.releaseCheckOutcomeBtn")}
-                  </Btn>
-                  <Btn
+                  </Button>
+                  <Button
                     variant="danger"
+                    size="md"
+                    class={RELEASE_BTN_CLASS}
                     disabled={props.state.busy()}
                     onClick={(e) => {
                       props.state.setDialog({ kind: "confirm-end", releaseID: release().id });
@@ -446,7 +457,7 @@ function ReleasePublishPanel(props: {
                     }}
                   >
                     {t("settingsOps.releaseEndAttemptBtn")}
-                  </Btn>
+                  </Button>
                 </Show>
               </div>
               <Show when={isEnding(release().id)}>
@@ -471,8 +482,13 @@ function ReleasePublishPanel(props: {
   );
 }
 
-export function ReleaseSettings(props: { projectID: string; active: boolean }) {
+export function ReleaseSettings(props: {
+  projectID: string;
+  active: boolean;
+  reloadRef?: ((reload: () => Promise<void>) => void) | undefined;
+}) {
   const state = createReleaseSettingsState(props);
+  props.reloadRef?.(state.reload);
 
   return (
     <section

@@ -1,8 +1,17 @@
-import { type Accessor, createMemo, createSignal, For, Show } from "solid-js";
+import {
+  type Accessor,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+  useContext,
+} from "solid-js";
 import type { z } from "zod";
 import type { ReviewFeedback, reviewRegion } from "#domain/review";
 import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
+import { MentionContext } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { Textarea } from "../../app/ui/input";
@@ -49,6 +58,9 @@ function ReviewAttachmentTextarea(props: {
   onAfterInput?: (() => void) | undefined;
 }) {
   let textarea: HTMLTextAreaElement | undefined;
+  let unbindMentions: (() => void) | undefined;
+  const bindMentions = useContext(MentionContext);
+  onCleanup(() => unbindMentions?.());
   return (
     <TextareaAttachments
       disabled={props.disabled}
@@ -62,6 +74,8 @@ function ReviewAttachmentTextarea(props: {
         <Textarea
           ref={(el) => {
             textarea = el;
+            unbindMentions?.();
+            unbindMentions = bindMentions?.(el);
             props.textareaRef(el);
           }}
           class={COMPOSER_TEXTAREA}

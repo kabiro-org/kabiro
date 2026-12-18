@@ -319,97 +319,101 @@ export function KabiroDesktopShell(props: {
       scopeKey={`${signals.selectedProjectID() ?? "none"}:${signals.selectedTicketID() ?? "none"}:${conversationSelection.key()}:${knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`}
       limits={props.attachmentLimits}
     >
-      <main
-        ref={(el) => {
-          windowState.refs.desktopElement = el;
-        }}
-        class="kabiro-desktop"
-        data-background={windowState.desktopBackgroundKey()}
-        data-space={windowState.desktopSpace()}
+      <MentionSupport
+        projectID={signals.selectedProjectID()}
+        sharedTicket={Boolean(signals.assistantTicketID())}
       >
-        <h1 class="sr-only">{t("desktop.kabiroWorkspaceHeading")}</h1>
-        <Show when={!windowState.workspaceVisible()}>
-          <button type="button" class="skip-to-board quiet-button" onClick={() => focusBoard()}>
-            {t("desktop.skipToBoard")}
-          </button>
-        </Show>
-        <MentionSupport
-          projectID={signals.selectedProjectID()}
-          sharedTicket={Boolean(signals.assistantTicketID())}
-        />
-        <Show when={windowState.activeMenu() !== "none"}>
-          <button
-            type="button"
-            class="popover-backdrop"
-            aria-label={t("desktop.closeMenu")}
-            tabindex={-1}
-            onClick={windowState.closeMenus}
+        <main
+          ref={(el) => {
+            windowState.refs.desktopElement = el;
+          }}
+          class="kabiro-desktop"
+          data-background={windowState.desktopBackgroundKey()}
+          data-space={windowState.desktopSpace()}
+        >
+          <h1 class="sr-only">{t("desktop.kabiroWorkspaceHeading")}</h1>
+          <Show when={!windowState.workspaceVisible()}>
+            <button type="button" class="skip-to-board quiet-button" onClick={() => focusBoard()}>
+              {t("desktop.skipToBoard")}
+            </button>
+          </Show>
+          <Show when={windowState.activeMenu() !== "none"}>
+            <button
+              type="button"
+              class="popover-backdrop"
+              aria-label={t("desktop.closeMenu")}
+              tabindex={-1}
+              onClick={windowState.closeMenus}
+            />
+          </Show>
+          <PlanningSyncStatus
+            queries={syncQueries()}
+            readError={signals.syncError()}
+            onRetry={reads.refreshServerState}
           />
-        </Show>
-        <PlanningSyncStatus
-          queries={syncQueries()}
-          readError={signals.syncError()}
-          onRetry={reads.refreshServerState}
-        />
-        <KabiroToastHost />
-        <TopDock onOpenShortcuts={() => setShortcutsOpen(true)} />
-        <DesktopStage />
-        <Show when={commandPaletteOpen()}>
-          <Loading fallback={null}>
-            <CommandPalette
-              open={commandPaletteOpen}
-              onClose={() => setCommandPaletteOpen(false)}
-              onOpenLocalConnect={handleOpenLocalConnect}
-              onCopyAgentPrompt={handleCopyAgentPrompt}
-              onOpenShortcuts={() => setShortcutsOpen(true)}
-            />
-          </Loading>
-        </Show>
-        <Show when={setupVisible() && projectSetup ? projectSetup : undefined}>
-          {(setup) => (
+          <KabiroToastHost />
+          <TopDock onOpenShortcuts={() => setShortcutsOpen(true)} />
+          <DesktopStage />
+          <Show when={commandPaletteOpen()}>
             <Loading fallback={null}>
-              <SettingsDialog
-                open={setupVisible()}
-                title={setup().created()?.name ?? t("desktop.newProjectTitle")}
-                subtitle={t(
-                  setup().created()
-                    ? "desktop.projectSetupCreatingSubtitle"
-                    : "desktop.projectSetupNewSubtitle",
-                )}
-                wide
-                onClose={closeSetup}
-              >
-                <ProjectSetupPanel
-                  setup={setup()}
-                  onSettings={() => {
-                    workspaceActions.openSettings();
-                    closeSetup();
-                  }}
-                  onProject={(projectID) => {
-                    closeSetup();
-                    workspaceActions.selectProject(projectID);
-                  }}
-                />
-              </SettingsDialog>
+              <CommandPalette
+                open={commandPaletteOpen}
+                onClose={() => setCommandPaletteOpen(false)}
+                onOpenLocalConnect={handleOpenLocalConnect}
+                onCopyAgentPrompt={handleCopyAgentPrompt}
+                onOpenShortcuts={() => setShortcutsOpen(true)}
+              />
             </Loading>
-          )}
-        </Show>
-        <Show when={shortcutsOpen()}>
-          <Loading fallback={null}>
-            <KeyboardShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-          </Loading>
-        </Show>
-        <Show when={localConnectState().open}>
-          <Loading fallback={null}>
-            <LocalIDEDialog
-              open={localConnectState().open}
-              target={localConnectState().target}
-              onClose={closeLocalConnect}
-            />
-          </Loading>
-        </Show>
-        <SmartTooltipHost />
-      </main>
+          </Show>
+          <Show when={setupVisible() && projectSetup ? projectSetup : undefined}>
+            {(setup) => (
+              <Loading fallback={null}>
+                <SettingsDialog
+                  open={setupVisible()}
+                  title={setup().created()?.name ?? t("desktop.newProjectTitle")}
+                  subtitle={t(
+                    setup().created()
+                      ? "desktop.projectSetupCreatingSubtitle"
+                      : "desktop.projectSetupNewSubtitle",
+                  )}
+                  wide
+                  onClose={closeSetup}
+                >
+                  <ProjectSetupPanel
+                    setup={setup()}
+                    onSettings={() => {
+                      workspaceActions.openSettings();
+                      closeSetup();
+                    }}
+                    onProject={(projectID) => {
+                      closeSetup();
+                      workspaceActions.selectProject(projectID);
+                    }}
+                  />
+                </SettingsDialog>
+              </Loading>
+            )}
+          </Show>
+          <Show when={shortcutsOpen()}>
+            <Loading fallback={null}>
+              <KeyboardShortcutsDialog
+                open={shortcutsOpen}
+                onClose={() => setShortcutsOpen(false)}
+              />
+            </Loading>
+          </Show>
+          <Show when={localConnectState().open}>
+            <Loading fallback={null}>
+              <LocalIDEDialog
+                open={localConnectState().open}
+                target={localConnectState().target}
+                onClose={closeLocalConnect}
+              />
+            </Loading>
+          </Show>
+          <SmartTooltipHost />
+        </main>
+      </MentionSupport>
     </AttachmentProvider>
   );
 }

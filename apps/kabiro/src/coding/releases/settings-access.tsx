@@ -2,16 +2,13 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { CopyButton } from "../../app/ui/feedback";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import { focusDecision, type ReleaseDialog, type ReleaseSettingsState } from "./settings-state";
 
-const BTN = {
-  quiet: "quiet-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11",
-  primary: "primary-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11",
-  danger: "danger-button justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11",
-} as const;
+export const RELEASE_BTN_CLASS = "justify-self-start min-h-10 cursor-pointer max-[760px]:min-h-11";
 export const RELEASE_NOTE = "release-note m-0 max-w-[72ch] text-ink-muted font-normal";
 export const RELEASE_ERR =
   "release-error m-0 max-w-[72ch] text-[color-mix(in_srgb,var(--color-danger)_70%,var(--color-ink))]";
@@ -19,30 +16,6 @@ export const RELEASE_ACTIONS =
   "release-actions flex flex-wrap items-center gap-y-2 gap-x-3 min-w-0";
 export const RELEASE_PANEL =
   "grid gap-3 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] p-4 min-w-0";
-
-export function Btn(props: {
-  variant?: keyof typeof BTN;
-  disabled?: boolean;
-  ariaLabel?: string;
-  expanded?: boolean;
-  pressed?: boolean;
-  onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
-  children: JSX.Element;
-}) {
-  return (
-    <button
-      type="button"
-      class={BTN[props.variant ?? "quiet"]}
-      disabled={props.disabled}
-      aria-label={props.ariaLabel}
-      aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
-      aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
-      onClick={(e) => props.onClick(e)}
-    >
-      {props.children}
-    </button>
-  );
-}
 
 export function FormActions(props: {
   busy: boolean;
@@ -53,22 +26,25 @@ export function FormActions(props: {
 }) {
   return (
     <div class="control-actions">
-      <button
-        type="button"
-        class="quiet-button justify-self-start min-h-9 cursor-pointer"
+      <Button
+        variant="quiet"
+        size="md"
+        class="justify-self-start min-h-9 cursor-pointer"
         disabled={props.busy}
         onClick={() => props.onCancel()}
       >
         {t("common.cancel")}
-      </button>
-      <button
+      </Button>
+      <Button
         type="submit"
-        class="primary-button justify-self-start min-h-9 cursor-pointer"
-        disabled={props.busy || props.submitDisabled}
+        variant="primary"
+        size="md"
+        class="justify-self-start min-h-9 cursor-pointer"
+        disabled={Boolean(props.busy || props.submitDisabled)}
         aria-describedby={props.describedBy}
       >
         {props.submitLabel}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -126,7 +102,7 @@ export function RefRow(props: { value: string; label: string }) {
         label={t("common.copy")}
         accessibleLabel={t("settingsOps.releaseCopyLabelAria", { label: props.label })}
         iconOnly={true}
-        class={`${BTN.quiet} flex-none ms-auto pointer-coarse:min-w-11`}
+        class={`quiet-button ${RELEASE_BTN_CLASS} flex-none ms-auto pointer-coarse:min-w-11`}
       />
     </div>
   );
@@ -175,12 +151,24 @@ export function ConfirmBox(props: {
     <ConfirmShell ariaLabel={props.ariaLabel} title={props.title} autoFocus={props.autoFocus}>
       {props.children}
       <div class={RELEASE_ACTIONS}>
-        <Btn variant={props.variant} disabled={props.busy} onClick={() => props.onConfirm()}>
+        <Button
+          variant={props.variant}
+          size="md"
+          class={RELEASE_BTN_CLASS}
+          disabled={props.busy}
+          onClick={() => props.onConfirm()}
+        >
           {props.confirmLabel}
-        </Btn>
-        <Btn disabled={props.busy} onClick={() => props.onCancel()}>
+        </Button>
+        <Button
+          variant="quiet"
+          size="md"
+          class={RELEASE_BTN_CLASS}
+          disabled={props.busy}
+          onClick={() => props.onCancel()}
+        >
           {props.cancelLabel}
-        </Btn>
+        </Button>
       </div>
     </ConfirmShell>
   );
@@ -212,7 +200,7 @@ function CredentialField(props: {
           value={props.value}
           label={t("common.copy")}
           accessibleLabel={props.copyAria}
-          class={BTN.quiet}
+          class={`quiet-button ${RELEASE_BTN_CLASS}`}
         />
       </div>
     </div>
@@ -247,19 +235,27 @@ function CredentialCard(props: {
             type={props.credential.revealed ? "text" : "password"}
             copyAria={t("settingsOps.releaseCopyTokenAria")}
             extra={
-              <Btn pressed={props.credential.revealed} onClick={() => props.onToggleReveal()}>
+              <Button
+                variant="quiet"
+                size="md"
+                class={RELEASE_BTN_CLASS}
+                aria-pressed={props.credential.revealed ? "true" : "false"}
+                onClick={() => props.onToggleReveal()}
+              >
                 {t(
                   props.credential.revealed
                     ? "settingsOps.releaseHideToken"
                     : "settingsOps.releaseShowToken",
                 )}
-              </Btn>
+              </Button>
             }
           />
         )}
       </Show>
       <p class={RELEASE_NOTE}>{t("settingsOps.releaseCredentialOperatorNote")}</p>
-      <Btn onClick={() => props.onDismiss()}>{t("settingsOps.releaseDismissCredentialBtn")}</Btn>
+      <Button variant="quiet" size="md" class={RELEASE_BTN_CLASS} onClick={() => props.onDismiss()}>
+        {t("settingsOps.releaseDismissCredentialBtn")}
+      </Button>
     </ConfirmShell>
   );
 }
@@ -289,9 +285,7 @@ export function ReleaseAccessPanel(props: {
   data: ReleaseSettingsView;
   state: ReleaseSettingsState;
 }) {
-  const [createOpen, setCreateOpen] = createSignal((prev = false) =>
-    props.state.dialog().kind === "show-credential" ? false : prev,
-  );
+  const [createOpen, setCreateOpen] = createSignal(false);
   const credential = () => {
     const c = props.state.dialog();
     return c.kind === "show-credential" ? c : undefined;
@@ -310,13 +304,16 @@ export function ReleaseAccessPanel(props: {
         title={t("settingsOps.releaseExternalAccessTitle")}
         subtitle={<p class="m-0 max-w-[72ch]">{t("settingsOps.releaseExternalAccessDesc")}</p>}
         actions={
-          <Btn
+          <Button
+            variant="quiet"
+            size="md"
+            class={RELEASE_BTN_CLASS}
             disabled={props.state.busy() || !props.data.configured}
-            expanded={createOpen()}
+            aria-expanded={createOpen() ? "true" : "false"}
             onClick={() => setCreateOpen((o) => !o)}
           >
             {t(createOpen() ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn")}
-          </Btn>
+          </Button>
         }
       />
       <FactList
@@ -379,8 +376,11 @@ export function ReleaseAccessPanel(props: {
                       </p>
                     </div>
                     <div class={RELEASE_ACTIONS}>
-                      <Btn
-                        ariaLabel={t("settingsOps.releaseRotateGrantAria", {
+                      <Button
+                        variant="quiet"
+                        size="md"
+                        class={RELEASE_BTN_CLASS}
+                        aria-label={t("settingsOps.releaseRotateGrantAria", {
                           name: grant().name,
                         })}
                         disabled={props.state.busy()}
@@ -394,10 +394,12 @@ export function ReleaseAccessPanel(props: {
                         }}
                       >
                         {t("settingsOps.releaseRotateBtn")}
-                      </Btn>
-                      <Btn
+                      </Button>
+                      <Button
                         variant="danger"
-                        ariaLabel={t("settingsOps.releaseRevokeGrantAria", {
+                        size="md"
+                        class={RELEASE_BTN_CLASS}
+                        aria-label={t("settingsOps.releaseRevokeGrantAria", {
                           name: grant().name,
                         })}
                         disabled={props.state.busy()}
@@ -407,7 +409,7 @@ export function ReleaseAccessPanel(props: {
                         }}
                       >
                         {t("settingsOps.releaseRevokeBtn")}
-                      </Btn>
+                      </Button>
                     </div>
                   </div>
                   <Show when={grantDialog(grant().id)}>
@@ -446,7 +448,7 @@ export function ReleaseAccessPanel(props: {
           class={`${RELEASE_PANEL} gap-3!`}
           onSubmit={(e) => {
             e.preventDefault();
-            props.state.submitAccess();
+            props.state.submitAccess(() => setCreateOpen(false));
           }}
         >
           <fieldset

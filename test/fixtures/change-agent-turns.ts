@@ -460,7 +460,8 @@ export async function fixture(
               () => sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`,
               () => sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`,
               () => sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`,
-              () => sql`UPDATE kabiro.change SET session_active_turn_id=NULL WHERE id=${changeID}`,
+              () =>
+                sql`UPDATE kabiro.change SET session_active_turn_id=NULL,runtime_attempt_id=NULL,session_runtime_attempt_id=NULL WHERE id=${changeID}`,
               () => sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`,
               () =>
                 sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`,

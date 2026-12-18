@@ -156,6 +156,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     versionError,
     versionHint: () => Boolean(!version() && publishReady()),
     canReview: () => Boolean(publishReady() && version() && !versionError()),
+    reload: () => releases.reload(),
     reviewPublication: (commitSHA: string) => {
       if (!untrack(() => Boolean(publishReady() && version() && !versionError()))) return;
       setDialog({
@@ -195,7 +196,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         if (cur()) setDialog({ kind: "none" });
         return undefined;
       }),
-    submitAccess: () =>
+    submitAccess: (onCreated?: () => void) =>
       runAction(async (cur) => {
         setDialog({ kind: "none" });
         const epoch = untrack(runEpoch);
@@ -218,6 +219,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         accessCommand = undefined;
         showCredential(result);
         setName("");
+        onCreated?.();
         return undefined;
       }),
     confirmRotation: (grantID: string, commandID: string) =>

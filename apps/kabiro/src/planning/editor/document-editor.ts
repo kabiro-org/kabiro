@@ -378,14 +378,14 @@ export function createDocumentEditor(input: {
   editor.view.dispatch(
     editor.state.tr.setMeta("preventUpdate", true).setMeta("addToHistory", false),
   );
-  const markTableScroll = () => {
+  function markTableScroll() {
     for (const w of input.host.querySelectorAll<HTMLElement>(".tableWrapper")) {
       if (w.hasAttribute("tabindex")) continue;
       w.setAttribute("tabindex", "0");
       w.setAttribute("role", "group");
       w.setAttribute("aria-label", t("tickets.blockTable"));
     }
-  };
+  }
   markTableScroll();
 
   function notifyBlock() {

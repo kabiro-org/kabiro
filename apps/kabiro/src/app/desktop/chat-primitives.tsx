@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+  useContext,
+} from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import type { Ticket } from "../../coding/change/contracts";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
@@ -14,6 +23,7 @@ import {
   COMPOSER_PRIMARY_BUTTON_CLASS,
   COMPOSER_TEXTAREA_CLASS,
   joinClass,
+  MentionContext,
 } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, type IconName } from "../ui/icon";
@@ -523,6 +533,9 @@ export function UnifiedChatComposer(props: {
   submit: ComposerSubmitConfig;
 }) {
   let textareaEl: HTMLTextAreaElement | undefined;
+  let unbindMentions: (() => void) | undefined;
+  const bindMentions = useContext(MentionContext);
+  onCleanup(() => unbindMentions?.());
   const [dropTarget, setDropTarget] = createSignal(false);
   const stacked = () => props.layout === "stacked";
 
@@ -566,6 +579,8 @@ export function UnifiedChatComposer(props: {
       }}
       ref={(el) => {
         textareaEl = el;
+        unbindMentions?.();
+        unbindMentions = bindMentions?.(el, { sharedTicketOnly: true });
         props.textareaRef?.(el);
       }}
     />

@@ -65,6 +65,7 @@ export function SystemReleasesPanel(props: {
   windowChrome?: StudioWindowChrome | undefined;
 }) {
   const envGroups = createMemo(() => groupObservedByEnvironment(props.sharedTopology));
+  let reloadReleases: (() => Promise<void>) | undefined;
 
   return (
     <div class="flex h-full min-h-0 flex-col bg-transparent text-ink">
@@ -88,7 +89,10 @@ export function SystemReleasesPanel(props: {
           <button
             type="button"
             class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink [&_svg]:size-3.5"
-            onClick={() => props.projectID && void props.onRefresh()}
+            onClick={() => {
+              if (!props.projectID) return;
+              void Promise.all([props.onRefresh(), reloadReleases?.()]);
+            }}
           >
             <Icon name="refresh" />
             <span>{t("desktop.systemRefresh")}</span>
@@ -141,7 +145,10 @@ export function SystemReleasesPanel(props: {
                         <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
                           {group().environment}
                         </span>
-                        <For each={group().services} keyed={(svc) => svc.name}>
+                        <For
+                          each={group().services}
+                          keyed={(svc) => `${svc.name}:${svc.version ?? ""}`}
+                        >
                           {(svc) => (
                             <span class="inline-flex items-center gap-1.5 rounded-md border border-line-subtle bg-card px-2 py-0.5 font-mono text-[11px] text-ink">
                               <span
@@ -176,7 +183,13 @@ export function SystemReleasesPanel(props: {
           {/* Immutable Release Ledger & Access */}
           <div class="px-6 py-4">
             <PaneBoundary>
-              <ReleaseSettings projectID={props.projectID} active={props.active} />
+              <ReleaseSettings
+                projectID={props.projectID}
+                active={props.active}
+                reloadRef={(fn) => {
+                  reloadReleases = fn;
+                }}
+              />
             </PaneBoundary>
           </div>
         </div>

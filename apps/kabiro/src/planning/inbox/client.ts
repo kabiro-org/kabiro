@@ -101,7 +101,7 @@ export function createInboxClient() {
 export function revealInboxSource(selector: string, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     let frame = 0;
-    let attempts = 0;
+    const deadline = performance.now() + 5_000;
     const cancel = () => {
       if (frame) cancelAnimationFrame(frame);
       signal.removeEventListener("abort", aborted);
@@ -123,7 +123,7 @@ export function revealInboxSource(selector: string, signal: AbortSignal) {
           return;
         }
       }
-      if (++attempts >= 60) {
+      if (performance.now() >= deadline) {
         cancel();
         reject(new Error("The requested item is no longer visible. Refresh its source."));
         return;

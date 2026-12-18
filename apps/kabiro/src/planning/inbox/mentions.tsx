@@ -1,7 +1,8 @@
-import { Portal } from "@solidjs/web";
+import { type JSX, Portal } from "@solidjs/web";
 import { bindLayer } from "@ui-sdk/core";
-import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { type MentionBinder, MentionContext } from "../../app/ui/client";
 import { getAttentionPeople } from "../../platform/server-functions/planning";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
 import type { AttentionPerson } from "./contracts";
@@ -29,6 +30,7 @@ export function MentionSupport(props: {
   projectID: string | undefined;
   sharedTicket: boolean;
   loadPeople?: (id: string) => Promise<AttentionPerson[]>;
+  children?: JSX.Element;
 }) {
   const reset = <T,>(initial: T) =>
     createSignal<T>(() => {
@@ -125,12 +127,9 @@ export function MentionSupport(props: {
     }
   }
 
-  async function update(target: HTMLTextAreaElement) {
+  async function update(target: HTMLTextAreaElement, sharedTicketOnly?: boolean) {
     const projectID = props.projectID;
-    const eligible =
-      !target.disabled &&
-      (Boolean(target.closest(".review-composer, .review-reply-composer")) ||
-        (props.sharedTicket && target.name === "message"));
+    const eligible = !target.disabled && (!sharedTicketOnly || props.sharedTicket);
     if (!projectID || !eligible) return close();
     const cursor = target.selectionStart;
     const query = /(?:^|\s)@([^\s@[\]]{0,40})$/.exec(target.value.slice(0, cursor))?.[1];
@@ -179,74 +178,77 @@ export function MentionSupport(props: {
     }
   }
 
-  onSettled(() => {
-    const onInput = (e: Event) => {
-      if (e.target instanceof HTMLTextAreaElement) void update(e.target);
-    };
+  const bindTextarea: MentionBinder = (target, options) => {
+    const onInput = () => void update(target, options?.sharedTicketOnly);
     const onKey = (e: KeyboardEvent) => {
-      if (!handleMentionBackspace(e) && open() && e.target === input) handleOpenPickerKey(e);
+      if (!handleMentionBackspace(e) && open() && target === input) handleOpenPickerKey(e);
     };
-    document.addEventListener("input", onInput);
-    document.addEventListener("keydown", onKey, true);
+    target.addEventListener("input", onInput);
+    target.addEventListener("keydown", onKey, true);
     return () => {
-      close();
-      document.removeEventListener("input", onInput);
-      document.removeEventListener("keydown", onKey, true);
+      if (input === target) close();
+      target.removeEventListener("input", onInput);
+      target.removeEventListener("keydown", onKey, true);
     };
-  });
+  };
+
+  onCleanup(close);
 
   return (
-    <Show when={open()}>
-      <Portal>
-        <section
-          class="mention-picker glass-menu fixed z-[2000] max-h-[232px] overflow-auto text-ink"
-          aria-label={t("common.projectMembers")}
-          ref={popup}
-          style={{
-            left: `${position().left}px`,
-            top: `${position().top}px`,
-            width: `${position().width}px`,
-          }}
-        >
-          <Show when={loading()}>
-            <p class="m-0 px-2 py-1.5 text-ink-muted text-[0.75rem]" role="status">
-              {t("knowledge.inboxLoadingMembers")}
-            </p>
-          </Show>
-          <Show when={error()}>
-            <p class="m-0 px-2 py-1.5 text-ink-muted text-[0.75rem]" role="alert">
-              {error()}
-            </p>
-          </Show>
-          <div role="listbox" aria-label={t("knowledge.inboxMentionMember")} id={listID}>
-            <For each={options()} keyed={(p) => p.id}>
-              {(person, index) => (
-                <button
-                  type="button"
-                  role="option"
-                  class="flex w-full flex-col items-start gap-1 border-0 rounded-menu-item p-2 bg-transparent shadow-none text-inherit text-start [font:inherit] text-[0.875rem] aria-selected:bg-accent hover:bg-chrome-hover"
-                  aria-selected={selected() === index() ? "true" : "false"}
-                  id={`${listID}-${index()}`}
-                  onPointerDown={(e) => e.preventDefault()}
-                  onClick={() => choose(person())}
-                >
-                  <span>{person().name}</span>
-                  <small class="text-ink-muted text-[0.75rem]">
-                    {person().develop
-                      ? t("common.roleDeveloper")
-                      : t("knowledge.inboxRoleContributor")}
-                  </small>
-                </button>
-              )}
-            </For>
-          </div>
-          <Show when={!loading() && !error() && !options().length}>
-            <p class="m-0 px-2 py-1.5 text-ink-muted text-[0.75rem]">
-              {t("knowledge.inboxNoMatchingMembers")}
-            </p>
-          </Show>
-        </section>
-      </Portal>
-    </Show>
+    <MentionContext value={bindTextarea}>
+      {props.children}
+      <Show when={open()}>
+        <Portal>
+          <section
+            class="mention-picker glass-menu fixed z-[2000] max-h-[232px] overflow-auto text-ink"
+            aria-label={t("common.projectMembers")}
+            ref={popup}
+            style={{
+              left: `${position().left}px`,
+              top: `${position().top}px`,
+              width: `${position().width}px`,
+            }}
+          >
+            <Show when={loading()}>
+              <p class="m-0 px-2 py-1.5 text-ink-muted text-[0.75rem]" role="status">
+                {t("knowledge.inboxLoadingMembers")}
+              </p>
+            </Show>
+            <Show when={error()}>
+              <p class="m-0 px-2 py-1.5 text-ink-muted text-[0.75rem]" role="alert">
+                {error()}
+              </p>
+            </Show>
+            <div role="listbox" aria-label={t("knowledge.inboxMentionMember")} id={listID}>
+              <For each={options()} keyed={(p) => p.id}>
+                {(person, index) => (
+                  <button
+                    type="button"
+                    role="option"
+                    class="flex w-full flex-col items-start gap-1 border-0 rounded-menu-item p-2 bg-transparent shadow-none text-inherit text-start [font:inherit] text-[0.875rem] aria-selected:bg-accent hover:bg-chrome-hover"
+                    aria-selected={selected() === index() ? "true" : "false"}
+                    id={`${listID}-${index()}`}
+                    onPointerDown={(e) => e.preventDefault()}
+                    onClick={() => choose(person())}
+                  >
+                    <span>{person().name}</span>
+                    <small class="text-ink-muted text-[0.75rem]">
+                      {person().develop
+                        ? t("common.roleDeveloper")
+                        : t("knowledge.inboxRoleContributor")}
+                    </small>
+                  </button>
+                )}
+              </For>
+            </div>
+            <Show when={!loading() && !error() && !options().length}>
+              <p class="m-0 px-2 py-1.5 text-ink-muted text-[0.75rem]">
+                {t("knowledge.inboxNoMatchingMembers")}
+              </p>
+            </Show>
+          </section>
+        </Portal>
+      </Show>
+    </MentionContext>
   );
 }

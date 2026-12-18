@@ -1,5 +1,12 @@
-import { createSignal, onCleanup, untrack } from "solid-js";
+import { createContext, createSignal, onCleanup, untrack } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
+
+export type MentionBinder = (
+  element: HTMLTextAreaElement,
+  options?: { sharedTicketOnly?: boolean },
+) => () => void;
+
+export const MentionContext = createContext<MentionBinder | undefined>(undefined);
 
 export type FeedbackState = "idle" | "pending" | "success" | "error";
 export type SaveFeedbackState = "idle" | "dirty" | "saving" | "saved" | "error";
@@ -42,7 +49,13 @@ export function createClipboardFeedback(
   let lastScope = untrack(scope);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const [state, setState] = createSignal<FeedbackState>(() => {
-    scope();
+    const nextScope = scope();
+    if (nextScope !== lastScope) {
+      lastScope = nextScope;
+      busy = false;
+      clearTimeout(timer);
+      onState?.("idle");
+    }
     return "idle" as const;
   });
   const publish = (next: FeedbackState) => {
