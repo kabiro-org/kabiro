@@ -140,7 +140,7 @@ func (runtime *childRuntime) openWebSocket(ctx context.Context, message protocol
 		if host != "" {
 			headers.Set("Host", host)
 		}
-		if err := runtime.ensureLazyChannelReady(ctx, assignment, channel); err != nil {
+		if err := runtime.ensureLazyChannelReady(ctx, channel); err != nil {
 			runtime.sendError(message.StreamID, "channel WebSocket failed")
 			return
 		}

@@ -48,9 +48,6 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err := os.Unsetenv("KABIRO_SUBSTRATE_BOOTSTRAP"); err != nil {
 		return err
 	}
-	if err := procutil.ProtectProcess(); err != nil {
-		return err
-	}
 	procutil.StartPID1ZombieReaper(ctx)
 	cfg, err := decodeSubstrateBootstrap(text)
 	if err != nil {
@@ -195,7 +192,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 	}
 	server := &http.Server{Addr: addr, ReadHeaderTimeout: time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet || r.URL.Path != "/readyz" || !ready.Load() || !source.ready.Load() {
+			if r.Method != http.MethodGet || r.URL.Path != "/readyz" || !ready.Load() || source == nil || !source.ready.Load() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
@@ -302,7 +299,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 		}
 		closeOnCancel := context.AfterFunc(ctx, func() { _ = controlConn.Close() })
 		hello := protocol.Message{Type: "hello", Role: "parent", AttemptID: assignment.RuntimeAttemptID, Generation: assignment.Generation}
-		if source.ready.Load() {
+		if source != nil && source.ready.Load() {
 			hello.Channels = control.ParentChannels(assignment)
 			epoch := source.epoch.Load()
 			hello.SourceEpoch = &epoch

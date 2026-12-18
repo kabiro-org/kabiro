@@ -197,7 +197,7 @@ func TestBrowserNavigationRecoveryRecordingAndConfig(t *testing.T) {
 	mustOK(t, wc.close())
 	check(t, wc.recordingFile == nil, "handle leaked")
 
-	wx, sx := browserWorkerFixture(t)
+	wx, _ := browserWorkerFixture(t)
 	wx.recordingDir, wx.pageID, wx.app = t.TempDir(), 1, "web"
 	recPath := filepath.Join(wx.recordingDir, browserRecordingFile)
 	var capturedOut string
@@ -207,15 +207,15 @@ func TestBrowserNavigationRecoveryRecordingAndConfig(t *testing.T) {
 		rec.pos, rec.hasPos = 1200, true
 	}}
 	wx.newRecorder = func(_, out string) (desktopRecorder, error) { capturedOut = out; return rec, nil }
-	sRaw, err := wx.runRecordingOperation(sx, "browser-recording-start")
-	fRaw, err2 := wx.runRecordingOperation(sx, "browser-recording-finish")
+	sRaw, err := wx.runRecordingOperation("browser-recording-start")
+	fRaw, err2 := wx.runRecordingOperation("browser-recording-finish")
 	check(t, err == nil && err2 == nil && strings.Contains(sRaw, `"startedAt"`) && rec.started == 1 && capturedOut == recPath && rec.stopped == 1 && wx.desktopRecorder == nil && wx.sequence == 0 && strings.Contains(fRaw, `"durationMs":1200`), "x11")
-	wu, su := browserWorkerFixture(t)
+	wu, _ := browserWorkerFixture(t)
 	wu.pageID, wu.app = 1, "web"
 	wu.newRecorder = func(string, string) (desktopRecorder, error) {
 		return nil, errors.New("virtual desktop X11 display is not reachable")
 	}
-	_, err = wu.runRecordingOperation(su, "browser-recording-start")
+	_, err = wu.runRecordingOperation("browser-recording-start")
 	check(t, err != nil && strings.Contains(err.Error(), "X11 display") && wu.sequence == 0 && wu.recordingStarted.IsZero(), "fail closed")
 
 	// Screenshot framing, JPEG dimension bounds & fixed Chrome flags.

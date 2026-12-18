@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type partialCloneUnsupportedError struct{}
@@ -161,7 +162,9 @@ func withTemporaryOrigin(ctx context.Context, checkout, tempURL, restoreURL stri
 		}
 		defer func() {
 			if !restored {
-				_, _ = initGitAs(context.Background(), checkout, uid, gid, "remote", "set-url", "origin", restoreURL)
+				restoreCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_, _ = initGitAs(restoreCtx, checkout, uid, gid, "remote", "set-url", "origin", restoreURL)
 			}
 		}()
 	}

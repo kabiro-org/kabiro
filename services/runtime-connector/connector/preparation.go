@@ -1,12 +1,10 @@
 package connector
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -68,13 +66,11 @@ func runPreparationIfNeeded(ctx context.Context, assignment protocol.Assignment,
 		}
 	}
 	argv := preparation.Command
-	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	command := procutil.OwnedCommand(ctx, argv[0], argv[1:]...)
 	command.Dir, command.Env = assignment.WorkspaceFolder, os.Environ()
 	var tail tailBuffer
 	command.Stdout = io.MultiWriter(os.Stdout, &tail)
 	command.Stderr = io.MultiWriter(os.Stderr, &tail)
-	procutil.PrepareAssignedProcess(command)
-	command.Cancel = func() error { procutil.StopAssignedProcess(command); return nil }
 	if err := command.Run(); err != nil {
 		snippet := strings.TrimSpace(tail.String())
 		if snippet != "" {
@@ -92,28 +88,18 @@ func runPreparationIfNeeded(ctx context.Context, assignment protocol.Assignment,
 
 type tailBuffer struct {
 	mu  sync.Mutex
-	buf bytes.Buffer
+	buf procutil.TailBuffer
 }
 
 func (t *tailBuffer) Write(p []byte) (int, error) {
-	const limit = 800
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	_, _ = t.buf.Write(p)
-	if t.buf.Len() > limit*2 {
-		keep := append([]byte(nil), t.buf.Bytes()[t.buf.Len()-limit:]...)
-		t.buf.Reset()
-		_, _ = t.buf.Write(keep)
-	}
+	t.buf.Append(p, 800)
 	return len(p), nil
 }
 
 func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	b := t.buf.Bytes()
-	if len(b) > 800 {
-		b = b[len(b)-800:]
-	}
-	return string(b)
+	return string(t.buf.Data)
 }

@@ -131,7 +131,7 @@ func (runtime *childRuntime) handleHTTPRequest(ctx context.Context, message prot
 		runtime.sendError(message.StreamID, "invalid App authorization")
 		return false
 	}
-	if err := runtime.ensureLazyChannelReady(ctx, assignment, channel); err != nil {
+	if err := runtime.ensureLazyChannelReady(ctx, channel); err != nil {
 		runtime.sendError(message.StreamID, err.Error())
 		return false
 	}
@@ -217,7 +217,7 @@ type lazyStartWaiter struct {
 	err  error
 }
 
-func (runtime *childRuntime) ensureLazyChannelReady(ctx context.Context, _ protocol.Assignment, channel protocol.Channel) error {
+func (runtime *childRuntime) ensureLazyChannelReady(ctx context.Context, channel protocol.Channel) error {
 	if channel.Kind != "app" && channel.Kind != "agent" {
 		return nil
 	}

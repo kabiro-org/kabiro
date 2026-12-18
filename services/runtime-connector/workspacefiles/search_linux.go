@@ -277,9 +277,6 @@ func (source *Source) Files(ctx context.Context) (FilesResult, error) {
 				return nil
 			}
 			visited++
-			if strings.HasPrefix(entry.Name, ".kabiro-save-") {
-				continue
-			}
 			name := path.Join(directory, entry.Name)
 			if excludedWatchPath(name) {
 				continue

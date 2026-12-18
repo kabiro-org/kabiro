@@ -37,6 +37,14 @@ func (manager *Manager) applyAssignmentLocked(assignment protocol.Assignment) {
 func (manager *Manager) Reconfigure(assignment protocol.Assignment) {
 	manager.mutex.Lock()
 	defer manager.mutex.Unlock()
+	for _, proc := range manager.processes {
+		if proc.pendingTimer != nil {
+			proc.pendingTimer.Stop()
+			proc.pendingTimer = nil
+		}
+		proc.pendingSeq++
+		proc.pendingOutput = nil
+	}
 	manager.applyAssignmentLocked(assignment)
 	for {
 		select {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/trust"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
@@ -121,5 +122,5 @@ func readSavedActorUID(connectorStateDir string) string {
 }
 
 func writeSavedActorUID(connectorStateDir, uid string) error {
-	return os.WriteFile(activeActorUIDFile(connectorStateDir), []byte(uid+"\n"), 0600)
+	return procutil.WriteFileAtomic(activeActorUIDFile(connectorStateDir), []byte(uid+"\n"), 0600)
 }

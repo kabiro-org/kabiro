@@ -325,9 +325,7 @@ func (r *desktopX11Recorder) Stop(ctx context.Context) error {
 		case err := <-done:
 			return true, err
 		case <-ctx.Done():
-			if err, ok := forceStopRecorder(grab, encode, grabR, encW, done, 3*time.Second); ok && err != nil && ctx.Err() == nil {
-				return true, err
-			}
+			_, _ = forceStopRecorder(grab, encode, grabR, encW, done, 3*time.Second)
 			return true, ctx.Err()
 		case <-t.C:
 			return false, nil
@@ -381,8 +379,8 @@ func createDisposableSandboxDir() (string, error) {
 
 func runDisposableShellInDir(ctx context.Context, sandboxDir string, raw json.RawMessage) (string, error) {
 	var args struct {
-		Command, Cwd string
-		TimeoutMs    int
+		Command   string
+		TimeoutMs int
 	}
 	if json.Unmarshal(raw, &args) != nil || strings.TrimSpace(args.Command) == "" {
 		return "", errors.New("invalid desktop_shell arguments")
@@ -450,7 +448,7 @@ func statRecording(path string) (int64, error) {
 	return 0, errors.New("recording file exceeds its bound or is unavailable")
 }
 
-func (worker *nativeBrowserWorker) recordBrowser(scope RuntimeRequest, action string) (string, error) {
+func (worker *nativeBrowserWorker) recordBrowser(action string) (string, error) {
 	if worker.ctx.Err() != nil {
 		return "", errors.New("recording browser authority ended")
 	}
@@ -461,7 +459,7 @@ func (worker *nativeBrowserWorker) recordBrowser(scope RuntimeRequest, action st
 			finish = &browserRecordingFinalization{done: make(chan struct{})}
 			worker.recordingFinish = finish
 			go func() {
-				finish.data, finish.err = worker.runRecordingOperation(scope, action)
+				finish.data, finish.err = worker.runRecordingOperation(action)
 				close(finish.done)
 			}()
 		}
@@ -481,10 +479,7 @@ func (worker *nativeBrowserWorker) recordBrowser(scope RuntimeRequest, action st
 			return `{"state":"pending"}`, nil
 		}
 	}
-	if action == "browser-recording-chunk" {
-		return worker.readRecordingChunk(scope)
-	}
-	return worker.runRecordingOperation(scope, action)
+	return worker.runRecordingOperation(action)
 }
 
 func (worker *nativeBrowserWorker) readRecordingChunk(scope RuntimeRequest) (string, error) {
@@ -512,10 +507,7 @@ func (worker *nativeBrowserWorker) readRecordingChunk(scope RuntimeRequest) (str
 	return string(data), nil
 }
 
-func (worker *nativeBrowserWorker) runRecordingOperation(scope RuntimeRequest, action string) (string, error) {
-	if action == "browser-recording-chunk" {
-		return worker.readRecordingChunk(scope)
-	}
+func (worker *nativeBrowserWorker) runRecordingOperation(action string) (string, error) {
 	worker.mu.Lock()
 	defer worker.mu.Unlock()
 	if worker.closed || worker.ctx.Err() != nil || worker.process == nil || worker.pageID == 0 {

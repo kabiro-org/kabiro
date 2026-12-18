@@ -557,9 +557,6 @@ func PersonalGit(ctx context.Context, assignment protocol.Assignment, message pr
 				return "", errors.New("Commit your saved changes before pulling. No files were stashed or reset")
 			}
 			targetBranch := status.Branch
-			if targetBranch == "" {
-				targetBranch = input.Branch
-			}
 			if _, err := git("fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--", input.Repository,
 				"+refs/heads/"+targetBranch+":refs/remotes/origin/"+targetBranch); err != nil {
 				return "", err

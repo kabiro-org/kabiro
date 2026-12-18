@@ -293,11 +293,11 @@ func RunSubstrateSource(ctx context.Context) error {
 	}
 	defer service.Revoke()
 	server := &http.Server{Handler: service, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10}
-	go func() {
-		<-ctx.Done()
+	stopOnCancel := context.AfterFunc(ctx, func() {
 		service.Revoke()
 		_ = server.Close()
-	}()
+	})
+	defer stopOnCancel()
 	if err := signalNativeSourceReady(); err != nil {
 		return err
 	}

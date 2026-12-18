@@ -35,17 +35,19 @@ func sleepWithWakeDetectionClock(ctx context.Context, delay time.Duration, cance
 	startWall := now().Round(0)
 	prevStepWall := startWall
 	remaining := delay
+	ticker := time.NewTicker(min(remaining, wakeDetectStep))
+	defer ticker.Stop()
 	for remaining > 0 {
 		step := min(remaining, wakeDetectStep)
-		timer := time.NewTimer(step)
+		if step < wakeDetectStep {
+			ticker.Reset(step)
+		}
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return false, nil
 		case err := <-cancelCh:
-			timer.Stop()
 			return false, err
-		case <-timer.C:
+		case <-ticker.C:
 		}
 		currentWall := now().Round(0)
 		if currentWall.Sub(prevStepWall) > wakeDetectJumpThreshold || currentWall.Sub(startWall) > delay+wakeDetectJumpThreshold {

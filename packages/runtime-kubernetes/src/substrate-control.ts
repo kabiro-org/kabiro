@@ -52,7 +52,7 @@ class PersistentSubstrateBridge {
 
   #ensureStarted() {
     if (this.#child) return this.#child;
-    const child = Bun.spawn([this.#bridge, "--serve"], {
+    const child = Bun.spawn([this.#bridge], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -143,7 +143,7 @@ class PersistentSubstrateBridge {
     const id = crypto.randomUUID();
     const timeoutMs =
       method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
-        ? 20 * 60_000
+        ? 10 * 60_000 + 30_000
         : 185_000;
     const entry = this.#pending.add(
       id,

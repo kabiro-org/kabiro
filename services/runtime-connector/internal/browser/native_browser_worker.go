@@ -219,7 +219,7 @@ func (worker *nativeBrowserWorker) handleScoped(ctx context.Context, message pro
 		case "browser-close":
 			err = worker.close()
 		case "browser-recording-finish":
-			response.Data, err = worker.recordBrowser(scope, message.Action)
+			response.Data, err = worker.recordBrowser(message.Action)
 		case "browser-recording-chunk":
 			response.Data, err = worker.readRecordingChunk(scope)
 		case "browser-recording-start":
@@ -229,7 +229,7 @@ func (worker *nativeBrowserWorker) handleScoped(ctx context.Context, message pro
 			if !started {
 				err = errors.New("recording browser is unavailable")
 			} else {
-				response.Data, err = worker.recordBrowser(scope, message.Action)
+				response.Data, err = worker.recordBrowser(message.Action)
 			}
 		default:
 			err = errors.New("unsupported browser operation")

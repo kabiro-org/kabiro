@@ -343,7 +343,6 @@ func RunSubstrateProject(ctx context.Context) error {
 		return err
 	}
 	opts := childOptions{
-		preparation:  entry.Preparation,
 		readActorUID: readNativeActorUID,
 		onFork: func(forkCtx context.Context, newUID string) (protocol.Assignment, string, error) {
 			forkResp, forkValues, fetchErr := fetchAndPrepareWork(forkCtx, newUID)

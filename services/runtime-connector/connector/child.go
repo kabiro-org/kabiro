@@ -19,7 +19,6 @@ import (
 var errActorForked = errors.New("native Actor identity changed")
 
 type childOptions struct {
-	preparation  *nativeProjectPreparation
 	readActorUID func() (string, error)
 	onFork       func(ctx context.Context, newUID string) (protocol.Assignment, string, error)
 }
@@ -39,7 +38,6 @@ type childRuntime struct {
 	assignment     protocol.Assignment
 	control        *control.Connection
 	managers       childManagers
-	preparation    *nativeProjectPreparation
 	httpClient     *http.Client
 	streams        map[string]*wsStream
 	httpCancels    map[string]context.CancelFunc
@@ -85,10 +83,6 @@ func (runtime *childRuntime) helloMessage() protocol.Message {
 	return message
 }
 
-func RunChild(ctx context.Context, assignment protocol.Assignment, token string) error {
-	return runChild(ctx, assignment, token, childOptions{})
-}
-
 func runChild(ctx context.Context, assignment protocol.Assignment, token string, opts childOptions) error {
 	ctx, cancelChild := context.WithCancel(ctx)
 	defer cancelChild()
@@ -127,9 +121,8 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 	}
 	procs.Supervise()
 	runtime := &childRuntime{
-		ctx:         ctx,
-		assignment:  assignment,
-		preparation: opts.preparation,
+		ctx:        ctx,
+		assignment: assignment,
 		httpClient: &http.Client{
 			Transport: &http.Transport{
 				ResponseHeaderTimeout: 120 * time.Second,

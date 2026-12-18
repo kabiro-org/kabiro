@@ -40,7 +40,7 @@ func isReadOnlyParentOperation(message protocol.Message) bool {
 		return false
 	}
 	switch probe.Action {
-	case "status", "diff", "show", "log":
+	case "status", "diff", "show":
 		return true
 	default:
 		return false

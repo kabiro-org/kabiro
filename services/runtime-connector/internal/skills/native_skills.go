@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 )
 
 const (
@@ -47,11 +46,6 @@ func installSkillsToRoot(data string, root string) error {
 	for i, file := range manifest.Files {
 		if !skillFilePathPattern.MatchString(file.Path) {
 			return errors.New("invalid admitted skill file")
-		}
-		for _, part := range strings.Split(file.Path, "/") {
-			if part == "." || part == ".." {
-				return errors.New("invalid admitted skill file")
-			}
 		}
 		if _, dup := seen[file.Path]; dup {
 			return errors.New("invalid admitted skill file")
