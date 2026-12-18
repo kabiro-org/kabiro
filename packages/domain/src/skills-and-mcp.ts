@@ -65,10 +65,6 @@ export const parseLibraryCoverKey = (raw: string | null | undefined): LibraryCov
 
 export const skillRoleInput = z.enum(["planning", "build"]);
 export type SkillRole = z.infer<typeof skillRoleInput>;
-export type SkillInvocationView = {
-  skills: Array<{ id: string; key: string; name: string; description: string }>;
-  conflicts: string[];
-};
 
 export const skillRevisionIDsInput = z
   .array(z.uuid())

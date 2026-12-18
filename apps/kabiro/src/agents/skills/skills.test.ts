@@ -9,14 +9,7 @@ import {
   skillContentInput,
 } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { CommandError } from "../../shared/command-error";
-import {
-  type createSkillController,
-  createSkillService,
-  nativeInputSkills,
-  nativeSkillId,
-  observedNativeSkillIds,
-} from "./controller";
+import { nativeInputSkills, nativeSkillId, observedNativeSkillIds } from "./controller";
 import { hashSkillContent } from "./library-controller";
 import {
   resolveManagementScope,
@@ -172,62 +165,6 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     ];
     expect(observedNativeSkillIds(msgs, "owned-input", [req.id, opt.id, man.id])).toEqual([req.id]);
     expect(observedNativeSkillIds(msgs, "different-input", [req.id])).toEqual([]);
-
-    const libraryCalls: Array<[string, string | undefined]> = [];
-    const expectedLibrary = {
-      entries: [],
-      choices: [],
-      canManageProject: false,
-      canManageSystem: false,
-    };
-    const dtoService = createSkillService(
-      {
-        getLibrary: async (userId: string, projectId?: string) => {
-          libraryCalls.push([userId, projectId]);
-          return expectedLibrary;
-        },
-      } as unknown as ReturnType<typeof createSkillController>,
-      { requireProject: async () => {} },
-    );
-    const libraryUser = crypto.randomUUID();
-    const libraryProject = crypto.randomUUID();
-    expect(await dtoService.library(libraryUser, libraryProject)).toEqual(expectedLibrary);
-    expect(libraryCalls).toEqual([[libraryUser, libraryProject]]);
-
-    let effects = 0;
-    const gatedService = createSkillService(
-      {
-        invocations: async () => effects++,
-      } as unknown as ReturnType<typeof createSkillController>,
-      {
-        requireProject: async () => {
-          throw new CommandError("not-found", "Project not found");
-        },
-      },
-    );
-    await expect(
-      gatedService.invocations(crypto.randomUUID(), crypto.randomUUID(), "planning"),
-    ).rejects.toMatchObject({ status: 404 });
-    expect(effects).toBe(0);
-
-    let cause: Error = new Error("Choose a package containing a text SKILL.md at its root");
-    const importService = createSkillService(
-      { library: { preview: async () => Promise.reject(cause) } } as unknown as ReturnType<
-        typeof createSkillController
-      >,
-      { requireProject: async () => {} },
-    );
-    const importInput = {
-      files: [{ path: "README.md", body: "No Skill", encoding: "utf8" as const }],
-    };
-    await expect(
-      importService.previewImport(crypto.randomUUID(), importInput),
-    ).rejects.toMatchObject({
-      status: 400,
-      message: cause.message,
-    });
-    cause = new CommandError("forbidden", "Account is disabled");
-    await expect(importService.previewImport(crypto.randomUUID(), importInput)).rejects.toBe(cause);
 
     expect(new Set(starterSkills.map((s) => skillCover(s.id))).size).toBe(7);
     for (const s of starterSkills) {

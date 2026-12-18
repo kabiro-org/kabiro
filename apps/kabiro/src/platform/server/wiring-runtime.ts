@@ -18,7 +18,7 @@ import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
 import { createOpenBaoModelSecrets } from "../../agents/models/api";
 import { projectResearchTools } from "../../agents/orchestrator/research-service";
-import { createSkillController, createSkillService } from "../../agents/skills/controller";
+import { createSkillController } from "../../agents/skills/controller";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
@@ -174,7 +174,7 @@ export async function wirePlatform({
     }),
     environmentSecrets,
     environmentController: createEnvironmentController(database, environmentSecrets, runtimeSecret),
-    skillService: createSkillService(createSkillController(database), accessController),
+    skillController: createSkillController(database),
     mcpConnections,
     mcpOAuthCallback: createMCPOAuthCallback(mcpConnections),
     usageService: createUsagePolicy(database),

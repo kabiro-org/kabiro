@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { substrateKabiroURL } from "#domain/runtime";
 import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-control";
 import { drainNativeOperations } from "../../coding/runtime/substrate-resources";
 import { createUsageJournal } from "../usage/journal";
@@ -310,55 +308,5 @@ export function startKabiroLifecycle(
       closePersistentSubstrateBridges();
     })();
     return closing;
-  };
-}
-
-// Cold Actors must not call an unrouted public origin before Kubernetes endpoint publication.
-export function createStartupDispatchGate(input: {
-  required: boolean;
-  origin: string;
-  nativeBinding?: unknown;
-  startupID: string;
-  caFile?: string | undefined;
-}) {
-  if (!input.required) return async () => true;
-  const target =
-    input.nativeBinding === undefined
-      ? input.origin
-      : new URL(substrateKabiroURL("/internal/runtime-connect", input.nativeBinding)).origin;
-  const origin = new URL(target);
-  if (origin.protocol !== "https:" || target !== origin.origin)
-    throw new Error("Installation dispatch requires its HTTPS origin");
-  const ca = input.caFile ? readFileSync(input.caFile, "utf8") : undefined;
-  if (input.caFile && !ca?.trim())
-    throw new Error("Installation dispatch requires its nonempty public CA");
-  let ready = false;
-  let waiting = false;
-  let pending: Promise<boolean> | undefined;
-  const observe = async () => {
-    const response = await fetch(new URL("/health/ready?installation=complete", origin), {
-      ...(ca ? { tls: { ca } } : {}),
-      redirect: "error",
-      signal: AbortSignal.timeout(3_000),
-    }).catch(() => null);
-    ready = Boolean(
-      response?.ok &&
-        response.headers.get("x-open-kabiro") === "ready" &&
-        response.headers.get("x-open-kabiro-startup") === input.startupID,
-    );
-    await response?.body?.cancel();
-    if (ready) console.info("Kabiro public HTTPS startup route is ready for background work");
-    else if (!waiting) {
-      waiting = true;
-      console.info("Kabiro background work is waiting for its public HTTPS startup route");
-    }
-    return ready;
-  };
-  return () => {
-    if (ready) return Promise.resolve(true);
-    pending ??= observe().finally(() => {
-      pending = undefined;
-    });
-    return pending;
   };
 }

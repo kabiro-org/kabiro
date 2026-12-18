@@ -215,7 +215,7 @@ const skillLibraryArgs = z.tuple([z.uuid().optional()]);
 export const getSkillLibrary = createServerFn({ method: "POST", strict: { input: false } })
   .validator((args: [projectID?: string | undefined]) => skillLibraryArgs.parse(args))
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.skills.library(kabiro.actorID, projectID),
+    kabiro.skills.getLibrary(kabiro.actorID, projectID),
   );
 
 const skillInvocationsArgs = z.tuple([z.uuid(), skillRoleInput, z.uuid().optional()]);
@@ -225,31 +225,35 @@ export const getSkillInvocations = createServerFn({ method: "POST" })
     skillInvocationsArgs.parse(args),
   )
   .handler(({ data: [projectID, role, changeID], context: { kabiro } }) =>
-    kabiro.skills.invocations(kabiro.actorID, projectID, role, changeID),
+    kabiro.skills.invocations(projectID, kabiro.actorID, role, changeID),
   );
 
 export const previewSkillImport = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(skillImportInput))
   .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.skills.previewImport(kabiro.actorID, input),
+    kabiro.skills.library.preview(input, kabiro.actorID),
   );
 
 export const saveSkill = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(skillLibrarySaveInput))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.skills.save(kabiro.actorID, input));
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.skills.library.save(input, kabiro.actorID),
+  );
 
 export const saveSkillChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(skillChoiceInput))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.skills.choose(kabiro.actorID, input));
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.skills.chooseLibrary(input, kabiro.actorID, input.projectId),
+  );
 
 export const saveSkillCover = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(libraryCoverInput))
   .handler(({ data: [input], context: { kabiro } }) =>
-    kabiro.skills.saveCover(kabiro.actorID, input),
+    kabiro.skills.library.saveCover(input, kabiro.actorID),
   );
 
 // --- Project Agents Studio ---

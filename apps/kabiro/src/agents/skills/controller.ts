@@ -5,16 +5,10 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { agentTurn, change, skill } from "#db/schema";
 import { agentTurnAuthorityInput } from "#domain/agent-execution";
 import {
-  type libraryCoverInput,
   librarySkillAssignments,
-  type SkillInvocationView,
   type SkillRevision,
   type SkillRole,
-  type skillChoiceInput,
-  type skillImportInput,
-  type skillLibrarySaveInput,
 } from "#domain/skills-and-mcp";
-import type { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -210,39 +204,4 @@ export function observedNativeSkillIds(
       }
   }
   return admitted.filter((id) => loaded.has(`kabiro-${id}`));
-}
-
-export function createSkillService(
-  skills: ReturnType<typeof createSkillController>,
-  access: Pick<ReturnType<typeof createAccessController>, "requireProject">,
-) {
-  return {
-    library: (userID: string, projectID?: string) => skills.getLibrary(userID, projectID),
-    async invocations(
-      userID: string,
-      projectID: string,
-      role: SkillRole,
-      changeID?: string,
-    ): Promise<SkillInvocationView> {
-      await access.requireProject(userID, projectID);
-      return skills.invocations(projectID, userID, role, changeID);
-    },
-    async previewImport(userID: string, input: z.output<typeof skillImportInput>) {
-      try {
-        return await skills.library.preview(input, userID);
-      } catch (cause) {
-        if (cause instanceof CommandError) throw cause;
-        throw new CommandError(
-          "invalid",
-          cause instanceof Error ? cause.message : "Could not preview this package",
-        );
-      }
-    },
-    save: (userID: string, input: z.output<typeof skillLibrarySaveInput>) =>
-      skills.library.save(input, userID),
-    choose: (userID: string, input: z.output<typeof skillChoiceInput>) =>
-      skills.chooseLibrary(input, userID, input.projectId),
-    saveCover: (userID: string, input: z.output<typeof libraryCoverInput>) =>
-      skills.library.saveCover(input, userID),
-  };
 }

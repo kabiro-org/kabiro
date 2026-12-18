@@ -18,10 +18,8 @@ import {
 } from "../../apps/kabiro/src/agents/conversations/store";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
-import { createSkillService } from "../../apps/kabiro/src/agents/skills/api";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
-import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { seedMember, seedUser, uid, withOwnedResource } from "../fixtures/integration-helpers";
@@ -365,7 +363,7 @@ describe("chat skill invocations", () => {
       const callFn = await createCompiledCaller({
         origin: "http://kabiro.test",
         services: {
-          skills: createSkillService(skills, createAccessController(owned.database)),
+          skills,
         } as KabiroServices,
         session: async () => ({ user: { id: owned.userID } }),
         maintenance: async () => false,

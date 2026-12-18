@@ -4,7 +4,7 @@ import type { createAgentService } from "../../agents/agent/service";
 import type { createLearningService } from "../../agents/learning/service";
 import type { createModelService } from "../../agents/models/api";
 import type { createConversationService } from "../../agents/orchestrator/service";
-import type { createSkillService } from "../../agents/skills/api";
+import type { createSkillController } from "../../agents/skills/api";
 import type { createProjectAgentsController } from "../../agents/studio/controller";
 import type { Bootstrap, BootstrapRouteContext } from "../../app/bootstrap/contracts";
 import type { createBootstrapService } from "../../app/bootstrap/service";
@@ -43,7 +43,7 @@ export type KabiroServices = {
   access: ReturnType<typeof createAccessService>;
   bootstrap: ReturnType<typeof createBootstrapService>;
   setup: ReturnType<typeof createSetupService>;
-  skills: ReturnType<typeof createSkillService>;
+  skills: ReturnType<typeof createSkillController>;
   mcp: Pick<ReturnType<typeof createMCPConnections>, "library" | "connect">;
   monitoring: Pick<ReturnType<typeof createMonitoringController>, "view" | "save" | "change">;
   review: ReturnType<typeof createReviewService>;

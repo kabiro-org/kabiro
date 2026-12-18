@@ -434,7 +434,7 @@ export async function wireProductAndServices({
         readInitialPlanning: createInitialPlanningReader(planningService),
       }),
       setup: setupService,
-      skills: platform.skillService,
+      skills: platform.skillController,
       mcp: mcpConnections,
       monitoring: monitoringController,
       review: createReviewService({

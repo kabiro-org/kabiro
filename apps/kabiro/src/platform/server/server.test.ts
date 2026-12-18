@@ -5,14 +5,10 @@ import { join, resolve } from "node:path";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { CommandError } from "../../shared/command-error";
 import { readServerConfig } from "./config";
-import { createStartupDispatchGate, startKabiroLifecycle } from "./lifecycle";
+import { startKabiroLifecycle } from "./lifecycle";
 import { createPageHint, createStaticAssets } from "./static-assets";
 import { startKabiroTransport, stopKabiroServers } from "./transport";
 import { createWiringRefs } from "./wiring-runtime";
-
-const preconnect = globalThis.fetch.preconnect;
-const asFetch = (fn: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>) =>
-  Object.assign(fn, { preconnect });
 
 async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -447,117 +443,7 @@ describe("startKabiroLifecycle scheduling, backoff, gating, and drain", () => {
   });
 });
 
-describe("createStartupDispatchGate, bootstrap, page hints, and transport", () => {
-  test("startup gate enforces TLS, startup identity, coalescing, and origin validation", async () => {
-    const blocked = spyOn(globalThis, "fetch").mockRejectedValue(new Error("No request admitted"));
-    try {
-      expect(
-        await createStartupDispatchGate({
-          required: false,
-          origin: "http://127.0.0.1:3000",
-          startupID: "s",
-        })(),
-      ).toBe(true);
-      expect(blocked).not.toHaveBeenCalled();
-    } finally {
-      blocked.mockRestore();
-    }
-
-    await withTempDir("kabiro-startup-dispatch-", async (dir) => {
-      const caFile = join(dir, "public-ca.pem");
-      await writeFile(caFile, "Owned public CA");
-
-      let state = "unrouted";
-      let calls = 0;
-      const spy = spyOn(globalThis, "fetch").mockImplementation(
-        asFetch(async (url, opts) => {
-          calls++;
-          expect(opts).toMatchObject({ tls: { ca: "Owned public CA" }, redirect: "error" });
-          if (String(url).startsWith("https://native.example.test/"))
-            return new Response("ready", {
-              headers: { "x-open-kabiro": "ready", "x-open-kabiro-startup": "current" },
-            });
-          if (state === "network") throw new Error("network");
-          if (state === "unrouted") return new Response("Not found", { status: 404 });
-          if (state === "bootstrap") return new Response("Not ready", { status: 503 });
-          if (state === "redirect") return new Response(null, { status: 302 });
-          return new Response("ready", {
-            headers: {
-              "x-open-kabiro": state === "missing-identity" ? "other" : "ready",
-              "x-open-kabiro-startup": state === "old-startup" ? "previous" : "current",
-            },
-          });
-        }),
-      );
-      try {
-        expect(
-          await createStartupDispatchGate({
-            required: true,
-            origin: "http://127.0.0.1:58000",
-            nativeBinding: { connectorURL: "wss://native.example.test/internal/runtime-connect" },
-            startupID: "current",
-            caFile,
-          })(),
-        ).toBe(true);
-
-        const ready = createStartupDispatchGate({
-          required: true,
-          origin: "https://kabiro.example.test",
-          startupID: "current",
-          caFile,
-        });
-        for (state of [
-          "unrouted",
-          "network",
-          "bootstrap",
-          "redirect",
-          "old-startup",
-          "missing-identity",
-        ])
-          expect(await ready()).toBe(false);
-        state = "current";
-        const [one, two] = [ready(), ready()];
-        expect(one).toBe(two);
-        expect(await one).toBe(true);
-        const observed = calls;
-        expect(await ready()).toBe(true);
-        expect(calls).toBe(observed);
-      } finally {
-        spy.mockRestore();
-      }
-
-      for (const badOrigin of [
-        "http://kabiro.example.test",
-        "https://kabiro.example.test/path",
-        "https://other@kabiro.example.test",
-      ])
-        expect(() =>
-          createStartupDispatchGate({
-            required: true,
-            origin: badOrigin,
-            startupID: "current",
-            caFile,
-          }),
-        ).toThrow();
-      expect(() =>
-        createStartupDispatchGate({
-          required: true,
-          origin: "https://kabiro.example.test",
-          startupID: "current",
-        }),
-      ).not.toThrow();
-      await writeFile(caFile, "");
-      expect(() =>
-        createStartupDispatchGate({
-          required: true,
-          origin: "https://kabiro.example.test",
-          startupID: "current",
-          caFile,
-        }),
-      ).toThrow("nonempty public CA");
-    });
-  });
-
+describe("bootstrap, page hints, and transport", () => {
   test("invalid native installation fails before DB bootstrap; page hints & shell security headers match", async () => {
     let connections = 0;
     const listener = Bun.listen({

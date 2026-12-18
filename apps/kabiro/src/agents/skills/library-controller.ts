@@ -278,7 +278,15 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
   return {
     async preview(value: unknown, userId: string) {
       await requireActiveAccountIn(database.db, userId);
-      return previewSkillImport(value);
+      try {
+        return await previewSkillImport(value);
+      } catch (cause) {
+        if (cause instanceof CommandError) throw cause;
+        throw new CommandError(
+          "invalid",
+          cause instanceof Error ? cause.message : "Could not preview this package",
+        );
+      }
     },
     viewIn,
     view: (userId: string, projectId?: string) =>

@@ -1,7 +1,6 @@
-import { configuredSubstrateInstallation } from "./coding/runtime/substrate-workspaces";
 import { createKabiroApplication } from "./platform/server/application";
 import { logFailure, reportFailure } from "./platform/server/failure-log";
-import { createStartupDispatchGate, startKabiroLifecycle } from "./platform/server/lifecycle";
+import { startKabiroLifecycle } from "./platform/server/lifecycle";
 import { startKabiroTransport, stopKabiroServers } from "./platform/server/transport";
 
 const SERVER_DRAIN_TIMEOUT_MS = 15_000;
@@ -24,17 +23,7 @@ export async function startKabiroServer(): Promise<KabiroServerHandle> {
 
   const application = await createKabiroApplication();
   const servers = startKabiroTransport(application);
-  const nativeInstallation = configuredSubstrateInstallation();
-  const closeBackgroundWork = startKabiroLifecycle(
-    application,
-    createStartupDispatchGate({
-      required: Boolean(process.env["KABIRO_HELM_RELEASE"]),
-      origin: application.kabiroOrigin,
-      nativeBinding: nativeInstallation,
-      startupID: application.startupID,
-      caFile: nativeInstallation?.kabiroCAFile,
-    }),
-  );
+  const closeBackgroundWork = startKabiroLifecycle(application);
   for (const server of servers) console.log(`Kabiro listening on ${server.url}`);
 
   let closing: Promise<void> | undefined;

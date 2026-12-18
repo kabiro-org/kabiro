@@ -33,7 +33,6 @@ import { notifyChangeIn, stopChangeWork } from "./dependencies";
 
 type Database = ReturnType<typeof createDatabase>;
 type RuntimeController = { stop(attemptID: string): Promise<RuntimeAttemptView | null> };
-const DEFAULT_BRANCH_RETRY_DELAYS_MS = [2_000, 5_000, 10_000] as const;
 
 export type ChangeView = {
   id: string;
@@ -168,7 +167,6 @@ export function createChangeController(
   onReady: ((changeID: string) => Promise<void>) | undefined,
   protectNewBranch: ((changeID: string) => Promise<void>) | undefined,
   forge: ReturnType<typeof createForgejoClient>,
-  options?: { retryDelaysMS?: readonly number[] },
 ) {
   const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
   if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER)
@@ -177,10 +175,7 @@ export function createChangeController(
     new URL(KABIRO_FORGEJO_API_URL).origin,
     ...(KABIRO_FORGEJO_PUBLIC_URL ? [new URL(KABIRO_FORGEJO_PUBLIC_URL).origin] : []),
   ]);
-  const retryDelaysMS = options?.retryDelaysMS ?? DEFAULT_BRANCH_RETRY_DELAYS_MS;
   const running = new Set<string>();
-  const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const retryAttempts = new Map<string, number>();
   let closed = false;
 
   async function settleCancellation(changeID: string) {
@@ -210,32 +205,6 @@ export function createChangeController(
       .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "cancelling")))
       .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
     if (updated) await notifyChangeIn(database.db, updated.projectId, changeID, updated.ticketId);
-  }
-
-  function clearBranchRetry(changeID: string, resetAttempts = true) {
-    const existing = retryTimers.get(changeID);
-    if (existing !== undefined) {
-      clearTimeout(existing);
-      retryTimers.delete(changeID);
-    }
-    if (resetAttempts) retryAttempts.delete(changeID);
-  }
-
-  function scheduleBranchRetry(changeID: string) {
-    if (closed || retryTimers.has(changeID)) return;
-    const attempt = retryAttempts.get(changeID) ?? 0;
-    const delayMS = retryDelaysMS[attempt];
-    if (delayMS === undefined) return void retryAttempts.delete(changeID);
-    retryAttempts.set(changeID, attempt + 1);
-    const timer = setTimeout(() => {
-      retryTimers.delete(changeID);
-      if (closed) return;
-      void ensureChangeBranch(changeID)
-        .then((activated) => (activated && !closed ? onReady?.(changeID) : undefined))
-        .catch(reportFailure("Change branch retry"));
-    }, delayMS);
-    timer.unref?.();
-    retryTimers.set(changeID, timer);
   }
 
   async function ensureProtectedBranch(
@@ -280,7 +249,6 @@ export function createChangeController(
     defaultBranch?: { name: string; headSha: string },
   ): Promise<boolean> {
     if (closed || running.has(changeID)) return false;
-    clearBranchRetry(changeID, false);
     running.add(changeID);
     try {
       const [row] = await database.db
@@ -294,10 +262,7 @@ export function createChangeController(
         .from(changeTable)
         .innerJoin(project, eq(project.id, changeTable.projectId))
         .where(eq(changeTable.id, changeID));
-      if (row?.state !== "starting" || row.runtimeAttemptID) {
-        clearBranchRetry(changeID, true);
-        return false;
-      }
+      if (row?.state !== "starting" || row.runtimeAttemptID) return false;
       await ensureProtectedBranch(
         changeID,
         row.repositoryURL,
@@ -316,16 +281,11 @@ export function createChangeController(
           ),
         )
         .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
-      clearBranchRetry(changeID, true);
       if (activated)
         await notifyChangeIn(database.db, activated.projectId, changeID, activated.ticketId);
       return Boolean(activated);
     } catch (cause) {
-      if (cause instanceof ForgeAmbiguousWriteError) {
-        scheduleBranchRetry(changeID);
-        return false;
-      }
-      clearBranchRetry(changeID, true);
+      if (cause instanceof ForgeAmbiguousWriteError) return false;
       const message = cause instanceof Error ? cause.message : "branch creation failed";
       const [failed] = await database.db
         .update(changeTable)
@@ -351,13 +311,11 @@ export function createChangeController(
         .where(inArray(changeTable.state, ["starting", "cancelling"]));
       for (const change of changes) {
         if (change.state === "starting" && !change.runtimeAttemptID) {
-          clearBranchRetry(change.id, true);
           void ensureChangeBranch(change.id)
             .then((activated) => (activated && !closed ? onReady?.(change.id) : undefined))
             .catch(reportFailure("Change branch recovery"));
         }
         if (change.state === "cancelling") {
-          clearBranchRetry(change.id, true);
           void stopChangeWork(
             change.runtimeAttemptID ? [runtime.stop(change.runtimeAttemptID)] : [],
           )
@@ -381,7 +339,6 @@ export function createChangeController(
       return change;
     },
     async cancel(changeID: string) {
-      clearBranchRetry(changeID, true);
       const [cancelled] = await database.db
         .update(changeTable)
         .set({
@@ -421,9 +378,6 @@ export function createChangeController(
         .limit(200),
     close() {
       closed = true;
-      for (const timer of retryTimers.values()) clearTimeout(timer);
-      retryTimers.clear();
-      retryAttempts.clear();
     },
   };
 }
