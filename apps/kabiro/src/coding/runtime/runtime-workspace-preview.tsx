@@ -326,6 +326,7 @@ export function AttachedRuntimeFrame(props: {
         appChannel: props.appChannel,
       }),
       attemptState: props.attempt?.state,
+      retry: frameState().retry,
       active: props.active !== false,
       reconnecting: Boolean(props.reconnecting),
     }),
@@ -353,21 +354,14 @@ export function AttachedRuntimeFrame(props: {
       if (appReady || attemptReady) {
         frameRetries.reset();
         reload(false);
+        return;
       }
-    },
-  );
-
-  createChangeEffect(
-    () => ({
-      retry: frameState().retry,
-      active: props.active !== false,
-      reconnecting: props.reconnecting,
-    }),
-    (cur) => {
       frameRetries.cancel();
-      if (cur.retry === undefined || !cur.active || cur.reconnecting) return;
-      frameRetries.schedule(() => reload(false));
-      return frameRetries.cancel;
+      if (cur.retry !== undefined && cur.active && !cur.reconnecting) {
+        frameRetries.schedule(() => reload(false));
+        return frameRetries.cancel;
+      }
+      return undefined;
     },
   );
 

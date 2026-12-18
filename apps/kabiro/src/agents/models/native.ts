@@ -182,6 +182,24 @@ export function validateModelEndpoint(
   return url.toString().replace(/\/$/, "");
 }
 
+export function createProviderModel(
+  provider: ModelProvider,
+  id: string,
+  settings: Record<string, unknown>,
+  preferChat = false,
+) {
+  switch (provider) {
+    case "anthropic":
+      return anthropicModel(id, settings);
+    case "deepseek":
+      return deepseekModel(id, settings);
+    case "google":
+      return googleModel(id, settings);
+    case "openai":
+      return preferChat ? openaiChatModel(id, settings) : openaiResponsesModel(id, settings);
+  }
+}
+
 export function createNativeModel(
   connection: ResolvedModelConnection,
   modelId: string,
@@ -195,25 +213,16 @@ export function createNativeModel(
     apiKey: connection.apiKey,
     ...(connection.baseURL ? { baseURL: connection.baseURL } : {}),
   };
-  switch (provider) {
-    case "anthropic":
-      return anthropicModel(id, base);
-    case "deepseek":
-      return deepseekModel(id, base);
-    case "google":
-      return googleModel(id, base);
-    case "openai": {
-      const preset = openaiResponsesOptions.get(id);
-      const settings = {
-        ...base,
-        ...(preset ? { store: preset.store } : {}),
-        ...(extra?.reasoningEffort
-          ? { reasoningEffort: extra.reasoningEffort }
-          : preset?.reasoningEffort
-            ? { reasoningEffort: preset.reasoningEffort }
-            : {}),
-      };
-      return preset ? openaiResponsesModel(id, settings) : openaiChatModel(id, settings);
-    }
-  }
+  if (provider !== "openai") return createProviderModel(provider, id, base);
+  const preset = openaiResponsesOptions.get(id);
+  const settings = {
+    ...base,
+    ...(preset ? { store: preset.store } : {}),
+    ...(extra?.reasoningEffort
+      ? { reasoningEffort: extra.reasoningEffort }
+      : preset?.reasoningEffort
+        ? { reasoningEffort: preset.reasoningEffort }
+        : {}),
+  };
+  return createProviderModel("openai", id, settings, !preset);
 }

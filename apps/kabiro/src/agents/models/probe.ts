@@ -1,8 +1,4 @@
 import { ai, tool } from "@opencode/ai";
-import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
-import { model as deepseekModel } from "@opencode/ai/providers/deepseek";
-import { model as googleModel } from "@opencode/ai/providers/google";
-import { model as openaiModel } from "@opencode/ai/providers/openai/responses";
 import { z } from "zod";
 import { codingReasoningInput, type ModelProbeResult } from "#domain/models";
 import { unknownCounters } from "#domain/usage";
@@ -10,7 +6,7 @@ import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
 import { createModelUsage } from "../../platform/usage/api";
 import { ModelExecutionBoundError, nativeInputSize, runModelLoop } from "./execution-policy";
 import type { ModelProbeInput } from "./inference-contracts";
-import { createNativeModel } from "./native";
+import { createNativeModel, createProviderModel } from "./native";
 
 export function reportedModelLimits(
   headers: Headers | Record<string, string> | undefined,
@@ -75,13 +71,6 @@ const probeOutput = z
   .object({ verified: z.literal(true), value: z.literal("kabiro-connection-ok") })
   .strict();
 
-const buildProviderModels = {
-  anthropic: anthropicModel,
-  deepseek: deepseekModel,
-  google: googleModel,
-  openai: openaiModel,
-} as const;
-
 async function runProbe(
   modelId: string,
   baseSignal: AbortSignal,
@@ -135,12 +124,15 @@ async function probeBuildModel(input: Omit<ModelProbeInput, "role">): Promise<Mo
           reasoningEffort: codingReasoningInput.parse(input.reasoningEffort ?? "medium"),
         }).settings,
       };
-      const createModel = buildProviderModels[input.connection.provider ?? "openai"] ?? openaiModel;
       await input.usageSink?.begin();
       admitted = true;
       const response = await ai.generate(
         {
-          model: createModel(input.modelId, settings),
+          model: createProviderModel(
+            input.connection.provider ?? "openai",
+            input.modelId,
+            settings,
+          ),
           system:
             "Call kabiro_connection_probe once with verified:true and value:kabiro-connection-ok. Do nothing else.",
           prompt: "Check native Build transport.",
