@@ -5,8 +5,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
+	"io"
 	"maps"
+	"net"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,9 +36,8 @@ type Manager struct {
 	send         func(protocol.Message) error
 	sendBinary   protocol.BinarySender
 	serverConfig *ssh.ServerConfig
-
-	mutex    sync.Mutex
-	sessions map[string]*sshSession
+	mutex        sync.Mutex
+	sessions     map[string]*sshSession
 }
 
 type sshSession struct {
@@ -56,12 +59,8 @@ func NewManager(ctx context.Context, assignment protocol.Assignment, send func(p
 	cfg := &ssh.ServerConfig{NoClientAuth: true, ServerVersion: "SSH-2.0-KabiroInternal"}
 	cfg.AddHostKey(signer)
 	return &Manager{
-		ctx:          ctx,
-		assignment:   assignment,
-		send:         send,
-		sendBinary:   sendBinary,
-		serverConfig: cfg,
-		sessions:     make(map[string]*sshSession),
+		ctx: ctx, assignment: assignment, send: send, sendBinary: sendBinary,
+		serverConfig: cfg, sessions: make(map[string]*sshSession),
 	}, nil
 }
 
@@ -101,9 +100,12 @@ func (manager *Manager) Attach(message protocol.Message) {
 	default:
 		var cancel context.CancelFunc
 		sessionCtx, cancel = context.WithCancel(manager.ctx)
-		conn := newStreamConn(message.StreamID, func(chunk []byte) error {
-			return manager.sendBinaryChunk(message.StreamID, chunk)
-		})
+		conn := &streamConn{
+			streamID: message.StreamID,
+			send:     func(chunk []byte) error { return manager.sendBinaryChunk(message.StreamID, chunk) },
+			incoming: make(chan []byte, sshReadQueueEntries),
+			done:     make(chan struct{}),
+		}
 		session = &sshSession{streamID: message.StreamID, conn: conn, cancel: cancel}
 		manager.sessions[message.StreamID] = session
 	}
@@ -174,7 +176,11 @@ func (manager *Manager) serve(ctx context.Context, session *sshSession) {
 	}
 	defer func() { _ = serverConn.Close() }()
 
-	go handleGlobalRequests(requests)
+	go func() {
+		for req := range requests {
+			replyRequest(req, req.Type == "keepalive@openssh.com" || req.Type == "no-more-sessions@openssh.com")
+		}
+	}()
 
 	var wg sync.WaitGroup
 	for newChannel := range channels {
@@ -200,8 +206,113 @@ func replyRequest(request *ssh.Request, ok bool) {
 	}
 }
 
-func handleGlobalRequests(requests <-chan *ssh.Request) {
-	for request := range requests {
-		replyRequest(request, request.Type == "keepalive@openssh.com" || request.Type == "no-more-sessions@openssh.com")
+func handleDirectTCPIP(ctx context.Context, newChannel ssh.NewChannel) {
+	var req struct {
+		DestHost string
+		DestPort uint32
+		OrigHost string
+		OrigPort uint32
+	}
+	if err := ssh.Unmarshal(newChannel.ExtraData(), &req); err != nil {
+		_ = newChannel.Reject(ssh.Prohibited, "invalid direct-tcpip payload")
+		return
+	}
+	host := strings.TrimSpace(strings.ToLower(req.DestHost))
+	ip := net.ParseIP(host)
+	if (host != "localhost" && (ip == nil || !ip.IsLoopback())) || req.DestPort == 0 || req.DestPort > 65535 {
+		_ = newChannel.Reject(ssh.Prohibited, "port forwarding is restricted to loopback addresses")
+		return
+	}
+	target, err := (&net.Dialer{Timeout: sshDialTimeout}).DialContext(ctx, "tcp", net.JoinHostPort(req.DestHost, strconv.Itoa(int(req.DestPort))))
+	if err != nil {
+		_ = newChannel.Reject(ssh.ConnectionFailed, "loopback connection failed")
+		return
+	}
+	channel, requests, err := newChannel.Accept()
+	if err != nil {
+		_ = target.Close()
+		return
+	}
+	go ssh.DiscardRequests(requests)
+	stopCancel := context.AfterFunc(ctx, func() { _ = target.Close(); _ = channel.Close() })
+	defer stopCancel()
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, _ = io.Copy(target, channel)
+		if tcpConn, ok := target.(*net.TCPConn); ok {
+			_ = tcpConn.CloseWrite()
+		}
+	})
+	wg.Go(func() { _, _ = io.Copy(channel, target); _ = channel.CloseWrite() })
+	wg.Wait()
+	_ = target.Close()
+	_ = channel.Close()
+}
+
+type streamConn struct {
+	streamID  string
+	send      func([]byte) error
+	incoming  chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+	readMu    sync.Mutex
+	pending   []byte
+}
+
+func (conn *streamConn) push(data []byte) bool {
+	if len(data) == 0 {
+		return true
+	}
+	copied := append([]byte(nil), data...)
+	select {
+	case <-conn.done:
+		return false
+	default:
+	}
+	select {
+	case <-conn.done:
+		return false
+	case conn.incoming <- copied:
+		return true
+	default:
+		return false
 	}
 }
+
+func (conn *streamConn) Read(p []byte) (int, error) {
+	conn.readMu.Lock()
+	defer conn.readMu.Unlock()
+	for len(conn.pending) == 0 {
+		select {
+		case chunk := <-conn.incoming:
+			conn.pending = chunk
+		case <-conn.done:
+			return 0, io.EOF
+		}
+	}
+	n := copy(p, conn.pending)
+	conn.pending = conn.pending[n:]
+	return n, nil
+}
+
+func (conn *streamConn) Write(p []byte) (int, error) {
+	select {
+	case <-conn.done:
+		return 0, net.ErrClosed
+	default:
+	}
+	return protocol.WriteChunks(p, sshWriteChunkBytes, conn.send)
+}
+
+func (conn *streamConn) Close() error                       { conn.closeOnce.Do(func() { close(conn.done) }); return nil }
+func (conn *streamConn) LocalAddr() net.Addr                { return streamAddr("kabiro-actor") }
+func (conn *streamConn) RemoteAddr() net.Addr               { return streamAddr(conn.streamID) }
+func (conn *streamConn) SetDeadline(_ time.Time) error      { return nil }
+func (conn *streamConn) SetReadDeadline(_ time.Time) error  { return nil }
+func (conn *streamConn) SetWriteDeadline(_ time.Time) error { return nil }
+
+type streamAddr string
+
+func (a streamAddr) Network() string { return "kabiro-stream" }
+func (a streamAddr) String() string  { return string(a) }

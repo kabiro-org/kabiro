@@ -58,7 +58,7 @@ func readBrowserCheckoutContext(ctx context.Context, assignment protocol.Assignm
 		}
 		modified = true
 	}
-	if !browser.CommitPattern.MatchString(head) {
+	if !protocol.ValidCommitSHA(head) {
 		return nil, errors.New("browser checkout HEAD could not be established")
 	}
 	if err := ctx.Err(); err != nil {

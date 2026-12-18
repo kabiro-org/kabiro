@@ -131,6 +131,52 @@ func watchWallClockJumpClock(ctx context.Context, done <-chan struct{}, interval
 	return sync.OnceFunc(func() { close(stop) })
 }
 
+// SleepWithWakeDetection waits up to delay in 150ms steps while watching ctx,
+// cancelCh, and wall-clock jumps so VM memory-restore wakes reconnect immediately.
+func SleepWithWakeDetection(ctx context.Context, delay time.Duration, cancelCh <-chan error) (bool, error) {
+	return SleepWithWakeDetectionClock(ctx, delay, cancelCh, time.Now)
+}
+
+func SleepWithWakeDetectionClock(ctx context.Context, delay time.Duration, cancelCh <-chan error, now func() time.Time) (bool, error) {
+	if ctx.Err() != nil {
+		return false, nil
+	}
+	select {
+	case err := <-cancelCh:
+		return false, err
+	default:
+	}
+	if delay <= 0 {
+		return false, nil
+	}
+	const stepMax = 150 * time.Millisecond
+	startWall := now().Round(0)
+	prevWall := startWall
+	remaining := delay
+	ticker := time.NewTicker(min(remaining, stepMax))
+	defer ticker.Stop()
+	for remaining > 0 {
+		step := min(remaining, stepMax)
+		if step < stepMax {
+			ticker.Reset(step)
+		}
+		select {
+		case <-ctx.Done():
+			return false, nil
+		case err := <-cancelCh:
+			return false, err
+		case <-ticker.C:
+		}
+		cur := now().Round(0)
+		if cur.Sub(prevWall) > wallClockJumpThreshold || cur.Sub(startWall) > delay+wallClockJumpThreshold {
+			return true, nil
+		}
+		prevWall = cur
+		remaining -= step
+	}
+	return false, nil
+}
+
 func appendCertFile(pool *x509.CertPool, path, label string) error {
 	pemBytes, err := os.ReadFile(path)
 	if err != nil {

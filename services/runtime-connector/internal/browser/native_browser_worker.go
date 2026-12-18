@@ -311,7 +311,7 @@ func (worker *nativeBrowserWorker) validateObservation(scope RuntimeRequest, obs
 	}
 	if obs == nil || obs.SessionID != scope.SessionID || obs.TurnID != scope.TurnID ||
 		obs.AttemptID != worker.assignment.RuntimeAttemptID || obs.Generation != worker.assignment.Generation ||
-		obs.App != worker.app || !CommitPattern.MatchString(obs.HeadCommit) {
+		obs.App != worker.app || !protocol.ValidCommitSHA(obs.HeadCommit) {
 		return nil, errors.New("Browser observation does not match this execution scope")
 	}
 	return obs, nil

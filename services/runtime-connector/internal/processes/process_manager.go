@@ -2,6 +2,7 @@ package processes
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,10 +19,9 @@ import (
 )
 
 const (
-	processOutputFlushInterval = 30 * time.Millisecond
-	processOutputFlushBytes    = 16 << 10
-	processOutputMaxChunk      = 24 << 10
-	processRecentLimitBytes    = 32 << 10
+	processOutputMaxChunk   = 24 << 10
+	processRecentLimitBytes = 32 << 10
+	maximumAppRestarts      = 5
 )
 
 type managedProcess struct {
@@ -37,9 +37,6 @@ type managedProcess struct {
 	generation      uint64
 	restarts        int
 	startError      string
-	pendingOutput   []byte
-	pendingTimer    *time.Timer
-	pendingSeq      uint64
 }
 
 type Manager struct {
@@ -66,12 +63,53 @@ type managedProcessWriter struct {
 }
 
 func NewManager(ctx context.Context, assignment protocol.Assignment) *Manager {
-	manager := &Manager{
-		ctx:   ctx,
-		fatal: make(chan error, max(len(assignment.Processes), 1)),
-	}
+	manager := &Manager{ctx: ctx, fatal: make(chan error, max(len(assignment.Processes), 1))}
 	manager.applyAssignmentLocked(assignment)
 	return manager
+}
+
+func (manager *Manager) applyAssignmentLocked(assignment protocol.Assignment) {
+	manager.workspace, manager.environment = assignment.WorkspaceFolder, assignment.RuntimeEnvironment
+	manager.development, manager.supervised, manager.supervising = false, len(assignment.Channels) > 0, false
+	for _, ch := range assignment.Channels {
+		if ch.Kind == "ide" {
+			manager.development = true
+		}
+		if ch.Kind != "app" {
+			manager.supervised = false
+		}
+	}
+	manager.processes = make(map[string]*managedProcess, len(assignment.Processes))
+	manager.order = make([]string, 0, len(assignment.Processes))
+	manager.recent = make(map[string][]byte, len(assignment.Processes))
+	for _, spec := range assignment.Processes {
+		manager.processes[spec.Name] = &managedProcess{spec: spec, state: "stopped"}
+		manager.order = append(manager.order, spec.Name)
+	}
+}
+
+// Reconfigure replaces declared process specs, workspace, supervision mode, and
+// environment after StopAll() has stopped previous processes.
+func (manager *Manager) Reconfigure(assignment protocol.Assignment) {
+	manager.mutex.Lock()
+	defer manager.mutex.Unlock()
+	manager.applyAssignmentLocked(assignment)
+	for {
+		select {
+		case err := <-manager.fatal:
+			_ = err
+		default:
+			return
+		}
+	}
+}
+
+// Supervise turns restarts on after the runtime reported its Apps ready, so a failing start is
+// still reported as a start failure instead of being retried behind the caller's back.
+func (manager *Manager) Supervise() {
+	manager.mutex.Lock()
+	manager.supervising = manager.supervised
+	manager.mutex.Unlock()
 }
 
 func (manager *Manager) process(name string) *managedProcess {
@@ -103,15 +141,45 @@ func (manager *Manager) State(name string) (state string, exitCode *int, done <-
 }
 
 func (writer managedProcessWriter) Write(data []byte) (int, error) {
-	writer.manager.bufferOutput(writer.name, data)
+	writer.manager.WriteOutput(writer.name, data)
 	return len(data), nil
+}
+
+func emitProcessOutput(name string, data []byte, conn *control.Connection, onMessage func(protocol.Message)) {
+	if len(data) == 0 || (conn == nil && onMessage == nil) {
+		return
+	}
+	_, _ = protocol.WriteChunks(data, processOutputMaxChunk, func(chunk []byte) error {
+		deliverMessage(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(chunk)}, conn, onMessage)
+		return nil
+	})
+}
+
+func (manager *Manager) WriteOutput(name string, data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	process := manager.process(name)
+	if process != nil {
+		process.emitMu.Lock()
+		defer process.emitMu.Unlock()
+	}
+	manager.mutex.Lock()
+	recent := append(manager.recent[name], data...)
+	if len(recent) > processRecentLimitBytes {
+		recent = append([]byte(nil), recent[len(recent)-processRecentLimitBytes:]...)
+	}
+	manager.recent[name] = recent
+	conn, onMessage := manager.control, manager.onMessage
+	manager.mutex.Unlock()
+	emitProcessOutput(name, data, conn, onMessage)
 }
 
 func (manager *Manager) StartAll() error {
 	manager.mutex.Lock()
 	names := make([]string, 0, len(manager.order))
 	for _, name := range manager.order {
-		if process := manager.processes[name]; process != nil && process.spec.ShouldAutoStart() {
+		if p := manager.processes[name]; p != nil && p.spec.ShouldAutoStart() {
 			names = append(names, name)
 		}
 	}
@@ -124,8 +192,6 @@ func (manager *Manager) StartAll() error {
 	return nil
 }
 
-// EnsureRunning starts a configured process if it is not already starting or
-// running. Concurrent calls are idempotent and thread-safe.
 func (manager *Manager) EnsureRunning(name string) error {
 	if err := manager.startProcess(name, explicitProcessStart, 0); !errors.Is(err, errProcessAlreadyActive) {
 		return err
@@ -159,15 +225,11 @@ func (manager *Manager) StartupFailure(assignment protocol.Assignment) error {
 
 func (manager *Manager) StartupDiagnostic(name string, assignment protocol.Assignment) string {
 	manager.mutex.Lock()
-	// The rolling process tail may begin inside a line or credential.
-	// Reuse the complete-line rule before making a retained diagnostic.
 	output := completeTailLines(manager.recent[name])
 	manager.mutex.Unlock()
 	if detail := ProcessFailureDiagnostic(output, assignment); detail != "" {
 		return detail
 	}
-	// Mask the complete captured output before choosing lines or trimming so a
-	// multiline credential is never split before redaction.
 	lines := strings.Split(strings.TrimSpace(maskRuntimeDiagnostic(output, assignment)), "\n")
 	if len(lines) > 4 {
 		lines = lines[len(lines)-4:]
@@ -226,8 +288,6 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 		}
 		return errors.New("declared process does not exist")
 	}
-	// A scheduled restart owns only the failed generation that requested it. Check
-	// and claim that generation together, so Stop cannot be overtaken by a timer.
 	if kind == scheduledProcessRestart && (manager.ctx.Err() != nil ||
 		process.generation != failedGeneration || process.state != "failed") {
 		manager.mutex.Unlock()
@@ -283,7 +343,6 @@ func (manager *Manager) startProcess(name string, kind processStartKind, failedG
 func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) {
 	err := command.Wait()
 	exitCode := command.ProcessState.ExitCode()
-	manager.flushOutput(name)
 	manager.mutex.Lock()
 	process := manager.processes[name]
 	if process == nil || process.generation != generation {
@@ -298,6 +357,7 @@ func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) 
 	} else {
 		process.state = "failed"
 	}
+	shouldRestart := !intentional && manager.ctx.Err() == nil && manager.supervising && isAppProcess(name)
 	close(process.done)
 	manager.mutex.Unlock()
 	manager.emitState(name)
@@ -305,7 +365,7 @@ func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) 
 	if intentional || manager.ctx.Err() != nil {
 		return
 	}
-	if manager.shouldRestart(name) {
+	if shouldRestart {
 		go manager.restartAfterFailure(name, generation, ranFor)
 	}
 	if manager.failureIsFatal(name) {
@@ -321,9 +381,34 @@ func (manager *Manager) wait(name string, generation uint64, command *exec.Cmd) 
 	}
 }
 
+func (manager *Manager) restartAfterFailure(name string, generation uint64, ranFor time.Duration) {
+	manager.mutex.Lock()
+	process := manager.processes[name]
+	if process == nil || process.generation != generation || process.state != "failed" {
+		manager.mutex.Unlock()
+		return
+	}
+	if ranFor >= time.Minute {
+		process.restarts = 0
+	}
+	process.restarts++
+	attempt := process.restarts
+	manager.mutex.Unlock()
+	if attempt > maximumAppRestarts {
+		manager.WriteOutput(name, []byte("Kabiro stopped restarting this App after repeated failures. Restart the runtime to retry.\n"))
+		return
+	}
+	delay := min(time.Duration(1<<attempt)*time.Second, 30*time.Second)
+	manager.WriteOutput(name, fmt.Appendf(nil, "The App exited. Kabiro restarts it in %d seconds (attempt %d of %d).\n", int(delay/time.Second), attempt, maximumAppRestarts))
+	select {
+	case <-manager.ctx.Done():
+		return
+	case <-time.After(delay):
+	}
+	_ = manager.startProcess(name, scheduledProcessRestart, generation)
+}
+
 func (manager *Manager) retireFailedRestartLocked(process *managedProcess) {
-	// No waiter owns a failed generation now. Retire only its pending restart,
-	// without erasing the crash or invalidating an active waiter.
 	if process.state == "failed" && manager.supervising && isAppProcess(process.spec.Name) {
 		process.generation++
 	}
@@ -421,7 +506,19 @@ func (manager *Manager) Connect(conn *control.Connection) {
 	manager.mutex.Unlock()
 	for _, name := range names {
 		manager.emitState(name)
-		manager.connectOutput(name, conn)
+		process := manager.process(name)
+		if process != nil {
+			process.emitMu.Lock()
+		}
+		manager.mutex.Lock()
+		output := slices.Clone(manager.recent[name])
+		manager.mutex.Unlock()
+		if len(output) > 0 {
+			_ = conn.Write(protocol.Message{Type: "process-output", Process: name, Data: base64.StdEncoding.EncodeToString(output)})
+		}
+		if process != nil {
+			process.emitMu.Unlock()
+		}
 	}
 }
 

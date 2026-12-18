@@ -54,48 +54,42 @@ type SearchResult struct {
 	Truncated bool         `json:"truncated"`
 }
 
-func globMatches(pattern, name string) bool {
-	if !strings.Contains(pattern, "/") {
-		matched, _ := path.Match(pattern, path.Base(name))
-		return matched
-	}
-	patterns, names := strings.Split(pattern, "/"), strings.Split(name, "/")
-	dp := make([]bool, len(names)+1)
-	dp[0] = true
-	for _, seg := range patterns {
-		if seg == "**" {
-			for j := 1; j <= len(names); j++ {
-				dp[j] = dp[j] || dp[j-1]
+func matchSegments(pats, segs []string) bool {
+	for len(pats) > 0 {
+		if pats[0] == "**" {
+			for i := 0; i <= len(segs); i++ {
+				if matchSegments(pats[1:], segs[i:]) {
+					return true
+				}
 			}
-			continue
+			return false
 		}
-		for j := len(names); j >= 1; j-- {
-			matched, _ := path.Match(seg, names[j-1])
-			dp[j] = dp[j-1] && matched
+		if len(segs) == 0 {
+			return false
 		}
-		dp[0] = false
+		ok, _ := path.Match(pats[0], segs[0])
+		if !ok {
+			return false
+		}
+		pats, segs = pats[1:], segs[1:]
 	}
-	return dp[len(names)]
+	return len(segs) == 0
 }
 
 func matchesAny(patterns []string, name string) bool {
-	for _, pattern := range patterns {
-		if globMatches(pattern, name) {
+	for _, pat := range patterns {
+		if !strings.Contains(pat, "/") {
+			if ok, _ := path.Match(pat, path.Base(name)); ok {
+				return true
+			}
+		} else if matchSegments(strings.Split(pat, "/"), strings.Split(name, "/")) {
 			return true
 		}
 	}
 	return false
 }
 
-func wordRune(value rune) bool {
-	return unicode.IsLetter(value) || unicode.IsDigit(value) || value == '_'
-}
-
-func wholeWordBytes(line []byte, start, end int) bool {
-	previous, _ := utf8.DecodeLastRune(line[:start])
-	next, _ := utf8.DecodeRune(line[end:])
-	return (start == 0 || !wordRune(previous)) && (end == len(line) || !wordRune(next))
-}
+func wordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
 
 func scanSearchContent(content []byte, matcher *regexp.Regexp, wholeWord bool, maxMatches int) ([]SearchMatch, bool) {
 	if len(content) == 0 || bytes.IndexByte(content, 0) >= 0 || !utf8.Valid(content) {
@@ -103,37 +97,88 @@ func scanSearchContent(content []byte, matcher *regexp.Regexp, wholeWord bool, m
 	}
 	var found []SearchMatch
 	truncated := false
-	for row, rest := 0, content; ; row++ {
-		nl := bytes.IndexByte(rest, '\n')
-		line := rest
-		if nl >= 0 {
-			line, rest = rest[:nl], rest[nl+1:]
-		}
+	for row, line := range bytes.Split(content, []byte{'\n'}) {
 		if len(line) > maxSearchLineBytes {
 			truncated = true
-		} else if len(line) > 0 {
-			var lineText string
-			for _, span := range matcher.FindAllIndex(line, -1) {
-				if span[0] == span[1] || (wholeWord && !wholeWordBytes(line, span[0], span[1])) {
+			continue
+		}
+		var lineText string
+		for _, span := range matcher.FindAllIndex(line, -1) {
+			if span[0] == span[1] {
+				continue
+			}
+			if wholeWord {
+				prev, _ := utf8.DecodeLastRune(line[:span[0]])
+				next, _ := utf8.DecodeRune(line[span[1]:])
+				if (span[0] > 0 && wordRune(prev)) || (span[1] < len(line) && wordRune(next)) {
 					continue
 				}
-				if lineText == "" {
-					lineText = string(line)
-				}
-				found = append(found, SearchMatch{
-					Line: row + 1, Character: utf8.RuneCount(line[:span[0]]) + 1,
-					Length: utf8.RuneCount(line[span[0]:span[1]]), LineText: lineText,
-				})
-				if len(found) >= maxMatches {
-					return found, true
-				}
 			}
-		}
-		if nl < 0 {
-			break
+			if lineText == "" {
+				lineText = string(line)
+			}
+			found = append(found, SearchMatch{
+				Line: row + 1, Character: utf8.RuneCount(line[:span[0]]) + 1,
+				Length: utf8.RuneCount(line[span[0]:span[1]]), LineText: lineText,
+			})
+			if len(found) >= maxMatches {
+				return found, true
+			}
 		}
 	}
 	return found, truncated
+}
+
+var errStopWalk = errors.New("stop walk")
+
+func (source *Source) walk(ctx context.Context, exclude []string, ignoreAccess bool, truncated *bool, onFile func(string) error) error {
+	visited := 0
+	var visit func(string, int) error
+	visit = func(dir string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if visited >= maxSearchVisited || depth > 64 {
+			*truncated = true
+			return nil
+		}
+		entries, err := source.List(dir)
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(entries, func(a, b Metadata) int { return cmp.Compare(a.Name, b.Name) })
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if visited >= maxSearchVisited {
+				*truncated = true
+				return nil
+			}
+			visited++
+			name := path.Join(dir, entry.Name)
+			if excludedWatchPath(name) || matchesAny(exclude, name) {
+				continue
+			}
+			if entry.Kind == "directory" {
+				if err := visit(name, depth+1); err != nil {
+					if errors.Is(err, unix.ENOENT) || (ignoreAccess && errors.Is(err, unix.EACCES)) {
+						continue
+					}
+					return err
+				}
+				continue
+			}
+			if err := onFile(name); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := visit("", 0); err != nil && !errors.Is(err, errStopWalk) {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (source *Source) Search(ctx context.Context, input Search) (SearchResult, error) {
@@ -141,14 +186,12 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 	if len(input.Query) == 0 || len(input.Query) > 256 || len(input.Include)+len(input.Exclude) > 16 {
 		return result, ErrPath
 	}
-	for _, list := range [][]string{input.Include, input.Exclude} {
-		for _, pattern := range list {
-			if len(pattern) > 256 || strings.ContainsRune(pattern, 0) {
-				return result, ErrPath
-			}
-			if _, err := path.Match(pattern, ""); err != nil {
-				return result, ErrPath
-			}
+	for _, pat := range append(slices.Clone(input.Include), input.Exclude...) {
+		if len(pat) > 256 || strings.ContainsRune(pat, 0) {
+			return result, ErrPath
+		}
+		if _, err := path.Match(pat, ""); err != nil {
+			return result, ErrPath
 		}
 	}
 	query := input.Query
@@ -166,133 +209,54 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 	if limit <= 0 || limit > 500 {
 		limit = 500
 	}
-
-	var visited, scanned, matches int
-	stopped := false
-
-	var visit func(string, int) error
-	visit = func(directory string, depth int) error {
-		if stopped {
+	var scanned, matches int
+	err = source.walk(ctx, input.Exclude, false, &result.Truncated, func(name string) error {
+		if len(input.Include) > 0 && !matchesAny(input.Include, name) {
 			return nil
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		if scanned >= maxSearchScannedBytes || matches >= limit {
+			result.Truncated = true
+			return errStopWalk
 		}
-		if visited >= maxSearchVisited || depth > 64 {
+		content, err := source.readFileBytes(name)
+		if errors.Is(err, ErrTooLarge) {
 			result.Truncated = true
 			return nil
 		}
-		entries, err := source.List(directory)
+		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.EISDIR) || errors.Is(err, ErrPath) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		slices.SortFunc(entries, func(a, b Metadata) int { return cmp.Compare(a.Name, b.Name) })
-		for _, entry := range entries {
-			if stopped {
-				return nil
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if visited >= maxSearchVisited {
-				result.Truncated = true
-				return nil
-			}
-			visited++
-			name := path.Join(directory, entry.Name)
-			if excludedWatchPath(name) || matchesAny(input.Exclude, name) {
-				continue
-			}
-			if entry.Kind == "directory" {
-				if err := visit(name, depth+1); err != nil && !errors.Is(err, unix.ENOENT) {
-					return err
-				}
-				continue
-			}
-			if len(input.Include) > 0 && !matchesAny(input.Include, name) {
-				continue
-			}
-			if scanned >= maxSearchScannedBytes || matches >= limit {
-				result.Truncated, stopped = true, true
-				return nil
-			}
-			content, err := source.readFileBytes(name)
-			if errors.Is(err, ErrTooLarge) {
-				result.Truncated = true
-				continue
-			}
-			if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ELOOP) || errors.Is(err, unix.EXDEV) || errors.Is(err, unix.EISDIR) || errors.Is(err, ErrPath) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			scanned += len(content)
-			found, truncated := scanSearchContent(content, matcher, input.WholeWord, limit-matches)
-			if truncated {
-				result.Truncated = true
-			}
-			if len(found) == 0 {
-				continue
-			}
-			result.Results = append(result.Results, SearchFile{Path: name, Matches: found})
-			matches += len(found)
-			if matches >= limit {
-				result.Truncated, stopped = true, true
-				return nil
-			}
+		scanned += len(content)
+		found, trunc := scanSearchContent(content, matcher, input.WholeWord, limit-matches)
+		if trunc {
+			result.Truncated = true
+		}
+		if len(found) == 0 {
+			return nil
+		}
+		result.Results = append(result.Results, SearchFile{Path: name, Matches: found})
+		matches += len(found)
+		if matches >= limit {
+			result.Truncated = true
+			return errStopWalk
 		}
 		return nil
-	}
-
-	if err := visit("", 0); err != nil {
-		return result, err
-	}
-	return result, ctx.Err()
+	})
+	return result, err
 }
 
 func (source *Source) Files(ctx context.Context) (FilesResult, error) {
 	result := FilesResult{Files: make([]string, 0)}
-	var visited int
-	var visit func(string, int) error
-	visit = func(directory string, depth int) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if visited >= maxSearchVisited || len(result.Files) >= maxListedFiles || depth > 64 {
+	err := source.walk(ctx, nil, true, &result.Truncated, func(name string) error {
+		if len(result.Files) >= maxListedFiles {
 			result.Truncated = true
-			return nil
+			return errStopWalk
 		}
-		entries, err := source.List(directory)
-		if err != nil {
-			return err
-		}
-		slices.SortFunc(entries, func(a, b Metadata) int { return cmp.Compare(a.Name, b.Name) })
-		for _, entry := range entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if visited >= maxSearchVisited || len(result.Files) >= maxListedFiles {
-				result.Truncated = true
-				return nil
-			}
-			visited++
-			name := path.Join(directory, entry.Name)
-			if excludedWatchPath(name) {
-				continue
-			}
-			if entry.Kind == "directory" {
-				if err := visit(name, depth+1); err != nil && !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.EACCES) {
-					return err
-				}
-				continue
-			}
-			result.Files = append(result.Files, name)
-		}
+		result.Files = append(result.Files, name)
 		return nil
-	}
-	if err := visit("", 0); err != nil {
-		return result, err
-	}
-	return result, ctx.Err()
+	})
+	return result, err
 }

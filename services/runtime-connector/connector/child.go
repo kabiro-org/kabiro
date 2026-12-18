@@ -395,7 +395,7 @@ func reconnectControlWithForkCheck(ctx context.Context, assignment protocol.Assi
 			backoff.Reset()
 			return ctrl, nil
 		}
-		wake, fatalErr := sleepWithWakeDetection(ctx, backoff.Next(), fatal)
+		wake, fatalErr := control.SleepWithWakeDetection(ctx, backoff.Next(), fatal)
 		if fatalErr != nil {
 			return nil, fatalErr
 		}

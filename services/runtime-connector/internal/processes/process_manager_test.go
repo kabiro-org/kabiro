@@ -411,15 +411,14 @@ func TestAutoStartFalseSkippedOnStartAllAndEnsureRunningIsIdempotent(t *testing.
 	checkf(t, starts(lazyMarker) == 1 && mgr.EnsureRunning("undeclared") != nil, "EnsureRunning idempotency/validation failed: starts=%d", starts(lazyMarker))
 }
 
-func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *testing.T) {
-	t.Run("connect-forwards-pending-to-onMessage", func(t *testing.T) {
+func TestConnectForwardsRecentOutputAndOutputEmitsAreSerialized(t *testing.T) {
+	t.Run("connect-replays-recent-and-onMessage-receives-output", func(t *testing.T) {
 		a := validAssignment()
 		a.Processes = []protocol.Process{{Name: "app"}}
 		mgr := NewManager(t.Context(), a)
 		gotSub := collectProcessOutput(mgr, "app", 0)
 
-		// Buffer small output that stays in pendingOutput (not yet flushed by timer or threshold).
-		mgr.bufferOutput("app", []byte("buffered-before-connect\n"))
+		mgr.WriteOutput("app", []byte("buffered-before-connect\n"))
 
 		connOut := make(chan string, 8)
 		srv := testutil.StartWSServer(t, true, func(c *websocket.Conn, _ *http.Request) {
@@ -441,7 +440,7 @@ func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *t
 		defer ctrl.Close()
 
 		mgr.Connect(ctrl)
-		checkf(t, gotSub() == "buffered-before-connect\n", "Connect dropped pendingOutput for onMessage subscriber: got %q", gotSub())
+		checkf(t, gotSub() == "buffered-before-connect\n", "onMessage subscriber missed output: got %q", gotSub())
 
 		select {
 		case gotConn := <-connOut:
@@ -451,7 +450,7 @@ func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *t
 		}
 	})
 
-	t.Run("concurrent-flushers-do-not-reorder-or-race", func(t *testing.T) {
+	t.Run("concurrent-writers-do-not-reorder-or-race", func(t *testing.T) {
 		a := validAssignment()
 		a.Processes = []protocol.Process{{Name: "app"}}
 		mgr := NewManager(t.Context(), a)
@@ -459,32 +458,12 @@ func TestConnectForwardsPendingOutputToOnMessageAndOutputEmitsAreSerialized(t *t
 
 		const totalLines = 200
 		var want strings.Builder
-		stopFlusher := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Go(func() {
-			for {
-				select {
-				case <-stopFlusher:
-					return
-				default:
-					mgr.flushOutput("app")
-				}
-			}
-		})
 		for i := range totalLines {
 			line := fmt.Sprintf("line-%04d:%s\n", i, strings.Repeat("x", 200))
 			want.WriteString(line)
-			if i%17 == 0 {
-				mgr.WriteOutput("app", []byte(line))
-			} else {
-				mgr.bufferOutput("app", []byte(line))
-			}
+			mgr.WriteOutput("app", []byte(line))
 		}
-		close(stopFlusher)
-		wg.Wait()
-		mgr.flushOutput("app")
-
 		got := gotOut()
-		checkf(t, got == want.String(), "concurrent flushers reordered or dropped output: got len=%d want len=%d", len(got), want.Len())
+		checkf(t, got == want.String(), "output writer reordered or dropped output: got len=%d want len=%d", len(got), want.Len())
 	})
 }

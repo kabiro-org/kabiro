@@ -240,7 +240,7 @@ func TestSleepWithWakeDetection(t *testing.T) {
 	t.Run("normal-delay", func(t *testing.T) {
 		base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 		var tick atomic.Int64
-		wake, fatalErr := sleepWithWakeDetectionClock(t.Context(), 30*time.Millisecond, nil, func() time.Time {
+		wake, fatalErr := control.SleepWithWakeDetectionClock(t.Context(), 30*time.Millisecond, nil, func() time.Time {
 			return base.Add(time.Duration(tick.Add(1)) * 15 * time.Millisecond)
 		})
 		testutil.Checkf(t, !wake && fatalErr == nil, "normal delay mismatch: wake=%v fatal=%v", wake, fatalErr)
@@ -250,7 +250,7 @@ func TestSleepWithWakeDetection(t *testing.T) {
 		base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 		var calls atomic.Int32
 		started := time.Now()
-		wake, fatalErr := sleepWithWakeDetectionClock(t.Context(), 5*time.Second, nil, func() time.Time {
+		wake, fatalErr := control.SleepWithWakeDetectionClock(t.Context(), 5*time.Second, nil, func() time.Time {
 			if calls.Add(1) == 1 {
 				return base
 			}
@@ -263,13 +263,13 @@ func TestSleepWithWakeDetection(t *testing.T) {
 	t.Run("context-cancel-and-fatal-channel", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		wake, fatalErr := sleepWithWakeDetection(ctx, 5*time.Second, nil)
+		wake, fatalErr := control.SleepWithWakeDetection(ctx, 5*time.Second, nil)
 		testutil.Checkf(t, !wake && fatalErr == nil, "canceled sleep mismatch: wake=%v fatal=%v", wake, fatalErr)
 
 		fatalCh := make(chan error, 1)
 		wantErr := errors.New("process exited")
 		fatalCh <- wantErr
-		wake, fatalErr = sleepWithWakeDetection(t.Context(), 5*time.Second, fatalCh)
+		wake, fatalErr = control.SleepWithWakeDetection(t.Context(), 5*time.Second, fatalCh)
 		testutil.Checkf(t, !wake && errors.Is(fatalErr, wantErr), "fatal channel mismatch: wake=%v fatal=%v", wake, fatalErr)
 	})
 }

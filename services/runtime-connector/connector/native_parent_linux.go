@@ -356,7 +356,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 					forkErr = opts.recordUID(uid)
 				}
 				if forkErr != nil {
-					if wake, _ := sleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
+					if wake, _ := control.SleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
 						backoff.Reset()
 					}
 					if ctx.Err() != nil {
@@ -376,7 +376,7 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 
 		controlConn, err := control.Dial(ctx, assignment, "parent", token)
 		if err != nil {
-			if wake, _ := sleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
+			if wake, _ := control.SleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
 				backoff.Reset()
 			}
 			if ctx.Err() != nil {
