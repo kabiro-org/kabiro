@@ -318,7 +318,6 @@ export function createSubstrateExecution(
     if (fields.changeId) await assertUntrashedChangeTicketIn(tx, fields.changeId);
     const environmentIntent = buildEnvironmentIntent();
     const metaJson = JSON.stringify({
-      parentConnectorTokenHash: hashConnectorToken(tokens.parent),
       actorName,
       ...(environmentIntent ? { environmentIntent } : {}),
       ...(workspaceID && fields.sourceOnly ? { sourceOnlyStart: true } : {}),

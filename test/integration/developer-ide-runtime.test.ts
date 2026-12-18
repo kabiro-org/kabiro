@@ -193,8 +193,8 @@ describe("Developer IDE controller, edge ingress, and SSH identity policy", () =
       const seedKey = async (userID: string, suffix: string) => {
         const id = crypto.randomUUID();
         const fingerprint = `SHA256:policy${suffix}`;
-        await sql`INSERT INTO kabiro.user_ssh_key(id, user_id, title, key_type, public_key, fingerprint)
-          VALUES (${id}, ${userID}, ${suffix}, 'ssh-ed25519', ${`ssh-ed25519 AAAA${suffix}`}, ${fingerprint})`;
+        await sql`INSERT INTO kabiro.user_ssh_key(id, user_id, title, key_type, fingerprint)
+          VALUES (${id}, ${userID}, ${suffix}, 'ssh-ed25519', ${fingerprint})`;
         return { id, fingerprint };
       };
       regularKey = await seedKey(owned.userID, "reg");

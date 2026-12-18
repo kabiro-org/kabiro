@@ -21,7 +21,6 @@ import {
   recordAgentRun,
   toEvalResultView,
   toRunView,
-  upsertEvalResultRow,
 } from "./controller-views";
 
 export async function requireDeveloperOrManagerAuthority(
@@ -332,56 +331,51 @@ async function runSingleEvalCase(
       .join(" ")
       .slice(0, 600);
     const now = new Date();
-    const [savedResult, savedRun] = await Promise.all([
-      upsertEvalResultRow(ctx.database.db, {
-        projectId: projectID,
-        agentSlug: agent.slug,
-        evalKey: testCase.id,
-        lastStatus: pass ? "pass" : "fail",
-        lastScore: score,
-        lastOutput: fullTranscript.slice(0, 8_000),
-        lastReason: reason,
-        lastDurationMs: totalDurationMs,
-        lastTools: invokedTools,
-        now,
-      }),
-      recordAgentRun(ctx.database.db, {
-        projectId: projectID,
-        agentSlug: agent.slug,
-        threadId: null,
-        kind: "eval",
-        entityName: `${agent.name} · ${testCase.name}`,
-        status: pass ? "ok" : "error",
-        inputText: messages.join("\n→ "),
-        outputText: fullTranscript,
-        errorMessage: pass ? null : reason,
-        modelId: lastModelId,
-        durationMs: totalDurationMs,
-        inputTokens: totalInputTokens,
-        outputTokens: totalOutputTokens,
-        steps: allSteps,
-        createdBy: userID,
-        createdAt: now,
-      }),
-    ]);
-    return {
-      ...(savedResult ? { resultView: toEvalResultView(savedResult) } : {}),
-      ...(savedRun ? { runView: toRunView(savedRun) } : {}),
-    };
-  } catch (cause) {
-    const errorMessage = cause instanceof Error ? cause.message : String(cause);
-    const savedResult = await upsertEvalResultRow(ctx.database.db, {
+    const savedRun = await recordAgentRun(ctx.database.db, {
       projectId: projectID,
       agentSlug: agent.slug,
       evalKey: testCase.id,
-      lastStatus: "fail",
-      lastScore: 0,
-      lastOutput: "",
-      lastReason: errorMessage.slice(0, 500),
-      lastDurationMs: Math.max(1, Date.now() - startedAt),
-      lastTools: [],
+      evalReason: reason,
+      feedbackScore: score,
+      threadId: null,
+      kind: "eval",
+      entityName: `${agent.name} · ${testCase.name}`,
+      status: pass ? "ok" : "error",
+      inputText: messages.join("\n→ "),
+      outputText: fullTranscript.slice(0, 8_000),
+      errorMessage: pass ? null : reason,
+      modelId: lastModelId,
+      durationMs: totalDurationMs,
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      steps: allSteps,
+      createdBy: userID,
+      createdAt: now,
     });
-    return savedResult ? { resultView: toEvalResultView(savedResult) } : {};
+    return savedRun ? { resultView: toEvalResultView(savedRun), runView: toRunView(savedRun) } : {};
+  } catch (cause) {
+    const errorMessage = cause instanceof Error ? cause.message : String(cause);
+    const savedRun = await recordAgentRun(ctx.database.db, {
+      projectId: projectID,
+      agentSlug: agent.slug,
+      evalKey: testCase.id,
+      evalReason: errorMessage.slice(0, 500),
+      feedbackScore: 0,
+      threadId: null,
+      kind: "eval",
+      entityName: `${agent.name} · ${testCase.name}`,
+      status: "error",
+      inputText: testCase.prompt,
+      outputText: "",
+      errorMessage: errorMessage.slice(0, 500),
+      modelId: null,
+      durationMs: Math.max(1, Date.now() - startedAt),
+      inputTokens: null,
+      outputTokens: null,
+      steps: [],
+      createdBy: userID,
+    });
+    return savedRun ? { resultView: toEvalResultView(savedRun), runView: toRunView(savedRun) } : {};
   }
 }
 
@@ -463,25 +457,42 @@ export function createEvalOperations(ctx: ProjectAgentsContext) {
       const evalById = new Map(agent.evals.map((e) => [e.id, e.id]));
       const evalByName = new Map(agent.evals.map((e) => [e.name.trim().toLowerCase(), e.id]));
       const evalBySlug = new Map(agent.evals.map((e) => [slugifyAgentName(e.name), e.id]));
+      const resolveEvalKey = (item: (typeof outcomes)[number]) =>
+        evalById.get(item.evalKey) ??
+        (item.name ? evalByName.get(item.name.trim().toLowerCase()) : undefined) ??
+        evalBySlug.get(slugifyAgentName(item.evalKey)) ??
+        item.evalKey;
       const now = new Date();
       const saved: AgentEvalResultView[] = [];
       for (const item of outcomes) {
-        const evalKey =
-          evalById.get(item.evalKey) ??
-          (item.name ? evalByName.get(item.name.trim().toLowerCase()) : undefined) ??
-          evalBySlug.get(slugifyAgentName(item.evalKey)) ??
-          item.evalKey;
-        const row = await upsertEvalResultRow(ctx.database.db, {
+        const evalKey = resolveEvalKey(item);
+        const label = item.name || evalKey;
+        const row = await recordAgentRun(ctx.database.db, {
           projectId: projectID,
           agentSlug: agent.slug,
           evalKey,
-          lastStatus: item.passed ? "pass" : "fail",
-          lastScore: item.score,
-          lastOutput: item.output,
-          lastReason: item.reason,
-          lastDurationMs: item.durationMs,
-          lastTools: item.tools,
-          now,
+          evalReason: item.reason,
+          feedbackScore: item.score,
+          threadId: null,
+          kind: "eval",
+          entityName: `${agent.name} · ${label}`,
+          status: item.passed ? "ok" : "error",
+          inputText: label,
+          outputText: item.output,
+          errorMessage: item.passed ? null : item.reason,
+          modelId: null,
+          durationMs: item.durationMs ?? 0,
+          inputTokens: null,
+          outputTokens: null,
+          steps: item.tools.map((toolName, i) => ({
+            id: `tool-${i}`,
+            kind: "tool" as const,
+            name: toolName,
+            status: "ok" as const,
+            durationMs: 0,
+          })),
+          createdBy: userID,
+          createdAt: now,
         });
         if (row) saved.push(toEvalResultView(row));
       }

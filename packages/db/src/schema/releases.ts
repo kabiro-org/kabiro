@@ -66,21 +66,18 @@ export const projectReleaseGrant = kabiroSchema.table(
     projectId: uuid("project_id")
       .notNull()
       .references(() => project.id, { onDelete: "cascade" }),
-    activeKey: text("active_key"),
-    state: text("state").$type<"pending" | "active" | "revoking" | "revoked">().notNull(),
     name: text("name").notNull(),
     scope: text("scope").$type<"git" | "packages" | "publish">().notNull(),
     username: text("username").notNull(),
     secretKey: text("secret_key").notNull(),
-    createdBy: uuid("created_by").references(() => authUser.id),
     releaseId: uuid("release_id").references(() => projectRelease.id, { onDelete: "cascade" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t) => [
     index("project_release_grant_project_idx").on(t.projectId, t.createdAt),
-    uniqueIndex("project_release_grant_active_key_uidx")
-      .on(t.projectId, t.activeKey)
-      .where(sql`${t.activeKey} IS NOT NULL`),
+    uniqueIndex("project_release_grant_release_uidx")
+      .on(t.projectId, t.releaseId)
+      .where(sql`${t.releaseId} IS NOT NULL`),
   ],
 );

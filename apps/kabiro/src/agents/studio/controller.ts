@@ -1,6 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { monitoringHook, project, projectAgentEvalResult, projectAgentRun } from "#db/schema";
+import { monitoringHook, project, projectAgentRun } from "#db/schema";
 import { AgentsContractError, isSafeAgentContentPath } from "#domain/agents-contract";
 import {
   AGENT_STUDIO_MAX_KNOWLEDGE_DOC_BYTES,
@@ -37,6 +37,7 @@ import {
 } from "./controller-runs";
 import {
   deleteEvalResultRow,
+  latestEvalResultsIn,
   normalizeKnowledgeMediaType,
   type ProjectAgentsContext,
   type ProjectAgentsControllerDependencies,
@@ -284,10 +285,7 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         configuredEnvKeys,
         awakeWs,
       ] = await Promise.all([
-        database.db
-          .select()
-          .from(projectAgentEvalResult)
-          .where(eq(projectAgentEvalResult.projectId, projectID)),
+        latestEvalResultsIn(database.db, projectID),
         includeRuns
           ? database.db
               .select()

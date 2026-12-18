@@ -216,7 +216,6 @@ export type ReleaseSettingsView = {
     id: string;
     name: string;
     scope: "git" | "packages";
-    state: "pending" | "active" | "revoking" | "revoked";
     createdAt: string;
     username: string;
   }>;

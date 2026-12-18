@@ -127,7 +127,7 @@ CREATE TABLE "kabiro"."browser_session" (
 	"owner_id" text NOT NULL,
 	"ordinal" integer NOT NULL,
 	"state" text NOT NULL,
-	"meta" jsonb DEFAULT '{}' NOT NULL,
+	"outcome_summary" text,
 	"native" jsonb,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -554,26 +554,12 @@ CREATE TABLE "kabiro"."project" (
 	CONSTRAINT "project_actor_template_path_check" CHECK (("actor_template_path" <> ''::text) AND ("actor_template_path" !~ '(^/|(^|/)\.\.(/|$))'::text))
 );
 
-CREATE TABLE "kabiro"."project_agent_eval_result" (
-	"id" uuid PRIMARY KEY,
-	"project_id" uuid NOT NULL,
-	"agent_slug" text NOT NULL,
-	"eval_key" text NOT NULL,
-	"last_status" text DEFAULT 'pending' NOT NULL,
-	"last_score" double precision,
-	"last_output" text,
-	"last_reason" text,
-	"last_duration_ms" integer,
-	"last_tools" jsonb DEFAULT '[]' NOT NULL,
-	"last_run_at" timestamp with time zone,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "project_agent_eval_result_key" UNIQUE("project_id","agent_slug","eval_key")
-);
-
 CREATE TABLE "kabiro"."project_agent_run" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
 	"agent_slug" text NOT NULL,
+	"eval_key" text,
+	"eval_reason" text,
 	"thread_id" text,
 	"source" text DEFAULT 'studio' NOT NULL,
 	"environment" text,
@@ -630,13 +616,10 @@ CREATE TABLE "kabiro"."project_release" (
 CREATE TABLE "kabiro"."project_release_grant" (
 	"id" uuid PRIMARY KEY,
 	"project_id" uuid NOT NULL,
-	"active_key" text,
-	"state" text NOT NULL,
 	"name" text NOT NULL,
 	"scope" text NOT NULL,
 	"username" text NOT NULL,
 	"secret_key" text NOT NULL,
-	"created_by" uuid,
 	"release_id" uuid,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -843,7 +826,6 @@ CREATE TABLE "kabiro"."user_ssh_key" (
 	"user_id" uuid NOT NULL,
 	"title" text NOT NULL,
 	"key_type" text NOT NULL,
-	"public_key" text NOT NULL,
 	"fingerprint" text NOT NULL CONSTRAINT "user_ssh_key_fingerprint_key" UNIQUE,
 	"last_used_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -954,6 +936,7 @@ CREATE INDEX "oauthRefreshToken_sessionId_idx" ON "auth"."oauthRefreshToken" ("s
 CREATE INDEX "oauthRefreshToken_userId_idx" ON "auth"."oauthRefreshToken" ("userId");
 CREATE INDEX "project_agent_run_project_slug_created_idx" ON "kabiro"."project_agent_run" ("project_id","agent_slug","created_at");
 CREATE INDEX "project_agent_run_project_source_created_idx" ON "kabiro"."project_agent_run" ("project_id","source","created_at");
+CREATE INDEX "project_agent_run_eval_latest_idx" ON "kabiro"."project_agent_run" ("project_id","agent_slug","eval_key","created_at") WHERE "eval_key" IS NOT NULL;
 CREATE INDEX "project_agent_run_trace_idx" ON "kabiro"."project_agent_run" ("project_id","trace_id");
 CREATE INDEX "project_agent_run_source_created_idx" ON "kabiro"."project_agent_run" ("created_at") WHERE "source" = 'production'::text;
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" ("user_id","project_id");
@@ -961,7 +944,7 @@ CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" (
 CREATE INDEX "project_release_active_attempt_idx" ON "kabiro"."project_release" ("id") WHERE "attempt" IS NOT NULL AND ("attempt"->>'completedAt') IS NULL;
 CREATE INDEX "project_release_project_published_idx" ON "kabiro"."project_release" ("project_id","published_at","id");
 CREATE INDEX "project_release_grant_project_idx" ON "kabiro"."project_release_grant" ("project_id","created_at");
-CREATE UNIQUE INDEX "project_release_grant_active_key_uidx" ON "kabiro"."project_release_grant" ("project_id","active_key") WHERE "active_key" IS NOT NULL;
+CREATE UNIQUE INDEX "project_release_grant_release_uidx" ON "kabiro"."project_release_grant" ("project_id","release_id") WHERE "release_id" IS NOT NULL;
 CREATE INDEX "review_feedback_change_idx" ON "kabiro"."review_feedback" ("change_id","created_at");
 CREATE INDEX "review_feedback_message_feedback_idx" ON "kabiro"."review_feedback_message" ("feedback_id","created_at","id");
 CREATE INDEX "review_media_retention" ON "kabiro"."review_media" ("change_id","kind","state");
@@ -1077,7 +1060,6 @@ ALTER TABLE "auth"."oauthRefreshToken" ADD CONSTRAINT "oauthRefreshToken_clientI
 ALTER TABLE "auth"."oauthRefreshToken" ADD CONSTRAINT "oauthRefreshToken_sessionId_fkey" FOREIGN KEY ("sessionId") REFERENCES "auth"."session"("id") ON DELETE SET NULL;
 ALTER TABLE "auth"."oauthRefreshToken" ADD CONSTRAINT "oauthRefreshToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."project" ADD CONSTRAINT "project_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."project_agent_eval_result" ADD CONSTRAINT "project_agent_eval_result_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."project_agent_run" ADD CONSTRAINT "project_agent_run_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
@@ -1086,7 +1068,6 @@ ALTER TABLE "kabiro"."project_membership" ADD CONSTRAINT "project_membership_upd
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."project_release" ADD CONSTRAINT "project_release_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."project_release_grant" ADD CONSTRAINT "project_release_grant_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."project_release_grant" ADD CONSTRAINT "project_release_grant_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."project_release_grant" ADD CONSTRAINT "project_release_grant_release_id_project_release_id_fkey" FOREIGN KEY ("release_id") REFERENCES "kabiro"."project_release"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_change_id_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id");
 ALTER TABLE "kabiro"."review_feedback" ADD CONSTRAINT "review_feedback_author_id_user_id_fkey" FOREIGN KEY ("author_id") REFERENCES "auth"."user"("id");
@@ -1138,5 +1119,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'1b0e646e50bac85ce384c4c764f29d8e77cefb9a9fa707390fdbe2e8bd06e8a3');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'02cac36e715161d71ae32280caabacb987f91195d219e1704b4e298d188f40a9');
 COMMIT;

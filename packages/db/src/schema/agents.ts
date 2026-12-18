@@ -1,42 +1,9 @@
 import { sql } from "drizzle-orm";
-import {
-  doublePrecision,
-  index,
-  integer,
-  jsonb,
-  text,
-  timestamp,
-  unique,
-  uuid,
-} from "drizzle-orm/pg-core";
+import { doublePrecision, index, integer, jsonb, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import type { ProjectAgentRunStep } from "#domain/project-agents";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
-
-export const projectAgentEvalResult = kabiroSchema.table(
-  "project_agent_eval_result",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    projectId: uuid("project_id")
-      .notNull()
-      .references(() => project.id, { onDelete: "cascade" }),
-    agentSlug: text("agent_slug").notNull(),
-    evalKey: text("eval_key").notNull(),
-    lastStatus: text("last_status")
-      .$type<"pending" | "pass" | "fail">()
-      .default("pending")
-      .notNull(),
-    lastScore: doublePrecision("last_score"),
-    lastOutput: text("last_output"),
-    lastReason: text("last_reason"),
-    lastDurationMs: integer("last_duration_ms"),
-    lastTools: jsonb("last_tools").$type<string[]>().default([]).notNull(),
-    lastRunAt: timestamp("last_run_at", { withTimezone: true }),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (t) => [unique("project_agent_eval_result_key").on(t.projectId, t.agentSlug, t.evalKey)],
-);
 
 export const projectAgentRun = kabiroSchema.table(
   "project_agent_run",
@@ -46,6 +13,8 @@ export const projectAgentRun = kabiroSchema.table(
       .notNull()
       .references(() => project.id, { onDelete: "cascade" }),
     agentSlug: text("agent_slug").notNull(),
+    evalKey: text("eval_key"),
+    evalReason: text("eval_reason"),
     threadId: text("thread_id"),
     source: text("source").$type<"studio" | "production">().default("studio").notNull(),
     environment: text("environment"),
@@ -69,6 +38,9 @@ export const projectAgentRun = kabiroSchema.table(
   (t) => [
     index("project_agent_run_project_slug_created_idx").on(t.projectId, t.agentSlug, t.createdAt),
     index("project_agent_run_project_source_created_idx").on(t.projectId, t.source, t.createdAt),
+    index("project_agent_run_eval_latest_idx")
+      .on(t.projectId, t.agentSlug, t.evalKey, t.createdAt)
+      .where(sql`${t.evalKey} IS NOT NULL`),
     index("project_agent_run_trace_idx").on(t.projectId, t.traceId),
     index("project_agent_run_source_created_idx")
       .on(t.createdAt)

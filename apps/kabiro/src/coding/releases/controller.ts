@@ -1,7 +1,7 @@
 import { and, desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation } from "#db/client";
-import { projectRelease } from "#db/schema";
+import { projectRelease, projectReleaseGrant } from "#db/schema";
 import {
   publishRelease,
   type ReleaseArtifact,
@@ -91,9 +91,15 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   }
 
   async function cleanup(row: ReleaseRow) {
-    const releaseGrants = (await readProjectReleaseGrants(database.db, row.projectID)).filter(
-      (g) => g.releaseId === row.id,
-    );
+    const releaseGrants = await database.db
+      .select({ id: projectReleaseGrant.id })
+      .from(projectReleaseGrant)
+      .where(
+        and(
+          eq(projectReleaseGrant.projectId, row.projectID),
+          eq(projectReleaseGrant.releaseId, row.id),
+        ),
+      );
     await runBounded(releaseGrants, 6, async (g) => {
       await revoke(row.projectID, g.id);
     });
@@ -193,9 +199,17 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   async function verifyArtifacts(row: ReleaseRow) {
     if (!row.contract || row.artifacts.length) return;
-    const grant = (await readProjectReleaseGrants(database.db, row.projectID)).find(
-      (g) => g.releaseId === row.id && g.scope === "publish" && g.state === "active",
-    );
+    const [grant] = await database.db
+      .select({ id: projectReleaseGrant.id })
+      .from(projectReleaseGrant)
+      .where(
+        and(
+          eq(projectReleaseGrant.projectId, row.projectID),
+          eq(projectReleaseGrant.releaseId, row.id),
+          eq(projectReleaseGrant.scope, "publish"),
+        ),
+      )
+      .limit(1);
     const cred = grant
       ? await secrets.read(`release-publish/${row.projectID}/${grant.id}`)
       : undefined;
@@ -444,11 +458,10 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           ? grantRows
               .filter((g): g is typeof g & { scope: "git" | "packages" } => g.scope !== "publish")
               .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
-              .map(({ id, name, scope, state, createdAt, username }) => ({
+              .map(({ id, name, scope, createdAt, username }) => ({
                 id,
                 name,
                 scope,
-                state,
                 createdAt,
                 username,
               }))
@@ -551,9 +564,22 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           SELECT id FROM kabiro.runtime_attempt WHERE id=${row.runtimeAttemptID} AND state IN ('starting','ready') AND isolated_kind='publication'`);
         if (!rt) return new Response(null, { status: 403 });
         const { repositoryURL, repository } = await project(row.projectID);
-        const existing = (await readProjectReleaseGrants(db, row.projectID)).find(
-          (g) => g.releaseId === row.id && g.scope === "publish" && g.state === "active",
-        );
+        const [existing] = await db
+          .select({
+            id: projectReleaseGrant.id,
+            username: projectReleaseGrant.username,
+            secretKey: projectReleaseGrant.secretKey,
+            createdAt: projectReleaseGrant.createdAt,
+          })
+          .from(projectReleaseGrant)
+          .where(
+            and(
+              eq(projectReleaseGrant.projectId, row.projectID),
+              eq(projectReleaseGrant.releaseId, row.id),
+              eq(projectReleaseGrant.scope, "publish"),
+            ),
+          )
+          .limit(1);
         const grantID = existing?.id ?? crypto.randomUUID();
         const username = existing?.username ?? `fr-${grantID.replaceAll("-", "")}`;
         const secretKey = existing?.secretKey ?? `release-access/${row.projectID}/${grantID}`;
@@ -579,14 +605,12 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           }
           await grants.saveActiveGrant(row.projectID, {
             id: grantID,
-            activeKey: `releases.access.publish:${row.id}`,
             name: `Release ${row.version}`,
             scope: "publish",
             username,
             secretKey,
-            createdBy: row.createdBy,
             releaseId: row.id,
-            ...(existing?.createdAt ? { createdAt: existing.createdAt } : {}),
+            ...(existing?.createdAt ? { createdAt: existing.createdAt.toISOString() } : {}),
           });
         } catch (cause) {
           if (!existing) {

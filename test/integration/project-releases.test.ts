@@ -150,10 +150,10 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
   failRevoke = true;
   await expect(ctl.revokeAccess(userID, projectID, rotID)).rejects.toThrow("Lost revocation");
   const [afterFail] = await database.db
-    .select({ state: projectReleaseGrant.state })
+    .select({ id: projectReleaseGrant.id })
     .from(projectReleaseGrant)
     .where(eq(projectReleaseGrant.id, rotID));
-  expect(afterFail?.state).toBe("active");
+  expect(afterFail?.id).toBe(rotID);
   await ctl.revokeAccess(userID, projectID, rotID);
   await expect(ctl.revokeAccess(userID, projectID, rotID)).rejects.toThrow("not found");
   expect([(await ctl.view(userID, projectID)).access, readTokens, removed.length]).toEqual([

@@ -260,7 +260,7 @@ export function createBuildBrowserController(
       .update(browserSession)
       .set({
         state: "closed",
-        meta: query`${browserSession.meta} || jsonb_build_object('outcomeSummary', COALESCE(${browserSession.meta}->>'outcomeSummary', ${summary}::text))`,
+        outcomeSummary: query`COALESCE(${browserSession.outcomeSummary}, ${summary}::text)`,
         updatedAt: query`clock_timestamp()`,
       })
       .where(and(eq(browserSession.id, id), NEEDS_CLEANUP))
@@ -352,11 +352,7 @@ export function createBuildBrowserController(
       const inspection = { ...context, changeId: session.changeID };
       const [updated] = await database.db
         .update(browserSession)
-        .set({
-          state: "active",
-          meta: query`${browserSession.meta} || jsonb_build_object('inspectionContext', ${JSON.stringify(inspection)}::text::jsonb)`,
-          updatedAt: query`clock_timestamp()`,
-        })
+        .set({ state: "active", updatedAt: query`clock_timestamp()` })
         .where(and(eq(browserSession.id, session.id), ne(browserSession.state, "closed")))
         .returning({ id: browserSession.id });
       if (updated) await notifyRuntimeAttemptById(database.db, session.attemptID);

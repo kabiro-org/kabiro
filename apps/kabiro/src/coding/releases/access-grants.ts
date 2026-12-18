@@ -125,12 +125,10 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     projectID: string,
     fields: {
       id: string;
-      activeKey: string | null;
       name: string;
       scope: "git" | "packages" | "publish";
       username: string;
       secretKey: string;
-      createdBy: string | null;
       releaseId: string | null;
       createdAt?: string;
     },
@@ -142,21 +140,16 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
           .values({
             id: fields.id,
             projectId: projectID,
-            activeKey: fields.activeKey,
-            state: "active",
             name: fields.name,
             scope: fields.scope,
             username: fields.username,
             secretKey: fields.secretKey,
-            createdBy: fields.createdBy,
             releaseId: fields.releaseId,
             ...(fields.createdAt ? { createdAt: new Date(fields.createdAt) } : {}),
           })
           .onConflictDoUpdate({
             target: projectReleaseGrant.id,
             set: {
-              activeKey: fields.activeKey,
-              state: "active",
               name: fields.name,
               scope: fields.scope,
               username: fields.username,
@@ -199,7 +192,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   }
 
   async function createAccessGrant(
-    userID: string,
     projectID: string,
     cmd: z.output<typeof externalAccessInput>,
     replacesID?: string,
@@ -235,12 +227,10 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       );
       await saveActiveGrant(projectID, {
         id: cmd.commandID,
-        activeKey: null,
         name: cmd.name,
         scope: cmd.scope,
         username,
         secretKey,
-        createdBy: userID,
         releaseId: null,
       });
       created = { username: cred.username, token: token.sha1 };
@@ -298,15 +288,12 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       replacesID?: string,
     ) => {
       const cmd = externalAccessInput.parse(input);
-      return withManageLock(userID, projectID, () =>
-        createAccessGrant(userID, projectID, cmd, replacesID),
-      );
+      return withManageLock(userID, projectID, () => createAccessGrant(projectID, cmd, replacesID));
     },
     rotateAccess: (userID: string, projectID: string, id: string, commandID: string) =>
       withManageLock(userID, projectID, async () => {
         const prev = await requireExternal(projectID, id);
         return createAccessGrant(
-          userID,
           projectID,
           externalAccessInput.parse({
             commandID,

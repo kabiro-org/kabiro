@@ -163,7 +163,7 @@ export async function prepareBrowserSession(
         ownerId: ownerID,
         ordinal: 1,
         state: "active",
-        meta: {},
+        outcomeSummary: null,
         native: null,
       })
       .onConflictDoNothing()

@@ -103,7 +103,7 @@ export function createAgentCandidates(
         await tx
           .update(agentTurn)
           .set({
-            meta: query`${agentTurn.meta} || jsonb_build_object('committedSha', ${commitSHA}::text, 'parentSha', ${expectedParentSHA}::text, 'committedAt', now()::text)`,
+            meta: query`${agentTurn.meta} || jsonb_build_object('committedSha', ${commitSHA}::text, 'committedAt', now()::text)`,
           })
           .where(eq(agentTurn.id, row.id));
         if (!current) return;

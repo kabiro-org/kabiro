@@ -1,13 +1,7 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import {
-  monitoringHook,
-  monitoringIncident,
-  project,
-  projectAgentEvalResult,
-  projectAgentRun,
-} from "#db/schema";
+import { monitoringHook, monitoringIncident, project, projectAgentRun } from "#db/schema";
 import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement";
 import {
@@ -92,24 +86,37 @@ function projectStudioTools(
       execute: async (input) => {
         const [evalResults, runs] = await Promise.all([
           database.db
-            .select({
-              agentSlug: projectAgentEvalResult.agentSlug,
-              evalKey: projectAgentEvalResult.evalKey,
-              lastStatus: projectAgentEvalResult.lastStatus,
-              lastScore: projectAgentEvalResult.lastScore,
-              lastReason: projectAgentEvalResult.lastReason,
-              lastRunAt: projectAgentEvalResult.lastRunAt,
+            .selectDistinctOn([projectAgentRun.agentSlug, projectAgentRun.evalKey], {
+              agentSlug: projectAgentRun.agentSlug,
+              evalKey: projectAgentRun.evalKey,
+              lastStatus: projectAgentRun.status,
+              lastScore: projectAgentRun.feedbackScore,
+              lastReason: projectAgentRun.evalReason,
+              lastRunAt: projectAgentRun.createdAt,
             })
-            .from(projectAgentEvalResult)
+            .from(projectAgentRun)
             .where(
               input.agentSlug
                 ? and(
-                    eq(projectAgentEvalResult.projectId, scope.projectID),
-                    eq(projectAgentEvalResult.agentSlug, input.agentSlug),
+                    eq(projectAgentRun.projectId, scope.projectID),
+                    eq(projectAgentRun.agentSlug, input.agentSlug),
+                    isNotNull(projectAgentRun.evalKey),
                   )
-                : eq(projectAgentEvalResult.projectId, scope.projectID),
+                : and(
+                    eq(projectAgentRun.projectId, scope.projectID),
+                    isNotNull(projectAgentRun.evalKey),
+                  ),
             )
-            .limit(40),
+            .orderBy(
+              projectAgentRun.agentSlug,
+              projectAgentRun.evalKey,
+              desc(projectAgentRun.createdAt),
+              desc(projectAgentRun.id),
+            )
+            .limit(40)
+            .then((rows) =>
+              rows.map((r) => ({ ...r, lastStatus: r.lastStatus === "ok" ? "pass" : "fail" })),
+            ),
           database.db
             .select({
               agentSlug: projectAgentRun.agentSlug,

@@ -73,7 +73,6 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
         userId: userID,
         title,
         keyType: parsed.keyType,
-        publicKey: parsed.normalizedPublicKey,
         fingerprint,
         lastUsedAt: null,
         createdAt: now,

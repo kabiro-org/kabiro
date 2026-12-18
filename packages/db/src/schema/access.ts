@@ -11,7 +11,6 @@ export const userSSHKey = kabiroSchema.table(
       .references(() => authUser.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     keyType: text("key_type").notNull(),
-    publicKey: text("public_key").notNull(),
     fingerprint: text("fingerprint").notNull(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),

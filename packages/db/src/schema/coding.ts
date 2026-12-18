@@ -19,19 +19,10 @@ import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
 import { ticket } from "./tickets";
 
-export type AgentTurnMcpObservation = {
-  connectionId: string;
-  toolName: string;
-  toolDigest: string;
-  resultDigest: string;
-  isError: boolean;
-};
-
 type AgentTurnMeta = {
   inputDigest?: string | null;
   loadedSkillRevisionIds?: string[];
   admittedMcp?: Record<string, Record<string, unknown>>;
-  mcpObservations?: AgentTurnMcpObservation[];
   attachmentContexts?:
     | Record<string, unknown>
     | { $blob: "s3"; key: string; sha256: string; bytes: number; encoding: "gzip" };
@@ -39,10 +30,8 @@ type AgentTurnMeta = {
   codingBootstrap?: boolean | null;
   codingSessionTitle?: string | null;
   codingSkillAttachments?: unknown[];
-  codingTerminalOutcome?: Record<string, unknown> | null;
   codingIntentCreatedAt?: string | null;
   committedSha?: string | null;
-  parentSha?: string | null;
   committedAt?: string | null;
   emptyCommitSummary?: string | null;
   reviewFeedbackBatch?: Array<{ id: string; version: number }>;

@@ -1,8 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { projectAgentEvalResult, projectAgentRun } from "#db/schema";
+import { projectAgentRun } from "#db/schema";
 import type {
   AgentEvalResultView,
   AgentReasoningEffort,
@@ -25,7 +25,6 @@ import { createNativeModel } from "../models/native";
 import type { DevelopmentRuntimeSecrets, WorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
 
-export type EvalResultRow = typeof projectAgentEvalResult.$inferSelect;
 export type RunRow = typeof projectAgentRun.$inferSelect;
 
 export type ProjectAgentsControllerDependencies = {
@@ -70,20 +69,20 @@ export type ProjectAgentsContext = {
   executeWorkspaceAgent: WorkspaceAgentExecutor | undefined;
 };
 
-export const toEvalResultView = (row: EvalResultRow): AgentEvalResultView => ({
+export const toEvalResultView = (row: RunRow): AgentEvalResultView => ({
   agentSlug: row.agentSlug,
-  evalKey: row.evalKey,
-  lastStatus: row.lastStatus,
-  lastScore: row.lastScore ?? null,
-  lastOutput: row.lastOutput ?? null,
-  lastReason: row.lastReason ?? null,
-  lastDurationMs: row.lastDurationMs ?? null,
-  lastTools: row.lastTools ?? [],
-  lastRunAt: row.lastRunAt?.toISOString() ?? null,
+  evalKey: row.evalKey ?? "",
+  lastStatus: row.status === "ok" ? "pass" : "fail",
+  lastScore: row.feedbackScore ?? null,
+  lastOutput: row.outputText || null,
+  lastReason: row.evalReason ?? row.errorMessage ?? null,
+  lastDurationMs: row.durationMs ?? null,
+  lastTools: (row.steps ?? []).filter((s) => s.kind === "tool").map((s) => s.name),
+  lastRunAt: row.createdAt?.toISOString() ?? null,
 });
 
 export function toRunView(row: RunRow): ProjectAgentRunView {
-  const { createdBy: _, ...rest } = row;
+  const { createdBy: _cb, evalKey: _ek, evalReason: _er, ...rest } = row;
   return {
     ...rest,
     source: row.source ?? "studio",
@@ -117,52 +116,31 @@ export function resolveCompatibleModelId(
   return null;
 }
 
-export async function upsertEvalResultRow(
+export async function latestEvalResultsIn(
   db: DbExecutor,
-  values: {
-    projectId: string;
-    agentSlug: string;
-    evalKey: string;
-    lastStatus: "pending" | "pass" | "fail";
-    lastScore: number | null;
-    lastOutput: string | null;
-    lastReason: string | null;
-    lastDurationMs: number | null;
-    lastTools: string[];
-    now?: Date;
-  },
-): Promise<EvalResultRow | undefined> {
-  const now = values.now ?? new Date();
-  const payload = {
-    lastStatus: values.lastStatus,
-    lastScore: values.lastScore,
-    lastOutput: values.lastOutput,
-    lastReason: values.lastReason,
-    lastDurationMs: values.lastDurationMs,
-    lastTools: values.lastTools,
-    lastRunAt: now,
-    updatedAt: now,
-  };
-  const [saved] = await db
-    .insert(projectAgentEvalResult)
-    .values({
-      id: crypto.randomUUID(),
-      projectId: values.projectId,
-      agentSlug: values.agentSlug,
-      evalKey: values.evalKey,
-      ...payload,
-    })
-    .onConflictDoUpdate({
-      target: [
-        projectAgentEvalResult.projectId,
-        projectAgentEvalResult.agentSlug,
-        projectAgentEvalResult.evalKey,
-      ],
-      set: payload,
-    })
-    .returning();
-  if (saved) await notifyInvalidation(db, { projectId: values.projectId, scope: "agents" });
-  return saved;
+  projectId: string,
+  agentSlug?: string,
+  limit?: number,
+): Promise<RunRow[]> {
+  const query = db
+    .selectDistinctOn([projectAgentRun.agentSlug, projectAgentRun.evalKey])
+    .from(projectAgentRun)
+    .where(
+      agentSlug
+        ? and(
+            eq(projectAgentRun.projectId, projectId),
+            eq(projectAgentRun.agentSlug, agentSlug),
+            isNotNull(projectAgentRun.evalKey),
+          )
+        : and(eq(projectAgentRun.projectId, projectId), isNotNull(projectAgentRun.evalKey)),
+    )
+    .orderBy(
+      projectAgentRun.agentSlug,
+      projectAgentRun.evalKey,
+      desc(projectAgentRun.createdAt),
+      desc(projectAgentRun.id),
+    );
+  return limit ? query.limit(limit) : query;
 }
 
 export async function deleteEvalResultRow(
@@ -172,12 +150,12 @@ export async function deleteEvalResultRow(
   evalKey: string,
 ): Promise<void> {
   await db
-    .delete(projectAgentEvalResult)
+    .delete(projectAgentRun)
     .where(
       and(
-        eq(projectAgentEvalResult.projectId, projectId),
-        eq(projectAgentEvalResult.agentSlug, agentSlug),
-        eq(projectAgentEvalResult.evalKey, evalKey),
+        eq(projectAgentRun.projectId, projectId),
+        eq(projectAgentRun.agentSlug, agentSlug),
+        eq(projectAgentRun.evalKey, evalKey),
       ),
     );
 }
@@ -259,6 +237,9 @@ export async function recordAgentRun(
   values: {
     projectId: string;
     agentSlug: string;
+    evalKey?: string | null;
+    evalReason?: string | null;
+    feedbackScore?: number | null;
     threadId: string | null;
     kind: "chat" | "eval";
     entityName: string;
@@ -266,12 +247,12 @@ export async function recordAgentRun(
     inputText: string;
     outputText: string;
     errorMessage: string | null;
-    modelId: string;
+    modelId: string | null;
     durationMs: number;
     inputTokens: number | null;
     outputTokens: number | null;
     steps: ProjectAgentRunStep[];
-    createdBy: string;
+    createdBy: string | null;
     createdAt?: Date;
   },
 ): Promise<RunRow | undefined> {

@@ -38,14 +38,6 @@ export type RuntimeActorObservation = {
   } | null;
 };
 
-type BuildBrowserSessionMeta = {
-  createConfirmedAt?: string | null;
-  cleanupConfirmedAt?: string | null;
-  outcomeSummary?: string | null;
-  inspectionContext?: Record<string, unknown> | null;
-  reopenAllowed?: boolean;
-};
-
 export type BuildBrowserNativeState = {
   state: "intended" | "active" | "closed";
   atespace: string;
@@ -65,7 +57,6 @@ export type BuildBrowserNativeState = {
 };
 
 type RuntimeAttemptMeta = {
-  parentConnectorTokenHash?: string | null;
   actorName?: string | null;
   checkpoint?: Record<string, unknown> | null;
   environmentIntent?: Record<string, unknown> | null;
@@ -197,7 +188,7 @@ export const browserSession = kabiroSchema.table(
     ownerId: text("owner_id").notNull(),
     ordinal: integer("ordinal").notNull(),
     state: text("state").$type<"intended" | "active" | "closing" | "closed">().notNull(),
-    meta: jsonb("meta").$type<BuildBrowserSessionMeta>().default({}).notNull(),
+    outcomeSummary: text("outcome_summary"),
     native: jsonb("native").$type<BuildBrowserNativeState | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
