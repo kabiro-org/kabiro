@@ -193,9 +193,9 @@ async function runNativeAdapterProof(
           return internal(request);
         if (path !== "/internal/runtime-connect") return new Response(null, { status: 404 });
         const data = f.hub.authorize(request, hashConnectorToken);
-        if (!data || !c || !(await c.authorizeConnector(request))) {
+        if (!data || !c) {
           phases.push({
-            rejected: data ? "current-binding/grant" : "capability/UID/generation",
+            rejected: "capability/UID/generation",
             role: request.headers.get("x-kabiro-connector-role"),
             actorUID: request.headers.get("x-kabiro-runtime-actor-uid"),
           });

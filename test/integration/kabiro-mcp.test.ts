@@ -719,7 +719,7 @@ test(
           });
           const original = await lib.assignments(first.turn.id);
           expect(original.map((s) => s.connectionId)).toEqual([id]);
-          const owner = await turns.claimPending(first.turn.id);
+          const owner = await turns.getPending(first.turn.id);
           if (!owner) throw new Error("Turn claim missing");
           await turns.beginDispatch(first.turn.id);
           const facade = createMCPSourceEndpoint(

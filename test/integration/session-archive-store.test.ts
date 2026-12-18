@@ -74,11 +74,11 @@ test(
         runtimeAttemptID: owned.attemptID,
         sessionID: owned.sessionID,
       };
-      await archives.savePending();
+      await archives.snapshotTurn(ref);
       expect(await archives.retainedMessages(ref)).toBeUndefined();
 
       fail = false;
-      await archives.savePending();
+      await archives.snapshotTurn(ref);
       expect(await archives.retainedMessages(ref)).toMatchObject({
         messagesAvailable: true,
         messages: [
@@ -123,7 +123,7 @@ test(
             requirementRevisionId: approval.revision,
           },
         );
-        if (!(await turns.claimPending(turn.id))) throw new Error("Owned turn claim missing");
+        if (!(await turns.getPending(turn.id))) throw new Error("Owned turn claim missing");
         const sessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
         const promptID = `msg_owned_${turn.id.replaceAll("-", "")}`;
         await f.database.client.begin(async (sql) => {
@@ -167,7 +167,12 @@ test(
           });
         });
         const archives = createSessionArchives(f.database, () => client);
-        await archives.savePending();
+        await archives.snapshotTurn({
+          changeID: f.changeID,
+          turnID: turn.id,
+          runtimeAttemptID: f.attemptID,
+          sessionID,
+        });
         expect(listCalls).toBe(1);
 
         const conversationID = await f.database.db.transaction(async (tx) => {

@@ -3,7 +3,6 @@ import { sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
-import { projectAuthorityIn } from "../../platform/access/authority";
 import { hasActiveCodingTurnIn, readChangeScopeIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
@@ -86,37 +85,6 @@ export function createChangeIntegration(
       return Boolean(await notifyIf(tx, await update(tx), changeID));
     });
 
-  async function authorizeIntegration(
-    changeID: string,
-    userID: string,
-    attemptID: string,
-    parentSHA: string,
-    repositoryURL: string,
-  ) {
-    await database.db.transaction(async (tx) => {
-      const locked = await readChangeScopeIn(tx, changeID);
-      await projectAuthorityIn(tx, userID, locked.projectID);
-      if (!locked.available || (await hasActiveCodingTurnIn(tx, changeID)))
-        throw new CommandError(
-          "conflict",
-          "Integration writing authority changed before dispatch.",
-        );
-      const [valid] = await tx.execute<{ repository: string; nativeIntent: unknown }>(expression`
-        SELECT p.repository_url AS repository, NULLIF(a.meta->'bindingIntent','null'::jsonb) AS "nativeIntent"
-        FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id
-        WHERE c.id=${changeID} AND p.delivery_queue_change_id=c.id AND c.head_sha=${parentSHA}
-          AND c.state='active' AND c.session_state='committed'
-          AND a.id=${attemptID} AND a.state='ready' AND a.atespace IS NOT NULL`);
-      if (!valid)
-        throw new CommandError(
-          "conflict",
-          "Integration writing authority changed before dispatch.",
-        );
-      if (substrateRepositoryCloneURL(valid.repository, valid.nativeIntent) !== repositoryURL)
-        throw new CommandError("conflict", "Integration destination changed before dispatch.");
-    });
-  }
-
   async function ensureReadyRuntime(changeID: string, userID: string, headSHA: string) {
     try {
       await runtime.startPersisted(changeID, userID);
@@ -173,7 +141,6 @@ export function createChangeIntegration(
       const operationId = deterministicIntegrationOperationId(changeID, headSHA, base);
       try {
         const repositoryURL = substrateRepositoryCloneURL(row.repository, ready.nativeIntent);
-        await authorizeIntegration(changeID, row.userID, ready.id, headSHA, repositoryURL);
         const integratedSHA = await prepareAndPushChangeCommit(
           (attemptID, op) => hub.parentOperation(attemptID, op),
           {

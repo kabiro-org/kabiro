@@ -70,7 +70,7 @@ const sessionCapability = (secret: string, id: string) =>
 
 const liveTurnFilter = () => inArray(agentTurn.state, DISPATCHED_TURN_STATES);
 
-const leaseExpiry = () => new Date(Date.now() + 25_000).toISOString();
+export const leaseExpiry = () => new Date(Date.now() + 25_000).toISOString();
 
 async function hasProjectAuthority(db: DbExecutor, userID: string, projectID: string) {
   try {
@@ -158,32 +158,6 @@ export const toBrowserSession = (
   ownerID: r.ownerId,
   state: r.state === "closed" ? "closed" : "active",
 });
-
-export function authorizeBrowserLease(
-  database: BrowserControllerDatabase,
-  session: BrowserSession,
-  allowClosed = false,
-): Promise<string | null> {
-  return database.db.transaction(async (tx) => {
-    const [active] = await tx
-      .select({ projectId: agentTurn.projectId, userId: agentTurn.createdBy })
-      .from(agentTurn)
-      .innerJoin(change, eq(change.id, agentTurn.changeId))
-      .innerJoin(browserSession, eq(browserSession.turnId, agentTurn.id))
-      .where(
-        and(
-          eq(agentTurn.id, session.turnID),
-          liveTurnFilter(),
-          eq(change.sessionActiveTurnId, agentTurn.id),
-          eq(browserSession.id, session.id),
-          allowClosed ? undefined : eq(browserSession.state, "active"),
-        ),
-      )
-      .limit(1);
-    if (!active || !(await hasProjectAuthority(tx, active.userId, active.projectId))) return null;
-    return leaseExpiry();
-  });
-}
 
 export async function prepareBrowserSession(
   secret: string,

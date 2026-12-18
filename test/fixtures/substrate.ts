@@ -826,7 +826,7 @@ export async function prepareSubstrateBrowserRuntime(
       );
       const agentSessionID = `${opts.sessionPrefix}_${turn.id.replaceAll("-", "")}`;
       await sql`UPDATE kabiro.agent_turn SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=${runtimeReady ? f.attemptID : null},meta=meta || jsonb_build_object('codingPromptText',${opts.promptText}::text,'codingBootstrap',true,'codingSessionTitle',${opts.sessionTitle}::text,'codingIntentCreatedAt',COALESCE(meta->>'codingIntentCreatedAt',now()::text)) WHERE id=${turn.id} AND change_id=${f.changeID}`;
-      const claimed = await store.claimPending(turn.id);
+      const claimed = await store.getPending(turn.id);
       if (!claimed) throw new Error("Turn claim missing");
       if (runtimeReady) {
         await bindSession(turn.id, agentSessionID);

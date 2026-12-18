@@ -168,15 +168,6 @@ export function createRuntimeController(
   const controller = {
     recoverAttempt: async (attemptID: string) =>
       void (await (await execution(attemptID)).recover()),
-    async authorizeConnector(request: Request) {
-      const attemptID = request.headers.get("x-kabiro-runtime-attempt");
-      if (!attemptID) return false;
-      try {
-        return await (await execution(attemptID)).authorizeConnector(request);
-      } catch {
-        return false;
-      }
-    },
     async recover() {
       const ids = await database.client<{ projectID: string }[]>`
         SELECT DISTINCT project_id AS "projectID" FROM kabiro.runtime_attempt

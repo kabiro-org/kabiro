@@ -117,7 +117,7 @@ async function dispatchedProject(database: Db) {
     },
     { mode: "plan", conversationVersion: 1, modelId: "owned-maintenance" },
   );
-  const owner = await store.claimPending(turn.id);
+  const owner = await store.getPending(turn.id);
   if (!owner) throw new Error("Owned planning owner required");
   expect(await store.beginDispatch(turn.id)).not.toBeNull();
   return { store, turn, owner, userID, projectID };

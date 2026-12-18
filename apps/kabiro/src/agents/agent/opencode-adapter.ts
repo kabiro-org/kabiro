@@ -160,45 +160,6 @@ export async function promptRecordedOpenCodeInput(
     : { ...receipt, state: "promoted" };
 }
 
-const hasQuestionDenyTail = (permissions: readonly OpenCodePermission[]) => {
-  const last = permissions.at(-1);
-  return last?.action === "question" && last.resource === "*" && last.effect === "deny";
-};
-
-export async function ensureOpenCodeMessageBoundary(
-  client: OpenCodeClient,
-  sessionID: string,
-  knownSession?: { id?: string; permissions?: readonly OpenCodePermission[] },
-) {
-  const deadline = Date.now() + 30_000;
-  let messages: Awaited<ReturnType<typeof client.message.list>>;
-  for (;;) {
-    try {
-      messages = await client.message.list({ sessionID, limit: 1 });
-      break;
-    } catch (error) {
-      const status = (error as { cause?: { status?: unknown } } | null)?.cause?.status;
-      if (status !== 503 || Date.now() >= deadline) throw error;
-      await Bun.sleep(100);
-    }
-  }
-  if (messages.data.length === 0) await client.session.switchAgent({ sessionID, agent: "build" });
-  if (knownSession?.id === sessionID && hasQuestionDenyTail(knownSession.permissions ?? [])) return;
-  const session = await client.session.get({ sessionID }, timeout5s());
-  if (session.id !== sessionID) {
-    throw new Error("OpenCode interaction boundary could not be confirmed");
-  }
-  const current = session.permissions ?? [];
-  if (hasQuestionDenyTail(current)) return;
-  await client.session.update(
-    {
-      sessionID,
-      permissions: [...current, { action: "question", resource: "*", effect: "deny" as const }],
-    },
-    timeout5s(),
-  );
-}
-
 const openCodeActiveSessionsSchema = z.record(z.string(), z.object({ type: z.literal("running") }));
 
 export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {

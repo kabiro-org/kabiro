@@ -566,7 +566,7 @@ describe("Change Agent turns admission, observation & transport", () => {
         const intent = await admission.intent(first.turn.id);
         for (const criterion of longCriteria) expect(intent.text).toContain(criterion);
         const store = createAgentTurnStore(owned.database);
-        const lease = await store.claimPending(first.turn.id);
+        const lease = await store.getPending(first.turn.id);
         if (!lease) throw new Error("Missing claim");
         await store.beginDispatch(first.turn.id);
         await store.settle(first.turn.id, "completed", "Done");
@@ -742,18 +742,13 @@ describe("Change Agent turns admission, observation & transport", () => {
         expect(admissions.filter((r) => !r.replayed)).toHaveLength(1);
         await expect(store.admit({ ...cmd, commandId: uid() }, auth)).rejects.toThrow();
 
-        // Exclusive in-process claim, release, dispatch, and completion
+        // Atomic dispatch and completion
         const turnID = admissions[0]?.turn.id ?? "";
-        const claims = await Promise.all(
-          Array.from({ length: 4 }, () => store.claimPending(turnID)),
+        const dispatches = await Promise.all(
+          Array.from({ length: 4 }, () => store.beginDispatch(turnID)),
         );
-        const first = claims.find((c) => c !== null);
-        expect(claims.filter((c) => c !== null)).toHaveLength(1);
-        if (!first) throw new Error("Missing claim");
-        store.releasePending(turnID);
-        const recovered = await store.claimPending(turnID);
-        if (!recovered) throw new Error("Missing recovered claim");
-        expect(await store.beginDispatch(turnID)).toMatchObject({
+        expect(dispatches.filter((c) => c !== null)).toHaveLength(1);
+        expect(dispatches.find((c) => c !== null)).toMatchObject({
           state: "dispatching",
         });
         expect(await store.markRunning(turnID, async () => {})).toBe(true);
@@ -762,8 +757,7 @@ describe("Change Agent turns admission, observation & transport", () => {
 
         // Quarantine in-flight Project turn on recovery and allow follow-up
         const next = await store.admit({ ...cmd, commandId: uid() }, auth);
-        const nextClaim = await store.claimPending(next.turn.id);
-        if (!nextClaim) throw new Error("Missing claim");
+        if (!(await store.getPending(next.turn.id))) throw new Error("Missing pending turn");
         await store.beginDispatch(next.turn.id);
         expect(await store.quarantineExpiredProject(next.turn.id)).toBe(true);
         expect(await store.quarantineExpiredProject(next.turn.id)).toBe(false);

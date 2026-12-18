@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hashConnectorToken, runtimeConnectorTokens, runtimeIdentity } from "#domain/runtime";
+import { runtimeIdentity } from "#domain/runtime";
 import { parseSystemContract } from "#domain/system-contract";
 import {
   type NativeActor,
@@ -203,17 +203,6 @@ const previewAttemptID = async (o: IsolatedFixture) =>
     await o.sql`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id=${o.f.projectID}`
   )[0]?.["id"];
 
-const parentConnectReq = (attemptID: string, actorUID: string) =>
-  new Request("https://kabiro.test/internal/runtime-connect", {
-    headers: {
-      authorization: `Bearer ${runtimeConnectorTokens("owned-native-secret", attemptID, 1).parent}`,
-      "x-kabiro-runtime-attempt": attemptID,
-      "x-kabiro-runtime-generation": "1",
-      "x-kabiro-connector-role": "parent",
-      "x-kabiro-runtime-actor-uid": actorUID,
-    },
-  });
-
 async function seedStagingPromotion(
   owned: IsolatedFixture,
   opts: {
@@ -323,38 +312,6 @@ test.each(["unavailable", "stopped", "ready"] as const)(
       expect(
         (await sql`SELECT state,failure FROM kabiro.runtime_attempt WHERE id=${attemptID}`)[0],
       ).toEqual({ state: expected, failure: null });
-    }),
-  60_000,
-);
-
-test.each(["admitted", "stopped"] as const)(
-  "cold Parent handshake during held Resume: %s",
-  (scenario) =>
-    withIsolated(async (owned) => {
-      const { f, sql } = owned;
-      const runtime = owned.controller();
-      const held = owned.holdResume();
-      const attemptID = runtimeIdentity(substrateStagingOwner(f.projectID), 1).attemptID;
-      const started = runtime.ensureStaging(f.projectID, f.userID);
-      let originalActor: NativeActor | undefined;
-      let authorization: Promise<boolean> | undefined;
-      try {
-        await held.reached;
-        originalActor = owned.objects(attemptID).get("Actor") as NativeActor;
-        const request = parentConnectReq(attemptID, originalActor.metadata.uid);
-        expect(f.hub.authorize(request, hashConnectorToken)).not.toBeNull();
-        if (scenario === "stopped") {
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
-        }
-        authorization = runtime.authorizeConnector(request);
-        expect(
-          await Promise.race([authorization, Bun.sleep(300).then(() => "blocked" as const)]),
-        ).toBe(scenario === "admitted");
-      } finally {
-        if (originalActor) owned.objects(attemptID).set("Actor", originalActor);
-        held.release();
-        await Promise.all([started, authorization]);
-      }
     }),
   60_000,
 );

@@ -9,7 +9,6 @@ import {
   createActivityWake,
   createOpenCodeClient,
   createOpenCodeEvents,
-  ensureOpenCodeMessageBoundary,
   interruptOpenCodeSession,
   promptRecordedOpenCodeInput,
   readOpenCodeInputMessages,
@@ -17,7 +16,7 @@ import {
   syncOpenCodeInputGuidance,
 } from "./opencode-adapter";
 import { createCodingRuntimeShutdown, waitForBuildSandbox } from "./stop";
-import { assertOpenCodeSessionMatches, buildGoalInstructions } from "./turn-lifecycle";
+import { buildGoalInstructions } from "./turn-lifecycle";
 
 const sid = "ses_owned";
 const pid = "msg_owned";
@@ -53,44 +52,6 @@ describe("workspace, skills, goal instructions & boundary", () => {
 
     expect(buildGoalInstructions(2)).toContain("Kabiro Build goal v1: criteria=2");
     expect(() => buildGoalInstructions(0)).toThrow();
-    const valid = {
-      id: "ses_1",
-      location: { directory: "/workspace" },
-      model: { providerID: "kabiro", id: "gpt-5" },
-    };
-    const exp = { sessionID: "ses_1", directory: "/workspace", modelID: "gpt-5" };
-    expect(() => assertOpenCodeSessionMatches(valid, exp, "mismatch")).not.toThrow();
-    expect(() =>
-      assertOpenCodeSessionMatches(
-        { ...valid, model: { providerID: "openai", id: "gpt-5" } },
-        exp,
-        "mismatch",
-      ),
-    ).toThrow("mismatch");
-  });
-
-  test("ensureOpenCodeMessageBoundary appends question deny idempotently and rejects malformed sessions", async () => {
-    const denyQ = { action: "question", resource: "*", effect: "deny" as const };
-    let perms: unknown[] | undefined = [{ action: "*", resource: "*", effect: "allow" }];
-    let writes = 0;
-    const client = oc(async (req, path) => {
-      if (path.includes("/message")) return ok([{ id: "m1", type: "user" }]);
-      if (req.method === "PATCH") {
-        writes++;
-        perms = (await req.json()).permissions;
-        return noContent();
-      }
-      return ok({ id: sid, permissions: perms });
-    });
-    await ensureOpenCodeMessageBoundary(client, sid);
-    expect(perms?.at(-1)).toEqual(denyQ);
-    await ensureOpenCodeMessageBoundary(client, sid);
-    expect(writes).toBe(1);
-
-    const bad = oc(async (_req, path) =>
-      path.includes("/message") ? ok([{ id: "m1" }]) : ok({ id: "ses_other", permissions: [] }),
-    );
-    await expect(ensureOpenCodeMessageBoundary(bad, sid)).rejects.toThrow("interaction boundary");
   });
 });
 

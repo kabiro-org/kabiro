@@ -766,7 +766,7 @@ describe("skill planning", () => {
             const nextIntent = await adm.intent(next.turn.id);
             expect(nextIntent.skillManifest).toEqual(firstIntent.skillManifest);
             expect(nextIntent.skills).toEqual(firstIntent.skills);
-            const owner = await turns.claimPending(next.turn.id);
+            const owner = await turns.getPending(next.turn.id);
             if (!owner) throw new Error("Owned next turn missing");
             await turns.failPending(owner.id, "Owned frozen Skill assertion");
             const replID = uid();

@@ -23,7 +23,6 @@ import {
   type AgentAdmission,
   type AgentBrowser,
   type AgentCandidates,
-  type AgentSessionArchives,
   type AgentTurnStore,
   type AgentUsageJournal,
   awaitReadyChange,
@@ -40,7 +39,6 @@ import { bounded, readableError } from "./controller-types";
 import {
   awaitOpenCodeModel,
   createAttemptOpenCodeClient,
-  ensureOpenCodeMessageBoundary,
   isOpenCodeObservationTransportError,
   observeOpenCodeWork,
   promptRecordedOpenCodeInput,
@@ -49,7 +47,6 @@ import {
 } from "./opencode-adapter";
 import {
   type AgentIntent,
-  assertOpenCodeSessionMatches,
   type CurrentChange,
   classifyAgentTurn,
   prepareOpenCodeTurnSession,
@@ -64,7 +61,6 @@ export type AgentDispatchDeps = {
   turns: AgentTurnStore;
   admission: AgentAdmission;
   usageJournal: AgentUsageJournal;
-  archives: AgentSessionArchives;
   candidates?: AgentCandidates;
   activity: AgentActivity;
   monitor: MonitorTurn;
@@ -96,7 +92,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     turns,
     admission,
     usageJournal,
-    archives,
     activity,
     monitor,
     isMonitoring,
@@ -170,7 +165,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
   }
 
   function releaseForComputeWait(turnID: string, reason: string) {
-    turns.releasePending(turnID);
     if (reason === "compute-capacity") scheduleCapacityRetry(turnID);
     else clearCapacityRetry(turnID);
     return null;
@@ -363,7 +357,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     turnSignal.throwIfAborted();
     const initial = await readCurrentChange(database, ctx.changeID);
     if (initial.changeState === "starting" && !initial.runtimeAttemptID) {
-      turns.releasePending(ctx.turnID);
       clearCapacityRetry(ctx.turnID);
       return null;
     }
@@ -442,20 +435,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           })),
           { action: "question", resource: "*", effect: "deny" as const },
         ];
-    const session = intent.bootstrap
-      ? await client.session.create({
-          id: intent.sessionID,
-          title: intent.title,
-          location,
-          model: { providerID: "kabiro", id: modelId },
-          permissions,
-        })
-      : await client.session.get({ sessionID: intent.sessionID });
-    assertOpenCodeSessionMatches(
-      session,
-      { sessionID: intent.sessionID, directory: location.directory, modelID: modelId },
-      "The retained OpenCode session does not match its recorded configuration",
-    );
+    if (intent.bootstrap) {
+      await client.session.create({
+        id: intent.sessionID,
+        title: intent.title,
+        location,
+        model: { providerID: "kabiro", id: modelId },
+        permissions,
+      });
+    }
     await prepareOpenCodeTurnSession({
       database,
       client,
@@ -467,7 +455,9 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       isReview: Boolean(reviewAuthority),
       afterConfirm: async () => {
         await Promise.all([
-          ensureOpenCodeMessageBoundary(client, intent.sessionID, session),
+          ...(intent.bootstrap
+            ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
+            : []),
           usageJournal.prepare(turnID, client, intent.sessionID),
         ]);
       },
@@ -556,7 +546,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     await runOwnedTurn(
       turnID,
       starters,
-      () => turns.claimPending(turnID),
+      () => turns.getPending(turnID),
       async (ctx, turnSignal) => {
         const isReview = Boolean(
           ctx.owned.authority.mode === "build" && ctx.owned.authority.review,
@@ -609,7 +599,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     await recordNativeSkillLoads(database, turnID, intent.promptID, messages.data);
     const input = messages.data.find((m) => m.type === "user" && m.id === intent.promptID);
     if (!input) {
-      await ensureOpenCodeMessageBoundary(client, intent.sessionID);
       await usageJournal.prepare(turnID, client, intent.sessionID);
       const admitted = await promptRecordedOpenCodeInput(client, intent, false);
       if (admitted.state === "queued" && !state.queueWakeRequested) {
@@ -674,18 +663,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       if (ctx.owned.authority.mode !== "build") return;
       const client = createAttemptOpenCodeClient(hub, attemptID);
       try {
-        const { location } = await readOpenCodeWorkspace(client);
-        const signal = AbortSignal.any([turnSignal, AbortSignal.timeout(5_000)]);
-        const retained = await client.session.get({ sessionID: ctx.intent.sessionID }, { signal });
-        assertOpenCodeSessionMatches(
-          retained,
-          {
-            sessionID: ctx.intent.sessionID,
-            directory: location.directory,
-            modelID: ctx.owned.authority.modelId,
-          },
-          "Recovered OpenCode session does not match its recorded configuration",
-        );
         await prepareOpenCodeTurnSession({
           database,
           client,
@@ -748,7 +725,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
 
     async recover() {
       if (activity.isClosed()) return;
-      activity.run(archives.savePending());
       const [liveTurns, uncommitted] = await Promise.all([
         database.db
           .select({ id: agentTurn.id, state: agentTurn.state })
@@ -781,12 +757,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         activity.run(turn.state === "pending" ? execute(turn.id) : recoverExternal(turn.id));
       }
       for (const turn of uncommitted) activity.run(candidates.commitTurn(turn.id));
-    },
-
-    recoverRuntimeWork(_attemptID: string) {
-      const work = archives.savePending();
-      activity.run(work);
-      return work;
     },
 
     async dispatchRuntimePending(attemptID: string) {

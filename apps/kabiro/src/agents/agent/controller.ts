@@ -147,7 +147,6 @@ export function createAgentController(
   const dispatcher = createAgentDispatcher({
     ...shared,
     runtime,
-    archives,
     candidates,
     monitor: monitoring.monitor,
     isMonitoring: monitoring.isMonitoring,
@@ -169,7 +168,6 @@ export function createAgentController(
     subscribeActivity: activity.subscribeActivity,
     runtimeActivityChanged: (changeID?: string) => activity.notifyActivity(changeID),
     recover: dispatcher.recover,
-    recoverRuntimeWork: dispatcher.recoverRuntimeWork,
     dispatchRuntimePending: dispatcher.dispatchRuntimePending,
     dispatchReadyPending: dispatcher.dispatchReadyPending,
 

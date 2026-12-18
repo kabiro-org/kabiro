@@ -26,7 +26,7 @@ export async function candidateReviewFixture(
     owned.userID,
     { kind: "change-start", commandId: uid() },
   );
-  const owner = await turns.claimPending(initial.turn.id);
+  const owner = await turns.getPending(initial.turn.id);
   if (!owner) throw new Error("Missing owned initial turn");
   await turns.beginDispatch(initial.turn.id);
   await turns.settle(initial.turn.id, "completed", "Owned implementation completed");
@@ -42,7 +42,7 @@ export async function candidateReviewFixture(
       targetID,
       owned.userID,
     );
-    const turn = await turns.claimPending(accepted.turn.id);
+    const turn = await turns.getPending(accepted.turn.id);
     if (!turn) throw new Error("Missing owned review turn");
     const [intent] = await sql<{ session: string }[]>`
       SELECT coding_session_id AS session FROM kabiro.agent_turn WHERE id=${turn.id} AND coding_prompt_id IS NOT NULL`;

@@ -235,7 +235,7 @@ test("browser session termination leaves admitted work valid; account disablemen
       },
       { mode: "plan", conversationVersion: 1, modelId: "owned", skillRevisionIds: [] },
     );
-    const owned = await store.claimPending(turn.id);
+    const owned = await store.getPending(turn.id);
     if (!owned) throw new Error("Turn not owned");
     expect(await store.beginDispatch(owned.id)).not.toBeNull();
 

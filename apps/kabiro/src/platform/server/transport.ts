@@ -120,10 +120,7 @@ type KabiroSocketData =
   RuntimeSocketData | DeveloperEditorSocketData | AgentVoiceLiveSocketData | DesktopVncSocketData;
 
 type KabiroTransportServices = KabiroProtocolServices &
-  Pick<
-    KabiroApplication,
-    "kabiroHost" | "runtimeController" | "staticAssets" | "serverFunctionEndpoint"
-  > & {
+  Pick<KabiroApplication, "kabiroHost" | "staticAssets" | "serverFunctionEndpoint"> & {
     readInvalidationHub?: KabiroApplication["readInvalidationHub"];
     kabiroPort?: KabiroApplication["kabiroPort"];
     helmRelease?: KabiroApplication["helmRelease"];
@@ -160,7 +157,6 @@ function createWebSocketUpgradeDispatcher(
     kabiroOrigin,
     requireSession,
     runtimeAccess,
-    runtimeController,
     runtimeHub,
     runtimeReady,
     agentVoiceLiveHandler,
@@ -298,8 +294,7 @@ function createWebSocketUpgradeDispatcher(
     const { pathname } = req.url;
     if (pathname === "/internal/runtime-connect") {
       const data = runtimeHub.authorize(req.request, hashConnectorToken);
-      if (!data || !(await runtimeController.authorizeConnector(req.request)))
-        return new Response("Unauthorized", { status: 401 });
+      if (!data) return new Response("Unauthorized", { status: 401 });
       return finishUpgrade(
         req,
         { data, headers: { "sec-websocket-protocol": RuntimeHub.protocol() } },

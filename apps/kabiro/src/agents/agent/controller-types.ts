@@ -284,35 +284,3 @@ export function readableError(value: unknown, context?: "tool" | "browser") {
   }
   return plain;
 }
-
-export function createAgentCommitTransport(
-  database: ReturnType<typeof createDatabase>,
-  hub: RuntimeHub,
-) {
-  return async (
-    attemptID: string,
-    operation: Record<string, string> & {
-      operationId: string;
-      action: "git-prepare-commit" | "git-prepare-integration" | "git-push";
-      expectedSha: string;
-      commitSha?: string;
-      branch?: string;
-    },
-  ) => {
-    const [active] = await database.db
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .innerJoin(changeTable, eq(changeTable.id, agentTurn.changeId))
-      .where(
-        and(
-          eq(agentTurn.id, operation.operationId),
-          eq(agentTurn.state, "completed"),
-          eq(changeTable.sessionActiveTurnId, operation.operationId),
-          eq(changeTable.sessionState, "waiting"),
-        ),
-      );
-    if (!active)
-      throw new CommandError("conflict", "Build commit authority changed before dispatch");
-    return hub.parentOperation(attemptID, operation);
-  };
-}

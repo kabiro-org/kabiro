@@ -206,7 +206,7 @@ test(
           await waitForInvalidation(userEvents, (e) => e.scope === "conversation"),
         ).toBeDefined();
         clear();
-        const claimed = await turns.claimPending(admitted.turn.id);
+        const claimed = await turns.getPending(admitted.turn.id);
         expect(claimed).toBeTruthy();
         await Bun.sleep(100);
         expect(userEvents).toEqual([]);

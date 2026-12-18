@@ -281,7 +281,7 @@ test.each(["staging-never-tags", "personal-seeds-base-tag", "fallback-NotFound"]
           return;
         }
         const { turns, turn } = await admitTicketTurn(f);
-        if (!(await turns.claimPending(turn.id))) throw new Error("Turn claim missing");
+        if (!(await turns.getPending(turn.id))) throw new Error("Turn claim missing");
         const ws1 = await runtime.startPersisted(f.changeID, f.userID);
         if (!ws1) throw new Error("Ticket workspace missing");
         track(ws1.id);
@@ -365,9 +365,8 @@ test(
       const connReq = () =>
         new Request("https://kabiro.test/internal/runtime-connect", { headers });
       expect(f.hub.authorize(connReq(), hashConnectorToken)).not.toBeNull();
-      expect(await c.authorizeConnector(connReq())).toBe(true);
       headers["x-kabiro-runtime-actor-uid"] = uid();
-      expect(await c.authorizeConnector(connReq())).toBe(false);
+      expect(f.hub.authorize(connReq(), hashConnectorToken)).toBeNull();
       headers["x-kabiro-runtime-actor-uid"] = started?.native?.actorUID ?? "";
 
       const forwarded: Array<{ attemptID: string; path: string }> = [];
@@ -414,7 +413,7 @@ test(
       );
       await expect(c.stop(f.attemptID)).rejects.toThrow("lost Delete reply");
       expect((await c.stop(f.attemptID))?.state).toBe("stopped");
-      expect(await c.authorizeConnector(connReq())).toBe(false);
+      expect(f.hub.authorize(connReq(), hashConnectorToken)).toBeNull();
     }),
   60_000,
 );

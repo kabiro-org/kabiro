@@ -247,7 +247,7 @@ test("scoped model commands enforce hierarchy, CAS, locks, and idempotent Build 
           commandId: cmdId,
         });
         expect(turn1.turn.authority.modelId).toBe("personal-model");
-        const owner = await turns.claimPending(turn1.turn.id);
+        const owner = await turns.getPending(turn1.turn.id);
         if (!owner) throw new Error("Turn not claimed");
         await turns.failPending(owner.id, "Done");
         expect(

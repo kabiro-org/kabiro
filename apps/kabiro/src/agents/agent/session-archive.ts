@@ -1,6 +1,6 @@
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, conversationContext, runtimeAttempt } from "#db/schema";
+import { agentTurn, change, conversationContext } from "#db/schema";
 import { asRecord } from "../models/inference-contracts";
 import { agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
@@ -131,7 +131,6 @@ export async function listOpenCodeSessionMessages(
 }
 
 export function createSessionArchives(database: Database, client: (attemptID: string) => Client) {
-  let saving: Promise<void> | undefined;
   async function retainMessages(
     target: CurrentTranscript,
     messages: readonly AgentProjectedMessage[],
@@ -230,63 +229,23 @@ export function createSessionArchives(database: Database, client: (attemptID: st
       return active ? readTurnTranscript(target) : undefined;
     },
 
-    savePending() {
-      saving ??= (async () => {
-        const candidates = await database.db
-          .select({
-            turnID: agentTurn.id,
-            changeID: agentTurn.changeId,
-            runtimeAttemptID: runtimeAttempt.id,
-            sessionID: agentTurn.codingSessionId,
-            contextID: sql<string | null>`${agentTurn.input}->>'contextId'`,
-          })
-          .from(agentTurn)
-          .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId))
-          .where(
-            and(
-              eq(agentTurn.state, "completed"),
-              isNotNull(agentTurn.changeId),
-              isNotNull(agentTurn.codingPromptId),
-              isNotNull(agentTurn.codingSessionId),
-              eq(runtimeAttempt.state, "ready"),
-              sql<boolean>`NOT (${agentTurn.meta} ? 'retainedTranscript')`,
-            ),
-          )
-          .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-          .limit(4);
-        for (const row of candidates) {
-          if (!row.changeID || !row.sessionID) continue;
-          try {
-            const inputs = await readTurnPromptInputs(database, {
-              changeID: row.changeID,
-              sessionID: row.sessionID,
-              contextID: row.contextID,
-            });
-            const { messages } = await listOpenCodeSessionMessages(
-              client(row.runtimeAttemptID),
-              row.sessionID,
-              inputs,
-              { timeoutMS: 5_000 },
-            );
-            await retainMessages(
-              {
-                changeID: row.changeID,
-                turnID: row.turnID,
-                runtimeAttemptID: row.runtimeAttemptID,
-                sessionID: row.sessionID,
-              },
-              messages,
-            );
-          } catch {
-            // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
-          }
-        }
-      })()
-        .catch(() => {})
-        .finally(() => {
-          saving = undefined;
+    async snapshotTurn(target: CurrentTranscript, contextID: string | null = null) {
+      try {
+        const inputs = await readTurnPromptInputs(database, {
+          changeID: target.changeID,
+          sessionID: target.sessionID,
+          contextID,
         });
-      return saving;
+        const { messages } = await listOpenCodeSessionMessages(
+          client(target.runtimeAttemptID),
+          target.sessionID,
+          inputs,
+          { timeoutMS: 5_000 },
+        );
+        await retainMessages(target, messages);
+      } catch {
+        // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
+      }
     },
   };
 }

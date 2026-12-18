@@ -131,9 +131,10 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         .finally(() => activity.notifyActivity(changeID)),
     );
 
-  async function settleSucceededTurn(ctx: MonitorContext, activeInboxID: string | null) {
+  async function settleSucceededTurn(ctx: MonitorContext, session: AgentRow) {
     if (activity.isClosed()) return;
     const { changeID, turnID, state, signal } = ctx;
+    const activeInboxID = session.activeInboxID;
     await usageJournal.settle(turnID, "completed");
     const reviewTurn = await turns.get(turnID);
     const reviewAuthority =
@@ -196,7 +197,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           if (!accepted) {
             throw new CommandError("conflict", "Build outcome no longer owns this session");
           }
-          await candidates.assertCommitAuthority(tx, turnID);
           await notifyChangeById(tx, changeID);
         },
       );
@@ -206,7 +206,19 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     }
     state.settled = true;
     activity.notifyActivity(changeID);
-    activity.run(archives.savePending());
+    if (session.sessionID && session.runtimeAttemptID) {
+      activity.run(
+        archives.snapshotTurn(
+          {
+            changeID,
+            turnID,
+            runtimeAttemptID: session.runtimeAttemptID,
+            sessionID: session.sessionID,
+          },
+          reviewTurn?.command.contextId ?? null,
+        ),
+      );
+    }
     if (!reviewAuthority) await candidates.commitTurn(turnID);
   }
 
@@ -243,8 +255,9 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     work: Awaited<ReturnType<typeof observeOpenCodeWork>>,
     orphanedShells: boolean,
     messages: Awaited<ReturnType<typeof readOpenCodeInputMessages>>,
-    activeInboxID: string | null,
+    session: AgentRow,
   ): Promise<"continue" | "return" | null> {
+    const activeInboxID = session.activeInboxID;
     const skillSignature = skillLoadSignature(messages.data);
     if (skillSignature !== ctx.state.lastSkillSignature) {
       await recordNativeSkillLoads(database, ctx.turnID, activeInboxID, messages.data);
@@ -268,7 +281,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         return "return";
       }
       if (outcome.state === "succeeded") {
-        await settleSucceededTurn(ctx, activeInboxID);
+        await settleSucceededTurn(ctx, session);
         return "return";
       }
       return null;
@@ -322,13 +335,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       ]);
       ctx.state.lastObservedAt = performance.now();
       if (messages) {
-        const next = await handleObservedMessages(
-          ctx,
-          work,
-          orphanedShells,
-          messages,
-          session.activeInboxID,
-        );
+        const next = await handleObservedMessages(ctx, work, orphanedShells, messages, session);
         if (next) return next;
       }
       if (activity.isClosed() || ctx.signal.aborted) return "return";

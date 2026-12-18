@@ -346,7 +346,6 @@ async function admitTurnIn(
 }
 
 export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBinding) {
-  const claimedPending = new Set<string>();
   const admitIn = (
     tx: DbExecutor,
     cmd: AgentTurnCommand,
@@ -371,23 +370,12 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
       return row ? toTurnRecord(row) : null;
     },
 
-    async claimPending(id: string) {
-      if (claimedPending.has(id)) return null;
-      claimedPending.add(id);
+    async getPending(id: string) {
       const [row] = await database.db.select().from(agentTurn).where(turnInStates(id, "pending"));
-      if (!row) {
-        claimedPending.delete(id);
-        return null;
-      }
-      return toTurnRecord(row);
-    },
-
-    releasePending(id: string) {
-      claimedPending.delete(id);
+      return row ? toTurnRecord(row) : null;
     },
 
     async beginDispatch(id: string) {
-      claimedPending.delete(id);
       const [updated] = await database.db
         .update(agentTurn)
         .set({ state: "dispatching", updatedAt: expression`now()` })
@@ -427,7 +415,6 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
     quarantineExpiredProject: (id: string) => quarantineExpiredProjectTurn(database, id),
 
     async failPending(id: string, summary: string, onFailed?: (tx: DbExecutor) => Promise<void>) {
-      claimedPending.delete(id);
       const fields = settledFields("failed", summary);
       return database.db.transaction(async (tx) => {
         const [row] = await tx

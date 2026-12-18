@@ -166,7 +166,7 @@ describe("chat conversation contexts", () => {
           );
         },
       );
-      const owner = await store.claimPending(read.turn.id);
+      const owner = await store.getPending(read.turn.id);
       if (!owner) throw new Error("Owned read owner missing");
       expect(await store.validateExecution(owner.id)).toBe(true);
       await owned.database.db.transaction((tx) =>
@@ -231,7 +231,7 @@ describe("chat conversation contexts", () => {
       );
       expect(build.turn.command.conversationId).toBeString();
       const store = createAgentTurnStore(owned.database);
-      const coding = await store.claimPending(build.turn.id);
+      const coding = await store.getPending(build.turn.id);
       if (!coding) throw new Error("Owned Coding turn missing");
       const context = await createProjectAgentController(owned.database).newConversation(
         owned.projectID,
@@ -253,7 +253,7 @@ describe("chat conversation contexts", () => {
         },
         { mode: "plan", modelId: "owned-research-model", conversationVersion: 1 },
       );
-      const research = await store.claimPending(read.turn.id);
+      const research = await store.getPending(read.turn.id);
       if (!research) throw new Error("Owned research turn missing");
       for (let pass = 0; pass < 8; pass++)
         expect(
@@ -287,7 +287,7 @@ describe("chat conversation contexts", () => {
           conversationVersion: null,
         },
       );
-      const owner = await store.claimPending(admitted.turn.id);
+      const owner = await store.getPending(admitted.turn.id);
       if (!owner) throw new Error("Owned retained turn missing");
       const project = createProjectAgentController(owned.database);
       const created = await project.newConversation(

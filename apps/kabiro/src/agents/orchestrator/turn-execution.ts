@@ -247,12 +247,9 @@ export async function executeProjectTurn(
   turnAbort?: AbortController,
 ) {
   const { database, access, turns, usage, progress, responses } = deps;
-  const owner = await turns.claimPending(record.id);
+  if (deps.isClosed()) return;
+  const owner = await turns.getPending(record.id);
   if (!owner) return;
-  if (deps.isClosed()) {
-    turns.releasePending(owner.id);
-    return;
-  }
   const { command, authority } = owner;
   if (
     !command.conversationId ||

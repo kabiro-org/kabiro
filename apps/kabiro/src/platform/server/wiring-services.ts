@@ -118,7 +118,6 @@ export async function wireProductAndServices({
     stopCoding: (changeID) => agentController.stop(changeID),
     onRuntimeActivity: () => agentController.runtimeActivityChanged(),
     onRuntimeReady: async (attemptID) => {
-      await agentController.recoverRuntimeWork(attemptID);
       await agentController.dispatchRuntimePending(attemptID);
     },
   });

@@ -334,7 +334,7 @@ describe("Candidate review source tools and Verification diagnostics", () => {
             text: "Fix the failed validation job.",
           },
         );
-        const repairTurn = await f.turns.claimPending(repair.turn.id);
+        const repairTurn = await f.turns.getPending(repair.turn.id);
         if (!repairTurn) throw new Error("Missing repair turn");
         await sql`UPDATE kabiro.change SET session_active_turn_id=${repairTurn.id} WHERE id=${f.changeID}`;
         expect((await tools.tools(repairTurn.id)).map((t) => t.name)).toEqual([

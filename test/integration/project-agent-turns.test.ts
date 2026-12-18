@@ -299,7 +299,7 @@ describe("Project Agent turns, streaming & recovery", () => {
           },
           { mode: "plan", conversationVersion: 1, modelId: "kabiro-turn-regression" },
         );
-        const claimed = await store.claimPending(turn.id);
+        const claimed = await store.getPending(turn.id);
         if (!claimed) throw new Error("Missing claim");
         await store.beginDispatch(turn.id);
 

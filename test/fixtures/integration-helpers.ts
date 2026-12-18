@@ -450,7 +450,7 @@ export async function claimAndDispatchTurn(
 ) {
   const { createAgentTurnStore } = await import("../../apps/kabiro/src/agents/turn-authority/api");
   const turns = createAgentTurnStore(db);
-  const owner = await turns.claimPending(turnId);
+  const owner = await turns.getPending(turnId);
   if (!owner) throw new Error("Owned turn missing");
   if (opts.onPrep) await opts.onPrep(owner.id);
   if (!(await turns.beginDispatch(owner.id))) throw new Error("Owned turn dispatch failed");

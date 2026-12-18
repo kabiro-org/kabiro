@@ -17,7 +17,6 @@ import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createAgentTurnStore } from "../turn-authority/api";
 import {
-  authorizeBrowserLease,
   authorizeBrowserTarget,
   type BrowserAction,
   type BrowserControllerDatabase,
@@ -28,6 +27,7 @@ import {
   buildBrowserOperationPayload,
   classifyBrowserFailure,
   LIVE_RECORDING_STATES,
+  leaseExpiry,
   prepareBrowserSession,
   toBrowserSession,
 } from "./browser-controller-session";
@@ -99,8 +99,7 @@ export function createBuildBrowserController(
     authorizedExpiresAt?: string,
   ) {
     signal?.throwIfAborted();
-    const exp = authorizedExpiresAt ?? (await authorizeBrowserLease(database, session));
-    if (!exp) throw new CommandError("conflict", "Browser Build authority changed before dispatch");
+    const exp = authorizedExpiresAt ?? leaseExpiry();
     if (action === "browser-call" && call?.name === "browser_open") {
       await native.prepare(session, signal);
     }

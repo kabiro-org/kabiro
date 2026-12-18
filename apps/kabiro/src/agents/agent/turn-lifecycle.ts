@@ -76,25 +76,6 @@ export function classifyAgentTurn(
   return { state: "pending" as const };
 }
 
-export function assertOpenCodeSessionMatches(
-  session: {
-    id: string;
-    location: { directory: string };
-    model?: { providerID?: string; id?: string } | null;
-  },
-  expected: { sessionID: string; directory: string; modelID: string },
-  errorMessage: string,
-): void {
-  if (
-    session.id !== expected.sessionID ||
-    session.location.directory !== expected.directory ||
-    session.model?.providerID !== "kabiro" ||
-    session.model.id !== expected.modelID
-  ) {
-    throw new Error(errorMessage);
-  }
-}
-
 export async function prepareOpenCodeTurnSession(params: {
   database: Database;
   client: OpenCodeClient;

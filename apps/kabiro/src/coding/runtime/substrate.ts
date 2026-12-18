@@ -777,27 +777,5 @@ export function createSubstrateExecution(
     suspend: () => locked(suspendIn),
     stop: () => locked(stopIn),
     stopUnlocked: (db: DbExecutor) => stopIn(db),
-    authorizeConnector(request: Request) {
-      if (
-        request.headers.get("x-kabiro-runtime-attempt") !== attemptID ||
-        request.headers.get("x-kabiro-runtime-generation") !== String(config.generation)
-      )
-        return false;
-      const authorize = async () => {
-        const [row] = await database.client<{ actorUID: string | null; state: string }[]>`
-          SELECT actor_uid AS "actorUID", state FROM kabiro.runtime_attempt
-          WHERE id=${attemptID} AND generation=${config.generation} AND deleted_at IS NULL AND state <> 'stopped'
-            AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=kabiro.runtime_attempt.workspace_id AND n.generation>kabiro.runtime_attempt.generation)`;
-        if (!row?.actorUID || request.headers.get("x-kabiro-runtime-actor-uid") !== row.actorUID)
-          return false;
-        const retainedParent = Boolean(
-          workspaceID && request.headers.get("x-kabiro-connector-role") === "parent",
-        );
-        return (
-          ["starting", "ready"].includes(row.state) || (retainedParent && row.state === "failed")
-        );
-      };
-      return trackNativeOperation(authorize()).catch(() => false);
-    },
   };
 }

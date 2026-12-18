@@ -1,18 +1,16 @@
 import { and, eq, exists, inArray, isNotNull, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { agentTurn, change, project, runtimeAttempt, ticket, ticketConversation } from "#db/schema";
+import { agentTurn, change, project, runtimeAttempt, ticket } from "#db/schema";
 import { RuntimeParentOperationError, substrateRepositoryCloneURL } from "#domain/runtime";
 import {
   NO_CHANGES_TO_COMMIT,
   prepareAndPushChangeCommit,
   type RuntimeHub,
 } from "../../coding/runtime/api";
-import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore } from "../turn-authority/api";
 import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
 import { bounded, readableError } from "./controller-types";
-import { createAgentCommitTransport } from "./controller-types";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -23,7 +21,16 @@ export function createAgentCandidates(
 ) {
   const committing = new Map<string, Promise<void>>();
   const turns = createAgentTurnStore(database);
-  const commitTransport = createAgentCommitTransport(database, hub);
+  const commitTransport = (
+    attemptID: string,
+    operation: Record<string, string> & {
+      operationId: string;
+      action: "git-prepare-commit" | "git-prepare-integration" | "git-push";
+      expectedSha: string;
+      commitSha?: string;
+      branch?: string;
+    },
+  ) => hub.parentOperation(attemptID, operation);
 
   const waitingSessionForTurn = (
     db: DbExecutor,
@@ -172,28 +179,6 @@ export function createAgentCandidates(
   }
 
   return {
-    async assertCommitAuthority(db: DbExecutor, turnID: string) {
-      const [allowed] = await db.execute<{ conversationID: string | null }>(query`
-        SELECT turn.conversation_id AS "conversationID"
-        FROM kabiro.agent_turn turn JOIN kabiro.change change ON change.id = turn.change_id
-        JOIN kabiro.ticket ticket ON ticket.id = change.ticket_id
-          AND ticket.approved_requirement_revision_id = change.approved_requirement_revision_id
-        WHERE turn.id = ${turnID} AND change.state IN ('starting', 'active')
-          AND ticket.trashed_at IS NULL
-          AND ticket.approved_requirement_revision_id = (SELECT id FROM kabiro.ticket_revision
-            WHERE ticket_id = ticket.id AND kind = 'requirement' ORDER BY ordinal DESC LIMIT 1)`);
-      if (!allowed) throw new CommandError("conflict", "Build approval changed before committing");
-      if (allowed.conversationID) {
-        const [conv] = await db
-          .select({ mode: ticketConversation.mode })
-          .from(ticketConversation)
-          .where(eq(ticketConversation.id, allowed.conversationID));
-        if (conv?.mode !== "build") {
-          throw new CommandError("conflict", "Build mode changed before committing");
-        }
-      }
-    },
-
     async commitTurn(turnID: string) {
       if (isClosed()) return;
       const existing = committing.get(turnID);
