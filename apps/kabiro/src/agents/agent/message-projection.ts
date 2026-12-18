@@ -1,3 +1,4 @@
+import { asRecord } from "../models/inference-contracts";
 import type { AgentTodoItem } from "./contracts";
 import { bounded, readableError } from "./controller-types";
 
@@ -103,8 +104,6 @@ export const OPENCODE_PROGRESS_EVENT_TYPES: ReadonlySet<string> = new Set([
   "session.tool.failed",
 ]);
 
-const asRecord = (v: unknown) =>
-  v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
 const asString = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 export function openCodeEventMatchesSession(event: unknown, opencodeSessionID: string): boolean {

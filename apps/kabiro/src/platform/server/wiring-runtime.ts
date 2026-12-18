@@ -43,8 +43,10 @@ import { createWorkspaceComputeAccess } from "../../coding/workspace/compute-acc
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
-import { createWorkspaceSourceController } from "../../coding/workspace/source-controller";
-import { createWorkspaceSourceProtocol } from "../../coding/workspace/source-controller";
+import {
+  createWorkspaceSourceController,
+  createWorkspaceSourceProtocol,
+} from "../../coding/workspace/source-controller";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { createWorkspaceSubmission } from "../../coding/workspace/submission";
 import { createMCPConnections } from "../../integrations/mcp/connections";

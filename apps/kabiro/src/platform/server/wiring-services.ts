@@ -51,11 +51,14 @@ import {
   createKabiroContextBuilder,
   createServerFunctionEndpoint,
 } from "../server-functions/endpoint";
-import { validateRepositoryActorTemplate } from "../setup/configuration";
+import {
+  scanRepositoryAdoption,
+  validateAdoptionFiles,
+  validateRepositoryActorTemplate,
+} from "../setup/configuration";
 import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
-import { scanRepositoryAdoption, validateAdoptionFiles } from "../setup/configuration";
 import { kabiroBuildDirectory } from "./build-directory";
 import type { ServerConfig } from "./config";
 import { reportFailure } from "./failure-log";

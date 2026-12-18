@@ -201,7 +201,7 @@ export async function authorizeBrowserTarget(
   target: { attemptID: string; turnID: string },
   authorization: string | null,
   allowClosed: boolean,
-): Promise<{ session: BrowserSession; expiresAt?: string } | null> {
+): Promise<{ session: BrowserSession } | null> {
   const [row] = await database.db
     .select({
       session: browserSessionColumns,
@@ -236,6 +236,5 @@ export async function authorizeBrowserTarget(
   }
   return {
     session: toBrowserSession(row.session),
-    expiresAt: leaseExpiry(),
   };
 }

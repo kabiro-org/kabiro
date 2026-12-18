@@ -1,3 +1,4 @@
+import { IDE_ACCENT_PATTERN, IDE_SURFACE_PATTERN } from "../../coding/workspace/developer-ide-edge";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { installationInMaintenance } from "../installation/maintenance";
 import type { KabiroApplication } from "./application";
@@ -39,8 +40,6 @@ type AuthenticatedSession = NonNullable<Awaited<ReturnType<ApiServices["requireS
 const READ_ONLY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const WIKI_SOURCE_EVENT_RE = /^\/api\/wiki\/source-events\/([0-9a-f-]{36})$/;
 const UUID_RE = /^[a-f0-9-]{36}$/;
-const IDE_ACCENT_RE = /^#[0-9a-f]{3,8}$/i;
-const IDE_SURFACE_RE = /^\d{1,3}\s+\d{1,3}\s+\d{1,3}$/;
 const RUNTIME_PATH_RE =
   /^\/runtime\/([0-9a-f-]+)\/(app|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))\//;
 
@@ -64,9 +63,9 @@ async function handleDeveloperIdeAccess(
   const themeParam = url.searchParams.get("theme");
   const theme = themeParam === "dark" || themeParam === "light" ? themeParam : undefined;
   const accentParam = url.searchParams.get("accent")?.trim();
-  const accent = accentParam && IDE_ACCENT_RE.test(accentParam) ? accentParam : undefined;
+  const accent = accentParam && IDE_ACCENT_PATTERN.test(accentParam) ? accentParam : undefined;
   const surfaceParam = url.searchParams.get("surface")?.trim();
-  const surface = surfaceParam && IDE_SURFACE_RE.test(surfaceParam) ? surfaceParam : undefined;
+  const surface = surfaceParam && IDE_SURFACE_PATTERN.test(surfaceParam) ? surfaceParam : undefined;
   const extras =
     accent || surface || projectID
       ? {

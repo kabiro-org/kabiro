@@ -124,8 +124,8 @@ const sourceActionRoute =
   /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|files|read|write|mkdir|rename|delete|search|events)$/;
 const editorApplicationFile =
   /^\/(?:[\w.-]+\/)*[\w.-]+\.(?:m?js|css|json|map|wasm|woff2?|ttf|eot|svg)$/;
-const IDE_ACCENT_PATTERN = /^#[0-9a-f]{3,8}$/i;
-const IDE_SURFACE_PATTERN = /^\d{1,3}\s+\d{1,3}\s+\d{1,3}$/;
+export const IDE_ACCENT_PATTERN = /^#[0-9a-f]{3,8}$/i;
+export const IDE_SURFACE_PATTERN = /^\d{1,3}\s+\d{1,3}\s+\d{1,3}$/;
 export const isEditorApplicationFile = (suffix: string) =>
   !suffix.startsWith("/__kabiro/") &&
   editorApplicationFile.test(suffix) &&

@@ -5,6 +5,7 @@ import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { waitAbortable } from "../../shared/event-stream";
 import { runBounded } from "../../shared/run-bounded";
 
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
@@ -519,15 +520,7 @@ export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClie
             }
             if (controller.signal.aborted) break;
             emit("kabiro.disconnected");
-            await new Promise<void>((resolve) => {
-              const finish = () => {
-                clearTimeout(timer);
-                controller.signal.removeEventListener("abort", finish);
-                resolve();
-              };
-              const timer = setTimeout(finish, Math.min(5_000, 250 * 2 ** failures++));
-              controller.signal.addEventListener("abort", finish, { once: true });
-            });
+            await waitAbortable(controller.signal, Math.min(5_000, 250 * 2 ** failures++));
           }
         })();
         const owned: EventSource = {
