@@ -266,23 +266,31 @@ async function chooseSkillIn(db: DbExecutor, value: unknown, userId: string, pro
   return { saved: true };
 }
 
+const seededSkillDatabases = new WeakSet<object>();
 const seededSkillPromises = new WeakMap<object, Promise<void>>();
 
 export function createSkillLibraryController(database: ReturnType<typeof createDatabase>) {
   const ensureStarterSkills = (userId: string) => {
+    if (seededSkillDatabases.has(database)) return Promise.resolve();
     let pending = seededSkillPromises.get(database);
     if (!pending) {
-      pending = seedStarterSkillsIn(database.db, userId).catch((cause) => {
-        if (seededSkillPromises.get(database) === pending) seededSkillPromises.delete(database);
-        throw cause;
-      });
+      pending = seedStarterSkillsIn(database.db, userId)
+        .then(() => {
+          seededSkillDatabases.add(database);
+        })
+        .finally(() => {
+          if (seededSkillPromises.get(database) === pending) seededSkillPromises.delete(database);
+        });
       seededSkillPromises.set(database, pending);
     }
     return pending;
   };
   const viewIn = async (db: DbExecutor, userId: string, projectId?: string) => {
     const access = await libraryCapabilitiesIn(db, userId, projectId);
-    await ensureStarterSkills(userId);
+    if (!seededSkillDatabases.has(database)) {
+      if (db === database.db) await ensureStarterSkills(userId);
+      else await seedStarterSkillsIn(db, userId);
+    }
     return viewSkillLibraryIn(db, userId, projectId, access);
   };
   return {
@@ -299,8 +307,10 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
       }
     },
     viewIn,
-    view: (userId: string, projectId?: string) =>
-      database.db.transaction((tx) => viewIn(tx, userId, projectId)),
+    view: async (userId: string, projectId?: string) => {
+      await ensureStarterSkills(userId);
+      return database.db.transaction((tx) => viewIn(tx, userId, projectId));
+    },
     save: (value: unknown, userId: string) =>
       database.db.transaction((tx) => saveSkillIn(tx, value, userId)),
     choose: (value: unknown, userId: string, projectId?: string) =>
