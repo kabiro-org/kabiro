@@ -1,0 +1,75 @@
+# Kabiro Radical Cleanup Log
+
+Tracking log for eliminating structural bloat, double state machines, Byzantine internal-mTLS re-checks, copy-paste vertical slices, and hand-rolled mini-frameworks across Kabiro.
+
+## Rules (Anti-Shell-Game)
+
+1. **Delete complexity, never relocate it:** No moving deleted tables/state machines into JSONB mirrors, generic pass-through wrappers, or helper indirections. Every completed item logs concrete files removed/simplified and net LOC delta.
+2. **Product features preserved 100%:** Remote SSH (`sshgateway` + `sshserver`), Theia Developer IDE, Focus Review Auto-Zoom Camera (`camera.ts` / `recording-stage.tsx`), two-mode agent architecture (in-process Orchestrator + Sandbox Coding/Review Agents), Attachments, Library Cover Selector, and fail-closed SSO (`@better-auth/sso`).
+3. **Always green:** Every wave finishes with `mise exec -- bun run check` passing and a clean commit. Tests that only existed to assert deleted internal bloat are updated or deleted cleanly rather than preserving dead production code for them.
+4. **Temporary log:** Delete `CLEANUP.md` in the final close-out commit once every wave is `[x]`.
+
+## Baseline (`15c12c67`)
+
+- **Production TS/TSX** (`apps/kabiro/src`, `packages`, `deploy/theia-ide/kabiro-ide-extension/src`): `156,618 LOC` (`582` owned Kabiro modules)
+- **Test TS/TSX** (`apps/kabiro/src`, `packages`, `test`, `scripts`): `47,297 LOC`
+
+---
+
+## Wave 1 — Direct Violations, Single-RPC Quick Open & Dead Plumbing
+
+- [x] **W1.1** Remove `5× sleepAbortable(3_000)` mutation retry loop in `apps/kabiro/src/app/desktop/kabiro.tsx` and cap stopped-workspace auto-wake to 1 in `personal-coding-panel.tsx`.
+- [x] **W1.2** Replace 400-POST browser directory crawler (`MAX_WALK_DIRS = 400`) in Theia Quick Open with a single Go connector `files` RPC (`services/runtime-connector/workspacefiles`, `apps/kabiro/src/coding/workspace`, `deploy/theia-ide/kabiro-ide-extension`).
+- [x] **W1.3** Eliminate duplicate DB query + `timingSafeEqual` in `apps/kabiro/src/integrations/monitoring/controller.ts` (`receive` / `receiveOtel` reuse `AuthenticatedHookPreview` from boundary `authenticate`).
+- [x] **W1.4** Delete write-only `revisionIds[]` JSONB history array in `apps/kabiro/src/planning/knowledge/{publication,repository-source}.ts`.
+- [x] **W1.5** Eliminate `JSON.stringify` in reactive memos in `apps/kabiro/src/app/realtime/reads.tsx` (`sameScope` + `readSourceKey`).
+- [x] **W1.6** Remove trigger-era `SET LOCAL session_replication_role = replica` from `test/fixtures/change-agent-turns.ts`.
+
+---
+
+## Wave 2 — Kill Double State Machines & Internal mTLS Re-Auth (Agents + Runtime)
+
+- [ ] **W2.1** **Build Agent Single State Machine:** Collapse `change.sessionState` + JSONB mirrors into `agent_turn` (`pending → running → completed|failed|stopped`) + `change.activeTurnId`; remove Byzantine internal-mTLS re-checks (`assertOpenCodeSessionMatches`, 30s `ensureOpenCodeMessageBoundary` polling, post-admission `assertCommitAuthority` re-queries, `turn-store.ts` in-memory `claimedPending` + per-tool `validateExecution`, background `session-archive.ts` sweeper).
+- [ ] **W2.2** **Browser & Candidate Review Simplification:** Replace per-click 25s browser leases + 2-tx DB re-auth with single mTLS/turn-token auth + binary WebM stream; dissolve `scenarios[]` 64-entry JSONB state machine and redundant Forgejo search cache where sandbox checkout suffices.
+- [ ] **W2.3** **Substrate Single Flat Runtime:** Dissolve 4-layer factory cathedral (`createRuntimeController` → `ProjectOwners` → `createSubstrateOwner` → `createSubstrateExecution`); delete `meta.bindingIntent` dual JSONB mirror (keep single `provision_intent`); remove duplicate `substrateWorkspaceGrantIn` & `authorizeConnector` Postgres re-queries (trust `hub.allow()` + boundary auth).
+- [ ] **W2.4** **Delivery & Change Reconciler:** Unify 3× duplicated lateral-join JSONB queries (`loadDeliveryState`, `getDeliveryView`, `changeViewQuery`); remove `retryTimers` map, `authorizeIntegration` `meta->'bindingIntent'` re-auth, and pass-through `*Service` wrappers.
+
+---
+
+## Wave 3 — Dissolve Copy-Paste Vertical Slices & Fake In-Process Frameworks
+
+- [ ] **W3.1** **Direct Zod Orchestrator Tools (Kill Fake In-Process MCP):** Dissolve `apps/kabiro/src/integrations/mcp/kabiro.ts` (`close: async () => {}`) and 3× schema roundtrip (`z.toJSONSchema` → `z.fromJSONSchema` → `z.toJSONSchema`); define Orchestrator tools directly on domain services; unify 4× project search implementations.
+- [ ] **W3.2** **Orchestrator Pipeline Collapse:** Condense 7-file orchestrator pipeline (`adapter`, `controller`, `turn-admission`, `epic-confirmation`, `turn-publication`, `turn-execution`, `response-stream`, `structured-output`) down to direct in-process streaming without manual JSON-escape partial parsing/diffing.
+- [ ] **W3.3** **Unified `<ScopedLibraryShell>`:** Merge copy-pasted Skills Library (`agents/skills/library*`) and MCP Library (`integrations/mcp/library*`) into one generic library shell + shared backend helper; delete pass-through `createSkillService`/`createMCPService`.
+- [ ] **W3.4** **Agents Studio & Monitoring Cleanup:** Merge duplicated Eval UI (`studio-activity-view.tsx` vs `agent-studio-evals-pane.tsx`), flatten 37-prop `AgentStudioDetailProps`, reuse `agents/models` & `#forge/repository` in `agent-workspace-exec.ts`/`repo-sync.ts`, remove `DELETE ... OFFSET 500` APM work from OTLP POST handler.
+
+---
+
+## Wave 4 — Platform, Setup, DB & ServerFn Plumbing
+
+- [ ] **W4.1** **Kill `setup_readiness` 7-Task JSONB Queue:** Dissolve `apps/kabiro/src/platform/setup/readiness.ts` CAS job queue and raw `setup_readiness->'configuration'->>'state'` SQL fragments across callers (preserving guarded `/tmp`-cached prep & opt-in work-image Dockerfile for heterogeneous repos).
+- [ ] **W4.2** **ServerFn Builders & Server Wiring:** Replace repetitive ServerFn stubs with thin `readFn`/`writeFn` builders; collapse `wiring-runtime.ts` + `wiring-services.ts` mutable `*Ref` wiring and pass-through `*Service` wrappers; remove `createStartupDispatchGate` self-HTTP loop & 32-entry LRU for 1 origin.
+- [ ] **W4.3** **DB & Auth Simplification:** Simplify `packages/db` custom migration runner & `library-item.ts` `NIL_UUID` mini-ORM; shrink `invalidation-hub.ts` extra-SELECT `pg_notify` layer; remove duplicate `@better-auth/oauth-provider` init, dead `mcpConsent()`, `AsyncLocalStorage` `deferSessionAccessCheck`, and internal Forgejo secret SHA-256 re-hashing.
+
+---
+
+## Wave 5 — True Solid 2.0 Desktop, Planning & Editor Radical Cleanup
+
+- [ ] **W5.1** **Desktop State Store & Kill Client Command Journal:** Use `createStore` directly in `kabiro-workspace-state.ts` (delete 20+ manual signal/setter wrappers with `untrack()`), break up God Context, delete ~450-LOC client command journal (`createAgentCommandIds` / `acknowledgeCommand` / `runIdempotent`), remove two-way router↔tab URL sync duplication.
+- [ ] **W5.2** **Unify 3 Chat Composers & Use `@ui-sdk/solid`:** Merge `OrchestratorComposerBody`, `PersonalCodingComposerBody`, and `HomeBrainDump` into one controlled composer; collapse 3 prompt queues & 4 ticket/thread scorers; replace hand-rolled `SmartTooltipHost`, `TiledDesktopSplit`, and popover positioning with `@ui-sdk/solid`.
+- [ ] **W5.3** **Planning, Wiki & Editor:** Collapse 3× custom Markdown block implementations (`SpecBlock`/`Callout`/`Toggle`) and 4 `Marked` instances; delete custom char-by-char 3-way diff (`diffChars`) and unify 3 draft engines; remove English-error→i18n reverse string maps; unify 5× Ticket DTO types & 6 client ticket-status state machines; kill `forge-source.ts` `WeakMap` side-channel & `configDigest` webhook digest.
+- [ ] **W5.4** **Review & IDE Polish (100% Feature-Preserving):** Simplify `preview-bridge.ts` (stop `.toString()` function serialization) and `review/media.ts` while keeping Focus Review Auto-Zoom Camera (`camera.ts` / `recording-stage.tsx`) 100% intact; remove legacy per-user-pod `/editor/:userID/1/` epoch routing & synthetic `developer-ide-controller.ts`.
+
+---
+
+## Wave 6 — Kill Test/Script Hacks & Close Out
+
+- [ ] **W6.1** **Kill `file://` Git-CGI Production Backdoor:** Remove `serveFileGitCgi` / `file://` branches from `apps/kabiro/src/coding/runtime/{git-http,controller-views,substrate-workspaces}.ts` and migrate or trim affected test harnesses.
+- [ ] **W6.2** **Condense Hygiene, Fixtures & Scripts:** Move Biome-expressible lint rules from `scripts/testing/{hygiene,hygiene-ast,architecture}.ts` into `biome.json` + lean guard script; delete `PgDialect`/OID fake-DB test hacks and TS-compiler grep tests; unify duplicate subprocess helpers & local-K8s workflows.
+- [ ] **W6.3** **Final Audit & Delete `CLEANUP.md`:** Run full `mise exec -- bun run check` + `bash scripts/kubernetes/lint-chart.sh`, record final net LOC delta in commit message, and delete `CLEANUP.md`.
+
+---
+
+## Completed Wave Log
+
+- **Wave 1 (`W1.1`–`W1.6`):** Removed 5× `sleepAbortable(3_000)` mutation retry loop in `kabiro.tsx` + double auto-wake in `personal-coding-panel.tsx`; replaced 400-POST Theia Quick Open directory walker with single Go connector `files` RPC; removed duplicate DB query + `timingSafeEqual` in `integrations/monitoring/controller.ts`; deleted write-only `revisionIds[]` JSONB array in `planning/knowledge`; replaced `JSON.stringify` reactive memos in `app/realtime/reads.tsx`; removed trigger-era `SET LOCAL session_replication_role = replica` from `test/fixtures/change-agent-turns.ts`. Prod TS/TSX: `156,618 → 156,610 LOC` (`-8`, plus Go `files` RPC replacing 400 browser POSTs). Verified with full `mise exec -- bun run check` (PASS).

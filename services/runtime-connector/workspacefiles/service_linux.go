@@ -108,6 +108,12 @@ func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Re
 		value, err = service.source.Stat(input.Path)
 	case "list":
 		value, err = service.source.List(input.Path)
+	case "files":
+		if input.Path != "" || input.Search != nil {
+			sourceError(response, http.StatusBadRequest, "Invalid source file listing")
+			return
+		}
+		value, err = service.source.Files(request.Context())
 	case "read":
 		value, err = service.source.Read(input.Path)
 	case "write":

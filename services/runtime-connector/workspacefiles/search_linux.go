@@ -19,7 +19,13 @@ const (
 	maxSearchVisited      = 10_000
 	maxSearchScannedBytes = 32 << 20
 	maxSearchLineBytes    = 8192
+	maxListedFiles        = 5_000
 )
+
+type FilesResult struct {
+	Files     []string `json:"files"`
+	Truncated bool     `json:"truncated"`
+}
 
 type Search struct {
 	Query      string   `json:"query"`
@@ -239,6 +245,55 @@ func (source *Source) Search(ctx context.Context, input Search) (SearchResult, e
 		return nil
 	}
 
+	if err := visit("", 0); err != nil {
+		return result, err
+	}
+	return result, ctx.Err()
+}
+
+func (source *Source) Files(ctx context.Context) (FilesResult, error) {
+	result := FilesResult{Files: make([]string, 0)}
+	var visited int
+	var visit func(string, int) error
+	visit = func(directory string, depth int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if visited >= maxSearchVisited || len(result.Files) >= maxListedFiles || depth > 64 {
+			result.Truncated = true
+			return nil
+		}
+		entries, err := source.List(directory)
+		if err != nil {
+			return err
+		}
+		slices.SortFunc(entries, func(a, b Metadata) int { return cmp.Compare(a.Name, b.Name) })
+		for _, entry := range entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if visited >= maxSearchVisited || len(result.Files) >= maxListedFiles {
+				result.Truncated = true
+				return nil
+			}
+			visited++
+			if strings.HasPrefix(entry.Name, ".kabiro-save-") {
+				continue
+			}
+			name := path.Join(directory, entry.Name)
+			if excludedWatchPath(name) {
+				continue
+			}
+			if entry.Kind == "directory" {
+				if err := visit(name, depth+1); err != nil && !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.EACCES) {
+					return err
+				}
+				continue
+			}
+			result.Files = append(result.Files, name)
+		}
+		return nil
+	}
 	if err := visit("", 0); err != nil {
 		return result, err
 	}

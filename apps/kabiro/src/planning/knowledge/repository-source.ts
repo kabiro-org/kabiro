@@ -117,7 +117,6 @@ export type KnowledgeGenerationRecord = {
   modelConnectionId: string | null;
   modelConnectionVersion: number | null;
   progress: WikiGenerationProgress | null;
-  revisionIds?: string[];
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;

@@ -174,7 +174,7 @@ export function createPersonalCodingController(
         lastWokenWs = undefined;
       }
       if (!next.available && next.workspaceState === "stopped") {
-        if (autoWakeCount < 2 && scope.workspaceID !== lastWokenWs) {
+        if (autoWakeCount < 1 && scope.workspaceID !== lastWokenWs) {
           lastWokenWs = scope.workspaceID;
           autoWakeCount += 1;
           studio.wakePersonalWorkspace();

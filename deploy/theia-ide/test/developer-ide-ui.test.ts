@@ -41,14 +41,14 @@ mock.module(
 );
 const { KabiroStatusBar } = await import("../kabiro-ide-extension/src/browser/kabiro-status-bar");
 
-function stubFileSearchTransport(
-  tree: Record<string, Array<{ name: string; kind: "file" | "directory" }>>,
-): SourceTransport {
+function stubFileSearchTransport(files: string[]): SourceTransport {
+  let calls = 0;
   return {
-    async request(_workspaceID, operation, body) {
-      if (operation !== "list") throw new Error(`Unexpected operation: ${operation}`);
-      const path = typeof body["path"] === "string" ? body["path"] : "";
-      return { entries: tree[path] ?? [] };
+    async request(_workspaceID, operation) {
+      if (operation !== "files") throw new Error(`Unexpected operation: ${operation}`);
+      calls += 1;
+      if (calls > 1) throw new Error("Expected single cached files RPC");
+      return { files, truncated: false };
     },
     watch() {
       return () => {};
@@ -58,18 +58,12 @@ function stubFileSearchTransport(
 
 describe("developer IDE file search", () => {
   test("KabiroWorkspaceFileSearch adapts @theia/file-search to kabiro-workspace:// with fuzzy ranking", async () => {
-    const transport = stubFileSearchTransport({
-      "": [
-        { name: "src", kind: "directory" },
-        { name: "node_modules", kind: "directory" },
-        { name: "README.md", kind: "file" },
-      ],
-      src: [
-        { name: "invoice-export.ts", kind: "file" },
-        { name: "index.ts", kind: "file" },
-      ],
-      node_modules: [{ name: "should-be-skipped.ts", kind: "file" }],
-    });
+    const transport = stubFileSearchTransport([
+      "README.md",
+      "src/index.ts",
+      "src/invoice-export.ts",
+      ".kabiro-save-1234",
+    ]);
 
     const search = new KabiroWorkspaceFileSearch(transport);
     const results = await search.find("invexp", {

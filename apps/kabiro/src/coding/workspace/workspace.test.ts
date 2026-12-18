@@ -168,6 +168,7 @@ describe("source protocol routing and body bounds", () => {
     for (const op of [
       "stat",
       "list",
+      "files",
       "read",
       "write",
       "mkdir",

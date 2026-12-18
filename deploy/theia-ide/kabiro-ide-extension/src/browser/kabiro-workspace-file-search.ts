@@ -7,26 +7,20 @@ import {
   validateWorkspaceResource,
 } from "./kabiro-source-client";
 
-const SKIP_DIRS = new Set(
-  ".git node_modules .next .nuxt .svelte-kit dist build target __pycache__ .venv venv".split(" "),
-);
 const CACHE_TTL_MS = 15_000;
-const MAX_WALK_FILES = 3_000;
-const MAX_WALK_DIRS = 400;
 
-function parseListEntries(value: unknown): Array<{ name: string; kind: "file" | "directory" }> {
-  const entries = Array.isArray(value)
-    ? value
-    : value && typeof value === "object" && "entries" in value
-      ? value.entries
+function parseFileList(value: unknown): string[] {
+  const files =
+    value && typeof value === "object" && "files" in value && Array.isArray(value.files)
+      ? value.files
       : null;
-  if (!Array.isArray(entries)) return [];
-  return entries.flatMap((i: unknown) => {
-    const r = i && typeof i === "object" ? (i as Record<string, unknown>) : null;
-    return r && typeof r["name"] === "string" && (r["kind"] === "file" || r["kind"] === "directory")
-      ? [{ name: r["name"], kind: r["kind"] as "file" | "directory" }]
-      : [];
-  });
+  if (!files) return [];
+  return files.filter(
+    (item): item is string =>
+      typeof item === "string" &&
+      item.length > 0 &&
+      !item.split("/").some((part) => isTemporarySaveEntry(part)),
+  );
 }
 
 function fuzzyScore(path: string, query: string): number | undefined {
@@ -98,34 +92,17 @@ export class KabiroWorkspaceFileSearch implements FileSearchService {
   ): Promise<string[]> {
     const cached = this.cache.get(workspaceID);
     if (cached && cached.expiresAt > Date.now()) return cached.files;
-    const files: string[] = [];
-    const queue = [""];
-    let visited = 0;
-    while (queue.length > 0 && files.length < MAX_WALK_FILES && visited < MAX_WALK_DIRS) {
-      if (token?.isCancellationRequested) return files;
-      const batch = queue.splice(0, 6);
-      visited += batch.length;
-      const results = await Promise.allSettled(
-        batch.map(async (dir) => ({
-          dir,
-          entries: parseListEntries(
-            await this.transport.request(workspaceID, "list", { path: dir }),
-          ),
-        })),
+    if (token?.isCancellationRequested) return [];
+    const controller = new AbortController();
+    const sub = token?.onCancellationRequested(() => controller.abort());
+    try {
+      const files = parseFileList(
+        await this.transport.request(workspaceID, "files", {}, controller.signal),
       );
-      for (const res of results) {
-        if (res.status !== "fulfilled") continue;
-        for (const e of res.value.entries) {
-          if (isTemporarySaveEntry(e.name)) continue;
-          const next = res.value.dir ? `${res.value.dir}/${e.name}` : e.name;
-          if (e.kind === "file") {
-            files.push(next);
-            if (files.length >= MAX_WALK_FILES) break;
-          } else if (!SKIP_DIRS.has(e.name)) queue.push(next);
-        }
-      }
+      this.cache.set(workspaceID, { files, expiresAt: Date.now() + CACHE_TTL_MS });
+      return files;
+    } finally {
+      sub?.dispose();
     }
-    this.cache.set(workspaceID, { files, expiresAt: Date.now() + CACHE_TTL_MS });
-    return files;
   }
 }

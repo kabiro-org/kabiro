@@ -61,19 +61,6 @@ export interface StudioQueuedPromptState {
   focus?: StudioFocus | undefined;
 }
 
-const sleepAbortable = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
-  });
-
 export function createKabiroStudioState(dependencies: {
   selectedProjectID: Accessor<string | undefined>;
   canDevelopProject: () => boolean;
@@ -107,18 +94,9 @@ export function createKabiroStudioState(dependencies: {
     readSource: () => null,
     staleCacheKey: () => undefined,
     fallbackError: "",
-    fetch: async (projectID, signal) => {
-      for (let attempt = 0; attempt < 5; attempt++) {
-        if (signal?.aborted) return undefined;
-        try {
-          return (await startPersonalWorkspace({ data: [projectID] })).workspaceId ?? undefined;
-        } catch (cause) {
-          if (attempt === 4 || signal?.aborted) throw cause;
-          await sleepAbortable(3_000, signal);
-        }
-      }
-      return undefined;
-    },
+    fetch: async (projectID, signal) =>
+      (await startPersonalWorkspace({ data: [projectID], ...(signal ? { signal } : {}) }))
+        .workspaceId ?? undefined,
   });
 
   return {

@@ -38,7 +38,7 @@ export function validateWorkspaceResource(
 }
 
 type SourceOperation =
-  "stat" | "list" | "read" | "write" | "mkdir" | "rename" | "delete" | "search";
+  "stat" | "list" | "files" | "read" | "write" | "mkdir" | "rename" | "delete" | "search";
 
 export interface SourceChange {
   readonly path: string;

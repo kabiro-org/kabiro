@@ -3,6 +3,7 @@ import { readBoundedRequestBody } from "../../platform/server/http";
 const SOURCE_OPERATIONS = new Set([
   "stat",
   "list",
+  "files",
   "read",
   "write",
   "mkdir",

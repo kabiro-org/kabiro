@@ -421,7 +421,7 @@ export function createWorkspaceSourceProtocol(
   return async (request: Request, userID: string): Promise<Response | undefined> => {
     const path = new URL(request.url).pathname;
     const workspace = path.match(
-      /^\/api\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/,
+      /^\/api\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|files|read|write|mkdir|rename|delete|search|events)$/,
     );
     if (!workspace?.[1]) return undefined;
     const workspaceID = workspace[1];

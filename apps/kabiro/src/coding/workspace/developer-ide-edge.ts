@@ -77,7 +77,7 @@ interface Connection {
 const editorRoute = /^\/editor\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\/1(\/.*)$/;
 const sourceContextRoute = /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/context$/;
 const sourceActionRoute =
-  /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|read|write|mkdir|rename|delete|search|events)$/;
+  /^\/__kabiro\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|files|read|write|mkdir|rename|delete|search|events)$/;
 const editorApplicationFile =
   /^\/(?:[\w.-]+\/)*[\w.-]+\.(?:m?js|css|json|map|wasm|woff2?|ttf|eot|svg)$/;
 const IDE_ACCENT_PATTERN = /^#[0-9a-f]{3,8}$/i;

@@ -110,6 +110,13 @@ export function nextReconnectDelayMs(currentMs: number, random: () => number = M
   };
 }
 
+const readSourceKey = (source: ReadSource): string =>
+  !source
+    ? ""
+    : source === "inbox"
+      ? "inbox"
+      : `${source.projectId}\0${source.scope}\0${source.resourceId}`;
+
 export function matchesSource(current: ReadSource, payload: InvalidationPayload): boolean {
   if (!current) return false;
   if (current === "inbox") return payload.scope === "inbox";
@@ -421,10 +428,10 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
     });
     if (initial) {
       createChangeEffect(
-        () => JSON.stringify(source()),
+        () => readSourceKey(source()),
         (val) => {
           clearError();
-          if (val !== "null") trigger();
+          if (val !== "") trigger();
         },
       );
     }
@@ -533,13 +540,23 @@ export type LiveQuery<T, Scope = string> = {
   ) => () => void;
 };
 
-const sameScope = <Scope,>(a: Scope, b: Scope): boolean =>
-  Object.is(a, b) ||
-  (typeof a === "object" &&
-    typeof b === "object" &&
-    a !== null &&
-    b !== null &&
-    JSON.stringify(a) === JSON.stringify(b));
+function sameScope<Scope>(a: Scope, b: Scope): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, idx) => sameScope(item, b[idx]))
+    );
+  }
+  const aObj = a as Record<string, unknown>;
+  const bObj = b as Record<string, unknown>;
+  const aKeys = Object.keys(aObj);
+  if (aKeys.length !== Object.keys(bObj).length) return false;
+  return aKeys.every((key) => Object.hasOwn(bObj, key) && sameScope(aObj[key], bObj[key]));
+}
 
 type CacheEntry = { value: unknown; freshUntil?: number | undefined };
 type InFlightEntry = { promise: Promise<unknown>; controller: AbortController; waiters: number };

@@ -36,7 +36,11 @@ type DrizzleTx = DbExecutor;
 export type MonitoringControllerOptions = { rateLimiter?: MonitoringRateLimiter };
 export type AuthenticatedHookPreview = {
   readonly projectId: string;
+  readonly version: number;
+  readonly delegatedBy: string;
+  readonly instructions: string | null;
   readonly captureOtelPayloads: boolean;
+  readonly sourceAssignments: typeof monitoringHook.$inferSelect.sourceAssignments;
 };
 
 const ZERO_DIGEST = "0".repeat(64);
@@ -47,26 +51,6 @@ const monitoringScopes = (
   projectId: string,
   scopes: readonly ("inbox" | "agents" | "system" | "inputs")[],
 ) => scopes.map((scope) => ({ projectId, scope }));
-
-async function loadAuthenticatedHookIn(db: DrizzleTx, id: string, presented: string) {
-  const [hook] = await db
-    .select({
-      projectId: monitoringHook.projectId,
-      version: monitoringHook.version,
-      digest: monitoringHook.secretDigest,
-      enabled: monitoringHook.enabled,
-      delegatedBy: monitoringHook.delegatedBy,
-      instructions: monitoringHook.instructions,
-      captureOtelPayloads: monitoringHook.captureOtelPayloads,
-      sourceAssignments: monitoringHook.sourceAssignments,
-    })
-    .from(monitoringHook)
-    .where(eq(monitoringHook.id, id));
-  if (!hook?.enabled || !matchesDigest(hook.digest, presented)) {
-    throw new CommandError("not-found", "Webhook not found");
-  }
-  return hook;
-}
 
 function deduplicateSignals(activeSignals: readonly MonitoringSignal[]) {
   const byFingerprint = new Map<string, { signal: MonitoringSignal; occurrences: number }>();
@@ -116,7 +100,7 @@ async function admitNewIncidentCandidates(
 
 async function ingestIncidentSignals(
   db: DrizzleTx,
-  hook: Awaited<ReturnType<typeof loadAuthenticatedHookIn>>,
+  hook: AuthenticatedHookPreview,
   hookId: string,
   payloadDigest: string,
   signals: readonly MonitoringSignal[],
@@ -334,14 +318,25 @@ export function createMonitoringController(
     const [hook] = await database.db
       .select({
         projectId: monitoringHook.projectId,
+        version: monitoringHook.version,
         digest: monitoringHook.secretDigest,
         enabled: monitoringHook.enabled,
+        delegatedBy: monitoringHook.delegatedBy,
+        instructions: monitoringHook.instructions,
         captureOtelPayloads: monitoringHook.captureOtelPayloads,
+        sourceAssignments: monitoringHook.sourceAssignments,
       })
       .from(monitoringHook)
       .where(eq(monitoringHook.id, id));
     return matchesDigest(hook?.digest ?? ZERO_DIGEST, presented) && hook?.enabled
-      ? { projectId: hook.projectId, captureOtelPayloads: hook.captureOtelPayloads }
+      ? {
+          projectId: hook.projectId,
+          version: hook.version,
+          delegatedBy: hook.delegatedBy,
+          instructions: hook.instructions,
+          captureOtelPayloads: hook.captureOtelPayloads,
+          sourceAssignments: hook.sourceAssignments,
+        }
       : null;
   }
 
@@ -511,9 +506,8 @@ export function createMonitoringController(
       }
       const result = await monitoringHookLocks.run(id, () =>
         database.db.transaction(async (db) => {
-          const hook = await loadAuthenticatedHookIn(db, id, presented);
-          const counts = await ingestIncidentSignals(db, hook, id, payloadDigest, signals, true);
-          return { projectId: hook.projectId, limited: false, ...counts };
+          const counts = await ingestIncidentSignals(db, auth, id, payloadDigest, signals, true);
+          return { projectId: auth.projectId, limited: false, ...counts };
         }),
       );
       if (result.accepted) wake(result.projectId);
@@ -539,16 +533,19 @@ export function createMonitoringController(
       }
       const parsed = parseOtlpTraces(rawPayload, { capturePayloads: preview.captureOtelPayloads });
       const outcome = await database.db.transaction(async (db) => {
-        const hook = await loadAuthenticatedHookIn(db, id, presented);
         const incidentCounts = await ingestIncidentSignals(
           db,
-          hook,
+          preview,
           id,
           payloadDigest,
           parsed.signals,
           false,
         );
-        const tracesAccepted = await ingestProductionTraces(db, hook.projectId, parsed.agentTraces);
+        const tracesAccepted = await ingestProductionTraces(
+          db,
+          preview.projectId,
+          parsed.agentTraces,
+        );
         if (
           parsed.serviceTelemetry.services.length > 0 ||
           parsed.serviceTelemetry.edges.length > 0
@@ -556,7 +553,7 @@ export function createMonitoringController(
           const [existing] = await db
             .select({ otelTopology: project.otelTopology })
             .from(project)
-            .where(eq(project.id, hook.projectId))
+            .where(eq(project.id, preview.projectId))
             .limit(1);
           const mergedTopology = mergeObservedOtelTopology(
             (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
@@ -569,12 +566,12 @@ export function createMonitoringController(
                 otelTopology: mergedTopology,
                 updatedAt: new Date(),
               })
-              .where(eq(project.id, hook.projectId));
-            await notifyInvalidation(db, { projectId: hook.projectId, scope: "system" });
+              .where(eq(project.id, preview.projectId));
+            await notifyInvalidation(db, { projectId: preview.projectId, scope: "system" });
           }
         }
         return {
-          projectId: hook.projectId,
+          projectId: preview.projectId,
           limited: false,
           incidentsAccepted: incidentCounts.accepted,
           tracesAccepted,

@@ -324,7 +324,6 @@ export async function publishWikiPackage(
                   currentTopic: null,
                 }
               : activeGen.progress,
-          revisionIds: [...(activeGen.revisionIds ?? []), ...revIds],
           updatedAt: now,
           state: input.complete ? ("succeeded" as const) : activeGen.state,
           completedAt: input.complete ? now : activeGen.completedAt,

@@ -453,7 +453,6 @@ export async function fixture(
             >`SELECT id FROM kabiro.project WHERE id=${projectID} AND created_by=${userID} AND slug=${`build-turn-${suffix}`} AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE project_id=project.id AND actor_uid IS NOT NULL) FOR UPDATE`;
             if (!safe) throw new Error("Owned non-created Build fixture cleanup refused");
             await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
-            await sql`SET LOCAL session_replication_role = replica`;
             await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
             for (const step of [
               () => sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`,
@@ -472,10 +471,8 @@ export async function fixture(
                 sql`DELETE FROM kabiro.mcp_server WHERE scope='project' AND project_id=${projectID}`,
               () =>
                 sql`UPDATE kabiro.mcp_server SET project_grants=project_grants-${projectID}::text WHERE project_grants ? ${projectID}::text`,
-              () => sql`SET LOCAL session_replication_role = origin`,
               () => sql`DELETE FROM kabiro.browser_session WHERE project_id=${projectID}`,
               () => sql`DELETE FROM kabiro.agent_turn WHERE project_id=${projectID}`,
-              () => sql`SET LOCAL session_replication_role = replica`,
               () => sql`DELETE FROM kabiro.runtime_attempt WHERE project_id=${projectID}`,
               () =>
                 sql`DELETE FROM kabiro.development_workspace WHERE id=${workspaceID} AND project_id=${projectID}`,
@@ -489,7 +486,6 @@ export async function fixture(
               () => sql`DELETE FROM kabiro.ticket_conversation WHERE project_id=${projectID}`,
             ])
               await step();
-            await sql`SET LOCAL session_replication_role = origin`;
             await sql`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${projectID}`;
             await sql`DELETE FROM kabiro.project WHERE id=${projectID} AND created_by=${userID}`;
             await sql`DELETE FROM auth."user" WHERE id=${userID} AND email=${`build-turn-${suffix}@kabiro.local`} AND NOT EXISTS(SELECT 1 FROM kabiro.skill s WHERE s.owner_id=${userID} OR s.current_created_by=${userID}) AND NOT EXISTS(SELECT 1 FROM kabiro.mcp_server m WHERE m.owner_id=${userID})`;

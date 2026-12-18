@@ -319,6 +319,12 @@ func TestSourceWatchSearchSecurityAndOrdering(t *testing.T) {
 	for i, w := range want {
 		check(t, lit.Results[i].Path == w && len(lit.Results[i].Matches) == 1, i, w)
 	}
+	listed, fErr := s3.Files(context.Background())
+	wantFiles := []string{"a/one.ts", "a/two.ts", "b/binary.ts", "b/file.ts", "b/nested/end.ts", "src/app.ts", "z.ts"}
+	check(t, fErr == nil && !listed.Truncated && len(listed.Files) == len(wantFiles), "files", fErr, listed.Files)
+	for i, w := range wantFiles {
+		check(t, listed.Files[i] == w, i, w, listed.Files[i])
+	}
 }
 
 func TestSourceWatchUnreadableSubtreeKeepsAccessibleFilesLive(t *testing.T) {
