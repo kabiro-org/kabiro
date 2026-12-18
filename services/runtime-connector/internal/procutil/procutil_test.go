@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -211,59 +210,6 @@ func TestRuntimeEnvironmentReadRetryClassification(t *testing.T) {
 				t.Fatal("environment read retry classification changed")
 			}
 		})
-	}
-}
-
-func socketDirectory(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "kabiro-sock-")
-	must(t, err)
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	return dir
-}
-
-func TestPrivateUnixSocketIsNeverWiderThanOwnerOnly(t *testing.T) {
-	path := filepath.Join(socketDirectory(t), "a.sock")
-	prev := syscall.Umask(0o022)
-	defer syscall.Umask(prev)
-	ln, err := ListenPrivateUnix(path)
-	must(t, err)
-	defer ln.Close()
-	if info, err := os.Lstat(path); err != nil || info.Mode().Perm() != 0o600 || info.Mode()&os.ModeSocket == 0 {
-		t.Fatalf("socket mode is %v, %v", info.Mode(), err)
-	}
-	if restored := syscall.Umask(0o022); restored != 0o022 {
-		t.Fatalf("umask was left at %o", restored)
-	}
-}
-
-func TestPrivateUnixSocketRemovesStaleOwnerButNotLiveOrForeignPaths(t *testing.T) {
-	dir := socketDirectory(t)
-	stale := filepath.Join(dir, "stale.sock")
-	dead, err := net.ListenUnix("unix", &net.UnixAddr{Name: stale, Net: "unix"})
-	must(t, err)
-	dead.SetUnlinkOnClose(false)
-	dead.Close()
-	_, err = os.Lstat(stale)
-	must(t, err)
-	ln, err := ListenPrivateUnix(stale)
-	must(t, err)
-	if again, err := ListenPrivateUnix(stale); err == nil {
-		again.Close()
-		t.Fatal("a second process took over a live socket")
-	}
-	ln.Close()
-	file, link := filepath.Join(dir, "file.sock"), filepath.Join(dir, "link.sock")
-	must(t, os.WriteFile(file, []byte("not a socket"), 0600))
-	must(t, os.Symlink(file, link))
-	for _, p := range []string{file, link} {
-		if again, err := ListenPrivateUnix(p); err == nil {
-			again.Close()
-			t.Fatalf("accepted non-socket %s", p)
-		}
-	}
-	if content, err := os.ReadFile(file); err != nil || string(content) != "not a socket" {
-		t.Fatal("a refused listen changed the file")
 	}
 }
 

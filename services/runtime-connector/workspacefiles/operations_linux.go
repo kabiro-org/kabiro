@@ -43,6 +43,10 @@ func (source *Source) Mkdir(name string) error {
 			if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
 				return ErrConflict
 			}
+		} else if os.Geteuid() == 0 && (source.rootUID != 0 || source.rootGID != 0) {
+			if err := source.root.Lchown(name, int(source.rootUID), int(source.rootGID)); err != nil {
+				return mapRootErr(err)
+			}
 		}
 		return nil
 	})

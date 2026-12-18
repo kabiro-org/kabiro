@@ -18,7 +18,7 @@ func main() {
 		fail("protect Connector process: " + err.Error())
 	}
 	if len(os.Args) < 2 {
-		fail("usage: kabiro-runtime-connector <native-parent|native-project|native-source|ssh-gateway>")
+		fail("usage: kabiro-runtime-connector <native-parent|native-project|ssh-gateway>")
 	}
 	switch os.Args[1] {
 	case "native-project":
@@ -34,12 +34,6 @@ func main() {
 		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer cancel()
 		if err := connector.RunSubstrateParent(ctx); err != nil {
-			fail(err.Error())
-		}
-	case "native-source":
-		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-		defer cancel()
-		if err := connector.RunSubstrateSource(ctx); err != nil {
 			fail(err.Error())
 		}
 	case "ssh-gateway":

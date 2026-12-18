@@ -221,12 +221,12 @@ func TestNativeParentControlRejectsUnsupportedSourceOperations(t *testing.T) {
 	f := newNativeParentControlFixture(t)
 	streamCancelled := make(chan struct{})
 	f.source.mu.Lock()
-	f.source.service = &nativeSourceService{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.source.service = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		close(streamCancelled)
-	})}
+	})
 	f.source.mu.Unlock()
 	peer := f.peer()
 	f.started(peer)
@@ -400,9 +400,9 @@ func TestNativeParentForkDetectionReconcilesAndRebindsSource(t *testing.T) {
 	a1.SetNativeActorUID(uid1)
 
 	var forkCalls, reconcileCalls, rebindStarts atomic.Int32
-	source.start = func(string, uint64) (*nativeSourceService, func(), error) {
+	source.start = func(string, uint64) (http.Handler, func(), error) {
 		rebindStarts.Add(1)
-		return &nativeSourceService{Handler: http.NotFoundHandler()}, func() {}, nil
+		return http.NotFoundHandler(), func() {}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -475,28 +475,7 @@ func TestWaitForNativeProjectTrust(t *testing.T) {
 	testutil.Check(t, err != nil, "waitForNativeProjectTrust did not fail on timeout")
 }
 
-func TestWaitForNativeSourceReadyPipeAndRebind(t *testing.T) {
-	newPipe := func() (*os.File, *os.File) {
-		r, w, err := os.Pipe()
-		testutil.Must(t, err)
-		t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
-		return r, w
-	}
-	r, w := newPipe()
-	_, err := w.Write([]byte{1})
-	testutil.Must(t, err)
-	_ = w.Close()
-	testutil.Must(t, waitForNativeSourceReady(t.Context(), r))
-
-	r2, w2 := newPipe()
-	_ = w2.Close()
-	testutil.Check(t, waitForNativeSourceReady(t.Context(), r2) != nil, "early EOF accepted as ready")
-
-	r3, _ := newPipe()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-	defer cancel()
-	testutil.Check(t, waitForNativeSourceReady(ctx, r3) != nil, "canceled pipe wait succeeded")
-
+func TestNativeSourceOwnerRebind(t *testing.T) {
 	owner := &nativeSourceOwner{workspaceID: "ws-old"}
 	owner.epoch.Store(1)
 	owner.ready.Store(true)

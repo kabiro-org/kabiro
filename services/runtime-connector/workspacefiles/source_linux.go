@@ -46,6 +46,8 @@ type File struct {
 type Source struct {
 	root     *os.Root
 	rootDev  uint64
+	rootUID  uint32
+	rootGID  uint32
 	life     sync.RWMutex
 	writes   sync.Mutex
 	closed   chan struct{}
@@ -76,7 +78,7 @@ func Open(checkout string) (*Source, error) {
 		_ = root.Close()
 		return nil, err
 	}
-	return &Source{root: root, rootDev: uint64(st.Dev), closed: make(chan struct{})}, nil
+	return &Source{root: root, rootDev: uint64(st.Dev), rootUID: st.Uid, rootGID: st.Gid, closed: make(chan struct{})}, nil
 }
 
 func (source *Source) Close() error {
@@ -367,6 +369,11 @@ func (source *Source) Write(name string, content []byte, observed string) (File,
 	}
 	if err := output.Chmod(mode); err != nil {
 		return File{}, err
+	}
+	if os.Geteuid() == 0 && (source.rootUID != 0 || source.rootGID != 0) {
+		if err := output.Chown(int(source.rootUID), int(source.rootGID)); err != nil {
+			return File{}, err
+		}
 	}
 	if observed != "" {
 		if err := source.root.Rename(tempPath, name); err != nil {

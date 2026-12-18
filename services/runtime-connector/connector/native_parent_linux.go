@@ -3,10 +3,14 @@ package connector
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +24,104 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/trust"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
+
+// nativeSourceOwner serves the canonical checkout in-process inside the trusted
+// kabiro-control container. Project code runs in the separate untrusted work
+// container and never sees control credentials or this handler.
+type nativeSourceOwner struct {
+	mu          sync.RWMutex
+	service     http.Handler
+	stop        func()
+	start       func(workspaceID string, epoch uint64) (http.Handler, func(), error)
+	workspaceID string
+	ready       atomic.Bool
+	epoch       atomic.Uint64
+}
+
+func (owner *nativeSourceOwner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	owner.mu.RLock()
+	service := owner.service
+	ready := owner.ready.Load()
+	owner.mu.RUnlock()
+	if !ready || service == nil {
+		http.Error(w, "Native Source is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	service.ServeHTTP(w, r)
+}
+
+func (owner *nativeSourceOwner) Rebind(workspaceID string, epoch uint64) error {
+	if !protocol.IdentityPattern.MatchString(workspaceID) || epoch == 0 {
+		return errors.New("native Source rebind identity is invalid")
+	}
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if owner.start != nil {
+		owner.ready.Store(false)
+		if owner.stop != nil {
+			owner.stop()
+			owner.stop = nil
+		}
+		owner.service = nil
+		service, stop, err := owner.start(workspaceID, epoch)
+		if err != nil {
+			return err
+		}
+		owner.service, owner.stop = service, stop
+		owner.workspaceID = workspaceID
+		owner.epoch.Store(epoch)
+		owner.ready.Store(true)
+		return nil
+	}
+	owner.workspaceID = workspaceID
+	owner.epoch.Store(epoch)
+	return nil
+}
+
+func (owner *nativeSourceOwner) close() {
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	owner.ready.Store(false)
+	if owner.stop != nil {
+		owner.stop()
+		owner.stop = nil
+	}
+}
+
+func startNativeSource(workspaceID string, epoch uint64) (http.Handler, func(), error) {
+	source, err := workspacefiles.Open("/var/lib/kabiro/source/project")
+	if err != nil {
+		return nil, nil, errors.New("native canonical Source is unavailable")
+	}
+	var token [32]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		_ = source.Close()
+		return nil, nil, errors.New("native Source identity is unavailable")
+	}
+	access := workspacefiles.Access{
+		WorkspaceID: workspaceID,
+		ServiceID:   "source-" + strings.ReplaceAll(workspaceID, "-", ""),
+		Epoch:       epoch,
+		Token:       hex.EncodeToString(token[:]),
+	}
+	svc, err := workspacefiles.NewService(source, access)
+	if err != nil {
+		_ = source.Close()
+		return nil, nil, err
+	}
+	epochHeader := strconv.FormatUint(access.Epoch, 10)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+access.Token)
+		r.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
+		r.Header.Set("X-Kabiro-Source-Epoch", epochHeader)
+		svc.ServeHTTP(w, r)
+	})
+	cleanup := func() {
+		svc.Revoke()
+		_ = source.Close()
+	}
+	return handler, cleanup, nil
+}
 
 type nativeControllerOptions struct {
 	readyzAddr   string
@@ -123,20 +225,14 @@ func RunSubstrateParent(ctx context.Context) error {
 		return err
 	}
 
-	parentContext := ctx
-	ctx, cancelSource := context.WithCancel(ctx)
-	defer cancelSource()
-	startSource := func(workspaceID string, epoch uint64) (*nativeSourceService, func(), error) {
-		return startNativeSource(ctx, workspaceID, epoch, assignment.ConnectorStateDir, cancelSource)
-	}
-	handler, closeSource, err := startSource(sourceInit.WorkspaceID, assignment.Generation)
+	handler, closeSource, err := startNativeSource(sourceInit.WorkspaceID, assignment.Generation)
 	if err != nil {
 		return err
 	}
 	owner := &nativeSourceOwner{
 		service:     handler,
 		stop:        closeSource,
-		start:       startSource,
+		start:       startNativeSource,
 		workspaceID: sourceInit.WorkspaceID,
 	}
 	owner.epoch.Store(assignment.Generation)
@@ -162,11 +258,7 @@ func RunSubstrateParent(ctx context.Context) error {
 			return writeSavedActorUID(cfg.ConnectorStateDir, uid)
 		},
 	}
-	err = runNativeControllerWithOptions(ctx, assignment, parentToken, owner, opts)
-	if parentContext.Err() == nil && ctx.Err() != nil {
-		return errors.New("native Source process exited; canonical access was revoked")
-	}
-	return err
+	return runNativeControllerWithOptions(ctx, assignment, parentToken, owner, opts)
 }
 
 func publishNativeProjectTrust(content []byte) error {
