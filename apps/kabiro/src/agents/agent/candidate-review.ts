@@ -29,6 +29,13 @@ import {
 
 type ReviewRowArray = Array<Record<string, unknown>>;
 
+const asRowArray = (value: unknown): ReviewRowArray =>
+  Array.isArray(value) ? (value as ReviewRowArray) : [];
+
+function assertReportMutable(scope: ReviewScope) {
+  if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
+}
+
 async function loadMutableReviewScenariosIn(
   db: DbExecutor,
   reviewID: string,
@@ -47,7 +54,7 @@ async function loadMutableReviewScenariosIn(
       "Review scenario intent and completed outcome are immutable",
     );
   }
-  return Array.isArray(review.scenarios) ? review.scenarios : [];
+  return asRowArray(review.scenarios);
 }
 
 function extractScenarioMediaWindow(
@@ -162,15 +169,13 @@ export function createCandidateReviewController(
 
   async function record(turnID: string, observation: Record<string, unknown>) {
     await authorized(turnID, async (tx, scope) => {
-      if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
+      assertReportMutable(scope);
       const [reviewRow] = await tx
         .select({ scenarios: candidateReview.scenarios })
         .from(candidateReview)
         .where(eq(candidateReview.id, scope.id));
-      const active = (Array.isArray(reviewRow?.scenarios) ? reviewRow.scenarios : []).find(
-        (item) => item["endedAt"] == null,
-      );
-      const current = Array.isArray(scope.evidence) ? (scope.evidence as ReviewRowArray) : [];
+      const active = asRowArray(reviewRow?.scenarios).find((item) => item["endedAt"] == null);
+      const current = asRowArray(scope.evidence);
       if (current.some((item) => item["id"] === observation["id"])) return;
       if (current.length >= 256)
         throw new CommandError("conflict", "Review evidence limit reached");
@@ -191,7 +196,7 @@ export function createCandidateReviewController(
     call: Extract<ReviewCall, { name: "review_scenario" | "review_scenario_result" }>,
   ) {
     await authorized(turnID, async (tx, current) => {
-      if (current.result) throw new CommandError("conflict", "Review report is already recorded");
+      assertReportMutable(current);
       const scenarios = await loadMutableReviewScenariosIn(tx, current.id);
       const [ts] = await tx.execute<{ now: string }>(query`SELECT clock_timestamp()::text AS now`);
       const now = ts?.now ?? new Date().toISOString();
@@ -253,7 +258,7 @@ export function createCandidateReviewController(
       throw new CommandError("conflict", "Case is not currently active");
     }
     const kind = (scenario["observationKind"] as "app" | "source" | undefined) ?? "app";
-    const evidence = Array.isArray(current.evidence) ? (current.evidence as ReviewRowArray) : [];
+    const evidence = asRowArray(current.evidence);
     const hasEvidence =
       kind === "app"
         ? evidence.some(actualAppObservation)
@@ -332,10 +337,7 @@ export function createCandidateReviewController(
       : inventory.base;
     const uiRequired = computeReviewUiRequired(scope, before, inventory.candidate);
     await authorized(turnID, async (sql, current) => {
-      const decodedEvidence = Array.isArray(current.evidence)
-        ? (current.evidence as ReviewRowArray)
-        : [];
-      await savePrimaryReportIn(sql, current, decodedEvidence, result, uiRequired);
+      await savePrimaryReportIn(sql, current, asRowArray(current.evidence), result, uiRequired);
     });
   }
 
@@ -401,9 +403,7 @@ export function createCandidateReviewController(
         );
       }
       const scope = await authorized(turnID, async (_sql, current) => current);
-      if (scope.result && call.name !== "review_report") {
-        throw new CommandError("conflict", "Review report is already recorded");
-      }
+      if (call.name !== "review_report") assertReportMutable(scope);
       const inventory = await sourceReader.inventories(scope);
       if (call.name === "review_report") {
         await submitReviewReport(turnID, scope, inventory, call.arguments);

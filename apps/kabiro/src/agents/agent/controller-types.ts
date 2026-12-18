@@ -64,7 +64,7 @@ export type AgentActivity = {
   bindActivity(changeID: string, attemptID?: string): void;
   subscribeActivity(changeID: string, notify: () => void): () => void;
   subscribeAttemptEvents(attemptID: string, listener: (type: string) => void): () => void;
-  run(work: Promise<void>): void;
+  run(work: Promise<void>, changeID?: string): void;
   shutdown(): Promise<void>;
 };
 

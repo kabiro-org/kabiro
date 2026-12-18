@@ -49,7 +49,6 @@ export type AgentMonitorDeps = {
 type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type MonitorState = {
   inactiveObservations: number;
-  lastObservedAt: number;
   needsSkillInspect: boolean;
   lastSkillSignature: string;
 };
@@ -65,6 +64,50 @@ type MonitorContext = {
 
 const MONITOR_WAIT_INTERVAL_MS = 10_000;
 const MONITOR_WAKE_THROTTLE_MS = 250;
+const OBSERVATION_WINDOW_EXPIRED =
+  "OpenCode execution could not be observed within the recovery window. Send a new message to retry.";
+
+export function assertObservationWindow(lastObservedAt: number) {
+  if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS) {
+    throw new Error(OBSERVATION_WINDOW_EXPIRED);
+  }
+}
+
+export async function runOpenCodeObservationLoop<T>(options: {
+  isClosed(): boolean;
+  signal: AbortSignal;
+  check(
+    lastObservedAt: number,
+  ): Promise<{ status: "stop" } | { status: "wait" } | { status: "observe"; value: T }>;
+  observe(value: T, markObserved: () => void): Promise<"continue" | "done" | "sleep">;
+  isTransientError(cause: unknown, value: T): boolean;
+  sleep?(value: T): Promise<void>;
+}) {
+  let lastObservedAt = performance.now();
+  const markObserved = () => {
+    lastObservedAt = performance.now();
+  };
+  while (!options.isClosed() && !options.signal.aborted) {
+    const check = await options.check(lastObservedAt);
+    if (check.status === "stop") return;
+    if (check.status === "wait") {
+      await Bun.sleep(1_000);
+      continue;
+    }
+    let next: "continue" | "done" | "sleep";
+    try {
+      next = await options.observe(check.value, markObserved);
+    } catch (cause) {
+      if (options.signal.aborted) return;
+      if (!options.isTransientError(cause, check.value)) throw cause;
+      next = "sleep";
+    }
+    if (next === "done") return;
+    if (next === "continue") continue;
+    if (options.sleep) await options.sleep(check.value);
+    else await Bun.sleep(1_000);
+  }
+}
 
 function completedSkillToolID(block: unknown): string | null {
   const tool = extractOpenCodeToolPart(block);
@@ -139,70 +182,61 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     const reviewTurn = await turns.get(turnID);
     const reviewAuthority =
       reviewTurn?.authority.mode === "build" ? reviewTurn.authority.review : undefined;
+    let summary =
+      "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.";
+    let reviewResult: ReturnType<typeof candidateReviewResultInput.parse> | null = null;
     if (reviewAuthority) {
       await browser?.finishTurnRecording(turnID, signal);
-      const reviewID = reviewAuthority.reviewId;
       const [review] = await database.db
         .select({ result: candidateReview.result })
         .from(candidateReview)
-        .where(and(eq(candidateReview.id, reviewID), eq(candidateReview.turnId, turnID)));
+        .where(
+          and(eq(candidateReview.id, reviewAuthority.reviewId), eq(candidateReview.turnId, turnID)),
+        );
       const parsed = candidateReviewResultInput.safeParse(review?.result);
-      const result = parsed.success ? parsed.data : null;
-      const summary =
-        result?.summary ??
-        "Independent review ended without an accepted report. This candidate remains unverified.";
-      const settled = await turns.settle(
-        turnID,
-        "completed",
-        bounded(summary, 2_000),
-        async (tx) => {
-          await tx
-            .update(candidateReview)
-            .set({ state: result?.verdict ?? "incomplete", completedAt: expression`now()` })
-            .where(
-              and(
-                eq(candidateReview.id, reviewID),
-                eq(candidateReview.turnId, turnID),
-                inArray(candidateReview.state, ["pending", "running"]),
-              ),
-            );
-          await tx
-            .update(change)
-            .set({
-              sessionState: "committed",
-              meta: expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text, 'sessionLastError', NULL::text)`,
-              sessionUpdatedAt: expression`now()`,
-            })
-            .where(workingWhere(changeID, turnID, activeInboxID));
-          await notifyChangeById(tx, changeID);
-        },
+      reviewResult = parsed.success ? parsed.data : null;
+      summary = bounded(
+        reviewResult?.summary ??
+          "Independent review ended without an accepted report. This candidate remains unverified.",
+        2_000,
       );
-      if (!settled)
-        throw new CommandError("conflict", "Review no longer owns this exact candidate");
-    } else {
-      const settled = await turns.settle(
-        turnID,
-        "completed",
-        "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.",
-        async (tx) => {
-          const [accepted] = await tx
-            .update(change)
-            .set({
-              sessionState: "waiting",
-              meta: expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text)`,
-              sessionUpdatedAt: expression`now()`,
-            })
-            .where(workingWhere(changeID, turnID, activeInboxID))
-            .returning({ id: change.id });
-          if (!accepted) {
-            throw new CommandError("conflict", "Build outcome no longer owns this session");
-          }
-          await notifyChangeById(tx, changeID);
-        },
-      );
-      if (!settled) {
-        throw new CommandError("conflict", "Build outcome no longer owns its current authority");
+    }
+    const settled = await turns.settle(turnID, "completed", summary, async (tx) => {
+      if (reviewAuthority) {
+        await tx
+          .update(candidateReview)
+          .set({ state: reviewResult?.verdict ?? "incomplete", completedAt: expression`now()` })
+          .where(
+            and(
+              eq(candidateReview.id, reviewAuthority.reviewId),
+              eq(candidateReview.turnId, turnID),
+              inArray(candidateReview.state, ["pending", "running"]),
+            ),
+          );
       }
+      const [accepted] = await tx
+        .update(change)
+        .set({
+          sessionState: reviewAuthority ? "committed" : "waiting",
+          meta: reviewAuthority
+            ? expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text, 'sessionLastError', NULL::text)`
+            : expression`${change.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text)`,
+          sessionUpdatedAt: expression`now()`,
+        })
+        .where(workingWhere(changeID, turnID, activeInboxID))
+        .returning({ id: change.id });
+      if (!reviewAuthority && !accepted) {
+        throw new CommandError("conflict", "Build outcome no longer owns this session");
+      }
+      await notifyChangeById(tx, changeID);
+    });
+    if (!settled) {
+      throw new CommandError(
+        "conflict",
+        reviewAuthority
+          ? "Review no longer owns this exact candidate"
+          : "Build outcome no longer owns its current authority",
+      );
     }
     activity.notifyActivity(changeID);
     if (session.sessionID && session.runtimeAttemptID) {
@@ -223,10 +257,11 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
 
   async function verifyMonitorSession(
     ctx: MonitorContext,
+    lastObservedAt: number,
   ): Promise<
     | { status: "stop" }
     | { status: "wait" }
-    | { status: "observe"; session: AgentRow; sessionID: string }
+    | { status: "observe"; value: { session: AgentRow; sessionID: string } }
   > {
     if (ctx.signal.aborted) return { status: "stop" };
     const session = await readAgentRow(database, ctx.changeID);
@@ -239,14 +274,12 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     if (["failed", "stopped"].includes(session.runtimeState)) {
       throw new Error("The Ticket Workspace stopped during implementation");
     }
-    if (performance.now() - ctx.state.lastObservedAt >= nativeLifecycleWindowMS) {
-      throw new Error(
-        "OpenCode execution could not be observed within the recovery window. Send a new message to retry.",
-      );
+    assertObservationWindow(lastObservedAt);
+    if (!hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready") {
+      return { status: "wait" };
     }
-    return !hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready"
-      ? { status: "wait" }
-      : { status: "observe", session, sessionID: session.sessionID };
+    if (session.runtimeAttemptID !== ctx.initialAttemptID) return { status: "stop" };
+    return { status: "observe", value: { session, sessionID: session.sessionID } };
   }
 
   async function handleObservedMessages(
@@ -314,60 +347,37 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     ctx: MonitorContext,
     session: AgentRow,
     sessionID: string,
-  ): Promise<"continue" | "return" | "sleep"> {
-    try {
-      const work = await observeOpenCodeWork(ctx.client, sessionID);
-      const orphanedShells = !work.sessionsRunning && !work.unknownShell && work.shells.length > 0;
-      const inspectMessages = !work.running || orphanedShells || ctx.state.needsSkillInspect;
-      ctx.state.needsSkillInspect = false;
-      const [, messages] = await Promise.all([
-        usageJournal.drain(ctx.turnID, ctx.client, sessionID, work.sessionIDs),
-        inspectMessages
-          ? readOpenCodeInputMessages(
-              ctx.client,
-              sessionID,
-              ctx.promptID,
-              AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]),
-            )
-          : Promise.resolve(null),
-      ]);
-      ctx.state.lastObservedAt = performance.now();
-      if (messages) {
-        const next = await handleObservedMessages(ctx, work, orphanedShells, messages, session);
-        if (next) return next;
-      }
-      if (activity.isClosed() || ctx.signal.aborted) return "return";
-      ctx.state.inactiveObservations = work.running ? 0 : ctx.state.inactiveObservations + 1;
-      if (ctx.state.inactiveObservations >= 2) {
-        throw new Error(
-          "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
-        );
-      }
-      return "sleep";
-    } catch (cause) {
-      if (ctx.signal.aborted) return "return";
-      if (isTransientObservationError(cause, session.runtimeAttemptID)) return "sleep";
-      throw cause;
+    markObserved: () => void,
+  ): Promise<"continue" | "done" | "sleep"> {
+    const work = await observeOpenCodeWork(ctx.client, sessionID);
+    const orphanedShells = !work.sessionsRunning && !work.unknownShell && work.shells.length > 0;
+    const inspectMessages = !work.running || orphanedShells || ctx.state.needsSkillInspect;
+    ctx.state.needsSkillInspect = false;
+    const [, messages] = await Promise.all([
+      usageJournal.drain(ctx.turnID, ctx.client, sessionID, work.sessionIDs),
+      inspectMessages
+        ? readOpenCodeInputMessages(
+            ctx.client,
+            sessionID,
+            ctx.promptID,
+            AbortSignal.any([ctx.signal, AbortSignal.timeout(5_000)]),
+          )
+        : Promise.resolve(null),
+    ]);
+    markObserved();
+    if (messages) {
+      const next = await handleObservedMessages(ctx, work, orphanedShells, messages, session);
+      if (next === "return") return "done";
+      if (next) return next;
     }
-  }
-
-  async function runMonitorLoop(ctx: MonitorContext, wake: ReturnType<typeof createActivityWake>) {
-    while (!activity.isClosed() && !ctx.signal.aborted) {
-      const rev = wake.revision();
-      const check = await verifyMonitorSession(ctx);
-      if (check.status === "stop") return;
-      if (check.status === "wait") {
-        await Bun.sleep(1_000);
-        continue;
-      }
-      if (check.session.runtimeAttemptID !== ctx.initialAttemptID) return;
-      const step = await observeStep(ctx, check.session, check.sessionID);
-      if (step === "continue") continue;
-      if (step === "return") return;
-      if (ctx.state.inactiveObservations) await Bun.sleep(1_000);
-      else await wake.wait(rev, MONITOR_WAIT_INTERVAL_MS);
-      if (!activity.isClosed() && !ctx.signal.aborted) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
+    if (activity.isClosed() || ctx.signal.aborted) return "done";
+    ctx.state.inactiveObservations = work.running ? 0 : ctx.state.inactiveObservations + 1;
+    if (ctx.state.inactiveObservations >= 2) {
+      throw new Error(
+        "OpenCode has no active execution or terminal outcome for the recorded input; recovery requires an explicit decision",
+      );
     }
+    return "sleep";
   }
 
   async function monitor(
@@ -392,7 +402,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       if (!initial?.sessionID) return;
       const state: MonitorState = {
         inactiveObservations: 0,
-        lastObservedAt: performance.now(),
         needsSkillInspect: false,
         lastSkillSignature: "",
       };
@@ -410,7 +419,24 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         if (type.includes("skill")) state.needsSkillInspect = true;
         wake.notify();
       });
-      await runMonitorLoop(ctx, wake);
+      let rev = 0;
+      await runOpenCodeObservationLoop({
+        isClosed: activity.isClosed,
+        signal,
+        check(lastObservedAt) {
+          rev = wake.revision();
+          return verifyMonitorSession(ctx, lastObservedAt);
+        },
+        observe: ({ session, sessionID }, markObserved) =>
+          observeStep(ctx, session, sessionID, markObserved),
+        isTransientError: (cause, { session }) =>
+          isTransientObservationError(cause, session.runtimeAttemptID),
+        async sleep() {
+          if (state.inactiveObservations) await Bun.sleep(1_000);
+          else await wake.wait(rev, MONITOR_WAIT_INTERVAL_MS);
+          if (!activity.isClosed() && !signal.aborted) await Bun.sleep(MONITOR_WAKE_THROTTLE_MS);
+        },
+      });
     } finally {
       detach?.();
       wake.dispose();

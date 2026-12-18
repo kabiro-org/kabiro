@@ -57,9 +57,18 @@ export function createConversationService(options: {
       );
     return result;
   }
-  const withProject = async <T>(userID: string, projectID: string, fn: () => Promise<T>) => {
+  const streamWithProject = async (
+    userID: string,
+    projectID: string,
+    signal: AbortSignal,
+    run: (
+      observer: Parameters<typeof projectResponseStream>[0] extends (o: infer O) => unknown
+        ? O
+        : never,
+    ) => ReturnType<typeof controller.get>,
+  ) => {
     await access.requireProject(userID, projectID);
-    return fn();
+    return projectResponseStream(async (observer) => required(await run(observer)), signal);
   };
   return {
     get: async (userID: string, projectID: string, input: z.output<typeof conversationReadInput>) =>
@@ -84,25 +93,19 @@ export function createConversationService(options: {
       input: z.output<typeof conversationMessageInput>,
       signal: AbortSignal,
     ) =>
-      withProject(userID, projectID, async () =>
-        projectResponseStream(
-          async (observer) =>
-            required(
-              await controller.message(
-                projectID,
-                input.ticketId,
-                input.text,
-                userID,
-                input.commandId,
-                input.intent,
-                observer,
-                input.contextId,
-                input.space,
-                input.studioFocus,
-                input.locale,
-              ),
-            ),
-          signal,
+      streamWithProject(userID, projectID, signal, (observer) =>
+        controller.message(
+          projectID,
+          input.ticketId,
+          input.text,
+          userID,
+          input.commandId,
+          input.intent,
+          observer,
+          input.contextId,
+          input.space,
+          input.studioFocus,
+          input.locale,
         ),
       ),
     observe: (
@@ -111,22 +114,16 @@ export function createConversationService(options: {
       input: z.output<typeof conversationObserveInput>,
       signal: AbortSignal,
     ) =>
-      withProject(userID, projectID, async () =>
-        projectResponseStream(
-          async (observer) =>
-            required(
-              await controller.observe(
-                projectID,
-                input.turnId,
-                input.ticketId,
-                input.contextId,
-                userID,
-                observer,
-                signal,
-                input.space,
-              ),
-            ),
+      streamWithProject(userID, projectID, signal, (observer) =>
+        controller.observe(
+          projectID,
+          input.turnId,
+          input.ticketId,
+          input.contextId,
+          userID,
+          observer,
           signal,
+          input.space,
         ),
       ),
     answer: async (

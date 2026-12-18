@@ -17,7 +17,7 @@ import { candidateReviewPermissions } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { type RuntimeHub, readWorkspaceGitStatus } from "../../coding/runtime/api";
 import { CommandError } from "../../shared/command-error";
-import { createAgentCandidates } from "./candidate-agent";
+import { assertObservationWindow, runOpenCodeObservationLoop } from "./controller-monitor";
 import {
   type AgentActivity,
   type AgentAdmission,
@@ -62,7 +62,7 @@ export type AgentDispatchDeps = {
   turns: AgentTurnStore;
   admission: AgentAdmission;
   usageJournal: AgentUsageJournal;
-  candidates?: AgentCandidates;
+  candidates: AgentCandidates;
   activity: AgentActivity;
   monitor: MonitorTurn;
   isMonitoring(turnID: string): boolean;
@@ -93,11 +93,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     turns,
     admission,
     usageJournal,
+    candidates,
     activity,
     monitor,
     isMonitoring,
   } = deps;
-  const candidates = deps.candidates ?? createAgentCandidates(database, hub, activity.isClosed);
   const starters = new Set<string>();
   const recovering = new Set<string>();
   const installedSkillDigests = new Map<string, string>();
@@ -381,6 +381,26 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     return { attemptID, current };
   }
 
+  function prepareTurnOpenCode(
+    ctx: TurnContext,
+    client: ReturnType<typeof createAttemptOpenCodeClient>,
+    attemptID: string,
+    isReview: boolean,
+    afterConfirm: () => Promise<void>,
+  ) {
+    return prepareOpenCodeTurnSession({
+      database,
+      client,
+      intent: ctx.intent,
+      browser,
+      changeID: ctx.changeID,
+      attemptID,
+      turnID: ctx.turnID,
+      isReview,
+      afterConfirm,
+    });
+  }
+
   async function submitPromptForTurn(
     ctx: TurnContext,
     attemptID: string,
@@ -419,21 +439,20 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     if (reviewAuthority) {
       await prepareReviewApps(attemptID, current, reviewAuthority.commitSha, turnSignal);
     }
-    const permissions = reviewAuthority
-      ? [
-          ...candidateReviewPermissions,
-          { action: "question", resource: "*", effect: "deny" as const },
-        ]
-      : [
-          { action: "*", resource: "*", effect: "allow" as const },
-          { action: "skill", resource: "*", effect: "deny" as const },
-          ...skillRevisionIds.map((id) => ({
-            action: "skill",
-            resource: `kabiro-${id}`,
-            effect: "allow" as const,
-          })),
-          { action: "question", resource: "*", effect: "deny" as const },
-        ];
+    const permissions = [
+      ...(reviewAuthority
+        ? candidateReviewPermissions
+        : [
+            { action: "*", resource: "*", effect: "allow" as const },
+            { action: "skill", resource: "*", effect: "deny" as const },
+            ...skillRevisionIds.map((id) => ({
+              action: "skill",
+              resource: `kabiro-${id}`,
+              effect: "allow" as const,
+            })),
+          ]),
+      { action: "question", resource: "*", effect: "deny" as const },
+    ];
     if (intent.bootstrap) {
       await client.session.create({
         id: intent.sessionID,
@@ -443,23 +462,13 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         permissions,
       });
     }
-    await prepareOpenCodeTurnSession({
-      database,
-      client,
-      intent,
-      browser,
-      changeID,
-      attemptID,
-      turnID,
-      isReview: Boolean(reviewAuthority),
-      afterConfirm: async () => {
-        await Promise.all([
-          ...(intent.bootstrap
-            ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
-            : []),
-          usageJournal.prepare(turnID),
-        ]);
-      },
+    await prepareTurnOpenCode(ctx, client, attemptID, Boolean(reviewAuthority), async () => {
+      await Promise.all([
+        ...(intent.bootstrap
+          ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
+          : []),
+        usageJournal.prepare(turnID),
+      ]);
     });
     flags.promptSubmitted = true;
     await promptRecordedOpenCodeInput(client, intent, true);
@@ -620,7 +629,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     return "done";
   }
 
-  async function readyAttemptForRecovery(ctx: TurnContext, lastObservedAt: number) {
+  async function readyAttemptForRecovery(
+    ctx: TurnContext,
+    lastObservedAt: number,
+  ): Promise<{ status: "stop" } | { status: "wait" } | { status: "observe"; value: string }> {
     const [session, current] = await Promise.all([
       readAgentRow(database, ctx.changeID),
       readCurrentChange(database, ctx.changeID),
@@ -639,39 +651,25 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     if (["failed", "stopped"].includes(current.runtimeState ?? "")) {
       throw new Error("Recorded OpenCode runtime is no longer running");
     }
-    if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS) {
-      throw new Error(
-        "OpenCode execution could not be observed within the recovery window. Send a new message to retry.",
-      );
-    }
+    assertObservationWindow(lastObservedAt);
+    if (ctx.owned.authority.mode !== "build") return { status: "stop" };
     return current.runtimeState === "ready" && hub.connected(ctx.intent.attemptID)
-      ? ctx.intent.attemptID
-      : null;
+      ? { status: "observe", value: ctx.intent.attemptID }
+      : { status: "wait" };
   }
 
   async function runRecoveryLoop(ctx: TurnContext, turnSignal: AbortSignal) {
     const state = { queueWakeRequested: false };
-    let lastObservedAt = performance.now();
-    while (!activity.isClosed() && !turnSignal.aborted) {
-      const attemptID = await readyAttemptForRecovery(ctx, lastObservedAt);
-      if (!attemptID) {
-        await Bun.sleep(1_000);
-        continue;
-      }
-      if (ctx.owned.authority.mode !== "build") return;
-      const client = createAttemptOpenCodeClient(hub, attemptID);
-      try {
-        await prepareOpenCodeTurnSession({
-          database,
-          client,
-          intent: ctx.intent,
-          browser,
-          changeID: ctx.changeID,
-          attemptID,
-          turnID: ctx.turnID,
-          isReview: Boolean(ctx.owned.authority.review),
-          afterConfirm: () => usageJournal.drain(ctx.turnID, client, ctx.intent.sessionID),
-        });
+    await runOpenCodeObservationLoop({
+      isClosed: activity.isClosed,
+      signal: turnSignal,
+      check: (lastObservedAt) => readyAttemptForRecovery(ctx, lastObservedAt),
+      async observe(attemptID, markObserved) {
+        if (ctx.owned.authority.mode !== "build") return "done";
+        const client = createAttemptOpenCodeClient(hub, attemptID);
+        await prepareTurnOpenCode(ctx, client, attemptID, Boolean(ctx.owned.authority.review), () =>
+          usageJournal.drain(ctx.turnID, client, ctx.intent.sessionID),
+        );
         const [work, messages] = await Promise.all([
           observeOpenCodeWork(client, ctx.intent.sessionID),
           readOpenCodeInputMessages(
@@ -681,23 +679,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
             AbortSignal.any([turnSignal, AbortSignal.timeout(5_000)]),
           ),
         ]);
-        lastObservedAt = performance.now();
-        const step = await reconcileObserved(
-          ctx,
-          attemptID,
-          client,
-          work,
-          messages,
-          state,
-          turnSignal,
-        );
-        if (step === "done") return;
-        if (step === "sleep") await Bun.sleep(1_000);
-      } catch (cause) {
-        if (turnSignal.aborted || !isOpenCodeObservationTransportError(cause)) throw cause;
-        await Bun.sleep(1_000);
-      }
-    }
+        markObserved();
+        return reconcileObserved(ctx, attemptID, client, work, messages, state, turnSignal);
+      },
+      isTransientError: (cause) => isOpenCodeObservationTransportError(cause),
+    });
   }
 
   async function recoverExternal(turnID: string) {
@@ -715,6 +701,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       () => turns.claimExternalRecovery(turnID),
       runRecoveryLoop,
     );
+  }
+
+  function dispatchTurnList(pending: readonly { id: string }[], changeID?: string) {
+    for (const turn of pending) activity.run(execute(turn.id), changeID);
+    return pending.length > 0;
   }
 
   return {
@@ -756,6 +747,21 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       for (const turn of uncommitted) activity.run(candidates.commitTurn(turn.id));
     },
 
+    async dispatchPending(changeID: string) {
+      const pending = await database.db
+        .select({ id: agentTurn.id })
+        .from(agentTurn)
+        .innerJoin(changeTable, eq(changeTable.id, agentTurn.changeId))
+        .where(
+          and(
+            eq(changeTable.id, changeID),
+            inArray(changeTable.state, ["starting", "active"]),
+            eq(agentTurn.state, "pending"),
+          ),
+        );
+      dispatchTurnList(pending, changeID);
+    },
+
     async dispatchRuntimePending(attemptID: string) {
       const pending = await database.db
         .select({ id: agentTurn.id })
@@ -767,7 +773,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
             eq(agentTurn.state, "pending"),
           ),
         );
-      for (const turn of pending) activity.run(execute(turn.id));
+      dispatchTurnList(pending);
     },
 
     async dispatchReadyPending(): Promise<boolean> {
@@ -784,8 +790,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
             WHERE change.id=turn.change_id AND prepared.state IN ('ready','paused','stopped')
           )))
         ORDER BY turn.created_at LIMIT 16`);
-      for (const turn of pending) activity.run(execute(turn.id));
-      return pending.length > 0;
+      return dispatchTurnList(pending);
     },
   };
 }

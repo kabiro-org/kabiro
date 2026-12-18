@@ -1,6 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import { agentTurn, change as changeTable } from "#db/schema";
 import type { CodingReasoning } from "#domain/models";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -168,6 +166,7 @@ export function createAgentController(
     subscribeActivity: activity.subscribeActivity,
     runtimeActivityChanged: (changeID?: string) => activity.notifyActivity(changeID),
     recover: dispatcher.recover,
+    dispatchPending: dispatcher.dispatchPending,
     dispatchRuntimePending: dispatcher.dispatchRuntimePending,
     dispatchReadyPending: dispatcher.dispatchReadyPending,
 
@@ -199,21 +198,6 @@ export function createAgentController(
         commandId,
         ...(codingReasoning ? { codingReasoning } : {}),
       }),
-
-    async dispatchPending(changeID: string) {
-      const pending = await database.db
-        .select({ id: agentTurn.id })
-        .from(agentTurn)
-        .innerJoin(changeTable, eq(changeTable.id, agentTurn.changeId))
-        .where(
-          and(
-            eq(changeTable.id, changeID),
-            inArray(changeTable.state, ["starting", "active"]),
-            eq(agentTurn.state, "pending"),
-          ),
-        );
-      for (const turn of pending) activity.run(dispatcher.execute(turn.id), changeID);
-    },
 
     prompt: (
       changeID: string,

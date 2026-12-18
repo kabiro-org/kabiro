@@ -79,6 +79,9 @@ function indexInventory(files: Inventory): ReadonlyMap<string, Inventory[number]
   return map;
 }
 
+const MAX_REVIEW_FILE_BYTES = 1_048_576;
+const MAX_SEARCH_BYTES = 24_000;
+
 export function createReviewSourceReader(forge: ReviewForgeClient, binding: ReviewForgeBinding) {
   const repoFor = (scope: ReviewScope) =>
     boundForgeRepositoryFromURL(
@@ -116,11 +119,11 @@ export function createReviewSourceReader(forge: ReviewForgeClient, binding: Revi
     async readSource(scope: ReviewScope, files: Inventory, path: string, ref: string) {
       const file = indexInventory(files).get(path);
       if (!file) throw new CommandError("not-found", "File is absent from this exact revision");
-      if (file.size > 1_048_576) {
+      if (file.size > MAX_REVIEW_FILE_BYTES) {
         throw new CommandError("conflict", "Review file exceeds the 1 MiB text limit");
       }
       const content = await readRawFile(scope, path, ref);
-      if (Buffer.byteLength(content) > 1_048_576 || content.includes("\0")) {
+      if (Buffer.byteLength(content) > MAX_REVIEW_FILE_BYTES || content.includes("\0")) {
         throw new CommandError("conflict", "Review requires a bounded text file");
       }
       return content;
@@ -187,6 +190,16 @@ type SearchState = {
   nextLine: number;
 };
 
+function consumeSearchBudget(state: SearchState, item: unknown): boolean {
+  const size = Buffer.byteLength(JSON.stringify(item));
+  if (state.bytes + size > MAX_SEARCH_BYTES) {
+    if (!state.bytes) throw new CommandError("conflict", "Search contains an oversized path");
+    return false;
+  }
+  state.bytes += size;
+  return true;
+}
+
 function appendSearchMatches(
   state: SearchState,
   filePath: string,
@@ -203,27 +216,19 @@ function appendSearchMatches(
     if (pos < 0) continue;
     const start = Math.max(0, pos - 200);
     const match = { path: filePath, line: line + 1, text: text.slice(start, start + 1_000) };
-    const size = Buffer.byteLength(JSON.stringify(match));
-    if (state.bytes + size > 24_000) {
-      if (!state.bytes) throw new CommandError("conflict", "Search contains an oversized path");
+    if (!consumeSearchBudget(state, match)) {
       state.nextOffset = fileIndex;
       state.nextLine = line + 1;
       return false;
     }
     state.matches.push(match);
-    state.bytes += size;
   }
   return true;
 }
 
 function skipSearchPath(state: SearchState, path: string): boolean {
-  const size = Buffer.byteLength(JSON.stringify(path));
-  if (state.bytes + size > 24_000) {
-    if (!state.bytes) throw new CommandError("conflict", "Search contains an oversized path");
-    return false;
-  }
+  if (!consumeSearchBudget(state, path)) return false;
   state.skipped.push(path);
-  state.bytes += size;
   return true;
 }
 
@@ -240,8 +245,8 @@ async function prefetchSearchFiles(
   for (let i = offset; i < limit; i++) {
     const file = files[i];
     if (!file) break;
-    if (file.size > 1_048_576) continue;
-    if (plannedBytes + file.size > 1_048_576 && i > offset) break;
+    if (file.size > MAX_REVIEW_FILE_BYTES) continue;
+    if (plannedBytes + file.size > MAX_REVIEW_FILE_BYTES && i > offset) break;
     plannedBytes += file.size;
     toFetch.push({ index: i, file });
   }
@@ -261,7 +266,7 @@ function scanSearchFile(
   index: number,
 ): { bytes: number; continueScan: boolean } {
   const bytes = Buffer.byteLength(content);
-  if (content.includes("\0") || bytes > 1_048_576) {
+  if (content.includes("\0") || bytes > MAX_REVIEW_FILE_BYTES) {
     return { bytes, continueScan: skipSearchPath(state, filePath) };
   }
   return {
@@ -289,11 +294,11 @@ async function executeReviewSearchTool(
   for (; index < limit; index++) {
     const file = files[index];
     if (!file) break;
-    if (file.size > 1_048_576) {
+    if (file.size > MAX_REVIEW_FILE_BYTES) {
       if (!skipSearchPath(state, file.path)) break;
       continue;
     }
-    if (readBytes + file.size > 1_048_576 && index > offset) break;
+    if (readBytes + file.size > MAX_REVIEW_FILE_BYTES && index > offset) break;
     const content =
       contents.get(index) ?? (await reader.readRawFile(scope, file.path, selected.sha));
     const scanned = scanSearchFile(

@@ -1,5 +1,4 @@
 import { and, desc, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
@@ -80,6 +79,78 @@ const specificationSchema = z.object({
 });
 
 const BUILD_REQUIRED = "Build requires an active Change and the latest approved Requirements";
+
+function requireChangeAdmissionAuthority(
+  db: DbExecutor,
+  userID: string,
+  projectID: string,
+  input: ChangeAgentInput,
+) {
+  return input.kind === "change-start" && input.codingReasoning
+    ? projectDevelopmentAuthorityIn(db, userID, projectID)
+    : projectAuthorityIn(db, userID, projectID);
+}
+
+async function readFirstTurnAuthorityIn(
+  db: DbExecutor,
+  changeID: string,
+  excludeReview = false,
+): Promise<AgentTurnAuthority | undefined> {
+  const [first] = await db
+    .select({ authority: agentTurn.authority })
+    .from(agentTurn)
+    .where(
+      excludeReview
+        ? and(
+            eq(agentTurn.changeId, changeID),
+            query`${agentTurn.input}->>'kind' <> 'change-review'`,
+          )
+        : eq(agentTurn.changeId, changeID),
+    )
+    .orderBy(agentTurn.createdAt, agentTurn.id)
+    .limit(1);
+  return first ? (first.authority as AgentTurnAuthority) : undefined;
+}
+
+async function restartFailedChangeIn(tx: DbExecutor, changeID: string, notify = false) {
+  const restarted = await tx
+    .update(change)
+    .set({ state: "starting", failure: null, version: query`${change.version}+1` })
+    .where(and(eq(change.id, changeID), eq(change.state, "failed")))
+    .returning({ id: change.id });
+  if (notify && restarted.length > 0) await notifyChangeById(tx, changeID);
+}
+
+async function writeCodingTurnIntentIn(
+  tx: DbExecutor,
+  options: {
+    turnID: string;
+    changeID: string;
+    sessionID: string;
+    promptText: string;
+    bootstrap: boolean;
+    title: string;
+    skillAttachments?: unknown;
+  },
+) {
+  const skillsPatch =
+    options.skillAttachments !== undefined
+      ? query` || jsonb_build_object('codingSkillAttachments', ${JSON.stringify(options.skillAttachments)}::text::jsonb)`
+      : query``;
+  await tx
+    .update(agentTurn)
+    .set({
+      codingSessionId: options.sessionID,
+      codingPromptId: `msg_kabiro_${options.turnID.replaceAll("-", "")}`,
+      meta: query`${agentTurn.meta} || jsonb_build_object(
+        'codingPromptText', ${options.promptText}::text,
+        'codingBootstrap', ${options.bootstrap}::boolean,
+        'codingSessionTitle', ${options.title}::text,
+        'codingIntentCreatedAt', COALESCE(${agentTurn.meta}->>'codingIntentCreatedAt', now()::text)
+      )${skillsPatch}`,
+    })
+    .where(and(eq(agentTurn.id, options.turnID), eq(agentTurn.changeId, options.changeID)));
+}
 
 export async function buildKnowledgeContext(db: DbExecutor, projectID: string, queryText: string) {
   const text = searchExpression(queryText);
@@ -339,36 +410,30 @@ export function createChangeAdmission(
     allowCommissioningStart: boolean,
   ) {
     parseChangeAgentInput(input);
-    const ch = alias(change, "change");
-    const tk = alias(ticket, "ticket");
     const [locked] = await db
       .select({
-        projectID: ch.projectId,
-        ticketID: ch.ticketId,
-        state: ch.state,
-        runtimeAttemptId: ch.runtimeAttemptId,
-        cancelRequestedAt: ch.cancelRequestedAt,
-        changeReqId: ch.approvedRequirementRevisionId,
-        meta: ch.meta,
-        opencodeSessionId: ch.opencodeSessionId,
-        sessionState: ch.sessionState,
-        title: tk.title,
-        description: tk.description,
-        trashedAt: tk.trashedAt,
-        ticketReqId: tk.approvedRequirementRevisionId,
-        techDesignId: tk.approvedTechnicalDesignRevisionId,
+        projectID: change.projectId,
+        ticketID: change.ticketId,
+        state: change.state,
+        runtimeAttemptId: change.runtimeAttemptId,
+        cancelRequestedAt: change.cancelRequestedAt,
+        changeReqId: change.approvedRequirementRevisionId,
+        meta: change.meta,
+        opencodeSessionId: change.opencodeSessionId,
+        sessionState: change.sessionState,
+        title: ticket.title,
+        description: ticket.description,
+        trashedAt: ticket.trashedAt,
+        ticketReqId: ticket.approvedRequirementRevisionId,
+        techDesignId: ticket.approvedTechnicalDesignRevisionId,
       })
-      .from(ch)
-      .innerJoin(tk, eq(tk.id, ch.ticketId))
-      .where(eq(ch.id, changeID));
+      .from(change)
+      .innerJoin(ticket, eq(ticket.id, change.ticketId))
+      .where(eq(change.id, changeID));
     if (!locked) throw new CommandError("conflict", BUILD_REQUIRED);
     const existing = await turns.getByCommand(input.commandId, db);
     if (existing) {
-      if (input.kind === "change-start" && input.codingReasoning) {
-        await projectDevelopmentAuthorityIn(db, userID, locked.projectID);
-      } else {
-        await projectAuthorityIn(db, userID, locked.projectID);
-      }
+      await requireChangeAdmissionAuthority(db, userID, locked.projectID, input);
       assertSameCommandScope(
         existing.command,
         {
@@ -400,20 +465,10 @@ export function createChangeAdmission(
         ticketReqId: locked.ticketReqId,
       });
 
-    if (input.kind === "change-start" && input.codingReasoning) {
-      await projectDevelopmentAuthorityIn(db, userID, locked.projectID);
-    } else {
-      await projectAuthorityIn(db, userID, locked.projectID);
-    }
+    await requireChangeAdmissionAuthority(db, userID, locked.projectID, input);
     await requireDeliveredPrerequisites(db, locked.projectID, locked.ticketID);
 
-    const [firstTurn] = await db
-      .select({ authority: agentTurn.authority })
-      .from(agentTurn)
-      .where(eq(agentTurn.changeId, changeID))
-      .orderBy(agentTurn.createdAt, agentTurn.id)
-      .limit(1);
-    const firstAuthority = firstTurn ? (firstTurn.authority as AgentTurnAuthority) : undefined;
+    const firstAuthority = await readFirstTurnAuthorityIn(db, changeID);
     const { modelID, modelConnection, codingReasoning } = await resolveModelAndBudget(
       db,
       locked.projectID,
@@ -493,12 +548,7 @@ export function createChangeAdmission(
       requiredSkillRevisionIds: readonly string[];
     },
   ) {
-    const restarted = await tx
-      .update(change)
-      .set({ state: "starting", failure: null, version: query`${change.version}+1` })
-      .where(and(eq(change.id, changeID), eq(change.state, "failed")))
-      .returning({ id: change.id });
-    if (restarted.length > 0) await notifyChangeById(tx, changeID);
+    await restartFailedChangeIn(tx, changeID, true);
 
     const userPrompt =
       input.kind === "change-start"
@@ -529,20 +579,15 @@ export function createChangeAdmission(
       ctx.admittedSkills,
       ctx.requiredSkillRevisionIds,
     );
-    await tx
-      .update(agentTurn)
-      .set({
-        codingSessionId: ctx.sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
-        codingPromptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
-        meta: query`${agentTurn.meta} || jsonb_build_object(
-          'codingPromptText', ${promptText}::text,
-          'codingBootstrap', ${input.kind === "change-start" || !ctx.nativeConfirmed}::boolean,
-          'codingSessionTitle', ${ctx.title}::text,
-          'codingSkillAttachments', ${JSON.stringify(skillAttachments)}::text::jsonb,
-          'codingIntentCreatedAt', COALESCE(${agentTurn.meta}->>'codingIntentCreatedAt', now()::text)
-        )`,
-      })
-      .where(and(eq(agentTurn.id, record.id), eq(agentTurn.changeId, changeID)));
+    await writeCodingTurnIntentIn(tx, {
+      turnID: record.id,
+      changeID,
+      sessionID: ctx.sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
+      promptText,
+      bootstrap: input.kind === "change-start" || !ctx.nativeConfirmed,
+      title: ctx.title,
+      skillAttachments,
+    });
   }
 
   return {
@@ -612,6 +657,7 @@ export function createChangeAdmission(
 type ReviewChangeRow = {
   projectID: string;
   ticketID: string;
+  sessionState: string | null;
   revisionID: string;
   specification: string;
   technicalDesign: string | null;
@@ -637,18 +683,8 @@ async function resolveReviewAuthorityIn(
   row: ReviewChangeRow,
   workspaceReview: WorkspaceReviewResolver | undefined,
 ): Promise<Extract<AgentTurnAuthority, { mode: "build" }>> {
-  const [[first], [submittedWorkspace]] = await Promise.all([
-    db
-      .select({ authority: agentTurn.authority })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.changeId, changeID),
-          query`${agentTurn.input}->>'kind' <> 'change-review'`,
-        ),
-      )
-      .orderBy(agentTurn.createdAt, agentTurn.id)
-      .limit(1),
+  const [firstAuthority, [submittedWorkspace]] = await Promise.all([
+    readFirstTurnAuthorityIn(db, changeID, true),
     db
       .select({ id: change.id })
       .from(change)
@@ -661,16 +697,16 @@ async function resolveReviewAuthorityIn(
         ),
       ),
   ]);
-  if (!first && (!submittedWorkspace || !workspaceReview)) {
+  if (!firstAuthority && (!submittedWorkspace || !workspaceReview)) {
     throw new CommandError("conflict", "Review needs the admitted Coding model");
   }
-  const authority: AgentTurnAuthority = first
-    ? (first.authority as AgentTurnAuthority)
-    : agentTurnAuthorityInput.parse({
-        mode: "build",
-        requirementRevisionId: row.revisionID,
-        ...(await workspaceReview?.(db, { projectID: row.projectID, userID })),
-      });
+  const authority: AgentTurnAuthority =
+    firstAuthority ??
+    agentTurnAuthorityInput.parse({
+      mode: "build",
+      requirementRevisionId: row.revisionID,
+      ...(await workspaceReview?.(db, { projectID: row.projectID, userID })),
+    });
   if (authority.mode !== "build") throw new Error("Missing Coding configuration");
   return authority;
 }
@@ -706,6 +742,7 @@ export function createReviewAdmission(
       }
       const [row] = await tx.execute<ReviewChangeRow>(query`
         SELECT ch.project_id AS "projectID",ch.ticket_id AS "ticketID",
+          ch.session_state AS "sessionState",
           rev.id AS "revisionID",rev.canonical_content AS specification,tk.title,
           (SELECT json_build_object('sourceCommit',meta->>'sourceCommit','content',canonical_content::jsonb,'sources',coalesce(meta->'citations','[]'::jsonb))::text
             FROM kabiro.ticket_revision WHERE id=tk.approved_technical_design_revision_id AND kind='technical_design') AS "technicalDesign",
@@ -738,21 +775,14 @@ export function createReviewAdmission(
           "Review needs the current verified candidate and confirmed Verification cleanup",
         );
       }
-      const [session] = await tx
-        .select({ state: change.sessionState })
-        .from(change)
-        .where(eq(change.id, changeID));
-      if (session?.state && !["committed", "failed", "stopped"].includes(session.state)) {
+      if (row.sessionState && !["committed", "failed", "stopped"].includes(row.sessionState)) {
         throw new CommandError(
           "conflict",
           "Wait for the implementation and Stop to settle before review",
         );
       }
       const authority = await resolveReviewAuthorityIn(tx, changeID, userID, row, workspaceReview);
-      await tx
-        .update(change)
-        .set({ state: "starting", failure: null, version: query`${change.version}+1` })
-        .where(and(eq(change.id, changeID), eq(change.state, "failed")));
+      await restartFailedChangeIn(tx, changeID);
       return turns.admitIn(
         tx,
         {
@@ -819,19 +849,14 @@ export function createReviewAdmission(
               ? `\n\nApproved technical design. Check the implementation and evidence against these commitments as well:\n${row.technicalDesign}`
               : "");
           const storedPromptText = `${policy}\n\n${buildBrowserInstructions(record.id)}`;
-          await innerTx
-            .update(agentTurn)
-            .set({
-              codingSessionId: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
-              codingPromptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
-              meta: query`${agentTurn.meta} || jsonb_build_object(
-                'codingPromptText', ${storedPromptText}::text,
-                'codingBootstrap', true,
-                'codingSessionTitle', ${`Review: ${row.title}`.slice(0, 200)}::text,
-                'codingIntentCreatedAt', COALESCE(${agentTurn.meta}->>'codingIntentCreatedAt', now()::text)
-              )`,
-            })
-            .where(and(eq(agentTurn.id, record.id), eq(agentTurn.changeId, changeID)));
+          await writeCodingTurnIntentIn(innerTx, {
+            turnID: record.id,
+            changeID,
+            sessionID: `ses_kabiro_review_${reviewID.replaceAll("-", "")}`,
+            promptText: storedPromptText,
+            bootstrap: true,
+            title: `Review: ${row.title}`.slice(0, 200),
+          });
           await innerTx
             .update(candidateReview)
             .set({ turnId: record.id })
