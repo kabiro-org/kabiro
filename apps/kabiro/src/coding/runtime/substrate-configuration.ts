@@ -100,7 +100,10 @@ const installationConfiguration = z.strictObject({
   }, "Native Connector requires an exact WSS Kabiro endpoint"),
   publicOrigin: z
     .url()
-    .refine((v) => ["http:", "https:"].includes(new URL(v).protocol) && new URL(v).origin === v)
+    .refine((v) => {
+      const u = new URL(v);
+      return ["http:", "https:"].includes(u.protocol) && u.origin === v;
+    })
     .optional(),
   kabiroCAFile: z.string().startsWith("/").optional(),
   workloadImage: substrateDigestImageSchema,

@@ -3,7 +3,7 @@ import { nativeLifecycleWindowMS } from "#domain/runtime";
 export const runtimeDocumentRequest = (request: Request) =>
   request.method === "GET" && request.headers.get("sec-fetch-mode") === "navigate";
 
-export type RuntimeUpdateWaiter = {
+type RuntimeUpdateWaiter = {
   waitForUpdate?: (attemptID: string, timeoutMS: number, signal?: AbortSignal) => Promise<void>;
 };
 export type RuntimeConditionVerdict = "done" | "stop" | "wait" | "continue";

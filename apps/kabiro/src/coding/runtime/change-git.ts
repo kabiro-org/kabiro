@@ -6,7 +6,7 @@ export const NO_CHANGES_TO_COMMIT = "workspace has no changes to commit";
 
 const commitShaSchema = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 
-export type ChangeGitTransport = (
+type ChangeGitTransport = (
   attemptID: string,
   operation: Record<string, string> & {
     operationId: string;

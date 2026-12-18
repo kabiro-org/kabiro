@@ -25,7 +25,7 @@ export {
   scopeAppCookies,
 } from "./hub-frames";
 
-export type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "disconnected";
+type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "disconnected";
 type Role = "parent" | "child";
 type WS = ServerWebSocket<RuntimeSocketData>;
 type OpMeta = { attemptID: string; connector: WS; action: string };

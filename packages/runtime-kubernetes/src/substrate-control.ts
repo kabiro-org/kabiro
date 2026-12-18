@@ -211,7 +211,7 @@ function persistentBridgeFor(path: string) {
 
 /**
  * Multiplexes Substrate control-plane RPCs over a single persistent
- * `kabiro-substrate-control --serve` process with pooled HTTP/2 gRPC channels.
+ * `kabiro-substrate-control` process with pooled HTTP/2 gRPC channels.
  */
 export function createPersistentSubstrateControl(
   configuration: SubstrateConnection,

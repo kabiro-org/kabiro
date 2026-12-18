@@ -58,7 +58,7 @@ type VncCapturePayload = {
   page: string;
 };
 
-export const shouldKeepCalmColdBootLoading = (input: {
+const shouldKeepCalmColdBootLoading = (input: {
   hasLoadedOnce: boolean;
   retryable: boolean;
   autoFrameRetries: number;
@@ -69,7 +69,7 @@ export const shouldKeepCalmColdBootLoading = (input: {
   input.autoFrameRetries < 3 &&
   !appProcessCause(input.process);
 
-export const isPreviewAppReady = (input: {
+const isPreviewAppReady = (input: {
   app?: (Pick<AppPreview, "state" | "process"> & { ready?: boolean | undefined }) | undefined;
   attempt?: Partial<Pick<RuntimeAttempt, "appReadyAt">> | undefined;
   appChannel?: string | undefined;
@@ -80,7 +80,7 @@ export const isPreviewAppReady = (input: {
       input.attempt?.appReadyAt?.[input.appChannel ?? "app"],
   );
 
-export const shouldInstantReloadOnAppReady = (input: {
+const shouldInstantReloadOnAppReady = (input: {
   ready: boolean;
   previouslyReady: boolean | undefined;
   active: boolean;
@@ -246,11 +246,12 @@ export function AttachedRuntimeFrame(props: {
     props.onViewLogsInIDE ? () => props.onViewLogsInIDE?.(props.appChannel ?? "app") : undefined;
 
   const postToFrame = (message: Record<string, unknown>, attemptID = props.attemptID) => {
-    if (attemptID && attached)
-      frame?.contentWindow?.postMessage(
-        message,
-        appRuntimeOrigin(location.origin, attemptID, props.appChannel ?? "app"),
-      );
+    if (!attemptID || !attached) return;
+    const origin =
+      attemptID === props.attemptID
+        ? previewOrigin()
+        : appRuntimeOrigin(location.origin, attemptID, props.appChannel ?? "app");
+    if (origin) frame?.contentWindow?.postMessage(message, origin);
   };
   const notifyUse = (attemptID = props.active !== false ? props.attemptID : undefined) =>
     postToFrame({ type: "kabiro-runtime-use" }, attemptID);

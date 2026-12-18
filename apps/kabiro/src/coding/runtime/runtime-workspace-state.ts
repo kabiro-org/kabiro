@@ -82,11 +82,10 @@ export const runtimeStateLabel = (state: string | undefined) =>
 
 type PreviewStatusInput = {
   attempt?: Pick<RuntimeAttempt, "state" | "failure" | "computeWait"> | undefined;
-  app?: Pick<AppPreview, "label" | "port" | "process" | "state"> | undefined;
+  app?: Pick<AppPreview, "port" | "process" | "state"> | undefined;
   waited: number;
   phase: "loading" | "failed";
   unreachable?: boolean;
-  delayedAfter?: number;
 };
 type PreviewStatus = { headline: string; detail?: string; cause?: string };
 
@@ -153,7 +152,7 @@ export function previewStatus(input: PreviewStatusInput): PreviewStatus {
         : t("workspace.previewWaitingGeneric"),
       cause: processCause,
     };
-  if (input.waited >= (input.delayedAfter ?? 30_000))
+  if (input.waited >= 30_000)
     return {
       headline: app?.port
         ? t("workspace.previewDelayedPort", { port: app.port })

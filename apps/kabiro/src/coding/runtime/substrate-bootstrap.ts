@@ -122,12 +122,11 @@ const agentEndpoints = (
   attemptID: string,
   generation: number,
   binding: unknown,
-  withBrowser: boolean,
 ) => ({
   modelBaseURL: substrateKabiroURL(`/internal/model/${attemptID}/v1`, binding),
   modelToken: runtimeModelToken(secret, attemptID, generation),
   browserURL: substrateKabiroURL(`/internal/build-browser/${attemptID}`, binding),
-  browserToken: withBrowser ? runtimeBuildBrowserToken(secret, attemptID, generation) : "",
+  browserToken: runtimeBuildBrowserToken(secret, attemptID, generation),
 });
 
 async function loadLiveAttemptByActorIn(
@@ -219,7 +218,7 @@ async function workspaceAgentConfigIn(
     (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
   const reasoningEffort = admitted?.reasoningEffort ?? personal?.reasoningEffort;
   return runtimeAgentProcess({
-    ...agentEndpoints(secret, row.id, row.generation, config, true),
+    ...agentEndpoints(secret, row.id, row.generation, config),
     modelID,
     modelIDs: admitted || personal?.modelID ? [modelID] : modelEnvironment().models,
     provider: admitted?.provider ?? personal?.provider ?? "openai",

@@ -9,7 +9,7 @@ export const runtimeSourceCapability = (attemptID: string) =>
 export const validRuntimeSourceCapability = (attemptID: string, candidate: string) =>
   timingSafeEqualString(candidate, runtimeSourceCapability(attemptID));
 
-export type RuntimeForgeConfig = {
+type RuntimeForgeConfig = {
   apiURL: string;
   token: string;
   owner: string;

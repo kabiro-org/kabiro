@@ -181,12 +181,9 @@ export const substrateResources = z.strictObject({
 });
 export const substrateResourceReservation = (config: {
   resources?: z.infer<typeof substrateResources> | undefined;
-}) =>
-  config.resources
-    ? substrateResources.parse(config.resources)
-    : { cpuMilli: 1500, memoryMiB: 1024 };
+}) => (config.resources ? { ...config.resources } : { cpuMilli: 1500, memoryMiB: 1024 });
 
-export type ComputeSize = { cpuMilli: number; memoryMiB: number };
+type ComputeSize = { cpuMilli: number; memoryMiB: number };
 
 export const readComputeSize = (v: unknown): ComputeSize | null => {
   if (!v || typeof v !== "object") return null;

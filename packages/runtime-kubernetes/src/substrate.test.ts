@@ -12,11 +12,11 @@ import {
 } from "./substrate-project-template";
 
 describe("Substrate control, project template, and architecture", () => {
-  test("persistent bridge enforces minimal env and multiplexes RPCs over --serve", async () => {
+  test("persistent bridge enforces minimal env and multiplexes RPCs", async () => {
     let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
     let exitRes: ((code: number) => void) | undefined;
     const spy = spyOn(Bun, "spawn").mockImplementation((...args: unknown[]) => {
-      expect(args[0]).toEqual(["/owned/persistent-bridge", "--serve"]);
+      expect(args[0]).toEqual(["/owned/persistent-bridge"]);
       expect(Object.keys((args[1] as { env?: Record<string, string> }).env ?? {})).toEqual([
         "PATH",
       ]);

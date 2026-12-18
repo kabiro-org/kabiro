@@ -21,7 +21,7 @@ import {
 } from "./hub-frames";
 
 type WS = ServerWebSocket<RuntimeSocketData>;
-export type StreamHost = {
+type StreamHost = {
   readonly processEvents: RuntimeProcessEvents;
   connector(id: string, role: "parent" | "child"): WS | undefined;
   authority(id: string): ConnectorAuthority | undefined;

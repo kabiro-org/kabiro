@@ -1,5 +1,5 @@
 /** Shared pending-RPC tracker with per-entry timeout and bulk failure cleanup. */
-export type PendingRpcEntry<T, Meta = undefined> = {
+type PendingRpcEntry<T, Meta = undefined> = {
   meta: Meta;
   promise: Promise<T>;
   resolve(value: T): void;

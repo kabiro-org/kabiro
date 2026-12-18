@@ -15,7 +15,7 @@ import type { RuntimeAttemptView } from "./contracts";
 type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;
 type ForgeBinding = { apiURL: string; publicURL: string | undefined; owner: string };
-export type ProcessActionOptions = { waitForReady?: boolean; signal?: AbortSignal };
+type ProcessActionOptions = { waitForReady?: boolean; signal?: AbortSignal };
 
 export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: string) {
   async function readFile(

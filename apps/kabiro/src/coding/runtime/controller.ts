@@ -7,10 +7,9 @@ import {
   requireStoppedAgentInputsIn,
 } from "../../agents/agent/api";
 import { createAccessController, type createProjectAppPreviews } from "../../platform/access/api";
-import { projectAuthorityIn } from "../../platform/access/authority";
+import { projectAuthorityIn, requireSetupReady } from "../../platform/access/authority";
 import { hasActiveCodingTurnIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
-import { requireSetupReady } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { createChangeController } from "../change/api";
 import { changeSchema, changesResponseSchema } from "../change/contracts";
@@ -28,8 +27,7 @@ import {
 } from "./controller-views";
 import type { RuntimeHub } from "./hub";
 import { type IdlePreemptHandler, preemptIdleAttemptForCapacity } from "./idle";
-import { createSubstrateIsolated } from "./substrate-isolated";
-import { createSubstrateVerification } from "./substrate-isolated";
+import { createSubstrateIsolated, createSubstrateVerification } from "./substrate-isolated";
 import {
   configuredSubstrateInstallation,
   createSubstrateWorkspaces,
@@ -56,7 +54,7 @@ export const selectRuntimeOwner = <I, V, W>(
       ? owners.verification
       : owners.workspaces;
 
-export type RuntimeControllerOptions = {
+type RuntimeControllerOptions = {
   configuration?: SubstrateInstallationConfiguration;
   call?: SubstrateCall;
   provisionerCall?: SubstrateCall;

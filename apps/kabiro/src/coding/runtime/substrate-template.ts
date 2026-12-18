@@ -56,7 +56,7 @@ const actorIdentityVolume = (name: string) => ({
   },
 });
 
-export type SubstrateDynamicBootstrap = {
+type SubstrateDynamicBootstrap = {
   version: 2;
   projectId: string;
   controlUrl: string;

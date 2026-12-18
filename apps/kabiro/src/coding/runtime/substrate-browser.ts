@@ -19,7 +19,6 @@ import { admitComputeIn } from "../../platform/usage/compute";
 import { runBounded } from "../../shared/run-bounded";
 import { type RuntimeHub, RuntimeParentOperationError } from "./hub";
 import { type IdlePreemptHandler, resumeWithIdlePreemption } from "./idle";
-import { trackNativeOperation } from "./substrate-resources";
 import {
   cachedPersistentControl,
   resolveBrowserComputeSize,
@@ -33,6 +32,7 @@ import {
   maxComputeSize,
   type NativeActorDeleteTarget,
   readComputeSize,
+  trackNativeOperation,
 } from "./substrate-resources";
 import {
   buildAppChannels,
@@ -48,7 +48,7 @@ type BrowserAppSpec = {
   target: string;
   healthPath?: string | undefined;
 };
-export type BrowserExecutionScope = {
+type BrowserExecutionScope = {
   id: string;
   turnID: string;
   changeID: string | null;
@@ -85,14 +85,13 @@ type SavedIntent = {
 type LiveClient = Awaited<ReturnType<typeof connectSubstrateBrowser>>;
 
 const DEFAULT_SC = "/run/kabiro/substrate-control";
-const configuredBrowser = (e = process.env) =>
-  browserInstallation.parse({
-    image: e["KABIRO_BROWSER_TOOLS_IMAGE"],
-    routerURL: e["KABIRO_SUBSTRATE_ROUTER_URL"] ?? "wss://atenet-router.ate-system.svc",
-    caFile: e["KABIRO_SUBSTRATE_ROUTER_CA_FILE"] ?? `${DEFAULT_SC}/ca.pem`,
-    credentialFile:
-      e["KABIRO_SUBSTRATE_ROUTER_CREDENTIAL_FILE"] ?? `${DEFAULT_SC}/credential-bundle.pem`,
-  });
+const configuredBrowserInput = (e = process.env) => ({
+  image: e["KABIRO_BROWSER_TOOLS_IMAGE"],
+  routerURL: e["KABIRO_SUBSTRATE_ROUTER_URL"] ?? "wss://atenet-router.ate-system.svc",
+  caFile: e["KABIRO_SUBSTRATE_ROUTER_CA_FILE"] ?? `${DEFAULT_SC}/ca.pem`,
+  credentialFile:
+    e["KABIRO_SUBSTRATE_ROUTER_CREDENTIAL_FILE"] ?? `${DEFAULT_SC}/credential-bundle.pem`,
+});
 const str = (o: Record<string, unknown>, k: string) =>
   typeof o[k] === "string" ? (o[k] as string) : undefined;
 const wireScope = ({ id, turnID, agentSessionID, ownerID }: BrowserExecutionScope) => ({
@@ -254,10 +253,7 @@ export function createSubstrateBrowsers(
     preemptIdle?: IdlePreemptHandler;
   } = {},
 ) {
-  const connections = new Map<
-    string,
-    { scope: BrowserExecutionScope; actorUID: string; client: LiveClient }
-  >();
+  const connections = new Map<string, { scope: BrowserExecutionScope; client: LiveClient }>();
   const previewSessions = new Map<string, { sessionId: string; target: NativeActorDeleteTarget }>();
   const previewInFlight = new Map<
     string,
@@ -450,7 +446,7 @@ export function createSubstrateBrowsers(
   }
 
   async function createPreviewDesktop(attemptID: string, userID: string) {
-    const selected = browserInstallation.safeParse(options.browser ?? configuredBrowser());
+    const selected = browserInstallation.safeParse(options.browser ?? configuredBrowserInput());
     if (!selected.success) return undefined;
     const { parent, channelsReady } = await loadReadyParent(
       database.db,
@@ -546,7 +542,7 @@ export function createSubstrateBrowsers(
         });
         client = started.client;
         await patchState("preview", attemptID, sessionId, { state: "active" });
-        connections.set(sessionId, { scope, actorUID: started.actorUid, client });
+        connections.set(sessionId, { scope, client });
         previewSessions.set(attemptID, { sessionId, target });
         return { ok: true as const, sessionId };
       } catch (cause) {
@@ -604,7 +600,7 @@ export function createSubstrateBrowsers(
           const maxOom = maxComputeSize(
             prior.map(({ native: n }) => (n.oomCrashed ? readComputeSize(n) : null)),
           );
-          const selected = browserInstallation.parse(options.browser ?? configuredBrowser());
+          const selected = browserInstallation.parse(options.browser ?? configuredBrowserInput());
           const allocated = await resolveBrowserComputeSize(
             tx,
             a.projectID,
@@ -677,7 +673,6 @@ export function createSubstrateBrowsers(
           });
           connections.set(scope.id, {
             scope: { ...scope },
-            actorUID: started.actorUid,
             client: started.client,
           });
         } catch (cause) {

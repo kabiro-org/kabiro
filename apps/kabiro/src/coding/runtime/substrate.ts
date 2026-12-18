@@ -25,7 +25,6 @@ import {
   isResourceExhaustedError,
   resumeWithIdlePreemption,
 } from "./idle";
-import { trackNativeOperation } from "./substrate-resources";
 import {
   absentBoundNativeResource,
   bindStagingPromotionAttemptIn,
@@ -49,7 +48,7 @@ import {
   substrateWorkspaceRevisionIn,
   toRuntimeActorObservation,
 } from "./substrate-configuration";
-import { substrateResourceReservation } from "./substrate-resources";
+import { substrateResourceReservation, trackNativeOperation } from "./substrate-resources";
 import {
   type PreauthorizedSubstrateGrant,
   type StartAttemptHooks,
