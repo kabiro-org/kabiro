@@ -255,6 +255,14 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
         `distributed ownerToken/ownerExpiresAt lease machinery is forbidden in production code: ${file}`,
       );
     if (
+      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness)\b/.test(
+        clean,
+      )
+    )
+      violations.push(
+        `retired dual-mirror / Byzantine internal-mTLS / client-journal machinery is forbidden in production code: ${file}`,
+      );
+    if (
       ((file.startsWith("packages/forge/src/") ||
         file === "apps/kabiro/src/platform/secrets/openbao.ts") &&
         /from\s+["']zod["']/.test(clean)) ||
@@ -379,6 +387,8 @@ async function checkTestAndConfigAndDbBoundaries(violations: string[]) {
     }
     if (/\.setContent\s*\(|data:text\/html/.test(clean))
       violations.push(`synthetic HTML harness forbidden in test/integration/: ${file}`);
+    if (/\bsession_replication_role\b/.test(clean))
+      violations.push(`trigger-era session_replication_role hack forbidden in tests: ${file}`);
   }
   for (const entry of backendPlaywrightIntegrationFiles)
     if (!foundPlaywright.has(entry))
