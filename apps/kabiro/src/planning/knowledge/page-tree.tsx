@@ -224,15 +224,15 @@ export function KnowledgeTree(props: {
 
   function PageBranch(branch: { parentID: string | null; depth: number }) {
     return (
-      <For each={pageSiblings(props.pages, branch.parentID)}>
+      <For each={pageSiblings(props.pages, branch.parentID)} keyed={(page) => page.id}>
         {(page) => {
-          const hasChildren = () => props.pages.some((c) => c.parentId === page.id);
+          const hasChildren = () => props.pages.some((c) => c.parentId === page().id);
           return (
             <div class="wiki-branch">
               <section
-                aria-label={t("knowledge.wikiMovePageNamed", { title: page.title })}
-                class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedPageID === page.id ? " selected bg-accent text-ink" : ""}${rejected() === page.id ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}${dropTarget() === page.id ? ` ${DROP_POSITION_CLASSES[dropPosition()]}` : ""}`}
-                data-drop-position={dropTarget() === page.id ? dropPosition() : undefined}
+                aria-label={t("knowledge.wikiMovePageNamed", { title: page().title })}
+                class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedPageID === page().id ? " selected bg-accent text-ink" : ""}${rejected() === page().id ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}${dropTarget() === page().id ? ` ${DROP_POSITION_CLASSES[dropPosition()]}` : ""}`}
+                data-drop-position={dropTarget() === page().id ? dropPosition() : undefined}
                 style={{
                   "--tree-depth": branch.depth,
                   "padding-inline-start": `calc(${branch.depth} * var(--space-4))`,
@@ -241,7 +241,7 @@ export function KnowledgeTree(props: {
                 onDragStart={(e) => {
                   e.dataTransfer?.setData(
                     transferType,
-                    JSON.stringify({ projectID: props.projectID, pageID: page.id }),
+                    JSON.stringify({ projectID: props.projectID, pageID: page().id }),
                   );
                   if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
                 }}
@@ -253,26 +253,26 @@ export function KnowledgeTree(props: {
                   setDropPosition(
                     pageDropPosition(e.clientY, e.currentTarget.getBoundingClientRect()),
                   );
-                  setDropTarget(page.id);
+                  setDropTarget(page().id);
                 }}
                 onDragLeave={(e) => {
                   if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))
                     return;
-                  if (dropTarget() === page.id) setDropTarget("");
+                  if (dropTarget() === page().id) setDropTarget("");
                 }}
                 onDrop={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   const pageId = draggedPage(e);
-                  if (!pageId) return reject(page.id, t("knowledge.wikiOnlyProjectPages"));
-                  if (pageId === page.id) return setDropTarget("");
+                  if (!pageId) return reject(page().id, t("knowledge.wikiOnlyProjectPages"));
+                  if (pageId === page().id) return setDropTarget("");
                   const pos = pageDropPosition(e.clientY, e.currentTarget.getBoundingClientRect());
                   if (pos === "inside")
                     setExpandedState((cur) => ({
                       ...cur,
-                      keys: new Set([...cur.keys, page.id]),
+                      keys: new Set([...cur.keys, page().id]),
                     }));
-                  void move(computePageDropMove(pageId, page, props.pages, pos));
+                  void move(computePageDropMove(pageId, page(), props.pages, pos));
                 }}
               >
                 <Show
@@ -284,9 +284,9 @@ export function KnowledgeTree(props: {
                   <button
                     type="button"
                     class={`tree-toggle ${TREE_BUTTON_COMMON} ${TREE_EXPAND_SVG} h-[var(--window-control-size)] min-h-0 w-6 flex-none justify-center p-0 text-ink-muted pointer-coarse:min-w-11`}
-                    aria-label={t("knowledge.wikiToggleChildren", { title: page.title })}
-                    aria-expanded={isExpanded(page.id) ? "true" : "false"}
-                    onClick={() => toggle(page.id)}
+                    aria-label={t("knowledge.wikiToggleChildren", { title: page().title })}
+                    aria-expanded={isExpanded(page().id) ? "true" : "false"}
+                    onClick={() => toggle(page().id)}
                   >
                     <Icon name="chevron" />
                   </button>
@@ -294,16 +294,16 @@ export function KnowledgeTree(props: {
                 <button
                   type="button"
                   class={`tree-page ${TREE_BUTTON_COMMON} w-full flex-1 py-1.5 ps-1 pe-2 text-ink-muted`}
-                  aria-current={props.selectedPageID === page.id ? "page" : undefined}
-                  aria-label={page.title}
-                  onClick={() => props.onSelectPage(page.id)}
+                  aria-current={props.selectedPageID === page().id ? "page" : undefined}
+                  aria-label={page().title}
+                  onClick={() => props.onSelectPage(page().id)}
                 >
-                  <Icon name={page.icon} />
-                  <span>{page.title}</span>
+                  <Icon name={page().icon} />
+                  <span>{page().title}</span>
                 </button>
               </section>
-              <Show when={hasChildren() && isExpanded(page.id)}>
-                <PageBranch parentID={page.id} depth={branch.depth + 1} />
+              <Show when={hasChildren() && isExpanded(page().id)}>
+                <PageBranch parentID={page().id} depth={branch.depth + 1} />
               </Show>
             </div>
           );
@@ -315,7 +315,10 @@ export function KnowledgeTree(props: {
   function SourceBranch(branch: { folder: Folder; depth: number }) {
     return (
       <>
-        <For each={[...branch.folder.folders].sort((a, b) => a.name.localeCompare(b.name))}>
+        <For
+          each={[...branch.folder.folders].sort((a, b) => a.name.localeCompare(b.name))}
+          keyed={(folder) => folder.path}
+        >
           {(folder) => (
             <div>
               <button
@@ -325,23 +328,23 @@ export function KnowledgeTree(props: {
                   "--tree-depth": branch.depth,
                   "padding-inline-start": `calc(var(--space-2) + ${branch.depth} * var(--space-4))`,
                 }}
-                aria-expanded={isExpanded(`source:${folder.path}`) ? "true" : "false"}
-                onClick={() => toggle(`source:${folder.path}`)}
+                aria-expanded={isExpanded(`source:${folder().path}`) ? "true" : "false"}
+                onClick={() => toggle(`source:${folder().path}`)}
               >
                 <Icon name="chevron" />
-                <span>{folder.name}</span>
+                <span>{folder().name}</span>
               </button>
-              <Show when={isExpanded(`source:${folder.path}`)}>
-                <SourceBranch folder={folder} depth={branch.depth + 1} />
+              <Show when={isExpanded(`source:${folder().path}`)}>
+                <SourceBranch folder={folder()} depth={branch.depth + 1} />
               </Show>
             </div>
           )}
         </For>
-        <For each={branch.folder.documents}>
+        <For each={branch.folder.documents} keyed={(doc) => doc.path}>
           {(doc) => (
             <section
-              aria-label={t("knowledge.wikiSourcePath", { path: doc.path })}
-              class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedDocumentPath === doc.path ? " selected bg-accent text-ink" : ""}${rejected() === doc.path ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}`}
+              aria-label={t("knowledge.wikiSourcePath", { path: doc().path })}
+              class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedDocumentPath === doc().path ? " selected bg-accent text-ink" : ""}${rejected() === doc().path ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}`}
               style={{
                 "--tree-depth": branch.depth,
                 "padding-inline-start": `calc(${branch.depth} * var(--space-4))`,
@@ -349,24 +352,24 @@ export function KnowledgeTree(props: {
               draggable="true"
               onDragStart={(e) => {
                 e.preventDefault();
-                reject(doc.path);
+                reject(doc().path);
               }}
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
-                reject(doc.path);
+                reject(doc().path);
               }}
             >
               <span class="tree-toggle-placeholder h-[var(--window-control-size)] w-6 flex-none p-0" />
               <button
                 type="button"
                 class={`tree-page ${TREE_BUTTON_COMMON} w-full flex-1 py-1.5 ps-1 pe-2 text-ink-muted`}
-                aria-current={props.selectedDocumentPath === doc.path ? "page" : undefined}
-                aria-label={doc.path}
-                onClick={() => props.onOpenDocument(doc.path)}
+                aria-current={props.selectedDocumentPath === doc().path ? "page" : undefined}
+                aria-label={doc().path}
+                onClick={() => props.onOpenDocument(doc().path)}
               >
                 <Icon name="code" />
-                <span>{doc.title}</span>
+                <span>{doc().title}</span>
               </button>
             </section>
           )}

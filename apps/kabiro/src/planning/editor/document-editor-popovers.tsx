@@ -493,13 +493,15 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
       aria-label={props.ariaLabel}
       onMouseDown={(e) => e.preventDefault()}
     >
-      <For each={props.items}>
+      <For each={props.items} keyed={(item) => item.id}>
         {(item, index) => {
-          const sectionKey = () =>
-            item.section !== undefined &&
-            (index() === 0 || props.items[index() - 1]?.section !== item.section)
-              ? SLASH_SECTION_KEYS[item.section]
+          const sectionKey = () => {
+            const cur = item();
+            return cur.section !== undefined &&
+              (index() === 0 || props.items[index() - 1]?.section !== cur.section)
+              ? SLASH_SECTION_KEYS[cur.section]
               : undefined;
+          };
           return (
             <>
               <Show when={sectionKey()}>
@@ -517,18 +519,18 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
                 data-slash-index={index()}
                 class={`${COMMAND_MENU_ITEM_CLASS}${props.activeIndex === index() ? " active bg-accent text-river-deep" : ""}`}
                 onPointerDown={(e) => e.preventDefault()}
-                onClick={() => props.onSelect(item)}
+                onClick={() => props.onSelect(item())}
               >
                 <span
                   class={`slash-menu-icon inline-grid size-[26px] flex-none place-items-center rounded-xs border border-line-subtle bg-metadata text-ink-muted [&>svg]:size-3.5 ${props.activeIndex === index() ? "border-line-accent bg-document text-river-deep" : ""}`}
                   aria-hidden="true"
                 >
-                  <SlashBlockGlyph id={item.id} />
+                  <SlashBlockGlyph id={item().id} />
                 </span>
                 <span class="slash-menu-label min-w-0 flex-1 truncate font-medium">
-                  {item.label}
+                  {item().label}
                 </span>
-                <Show when={item.command}>
+                <Show when={item().command}>
                   {(cmd) => (
                     <span
                       class="slash-command-hint flex-none rounded-xs bg-metadata px-1.5 py-0.5 font-mono text-[11px] font-normal leading-none text-ink-faint"

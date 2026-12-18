@@ -134,11 +134,11 @@ function ReleasePublishPanel(props: {
                         {" · "}
                         {t("settingsOps.releaseArtifactChart")} <code>{contract().chart}</code>
                       </Show>
-                      <For each={contract().files}>
+                      <For each={contract().files} keyed={(f) => `${f.name}:${f.filename}`}>
                         {(file) => (
                           <>
                             {" · "}
-                            {t("common.file")} <code>{file.filename}</code>
+                            {t("common.file")} <code>{file().filename}</code>
                           </>
                         )}
                       </For>

@@ -110,28 +110,30 @@ function TechnicalDesignReadView(props: { revision: TechnicalDesignRevision }) {
       </For>
       <For
         each={LIST_FIELDS.map(([key, labelKey]) => ({
+          key,
           label: t(labelKey),
           values: props.revision.content[key],
         })).filter((g) => g.values.length)}
+        keyed={(group) => group.key}
       >
         {(group) => (
           <div class={`${DESIGN_CARD_CLASS} ticket-design-list`}>
             <div class="specification-block-heading flex items-center justify-between gap-2">
-              <h3>{group.label}</h3>
+              <h3>{group().label}</h3>
               <span
                 class="specification-block-count inline-flex min-w-5 items-center justify-center rounded-pill bg-code px-1.5 py-0.5 font-mono text-xs font-medium leading-[1.2] tabular-nums text-ink-muted"
                 aria-hidden="true"
               >
-                {group.values.length}
+                {group().values.length}
               </span>
             </div>
             <ul class="m-0 ps-5 [&>li+li]:mt-1.5">
-              <For each={group.values}>
+              <For each={group().values}>
                 {(value) => (
                   <li>
                     <TechnicalProse
                       value={value}
-                      label={group.label}
+                      label={group().label}
                       citations={props.revision.citations}
                       onCitation={revealSources}
                     />

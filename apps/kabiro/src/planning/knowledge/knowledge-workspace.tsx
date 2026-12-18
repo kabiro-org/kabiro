@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
@@ -7,7 +7,7 @@ import {
   WorkspaceNavigationToggle,
 } from "../../app/ui/workspace-navigation";
 import { plainErrorMessage } from "../../shared/command-error";
-import { createDocumentSaveStatus, removeLocalDraft } from "../document-draft";
+import { createDocumentAutosave, removeLocalDraft } from "../document-draft";
 import { writeLocalDraft } from "../local-draft";
 import type {
   KnowledgeGeneration,
@@ -73,19 +73,68 @@ export function KnowledgeWorkspace(props: {
     `${props.userID}:${props.projectID}:${props.openDocument ? `document:${props.openDocument.path}` : `page:${props.selectedPage?.id ?? "none"}`}`;
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [draft, setDraft] = createSignal<KnowledgeDraft>();
-  const saveStatus = createDocumentSaveStatus({ delayMs: 750, onAutosave: () => save() });
-  const saveState = (): "idle" | "saving" | "saved" | "failed" => {
-    const p = saveStatus.phase();
-    return p === "saving" || p === "saved" || p === "failed" ? p : "idle";
-  };
-  const saveError = saveStatus.error;
   const [linkNotice, setLinkNotice] = createSignal("");
   let workspace: HTMLDivElement | undefined;
   let navigationRoot: HTMLDivElement | undefined;
   let sidebar: HTMLElement | undefined;
   let draftKey: string | undefined;
-  const submissions = new Map<string, KnowledgeSubmission>();
-  const autosave = saveStatus.timer;
+
+  const canSaveDraft = (current: KnowledgeDraft | undefined) =>
+    Boolean(
+      current &&
+        !props.openDocument &&
+        !current.conflict &&
+        draftDirty(current) &&
+        current.title.trim() &&
+        current.body.trim(),
+    );
+
+  const autosave = createDocumentAutosave<KnowledgeSubmission, KnowledgeSave>({
+    delayMs: 750,
+    activeKey: () => draftKey,
+    canSchedule: () => canSaveDraft(untrack(draft)) && untrack(saveState) !== "failed",
+    onDispose: () => retainDraft(),
+    prepare: () => {
+      const submitted = untrack(draft);
+      if (!submitted || !canSaveDraft(submitted)) return undefined;
+      return {
+        kind: "save",
+        draft: submitted,
+        target: {
+          id: submitted.base.id,
+          version: submitted.base.version + 1,
+          title: submitted.title,
+          body: submitted.body,
+        },
+      };
+    },
+    persist: (submission) =>
+      props.onSavePage(
+        submission.draft.base.id,
+        submission.draft.base.version,
+        submission.draft.title,
+        submission.draft.body,
+      ),
+    onSaved: (saved, submission, { key }) => {
+      settleDraft(key, submission, saved);
+      return true;
+    },
+    onError: (cause, _submission, { isActive }) => {
+      if (!isActive) return;
+      autosave.markFailed(
+        cause instanceof Error ? plainErrorMessage(cause.message) : t("knowledge.wikiSaveFailed"),
+      );
+      const snap = readyPageSnapshot(props.selectedPage);
+      const cur = draft();
+      if (snap && cur) setDraft(reconcileDraft(cur, snap));
+      retainDraft();
+    },
+  });
+  const saveState = (): "idle" | "saving" | "saved" | "failed" => {
+    const p = autosave.phase();
+    return p === "saving" || p === "saved" || p === "failed" ? p : "idle";
+  };
+  const saveError = autosave.error;
   const navigation = createWorkspaceNavigation({
     root: () => navigationRoot,
     panel: () => sidebar,
@@ -120,7 +169,7 @@ export function KnowledgeWorkspace(props: {
     if (current && draftDirty(current)) {
       draftStore.set(key, current);
       writeLocalDraft(`wiki-draft:${key}`, current, () => {
-        if (draftKey === key) saveStatus.setError(t("knowledge.wikiStorageUnavailable"));
+        if (draftKey === key) autosave.setError(t("knowledge.wikiStorageUnavailable"));
       });
     } else {
       draftStore.delete(key);
@@ -128,11 +177,6 @@ export function KnowledgeWorkspace(props: {
     }
   }
   const retainDraft = (current = untrack(draft)) => draftKey && storeDraft(draftKey, current);
-
-  onCleanup(() => {
-    autosave.cancel();
-    retainDraft();
-  });
 
   function hydrateDraft(key: string, incoming: ReturnType<typeof readyPageSnapshot>) {
     const retained = draftStore.get(key) ?? readDraft(key);
@@ -144,7 +188,7 @@ export function KnowledgeWorkspace(props: {
     setDraft(next);
     if (!next || !persist) return;
     retainDraft(next);
-    if (untrack(saveState) !== "failed") scheduleSave(next);
+    if (untrack(saveState) !== "failed") autosave.schedule();
   }
 
   createChangeEffect(
@@ -157,7 +201,7 @@ export function KnowledgeWorkspace(props: {
         autosave.cancel();
         retainDraft();
         draftKey = key;
-        saveStatus.reset(submissions.get(key)?.kind === "save" ? "saving" : "idle");
+        autosave.reset(autosave.inFlight(key)?.kind === "save" ? "saving" : "idle");
         applyDraft(hydrateDraft(key, incoming));
         setLinkNotice("");
         return;
@@ -166,7 +210,7 @@ export function KnowledgeWorkspace(props: {
       const current = untrack(draft);
       if (!current) return applyDraft(hydrateDraft(key, incoming));
       if (current.base.id !== incoming.id) return;
-      const submitted = submissions.get(key);
+      const submitted = autosave.inFlight(key);
       const ownWrite =
         submitted &&
         incoming.version === submitted.target.version &&
@@ -179,19 +223,6 @@ export function KnowledgeWorkspace(props: {
     },
   );
 
-  function scheduleSave(current = untrack(draft)) {
-    autosave.cancel();
-    if (
-      !current ||
-      current.conflict ||
-      !draftDirty(current) ||
-      !current.title.trim() ||
-      !current.body.trim()
-    )
-      return;
-    autosave.schedule();
-  }
-
   function settleDraft(key: string, submission: KnowledgeSubmission, saved: KnowledgeSave) {
     const current = draftKey === key ? draft() : draftStore.get(key);
     if (!current) return;
@@ -203,65 +234,10 @@ export function KnowledgeWorkspace(props: {
     });
     if (draftKey === key) {
       applyDraft(acknowledged);
-      if (current.base.version > saved.version) saveStatus.markIdle();
-      else saveStatus.markSaved();
+      if (current.base.version > saved.version) autosave.markIdle();
+      else autosave.markSaved();
     }
     storeDraft(key, acknowledged);
-  }
-
-  async function save() {
-    const key = draftKey;
-    const submitted = draft();
-    if (
-      !key ||
-      !submitted ||
-      props.openDocument ||
-      submitted.conflict ||
-      !draftDirty(submitted) ||
-      !submitted.title.trim() ||
-      !submitted.body.trim() ||
-      submissions.has(key)
-    )
-      return;
-    const submission: KnowledgeSubmission = {
-      kind: "save",
-      draft: submitted,
-      target: {
-        id: submitted.base.id,
-        version: submitted.base.version + 1,
-        title: submitted.title,
-        body: submitted.body,
-      },
-    };
-    submissions.set(key, submission);
-    saveStatus.markSaving(true);
-    let failed = false;
-    try {
-      settleDraft(
-        key,
-        submission,
-        await props.onSavePage(
-          submitted.base.id,
-          submitted.base.version,
-          submitted.title,
-          submitted.body,
-        ),
-      );
-    } catch (cause) {
-      failed = true;
-      if (draftKey === key) {
-        saveStatus.markFailed(
-          cause instanceof Error ? plainErrorMessage(cause.message) : t("knowledge.wikiSaveFailed"),
-        );
-        const snap = readyPageSnapshot(props.selectedPage);
-        const cur = draft();
-        if (snap && cur) setDraft(reconcileDraft(cur, snap));
-        retainDraft();
-      }
-    } finally {
-      submissions.delete(key);
-      if (draftKey === key && !failed) scheduleSave();
-    }
   }
 
   function navigateWiki(href: string) {
@@ -386,16 +362,16 @@ export function KnowledgeWorkspace(props: {
               saveError={saveError()}
               leading={navigationTitle()}
               onChangeDraft={(field, value) => {
-                if (untrack(saveState) === "failed") saveStatus.markIdle();
+                if (untrack(saveState) === "failed") autosave.markIdle();
                 const cur = untrack(draft);
                 if (cur) applyDraft({ ...cur, [field]: value });
               }}
-              onSave={() => void save()}
+              onSave={() => void autosave.save()}
               onKeepDraft={() => {
                 const snap = readyPageSnapshot(props.selectedPage);
                 const cur = draft();
                 if (!snap || !cur) return;
-                saveStatus.markIdle();
+                autosave.markIdle();
                 applyDraft({ ...cur, base: snap, conflict: false });
               }}
               onUseSavedPage={() => {

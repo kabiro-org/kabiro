@@ -257,15 +257,19 @@ export function WorkspaceDocument(props: {
                         <Show when={sources()}>
                           {(items) => (
                             <>
-                              <For each={items()}>
+                              <For each={items()} keyed={(c) => `${c.commitSha}:${c.path}`}>
                                 {(c) => (
                                   <a
                                     class="text-river-deep underline-offset-[0.16em] [overflow-wrap:anywhere] pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center"
-                                    href={repositoryLink(props.repositoryURL, c.commitSha, c.path)}
+                                    href={repositoryLink(
+                                      props.repositoryURL,
+                                      c().commitSha,
+                                      c().path,
+                                    )}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                   >
-                                    {c.path}
+                                    {c().path}
                                   </a>
                                 )}
                               </For>

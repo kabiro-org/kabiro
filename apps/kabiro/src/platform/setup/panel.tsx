@@ -142,16 +142,17 @@ export function ProjectSetupPanel(props: {
                     detail: t("settingsCore.setupKindImportDetail"),
                   },
                 ]}
+                keyed={(choice) => choice.kind}
               >
                 {(choice) => (
                   <button
                     type="button"
                     class="grid gap-2 text-left p-3 border border-line-default rounded-sm bg-input text-ink aria-pressed:border-river-deep aria-pressed:bg-accent"
-                    aria-pressed={fields().kind === choice.kind ? "true" : "false"}
-                    onClick={() => update({ kind: choice.kind })}
+                    aria-pressed={fields().kind === choice().kind ? "true" : "false"}
+                    onClick={() => update({ kind: choice().kind })}
                   >
-                    <strong>{choice.label}</strong>
-                    <span class="text-xs text-ink-muted">{choice.detail}</span>
+                    <strong>{choice().label}</strong>
+                    <span class="text-xs text-ink-muted">{choice().detail}</span>
                   </button>
                 )}
               </For>
