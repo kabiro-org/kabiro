@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   agentTurnInvalidationEvents,
@@ -68,17 +68,30 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
     async persist(changeID: string, origin: StopOrigin = "user") {
       await database.db.transaction(async (tx) => {
         const stoppedCoding = await settleActiveTurns(tx, changeID, origin);
+        if (stoppedCoding) {
+          await tx
+            .update(changeTable)
+            .set({ submittedCommitSha: null })
+            .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.submittedCommitSha)));
+        }
         const [updated] = await tx
           .update(changeTable)
           .set({
             sessionState: "stopped",
             sessionUpdatedAt: query`now()`,
-            ...(stoppedCoding ? { submittedCommitSha: null } : {}),
+            submittedCommitSha: query`CASE
+              WHEN ${stoppedCoding} THEN NULL
+              WHEN ${changeTable.sessionState} = 'waiting'
+                AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn wt
+                  WHERE wt.id = ${changeTable.sessionActiveTurnId}
+                    AND wt.meta->>'emptyCommitSummary' IS NOT NULL) THEN NULL
+              ELSE ${changeTable.submittedCommitSha}
+            END`,
             meta: query`${changeTable.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text, 'sessionLastError', NULL::text)`,
           })
-          .where(and(eq(changeTable.id, changeID), query`${changeTable.sessionState} IS NOT NULL`))
+          .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.sessionState)))
           .returning({ id: changeTable.id });
-        if (updated) await notifyChangeById(tx, changeID);
+        if (updated || stoppedCoding) await notifyChangeById(tx, changeID);
       });
     },
 
@@ -99,7 +112,14 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
         .where(eq(changeTable.id, changeID));
 
       if (current?.sessionState !== "stopped") return;
-      await settleActiveTurns(database.db, changeID);
+      const stoppedCoding = await settleActiveTurns(database.db, changeID);
+      if (stoppedCoding) {
+        await database.db
+          .update(changeTable)
+          .set({ submittedCommitSha: null })
+          .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.submittedCommitSha)));
+        await notifyChangeById(database.db, changeID);
+      }
       if (
         current.sessionID &&
         current.runtimeState === "ready" &&

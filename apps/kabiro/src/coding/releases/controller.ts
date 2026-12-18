@@ -119,7 +119,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           failure: next.failure ?? null,
           attemptState: query`CASE WHEN ${projectRelease.attemptId} = ${row.attemptID} THEN ${next.state} ELSE ${projectRelease.attemptState} END`,
           attemptUpdatedAt: query`CASE WHEN ${projectRelease.attemptId} = ${row.attemptID} THEN ${now} ELSE ${projectRelease.attemptUpdatedAt} END`,
-          ...attemptPatch,
         })
         .where(and(eq(projectRelease.id, row.id), ne(projectRelease.state, "published")));
     } else {

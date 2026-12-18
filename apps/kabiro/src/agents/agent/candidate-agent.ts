@@ -161,6 +161,7 @@ export function createAgentCandidates(
           .set({
             failure: detail,
             sessionState: "failed",
+            submittedCommitSha: null,
             meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${detail}::text)`,
             sessionUpdatedAt: query`now()`,
           })

@@ -382,6 +382,8 @@ export function createAgentViews(deps: AgentViewsDeps) {
     };
   }
 
+  const runBeforeSessionRead = () => deps.onBeforeSessionRead?.();
+
   async function loadView(
     changeID: string,
     turnID?: string,
@@ -450,7 +452,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
           ]
         : [],
     );
-    await deps.onBeforeSessionRead?.();
+    await runBeforeSessionRead();
     const [session, [emptyCommit]] = await Promise.all([
       readAgentRow(database, changeID),
       turn?.state === "completed"

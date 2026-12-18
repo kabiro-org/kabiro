@@ -275,8 +275,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     const sessionFilter = flags
       ? inArray(changeTable.sessionState, ["starting", "working"])
       : ne(changeTable.sessionState, "stopped");
-    const markFailedIn = (sql: Parameters<typeof markSessionFailedIn>[0]) =>
-      markSessionFailedIn(
+    const isReviewTurn = owned.authority.mode === "build" && Boolean(owned.authority.review);
+    const markFailedIn = async (sql: Parameters<typeof markSessionFailedIn>[0]) => {
+      if (!isReviewTurn) {
+        await sql
+          .update(changeTable)
+          .set({ submittedCommitSha: null })
+          .where(eq(changeTable.id, changeID));
+      }
+      await markSessionFailedIn(
         sql,
         changeID,
         summary,
@@ -285,8 +292,9 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           eq(changeTable.sessionActiveTurnId, turnID),
           sessionFilter,
         ),
-        true,
+        !isReviewTurn,
       );
+    };
     const changed =
       !flags || flags.dispatched
         ? await turns.settle(turnID, "failed", summary, undefined, markFailedIn)

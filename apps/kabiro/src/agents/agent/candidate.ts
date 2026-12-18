@@ -50,6 +50,12 @@ export function submittedCandidate<T>(tag?: (strings: TemplateStringsArray) => T
     change.head_sha IS NOT NULL
     AND change.submitted_commit_sha = change.head_sha
     AND change.failure IS NULL
+    AND (
+      change.session_state IS DISTINCT FROM 'waiting'
+      OR EXISTS(SELECT 1 FROM kabiro.agent_turn wt
+        WHERE wt.id=change.session_active_turn_id
+          AND wt.meta->>'emptyCommitSummary' IS NOT NULL)
+    )
     AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE change_id=change.id
       AND state IN ('pending','dispatching','running'))
   )`;
