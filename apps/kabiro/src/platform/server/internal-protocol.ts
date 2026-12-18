@@ -1,6 +1,5 @@
 import { authorizeRuntimeSourceIn } from "../../coding/runtime/api";
 import {
-  runtimeSourcePath,
   serveRuntimeRepository,
   validRuntimeSourceCapability,
 } from "../../coding/runtime/git-http";
@@ -86,7 +85,7 @@ export function createInternalProtocol(services: InternalServices) {
         return repoUrl
           ? serveRuntimeRepository(
               req,
-              repoUrl.startsWith("file://") ? `file://${runtimeSourcePath(id)}` : repoUrl,
+              repoUrl,
               `/internal/runtime-source/${id}/${cap}`,
               forgeConfig ? { forgeConfig } : undefined,
             )

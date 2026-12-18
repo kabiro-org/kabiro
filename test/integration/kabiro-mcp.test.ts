@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -21,10 +21,6 @@ import {
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import {
-  removeRuntimeRepository,
-  runtimeSourcePath,
-} from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
@@ -63,7 +59,6 @@ import {
   withOwnedResource,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { eventually } from "../fixtures/kabiro-process";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import {
   createMockSubstrateStore,
@@ -137,7 +132,6 @@ async function externalMcpFixture(kind: "personal" | "ticket" = "personal") {
     for (const c of clients) await c.close();
     await server?.stop(true);
     await workspaceSources.close();
-    await removeRuntimeRepository(f.attemptID);
     await f.dispose();
     await rm(dir, { recursive: true, force: true });
   };
@@ -490,12 +484,6 @@ test(
           "workspace",
           { action: "start", projectID: f.projectID, requestID: uid() },
           "unavailable",
-        );
-        await eventually(
-          () => readFile(join(runtimeSourcePath(f.attemptID), ".git/HEAD"), "utf8").catch(() => ""),
-          (head) => /^[0-9a-f]{40}\s*$/.test(head),
-          "Failed attempt checkout did not settle",
-          5_000,
         );
         await callOk(f.client, "workspace", { action: "open", projectID: f.projectID });
         const reqID = uid();

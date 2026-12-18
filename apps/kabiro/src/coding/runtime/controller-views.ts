@@ -8,7 +8,6 @@ import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "#forge/repo
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { waitForRuntimeCondition } from "./demand";
-import { readRepositoryFileAtRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import type { SubstrateActorObservation } from "./substrate-configuration";
 import type { RuntimeAttemptView } from "./contracts";
@@ -25,21 +24,6 @@ export function createProjectRepositoryReader(forge: ForgeClient, forgeOwner: st
     path: string,
   ): Promise<string | null> {
     try {
-      if (repositoryURL.startsWith("file://")) {
-        if (!/^[0-9a-f]{40,64}$/.test(revision)) throw new Error("Project revision is invalid");
-        const repoPath = decodeURIComponent(new URL(repositoryURL).pathname);
-        const tree = Bun.spawn(["git", "-C", repoPath, "ls-tree", "-z", revision, "--", path], {
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        const [entries, stderr, code] = await Promise.all([
-          new Response(tree.stdout).text(),
-          new Response(tree.stderr).text(),
-          tree.exited,
-        ]);
-        if (code !== 0) throw new Error(stderr.trim() || "Project revision is unavailable");
-        return entries ? await readRepositoryFileAtRevision(repositoryURL, revision, path) : null;
-      }
       const repository = forgeRepositoryFromURL(
         repositoryURL,
         () => new SystemContractError("Project repository URL is invalid"),

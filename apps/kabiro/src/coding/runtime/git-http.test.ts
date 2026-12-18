@@ -1,23 +1,15 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   forgeBinding,
   forgeRepositoryBindingMatrix,
   useForgeBindingEnvironment,
 } from "../../../../../test/fixtures/forge-repository-binding";
 import {
-  prepareRuntimeRepository,
   resolveRepositoryRevision,
   runtimeSourceCapability,
   serveRuntimeRepository,
   validRuntimeSourceCapability,
 } from "./git-http";
-
-const repositories: string[] = [];
-afterEach(async () => {
-  await Promise.all(repositories.splice(0).map((p) => rm(p, { recursive: true, force: true })));
-});
 
 async function withEnv(values: Record<string, string | undefined>, fn: () => Promise<void>) {
   const previous = Object.fromEntries(Object.keys(values).map((k) => [k, process.env[k]]));
@@ -35,19 +27,8 @@ async function withEnv(values: Record<string, string | undefined>, fn: () => Pro
   }
 }
 
-async function git(repo: string, ...args: string[]) {
-  const proc = Bun.spawn(["git", "-C", repo, ...args], { stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  if (code !== 0) throw new Error(err);
-  return out.trim();
-}
-
 describe("runtime Git HTTP and repository bindings", () => {
-  test("rejects malformed bindings before native calls and streams authenticated Forge reads", async () => {
+  test("rejects malformed bindings and file:// URLs before native calls and streams authenticated Forge reads", async () => {
     const requests: string[] = [];
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -76,21 +57,15 @@ describe("runtime Git HTTP and repository bindings", () => {
       for (const { url, repository } of accepted) {
         expect(await resolveRepositoryRevision(url, "main")).toBe("a".repeat(40));
         expect(await (await serveRuntimeRepository(req, url, "/source")).text()).toBe("owned-git");
-        expect(await prepareRuntimeRepository("owned-binding-attempt", url, "a".repeat(40))).toBe(
-          url,
-        );
         expect(requests.slice(-2)).toEqual([
           `/api/v1/repos/owned/${repository.name}/branches/main`,
           `/owned/${repository.name}.git/info/refs`,
         ]);
       }
       const before = requests.length;
-      for (const url of malformed.filter((u) => !u.startsWith("file://"))) {
+      for (const url of malformed) {
         await expect(resolveRepositoryRevision(url, "main")).rejects.toThrow();
         await expect(serveRuntimeRepository(req, url, "/source")).rejects.toThrow();
-        await expect(
-          prepareRuntimeRepository("owned-binding-attempt", url, "a".repeat(40)),
-        ).rejects.toThrow();
         expect(requests).toHaveLength(before);
         expect(spawn).not.toHaveBeenCalled();
       }
@@ -153,7 +128,6 @@ describe("runtime Git HTTP and repository bindings", () => {
             "/owned/source.git/info/refs",
           ]);
 
-          // Rejects writes and foreign URLs.
           expect(
             (
               await serveRuntimeRepository(
@@ -179,7 +153,6 @@ describe("runtime Git HTTP and repository bindings", () => {
           ).rejects.toThrow("outside the configured forge");
           expect(requests).toHaveLength(2);
 
-          // Preserves gzip & git-protocol on upload-pack.
           await serveRuntimeRepository(
             new Request("https://kabiro.test/source/git-upload-pack", {
               method: "POST",
@@ -198,7 +171,6 @@ describe("runtime Git HTTP and repository bindings", () => {
         },
       );
 
-      // Injected forgeConfig works with no KABIRO_FORGEJO_* env vars.
       await withEnv(
         {
           KABIRO_FORGEJO_API_URL: undefined,
@@ -215,9 +187,6 @@ describe("runtime Git HTTP and repository bindings", () => {
           };
           const url = "https://git.injected.invalid/owned/source.git";
           expect(await resolveRepositoryRevision(url, "main", forgeConfig)).toBe("a".repeat(40));
-          expect(
-            await prepareRuntimeRepository("injected-attempt", url, "a".repeat(40), forgeConfig),
-          ).toBe(url);
           const res = await serveRuntimeRepository(
             new Request("https://kabiro.test/source/info/refs?service=git-upload-pack"),
             url,
@@ -232,34 +201,10 @@ describe("runtime Git HTTP and repository bindings", () => {
     }
   });
 
-  test("attempt-bound source capability and file:// branch revision resolution", async () => {
+  test("attempt-bound source capability", () => {
     const cap = runtimeSourceCapability("attempt-one");
     expect(validRuntimeSourceCapability("attempt-one", cap)).toBe(true);
     expect(validRuntimeSourceCapability("attempt-two", cap)).toBe(false);
     expect(validRuntimeSourceCapability("attempt-one", "0".repeat(64))).toBe(false);
-
-    const repo = resolve(`/tmp/kabiro-git-http-${crypto.randomUUID()}`);
-    repositories.push(repo);
-    await mkdir(repo);
-    await git(repo, "init", "--initial-branch=main");
-    const commit = async (content: string, msg: string) => {
-      await writeFile(resolve(repo, "fixture.txt"), content);
-      await git(repo, "add", ".");
-      await git(
-        repo,
-        "-c",
-        "user.name=Kabiro",
-        "-c",
-        "user.email=kabiro@example.invalid",
-        "commit",
-        "-m",
-        msg,
-      );
-    };
-    await commit("one\n", "one");
-    const first = await resolveRepositoryRevision(`file://${repo}`, "main");
-    expect(first).toBe(await git(repo, "rev-parse", "HEAD"));
-    await commit("two\n", "two");
-    expect(await resolveRepositoryRevision(`file://${repo}`, "main")).not.toBe(first);
   });
 });

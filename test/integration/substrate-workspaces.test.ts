@@ -9,7 +9,6 @@ import {
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
-import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
 import { baseTagName } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
 import { substrateBootstrapCA } from "../../apps/kabiro/src/coding/runtime/substrate-template";
@@ -86,7 +85,6 @@ async function withRepoWorkspace<T>(
         } finally {
           for (const id of tracked) {
             f.hub.revoke(id);
-            await removeRuntimeRepository(id);
           }
         }
       },

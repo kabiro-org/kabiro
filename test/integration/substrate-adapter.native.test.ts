@@ -12,19 +12,14 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
-import {
-  prepareRuntimeRepository,
-  readRepositoryFileAtRevision,
-  removeRuntimeRepository,
-  resolveRepositoryRevision,
-  runtimeSourceCapability,
-} from "../../apps/kabiro/src/coding/runtime/git-http";
+import { runtimeSourceCapability } from "../../apps/kabiro/src/coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
   substrateActorSelector,
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols";
+import { readRepositoryFileAtRevision } from "../fixtures/file-git";
 import { withOwnedResource } from "../fixtures/integration-helpers";
 import {
   nativeAdapterTemplate,
@@ -92,7 +87,6 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
   if (live.relaySocket !== `${live.directory}/relay/connection.sock`)
     throw new Error("Owned relay socket path differs");
   const repository = pathToFileURL(resolve(live.repositoryDirectory)).href;
-  expect(await resolveRepositoryRevision(repository, "main")).toBe(live.sourceRevision);
   const projectTemplateContent = await readRepositoryFileAtRevision(
     repository,
     live.sourceRevision,
@@ -132,7 +126,6 @@ async function runNativeAdapterProof(
 
   try {
     await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
-    await prepareRuntimeRepository(f.attemptID, repository, live.sourceRevision);
     const labels = substrateActorSelector(secret, f.attemptID);
     const { template, projectTemplate } = nativeAdapterTemplate({
       secret,
@@ -491,6 +484,5 @@ async function runNativeAdapterProof(
         }),
       );
     }
-    await removeRuntimeRepository(f.attemptID);
   }
 }

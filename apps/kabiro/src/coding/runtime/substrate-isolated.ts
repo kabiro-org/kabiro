@@ -21,6 +21,7 @@ import {
   withRuntimeSingleflight,
 } from "./substrate";
 import {
+  ensureSubstrateResources,
   type FrozenProjectTemplate,
   type ProjectConfigurationReader,
   previousCrashedOomResources,
@@ -32,11 +33,7 @@ import {
   type SubstrateWorkspaceConfiguration,
 } from "./substrate-configuration";
 import { type buildAppChannels, buildDeclaredAppAssignment } from "./substrate-template";
-import {
-  createSubstrateOwner,
-  prepareNativeBeforeCreate,
-  type SavedProvisionRow,
-} from "./substrate-workspaces";
+import { createSubstrateOwner, type SavedProvisionRow } from "./substrate-workspaces";
 
 type OwnedIntentBase = {
   configuration: SubstrateWorkspaceConfiguration;
@@ -261,16 +258,13 @@ async function startOwnedAttempt<Intent extends OwnedIntentBase>(
     .start(userID, false, scope, {
       provisionIntent: intent,
       beforeCreate: () =>
-        prepareNativeBeforeCreate({
+        ensureSubstrateResources({
           atespace: projectAtespaceName(selected.projectID),
           projectID: selected.projectID,
           editorPrincipal: selected.editorPrincipal,
           template: rendered.template,
           editor,
           owner,
-          attemptID,
-          ...(isVerification ? {} : { repository: scope.repository }),
-          revision: scope.revision,
         }),
     });
 }

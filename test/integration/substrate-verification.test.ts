@@ -7,7 +7,7 @@ import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createTicketTrashController } from "../../apps/kabiro/src/coding/change/trash";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
-import { readRepositoryFileAtRevision } from "../../apps/kabiro/src/coding/runtime/git-http";
+import { readRepositoryFileAtRevision } from "../fixtures/file-git";
 import {
   authorizeRuntimeSourceIn,
   substrateVerificationAuthorityIn,

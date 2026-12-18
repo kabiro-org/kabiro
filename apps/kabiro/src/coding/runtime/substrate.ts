@@ -19,7 +19,6 @@ import {
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn } from "../../platform/usage/compute";
 import { CommandError } from "../../shared/command-error";
-import { removeRuntimeRepository } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import {
   type IdlePreemptHandler,
@@ -520,9 +519,6 @@ export function createSubstrateExecution(
         saved.actorUID ?? undefined,
         saved.observation?.version,
         { onObserved: (v) => remember(db, v).then(() => {}), throwOnError: true },
-      );
-      await removeRuntimeRepository(attemptID).catch(
-        reportFailure("Runtime repository cleanup failed"),
       );
     }
     if (!saved.deleted || !saved.stopped) {

@@ -12,10 +12,7 @@ import {
 import { createDeliveryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion";
 import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/retry";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import {
-  readRepositoryFileAtRevision,
-  removeRuntimeRepository,
-} from "../../apps/kabiro/src/coding/runtime/git-http";
+import { readRepositoryFileAtRevision } from "../fixtures/file-git";
 import {
   authorizeRuntimeSourceIn,
   substrateStagingOwner,
@@ -187,7 +184,6 @@ async function isolatedFixture() {
       >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID} AND isolated_kind IN ('staging','publication')`;
       for (const a of attempts) {
         f.hub.revoke(a.id);
-        await removeRuntimeRepository(a.id);
       }
       await f.dispose();
       await rm(directory, { recursive: true, force: true });

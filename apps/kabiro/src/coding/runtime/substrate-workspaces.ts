@@ -11,7 +11,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import { prepareRuntimeRepository, resolveRepositoryRevision } from "./git-http";
+import { resolveRepositoryRevision } from "./git-http";
 import type { RuntimeHub } from "./hub";
 import type { IdlePreemptHandler } from "./idle";
 import { trackNativeOperation } from "./substrate-resources";
@@ -45,11 +45,7 @@ import {
   substrateInstallationConfiguration,
   substrateWorkspaceConfiguration,
 } from "./substrate-configuration";
-import {
-  declaredAppName,
-  parseVerifiedProjectTemplate,
-  type renderSubstrateTemplate,
-} from "./substrate-template";
+import { declaredAppName, parseVerifiedProjectTemplate } from "./substrate-template";
 
 export {
   applyActorEdgeConfiguration,
@@ -105,24 +101,6 @@ const resolveIntentTemplateName = (
 ) =>
   intent.templateName ??
   (intent.templateSHA256 ? `tpl-${intent.templateSHA256.slice(0, 16)}` : "runtime");
-
-export const prepareNativeBeforeCreate = (opts: {
-  atespace: string;
-  projectID: string;
-  editorPrincipal: string;
-  template: ReturnType<typeof renderSubstrateTemplate>;
-  editor: SubstrateCall;
-  owner: SubstrateCall;
-  attemptID: string;
-  repository?: string | undefined;
-  revision?: string | undefined;
-}) =>
-  Promise.all([
-    ensureSubstrateResources(opts),
-    ...(opts.repository?.startsWith("file://") && opts.revision
-      ? [prepareRuntimeRepository(opts.attemptID, opts.repository, opts.revision)]
-      : []),
-  ]).then(() => {});
 
 export function createSubstrateOwner<
   Intent extends ProvisionIntentBase,
@@ -623,16 +601,13 @@ export function createSubstrateWorkspaces(
         if (recordStart && !startRecorded) await recordStart(tx, workspaceID);
       },
       beforeCreate: () =>
-        prepareNativeBeforeCreate({
+        ensureSubstrateResources({
           atespace,
           projectID: selectedConfig.projectID,
           editorPrincipal: selectedConfig.editorPrincipal,
           template,
           editor,
           owner,
-          attemptID,
-          repository: proj.repository,
-          revision: startup.revision,
         }),
     });
   }

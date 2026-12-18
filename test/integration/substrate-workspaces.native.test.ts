@@ -12,7 +12,6 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import { removeRuntimeRepository } from "../../apps/kabiro/src/coding/runtime/git-http";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { createKabiroApplication } from "../../apps/kabiro/src/platform/server/application";
 import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/lifecycle";
@@ -243,7 +242,6 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     );
     expect(liveActor).toBeNull();
   } finally {
-    if (attemptID) await removeRuntimeRepository(attemptID).catch(() => {});
     await closeBackground?.();
     for (const s of servers) await s.stop(true);
     await new Promise<void>((r) => ingress.close(() => r()));
