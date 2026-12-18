@@ -105,6 +105,7 @@ export const change = kabiroSchema.table(
     branchName: text("branch_name").notNull(),
     baseSha: text("base_sha").notNull(),
     headSha: text("head_sha"),
+    submittedCommitSha: text("submitted_commit_sha"),
     integrationBaseSha: text("integration_base_sha"),
     state: text("state").$type<ChangeState>().notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),

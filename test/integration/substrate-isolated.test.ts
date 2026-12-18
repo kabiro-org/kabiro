@@ -366,9 +366,8 @@ test(
         },
         async () => {
           await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
-          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
-            VALUES(${releaseID},${f.projectID},${uid()},'1.2.3',${revision},'Fixture','running',
-              ${JSON.stringify({ id: publicationID, releaseId: releaseID, commandId: uid(), ordinal: 1, state: "running", dispatchIntendedAt: new Date().toISOString(), runId: 1, runnerId: null, runnerUuid: uid(), runnerToken: "secret-pub-token", jobHandle: "pub-job", runtimeAttemptId: null, cleanedAt: null, completedAt: null, updatedAt: new Date().toISOString() })}::text::jsonb,${f.userID})`;
+          await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,run_id,attempt_id,attempt_state,runner_uuid,runner_token,job_handle,attempt_updated_at,created_by)
+            VALUES(${releaseID},${f.projectID},${uid()},'1.2.3',${revision},'Fixture','running',1,${publicationID},'running',${uid()},'secret-pub-token','pub-job',now(),${f.userID})`;
           const runtime = owned.controller();
           await expect(runtime.startPublication(publicationID, uid())).rejects.toThrow();
           process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "http://git.native.test";

@@ -61,17 +61,19 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
       )
       .returning();
     for (const turn of stopped) await notifyInvalidation(db, agentTurnInvalidationEvents(turn));
+    return stopped.some((turn) => !(turn.authority as { review?: unknown } | null)?.review);
   }
 
   return {
     async persist(changeID: string, origin: StopOrigin = "user") {
       await database.db.transaction(async (tx) => {
-        await settleActiveTurns(tx, changeID, origin);
+        const stoppedCoding = await settleActiveTurns(tx, changeID, origin);
         const [updated] = await tx
           .update(changeTable)
           .set({
             sessionState: "stopped",
             sessionUpdatedAt: query`now()`,
+            ...(stoppedCoding ? { submittedCommitSha: null } : {}),
             meta: query`${changeTable.meta} || jsonb_build_object('sessionActiveInboxId', NULL::text, 'sessionLastError', NULL::text)`,
           })
           .where(and(eq(changeTable.id, changeID), query`${changeTable.sessionState} IS NOT NULL`))

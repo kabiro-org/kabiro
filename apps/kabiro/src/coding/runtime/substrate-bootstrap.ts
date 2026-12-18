@@ -244,8 +244,8 @@ async function buildRunnerWorkloadIn(
         jobHandle: string;
         version: string;
       }>(
-        expression`SELECT attempt->>'runnerUuid' AS "runnerUUID", attempt->>'runnerToken' AS "runnerToken", attempt->>'jobHandle' AS "jobHandle", version
-          FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt->>'id'=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`,
+        expression`SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", job_handle AS "jobHandle", version
+          FROM kabiro.project_release WHERE (id=${row.isolatedOwnerID} OR attempt_id=${row.isolatedOwnerID}) AND state='running' AND ended_at IS NULL`,
       );
   if (!creds?.runnerUUID || !creds.runnerToken || !creds.jobHandle)
     throw new CommandError(

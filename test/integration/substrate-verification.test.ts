@@ -370,7 +370,7 @@ test.each([
             "ses_owned_cancellation",
           );
           const commitSHA = "d".repeat(40);
-          await sql`UPDATE kabiro.change SET head_sha=${commitSHA}, failure=NULL, meta=meta || jsonb_build_object(
+          await sql`UPDATE kabiro.change SET head_sha=${commitSHA}, submitted_commit_sha=${commitSHA}, failure=NULL, meta=meta || jsonb_build_object(
             'committedAt', now()::text, 'commitSource', 'agent',
             'pullRequest', jsonb_build_object(
               'id', ${uid()}::text, 'state', 'succeeded', 'repositoryOwner', 'owned', 'repositoryName', 'build',

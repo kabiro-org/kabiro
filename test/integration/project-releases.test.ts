@@ -89,8 +89,31 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
       owner: "kabiro",
       ...over,
     });
-  const setAttempt = (id: string, state: string, over: Record<string, unknown> = {}) =>
-    database.client`UPDATE kabiro.project_release SET attempt=${JSON.stringify({ id, releaseId: id, commandId: id, ordinal: 1, state, runId: null, runnerId: null, runnerUuid: null, runnerToken: null, jobHandle: null, runtimeAttemptId: null, cleanedAt: null, completedAt: null, updatedAt: new Date().toISOString(), ...over })}::text::jsonb WHERE id=${id}`;
+  const setAttempt = (
+    id: string,
+    state: (typeof projectRelease.$inferSelect)["state"],
+    over: Partial<
+      Pick<
+        typeof projectRelease.$inferInsert,
+        "runId" | "runnerId" | "runnerUuid" | "runnerToken" | "jobHandle" | "runtimeAttemptId"
+      >
+    > = {},
+  ) =>
+    database.db
+      .update(projectRelease)
+      .set({
+        attemptId: id,
+        attemptState: state,
+        runId: over.runId ?? null,
+        runnerId: over.runnerId ?? null,
+        runnerUuid: over.runnerUuid ?? null,
+        runnerToken: over.runnerToken ?? null,
+        jobHandle: over.jobHandle ?? null,
+        runtimeAttemptId: over.runtimeAttemptId ?? null,
+        attemptCompletedAt: null,
+        attemptUpdatedAt: new Date(),
+      })
+      .where(eq(projectRelease.id, id));
 
   const [sha, releaseID] = ["a".repeat(40), uid()];
   let [creates, readTokens, delivered, failRevoke] = [0, 0, false, false];

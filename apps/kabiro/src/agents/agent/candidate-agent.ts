@@ -110,6 +110,7 @@ export function createAgentCandidates(
           .update(change)
           .set({
             headSha: commitSHA,
+            submittedCommitSha: commitSHA,
             failure: null,
             ...(mergeParentSha ? { integrationBaseSha: mergeParentSha } : {}),
             sessionState: "committed",

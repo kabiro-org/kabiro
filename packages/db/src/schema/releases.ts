@@ -13,6 +13,9 @@ import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
+type ReleaseState =
+  "pending" | "dispatching" | "running" | "checking" | "publishing" | "published" | "failed";
+
 export const projectRelease = kabiroSchema.table(
   "project_release",
   {
@@ -25,12 +28,7 @@ export const projectRelease = kabiroSchema.table(
     commitSha: text("commit_sha").notNull(),
     contract: jsonb("contract"),
     notes: text("notes").notNull(),
-    state: text("state")
-      .$type<
-        "pending" | "dispatching" | "running" | "checking" | "publishing" | "published" | "failed"
-      >()
-      .default("pending")
-      .notNull(),
+    state: text("state").$type<ReleaseState>().default("pending").notNull(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
@@ -41,7 +39,15 @@ export const projectRelease = kabiroSchema.table(
     runUrl: text("run_url"),
     releaseUrl: text("release_url"),
     artifacts: jsonb("artifacts").default([]).notNull(),
-    attempt: jsonb("attempt").$type<Record<string, unknown> | null>(),
+    attemptId: uuid("attempt_id"),
+    attemptState: text("attempt_state").$type<ReleaseState>(),
+    runnerId: bigint("runner_id", { mode: "number" }),
+    runnerUuid: text("runner_uuid"),
+    runnerToken: text("runner_token"),
+    jobHandle: text("job_handle"),
+    runtimeAttemptId: uuid("runtime_attempt_id"),
+    attemptCompletedAt: timestamp("attempt_completed_at", { withTimezone: true }),
+    attemptUpdatedAt: timestamp("attempt_updated_at", { withTimezone: true }),
     failure: text("failure"),
   },
   (t) => [
@@ -52,7 +58,7 @@ export const projectRelease = kabiroSchema.table(
       ),
     index("project_release_active_attempt_idx")
       .on(t.id)
-      .where(sql`${t.attempt} IS NOT NULL AND (${t.attempt}->>'completedAt') IS NULL`),
+      .where(sql`${t.attemptId} IS NOT NULL AND ${t.attemptCompletedAt} IS NULL`),
     index("project_release_project_published_idx").on(t.projectId, t.publishedAt, t.id),
     unique("project_release_project_id_version_key").on(t.projectId, t.version),
     unique("project_release_command_id_key").on(t.commandId),

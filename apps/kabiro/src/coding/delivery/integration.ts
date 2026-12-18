@@ -163,7 +163,9 @@ export function createChangeIntegration(
         return await updateActiveChange(changeID, (tx) =>
           tx.execute<{ id: string }>(expression`
             UPDATE kabiro.change
-            SET head_sha=${integratedSHA}, integration_base_sha=${base}, failure=NULL,
+            SET head_sha=${integratedSHA},
+                submitted_commit_sha=CASE WHEN submitted_commit_sha = ${headSHA} THEN ${integratedSHA} ELSE submitted_commit_sha END,
+                integration_base_sha=${base}, failure=NULL,
                 meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'integration', 'integrationConflictBaseSha', NULL::text)
             WHERE id=${changeID} AND state='active' AND head_sha=${headSHA} RETURNING id`),
         );

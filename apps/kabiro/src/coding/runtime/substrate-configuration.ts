@@ -762,11 +762,11 @@ export async function substrateIsolatedAuthorityIn(
   const [body, conflict]: [SQL, string] =
     owner.isolatedKind === "publication"
       ? [
-          expression`r.commit_sha AS revision, r.attempt->>'runnerUuid' AS "runnerUUID", r.attempt->>'runnerToken' AS "runnerToken", r.attempt->>'jobHandle' AS "jobHandle", r.version
+          expression`r.commit_sha AS revision, r.runner_uuid AS "runnerUUID", r.runner_token AS "runnerToken", r.job_handle AS "jobHandle", r.version
               FROM kabiro.project_release r JOIN kabiro.project p ON p.id=r.project_id
-              WHERE (r.id=${owner.isolatedID} OR r.attempt->>'id'=${owner.isolatedID}) AND r.attempt IS NOT NULL AND r.project_id=${projectID} AND r.created_by=${userID}
-                AND r.state='running' AND r.attempt->>'state'='running' AND (r.attempt->>'runId') IS NOT NULL AND (r.attempt->>'runnerUuid') IS NOT NULL
-                AND (r.attempt->>'runnerToken') IS NOT NULL AND (r.attempt->>'jobHandle') IS NOT NULL AND ((r.attempt->>'runtimeAttemptId') IS NULL OR r.attempt->>'runtimeAttemptId'=${attemptID})`,
+              WHERE (r.id=${owner.isolatedID} OR r.attempt_id=${owner.isolatedID}) AND r.attempt_id IS NOT NULL AND r.project_id=${projectID} AND r.created_by=${userID}
+                AND r.state='running' AND r.attempt_state='running' AND r.run_id IS NOT NULL AND r.runner_uuid IS NOT NULL
+                AND r.runner_token IS NOT NULL AND r.job_handle IS NOT NULL AND (r.runtime_attempt_id IS NULL OR r.runtime_attempt_id=${attemptID})`,
           "Current exact native publication job is required",
         ]
       : owner.promotionID

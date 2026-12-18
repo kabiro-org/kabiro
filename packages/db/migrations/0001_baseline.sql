@@ -164,6 +164,7 @@ CREATE TABLE "kabiro"."change" (
 	"branch_name" text NOT NULL,
 	"base_sha" text NOT NULL,
 	"head_sha" text,
+	"submitted_commit_sha" text,
 	"integration_base_sha" text,
 	"state" text NOT NULL,
 	"version" bigint DEFAULT 1 NOT NULL,
@@ -608,7 +609,15 @@ CREATE TABLE "kabiro"."project_release" (
 	"run_url" text,
 	"release_url" text,
 	"artifacts" jsonb DEFAULT '[]' NOT NULL,
-	"attempt" jsonb,
+	"attempt_id" uuid,
+	"attempt_state" text,
+	"runner_id" bigint,
+	"runner_uuid" text,
+	"runner_token" text,
+	"job_handle" text,
+	"runtime_attempt_id" uuid,
+	"attempt_completed_at" timestamp with time zone,
+	"attempt_updated_at" timestamp with time zone,
 	"failure" text,
 	CONSTRAINT "project_release_project_id_version_key" UNIQUE("project_id","version")
 );
@@ -941,7 +950,7 @@ CREATE INDEX "project_agent_run_trace_idx" ON "kabiro"."project_agent_run" ("pro
 CREATE INDEX "project_agent_run_source_created_idx" ON "kabiro"."project_agent_run" ("created_at") WHERE "source" = 'production'::text;
 CREATE INDEX "project_membership_user_idx" ON "kabiro"."project_membership" ("user_id","project_id");
 CREATE UNIQUE INDEX "project_release_one_active" ON "kabiro"."project_release" ("project_id") WHERE "state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text, 'checking'::text, 'publishing'::text]) AND "ended_at" IS NULL;
-CREATE INDEX "project_release_active_attempt_idx" ON "kabiro"."project_release" ("id") WHERE "attempt" IS NOT NULL AND ("attempt"->>'completedAt') IS NULL;
+CREATE INDEX "project_release_active_attempt_idx" ON "kabiro"."project_release" ("id") WHERE "attempt_id" IS NOT NULL AND "attempt_completed_at" IS NULL;
 CREATE INDEX "project_release_project_published_idx" ON "kabiro"."project_release" ("project_id","published_at","id");
 CREATE INDEX "project_release_grant_project_idx" ON "kabiro"."project_release_grant" ("project_id","created_at");
 CREATE UNIQUE INDEX "project_release_grant_release_uidx" ON "kabiro"."project_release_grant" ("project_id","release_id") WHERE "release_id" IS NOT NULL;
@@ -1119,5 +1128,5 @@ ALTER TABLE "kabiro"."verification" ADD CONSTRAINT "verification_runtime_attempt
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_Fv99Dk5FV1Jv_fkey" FOREIGN KEY ("workspace_id") REFERENCES "kabiro"."development_workspace"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."workspace_coding_session" ADD CONSTRAINT "workspace_coding_session_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE SET NULL;
 -- Baseline registration.
-INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'02cac36e715161d71ae32280caabacb987f91195d219e1704b4e298d188f40a9');
+INSERT INTO kabiro.schema_migration(version,source_digest) VALUES(1,'fd272ddd925aa0cee9b75a8a5c6d1ca8f25417692ff05bf6609922d2366ee90e');
 COMMIT;

@@ -246,9 +246,9 @@ export function createSubstrateExecution(
     if (owner.isolatedKind === "publication") {
       const [linked] = await tx.execute<{ id: string }>(expression`
         UPDATE kabiro.project_release
-        SET attempt = attempt || jsonb_build_object('runtimeAttemptId', ${attemptID}::text, 'updatedAt', now()::text)
-        WHERE attempt IS NOT NULL AND (id=${owner.isolatedID} OR attempt->>'id'=${owner.isolatedID})
-          AND (attempt->>'runtimeAttemptId') IS NULL AND attempt->>'state'='running' RETURNING id`);
+        SET runtime_attempt_id = ${attemptID}, attempt_updated_at = now()
+        WHERE attempt_id IS NOT NULL AND (id=${owner.isolatedID} OR attempt_id=${owner.isolatedID})
+          AND runtime_attempt_id IS NULL AND attempt_state='running' RETURNING id`);
       if (!linked) throw new Error("Publication execution owner changed before binding");
       return notifyInvalidation(tx, [
         { projectId: pid, scope: "system" },

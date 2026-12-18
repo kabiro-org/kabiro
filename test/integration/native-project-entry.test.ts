@@ -215,26 +215,8 @@ async function isolatedEntryFixture(
       else if (kind === "staging")
         await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::text::jsonb WHERE id=${f.projectID}`;
       else {
-        const nowIso = new Date().toISOString();
-        await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,attempt,created_by)
-          VALUES(${releaseID},${f.projectID},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned publication','running',
-            ${JSON.stringify({
-              id: ownerID,
-              releaseId: releaseID,
-              commandId: crypto.randomUUID(),
-              ordinal: 1,
-              state: "running",
-              dispatchIntendedAt: nowIso,
-              runId: 1,
-              runnerId: null,
-              runnerUuid: runnerUUID,
-              runnerToken: "owned-runner-token",
-              jobHandle: "owned-entry-job",
-              runtimeAttemptId: null,
-              cleanedAt: null,
-              completedAt: null,
-              updatedAt: nowIso,
-            })}::text::jsonb,${f.userID})`;
+        await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,run_id,attempt_id,attempt_state,runner_uuid,runner_token,job_handle,attempt_updated_at,created_by)
+          VALUES(${releaseID},${f.projectID},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned publication','running',1,${ownerID},'running',${runnerUUID},'owned-runner-token','owned-entry-job',now(),${f.userID})`;
       }
       const intent = {
         configuration: { projectID: f.projectID, database: scope.database, connectorURL },
@@ -263,7 +245,7 @@ async function isolatedEntryFixture(
       if (kind === "verification")
         await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${ownerID}`;
       else if (kind === "publication")
-        await sql`UPDATE kabiro.project_release SET attempt=jsonb_set(attempt,'{runtimeAttemptId}',to_jsonb(${attemptID}::text)) WHERE attempt->>'id'=${ownerID}`;
+        await sql`UPDATE kabiro.project_release SET runtime_attempt_id=${attemptID} WHERE attempt_id=${ownerID}`;
       else
         await sql`UPDATE kabiro.project SET staging_preview=jsonb_set(jsonb_set(staging_preview,'{state}','"attached"'::jsonb),'{runtimeAttemptId}',to_jsonb(${attemptID}::text)),updated_at=now() WHERE id=${f.projectID}`;
     });

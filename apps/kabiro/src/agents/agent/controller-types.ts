@@ -210,6 +210,10 @@ export async function markSessionFailedIn(
     .update(changeTable)
     .set({
       sessionState: "failed",
+      submittedCommitSha: expression`CASE WHEN EXISTS(
+        SELECT 1 FROM kabiro.agent_turn t
+        WHERE t.id = ${changeTable.sessionActiveTurnId} AND t.authority->'review' IS NOT NULL
+      ) THEN ${changeTable.submittedCommitSha} ELSE NULL END`,
       meta: expression`${changeTable.meta} || jsonb_build_object('sessionLastError', ${lastError}::text)`,
       sessionUpdatedAt: expression`now()`,
     })

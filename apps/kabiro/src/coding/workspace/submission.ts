@@ -242,6 +242,7 @@ export function createWorkspaceSubmission(
         .update(change)
         .set({
           headSha: commitSHA,
+          submittedCommitSha: commitSHA,
           failure: null,
           meta: query`${change.meta} || jsonb_build_object(
             'committedAt', now()::text,

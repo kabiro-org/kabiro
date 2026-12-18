@@ -214,7 +214,7 @@ export function createRuntimeController(
       startInProject(
         database.client<{ projectID: string }[]>`
           SELECT project_id AS "projectID" FROM kabiro.project_release
-          WHERE attempt IS NOT NULL AND (id=${publicationID} OR attempt->>'id'=${publicationID})`,
+          WHERE attempt_id IS NOT NULL AND (id=${publicationID} OR attempt_id=${publicationID})`,
         "Publication",
         (p) => p.isolated.publish(publicationID, userID),
       ),

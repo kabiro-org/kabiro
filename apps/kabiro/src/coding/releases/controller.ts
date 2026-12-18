@@ -1,7 +1,7 @@
-import { and, desc, eq, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, ne, notInArray, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation } from "#db/client";
-import { projectRelease, projectReleaseGrant } from "#db/schema";
+import { projectRelease, projectReleaseGrant, runtimeAttempt } from "#db/schema";
 import {
   publishRelease,
   type ReleaseArtifact,
@@ -32,6 +32,12 @@ import {
 } from "./access-grants";
 
 type ReleaseState = (typeof projectRelease.$inferSelect)["state"];
+type AttemptPatch = Partial<
+  Pick<
+    typeof projectRelease.$inferInsert,
+    "runId" | "runnerId" | "runnerUuid" | "runnerToken" | "jobHandle" | "attemptCompletedAt"
+  >
+>;
 type ReleaseRow = {
   id: string;
   projectID: string;
@@ -57,35 +63,70 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   const { access, authorize, lock, project, revoke } = grants;
 
   async function record(id: string): Promise<ReleaseRow | undefined> {
-    const [row] = await database.client<ReleaseRow[]>`
-      SELECT id, project_id AS "projectID", version, commit_sha AS "commitSHA", notes, state, created_by AS "createdBy",
-        contract, artifacts, ended_at IS NOT NULL AS ended, COALESCE(attempt->>'id', id::text) AS "attemptID",
-        NULLIF(attempt->>'runId','')::int AS "runID", NULLIF(attempt->>'runnerId','')::int AS "runnerID",
-        attempt->>'runnerUuid' AS "runnerUUID", attempt->>'jobHandle' AS "jobHandle",
-        attempt->>'runtimeAttemptId' AS "runtimeAttemptID"
-      FROM kabiro.project_release WHERE id=${id} AND attempt IS NOT NULL`;
-    return row;
+    const [row] = await database.db
+      .select({
+        id: projectRelease.id,
+        projectID: projectRelease.projectId,
+        version: projectRelease.version,
+        commitSHA: projectRelease.commitSha,
+        notes: projectRelease.notes,
+        state: projectRelease.state,
+        createdBy: projectRelease.createdBy,
+        contract: projectRelease.contract,
+        artifacts: projectRelease.artifacts,
+        endedAt: projectRelease.endedAt,
+        attemptID: projectRelease.attemptId,
+        runID: projectRelease.runId,
+        runnerID: projectRelease.runnerId,
+        runnerUUID: projectRelease.runnerUuid,
+        jobHandle: projectRelease.jobHandle,
+        runtimeAttemptID: projectRelease.runtimeAttemptId,
+      })
+      .from(projectRelease)
+      .where(and(eq(projectRelease.id, id), isNotNull(projectRelease.attemptId)));
+    if (!row?.attemptID) return undefined;
+    return {
+      id: row.id,
+      projectID: row.projectID,
+      version: row.version,
+      commitSHA: row.commitSHA,
+      notes: row.notes,
+      state: row.state,
+      createdBy: row.createdBy,
+      contract: row.contract as z.output<typeof releaseContract> | null,
+      attemptID: row.attemptID,
+      runID: row.runID,
+      runnerID: row.runnerID,
+      runnerUUID: row.runnerUUID,
+      jobHandle: row.jobHandle,
+      runtimeAttemptID: row.runtimeAttemptID,
+      ended: row.endedAt !== null,
+      artifacts: row.artifacts as ReleaseArtifact[],
+    };
   }
 
   async function patchRelease(
     row: Pick<ReleaseRow, "id" | "projectID" | "attemptID">,
-    attemptPatch: Record<string, unknown>,
+    attemptPatch: AttemptPatch,
     next?: { state: ReleaseState; failure?: string | null },
   ) {
-    const merged = JSON.stringify({
-      ...attemptPatch,
-      ...(next ? { state: next.state } : {}),
-      updatedAt: new Date().toISOString(),
-    });
+    const now = new Date();
     if (next) {
-      await database.client`
-        UPDATE kabiro.project_release SET state=${next.state}, failure=${next.failure ?? null},
-          attempt = CASE WHEN attempt->>'id'=${row.attemptID} THEN attempt || ${merged}::text::jsonb ELSE attempt END
-        WHERE id=${row.id} AND state<>'published'`;
+      await database.db
+        .update(projectRelease)
+        .set({
+          state: next.state,
+          failure: next.failure ?? null,
+          attemptState: query`CASE WHEN ${projectRelease.attemptId} = ${row.attemptID} THEN ${next.state} ELSE ${projectRelease.attemptState} END`,
+          attemptUpdatedAt: query`CASE WHEN ${projectRelease.attemptId} = ${row.attemptID} THEN ${now} ELSE ${projectRelease.attemptUpdatedAt} END`,
+          ...attemptPatch,
+        })
+        .where(and(eq(projectRelease.id, row.id), ne(projectRelease.state, "published")));
     } else {
-      await database.client`
-        UPDATE kabiro.project_release SET attempt = attempt || ${merged}::text::jsonb
-        WHERE id=${row.id} AND attempt->>'id'=${row.attemptID}`;
+      await database.db
+        .update(projectRelease)
+        .set({ ...attemptPatch, attemptUpdatedAt: now })
+        .where(and(eq(projectRelease.id, row.id), eq(projectRelease.attemptId, row.attemptID)));
     }
     await notifyReleaseInvalidation(database.db, row.projectID);
   }
@@ -110,8 +151,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         ? async () => forge.deleteRunner((await project(row.projectID)).repository, runnerID)
         : undefined,
     });
-    const now = new Date().toISOString();
-    await patchRelease(row, { cleanedAt: now, completedAt: now, runnerToken: null });
+    await patchRelease(row, { attemptCompletedAt: new Date(), runnerToken: null });
   }
 
   async function configuration(repo: ForgeRepository, sha: string) {
@@ -145,8 +185,10 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   async function advanceRun(repository: ForgeRepository, row: ReleaseRow) {
     const attemptState = row.runtimeAttemptID
       ? (
-          await database.client<{ state: string }[]>`
-            SELECT state FROM kabiro.runtime_attempt WHERE id=${row.runtimeAttemptID}`
+          await database.db
+            .select({ state: runtimeAttempt.state })
+            .from(runtimeAttempt)
+            .where(eq(runtimeAttempt.id, row.runtimeAttemptID))
         )[0]?.state
       : null;
     if (!row.jobHandle && (!attemptState || !["failed", "stopped"].includes(attemptState))) {
@@ -310,11 +352,18 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       row.commitSHA,
       `${row.notes}\n\nSource: \`${row.commitSHA}\`${receipt.length ? `\n\nArtifacts:\n${receipt.join("\n")}` : ""}\n\n<!-- kabiro-release:${row.id} -->`,
     );
-    const merged = JSON.stringify({ state: "published", updatedAt: new Date().toISOString() });
-    await database.client`
-      UPDATE kabiro.project_release SET state='published', release_url=${url}, published_at=now(), failure=NULL,
-        attempt = CASE WHEN attempt->>'id'=${row.attemptID} THEN attempt || ${merged}::text::jsonb ELSE attempt END
-      WHERE id=${row.id} AND state='publishing'`;
+    const now = new Date();
+    await database.db
+      .update(projectRelease)
+      .set({
+        state: "published",
+        releaseUrl: url,
+        publishedAt: now,
+        failure: null,
+        attemptState: query`CASE WHEN ${projectRelease.attemptId} = ${row.attemptID} THEN 'published' ELSE ${projectRelease.attemptState} END`,
+        attemptUpdatedAt: query`CASE WHEN ${projectRelease.attemptId} = ${row.attemptID} THEN ${now} ELSE ${projectRelease.attemptUpdatedAt} END`,
+      })
+      .where(and(eq(projectRelease.id, row.id), eq(projectRelease.state, "publishing")));
     await notifyReleaseInvalidation(database.db, row.projectID);
     row.state = "published";
     await cleanup(row);
@@ -371,14 +420,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           contract,
           notes: cmd.notes,
           createdBy: userID,
-          attempt: {
-            id,
-            releaseId: id,
-            commandId: cmd.commandID,
-            ordinal: 1,
-            state: "pending",
-            updatedAt: new Date().toISOString(),
-          },
+          attemptId: id,
+          attemptState: "pending",
+          attemptUpdatedAt: new Date(),
         });
         await notifyReleaseInvalidation(tx, projectID);
       });
@@ -543,8 +587,15 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         !z.uuid().safeParse(attemptID).success
       )
         return new Response(null, { status: 403 });
-      const [link] = await database.client<{ releaseID: string }[]>`
-        SELECT id AS "releaseID" FROM kabiro.project_release WHERE attempt IS NOT NULL AND (id=${attemptID} OR attempt->>'id'=${attemptID})`;
+      const [link] = await database.db
+        .select({ releaseID: projectRelease.id })
+        .from(projectRelease)
+        .where(
+          and(
+            isNotNull(projectRelease.attemptId),
+            or(eq(projectRelease.id, attemptID), eq(projectRelease.attemptId, attemptID)),
+          ),
+        );
       if (!link) return new Response(null, { status: 403 });
       return lock(link.releaseID, async (db) => {
         const row = await record(link.releaseID);
@@ -631,10 +682,18 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       });
     },
     async recover(): Promise<boolean> {
-      const rows = await database.client<{ id: string }[]>`
-        SELECT id FROM kabiro.project_release
-        WHERE (state NOT IN ('published', 'failed') AND ended_at IS NULL)
-          OR (attempt IS NOT NULL AND (attempt->>'completedAt') IS NULL)`;
+      const rows = await database.db
+        .select({ id: projectRelease.id })
+        .from(projectRelease)
+        .where(
+          or(
+            and(
+              notInArray(projectRelease.state, ["published", "failed"]),
+              isNull(projectRelease.endedAt),
+            ),
+            and(isNotNull(projectRelease.attemptId), isNull(projectRelease.attemptCompletedAt)),
+          ),
+        );
       let reconciled = 0;
       await runBounded(rows, 6, async (row) => {
         await reconcileOne(row.id)
