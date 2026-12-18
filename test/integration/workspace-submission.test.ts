@@ -477,121 +477,133 @@ test(
       withTestDb(
         async (database) => {
           const owned = await fixture(undefined, undefined, database);
-          const workspaceID = personalWorkspaceIdentity(owned.projectID, owned.userID).workspaceID;
-          const next = sha("b");
-          await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
+          try {
+            const workspaceID = personalWorkspaceIdentity(
+              owned.projectID,
+              owned.userID,
+            ).workspaceID;
+            const next = sha("b");
+            await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
             VALUES(${workspaceID},${owned.projectID},'personal',${owned.userID},'main',${baseSHA},${owned.userID})`;
-          const attemptID = await recordUncreatedWorkspaceAttempt(database, {
-            workspaceID,
-            generation: 1,
-            createdBy: owned.userID,
-            connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
-          });
+            const attemptID = await recordUncreatedWorkspaceAttempt(database, {
+              workspaceID,
+              generation: 1,
+              createdBy: owned.userID,
+              connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
+            });
 
-          let mode: "ok" | "rejected" = "ok",
-            sends = 0,
-            remoteHead = baseSHA;
-          const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
-            connected: (id) => id === attemptID || id === owned.attemptID,
-            async parentOperation(id, operation) {
-              expect(id).toBe(attemptID);
-              const input = JSON.parse(String(operation["data"])) as {
-                action: string;
-                repository?: string;
-              };
-              sends++;
-              if (input.action === "fetch" || input.action === "push") {
-                expect(new URL(input.repository ?? "").pathname).toStartWith(
-                  `/internal/personal-git/${operation.operationId}/`,
-                );
-                expect(await personalGitRepository(database, operation.operationId)).toEqual({
-                  repository: "https://owned-build.kabiro.invalid/owned/owned-build.git",
-                  allowPush: input.action === "push",
-                });
-              }
-              if (mode === "rejected")
-                throw new RuntimeParentOperationError("workspace-git", "Commit changes first");
-              if (input.action === "diff") return { data: JSON.stringify({ diff: "+hello\n" }) };
-              if (input.action === "commit") remoteHead = next;
-              return { data: JSON.stringify({ head: remoteHead, branch: "main", files: [] }) };
-            },
-          };
+            let mode: "ok" | "rejected" = "ok",
+              sends = 0,
+              remoteHead = baseSHA;
+            const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
+              connected: (id) => id === attemptID || id === owned.attemptID,
+              async parentOperation(id, operation) {
+                expect(id).toBe(attemptID);
+                const input = JSON.parse(String(operation["data"])) as {
+                  action: string;
+                  repository?: string;
+                };
+                sends++;
+                if (input.action === "fetch" || input.action === "push") {
+                  expect(new URL(input.repository ?? "").pathname).toStartWith(
+                    `/internal/personal-git/${operation.operationId}/`,
+                  );
+                  expect(await personalGitRepository(database, operation.operationId)).toEqual({
+                    repository: "https://owned-build.kabiro.invalid/owned/owned-build.git",
+                    allowPush: input.action === "push",
+                  });
+                }
+                if (mode === "rejected")
+                  throw new RuntimeParentOperationError("workspace-git", "Commit changes first");
+                if (input.action === "diff") return { data: JSON.stringify({ diff: "+hello\n" }) };
+                if (input.action === "commit") remoteHead = next;
+                return { data: JSON.stringify({ head: remoteHead, branch: "main", files: [] }) };
+              },
+            };
 
-          const git = createPersonalGit(database, hub);
-          await expect(git.read(workspaceID, uid())).rejects.toThrow("Account access is disabled");
-          const peer = await seedDeveloper(database.client, owned.projectID, owned.userID, {
-            name: "Peer",
-          });
-          await expect(git.read(workspaceID, peer)).rejects.toThrow("Workspace not found");
+            const git = createPersonalGit(database, hub);
+            await expect(git.read(workspaceID, uid())).rejects.toThrow(
+              "Account access is disabled",
+            );
+            const peer = await seedDeveloper(database.client, owned.projectID, owned.userID, {
+              name: "Peer",
+            });
+            await expect(git.read(workspaceID, peer)).rejects.toThrow("Workspace not found");
 
-          const ticketWs = fixtureValue(
-            (
-              await database.client<
-                { id: string }[]
-              >`SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`
-            )[0],
-            "ticket workspace",
-          ).id;
-          await expect(
-            git.mutate(ticketWs, owned.userID, "fetch", {
-              commandID: uid(),
-              expectedHead: baseSHA,
-            }),
-          ).rejects.toThrow("personal Workspaces");
-
-          expect(await git.read(workspaceID, owned.userID)).toEqual({
-            head: baseSHA,
-            branch: "main",
-            defaultBranch: "main",
-            workspaceKind: "personal",
-            files: [],
-          });
-          expect(await git.diff(workspaceID, owned.userID, "README.md")).toEqual({
-            diff: "+hello\n",
-          });
-          expect(
-            (
-              await git.mutate(workspaceID, owned.userID, "commit", {
+            const ticketWs = fixtureValue(
+              (
+                await database.client<
+                  { id: string }[]
+                >`SELECT id FROM kabiro.development_workspace WHERE change_id=${owned.changeID}`
+              )[0],
+              "ticket workspace",
+            ).id;
+            await expect(
+              git.mutate(ticketWs, owned.userID, "fetch", {
                 commandID: uid(),
                 expectedHead: baseSHA,
-                message: "Personal work",
-              })
-            ).head,
-          ).toBe(next);
+              }),
+            ).rejects.toThrow("personal Workspaces");
 
-          const fetchID = uid();
-          await git.mutate(workspaceID, owned.userID, "fetch", {
-            commandID: fetchID,
-            expectedHead: next,
-          });
-          expect(await personalGitRepository(database, fetchID)).toBeNull();
+            expect(await git.read(workspaceID, owned.userID)).toEqual({
+              head: baseSHA,
+              branch: "main",
+              defaultBranch: "main",
+              workspaceKind: "personal",
+              files: [],
+            });
+            expect(await git.diff(workspaceID, owned.userID, "README.md")).toEqual({
+              diff: "+hello\n",
+            });
+            expect(
+              (
+                await git.mutate(workspaceID, owned.userID, "commit", {
+                  commandID: uid(),
+                  expectedHead: baseSHA,
+                  message: "Personal work",
+                })
+              ).head,
+            ).toBe(next);
 
-          mode = "rejected";
-          await expect(
-            git.mutate(workspaceID, owned.userID, "pull", { commandID: uid(), expectedHead: next }),
-          ).rejects.toThrow("Commit changes first");
-
-          mode = "ok";
-          await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-          const beforeRevoked = sends;
-          await expect(
-            git.mutate(workspaceID, owned.userID, "fetch", {
-              commandID: uid(),
+            const fetchID = uid();
+            await git.mutate(workspaceID, owned.userID, "fetch", {
+              commandID: fetchID,
               expectedHead: next,
-            }),
-          ).rejects.toThrow("Developer access required");
-          expect(sends).toBe(beforeRevoked);
+            });
+            expect(await personalGitRepository(database, fetchID)).toBeNull();
 
-          await database.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
-          await database.client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
-          const beforeStopped = sends;
-          await expect(
-            git.mutate(workspaceID, owned.userID, "fetch", {
-              commandID: uid(),
-              expectedHead: next,
-            }),
-          ).rejects.toThrow("Open your Workspace before using Git");
-          expect(sends).toBe(beforeStopped);
+            mode = "rejected";
+            await expect(
+              git.mutate(workspaceID, owned.userID, "pull", {
+                commandID: uid(),
+                expectedHead: next,
+              }),
+            ).rejects.toThrow("Commit changes first");
+
+            mode = "ok";
+            await database.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
+            const beforeRevoked = sends;
+            await expect(
+              git.mutate(workspaceID, owned.userID, "fetch", {
+                commandID: uid(),
+                expectedHead: next,
+              }),
+            ).rejects.toThrow("Developer access required");
+            expect(sends).toBe(beforeRevoked);
+
+            await database.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
+            await database.client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
+            const beforeStopped = sends;
+            await expect(
+              git.mutate(workspaceID, owned.userID, "fetch", {
+                commandID: uid(),
+                expectedHead: next,
+              }),
+            ).rejects.toThrow("Open your Workspace before using Git");
+            expect(sends).toBe(beforeStopped);
+          } finally {
+            owned.restoreEnvironment();
+          }
         },
         { endTimeout: 2 },
       ),

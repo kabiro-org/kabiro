@@ -6,6 +6,7 @@ const image = imagePins.postgres;
 const label = "kabiro.test-postgres";
 const orphanNetworkMinAgeMS = 30_000;
 export type PostgresIdentity = { owner: string; url: string };
+
 async function docker(args: string[]) {
   const result = await runCommand(["docker", ...args], undefined, {
     timeoutMS: 60_000,
@@ -14,41 +15,32 @@ async function docker(args: string[]) {
   if (result.exitCode !== 0) throw new Error(`Owned test database ${args[0]} failed`);
   return result.stdout.trim();
 }
-async function isOrphanedTestPostgresNetwork(name: string, candidateOwner: string) {
-  const observed = JSON.parse(
-    await docker([
-      "network",
-      "inspect",
-      "--format",
-      `{"owner":{{json (index .Labels "${label}")}},"created":{{json .Created}},"containers":{{len .Containers}}}`,
-      name,
-    ]),
-  ) as { owner?: string; created?: string; containers?: number };
-  const createdMS = Date.parse(observed.created ?? "");
-  if (
-    observed.owner !== candidateOwner ||
-    observed.containers !== 0 ||
-    !Number.isFinite(createdMS) ||
-    Date.now() - createdMS < orphanNetworkMinAgeMS
-  ) {
-    return false;
-  }
-  const existing = await docker([
-    "ps",
-    "-a",
-    "--filter",
-    `name=^/${name}$`,
+
+async function assertOwnedNetwork(name: string, owner: string) {
+  const observed = await docker([
+    "network",
+    "inspect",
     "--format",
-    "{{.Names}}",
+    `{{index .Labels "${label}"}}`,
+    name,
   ]);
-  return existing.length === 0;
+  if (observed !== owner) throw new Error("Test PostgreSQL network ownership mismatch");
 }
+
+async function withAdmin<T>(url: string, fn: (admin: postgres.Sql) => Promise<T>): Promise<T> {
+  const admin = postgres(url.replace(/\/kabiro$/, "/postgres"), { max: 1 });
+  try {
+    return await fn(admin);
+  } finally {
+    await admin.end();
+  }
+}
+
 async function sweepOrphanedTestPostgresNetworks() {
   let output: string;
   try {
     output = await docker(["network", "ls", "--filter", `label=${label}`, "--format", "{{.Name}}"]);
   } catch {
-    // Let network create surface real Docker failures; never block setup on sweep.
     return;
   }
   for (const candidate of output.split("\n")) {
@@ -56,34 +48,55 @@ async function sweepOrphanedTestPostgresNetworks() {
     const match = /^kabiro-test-postgres-([a-f0-9-]{36})$/.exec(name);
     if (!match?.[1]) continue;
     try {
-      if (await isOrphanedTestPostgresNetwork(name, match[1])) {
-        await docker(["network", "rm", name]);
-      }
+      const observed = JSON.parse(
+        await docker([
+          "network",
+          "inspect",
+          "--format",
+          `{"owner":{{json (index .Labels "${label}")}},"created":{{json .Created}},"containers":{{len .Containers}}}`,
+          name,
+        ]),
+      ) as { owner?: string; created?: string; containers?: number };
+      const createdMS = Date.parse(observed.created ?? "");
+      if (
+        observed.owner !== match[1] ||
+        observed.containers !== 0 ||
+        !Number.isFinite(createdMS) ||
+        Date.now() - createdMS < orphanNetworkMinAgeMS
+      )
+        continue;
+      const existing = await docker([
+        "ps",
+        "-a",
+        "--filter",
+        `name=^/${name}$`,
+        "--format",
+        "{{.Names}}",
+      ]);
+      if (existing.length === 0) await docker(["network", "rm", name]);
     } catch {
-      // Ignore transient inspect/remove races with parallel test runs.
+      /* Ignore transient inspect/remove races with parallel test runs. */
     }
   }
 }
+
 async function verify(identity: PostgresIdentity) {
   if (
     !/^[a-f0-9-]{36}$/.test(identity.owner) ||
     !/^postgresql:\/\/kabiro:owned-test-password@127\.0\.0\.1:\d+\/kabiro$/.test(identity.url)
   )
     throw new Error("Invalid owned test PostgreSQL identity");
-  if (
-    (await docker([
-      "inspect",
-      "--format",
-      `{{index .Config.Labels "${label}"}}`,
-      `kabiro-test-postgres-${identity.owner}`,
-    ])) !== identity.owner
-  )
-    throw new Error("Test PostgreSQL ownership mismatch");
+  const owner = await docker([
+    "inspect",
+    "--format",
+    `{{index .Config.Labels "${label}"}}`,
+    `kabiro-test-postgres-${identity.owner}`,
+  ]);
+  if (owner !== identity.owner) throw new Error("Test PostgreSQL ownership mismatch");
 }
-async function startOwnedPostgres(owner: string, command = docker, network?: string) {
+
+async function startOwnedPostgres(owner: string, network: string) {
   const name = `kabiro-test-postgres-${owner}`;
-  // Keep the exact intended identity observable even if Docker accepts the
-  // create but its acknowledgement times out. Never infer cleanup ownership.
   console.info(`Owned test PostgreSQL intended: ${name}`);
   const args = [
     "run",
@@ -92,7 +105,8 @@ async function startOwnedPostgres(owner: string, command = docker, network?: str
     name,
     "--label",
     `${label}=${owner}`,
-    ...(network ? ["--network", network] : []),
+    "--network",
+    network,
     "--env",
     "POSTGRES_USER=kabiro",
     "--env",
@@ -109,14 +123,12 @@ async function startOwnedPostgres(owner: string, command = docker, network?: str
     "max_connections=300",
   ];
   try {
-    await command(args);
+    await docker(args);
   } catch (cause) {
-    // Docker can accept the deterministic create but lose its acknowledgement.
-    // Observe that exact owned, pinned and running resource. Never repeat run.
     let observed: { owner?: string; image?: string; state?: string } | undefined;
     try {
       observed = JSON.parse(
-        await command([
+        await docker([
           "inspect",
           "--format",
           `{"owner":{{json (index .Config.Labels "${label}")}},"image":{{json .Config.Image}},"state":{{json .State.Status}}}`,
@@ -131,27 +143,18 @@ async function startOwnedPostgres(owner: string, command = docker, network?: str
     console.info(`Owned test PostgreSQL confirmed after lost acknowledgement: ${name}`);
   }
 }
+
 export async function ownedPostgresServer() {
   const owner = crypto.randomUUID();
   const name = `kabiro-test-postgres-${owner}`;
-  // Reclaim empty orphaned bridge networks left behind by SIGKILLed runs before
-  // allocating a new subnet, while never touching any live or stopped container's network.
   await sweepOrphanedTestPostgresNetworks();
-  // A fixture owns its network too. Never depend on, repair or reset docker0.
   await docker(["network", "create", "--label", `${label}=${owner}`, name]);
-  async function removeNetwork() {
-    if (
-      (await docker(["network", "inspect", "--format", `{{index .Labels "${label}"}}`, name])) !==
-      owner
-    )
-      throw new Error("Test PostgreSQL network ownership mismatch");
-    await docker(["network", "rm", name]);
-  }
   try {
-    await startOwnedPostgres(owner, docker, name);
+    await startOwnedPostgres(owner, name);
   } catch (cause) {
-    // Do not erase an uncertain or still-attached resource to make setup pass.
-    await removeNetwork().catch(() => {});
+    await assertOwnedNetwork(name, owner)
+      .then(() => docker(["network", "rm", name]))
+      .catch(() => {});
     throw cause;
   }
   const port = (await docker(["port", name, "5432/tcp"])).split(":").at(-1);
@@ -160,7 +163,13 @@ export async function ownedPostgresServer() {
     url: `postgresql://kabiro:owned-test-password@127.0.0.1:${port}/kabiro`,
   };
   async function dispose() {
-    await closeOwnedPostgresServer(identity);
+    await verify(identity);
+    await assertOwnedNetwork(name, identity.owner);
+    try {
+      await docker(["rm", "--force", name]);
+    } finally {
+      await docker(["network", "rm", name]);
+    }
   }
   try {
     const migration = Bun.spawn([process.execPath, "--no-env-file", "packages/db/src/migrate.ts"], {
@@ -175,20 +184,7 @@ export async function ownedPostgresServer() {
     throw cause;
   }
 }
-async function closeOwnedPostgresServer(identity: PostgresIdentity) {
-  await verify(identity);
-  const name = `kabiro-test-postgres-${identity.owner}`;
-  if (
-    (await docker(["network", "inspect", "--format", `{{index .Labels "${label}"}}`, name])) !==
-    identity.owner
-  )
-    throw new Error("Test PostgreSQL network ownership mismatch");
-  try {
-    await docker(["rm", "--force", name]);
-  } finally {
-    await docker(["network", "rm", name]);
-  }
-}
+
 export async function resolveTestPostgres(): Promise<{
   identity: PostgresIdentity;
   dispose: () => Promise<void>;
@@ -206,33 +202,21 @@ export async function ownedTestDatabase(
   await verify(identity);
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid test database identity");
   const name = `owned_${id.replaceAll("-", "")}`;
-  // Do not connect to the template itself while cloning it.
-  const admin = postgres(identity.url.replace(/\/kabiro$/, "/postgres"), { max: 1 });
-  try {
-    // Serialize template cloning across parallel controller workers sharing one server.
+  await withAdmin(identity.url, async (admin) => {
     const lockKey = template === "kabiro" ? 90421001 : 90421002;
     await admin`SELECT pg_advisory_lock(${lockKey})`;
     try {
       await admin.unsafe(`CREATE DATABASE ${name} TEMPLATE ${template}`);
     } finally {
-      await admin`SELECT pg_advisory_unlock(${lockKey})`.catch(() => {
-        // Closing the single-connection admin client in outer finally releases the session lock.
-      });
+      await admin`SELECT pg_advisory_unlock(${lockKey})`.catch(() => {});
     }
-  } finally {
-    await admin.end();
-  }
+  });
   return {
     url: identity.url.replace(/\/kabiro$/, `/${name}`),
     network: `kabiro-test-postgres-${identity.owner}`,
     async dispose() {
       await verify(identity);
-      const admin = postgres(identity.url.replace(/\/kabiro$/, "/postgres"), { max: 1 });
-      try {
-        await admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`);
-      } finally {
-        await admin.end();
-      }
+      await withAdmin(identity.url, (admin) => admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`));
     },
   };
 }

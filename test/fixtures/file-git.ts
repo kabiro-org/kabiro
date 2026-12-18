@@ -1,16 +1,8 @@
-import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { createForgejoClient } from "#forge/forge";
+import { applyEnv, sha256, spawnText } from "./integration-helpers";
 
-async function runGit(args: string[]) {
-  const proc = Bun.spawn(["git", ...args], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { stdout, stderr, exitCode };
-}
+const runGit = (args: string[]) => spawnText(["git", ...args]);
 
 export async function readRepositoryFileAtRevision(
   repositoryURL: string,
@@ -127,7 +119,7 @@ export function startLocalForgeGitServer(
         return Response.json({
           content: Buffer.from(stdout).toString("base64"),
           encoding: "base64",
-          sha: createHash("sha256").update(stdout).digest("hex"),
+          sha: sha256(stdout),
         });
       }
       if (url.pathname.startsWith(gitPrefix)) {
@@ -148,21 +140,15 @@ export function startLocalForgeGitServer(
   const forgeConfig = { apiURL, publicURL, owner, token };
   const forge = createForgejoClient({ apiURL, token });
 
-  const previousEnv =
+  const restoreEnv =
     options?.bindEnv !== false
-      ? {
-          KABIRO_FORGEJO_API_URL: process.env["KABIRO_FORGEJO_API_URL"],
-          KABIRO_FORGEJO_PUBLIC_URL: process.env["KABIRO_FORGEJO_PUBLIC_URL"],
-          KABIRO_FORGEJO_OWNER: process.env["KABIRO_FORGEJO_OWNER"],
-          KABIRO_FORGEJO_TOKEN: process.env["KABIRO_FORGEJO_TOKEN"],
-        }
+      ? applyEnv({
+          KABIRO_FORGEJO_API_URL: apiURL,
+          KABIRO_FORGEJO_PUBLIC_URL: publicURL,
+          KABIRO_FORGEJO_OWNER: owner,
+          KABIRO_FORGEJO_TOKEN: token,
+        })
       : undefined;
-  if (previousEnv) {
-    process.env["KABIRO_FORGEJO_API_URL"] = apiURL;
-    process.env["KABIRO_FORGEJO_PUBLIC_URL"] = publicURL;
-    process.env["KABIRO_FORGEJO_OWNER"] = owner;
-    process.env["KABIRO_FORGEJO_TOKEN"] = token;
-  }
 
   return {
     server,
@@ -176,12 +162,7 @@ export function startLocalForgeGitServer(
     forge,
     async close() {
       await server.stop(true);
-      if (previousEnv) {
-        for (const [k, v] of Object.entries(previousEnv)) {
-          if (v === undefined) delete process.env[k];
-          else process.env[k] = v;
-        }
-      }
+      restoreEnv?.();
     },
   };
 }

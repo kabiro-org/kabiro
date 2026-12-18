@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { kabiroSigningSecret } from "#auth/signing-secret";
@@ -12,25 +12,25 @@ import {
   createSubstrateVerification,
 } from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
 import type { SubstrateWorkspaceConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { writeFixtureCa } from "./integration-helpers";
 import { nativeInstallationFixture, nativeProjectTemplate } from "./native-project";
 import { createControlledSubstrateRpc } from "./substrate";
 
 type Database = ReturnType<typeof createDatabase>;
 
-// Real Kabiro Verification/Staging owners and baseline constraints with an
-// in-memory official-RPC peer. No native server, Actor, worker or model is used.
-// The peer only answers operations dispatched by the existing product owners;
-// this fixture never inserts an isolated Attempt directly.
+const DEFAULT_CONTRACT: SystemContract = {
+  version: 1,
+  primaryApp: "web",
+  apps: [
+    { id: "web", label: "Owned Web", command: ["node", "web.js"], port: 4321, healthPath: "/" },
+  ],
+};
+
+// Real Kabiro Verification/Staging owners and baseline constraints with an in-memory official-RPC peer.
 export async function nativeJobsFixture(
   database: Database,
   projectID: string,
-  contract: SystemContract = {
-    version: 1,
-    primaryApp: "web",
-    apps: [
-      { id: "web", label: "Owned Web", command: ["node", "web.js"], port: 4321, healthPath: "/" },
-    ],
-  },
+  contract: SystemContract = DEFAULT_CONTRACT,
 ) {
   const [scope] = await database.client<
     { database: string; id: string; repository: string; actorTemplatePath: string }[]
@@ -44,31 +44,22 @@ export async function nativeJobsFixture(
     throw Error("Controlled native jobs require their explicit Forge TLS origin");
   const declaration = systemContract.parse(contract);
   const directory = await mkdtemp(join(tmpdir(), "kabiro-native-jobs-"));
-  const ca = join(directory, "fixture-ca.pem");
-  await writeFile(
-    ca,
-    "-----BEGIN CERTIFICATE-----\nowned-controller-fixture\n-----END CERTIFICATE-----\n",
-  );
+  const ca = await writeFixtureCa(directory);
   const base = nativeInstallationFixture();
+  const conn = (tokenFile: string) => ({
+    ...base.connection,
+    bridge: "/unavailable-controlled-native-bridge",
+    endpoint: "127.0.0.1:1",
+    caFile: ca,
+    tokenFile: join(directory, tokenFile),
+  });
   const configuration: SubstrateWorkspaceConfiguration = {
     ...base,
     deployment: "owned-test",
     database: scope.database,
     projectID,
-    connection: {
-      ...base.connection,
-      bridge: "/unavailable-controlled-native-bridge",
-      endpoint: "127.0.0.1:1",
-      caFile: ca,
-      tokenFile: join(directory, "unavailable-editor-token"),
-    },
-    provisioner: {
-      ...base.provisioner,
-      bridge: "/unavailable-controlled-native-bridge",
-      endpoint: "127.0.0.1:1",
-      caFile: ca,
-      tokenFile: join(directory, "unavailable-owner-token"),
-    },
+    connection: conn("unavailable-editor-token"),
+    provisioner: conn("unavailable-owner-token"),
     connectorURL: `wss://${forge.host}/internal/runtime-connect`,
     kabiroCAFile: ca,
     egressHosts: [forge.hostname],
@@ -76,8 +67,6 @@ export async function nativeJobsFixture(
   const secret = kabiroSigningSecret();
   const hub = new RuntimeHub(async () => {});
   const projectReads: { repository: string; revision: string; actorTemplatePath: string }[] = [];
-  // The controlled repository has these same saved files at each exact fixture
-  // commit. Branches, another Project and the mutable checkout are not readers.
   const projectConfiguration = {
     systemContract: declaration,
     actorTemplate: { ...nativeProjectTemplate, path: scope.actorTemplatePath },
@@ -102,6 +91,11 @@ export async function nativeJobsFixture(
     requireScopedAtespace: true,
   });
   const attempts = new Set<string>();
+  const track = async (work: Promise<string>) => {
+    const attemptID = await work;
+    attempts.add(attemptID);
+    return attemptID;
+  };
   const verification = createSubstrateVerification(
     database,
     hub,
@@ -128,21 +122,10 @@ export async function nativeJobsFixture(
     projectReads,
     resources,
     configuration,
-    async startVerification(id: string, userID: string) {
-      const attemptID = await verification.start(id, userID);
-      attempts.add(attemptID);
-      return attemptID;
-    },
-    async startStaging(userID: string, promotionID?: string) {
-      const attemptID = await isolated.stage(userID, promotionID);
-      attempts.add(attemptID);
-      return attemptID;
-    },
-    async startPublication(id: string, userID: string) {
-      const attemptID = await isolated.publish(id, userID);
-      attempts.add(attemptID);
-      return attemptID;
-    },
+    startVerification: (id: string, userID: string) => track(verification.start(id, userID)),
+    startStaging: (userID: string, promotionID?: string) =>
+      track(isolated.stage(userID, promotionID)),
+    startPublication: (id: string, userID: string) => track(isolated.publish(id, userID)),
     async stop(attemptID: string) {
       const execution =
         (await verification.forAttempt(attemptID)) ?? (await isolated.forAttempt(attemptID));

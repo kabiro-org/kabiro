@@ -157,6 +157,27 @@ export async function fixture(
     );
     for (const stream of activityStreams) stream.enqueue(frame);
   };
+  const inboxEntry = (
+    body: {
+      id: string;
+      text: string;
+      skills?: { id: string }[];
+      metadata?: Record<string, unknown>;
+    },
+    path: string,
+  ) => ({
+    id: body.id,
+    sessionID: path.split("/").at(-2),
+    type: "user",
+    time: { created: 1 },
+    delivery: "queue",
+    payload: {
+      text: body.text,
+      ...(body.skills ? { skills: body.skills } : {}),
+      ...(body.metadata ? { metadata: body.metadata } : {}),
+    },
+  });
+
   hub.connected = () => true;
   hub.use = () => true;
   hub.request = async (_attempt, _channel, request) => {
@@ -243,30 +264,12 @@ export async function fixture(
     if (path.endsWith("/agent")) return new Response(null, { status: 204 });
     if (path.endsWith("/prompt")) {
       acceptedPrompts += 1;
-      const body = (await request.json()) as {
-        id: string;
-        text: string;
-        skills?: { id: string }[];
-        metadata?: Record<string, unknown>;
-      };
+      const body = (await request.json()) as Parameters<typeof inboxEntry>[0];
       payloads.push(body);
       requested.resolve();
       await release.promise;
       if (loseResponse) throw new Error("Injected response loss after acceptance");
-      return Response.json({
-        data: {
-          id: body.id,
-          sessionID: path.split("/").at(-2),
-          type: "user",
-          time: { created: 1 },
-          delivery: "queue",
-          payload: {
-            text: body.text,
-            ...(body.skills ? { skills: body.skills } : {}),
-            ...(body.metadata ? { metadata: body.metadata } : {}),
-          },
-        },
-      });
+      return Response.json({ data: inboxEntry(body, path) });
     }
     if (request.method === "DELETE" && path.includes("/inbox/")) {
       cancelledInputs.add(
@@ -276,22 +279,10 @@ export async function fixture(
     }
     if (path.endsWith("/inbox")) {
       const body = (payloads.length > payloadStart ? payloads.at(-1) : undefined) as
-        | { id: string; text: string; skills?: { id: string }[] }
+        | Parameters<typeof inboxEntry>[0]
         | undefined;
       return Response.json({
-        data:
-          !finished && body && !cancelledInputs.has(body.id)
-            ? [
-                {
-                  id: body.id,
-                  sessionID: path.split("/").at(-2),
-                  type: "user",
-                  time: { created: 1 },
-                  delivery: "queue",
-                  payload: { text: body.text, ...(body.skills ? { skills: body.skills } : {}) },
-                },
-              ]
-            : [],
+        data: !finished && body && !cancelledInputs.has(body.id) ? [inboxEntry(body, path)] : [],
       });
     }
     const nativeID = path.match(/^\/api\/session\/([^/]+)$/)?.[1];
@@ -408,8 +399,7 @@ export async function fixture(
       const active =
         await database.client`SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running') LIMIT 1`;
       if (active.length) throw Error("Controlled peer cannot reset an unsettled input");
-      requested = Promise.withResolvers<void>();
-      release = Promise.withResolvers<void>();
+      [requested, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       payloadStart = payloads.length;
       finished = false;
       loseResponse = true;
@@ -455,39 +445,27 @@ export async function fixture(
             if (!safe) throw new Error("Owned non-created Build fixture cleanup refused");
             await sql`DELETE FROM kabiro.usage_operation WHERE project_id=${projectID} AND user_id=${userID}`;
             await sql`UPDATE kabiro.ticket_conversation SET active_coding_context_id=NULL WHERE project_id=${projectID}`;
-            for (const step of [
-              () => sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`,
-              () => sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`,
-              () => sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`,
-              () => sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`,
-              () =>
-                sql`UPDATE kabiro.change SET session_active_turn_id=NULL,runtime_attempt_id=NULL,session_runtime_attempt_id=NULL WHERE id=${changeID}`,
-              () => sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`,
-              () =>
-                sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`,
-              () => sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`,
-              () => sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`,
-              () =>
-                sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`,
-              () =>
-                sql`DELETE FROM kabiro.mcp_server WHERE scope='project' AND project_id=${projectID}`,
-              () =>
-                sql`UPDATE kabiro.mcp_server SET project_grants=project_grants-${projectID}::text WHERE project_grants ? ${projectID}::text`,
-              () => sql`DELETE FROM kabiro.browser_session WHERE project_id=${projectID}`,
-              () => sql`DELETE FROM kabiro.agent_turn WHERE project_id=${projectID}`,
-              () => sql`DELETE FROM kabiro.runtime_attempt WHERE project_id=${projectID}`,
-              () =>
-                sql`DELETE FROM kabiro.development_workspace WHERE id=${workspaceID} AND project_id=${projectID}`,
-              () => sql`DELETE FROM kabiro.change WHERE id=${changeID} AND project_id=${projectID}`,
-              () =>
-                sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=NULL,approved_technical_design_revision_id=NULL,requirement_approved_by=NULL,requirement_approved_at=NULL WHERE id=${ticketID} AND approved_requirement_revision_id=${revisionID} AND requirement_approved_by=${userID}`,
-              () =>
-                sql`DELETE FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND created_by=${userID}`,
-              () =>
-                sql`DELETE FROM kabiro.conversation_entry WHERE conversation_id IN (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`,
-              () => sql`DELETE FROM kabiro.ticket_conversation WHERE project_id=${projectID}`,
-            ])
-              await step();
+            await sql`DELETE FROM kabiro.monitoring_incident WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.monitoring_hook WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.review_feedback WHERE change_id=${changeID}`;
+            await sql`DELETE FROM kabiro.review_media WHERE change_id=${changeID}`;
+            await sql`UPDATE kabiro.change SET session_active_turn_id=NULL,runtime_attempt_id=NULL,session_runtime_attempt_id=NULL WHERE id=${changeID}`;
+            await sql`DELETE FROM kabiro.candidate_review WHERE change_id=${changeID}`;
+            await sql`DELETE FROM kabiro.runtime_attempt WHERE verification_id IN (SELECT id FROM kabiro.verification WHERE change_id=${changeID})`;
+            await sql`DELETE FROM kabiro.verification WHERE change_id=${changeID}`;
+            await sql`DELETE FROM kabiro.attachment WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`;
+            await sql`DELETE FROM kabiro.mcp_server WHERE scope='project' AND project_id=${projectID}`;
+            await sql`UPDATE kabiro.mcp_server SET project_grants=project_grants-${projectID}::text WHERE project_grants ? ${projectID}::text`;
+            await sql`DELETE FROM kabiro.browser_session WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.agent_turn WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.runtime_attempt WHERE project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.development_workspace WHERE id=${workspaceID} AND project_id=${projectID}`;
+            await sql`DELETE FROM kabiro.change WHERE id=${changeID} AND project_id=${projectID}`;
+            await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=NULL,approved_technical_design_revision_id=NULL,requirement_approved_by=NULL,requirement_approved_at=NULL WHERE id=${ticketID} AND approved_requirement_revision_id=${revisionID} AND requirement_approved_by=${userID}`;
+            await sql`DELETE FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND created_by=${userID}`;
+            await sql`DELETE FROM kabiro.conversation_entry WHERE conversation_id IN (SELECT id FROM kabiro.ticket_conversation WHERE project_id=${projectID})`;
+            await sql`DELETE FROM kabiro.ticket_conversation WHERE project_id=${projectID}`;
             await sql`DELETE FROM kabiro.ticket WHERE id=${ticketID} AND project_id=${projectID}`;
             await sql`DELETE FROM kabiro.project WHERE id=${projectID} AND created_by=${userID}`;
             await sql`DELETE FROM auth."user" WHERE id=${userID} AND email=${`build-turn-${suffix}@kabiro.local`} AND NOT EXISTS(SELECT 1 FROM kabiro.skill s WHERE s.owner_id=${userID} OR s.current_created_by=${userID}) AND NOT EXISTS(SELECT 1 FROM kabiro.mcp_server m WHERE m.owner_id=${userID})`;

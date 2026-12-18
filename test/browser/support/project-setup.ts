@@ -3,7 +3,7 @@ import type { ProjectSetupView, SetupTask, SetupTaskView } from "#domain/project
 import { test as base, openProjectMenu } from "../../fixtures/browser-test";
 import { signIn as suiteSignIn } from "../../fixtures/kabiro-fixture";
 
-export type SignIn = (page: Page) => Promise<void>;
+type SignIn = (page: Page) => Promise<void>;
 
 export const SETUP_VIEWPORT_DEVICES = [
   { name: "desktop", width: 1440, height: 1000, hasTouch: false },

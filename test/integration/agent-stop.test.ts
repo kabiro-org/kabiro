@@ -5,7 +5,7 @@ import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
-import { kabiroProcess, observe } from "../fixtures/kabiro-process";
+import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
 
 type Owned = Awaited<ReturnType<typeof fixture>>;
 const stopOf = (owned: Pick<Owned, "database" | "hub">) =>
@@ -23,8 +23,10 @@ describe("Agent Stop", () => {
         const database = process.connect();
         const [entered, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
         let controller: ReturnType<Owned["controller"]> | undefined;
+        let restoreEnv: (() => void) | undefined;
         try {
           const target = await fixture(undefined, undefined, database);
+          restoreEnv = target.restoreEnvironment;
           await database.client`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${target.attemptID}`;
           if (boundary === "before Session") await clearSession(target);
           controller = target.controller(async () => {
@@ -56,6 +58,7 @@ describe("Agent Stop", () => {
         } finally {
           release.resolve();
           await controller?.shutdown();
+          restoreEnv?.();
           await database.client.end({ timeout: 0 });
         }
       });
@@ -158,12 +161,12 @@ describe("Unconfirmed review Stop", () => {
         await f.database
           .client`UPDATE kabiro.runtime_attempt SET state='starting' WHERE id=${f.attemptID}`;
         await controller.review(f.changeID, f.reviewID, f.userID);
-        const turn = await observe(
+        const turn = await eventually(
           () => f.turn(f.reviewID),
           (t) => t?.state === "failed",
           "Review did not fail",
         );
-        await observe(
+        await eventually(
           () =>
             f.database
               .client`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`,
@@ -210,7 +213,7 @@ describe("Unconfirmed review Stop", () => {
               .client`UPDATE kabiro.change SET cancel_requested_at=now() WHERE id=${f.changeID}`;
           const before = await f.review();
           release.resolve();
-          await observe(
+          await eventually(
             () =>
               f.database
                 .client`SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`,

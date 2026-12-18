@@ -12,7 +12,7 @@ import type {
   StoredEnvironment,
 } from "../../apps/kabiro/src/coding/environments/openbao";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { applyEnv, withOwnedResource } from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
 import {
@@ -23,17 +23,16 @@ import {
 
 const secret = "owned-native-project-entry-secret";
 const connectorURL = "wss://kabiro.test/internal/runtime-connect";
-const inheritedPostgres = process.env["KABIRO_TEST_POSTGRES"];
+let restorePostgresEnv: (() => void) | undefined;
 let postgres: Awaited<ReturnType<typeof ownedPostgresServer>> | undefined;
 beforeAll(async () => {
-  if (!inheritedPostgres) {
+  if (!process.env["KABIRO_TEST_POSTGRES"]) {
     postgres = await ownedPostgresServer();
-    process.env["KABIRO_TEST_POSTGRES"] = JSON.stringify(postgres.identity);
+    restorePostgresEnv = applyEnv({ KABIRO_TEST_POSTGRES: JSON.stringify(postgres.identity) });
   }
 }, 60_000);
 afterAll(async () => {
-  if (inheritedPostgres === undefined) delete process.env["KABIRO_TEST_POSTGRES"];
-  else process.env["KABIRO_TEST_POSTGRES"] = inheritedPostgres;
+  restorePostgresEnv?.();
   await postgres?.dispose();
 });
 
@@ -176,13 +175,8 @@ async function isolatedEntryFixture(
   projectTemplate: unknown = nativeProjectTemplate,
 ) {
   const f = await entryFixture({ kind: "ticket" });
-  const previousForgePublicURL = process.env["KABIRO_FORGEJO_PUBLIC_URL"];
-  const restoreForgeEnv = () => {
-    if (previousForgePublicURL === undefined) delete process.env["KABIRO_FORGEJO_PUBLIC_URL"];
-    else process.env["KABIRO_FORGEJO_PUBLIC_URL"] = previousForgePublicURL;
-  };
+  const restoreForgeEnv = applyEnv({ KABIRO_FORGEJO_PUBLIC_URL: "https://kabiro.test" });
   try {
-    process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://kabiro.test";
     const repositoryURL = "https://kabiro.test/owned-runtime-fixture/fixture.git";
     await f.database
       .client`UPDATE kabiro.project SET repository_url=${repositoryURL} WHERE id=${f.projectID}`;

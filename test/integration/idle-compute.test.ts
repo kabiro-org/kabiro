@@ -45,8 +45,9 @@ async function withIdleHost<T>(
   return withTestDb(
     async (database) => {
       const tracked: ReturnType<typeof createIdleCompute>[] = [];
+      let owned: Owned | undefined;
       try {
-        const owned = await fixture(undefined, undefined, database);
+        owned = await fixture(undefined, undefined, database);
         return await run({
           database,
           owned,
@@ -57,6 +58,7 @@ async function withIdleHost<T>(
         });
       } finally {
         for (const idle of tracked) await idle.close();
+        owned?.restoreEnvironment();
       }
     },
     { endTimeout: 2 },

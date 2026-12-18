@@ -1,10 +1,10 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtimeConnectorTokens } from "#domain/runtime";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { startLocalForgeGitServer } from "./file-git";
-import { initGitRepo } from "./integration-helpers";
+import { applyEnv, initGitRepo, writeFixtureCa } from "./integration-helpers";
 import { nativeProjectTemplate } from "./native-project";
 import {
   createControlledSubstrateRpc,
@@ -19,8 +19,7 @@ export async function nativeRuntimeFixture(
   contract = true,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "kabiro-native-runtime-"));
-  const previousSecret = process.env["KABIRO_AUTH_SECRET"];
-  let secretApplied = false;
+  let restoreSecret: (() => void) | undefined;
   let f: Awaited<ReturnType<typeof substrateFixture>> | undefined;
   let localForge: ReturnType<typeof startLocalForgeGitServer> | undefined;
 
@@ -38,11 +37,8 @@ export async function nativeRuntimeFixture(
     await localForge?.close().catch(() => {});
     await f?.dispose().catch(() => {});
     await rm(directory, { recursive: true, force: true }).catch(() => {});
-    if (secretApplied) {
-      if (previousSecret === undefined) delete process.env["KABIRO_AUTH_SECRET"];
-      else process.env["KABIRO_AUTH_SECRET"] = previousSecret;
-      secretApplied = false;
-    }
+    restoreSecret?.();
+    restoreSecret = undefined;
   };
 
   try {
@@ -84,13 +80,8 @@ export async function nativeRuntimeFixture(
     });
     f = await substrateFixture(revision, kind);
     const signingSecret = "owned-native-runtime-private-signing-secret-0123456789";
-    process.env["KABIRO_AUTH_SECRET"] = signingSecret;
-    secretApplied = true;
-    const ca = join(directory, "ca.pem");
-    await writeFile(
-      ca,
-      "-----BEGIN CERTIFICATE-----\nowned-controller-ca\n-----END CERTIFICATE-----\n",
-    );
+    restoreSecret = applyEnv({ KABIRO_AUTH_SECRET: signingSecret });
+    const ca = await writeFixtureCa(directory, "ca.pem");
     localForge = startLocalForgeGitServer(repository);
     await f.database
       .client`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;

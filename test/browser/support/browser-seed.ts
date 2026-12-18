@@ -7,13 +7,15 @@ import { openProjectMenu } from "../../fixtures/browser-test";
 import {
   type SeedProjectGraphOptions,
   type SeedTicketInput,
-  type SqlExecutor,
+  seedMember,
   seedProjectGraph,
+  seedTicket,
+  withEnvSync,
 } from "../../fixtures/integration-helpers";
 import { browserBootstrap, mockKabiroFunctions } from "../../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../../fixtures/kabiro-fixture";
 
-export type BrowserProjectSeed = {
+type BrowserProjectSeed = {
   id?: string;
   name: string;
   slugPrefix?: string;
@@ -47,16 +49,8 @@ export async function signInAs(
 }
 
 /** Open a database pool bound to an owned host's DATABASE_URL without mutating global env. */
-export function databaseForURL(databaseURL: string, maxConnections = 1) {
-  const previous = process.env["DATABASE_URL"];
-  process.env["DATABASE_URL"] = databaseURL;
-  try {
-    return createDatabase(maxConnections);
-  } finally {
-    if (previous === undefined) delete process.env["DATABASE_URL"];
-    else process.env["DATABASE_URL"] = previous;
-  }
-}
+export const databaseForURL = (databaseURL: string, maxConnections = 1) =>
+  withEnvSync({ DATABASE_URL: databaseURL }, () => createDatabase(maxConnections));
 
 /** Service double rejecting `ensurePersonalSource` for planning/UI-only specs. */
 export function unavailableWorkspaceMocks(message = "Owned browser fixture starts no runtime") {
@@ -107,28 +101,6 @@ export async function expectNoHorizontalOverflow(page: Page, maxWidth?: number, 
       await page.evaluate(() => document.documentElement.scrollWidth - innerWidth),
     ).toBeLessThanOrEqual(tolerance);
   }
-}
-
-/** Insert a single human-authored Wiki page with its initial revision. */
-export async function seedKnowledgePage(
-  sql: SqlExecutor,
-  input: {
-    id?: string;
-    revisionId?: string;
-    projectId: string;
-    userId: string;
-    slug: string;
-    title: string;
-    body: string;
-    commitSha?: string;
-  },
-) {
-  const id = input.id ?? crypto.randomUUID();
-  const revisionId = input.revisionId ?? crypto.randomUUID();
-  const commitSha = input.commitSha ?? "a".repeat(40);
-  await sql`INSERT INTO kabiro.knowledge_page(id, project_id, slug, title, current_revision_id, current_body, generated_body, source_commit_sha, created_by)
-    VALUES(${id}, ${input.projectId}, ${input.slug}, ${input.title}, ${revisionId}, ${input.body}, ${input.body}, ${commitSha}, ${input.userId})`;
-  return { id, revisionId };
 }
 
 /** Seed a Project (+ optional membership/tickets) owned by an existing signed-in user. */
@@ -198,28 +170,21 @@ export async function createBrowserSession(
       projectIds.push(projectId);
     },
     async addTicket(projectId: string, ticket: SeedTicketInput) {
-      const id = ticket.id ?? crypto.randomUUID();
-      await database.client`
-        INSERT INTO kabiro.ticket(id, project_id, title, description, state, created_by, trashed_at)
-        VALUES(
-          ${id}, ${projectId}, ${ticket.title ?? `Fixture Ticket ${id.slice(0, 8)}`},
-          ${ticket.description ?? ""}, ${ticket.state ?? "inbox"}, ${userID},
-          ${ticket.trashedAt ?? null}
-        )
-      `;
+      const id = await seedTicket(database.client, projectId, userID, ticket);
       await notifyInvalidation(database.db, [{ projectId, scope: "planning" }]);
       return id;
     },
-    async addMember(
+    addMember(
       projectId: string,
       memberUserId: string,
       role: "developer" | "product-contributor",
       manageProject = false,
     ) {
-      await database.client`
-        INSERT INTO kabiro.project_membership(project_id, user_id, role, manage_project, updated_by)
-        VALUES(${projectId}, ${memberUserId}, ${role}, ${manageProject}, ${userID})
-      `;
+      return seedMember(database.client, projectId, memberUserId, {
+        role,
+        manageProject,
+        updatedBy: userID,
+      });
     },
     trackUser(accountId: string) {
       createdUserIds.push(accountId);

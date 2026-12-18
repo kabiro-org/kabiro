@@ -1,20 +1,27 @@
 import type { Page } from "@playwright/test";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { seedBrowserProject, seedKnowledgePage } from "./browser-seed";
+import {
+  approveTicketRequirement,
+  seedKnowledgePage,
+  sha,
+  uid,
+} from "../../fixtures/integration-helpers";
+import { seedBrowserProject } from "./browser-seed";
 
 type Database = ReturnType<typeof createDatabase>;
 
 export async function seedOrchestratorUxProject(database: Database, userID: string) {
-  const projectID = crypto.randomUUID();
+  const [
+    projectID,
+    questionTicketID,
+    buildTicketID,
+    questionConvID,
+    buildConvID,
+    questionEntryID,
+    changeID,
+  ] = [uid(), uid(), uid(), uid(), uid(), uid(), uid()];
   const slug = `ux-orch-${projectID.slice(0, 8)}`;
-  const questionTicketID = crypto.randomUUID();
-  const buildTicketID = crypto.randomUUID();
-  const questionConvID = crypto.randomUUID();
-  const buildConvID = crypto.randomUUID();
-  const questionEntryID = crypto.randomUUID();
-  const changeID = crypto.randomUUID();
-  const revID = crypto.randomUUID();
 
   await seedBrowserProject(database, userID, {
     id: projectID,
@@ -64,33 +71,26 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
     await sql`
       INSERT INTO kabiro.inbox_item(id, user_id, item_key, kind, event_id, project_id, ticket_id, title, preview, target, target_id, needs_action, unread)
       VALUES (
-        ${crypto.randomUUID()}, ${userID}, ${`question:${questionEntryID}`}, 'question', ${questionEntryID},
+        ${uid()}, ${userID}, ${`question:${questionEntryID}`}, 'question', ${questionEntryID},
         ${projectID}, ${questionTicketID}, 'Clarify billing flow', 'When should invoices generate?',
         'conversation', ${questionEntryID}, true, true
       )
     `;
-    const reqBody = JSON.stringify({
-      summary: "Apply warm dark surface tokens.",
-      acceptanceCriteria: ["Surface contrast >= 4.5"],
-      nonGoals: [],
-    });
-    const digest = new Bun.CryptoHasher("sha256").update(reqBody).digest("hex");
-    await sql`
-      INSERT INTO kabiro.ticket_revision(id, ticket_id, kind, ordinal, canonical_content, content_digest, created_by)
-      VALUES (${revID}, ${buildTicketID}, 'requirement', 1, ${reqBody}, ${digest}, ${userID})
-    `;
-    await sql`
-      UPDATE kabiro.ticket
-      SET approved_requirement_revision_id = ${revID},
-          requirement_approved_by = ${userID},
-          requirement_approved_at = now()
-      WHERE id = ${buildTicketID}
-    `;
+    const revID = await approveTicketRequirement(
+      sql,
+      buildTicketID,
+      userID,
+      JSON.stringify({
+        summary: "Apply warm dark surface tokens.",
+        acceptanceCriteria: ["Surface contrast >= 4.5"],
+        nonGoals: [],
+      }),
+    );
     await sql`
       INSERT INTO kabiro.change(
         id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by
       ) VALUES (
-        ${changeID}, ${projectID}, ${buildTicketID}, ${revID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${"a".repeat(40)}, 'active', ${userID}
+        ${changeID}, ${projectID}, ${buildTicketID}, ${revID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${sha("a")}, 'active', ${userID}
       )
     `;
   });
@@ -103,11 +103,8 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
 }
 
 export async function seedLinearCraftProject(database: Database, userID: string) {
-  const projectID = crypto.randomUUID();
+  const [projectID, ticketID] = [uid(), uid()];
   const slug = `linear-craft-${projectID.slice(0, 8)}`;
-  const ticketID = crypto.randomUUID();
-  const wikiPageID = crypto.randomUUID();
-  const commit = "b".repeat(40);
 
   await seedBrowserProject(database, userID, {
     id: projectID,
@@ -121,15 +118,15 @@ export async function seedLinearCraftProject(database: Database, userID: string)
       state: "ready",
     },
   });
-  await seedKnowledgePage(database.client, {
-    id: wikiPageID,
-    projectId: projectID,
-    userId: userID,
-    slug: "architecture-notes",
-    title: "Architecture Notes",
-    body: "Improve retry jitter for webhook delivery.",
-    commitSha: commit,
-  });
+  await seedKnowledgePage(
+    database.client,
+    projectID,
+    userID,
+    "architecture-notes",
+    "Architecture Notes",
+    "Improve retry jitter for webhook delivery.",
+    { commitSha: sha("b"), revisionId: uid() },
+  );
 
   return { projectID, slug, ticketID };
 }

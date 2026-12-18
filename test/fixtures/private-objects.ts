@@ -10,6 +10,11 @@ import { eventually } from "./kabiro-process";
 export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Uint8Array> } {
   const blobs = new Map<string, Uint8Array>();
   const modified = new Map<string, Date>();
+  const listEntries = (prefix: string) =>
+    [...blobs.keys()]
+      .filter((key) => key.startsWith(prefix))
+      .sort()
+      .map((key) => ({ key, lastModified: modified.get(key) ?? new Date() }));
   return {
     blobs,
     async put(key, data) {
@@ -46,17 +51,9 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
         });
       return new Response(data.slice(), { headers: { "content-length": String(data.length) } });
     },
-    async list(prefix) {
-      return [...blobs.keys()]
-        .filter((key) => key.startsWith(prefix))
-        .sort()
-        .map((key) => ({ key, lastModified: modified.get(key) ?? new Date() }));
-    },
+    list: async (prefix) => listEntries(prefix),
     async listPage(prefix, continuationToken) {
-      const all = [...blobs.keys()]
-        .filter((key) => key.startsWith(prefix))
-        .sort()
-        .map((key) => ({ key, lastModified: modified.get(key) ?? new Date() }));
+      const all = listEntries(prefix);
       const offset = continuationToken ? Number.parseInt(continuationToken, 10) : 0;
       const entries = all.slice(offset, offset + 1000);
       const nextOffset = offset + entries.length;
@@ -79,32 +76,28 @@ export async function ownedAttachmentS3() {
   const key = `GK${randomBytes(16).toString("hex")}`;
   const secret = randomBytes(32).toString("hex");
   let restoreEnv: (() => void) | undefined;
-  let created = false;
-  let networkCreated = false;
+  let [created, networkCreated] = [false, false];
+
+  const removeOwned = async (kind: "container" | "network") => {
+    const isNet = kind === "network";
+    const fmt = isNet
+      ? '{{index .Labels "kabiro.attachment-proof"}}'
+      : '{{index .Config.Labels "kabiro.attachment-proof"}}';
+    const owner = await docker(
+      ...(isNet ? ["network", "inspect"] : ["inspect"]),
+      "--format",
+      fmt,
+      name,
+    );
+    if (owner !== id) throw new Error(`Refusing to remove an unowned S3 proof ${kind}`);
+    await docker(...(isNet ? ["network", "rm"] : ["rm", "-f"]), name);
+  };
+
   async function dispose() {
     restoreEnv?.();
     restoreEnv = undefined;
-    if (created) {
-      const owner = await docker(
-        "inspect",
-        "--format",
-        '{{index .Config.Labels "kabiro.attachment-proof"}}',
-        name,
-      );
-      if (owner !== id) throw new Error("Refusing to remove an unowned S3 proof container");
-      await docker("rm", "-f", name);
-    }
-    if (networkCreated) {
-      const owner = await docker(
-        "network",
-        "inspect",
-        "--format",
-        '{{index .Labels "kabiro.attachment-proof"}}',
-        name,
-      );
-      if (owner !== id) throw new Error("Refusing to remove an unowned S3 proof network");
-      await docker("network", "rm", name);
-    }
+    if (created) await removeOwned("container");
+    if (networkCreated) await removeOwned("network");
     await rm(directory, { recursive: true, force: true });
   }
   try {
@@ -142,9 +135,7 @@ export async function ownedAttachmentS3() {
       "--default-bucket",
     );
     created = true;
-    console.info(`Owned attachment S3 created: ${name}`);
     await docker("start", name);
-    console.info(`Owned attachment S3 started: ${name}`);
     const port = (await docker("port", name, "3900/tcp")).split(":").at(-1);
     const endpoint = `http://127.0.0.1:${port}`;
     restoreEnv = applyEnv({

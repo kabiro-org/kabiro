@@ -58,6 +58,14 @@ export type SeedProjectGraphOptions = {
 const defaultUsage: OpenAIUsage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
 const textEncoder = new TextEncoder();
 
+const FIXTURE_CA_PEM =
+  "-----BEGIN CERTIFICATE-----\nowned-controller-fixture\n-----END CERTIFICATE-----\n";
+
+export async function writeFixtureCa(dir: string, filename = "fixture-ca.pem") {
+  const path = join(dir, filename);
+  await writeFile(path, FIXTURE_CA_PEM, { mode: 0o600 });
+  return path;
+}
 export const uid = (): string => crypto.randomUUID();
 export const sha = (ch: string) => ch.repeat(40);
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -269,20 +277,15 @@ export function withEnvSync<T>(vars: Record<string, string | undefined>, fn: () 
   }
 }
 
-export function withEnv<T>(
+export async function withEnv<T>(
   vars: Record<string, string | undefined>,
   fn: () => Promise<T> | T,
 ): Promise<T> {
   const restore = applyEnv(vars);
   try {
-    const res = fn();
-    if (res && typeof (res as PromiseLike<T>).then === "function")
-      return Promise.resolve(res).finally(restore);
+    return await fn();
+  } finally {
     restore();
-    return Promise.resolve(res);
-  } catch (error) {
-    restore();
-    return Promise.reject(error);
   }
 }
 

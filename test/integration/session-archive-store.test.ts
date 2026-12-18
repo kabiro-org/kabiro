@@ -7,7 +7,7 @@ import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { fixture } from "../fixtures/change-agent-turns";
 import { withOwnedResource } from "../fixtures/integration-helpers";
-import { observe } from "../fixtures/kabiro-process";
+import { eventually } from "../fixtures/kabiro-process";
 import { substrateFixture } from "../fixtures/substrate";
 
 const uid = () => crypto.randomUUID();
@@ -51,11 +51,11 @@ test(
       const controller = owned.controller();
       await controller.prompt(owned.changeID, "First compact transcript", owned.userID, commandID);
       owned.release();
-      await observe(
+      await eventually(
         () => owned.turn(commandID),
         (turn) => turn?.state === "completed",
       );
-      await observe(
+      await eventually(
         () => controller.get(owned.changeID),
         (view) => view.state === "committed",
       );

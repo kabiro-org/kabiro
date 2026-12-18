@@ -2,7 +2,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createDatabase } from "#db/client";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
-import { signInCookie, withEnvSync } from "./integration-helpers";
+import { signInCookie, withEnvSync, writeFixtureCa } from "./integration-helpers";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 import { fixtureRuntime } from "./substrate";
 
@@ -17,8 +17,8 @@ function kabiroProcessCommand(entrypoint: string, args: string[] = []) {
 export async function eventually<T>(
   read: () => Promise<T>,
   accepts: (value: T) => boolean,
-  message: string,
-  timeout = 10_000,
+  message = "Owned process assertion did not become true",
+  timeout = 15_000,
 ) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
@@ -29,14 +29,7 @@ export async function eventually<T>(
   throw new Error(message);
 }
 
-export const observe = <T>(
-  read: () => Promise<T>,
-  accepts: (value: T) => boolean,
-  failure = "Owned process assertion did not become true",
-  timeout = 15_000,
-) => eventually(read, accepts, failure, timeout);
-
-export type KabiroProcessOverrides = {
+type KabiroProcessOverrides = {
   KABIRO_MODEL_IDS?: string;
   KABIRO_PROJECT_AGENT_MODEL?: string;
   KABIRO_AGENT_MODEL_ID?: string;
@@ -98,12 +91,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
     if (!nativeConfiguration) {
       const directory = stateDirectory;
       await mkdir(directory, { recursive: true });
-      const caFile = resolve(directory, "fixture-native-ca.pem");
-      await writeFile(
-        caFile,
-        "-----BEGIN CERTIFICATE-----\nowned-controller-fixture\n-----END CERTIFICATE-----\n",
-        { mode: 0o600 },
-      );
+      const caFile = await writeFixtureCa(directory, "fixture-native-ca.pem");
       nativeConfiguration = resolve(directory, "substrate.json");
       const connection = {
         bridge: resolve(directory, "unavailable-native-control"),

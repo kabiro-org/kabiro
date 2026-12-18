@@ -1,4 +1,5 @@
 import type { createDatabase } from "#db/client";
+import { applyEnv } from "./integration-helpers";
 
 export const forgeBinding = {
   apiURL: "http://forge-control.native.test:3000/api/v1/",
@@ -86,22 +87,13 @@ export function forgeRepositoryBindingMatrix(binding = forgeBinding) {
   return { accepted, malformed };
 }
 
-export function useForgeBindingEnvironment(binding = forgeBinding) {
-  const values = {
+export const useForgeBindingEnvironment = (binding = forgeBinding) =>
+  applyEnv({
     KABIRO_FORGEJO_API_URL: binding.apiURL,
     KABIRO_FORGEJO_PUBLIC_URL: binding.publicURL,
     KABIRO_FORGEJO_OWNER: binding.owner,
     KABIRO_FORGEJO_TOKEN: "owned-binding-test-token",
-  };
-  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, values);
-  return () => {
-    for (const key of Object.keys(values)) {
-      if (previous[key] === undefined) delete process.env[key];
-      else process.env[key] = previous[key];
-    }
-  };
-}
+  });
 
 const encode = new TextEncoder();
 function rawRows(rows: unknown[][]) {

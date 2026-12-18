@@ -2,6 +2,7 @@ import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
+import { applyEnv } from "./integration-helpers";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 
 // Controlled source/controller tests only. These references are not published
@@ -22,18 +23,10 @@ export async function installControlledStarterCatalog(nativeConfiguration: strin
   if (configuration.deployment !== "owned-test")
     throw new Error("Controlled Starter images must not be used by a live native installation");
   const platform = `linux/${nativeRuntimeArchitecture(configuration.runtime)}`;
-  const catalogKey = "KABIRO_STARTER_IMAGES";
-  const configurationKey = "KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION";
-  const previous = [process.env[catalogKey], process.env[configurationKey]];
-  process.env[catalogKey] = JSON.stringify({ ...controlledStarterInput.images, platform });
-  process.env[configurationKey] = nativeConfiguration;
-  return () => {
-    for (const [index, key] of [catalogKey, configurationKey].entries()) {
-      const value = previous[index];
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
+  return applyEnv({
+    KABIRO_STARTER_IMAGES: JSON.stringify({ ...controlledStarterInput.images, platform }),
+    KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: nativeConfiguration,
+  });
 }
 
 // A fresh authored checkout, build output and database for every proof.
