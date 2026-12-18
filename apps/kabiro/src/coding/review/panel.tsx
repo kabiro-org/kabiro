@@ -10,7 +10,7 @@ import {
   type VisualReview,
 } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import {
   createReviewFeedback,
@@ -137,21 +137,14 @@ export function ReviewPanel(props: {
     }
     return { kind: "closed", position };
   });
-  let lastDraftDirty = false;
-  const notifyDraftDirty = (dirty: boolean) => {
-    if (dirty === lastDraftDirty) return;
-    lastDraftDirty = dirty;
-    props.onDraftChange?.(dirty);
-  };
-  const [draft, rawSetDraft] = createSignal<ReviewDraftState>((): ReviewDraftState => {
+  const [draft, setDraft] = createSignal<ReviewDraftState>((): ReviewDraftState => {
     viewKey();
     return { body: "", kind: "thread", replies: {} };
   });
-  const setDraft: typeof rawSetDraft = (next) => {
-    const updated = rawSetDraft(next);
-    notifyDraftDirty(Boolean(updated.body.trim()));
-    return updated;
-  };
+  const draftDirty = createMemo(() => Boolean(draft().body.trim()));
+  createChangeEffect(draftDirty, (dirty) => {
+    props.onDraftChange?.(dirty);
+  });
   let lastBannerKey = untrack(viewKey);
   const [banner, setBanner] = createSignal<ReviewBannerState>((prev): ReviewBannerState => {
     const key = viewKey();

@@ -633,6 +633,7 @@ function OrchestratorComposerBody(props: {
             </Show>
           }
           showTextarea={!isBuild() || presentation.canPromptBuild()}
+          textareaKey={scope()}
           attachments={{
             scopeKey: scope(),
             privacy: isBuild() || signals.assistantTicketID() ? "send" : "personal",

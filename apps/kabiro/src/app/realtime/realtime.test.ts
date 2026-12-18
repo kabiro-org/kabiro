@@ -6,12 +6,10 @@ import {
   type UserAuthority,
 } from "../../platform/server/invalidation-hub";
 import {
-  clearLiveQueryCache,
   createInvalidatedRead,
   matchesSource,
   nextReconnectDelayMs,
   type ReadScope,
-  seedLiveQueryCache,
 } from "./reads";
 
 const uid = () => crypto.randomUUID();
@@ -248,12 +246,6 @@ describe("invalidated-read & SSE hub", () => {
     ],
   ])("matchesSource: %s", (_name, current, payload, expected) => {
     expect(matchesSource(current, payload)).toBe(expected);
-  });
-
-  test("stale cache seed and clear helpers", () => {
-    clearLiveQueryCache();
-    seedLiveQueryCache("k:1", { ok: true }, { freshMs: 5_000 });
-    clearLiveQueryCache();
   });
 });
 

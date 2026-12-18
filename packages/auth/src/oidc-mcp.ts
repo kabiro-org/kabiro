@@ -113,15 +113,21 @@ export function createOidcMcpHelpers(deps: {
       };
     },
     async ensureForgeClient(headers: Headers, redirectURI: string) {
-      const [existing] = await db
-        .select({ redirectUris: oauthClient.redirectUris, disabled: oauthClient.disabled })
-        .from(oauthClient)
-        .where(eq(oauthClient.clientId, forgeClientID));
-      if (existing) {
-        if (existing.disabled || existing.redirectUris[0] !== redirectURI)
+      const findExisting = async () => {
+        const [existing] = await db
+          .select({ redirectUris: oauthClient.redirectUris, disabled: oauthClient.disabled })
+          .from(oauthClient)
+          .where(eq(oauthClient.clientId, forgeClientID));
+        if (!existing) return false;
+        if (
+          existing.disabled ||
+          existing.redirectUris.length !== 1 ||
+          existing.redirectUris[0] !== redirectURI
+        )
           throw new Error("Forgejo callback differs from its registered identity");
-        return forgeClientID;
-      }
+        return true;
+      };
+      if (await findExisting()) return forgeClientID;
       try {
         await auth.api.adminCreateOAuthClient({
           headers,
@@ -142,11 +148,7 @@ export function createOidcMcpHelpers(deps: {
           },
         });
       } catch (cause) {
-        const [raced] = await db
-          .select({ id: oauthClient.id })
-          .from(oauthClient)
-          .where(eq(oauthClient.clientId, forgeClientID));
-        if (!raced) throw cause;
+        if (!(await findExisting())) throw cause;
       }
       return forgeClientID;
     },

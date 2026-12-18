@@ -1,4 +1,14 @@
-import { createMemo, createSignal, For, Loading, lazy, onSettled, Show, untrack } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  For,
+  Loading,
+  lazy,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 import { createSettledMount } from "../../app/ui/client";
@@ -356,14 +366,20 @@ export function AttachedRuntimeFrame(props: {
         reload(false);
         return;
       }
+      if (
+        prev &&
+        prev.retry === cur.retry &&
+        prev.active === cur.active &&
+        prev.reconnecting === cur.reconnecting
+      )
+        return;
       frameRetries.cancel();
       if (cur.retry !== undefined && cur.active && !cur.reconnecting) {
         frameRetries.schedule(() => reload(false));
-        return frameRetries.cancel;
       }
-      return undefined;
     },
   );
+  onCleanup(frameRetries.cancel);
 
   onSettled(() => {
     const onMessage = (event: MessageEvent) => {

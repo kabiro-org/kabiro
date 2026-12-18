@@ -187,7 +187,8 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     }),
     { readOnlyHint: true },
     async (input, call) => {
-      if (input.action === "list") return { projects: await planning.listProjects(call.userID) };
+      if (input.action === "list")
+        return { projects: (await planning.listProjects(call.userID)).projects };
       const projectID = requireArg(input.projectID, "projectID is required for overview");
       const authority = await requireMember(call.userID, projectID);
       const [listed, tickets, wikiPages, workspaces, studioSnap, relView, openIncidents] =

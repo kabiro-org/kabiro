@@ -504,6 +504,7 @@ export function UnifiedChatComposer(props: {
   beforeTextarea?: JSX.Element | undefined;
   afterTextarea?: JSX.Element | undefined;
   showTextarea?: boolean | undefined;
+  textareaKey?: string | undefined;
   textareaClass?: string | undefined;
   textareaRef?: ((el: HTMLTextAreaElement) => void) | undefined;
   value?: string | undefined;
@@ -549,7 +550,7 @@ export function UnifiedChatComposer(props: {
     if (field) insertTicketIntoComposer(field, ticket);
   };
 
-  const renderTextarea = () => (
+  const renderTextareaEl = () => (
     <Textarea
       rows={1}
       name="message"
@@ -569,6 +570,14 @@ export function UnifiedChatComposer(props: {
       }}
     />
   );
+  const renderTextarea = () =>
+    props.textareaKey !== undefined ? (
+      <Show when={props.textareaKey} keyed>
+        {(_key) => renderTextareaEl()}
+      </Show>
+    ) : (
+      renderTextareaEl()
+    );
 
   const textareaSlot = () => (
     <>

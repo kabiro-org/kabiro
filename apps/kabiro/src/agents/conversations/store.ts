@@ -467,7 +467,9 @@ export async function contextTranscriptIn(
       ),
     )
     .limit(1);
-  return archive ? { transcript: archive.transcript as Record<string, unknown> } : undefined;
+  return archive?.transcript
+    ? { transcript: archive.transcript as Record<string, unknown> }
+    : undefined;
 }
 
 type ContextCommand = {
