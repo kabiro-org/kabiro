@@ -19,18 +19,18 @@ export type Kubectl = (
   args: readonly string[],
   input?: string,
 ) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
-export type PreflightCheck = {
+type PreflightCheck = {
   id: string;
   status: "PASS" | "FAIL" | "WARN";
   message: string;
   fix?: string;
 };
-export type PreflightOptions = {
+type PreflightOptions = {
   configuration: ReturnType<typeof requireNativeInstallation>;
   storageClass?: string | undefined;
   releaseNamespace: string;
 };
-export const kubectl: Kubectl = (args, input) =>
+const kubectl: Kubectl = (args, input) =>
   runCommand(kubernetesCommand(["--request-timeout=10s", ...args]), input, {
     timeoutMS: 15_000,
     outputBytes: 8 * 1024 * 1024,

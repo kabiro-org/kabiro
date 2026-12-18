@@ -9,7 +9,7 @@ export const kenv: Record<string, string | undefined> = {
   KUBECONFIG: kubeconfig,
 };
 
-export type RunOptions = {
+type RunOptions = {
   env?: Record<string, string | undefined>;
   allowFailure?: boolean;
   captureStderr?: boolean;

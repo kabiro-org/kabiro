@@ -229,7 +229,7 @@ function resolveHashImport(
     : undefined;
 }
 
-export function analyzeArchitecture(sources: ReadonlyMap<string, string>, options: Options = {}) {
+function analyzeArchitecture(sources: ReadonlyMap<string, string>, options: Options = {}) {
   const repoRoot = resolve(options.root ?? root);
   const files = new Map([...sources].map(([p, s]) => [sourcePath(p, repoRoot), s]));
   const absFiles = new Map([...files].map(([p, s]) => [resolve(repoRoot, p), s]));

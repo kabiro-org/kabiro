@@ -16,7 +16,7 @@ export function inClusterKubernetesBaseURL(
   return `https://${isIP(host) === 6 ? `[${host}]` : host}:${port}`;
 }
 
-export type KubernetesRESTResult = {
+type KubernetesRESTResult = {
   status: number;
   body: string;
 };

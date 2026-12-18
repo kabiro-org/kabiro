@@ -1,4 +1,4 @@
-import { ownClientProcesses, runProcess } from "../owned-client-process";
+import { ownClientProcesses, runProcess, withSignalCancellation } from "../owned-client-process";
 import { verificationEnvironment } from "./test-prerequisites";
 
 type Environment = Record<string, string | undefined>;
@@ -152,48 +152,32 @@ async function ownedHost(environment: Environment, signal?: AbortSignal): Promis
 }
 
 if (import.meta.main) {
-  const cancellation = new AbortController();
-  let interrupted: number | undefined;
-  const interrupt = (signal: "SIGINT" | "SIGTERM") => {
-    interrupted ??= signal === "SIGINT" ? 130 : 143;
-    process.exitCode = interrupted;
-    if (!cancellation.signal.aborted) cancellation.abort(signal);
-  };
-  const onInterrupt = () => interrupt("SIGINT");
-  const onTerminate = () => interrupt("SIGTERM");
-  process.on("SIGINT", onInterrupt);
-  process.on("SIGTERM", onTerminate);
-  try {
-    const { prepareBrowserBuild } = await import("../../test/fixtures/browser-build");
-    process.exitCode = await runBrowserChecks(
-      process.argv.slice(2),
-      process.env,
-      {
-        build: (environment, signal) => prepareBrowserBuild(environment, undefined, signal),
-        host: ownedHost,
-        async run(args, environment, signal) {
-          const child = await runProcess(
-            [
-              process.execPath,
-              "--no-env-file",
-              "node_modules/@playwright/test/cli.js",
-              "test",
-              ...args,
-            ],
-            { env: environment, signal, output: "inherit", allowFailure: true },
-          );
-          return child.code;
+  await withSignalCancellation(
+    async (signal) => {
+      const { prepareBrowserBuild } = await import("../../test/fixtures/browser-build");
+      process.exitCode = await runBrowserChecks(
+        process.argv.slice(2),
+        process.env,
+        {
+          build: (environment, sig) => prepareBrowserBuild(environment, undefined, sig),
+          host: ownedHost,
+          async run(args, environment, sig) {
+            const child = await runProcess(
+              [
+                process.execPath,
+                "--no-env-file",
+                "node_modules/@playwright/test/cli.js",
+                "test",
+                ...args,
+              ],
+              { env: environment, signal: sig, output: "inherit", allowFailure: true },
+            );
+            return child.code;
+          },
         },
-      },
-      cancellation.signal,
-    );
-  } catch (cause) {
-    if (!cancellation.signal.aborted) throw cause;
-    // Interrupt status does not hide an unconfirmed setup or cleanup outcome.
-    if (cause !== cancellation.signal.reason) console.error(cause);
-  } finally {
-    if (interrupted !== undefined) process.exitCode = interrupted;
-    process.off("SIGINT", onInterrupt);
-    process.off("SIGTERM", onTerminate);
-  }
+        signal,
+      );
+    },
+    (cause) => console.error(cause),
+  );
 }

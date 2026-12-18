@@ -60,6 +60,35 @@ function cancellation(children: OwnedChild[], signal?: AbortSignal) {
   };
 }
 
+export async function withSignalCancellation(
+  run: (signal: AbortSignal) => Promise<void>,
+  onAbortedError?: (cause: unknown) => void,
+) {
+  const cancellation = new AbortController();
+  let interrupted: number | undefined;
+  const interrupt = (sig: "SIGINT" | "SIGTERM") => {
+    interrupted ??= sig === "SIGINT" ? 130 : 143;
+    process.exitCode = interrupted;
+    if (!cancellation.signal.aborted) cancellation.abort(sig);
+  };
+  const [onInt, onTerm] = [() => interrupt("SIGINT"), () => interrupt("SIGTERM")];
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
+  try {
+    await run(cancellation.signal);
+  } catch (cause) {
+    if (!cancellation.signal.aborted) throw cause;
+    if (cause !== cancellation.signal.reason) {
+      if (onAbortedError) onAbortedError(cause);
+      else throw cause;
+    }
+  } finally {
+    if (interrupted !== undefined) process.exitCode = interrupted;
+    process.off("SIGINT", onInt);
+    process.off("SIGTERM", onTerm);
+  }
+}
+
 // Some fixture owners publish a mutable list before starting their local clients.
 // Keep that same list so cancellation also joins clients admitted during startup.
 export function ownClientProcesses(children: OwnedChild[], signal?: AbortSignal) {
