@@ -232,13 +232,6 @@ async function ingestProductionTraces(
   }
   if (rows.length === 0) return 0;
   await db.insert(projectAgentRun).values(rows);
-  await db.execute(query`
-    DELETE FROM kabiro.project_agent_run
-    WHERE id IN (
-      SELECT id FROM kabiro.project_agent_run
-      WHERE project_id = ${projectId} AND source = 'production'
-      ORDER BY created_at DESC OFFSET 500
-    )`);
   await notifyInvalidation(db, monitoringScopes(projectId, ["agents", "system", "inputs"]));
   return rows.length;
 }

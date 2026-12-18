@@ -37,7 +37,7 @@ const DEFAULT_WRITE_OVERLAY_TIMEOUT_MS = 5_000;
 const MAX_ACTIVE_SUGGESTION_BRANCHES = 128;
 const MAX_FORGE_CACHE = 24;
 
-function extractManifestOverlayTargets(manifestRaw: string | undefined): Set<string> {
+function extractManifestTargets(manifestRaw: string | undefined): Set<string> {
   const targets = new Set<string>();
   if (!manifestRaw) return targets;
   try {
@@ -55,18 +55,14 @@ function extractManifestOverlayTargets(manifestRaw: string | undefined): Set<str
 }
 
 function collectManifestPaths(manifestRaw: string, allPaths: readonly string[]): string[] {
-  const parsedManifest = parseAgentsContract(manifestRaw);
+  const targets = extractManifestTargets(manifestRaw);
   const wanted = new Set<string>();
-  for (const agent of parsedManifest.agents) {
-    if (agent.instructionsPath) wanted.add(agent.instructionsPath);
-    if (agent.evalsPath) wanted.add(agent.evalsPath);
-    if (agent.knowledgeDir) {
-      const prefix = `${agent.knowledgeDir.replace(/\/+$/, "")}/`;
+  for (const t of targets) {
+    if (t.endsWith("/")) {
       for (const p of allPaths)
-        if (p.startsWith(prefix) && !p.slice(prefix.length).includes("/")) wanted.add(p);
-    }
+        if (p.startsWith(t) && !p.slice(t.length).includes("/")) wanted.add(p);
+    } else wanted.add(t);
   }
-  for (const wf of parsedManifest.workflows) wanted.add(wf.path);
   return [...wanted];
 }
 
@@ -195,7 +191,7 @@ export function createProjectAgentRepoSync(dependencies: {
       (loaded, liveDirty) => {
         const updatedManifest = loaded.get(".kabiro/agents.json");
         if (!updatedManifest) return [];
-        const nextTargets = extractManifestOverlayTargets(updatedManifest);
+        const nextTargets = extractManifestTargets(updatedManifest);
         return liveDirty.filter((p) => matchesTarget(p, nextTargets));
       },
     );
@@ -340,7 +336,7 @@ export function createProjectAgentRepoSync(dependencies: {
           : await readBoundedOverlay(
               projectID,
               userID,
-              extractManifestOverlayTargets(forgeResult.files.get(".kabiro/agents.json")),
+              extractManifestTargets(forgeResult.files.get(".kabiro/agents.json")),
               options?.requireFreshOverlay ?? false,
             );
       const dirtyPaths = overlay?.dirtyPaths ?? [];

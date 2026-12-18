@@ -375,6 +375,36 @@ function appendBoundedOutput(
   callbacks.onDelta?.(slice);
 }
 
+function applyOpenAiChunk(
+  chunk: Record<string, unknown> | null,
+  acc: AdapterAccumulator,
+  callbacks: StreamCallbacks,
+  streaming: boolean,
+): boolean {
+  const errMsg = (chunk?.["error"] as { message?: unknown } | undefined)?.message;
+  if (typeof errMsg === "string" && errMsg.trim()) throw new Error(errMsg.trim());
+  if (typeof chunk?.["model"] === "string" && chunk["model"].trim())
+    acc.modelId = chunk["model"].trim();
+  const usage = chunk?.["usage"] as
+    | { prompt_tokens?: unknown; completion_tokens?: unknown }
+    | undefined;
+  if (typeof usage?.prompt_tokens === "number") acc.inputTokens = usage.prompt_tokens;
+  if (typeof usage?.completion_tokens === "number") acc.outputTokens = usage.completion_tokens;
+  const choices = Array.isArray(chunk?.["choices"])
+    ? (chunk["choices"] as Array<{
+        delta?: { content?: unknown };
+        message?: { content?: unknown };
+      }>)
+    : [];
+  const text = streaming
+    ? (choices[0]?.delta?.content ?? choices[0]?.message?.content)
+    : choices[0]?.message?.content;
+  if (typeof text !== "string") return false;
+  if (!streaming) acc.outputText = "";
+  if (text.length > 0) appendBoundedOutput(acc, text, callbacks);
+  return true;
+}
+
 async function consumeOpenAiSse(
   body: ReadableStream<Uint8Array>,
   acc: AdapterAccumulator,
@@ -388,25 +418,11 @@ async function consumeOpenAiSse(
     if (!line.startsWith("data:")) return;
     const data = line.slice(5).trim();
     if (!data || data === "[DONE]") return;
-    let chunk: {
-      model?: unknown;
-      error?: { message?: unknown };
-      usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
-      choices?: Array<{ delta?: { content?: unknown }; message?: { content?: unknown } }>;
-    };
     try {
-      chunk = JSON.parse(data) as typeof chunk;
-    } catch {
-      return;
+      applyOpenAiChunk(JSON.parse(data) as Record<string, unknown>, acc, callbacks, true);
+    } catch (cause) {
+      if (!(cause instanceof SyntaxError)) throw cause;
     }
-    if (typeof chunk.error?.message === "string" && chunk.error.message.trim())
-      throw new Error(chunk.error.message.trim());
-    if (typeof chunk.model === "string" && chunk.model.trim()) acc.modelId = chunk.model.trim();
-    const delta = chunk.choices?.[0]?.delta?.content ?? chunk.choices?.[0]?.message?.content;
-    if (typeof delta === "string" && delta.length > 0) appendBoundedOutput(acc, delta, callbacks);
-    if (typeof chunk.usage?.prompt_tokens === "number") acc.inputTokens = chunk.usage.prompt_tokens;
-    if (typeof chunk.usage?.completion_tokens === "number")
-      acc.outputTokens = chunk.usage.completion_tokens;
   };
   try {
     for (;;) {
@@ -426,30 +442,6 @@ async function consumeOpenAiSse(
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
-}
-
-function applyOpenAiJsonPayload(
-  payload: Record<string, unknown> | null,
-  acc: AdapterAccumulator,
-  callbacks: StreamCallbacks,
-): boolean {
-  const errMsg = (payload?.["error"] as { message?: unknown } | undefined)?.message;
-  if (typeof errMsg === "string" && errMsg.trim()) throw new Error(errMsg.trim());
-  const choices = Array.isArray(payload?.["choices"])
-    ? (payload["choices"] as Array<{ message?: { content?: unknown } }>)
-    : [];
-  const content = choices[0]?.message?.content;
-  if (typeof content !== "string") return false;
-  if (typeof payload?.["model"] === "string" && payload["model"].trim())
-    acc.modelId = payload["model"].trim();
-  acc.outputText = "";
-  appendBoundedOutput(acc, content, callbacks);
-  const usage = payload?.["usage"] as
-    | { prompt_tokens?: unknown; completion_tokens?: unknown }
-    | undefined;
-  if (typeof usage?.prompt_tokens === "number") acc.inputTokens = usage.prompt_tokens;
-  if (typeof usage?.completion_tokens === "number") acc.outputTokens = usage.completion_tokens;
-  return true;
 }
 
 const toAdapterExecutionResult = (
@@ -546,7 +538,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
       return toAdapterExecutionResult(acc, startedAt);
     }
     const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!applyOpenAiJsonPayload(payload, acc, callbacks))
+    if (!applyOpenAiChunk(payload, acc, callbacks, false))
       return {
         executed: false,
         reason: "adapter-error",

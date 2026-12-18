@@ -101,6 +101,8 @@ export const unlinkUnavailableGuides = (body: string, published: ReadonlySet<str
     )
     .join("");
 
+const WIKI_LEXER = new Marked();
+
 export function wikiLinkIssues(
   body: string,
   pages: readonly { slug: string; title: string; state: string }[],
@@ -133,7 +135,7 @@ export function wikiLinkIssues(
       scanBare(tok["text"]);
     for (const k of CHILD_KEYS) walk(tok[k]);
   };
-  walk(new Marked().lexer(body));
+  walk(WIKI_LEXER.lexer(body));
   return [...issues];
 }
 
