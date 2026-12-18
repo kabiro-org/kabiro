@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import {
   adminPolicy,
-  backupPolicy,
   bootstrapOpenBao,
   openBaoPolicy,
   openBaoPolicyVersion,
@@ -134,8 +133,6 @@ async function fx(run: (input: Parameters<typeof bootstrapOpenBao>[0], bao: Bao)
 }
 
 const rdText = (dir: string, name: string) => readFile(resolve(dir, name), "utf8");
-const rdLogin = async (dir: string, name: string) =>
-  JSON.parse(await rdText(dir, name)) as { role_id: string; secret_id: string };
 
 test("first bootstrap configures least-privilege roles/policies, timeouts, root revocation, and restart renewal", () =>
   fx(async (input, bao) => {
@@ -160,20 +157,14 @@ test("first bootstrap configures least-privilege roles/policies, timeouts, root 
       expect((await stat(res.tokenFile)).mode & 0o777).toBe(0o600);
       expect(JSON.parse(await rdText(input.directory, "bootstrap.json")).root_token).toBe("");
       expect(bao.policies).toEqual({
-        "kabiro-backup": backupPolicy,
         "kabiro-environments": openBaoPolicy,
         "kabiro-admin": adminPolicy,
       });
       expect(adminPolicy).not.toMatch(/sys\/mounts|kabiro-admin|snapshot/);
-      expect(bao.roles["kabiro-backup"]).toMatchObject({
-        token_no_default_policy: true,
-        token_max_ttl: "2h",
-      });
-      expect(res.backup).toEqual(await rdLogin(input.directory, "kabiro-backup-login.json"));
 
       bao.sealed = true;
       bao.calls.length = 0;
-      expect((await bootstrapOpenBao(input)).backup).toEqual(res.backup);
+      await bootstrapOpenBao(input);
       expect([
         bao.initializedCount,
         bao.secretsCreated["kabiro-environments"],
@@ -189,7 +180,6 @@ test("first bootstrap configures least-privilege roles/policies, timeouts, root 
 
 test.each([
   ["kabiro-environments", "auth/approle/role/kabiro-environments/custom-secret-id"],
-  ["kabiro-backup", "auth/approle/role/kabiro-backup/custom-secret-id"],
   ["kabiro-admin", "auth/approle/role/kabiro-admin/custom-secret-id"],
   ["root-revoke", "auth/token/revoke-self"],
 ] as const)("interrupted initial bootstrap recovers after lost %s response", (kind, endpoint) =>
@@ -202,30 +192,22 @@ test.each([
   }),
 );
 
-test("policy upgrades, lost upgrade responses, and missing backup login recover via admin without root", () =>
+test("policy upgrades and lost upgrade responses recover via admin without root", () =>
   fx(async (input, bao) => {
-    const first = await bootstrapOpenBao(input);
+    await bootstrapOpenBao(input);
     await writeFile(resolve(input.directory, "kabiro-policy-version"), "older-policy");
     bao.policies = {};
     bao.roles = {};
-    bao.lose = "sys/policies/acl/kabiro-backup";
+    bao.calls.length = 0;
+    bao.lose = "sys/policies/acl/kabiro-environments";
     await expect(bootstrapOpenBao(input)).rejects.toThrow("Response lost");
     expect(bao.tokens["kabiro-admin-token"]).toBeUndefined();
-    expect((await bootstrapOpenBao(input)).backup).toEqual(first.backup);
+    await bootstrapOpenBao(input);
     expect(await rdText(input.directory, "kabiro-policy-version")).toBe(openBaoPolicyVersion);
     expect(bao.secretsCreated).toEqual({
       "kabiro-environments": 1,
-      "kabiro-backup": 1,
       "kabiro-admin": 1,
     });
-
-    await rm(resolve(input.directory, "kabiro-backup-login.json"));
-    bao.calls.length = 0;
-    expect((await bootstrapOpenBao(input)).backup).toEqual(first.backup);
-    expect([bao.secretsCreated["kabiro-backup"], bao.tokens["kabiro-admin-token"]]).toEqual([
-      1,
-      undefined,
-    ]);
     expect(bao.calls.some((c) => /generate-root|sys\/mounts|sys\/auth$/.test(c))).toBe(false);
   }));
 

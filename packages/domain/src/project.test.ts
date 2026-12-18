@@ -3,61 +3,14 @@ import { fixtureValue } from "../../../test/fixtures/value";
 import * as E from "./project";
 import * as R from "./project";
 import * as S from "./project";
-import { createRegisterProjectInput, projectCapabilities } from "./project";
+import { projectCapabilities } from "./project";
 
 const uid = () => crypto.randomUUID();
 
 const ok = (s: { safeParse(v: unknown): { success: boolean } }, v: unknown) =>
   s.safeParse(v).success;
 
-const reg = (o: Record<string, unknown> = {}) => ({
-  slug: "runtime-fixture",
-  name: "Runtime fixture",
-  repositoryUrl: "https://example.com/project.git",
-  defaultBranch: "main",
-  actorTemplatePath: ".kabiro/actor-template.json",
-  ...o,
-});
-
-test("project registration, capabilities, release, environment, and setup", () => {
-  const registerProjectInput = createRegisterProjectInput();
-  const local = createRegisterProjectInput("http://127.0.0.1:63653");
-  const lOk = (repositoryUrl: string) => ok(local, reg({ repositoryUrl }));
-  const rOk = (o: Record<string, unknown>) => ok(registerProjectInput, reg(o));
-  expect(lOk("http://127.0.0.1:63653/kabiro/runtime-fixture.git")).toBe(true);
-  const badL =
-    "http://127.0.0.1:33030/k/p.git http://127.0.0.1:63654/k/p.git http://localhost:63653/k/p.git http://t@127.0.0.1:63653/k/p.git http://127.0.0.1:63653.evil.example/k/p.git";
-  for (const u of badL.split(" ")) expect(lOk(u)).toBe(false);
-  expect(rOk({ repositoryUrl: "http://127.0.0.1:33030/k/p.git" })).toBe(false);
-  const p1 = registerProjectInput.parse(
-    reg({ repositoryUrl: "file:///workspace/test/fixtures/rp" }),
-  );
-  const p2 = registerProjectInput.parse(
-    reg({ actorTemplatePath: " .kabiro/actor-template.json " }),
-  );
-  expect([p1.actorTemplatePath, p2.actorTemplatePath]).toEqual([
-    ".kabiro/actor-template.json",
-    ".kabiro/actor-template.json",
-  ]);
-  const badP = "| |..|../a.json|.kabiro/../a.json|/.kabiro/a.json| /.kabiro/a.json |//e.com/a.json";
-  for (const actorTemplatePath of [...badP.split("|"), "a".repeat(501)])
-    expect(rOk({ actorTemplatePath })).toBe(false);
-  for (const sc of [registerProjectInput, local]) {
-    for (const actorTemplatePath of [undefined, ".kabiro/actor-template.json"]) {
-      const res = sc.safeParse(
-        reg({ devcontainerPath: ".devcontainer/devcontainer.json", actorTemplatePath }),
-      );
-      expect([res.success, res.error?.issues.some((i) => i.code === "unrecognized_keys")]).toEqual([
-        false,
-        true,
-      ]);
-    }
-  }
-  expect([
-    rOk({ repositoryUrl: "https://t@example.com/p.git" }),
-    rOk({ defaultBranch: "../main" }),
-  ]).toEqual([false, false]);
-
+test("project capabilities, release, environment, and setup", () => {
   const caps = (r?: "product-contributor" | "developer" | "system-manager", m?: boolean) =>
     Object.values(projectCapabilities(r, m));
   expect([

@@ -10,7 +10,6 @@ import {
   mentionedPeople,
   mentionText,
   prerequisiteIsDelivered,
-  receivesAttention,
   ticketDependencyInput,
   updateEpicInput,
 } from "./ticket";
@@ -90,21 +89,6 @@ test("Ticket, Epic, Dependency, and Attention domain rules", () => {
     dependencyWouldCycle(deps, "e", "a"),
     dependencyWouldCycle([...deps, { ticketId: "c", prerequisiteId: "b" }], "e", "a"),
   ]).toEqual([true, true, true, false, false, false]);
-
-  const c = { id: "c", develop: false, manage: false };
-  const d = { id: "d", develop: true, manage: false };
-  const p = { id: "p", develop: true, manage: false };
-  const att = receivesAttention;
-  expect([
-    att({ viewer: d, responsible: p, capability: "develop" }),
-    att({ viewer: p, responsible: p, capability: "develop" }),
-    att({ viewer: c, responsible: c, capability: "develop" }),
-    att({ viewer: d, responsible: c, capability: "develop" }),
-    att({ viewer: c, capability: "contribute" }),
-    att({ viewer: d, capability: "manage" }),
-    att({ viewer: d, responsible: d, capability: "develop", addressedTo: p.id }),
-    att({ viewer: c, responsible: c, capability: "develop", authorID: c.id }),
-  ]).toEqual([false, true, false, true, true, false, false, true]);
 
   const person = { id: "10000000-0000-4000-8000-000000000001", name: "Lee [Product]" };
   const tok = mentionText(person);

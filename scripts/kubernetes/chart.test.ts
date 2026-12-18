@@ -204,7 +204,7 @@ test.concurrent("RBAC is least-privilege and bespoke TLS renewal CronJob/RBAC is
   expect([verbs("pods"), verbs("pods/exec"), verbs("serviceaccounts"), verbs("secrets")]).toEqual([
     ["delete", "get"],
     ["create", "get"],
-    ["get"],
+    [],
     ["get", "patch"],
   ]);
   for (const r of rules) {

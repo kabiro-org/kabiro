@@ -10,7 +10,6 @@ import {
 import { codingReasoningInput, modelConnectionReference } from "./models";
 import {
   buildToolCatalogue,
-  gitCommitSha,
   isoTimestamp,
   nonEmpty,
   nonNegInt,
@@ -318,38 +317,27 @@ export const desktopToolCatalogue = buildToolCatalogue(desktopCallInput, {
     "Run a read-only-origin verification command inside the disposable candidate-checkout sandbox with zero Workspace write or push authority.",
 });
 
-const checkStatus = z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]);
-const verificationReceiptInput = z.strictObject({
-  commit: gitCommitSha,
-  runId: posInt,
-  workflow: z.literal("kabiro-verification.yml"),
-  status: checkStatus,
-  complete: z.boolean(),
-  jobs: z
-    .array(
-      z.strictObject({
-        id: posInt,
-        attempt: posInt,
-        name: z.string().max(120),
-        status: checkStatus,
-        steps: z
-          .array(
-            z.strictObject({ number: nonNegInt, name: z.string().max(120), status: checkStatus }),
-          )
-          .max(16),
-      }),
-    )
-    .max(8),
-  changes: z
-    .strictObject({
-      baseCommit: gitCommitSha,
-      tests: z.boolean(),
-      ci: z.boolean(),
-      removedTests: z.boolean(),
-    })
-    .nullable(),
-});
-export type VerificationReceipt = z.infer<typeof verificationReceiptInput>;
+type CheckStatus = "success" | "failure" | "cancelled" | "skipped" | "pending" | "unknown";
+export type VerificationReceipt = {
+  commit: string;
+  runId: number;
+  workflow: "kabiro-verification.yml";
+  status: CheckStatus;
+  complete: boolean;
+  jobs: Array<{
+    id: number;
+    attempt: number;
+    name: string;
+    status: CheckStatus;
+    steps: Array<{ number: number; name: string; status: CheckStatus }>;
+  }>;
+  changes: {
+    baseCommit: string;
+    tests: boolean;
+    ci: boolean;
+    removedTests: boolean;
+  } | null;
+};
 
 export function verificationChangeScope(
   baseCommit: string,

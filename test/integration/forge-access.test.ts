@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { chromium } from "@playwright/test";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { forgeUsername } from "#forge/access";
-import { createForgejoClient } from "#forge/forge";
+import type { createForgejoClient } from "#forge/forge";
 import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
-import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
+import { kabiroForgeSource } from "../../apps/kabiro/src/planning/knowledge/forge-source";
 import { createForgeAccessReconciliation } from "../../apps/kabiro/src/platform/access/forge";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/platform/access/runtime";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
@@ -15,7 +15,6 @@ import { fixture } from "../fixtures/change-agent-turns";
 import {
   seedProjectGraph,
   seedSetupReadinessTask,
-  seedUser,
   uid,
   withEnv,
   withMockHttpServer,
@@ -324,45 +323,22 @@ test(
                   "configured Kabiro Forgejo",
                 );
 
-                const admin = await seedUser(sql, {
-                  name: "Admin",
-                  email: `${uid()}@kabiro.invalid`,
-                  admin: true,
-                });
-                const projects = createProjectService({
-                  database,
-                  localRepositoryOrigin: forgeOrigin,
-                  publicRepositoryOrigin: publicURL,
-                  forgeOwner: "owned",
-                  readDefaultBranch: async (r) =>
-                    (
-                      await createForgejoClient({
-                        apiURL: `${forgeOrigin}/api/v1/`,
-                        token: "tok",
-                      }).getDefaultBranch(r)
-                    ).name,
-                  onRegistered: async () => {},
-                });
-                const reg = {
-                  name: "Public",
-                  slug,
-                  repositoryUrl: `${publicURL}/owned/${slug}.git`,
-                  defaultBranch: "main",
-                  actorTemplatePath: ".kabiro/actor-template.json",
-                };
-                await expect(projects.register(owned.userID, reg)).rejects.toMatchObject({
-                  code: "forbidden",
-                });
-                expect(await projects.register(admin, reg)).toMatchObject({
-                  repositoryUrl: reg.repositoryUrl,
-                });
-                await expect(
-                  projects.register(admin, {
-                    ...reg,
-                    slug: `f-${owned.projectID}`,
-                    repositoryUrl: "https://foreign.invalid/owned/x.git",
-                  }),
-                ).rejects.toMatchObject({ code: "invalid" });
+                expect(
+                  kabiroForgeSource(
+                    `${publicURL}/owned/${slug}.git`,
+                    forgeOrigin,
+                    "owned",
+                    publicURL,
+                  ),
+                ).toEqual({ owner: "owned", name: slug });
+                expect(() =>
+                  kabiroForgeSource(
+                    "https://foreign.invalid/owned/x.git",
+                    forgeOrigin,
+                    "owned",
+                    publicURL,
+                  ),
+                ).toThrow();
               },
             ),
         );

@@ -26,15 +26,7 @@ describe("domain usage & 2-scope execution policy", () => {
       ).egressHosts,
     ).toEqual(["a.example.com", "b.example.com"]);
 
-    expect(
-      U.parseStoredExecutionPolicy({
-        spendingUSD: 42,
-        codingUSD: 42,
-        finishPercent: 15,
-        defaultUserUSD: 10,
-        computeTier: "medium",
-      }),
-    ).toEqual({
+    expect(U.parseStoredExecutionPolicy({ computeTier: "medium" })).toEqual({
       ...U.defaultExecutionPolicy(),
       computeTier: "medium",
     });

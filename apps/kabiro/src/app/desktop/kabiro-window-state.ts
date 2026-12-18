@@ -522,7 +522,7 @@ export function createKabiroWorkspaceActions(dependencies: {
     signals.setSelectedTicketID(ticketID);
     if (!sameTicket) dependencies.agentState.resetAgentView();
     if (!read) return;
-    onSettled(() => {
+    queueMicrotask(() => {
       if (signals.selectedProjectID() !== projectID || signals.selectedTicketID() !== ticketID)
         return;
       if (sameTicket)
@@ -636,7 +636,7 @@ export function createKabiroWorkspaceActions(dependencies: {
       windowState.openStageBoard();
       dependencies.resetKnowledge();
       conversationState.replace(undefined);
-      onSettled(() => {
+      queueMicrotask(() => {
         if (signals.selectedProjectID() !== projectID || !windowState.agentOpen()) return;
         void dependencies
           .refreshConversation(projectID, signals.assistantTicketID())

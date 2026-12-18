@@ -161,15 +161,9 @@ export type ExecutionPolicy = z.output<typeof executionPolicy>;
 export const defaultExecutionPolicy = (): ExecutionPolicy => executionPolicy.parse({});
 
 export function parseStoredExecutionPolicy(raw: unknown): ExecutionPolicy {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaultExecutionPolicy();
-  const {
-    spendingUSD: _s,
-    codingUSD: _c,
-    finishPercent: _f,
-    defaultUserUSD: _u,
-    ...rest
-  } = raw as Record<string, unknown>;
-  return executionPolicy.parse(rest);
+  return raw && typeof raw === "object" && !Array.isArray(raw)
+    ? executionPolicy.parse(raw)
+    : defaultExecutionPolicy();
 }
 
 export const executionPolicyCommand = z.strictObject({

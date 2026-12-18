@@ -30,11 +30,6 @@ rules:
     resources: [pods/exec]
     resourceNames: [{{ printf "%s-forgejo-0" $name | quote }}]
     verbs: [get, create]
-  # Installation identity epoch lookup without requiring cluster-scoped namespace access.
-  - apiGroups: [""]
-    resources: [serviceaccounts]
-    resourceNames: [{{ printf "%s" $name | quote }}]
-    verbs: [get]
   # Stateless bootstrap state Secret (~1.2 KB of OpenBao/Forgejo metadata) pre-created by the chart.
   - apiGroups: [""]
     resources: [secrets]

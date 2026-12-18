@@ -90,76 +90,6 @@ function showInboxToast(
   else notify.info(title, options);
 }
 
-const WEBMCP_VIEWS = ["home", "wiki", "ide", "preview", "agents", "system", "settings"] as const;
-type WebMCPView = (typeof WEBMCP_VIEWS)[number];
-
-function registerDesktopWebMCP(handlers: {
-  getContext: () => Promise<Record<string, unknown>>;
-  navigate: (view: WebMCPView) => { navigated?: string; error?: string };
-  openLocalConnect: () => { navigated?: string; error?: string };
-}): () => void {
-  const ctx =
-    typeof navigator !== "undefined"
-      ? (
-          navigator as Navigator & {
-            modelContext?: {
-              registerTool?: (tool: Record<string, unknown>) => void;
-              unregisterTool?: (name: string) => void;
-            };
-          }
-        ).modelContext
-      : undefined;
-  if (typeof window === "undefined" || !ctx?.registerTool) return () => {};
-  const tools = [
-    {
-      name: "kabiro_get_context",
-      description:
-        "Return the currently active Kabiro Project, Ticket, Change, Workspace, and MCP endpoint URL in this browser tab.",
-      inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      execute: async () => ({
-        ...(await handlers.getContext()),
-        mcpUrl: `${window.location.origin}/api/mcp`,
-      }),
-    },
-    {
-      name: "kabiro_navigate",
-      description:
-        "Navigate the active Kabiro browser tab to a workspace surface (home, wiki, ide, preview, agents, system, settings, or connect).",
-      inputSchema: {
-        type: "object",
-        properties: { view: { type: "string", enum: [...WEBMCP_VIEWS, "connect"] } },
-        required: ["view"],
-        additionalProperties: false,
-      },
-      execute: (args?: Record<string, unknown>) => {
-        const view = typeof args?.["view"] === "string" ? args["view"] : "";
-        if (view === "connect") return handlers.openLocalConnect();
-        return (WEBMCP_VIEWS as readonly string[]).includes(view)
-          ? handlers.navigate(view as WebMCPView)
-          : { error: "Unsupported view" };
-      },
-    },
-  ];
-  const registered: string[] = [];
-  for (const tool of tools) {
-    try {
-      ctx.registerTool(tool);
-      registered.push(tool.name);
-    } catch {
-      /* Host declined registration. */
-    }
-  }
-  return () => {
-    for (const name of registered) {
-      try {
-        ctx.unregisterTool?.(name);
-      } catch {
-        /* Host detached modelContext. */
-      }
-    }
-  };
-}
-
 function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => void }) {
   const groups = () => [
     {
@@ -254,7 +184,7 @@ export function KabiroDesktopShell(props: {
     },
     presentation,
     controllers: { knowledge, workspaceActions, reads },
-    commands: { spaceActions, openWikiSpace },
+    commands: { spaceActions },
     derived,
   } = desktop;
 
@@ -327,49 +257,7 @@ export function KabiroDesktopShell(props: {
     chordTimer = undefined;
   };
   onSettled(() => {
-    const canStudio = () => permissions.canDevelopProject() || permissions.canManageProject();
-    const nav = (view: string, run: () => unknown) => {
-      run();
-      return { navigated: view };
-    };
-    const routes: Record<
-      Exclude<WebMCPView, "home" | "settings">,
-      () => { navigated?: string; error?: string }
-    > = {
-      wiki: () => nav("wiki", () => openWikiSpace(false)),
-      preview: () =>
-        spaceActions.mainPreviewTarget()
-          ? nav("preview", () => spaceActions.openLiveApp(false))
-          : { error: "No live preview is available" },
-      ide: () =>
-        permissions.canDevelopProject()
-          ? nav("ide", () => spaceActions.openPersonalIDE(false))
-          : { error: "Developer access is required" },
-      agents: () =>
-        canStudio()
-          ? nav("agents", () => derived.openAgentsSpace(false))
-          : { error: "Developer or Project Manager access is required" },
-      system: () =>
-        canStudio()
-          ? nav("system", () => derived.openSystemSpace(false))
-          : { error: "Developer or Project Manager access is required" },
-    };
-    const unregister = registerDesktopWebMCP({
-      getContext: resolveLocalContext,
-      navigate(view) {
-        if (view === "settings") return nav("settings", () => workspaceActions.openSettings());
-        if (view === "home") return nav("home", () => spaceActions.openHome());
-        return board.selectedProject() ? routes[view]() : { error: "Select a Project first" };
-      },
-      openLocalConnect: () =>
-        permissions.canDevelopProject()
-          ? nav("connect", handleOpenLocalConnect)
-          : { error: "Developer access is required" },
-    });
-    return () => {
-      clearChord();
-      unregister();
-    };
+    return clearChord;
   });
 
   const navShortcutsEnabled = () =>

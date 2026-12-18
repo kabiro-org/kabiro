@@ -25,7 +25,6 @@ import type { createAttachmentStore } from "../../planning/attachments/store";
 import type { createPlanningService } from "../../planning/board/service";
 import type { createInboxService } from "../../planning/inbox/service";
 import type { createKnowledgeController } from "../../planning/knowledge/controller";
-import type { createProjectService } from "../../planning/projects/service";
 import type { createAccessService } from "../access/service";
 import type { createUserSSHKeys } from "../access/ssh-keys";
 import type { createProjectSetupController } from "../setup/controller";
@@ -70,7 +69,6 @@ export type KabiroServices = {
   };
   knowledge: ReturnType<typeof createKnowledgeController>;
   tickets: ReturnType<typeof createTicketService>;
-  projects: ReturnType<typeof createProjectService>;
   delivery: ReturnType<typeof createDeliveryController>;
   runtime: ReturnType<typeof createRuntimeService>;
   agent: ReturnType<typeof createAgentService>;

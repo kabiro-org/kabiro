@@ -404,8 +404,10 @@ describe("consolidated external Kabiro MCP surface", () => {
           return { userID, scopes: ["kabiro:read"] };
         },
       },
-      projects: {
-        list: async () => [{ id: crypto.randomUUID(), name: "Demo Project", slug: "demo" }],
+      planning: {
+        listProjects: async () => ({
+          projects: [{ id: crypto.randomUUID(), name: "Demo Project", slug: "demo" }],
+        }),
       },
       setup: {
         readiness: async () => ({ ready: true }),

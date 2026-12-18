@@ -98,23 +98,6 @@ test("access grants, branch protection, releases, and repository binding", async
       token: "t",
       fetch: f as typeof globalThis.fetch,
     });
-  const rel = mkRel(async () =>
-    Response.json([
-      {
-        id: 81,
-        handle: "h",
-        name: "publish",
-        task_id: 18,
-        runs_on: ["kabiro-publication"],
-        status: "running",
-      },
-    ]),
-  );
-  expect([
-    await rel.attestTask(repo, "h", exp),
-    await rel.attestTask(repo, "wrong", exp),
-    await rel.attestTask(repo, "h", { ...exp, status: "success" }),
-  ]).toEqual([true, false, false]);
   const norm = mkRel(async () =>
     Response.json({ ...exp, event: "", trigger_event: "workflow_dispatch" }),
   );

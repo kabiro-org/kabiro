@@ -184,7 +184,7 @@ Map user actions directly to their owning code and focused regression checks (co
 
 | User action | Code owner | Focused check |
 | --- | --- | --- |
-| Manage access or register a Project | [Access](apps/kabiro/src/platform/access/controller.ts), [Projects](apps/kabiro/src/planning/projects/service.ts) | `bun run test:controllers project-registration-authority project-access` |
+| Manage access or create a Project | [Access](apps/kabiro/src/platform/access/controller.ts), [Projects](apps/kabiro/src/planning/projects/creation.ts) | `bun run test:controllers project-registration-authority project-access` |
 | Save requirements & Implement exact revision | [Ticket documents](apps/kabiro/src/coding/change/document.ts), [Change admission](apps/kabiro/src/coding/change/controller.ts) | `bun run test:controllers change-document-drizzle implementation-admission technical-planning` |
 | Create Ticket, switch Projects, retain edits | [Desktop commands](apps/kabiro/src/app/desktop/kabiro-workspace-commands.ts), [Ticket editor](apps/kabiro/src/planning/tickets/ticket-workspace.tsx) | `bun run test:browser requirements-entry.spec.ts ticket-autosave-ack.spec.ts board-navigation.spec.ts` |
 | Open Source, IDE, or Workspace | [Workspace](apps/kabiro/src/coding/workspace/api.ts) | `bun run test:controllers developer-ide workspace-commands`; native profile in [deploy/substrate/README.md](deploy/substrate/README.md) |

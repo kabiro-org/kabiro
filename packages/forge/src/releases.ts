@@ -145,12 +145,6 @@ export function createForgejoReleases(options: {
         )) ?? []
       );
     },
-    async attestTask(repo: ForgeRepository, handle: string, expected: PublicationRun) {
-      return (
-        expected.status === "running" &&
-        (await this.jobs(repo, "")).some((v) => v.handle === handle && v.status === "running")
-      );
-    },
     async ensureMachine(username: string, password: string) {
       const existing = await nullOnNotFound(() =>
         admin().json<{ id: number }>(`users/${segment(username)}`),
@@ -272,15 +266,6 @@ export function createForgejoReleases(options: {
       );
       return created.html_url;
     },
-    versionExists: async (
-      owner: string,
-      name: string,
-      version: string,
-      type: "container" | "generic" = "container",
-    ) =>
-      (await nullOnNotFound(() =>
-        admin().response(`packages/${segment(owner)}/${type}/${segment(name)}/${segment(version)}`),
-      )) !== null,
     async genericFile(
       owner: string,
       name: string,

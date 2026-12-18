@@ -16,39 +16,6 @@ export function projectCapabilities(
   };
 }
 
-const slugSchema = z
-  .string()
-  .trim()
-  .regex(/^[a-z][a-z0-9-]{1,62}$/);
-const projectInput = z.strictObject({
-  slug: slugSchema,
-  name: trimmed(200),
-  repositoryUrl: z.url(),
-  defaultBranch: trimmed(200).refine((v) => !v.startsWith("-") && !v.includes("..")),
-  actorTemplatePath: trimmed(500).refine(
-    (v) => !v.startsWith("/") && !v.split("/").includes(".."),
-    {
-      message: "Path must stay within the Project repository",
-    },
-  ),
-});
-
-export function createRegisterProjectInput(localRepositoryOrigin?: string) {
-  return projectInput.extend({
-    repositoryUrl: z.url().refine((value) => {
-      if (!URL.canParse(value)) return false;
-      const u = new URL(value);
-      return (
-        (u.protocol === "https:" || u.protocol === "file:" || u.origin === localRepositoryOrigin) &&
-        !u.username &&
-        !u.password
-      );
-    }, "Repository URL must use HTTPS, the configured local repository origin, or a local file URL without credentials"),
-  });
-}
-const registerProjectInput = createRegisterProjectInput();
-export type RegisterProjectInput = z.infer<typeof registerProjectInput>;
-
 export const projectEnvironment = z.enum(["development", "main-preview"]);
 export type ProjectEnvironment = z.output<typeof projectEnvironment>;
 

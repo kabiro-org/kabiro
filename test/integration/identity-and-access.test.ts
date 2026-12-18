@@ -5,7 +5,7 @@ import { emergencyAdministratorID, identityPolicyFromEnv, PasswordChangeError } 
 import { createKabiroAuth } from "#auth/server";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
-import { createProjectService } from "../../apps/kabiro/src/planning/projects/service";
+import { commitRegisteredProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createForgeIdentityRoutes } from "../../apps/kabiro/src/platform/access/forge";
 import { createAccessRevocation } from "../../apps/kabiro/src/platform/access/revocation";
@@ -634,19 +634,17 @@ test(
         );
 
         const slug = `owned-${uid().slice(0, 8)}`;
-        await createProjectService({
-          database: db,
-          localRepositoryOrigin: "https://forge.test",
-          forgeOwner: "kabiro",
-          readDefaultBranch: async () => "main",
-          onRegistered: async () => {},
-        }).register(adminID, {
-          slug,
-          name: "Reconciled Project",
-          repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
-          defaultBranch: "main",
-          actorTemplatePath: ".kabiro/actor-template.json",
-        });
+        await db.db.transaction((tx) =>
+          commitRegisteredProjectIn(tx, {
+            id: uid(),
+            slug,
+            name: "Reconciled Project",
+            repositoryUrl: `https://forge.test/kabiro/${slug}.git`,
+            defaultBranch: "main",
+            actorTemplatePath: ".kabiro/actor-template.json",
+            createdBy: adminID,
+          }),
+        );
         await observer.drainUser(adminID);
         await observer.drainUser(otherAdminID);
         expect(calls.map((c) => c.id)).toEqual(expect.arrayContaining([adminID, otherAdminID]));

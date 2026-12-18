@@ -134,27 +134,6 @@ export function dependencyWouldCycle(
   return false;
 }
 
-export type AttentionCapability = "contribute" | "develop" | "manage";
-export type AttentionMember = { id: string; develop: boolean; manage: boolean };
-
-export function receivesAttention(input: {
-  viewer: AttentionMember;
-  responsible?: AttentionMember | undefined;
-  capability: AttentionCapability;
-  addressedTo?: string | null | undefined;
-  authorID?: string | null | undefined;
-}) {
-  const eligible = (m: AttentionMember) =>
-    input.capability === "contribute" ||
-    (input.capability === "develop" && (m.develop || m.id === input.authorID)) ||
-    (input.capability === "manage" && m.manage);
-  if (!eligible(input.viewer)) return false;
-  if (input.addressedTo) return input.viewer.id === input.addressedTo;
-  return input.responsible && eligible(input.responsible)
-    ? input.viewer.id === input.responsible.id
-    : true;
-}
-
 export function mentionText(person: { id: string; name: string }) {
   const label = person.name.replace(/[\r\n[\]\\]/g, " ").trim() || "Member";
   return `[@${label}](kabiro-person:${person.id})`;

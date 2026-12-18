@@ -14,7 +14,6 @@ import {
   type createWorkspaceSubmission,
 } from "../../coding/workspace/api";
 import type { createPlanningService } from "../../planning/board/service";
-import type { createProjectService } from "../../planning/projects/service";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
@@ -30,7 +29,6 @@ export type ExternalMCPServices = {
   workspaceSubmission?: ReturnType<typeof createWorkspaceSubmission>;
   runtimeController: ReturnType<typeof createRuntimeController>;
   runtimeHub: RuntimeHub;
-  projects: ReturnType<typeof createProjectService>;
   planning?: ReturnType<typeof createPlanningService>;
   studio?: {
     snapshot(

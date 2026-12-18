@@ -9,7 +9,7 @@ import { authUser, project, projectMembership } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface";
 import { commitProjectRegistrationIn } from "../../platform/access/api";
 
-export const projectFields = {
+const projectFields = {
   id: project.id,
   slug: project.slug,
   name: project.name,
@@ -27,7 +27,7 @@ export type CreateProjectInInput = Pick<
 
 type ProjectVisibilityDB = Pick<DbExecutor, "select">;
 
-export function visibleProjectsWhere(db: ProjectVisibilityDB, userID: string) {
+function visibleProjectsWhere(db: ProjectVisibilityDB, userID: string) {
   return or(
     exists(
       db

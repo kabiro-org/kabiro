@@ -267,10 +267,17 @@ async function chooseSkillIn(db: DbExecutor, value: unknown, userId: string, pro
   return { saved: true };
 }
 
+const seededSkillDatabases = new WeakSet<object>();
+
 export function createSkillLibraryController(database: ReturnType<typeof createDatabase>) {
+  const ensureStarterSkillsIn = async (db: DbExecutor, userId: string) => {
+    if (seededSkillDatabases.has(database)) return;
+    await seedStarterSkillsIn(db, userId);
+    seededSkillDatabases.add(database);
+  };
   const viewIn = async (db: DbExecutor, userId: string, projectId?: string) => {
     const access = await libraryCapabilitiesIn(db, userId, projectId);
-    await seedStarterSkillsIn(db, userId);
+    await ensureStarterSkillsIn(db, userId);
     return viewSkillLibraryIn(db, userId, projectId, access);
   };
   return {

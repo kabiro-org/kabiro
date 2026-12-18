@@ -45,7 +45,6 @@ import { createKnowledgeController } from "../../planning/knowledge/controller";
 import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
 import { createProjectIn } from "../../planning/projects/creation";
-import { createProjectService } from "../../planning/projects/service";
 import { CommandError } from "../../shared/command-error";
 import { installationInMaintenance } from "../installation/maintenance";
 import {
@@ -305,18 +304,6 @@ export async function wireProductAndServices({
           .catch(reportFailure("Project configuration inspection needs attention"));
     },
   });
-  const projectService = createProjectService({
-    database,
-    localRepositoryOrigin: transportOrigin,
-    publicRepositoryOrigin: publicOrigin,
-    readDefaultBranch: async (repo) => (await forgeClient.getDefaultBranch(repo)).name,
-    onRegistered: async (projectID, userID) => {
-      await setupReadiness.start(projectID, userID, false);
-      await setupInspection.start(projectID, userID, projectID);
-    },
-    forgeOwner: owner,
-  });
-  await projectService.recover().catch(reportFailure("Registered Project recovery is unavailable"));
 
   const projectAgentsController = createProjectAgentsController({
     database,
@@ -386,7 +373,6 @@ export async function wireProductAndServices({
       inbox: createInboxService(database),
       planning: planningService,
       releases: runtime.releaseController,
-      projects: projectService,
       delivery: deliveryController,
       runtime: createRuntimeService({
         database,
@@ -474,7 +460,6 @@ export async function wireProductAndServices({
     wikiSourceUpdates,
     setupReadiness,
     setupInspection,
-    projectService,
     externalMCP: createExternalKabiroMCP({
       database,
       kabiroAuth: platform.kabiroAuth,
@@ -484,7 +469,6 @@ export async function wireProductAndServices({
       runtimeController: runtime.runtimeController,
       workspaceSubmission: runtime.workspaceSubmission,
       runtimeHub: runtime.runtimeHub,
-      projects: projectService,
       planning: planningService,
       studio: projectAgentsController,
       topology: systemTopologyController,

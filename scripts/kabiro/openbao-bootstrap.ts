@@ -17,22 +17,13 @@ export const openBaoPolicy = [
   'path "kabiro/data/release-publish/*" { capabilities = ["create", "read"] }',
   'path "auth/token/renew-self" { capabilities = ["update"] }',
 ].join("\n");
-export const backupPolicy =
-  'path "sys/storage/raft/snapshot" { capabilities = ["read"] }\npath "auth/token/renew-self" { capabilities = ["update"] }';
 export const adminPolicy = [
   'path "sys/policies/acl/kabiro-environments" { capabilities = ["create", "read", "update"] }',
-  'path "sys/policies/acl/kabiro-backup" { capabilities = ["create", "read", "update"] }',
   'path "auth/approle/role/kabiro-environments" { capabilities = ["create", "read", "update"] }',
-  'path "auth/approle/role/kabiro-backup" { capabilities = ["create", "read", "update"] }',
-  'path "auth/approle/role/kabiro-backup/role-id" { capabilities = ["read"] }',
-  'path "auth/approle/role/kabiro-backup/custom-secret-id" { capabilities = ["update"] }',
-  'path "auth/approle/role/kabiro-backup/secret-id/lookup" { capabilities = ["update"] }',
   'path "auth/token/revoke-self" { capabilities = ["update"] }',
 ].join("\n");
 export const openBaoPolicyVersion = new Bun.CryptoHasher("sha256")
   .update(openBaoPolicy)
-  .update("\0")
-  .update(backupPolicy)
   .digest("hex");
 
 const roleSpec = (policy: string, extra: Record<string, string>) => ({
@@ -43,7 +34,6 @@ const roleSpec = (policy: string, extra: Record<string, string>) => ({
   ...extra,
 });
 const applicationRole = roleSpec("kabiro-environments", { token_period: "24h" });
-const backupRole = roleSpec("kabiro-backup", { token_ttl: "2h", token_max_ttl: "2h" });
 const adminRole = roleSpec("kabiro-admin", { token_ttl: "15m", token_max_ttl: "15m" });
 
 class BootstrapHTTPError extends Error {
@@ -138,7 +128,6 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
   const loginFile = file("kabiro-login.json");
   const tokenFile = file("kabiro-token");
   const policyFile = file("kabiro-policy-version");
-  const backupFile = file("kabiro-backup-login.json");
   const adminFile = file("kabiro-admin-login.json");
 
   if (!health.initialized) {
@@ -218,21 +207,12 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
   }
 
   async function provisionPolicies(token: string) {
-    await Promise.all([
-      api("sys/policies/acl/kabiro-environments", { policy: openBaoPolicy }, token),
-      api("sys/policies/acl/kabiro-backup", { policy: backupPolicy }, token),
-    ]);
-    await Promise.all([
-      api("auth/approle/role/kabiro-environments", applicationRole, token),
-      api("auth/approle/role/kabiro-backup", backupRole, token),
-    ]);
-    await ensureLogin("kabiro-backup", backupFile, file("openbao-backup-secret-id.json"), token);
+    await api("sys/policies/acl/kabiro-environments", { policy: openBaoPolicy }, token);
+    await api("auth/approle/role/kabiro-environments", applicationRole, token);
   }
 
   const needsPolicySync = async () =>
-    (await retained(policyFile)) !== openBaoPolicyVersion ||
-    (await retained(backupFile)) === null ||
-    (await retained(adminFile)) === null;
+    (await retained(policyFile)) !== openBaoPolicyVersion || (await retained(adminFile)) === null;
 
   if (bootstrap.root_token) {
     const root = bootstrap.root_token;
@@ -251,15 +231,12 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
     await Promise.all([
       api("sys/policies/acl/kabiro-admin", { policy: adminPolicy }, root),
       api("sys/policies/acl/kabiro-environments", { policy: openBaoPolicy }, root),
-      api("sys/policies/acl/kabiro-backup", { policy: backupPolicy }, root),
     ]);
     await Promise.all([
       api("auth/approle/role/kabiro-admin", adminRole, root),
       api("auth/approle/role/kabiro-environments", applicationRole, root),
-      api("auth/approle/role/kabiro-backup", backupRole, root),
     ]);
     await Promise.all([
-      ensureLogin("kabiro-backup", backupFile, file("openbao-backup-secret-id.json"), root),
       ensureLogin("kabiro-environments", loginFile, file("openbao-secret-id.json"), root),
       ensureLogin("kabiro-admin", adminFile, file("openbao-admin-secret-id.json"), root),
     ]);
@@ -302,8 +279,5 @@ export async function bootstrapOpenBao(input: OpenBaoConnectionInput) {
     await api("auth/token/revoke-self", {}, bootstrap.root_token);
     await privateWrite(bootstrapFile, { keys_base64: bootstrap.keys_base64, root_token: "" });
   }
-  return {
-    tokenFile,
-    backup: loginSchema.parse(JSON.parse((await retained(backupFile)) ?? "null")),
-  };
+  return { tokenFile };
 }

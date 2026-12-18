@@ -1,5 +1,4 @@
-import { z } from "zod";
-import { desktopBackgroundKeys } from "#domain/interface";
+import type { desktopBackgroundKeys } from "#domain/interface";
 import {
   type RequirementContent,
   requirementContentInput,
@@ -13,18 +12,16 @@ export type Epic = Pick<
   "id" | "projectId" | "parentId" | "title" | "description" | "version"
 >;
 
-export const projectSchema = z.object({
-  id: z.string(),
-  slug: z.string(),
-  name: z.string(),
-  desktopBackgroundKey: z.enum(desktopBackgroundKeys),
-  repositoryUrl: z.string(),
-  defaultBranch: z.string(),
-  actorTemplatePath: z.string(),
-  createdAt: z.union([z.number(), z.string()]),
-});
-
-export type ProjectSummary = z.infer<typeof projectSchema>;
+export type ProjectSummary = {
+  id: string;
+  slug: string;
+  name: string;
+  desktopBackgroundKey: (typeof desktopBackgroundKeys)[number];
+  repositoryUrl: string;
+  defaultBranch: string;
+  actorTemplatePath: string;
+  createdAt: number | string;
+};
 
 export function requirementContent(
   revision?: Pick<RequirementRevision, "canonicalContent">,
