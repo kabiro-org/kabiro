@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { emergencyAdministratorID } from "#auth/policy";
 import { workspaceSSHUsername } from "#domain/workspace";
-import { createDeveloperIDEController } from "../../apps/kabiro/src/coding/workspace/developer-ide-controller";
 import {
   createDeveloperIDEEdge,
   type DeveloperEditorSocketData,
+  resolveDeveloperIDEConnection,
 } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
@@ -65,19 +65,21 @@ describe("Developer IDE controller, edge ingress, and SSH identity policy", () =
         });
 
         const endpoint = "http://kabiro-developer-ide.kabiro.svc:3000";
-        const controller = createDeveloperIDEController(database, `${endpoint}/ignored`);
-        expect(await controller.ensure(projectId, devID)).toEqual({
-          serviceID: "shared-developer-ide",
-          state: "ready",
+        expect(await resolveDeveloperIDEConnection(database, devID, `${endpoint}/ignored`)).toBe(
           endpoint,
-          failure: null,
-        });
-        expect(await controller.connection(adminID)).toBe(endpoint);
-        await expect(controller.get(contribID)).rejects.toMatchObject({ code: "forbidden" });
+        );
+        expect(await resolveDeveloperIDEConnection(database, adminID, `${endpoint}/ignored`)).toBe(
+          endpoint,
+        );
+        await expect(
+          resolveDeveloperIDEConnection(database, contribID, `${endpoint}/ignored`),
+        ).rejects.toMatchObject({ code: "forbidden" });
         await sql`UPDATE auth."user" SET disabled_at=now() WHERE id=${devID}`;
-        await expect(controller.get(devID)).rejects.toMatchObject({ code: "forbidden" });
+        await expect(
+          resolveDeveloperIDEConnection(database, devID, `${endpoint}/ignored`),
+        ).rejects.toMatchObject({ code: "forbidden" });
         await withEnv({ KABIRO_DEVELOPER_IDE_URL: undefined }, async () => {
-          await expect(createDeveloperIDEController(database).get(adminID)).rejects.toMatchObject({
+          await expect(resolveDeveloperIDEConnection(database, adminID)).rejects.toMatchObject({
             code: "unavailable",
           });
         });
@@ -102,7 +104,6 @@ describe("Developer IDE controller, edge ingress, and SSH identity policy", () =
         });
       },
     });
-    const editors = createDeveloperIDEController(database, backend.url.origin);
     const sources = createWorkspaceSourceController(database, hub);
     const noCompute = async (): Promise<never> => {
       throw new Error("Unexpected compute");
@@ -121,7 +122,13 @@ describe("Developer IDE controller, edge ingress, and SSH identity policy", () =
       hub,
       createRuntimeAccess(database, () => {}),
     );
-    const edge = createDeveloperIDEEdge(database, editors, sources, "https://kabiro.test", runtime);
+    const edge = createDeveloperIDEEdge(
+      database,
+      backend.url.origin,
+      sources,
+      "https://kabiro.test",
+      runtime,
+    );
     try {
       const sessionID = await seedAuthSession(database.client, userID, "password");
       if (!sessionID) throw new Error("Missing session");

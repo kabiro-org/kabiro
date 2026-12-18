@@ -1,6 +1,8 @@
 import type { ServerWebSocket } from "bun";
+import { and, eq, exists, isNull } from "drizzle-orm";
 import { hasActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
+import { authUser, projectMembership } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import {
   buildGrantRedeemResponse,
@@ -12,10 +14,52 @@ import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { scopeRuntimeEmbedding } from "../runtime/api";
-import type { createDeveloperIDEController } from "./developer-ide-controller";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
 import { boundedSourceBody, linkAbortSignal, trackStreamingResponse } from "./source-cache";
 import type { createWorkspaceSourceController } from "./source-controller";
+
+function resolveDeveloperIDEOrigin(configuredURL?: string): string {
+  const raw = (configuredURL ?? process.env["KABIRO_DEVELOPER_IDE_URL"])?.trim();
+  if (!raw) throw new CommandError("unavailable", "Developer IDE service is not configured");
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new CommandError("unavailable", "Developer IDE service URL is invalid");
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username ||
+    parsed.password
+  )
+    throw new CommandError("unavailable", "Developer IDE service URL is invalid");
+  return parsed.origin;
+}
+
+export async function resolveDeveloperIDEConnection(
+  database: ReturnType<typeof createDatabase>,
+  userID: string,
+  configuredURL?: string,
+): Promise<string> {
+  const [access] = await database.db
+    .select({
+      administratorSince: authUser.administratorSince,
+      isDeveloper: exists(
+        database.db
+          .select({ userID: projectMembership.userId })
+          .from(projectMembership)
+          .where(
+            and(eq(projectMembership.userId, userID), eq(projectMembership.role, "developer")),
+          ),
+      ),
+    })
+    .from(authUser)
+    .where(and(eq(authUser.id, userID), isNull(authUser.disabledAt)));
+  if (!access) throw new CommandError("forbidden", "Account access is disabled");
+  if (!access.administratorSince && !access.isDeveloper)
+    throw new CommandError("forbidden", "Developer access required");
+  return resolveDeveloperIDEOrigin(configuredURL);
+}
 
 const THEIA_TOKEN_RE = /^[A-Za-z0-9._~-]{1,256}$/;
 
@@ -255,12 +299,16 @@ async function proxyEditorUpstream(input: {
 
 export function createDeveloperIDEEdge(
   database: ReturnType<typeof createDatabase>,
-  editors: ReturnType<typeof createDeveloperIDEController>,
+  configuredIDEURL: string | ((userID: string) => Promise<string>) | undefined,
   sources: ReturnType<typeof createWorkspaceSourceController>,
   kabiroOrigin: string,
   runtime: ReturnType<typeof createDeveloperIDERuntime>,
   options?: { now?: () => number; policy?: RuntimeIdentityPolicyReader },
 ) {
+  const resolveEndpoint =
+    typeof configuredIDEURL === "function"
+      ? configuredIDEURL
+      : (userID: string) => resolveDeveloperIDEConnection(database, userID, configuredIDEURL);
   const sockets = new Map<EditorSocket, Connection>();
   const requests = new Map<AbortController, string>();
   const now = options?.now ?? Date.now;
@@ -289,11 +337,10 @@ export function createDeveloperIDEEdge(
   async function validEndpoint(grant: CachedIDEGrant): Promise<string | null> {
     if (!(await hasValidSession(grant))) return null;
     try {
-      const view = await editors.get(grant.userID);
-      if (view.state !== "ready" || !view.endpoint) return null;
-      grant.endpoint = view.endpoint;
+      const endpoint = await resolveEndpoint(grant.userID);
+      grant.endpoint = endpoint;
       grant.verified = true;
-      return view.endpoint;
+      return endpoint;
     } catch (cause) {
       if (cause instanceof CommandError) return null;
       throw cause;
@@ -418,8 +465,7 @@ export function createDeveloperIDEEdge(
       theme?: "light" | "dark",
       issueOpts?: { accent?: string; surface?: string; projectID?: string },
     ) {
-      const editor = await editors.get(userID);
-      if (editor.state !== "ready") throw new CommandError("forbidden", "Editor access required");
+      const endpoint = await resolveEndpoint(userID);
       let resolvedWorkspaceID: string | undefined;
       if (workspaceID) {
         await sources.get(workspaceID, userID);
@@ -440,7 +486,7 @@ export function createDeveloperIDEEdge(
         expires: now() + 8 * 60 * 60 * 1000,
         embedded,
         kind: "exchange",
-        endpoint: editor.endpoint ?? null,
+        endpoint,
         verified: false,
       };
       if (!(await hasValidSession(grant)))

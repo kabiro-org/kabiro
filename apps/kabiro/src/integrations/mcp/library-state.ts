@@ -76,41 +76,31 @@ export function createMCPNavigation(setupID: Accessor<string | undefined>) {
     ...initialNavigation("project"),
   }));
   const current = () => (setupID() ? setup() : normal());
-  const field = <K extends keyof Navigation>(key: K) =>
-    [
-      () => current()[key],
-      (value: Navigation[K] | ((prev: Navigation[K]) => Navigation[K])) => {
-        const patch = (prev: Navigation) => ({
-          ...prev,
-          [key]: typeof value === "function" ? value(prev[key]) : value,
-        });
-        if (untrack(setupID)) setSetup((prev) => ({ ...prev, ...patch(prev) }));
-        else setNormal(patch);
-      },
-    ] as const;
-
-  const [scope, setScope] = field("scope");
-  const [query, setQuery] = field("query");
-  const [owner, setOwner] = field("owner");
-  const [workType, setWorkType] = field("workType");
-  const [filters, setFilters] = field("filters");
-  const [selected, setSelected] = field("selected");
-  const [editor, setEditor] = field("editor");
+  const set =
+    <K extends keyof Navigation>(key: K) =>
+    (value: Navigation[K] | ((prev: Navigation[K]) => Navigation[K])) => {
+      const patch = (prev: Navigation) => ({
+        ...prev,
+        [key]: typeof value === "function" ? value(prev[key]) : value,
+      });
+      if (untrack(setupID)) setSetup((prev) => ({ ...prev, ...patch(prev) }));
+      else setNormal(patch);
+    };
   return {
-    scope,
-    setScope,
-    query,
-    setQuery,
-    owner,
-    setOwner,
-    workType,
-    setWorkType,
-    filters,
-    setFilters,
-    selected,
-    setSelected,
-    editor,
-    setEditor,
+    scope: () => current().scope,
+    setScope: set("scope"),
+    query: () => current().query,
+    setQuery: set("query"),
+    owner: () => current().owner,
+    setOwner: set("owner"),
+    workType: () => current().workType,
+    setWorkType: set("workType"),
+    filters: () => current().filters,
+    setFilters: set("filters"),
+    selected: () => current().selected,
+    setSelected: set("selected"),
+    editor: () => current().editor,
+    setEditor: set("editor"),
   };
 }
 

@@ -3,7 +3,6 @@ import { gitCommitSha, nonEmpty, safeNonNegInt, UUID_RE } from "./schema-primiti
 
 export type DevelopmentWorkspaceKind = "personal" | "ticket";
 export type WorkspaceSourceState = "preparing" | "ready" | "paused" | "failed" | "stopped";
-export type DeveloperIDEState = "preparing" | "ready" | "failed" | "stopped";
 export type LocalIDEKind = "vscode" | "cursor" | "zed";
 export const DEFAULT_NATIVE_WORKSPACE_FOLDER = "/var/lib/kabiro/source/project";
 export const DEFAULT_SSH_PORT = 2222;

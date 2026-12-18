@@ -462,12 +462,9 @@ describe("access profile contracts", () => {
     });
     try {
       const origin = `http://127.0.0.1:${upstream.port}`;
-      const editors = {
-        get: async () => {
-          editorGetCalls++;
-          return { serviceID: "shared", state: "ready" as const, endpoint: origin, failure: null };
-        },
-        connection: async () => origin,
+      const resolveEndpoint = async () => {
+        editorGetCalls++;
+        return origin;
       };
       const sources = {
         get: async () => ({
@@ -488,7 +485,7 @@ describe("access profile contracts", () => {
       };
       const edge = createDeveloperIDEEdge(
         database,
-        editors as never,
+        resolveEndpoint,
         sources as never,
         "http://127.0.0.1:3000",
         runtime as never,

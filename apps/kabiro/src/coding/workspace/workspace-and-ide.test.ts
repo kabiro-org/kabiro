@@ -410,15 +410,7 @@ describe("developer-ide-edge optimizations", () => {
       const origin = `http://127.0.0.1:${upstream.port}`;
       const edge = createDeveloperIDEEdge(
         database,
-        {
-          get: async () => ({
-            serviceID: "shared",
-            state: "ready" as const,
-            endpoint: origin,
-            failure: null,
-          }),
-          connection: async () => origin,
-        } as never,
+        async () => origin,
         {
           get: async (workspaceID: string) => {
             if (workspaceID !== expectedWsID)

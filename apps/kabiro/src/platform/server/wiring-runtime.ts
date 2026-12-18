@@ -40,7 +40,6 @@ import { createIdleCompute } from "../../coding/runtime/idle";
 import type { SubstrateInstallationConfiguration } from "../../coding/runtime/substrate-workspaces";
 import { createWorkspaceCommands } from "../../coding/workspace/commands";
 import { createWorkspaceComputeAccess } from "../../coding/workspace/compute-access";
-import { createDeveloperIDEController } from "../../coding/workspace/developer-ide-controller";
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import { createDeveloperIDERuntime } from "../../coding/workspace/developer-ide-runtime";
 import { createPersonalCoding } from "../../coding/workspace/personal-coding";
@@ -309,10 +308,9 @@ export async function wireRuntime({
   runtimeControllerRef = runtimeController;
 
   const userSSHKeys = createUserSSHKeys(database);
-  const developerEditors = createDeveloperIDEController(database, config.developerIDEURL);
   const developerIDEEdge = createDeveloperIDEEdge(
     database,
-    developerEditors,
+    config.developerIDEURL,
     workspaceSources,
     kabiroOrigin,
     createDeveloperIDERuntime(database, runtimeController, runtimeHub, runtimeAccess),
@@ -469,7 +467,6 @@ export async function wireRuntime({
       undefined,
       () => substrateBrowsers.reconcilePreviewDesktops(),
     ),
-    developerEditors,
     developerIDEEdge,
     accessRevocation,
     forgeIdentityRoutes: createForgeIdentityRoutes({

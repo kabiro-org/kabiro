@@ -13,8 +13,8 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { requireSetupReady } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { createChangeController } from "../change/api";
-import { changeSchema, changesResponseSchema } from "../change/contracts";
-import { appPreviewsSchema, attemptsResponseSchema, runtimeAttemptSchema } from "./contracts";
+import type { changeSchema, changesResponseSchema } from "../change/contracts";
+import type { appPreviewsSchema, attemptsResponseSchema, runtimeAttemptSchema } from "./contracts";
 import {
   closeWorkspaceTerminal,
   createProjectRepositoryReader,
@@ -312,23 +312,26 @@ export function createRuntimeService(options: {
   suspendAttempt(attemptID: string): void;
 }) {
   const { access, changes, runtime, previews } = options;
-  const parseAttempt = (row: Awaited<ReturnType<typeof runtime.ensureStaging>>) => {
+  const formatAttempt = (row: Awaited<ReturnType<typeof runtime.ensureStaging>>) => {
     if (!row)
       throw new CommandError(
         "unavailable",
         "Runtime response is unconfirmed. Observe this same runtime before retrying.",
       );
-    return runtimeAttemptSchema.parse(withIsoDates(row));
+    return withIsoDates(row) as ReturnType<typeof runtimeAttemptSchema.parse>;
   };
-  const parseChanges = (rows: Awaited<ReturnType<typeof changes.list>>) =>
-    changesResponseSchema.parse({
-      changes: rows.map((r) => ({ ...r, deliveryApprovedAt: isoTime(r.deliveryApprovedAt) })),
-    });
-  const parseAttempts = (rows: Awaited<ReturnType<typeof runtime.list>>) =>
-    attemptsResponseSchema.parse({ attempts: rows.map(withIsoDates) });
+  const formatChanges = (rows: Awaited<ReturnType<typeof changes.list>>) => ({
+    changes: rows.map((r) => ({
+      ...r,
+      deliveryApprovedAt: isoTime(r.deliveryApprovedAt),
+    })) as ReturnType<typeof changesResponseSchema.parse>["changes"],
+  });
+  const formatAttempts = (rows: Awaited<ReturnType<typeof runtime.list>>) => ({
+    attempts: rows.map(withIsoDates) as ReturnType<typeof attemptsResponseSchema.parse>["attempts"],
+  });
   return {
     startPersonal: async (userID: string, projectID: string) =>
-      parseAttempt(await runtime.start(projectID, userID)),
+      formatAttempt(await runtime.start(projectID, userID)),
     async startTicket(userID: string, changeID: string) {
       const [row] = await options.database.client<
         { projectID: string; workspaceID: string | null }[]
@@ -343,7 +346,7 @@ export function createRuntimeService(options: {
           "conflict",
           "Coding agent is working on this Ticket. Stop Coding before editing.",
         );
-      return parseAttempt(await runtime.startPersisted(changeID, userID));
+      return formatAttempt(await runtime.startPersisted(changeID, userID));
     },
     async stop(userID: string, attemptID: string) {
       await access.requireRuntime(userID, attemptID, "ide");
@@ -355,7 +358,7 @@ export function createRuntimeService(options: {
           "Use Pause compute for this Workspace. Stop is reserved for isolated execution.",
         );
       try {
-        return parseAttempt(await runtime.stop(attemptID));
+        return formatAttempt(await runtime.stop(attemptID));
       } finally {
         options.revokeAttempt(attemptID);
         options.suspendAttempt(attemptID);
@@ -367,23 +370,25 @@ export function createRuntimeService(options: {
       await options.closeBrowser(changeID);
       await options.cancelDelivery(changeID);
       const cancelled = await changes.get(changeID);
-      return changeSchema.parse(
+      return (
         cancelled
           ? { ...cancelled, deliveryApprovedAt: isoTime(cancelled.deliveryApprovedAt) }
-          : cancelled,
-      );
+          : cancelled
+      ) as ReturnType<typeof changeSchema.parse>;
     },
     async changes(userID: string, projectID?: string) {
       if (projectID) await access.requireProject(userID, projectID);
-      return parseChanges(await changes.list(projectID, userID));
+      return formatChanges(await changes.list(projectID, userID));
     },
     async attempts(userID: string, projectID?: string) {
       if (projectID) await access.requireProject(userID, projectID);
-      return parseAttempts(await runtime.list(projectID, userID));
+      return formatAttempts(await runtime.list(projectID, userID));
     },
     async previews(userID: string, projectID: string) {
       await access.requireProject(userID, projectID);
-      return appPreviewsSchema.parse({ previews: await previews(projectID, userID) });
+      return { previews: await previews(projectID, userID) } as ReturnType<
+        typeof appPreviewsSchema.parse
+      >;
     },
     async projectLifecycle(userID: string, projectID: string) {
       await access.requireProject(userID, projectID);
@@ -393,14 +398,14 @@ export function createRuntimeService(options: {
         previews(projectID, userID),
       ]);
       return {
-        ...parseChanges(c),
-        ...parseAttempts(a),
-        ...appPreviewsSchema.parse({ previews: p }),
+        ...formatChanges(c),
+        ...formatAttempts(a),
+        previews: p as ReturnType<typeof appPreviewsSchema.parse>["previews"],
       };
     },
     async ensureStaging(userID: string, projectID: string) {
       await access.requireProject(userID, projectID);
-      return parseAttempt(await runtime.ensureStaging(projectID, userID));
+      return formatAttempt(await runtime.ensureStaging(projectID, userID));
     },
   };
 }
