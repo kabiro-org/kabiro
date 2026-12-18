@@ -135,8 +135,10 @@ function isUnauthorizedError(cause: unknown): boolean {
 const readNavigatorOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
 const [onlineSignal, setOnlineSignal] = createSignal(readNavigatorOnline());
 let activeOnlineStreams = 0;
-export const browserOnline: Accessor<boolean> = () =>
-  activeOnlineStreams > 0 ? onlineSignal() : readNavigatorOnline();
+export const browserOnline: Accessor<boolean> = () => {
+  const tracked = onlineSignal();
+  return activeOnlineStreams > 0 ? tracked : readNavigatorOnline();
+};
 const isOffline = () => !readNavigatorOnline();
 
 function parseJsonObject(raw: unknown): Record<string, unknown> | undefined {
