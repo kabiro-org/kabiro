@@ -21,7 +21,6 @@ import type {
   ownProfileInput,
   passwordChangeInput,
 } from "./contracts";
-import { createAccessController } from "./controller";
 
 type Database = ReturnType<typeof createDatabase>;
 type Membership = { userId: string; role: ProjectRole; manageProject: boolean };
@@ -174,7 +173,6 @@ export function createAccessService(options: {
   mcpAuthorization?: Pick<KabiroAuth, "mcpConsentDetails">;
 }) {
   const { database, identity } = options;
-  const access = createAccessController(database);
   const memberships = createMembershipCommands(database);
 
   const endSessions = async (actorID: string, userID: string, requireManager: boolean) => {
@@ -269,7 +267,7 @@ export function createAccessService(options: {
     endOwnSessions: (userID: string) => endSessions(userID, userID, false),
     endAccountSessions: (actorID: string, userID: string) => endSessions(actorID, userID, true),
     async users(userID: string) {
-      await access.requireSystemManager(userID);
+      await requireSystemManagerIn(database.db, userID);
       const rows = await database.db
         .select({
           id: authUser.id,
@@ -283,7 +281,7 @@ export function createAccessService(options: {
       return { users: rows.map((u) => ({ ...u, emergency: u.id === emergencyAdministratorID })) };
     },
     async createUser(userID: string, input: z.output<typeof managedUserInput>) {
-      await access.requireSystemManager(userID);
+      await requireSystemManagerIn(database.db, userID);
       if (identity.policy.companySignIn)
         throw new CommandError("forbidden", "Accounts are provisioned through company sign-in");
       try {
@@ -360,7 +358,7 @@ export function createAccessService(options: {
       else await options.revokeAccount(userID, disabled);
     },
     async members(userID: string, projectID: string) {
-      await access.requireProject(userID, projectID, true);
+      await projectAuthorityIn(database.db, userID, projectID, true);
       const members = await database.db
         .select({
           userId: projectMembership.userId,

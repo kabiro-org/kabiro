@@ -13,10 +13,24 @@ import {
   projectMembership,
   ticket,
 } from "#db/schema";
-import { projectCapabilities } from "#domain/project";
+import { projectCapabilities, type ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
 type AuthorityDb = Pick<DbExecutor, "select">;
+
+export function resolveProjectCapabilities(
+  hasProject: boolean,
+  role: ProjectRole | null,
+  manageProject: boolean | null,
+  systemManager: boolean,
+) {
+  if (!hasProject || (!role && !systemManager))
+    throw new CommandError("not-found", "Project not found");
+  return projectCapabilities(
+    systemManager ? "system-manager" : (role ?? undefined),
+    manageProject ?? undefined,
+  );
+}
 
 export async function requireActiveAccountIn(sql: AuthorityDb, userID: string) {
   const [account] = await sql
@@ -46,9 +60,8 @@ export async function projectAccessIn(
   projectID: string,
   account?: { systemManager: boolean },
 ) {
-  const db = sql;
   if (!account) {
-    const [row] = await db
+    const [row] = await sql
       .select({
         disabledAt: authUser.disabledAt,
         administratorSince: authUser.administratorSince,
@@ -64,15 +77,14 @@ export async function projectAccessIn(
       )
       .where(eq(authUser.id, userID));
     if (!row || row.disabledAt) throw new CommandError("forbidden", "Account access is disabled");
-    const systemManager = Boolean(row.administratorSince);
-    if (!row.projectId || (!row.role && !systemManager))
-      throw new CommandError("not-found", "Project not found");
-    return projectCapabilities(
-      systemManager ? "system-manager" : (row.role ?? undefined),
-      row.manageProject ?? undefined,
+    return resolveProjectCapabilities(
+      Boolean(row.projectId),
+      row.role,
+      row.manageProject,
+      Boolean(row.administratorSince),
     );
   }
-  const [row] = await db
+  const [row] = await sql
     .select({
       id: project.id,
       role: projectMembership.role,
@@ -84,11 +96,11 @@ export async function projectAccessIn(
       and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, userID)),
     )
     .where(eq(project.id, projectID));
-  if (!row || (!row.role && !account.systemManager))
-    throw new CommandError("not-found", "Project not found");
-  return projectCapabilities(
-    account.systemManager ? "system-manager" : (row.role ?? undefined),
-    row.manageProject ?? undefined,
+  return resolveProjectCapabilities(
+    Boolean(row),
+    row?.role ?? null,
+    row?.manageProject ?? null,
+    account.systemManager,
   );
 }
 
@@ -115,9 +127,7 @@ export async function projectDevelopmentAuthorityIn(
     throw new CommandError("forbidden", "Developer access required");
 }
 
-type GuardDB = Pick<DbExecutor, "select">;
-
-export async function assertInstallationAdmittingIn(db: GuardDB): Promise<void> {
+export async function assertInstallationAdmittingIn(db: AuthorityDb): Promise<void> {
   const [maintenance] = await db
     .select({ state: installationSetting.state })
     .from(installationSetting)
@@ -127,7 +137,7 @@ export async function assertInstallationAdmittingIn(db: GuardDB): Promise<void> 
     throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
 }
 
-export async function assertUntrashedTicketIn(db: GuardDB, ticketId: string): Promise<void> {
+export async function assertUntrashedTicketIn(db: AuthorityDb, ticketId: string): Promise<void> {
   const [row] = await db
     .select({ trashedAt: ticket.trashedAt })
     .from(ticket)
@@ -136,12 +146,17 @@ export async function assertUntrashedTicketIn(db: GuardDB, ticketId: string): Pr
     throw new CommandError("conflict", "Restore the Ticket before starting work");
 }
 
-export async function assertUntrashedChangeTicketIn(db: GuardDB, changeId: string): Promise<void> {
-  const [target] = await db
-    .select({ ticketId: change.ticketId })
+export async function assertUntrashedChangeTicketIn(
+  db: AuthorityDb,
+  changeId: string,
+): Promise<void> {
+  const [row] = await db
+    .select({ trashedAt: ticket.trashedAt })
     .from(change)
+    .innerJoin(ticket, eq(ticket.id, change.ticketId))
     .where(eq(change.id, changeId));
-  if (target?.ticketId) await assertUntrashedTicketIn(db, target.ticketId);
+  if (row && row.trashedAt !== null)
+    throw new CommandError("conflict", "Restore the Ticket before starting work");
 }
 
 export async function libraryCapabilitiesIn(

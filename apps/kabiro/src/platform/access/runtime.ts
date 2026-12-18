@@ -19,7 +19,7 @@ import { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import { createAccessController } from "./controller";
+import { projectAccessIn } from "./authority";
 
 type Grant = {
   attemptID: string;
@@ -264,6 +264,21 @@ export function createRuntimeAccess(
     return grant.channel === "ide" ? canDevelop : isAdmin || row.role !== null;
   }
 
+  async function verifyLiveGrant(
+    token: string,
+    grant: StoredGrant,
+    resolvedPolicy?: RuntimeIdentityPolicy,
+  ): Promise<"valid" | "revoked" | "stale"> {
+    const valid = await isGrantValid(grant, resolvedPolicy);
+    if (cache.get(token) !== grant) return "stale";
+    if (!valid) {
+      cache.revoke(token);
+      return "revoked";
+    }
+    grant.verified = true;
+    return "valid";
+  }
+
   return {
     async issue(grant: Grant) {
       if (!(await isGrantValid(grant)))
@@ -286,12 +301,7 @@ export function createRuntimeAccess(
           continue;
         }
         if (subresource && grant.verified) return token;
-        if (!(await isGrantValid(grant)) || cache.get(token) !== grant) {
-          cache.revoke(token);
-          continue;
-        }
-        grant.verified = true;
-        return token;
+        if ((await verifyLiveGrant(token, grant)) === "valid") return token;
       }
       return undefined;
     },
@@ -305,10 +315,7 @@ export function createRuntimeAccess(
       const token = url.searchParams.get("kabiro-grant");
       const grant = token ? cache.get(token) : undefined;
       if (!token || !matchesScope(grant, attemptID, channel, appChannel)) return undefined;
-      if (!(await isGrantValid(grant)) || cache.get(token) !== grant) {
-        cache.revoke(token);
-        return undefined;
-      }
+      if ((await verifyLiveGrant(token, grant)) !== "valid") return undefined;
       const accessToken = cache.replace(token, { ...grant, verified: true });
       if (!accessToken) return undefined;
       url.searchParams.delete("kabiro-grant");
@@ -351,14 +358,7 @@ export function createRuntimeAccess(
       let revoked = false;
       await runBounded(cache.entries(), 8, async ([token, grant]) => {
         if (cache.get(token) !== grant) return;
-        if (!(await isGrantValid(grant, currentPolicy))) {
-          if (cache.get(token) === grant) {
-            cache.revoke(token);
-            revoked = true;
-          }
-          return;
-        }
-        grant.verified = true;
+        if ((await verifyLiveGrant(token, grant, currentPolicy)) === "revoked") revoked = true;
       });
       return revoked;
     },
@@ -375,7 +375,6 @@ export function createProjectAppPreviews(
   processes: (attemptID: string, channel: string) => PreviewProcess | undefined = () => undefined,
   options?: { forge?: ReturnType<typeof createForgejoClient> },
 ) {
-  const access = createAccessController(database);
   let fallbackForge: { key: string; client: ReturnType<typeof createForgejoClient> } | undefined;
 
   function source(repositoryURL: string) {
@@ -416,7 +415,7 @@ export function createProjectAppPreviews(
   }
 
   return async (projectID: string, userID: string) => {
-    const canDevelop = await access.canDevelop(userID, projectID);
+    const { develop: canDevelop } = await projectAccessIn(database.db, userID, projectID);
     const db = database.db;
     const nonPersonal = and(
       ne(developmentWorkspace.kind, "personal"),

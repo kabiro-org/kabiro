@@ -1,5 +1,4 @@
 import { and, desc, eq, sql as expression, inArray, isNull } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import type { DbExecutor } from "#db/client";
 import {
   agentTurn,
@@ -11,8 +10,8 @@ import {
   runtimeAttempt,
   ticket,
 } from "#db/schema";
-import { projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
+import { resolveProjectCapabilities } from "./authority";
 
 type WorkspaceDb = Pick<DbExecutor, "select">;
 
@@ -140,13 +139,9 @@ export async function resolveAuthorizedWorkspaceIn(
   if (!row) throw new CommandError("not-found", options.notFoundMessage ?? "Workspace not found");
   if (!row.accountUserID || row.disabledAt)
     throw new CommandError("forbidden", "Account access is disabled");
-  const systemManager = Boolean(row.administratorSince);
-  if (!row.role && !systemManager) throw new CommandError("not-found", "Project not found");
   if (
-    !projectCapabilities(
-      systemManager ? "system-manager" : (row.role ?? undefined),
-      row.manageProject ?? undefined,
-    ).develop
+    !resolveProjectCapabilities(true, row.role, row.manageProject, Boolean(row.administratorSince))
+      .develop
   )
     throw new CommandError("forbidden", "Developer access required");
   if (row.kind === "personal" && row.ownerID !== userID)
@@ -192,16 +187,14 @@ export const workspaceWriteAuthorityIn = async (
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }, { write: true }));
 
 export async function readChangeScopeIn(sql: WorkspaceDb, changeID: string) {
-  const lockedChange = alias(change, "change");
-  const lockedTicket = alias(ticket, "ticket");
   const [locked] = await sql
     .select({
-      projectID: lockedChange.projectId,
-      available: expression<boolean>`${lockedChange.state} IN ('starting','active','failed') AND ${lockedChange.cancelRequestedAt} IS NULL AND ${lockedTicket.trashedAt} IS NULL`,
+      projectID: change.projectId,
+      available: expression<boolean>`${change.state} IN ('starting','active','failed') AND ${change.cancelRequestedAt} IS NULL AND ${ticket.trashedAt} IS NULL`,
     })
-    .from(lockedChange)
-    .innerJoin(lockedTicket, eq(lockedTicket.id, lockedChange.ticketId))
-    .where(eq(lockedChange.id, changeID));
+    .from(change)
+    .innerJoin(ticket, eq(ticket.id, change.ticketId))
+    .where(eq(change.id, changeID));
   if (!locked) throw new CommandError("not-found", "Change not found");
   return locked;
 }

@@ -13,7 +13,7 @@ import { type createForgejoAccess, forgeUsername } from "#forge/access";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { reportFailure } from "../server/failure-log";
 import { json, readBoundedJSON } from "../server/http";
-import { createAccessController } from "./controller";
+import { requireSystemManagerIn } from "./authority";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -196,13 +196,12 @@ export function createForgeIdentityRoutes(options: {
   discoveryURL: string;
   reconcile: () => Promise<void>;
 }) {
-  const access = createAccessController(options.database);
   return async (request: Request, userID: string): Promise<Response | undefined> => {
     const path = new URL(request.url).pathname;
     if (path !== "/api/admin/forge/client" && path !== "/api/admin/forge/connection")
       return undefined;
     if (request.method !== "POST") return new Response(null, { status: 405 });
-    await access.requireSystemManager(userID);
+    await requireSystemManagerIn(options.database.db, userID);
     const parsed = await readBoundedJSON(request, { maxBytes: 16 * 1024, timeoutMs: 10_000 });
     if (!parsed.ok) return json({ error: parsed.error }, parsed.status);
     const db = options.database.db;

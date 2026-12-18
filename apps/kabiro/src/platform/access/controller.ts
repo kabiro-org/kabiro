@@ -13,70 +13,60 @@ import {
 type Database = ReturnType<typeof createDatabase>;
 
 export function createAccessController(database: Database) {
-  async function isSystemManager(userID: string) {
-    const { systemManager } = await requireActiveAccountIn(database.db, userID);
-    return systemManager;
+  const db = database.db;
+  const requireProject = async (userID: string, projectID: string, manage = false) => {
+    await projectAuthorityIn(db, userID, projectID, manage);
+  };
+  const requireDevelopment = (userID: string, projectID: string) =>
+    projectDevelopmentAuthorityIn(db, userID, projectID);
+
+  async function requireOwnedProject(
+    table: typeof ticket | typeof change,
+    id: string,
+    userID: string,
+    notFoundMessage: string,
+  ) {
+    const [row] = await db
+      .select({ projectID: table.projectId })
+      .from(table)
+      .where(eq(table.id, id));
+    if (!row) throw new CommandError("not-found", notFoundMessage);
+    await requireProject(userID, row.projectID);
+    return row.projectID;
   }
-  async function requireSystemManager(userID: string) {
-    await requireSystemManagerIn(database.db, userID);
-  }
-  async function requireProject(userID: string, projectID: string, manage = false) {
-    await projectAuthorityIn(database.db, userID, projectID, manage);
-  }
-  async function requireDevelopment(userID: string, projectID: string) {
-    await projectDevelopmentAuthorityIn(database.db, userID, projectID);
-  }
-  async function canDevelop(userID: string, projectID: string) {
-    return (await projectAccessIn(database.db, userID, projectID)).develop;
-  }
-  async function requireRuntime(userID: string, attemptID: string, channel?: "app" | "ide") {
-    const rows = await database.db
-      .select({
-        projectID: runtimeAttempt.projectId,
-        kind: developmentWorkspace.kind,
-        ownerID: developmentWorkspace.ownerUserId,
-        workspaceID: developmentWorkspace.id,
-      })
-      .from(runtimeAttempt)
-      .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-      .where(eq(runtimeAttempt.id, attemptID));
-    const row = rows[0];
-    if (!row) {
-      throw new CommandError("not-found", "Runtime not found");
-    }
-    if (row.kind === "personal" && row.workspaceID) {
-      await requireDevelopment(userID, row.projectID);
-      if (row.ownerID !== userID) throw new CommandError("not-found", "Workspace not found");
-      return;
-    }
-    if (channel === "ide") await requireDevelopment(userID, row.projectID);
-    else await requireProject(userID, row.projectID);
-  }
-  async function requireTicket(userID: string, ticketID: string) {
-    const rows = await database.db
-      .select({ projectID: ticket.projectId })
-      .from(ticket)
-      .where(eq(ticket.id, ticketID));
-    if (!rows[0]) throw new CommandError("not-found", "Ticket not found");
-    await requireProject(userID, rows[0].projectID);
-  }
-  async function requireChange(userID: string, changeID: string) {
-    const rows = await database.db
-      .select({ projectID: change.projectId })
-      .from(change)
-      .where(eq(change.id, changeID));
-    if (!rows[0]) throw new CommandError("not-found", "Change not found");
-    await requireProject(userID, rows[0].projectID);
-    return rows[0].projectID;
-  }
+
   return {
-    isSystemManager,
-    requireSystemManager,
+    isSystemManager: async (userID: string) =>
+      (await requireActiveAccountIn(db, userID)).systemManager,
+    requireSystemManager: (userID: string) => requireSystemManagerIn(db, userID),
     requireProject,
-    requireTicket,
-    requireChange,
     requireDevelopment,
-    canDevelop,
-    requireRuntime,
+    canDevelop: async (userID: string, projectID: string) =>
+      (await projectAccessIn(db, userID, projectID)).develop,
+    requireTicket: async (userID: string, ticketID: string) => {
+      await requireOwnedProject(ticket, ticketID, userID, "Ticket not found");
+    },
+    requireChange: (userID: string, changeID: string) =>
+      requireOwnedProject(change, changeID, userID, "Change not found"),
+    async requireRuntime(userID: string, attemptID: string, channel?: "app" | "ide") {
+      const [row] = await db
+        .select({
+          projectID: runtimeAttempt.projectId,
+          kind: developmentWorkspace.kind,
+          ownerID: developmentWorkspace.ownerUserId,
+          workspaceID: developmentWorkspace.id,
+        })
+        .from(runtimeAttempt)
+        .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+        .where(eq(runtimeAttempt.id, attemptID));
+      if (!row) throw new CommandError("not-found", "Runtime not found");
+      if (row.kind === "personal" && row.workspaceID) {
+        await requireDevelopment(userID, row.projectID);
+        if (row.ownerID !== userID) throw new CommandError("not-found", "Workspace not found");
+        return;
+      }
+      if (channel === "ide") await requireDevelopment(userID, row.projectID);
+      else await requireProject(userID, row.projectID);
+    },
   };
 }
