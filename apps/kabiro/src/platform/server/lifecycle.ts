@@ -30,6 +30,7 @@ type LifecycleServices = Pick<
   Partial<
     Pick<
       KabiroApplication,
+      | "changeController"
       | "workspaceSources"
       | "workspaceSSHGateway"
       | "readInvalidationHub"
@@ -230,6 +231,10 @@ export function startKabiroLifecycle(
           () => app.buildBrowserController.reconcileCleanup(),
         ],
         ["Wiki event admission failed", () => app.wikiSourceUpdates.drain()],
+        [
+          "Change branch recovery failed",
+          async () => (await app.changeController?.recover()) ?? false,
+        ],
         ["Release observation is unavailable", () => app.releaseController.recover(), 15_000],
       ],
     ],

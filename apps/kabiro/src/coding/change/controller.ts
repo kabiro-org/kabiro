@@ -324,6 +324,7 @@ export function createChangeController(
             .catch(reportFailure("Cancelled change settlement"));
         }
       }
+      return changes.length > 0;
     },
     async start(ticketID: string, userID: string, implementation: ImplementationAdmission) {
       const { changeID, defaultBranch } = await commissionChangeIn(

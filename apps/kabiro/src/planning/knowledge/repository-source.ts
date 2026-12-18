@@ -195,18 +195,20 @@ export async function mutateProjectKnowledgeState<T>(
       .where(eq(projectTable.id, projectID))
       .for(options?.lock ?? "no key update");
     if (!row) return undefined;
-    const outcome = mutate(parseKnowledgeState(row.knowledgeState));
+    const prev = parseKnowledgeState(row.knowledgeState);
+    const outcome = mutate(prev);
     if ("skip" in outcome) return outcome.result;
     await db
       .update(projectTable)
       .set({ knowledgeState: outcome.state })
       .where(eq(projectTable.id, projectID));
-    const terminalGen =
-      outcome.state.generation?.state === "succeeded" ||
-      outcome.state.generation?.state === "failed";
+    const nextGenState = outcome.state.generation?.state;
+    const transitionedTerminal =
+      prev.generation?.state !== nextGenState &&
+      (nextGenState === "succeeded" || nextGenState === "failed");
     await notifyInvalidation(
       db,
-      terminalGen
+      transitionedTerminal
         ? [
             { projectId: projectID, scope: "knowledge" },
             { projectId: projectID, scope: "lifecycle" },

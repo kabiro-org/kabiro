@@ -268,10 +268,14 @@ export function createDeliveryController(
 
   async function reconcilePass(changeID: string): Promise<boolean> {
     try {
-      const initial = await loadDeliveryState(db, changeID);
-      if (!initial) return false;
-      if (!integration) return await runReconcile(initial);
-      return await projectQueue.run(initial.projectID, async () => {
+      if (!integration) {
+        const initial = await loadDeliveryState(db, changeID);
+        return initial ? await runReconcile(initial) : false;
+      }
+      const [row] = await database.client<{ projectID: string }[]>`
+        SELECT project_id AS "projectID" FROM kabiro.change WHERE id=${changeID}`;
+      if (!row) return false;
+      return await projectQueue.run(row.projectID, async () => {
         if (closed) return false;
         const current = await loadDeliveryState(db, changeID);
         return current ? await runReconcile(current) : false;
