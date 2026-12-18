@@ -412,6 +412,7 @@ export function AttachedRuntimeFrame(props: {
   });
 
   const switchSurface = (next: "browser" | "desktop") => {
+    if (next === "browser") captureVncFrame = undefined;
     setVncCapture(undefined);
     setVncError("");
     setSurface(next);

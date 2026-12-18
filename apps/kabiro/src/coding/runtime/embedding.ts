@@ -5,13 +5,14 @@ import { json } from "../../platform/server/http";
 import { previewBridge } from "../review/api";
 import { runtimeDocumentRequest } from "./demand";
 
+const APP_REQUEST_PATH_RE =
+  /^\/runtime\/[0-9a-f-]{36}\/(?:app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)(?:\/|$)/;
+
 export function appRequestFailureResponse(request: Request, cause: unknown) {
   if (
     !(cause instanceof Error) ||
     !["Runtime request timed out", "channel request failed"].includes(cause.message) ||
-    !/^\/runtime\/[0-9a-f-]{36}\/(?:app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)(?:\/|$)/.test(
-      new URL(request.url).pathname,
-    )
+    !APP_REQUEST_PATH_RE.test(new URL(request.url).pathname)
   )
     return undefined;
   const timedOut = cause.message === "Runtime request timed out";
@@ -39,9 +40,7 @@ export function previewAttachmentFailure(
   if (
     response.ok ||
     !runtimeDocumentRequest(request) ||
-    !/^\/runtime\/[0-9a-f-]{36}\/(?:app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)(?:\/|$)/.test(
-      new URL(request.url).pathname,
-    )
+    !APP_REQUEST_PATH_RE.test(new URL(request.url).pathname)
   )
     return response;
   const origin = new URL(kabiroOrigin);

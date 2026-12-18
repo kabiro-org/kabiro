@@ -585,8 +585,7 @@ func serveNativeBrowserAppProxy(ctx context.Context, proxy *browserAppProxy) (fu
 	server, done := &http.Server{Handler: proxy, ReadHeaderTimeout: 3 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10}, make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(listener) }()
 	var once sync.Once
-	var cancelWatch func() bool
-	stop := func() { once.Do(func() { if cancelWatch != nil { cancelWatch() }; _ = server.Close(); <-done }) }
-	cancelWatch = context.AfterFunc(ctx, stop)
-	return stop, nil
+	stopServer := func() { once.Do(func() { _ = server.Close(); <-done }) }
+	cancelWatch := context.AfterFunc(ctx, stopServer)
+	return func() { cancelWatch(); stopServer() }, nil
 }

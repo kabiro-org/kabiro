@@ -14,4 +14,3 @@ __pycache__/
 .impeccable/
 .tanstack/
 deploy/theia-ide/browser-app/gen-esbuild.browser.mjs
-deploy/theia-ide/browser-app/gen-esbuild.node.mjs

@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,25 @@ const CONTENT_TYPES = {
   ".eot": "application/vnd.ms-fontobject",
 };
 
-const NO_CACHE_PATHS = new Set(["/index.html", "/extensions.json"]);
+const HASHED_ASSET_RE = /-[A-Z0-9]{8}\.[a-z0-9]+$/i;
+
+function acceptsEncoding(header, target) {
+  if (!header) return false;
+  for (const part of header.split(",")) {
+    const [rawName, ...params] = part.trim().split(";");
+    if (rawName?.trim().toLowerCase() !== target) continue;
+    let q = 1;
+    for (const param of params) {
+      const [k, v] = param.trim().split("=");
+      if (k?.trim().toLowerCase() === "q" && v !== undefined) {
+        const parsed = Number.parseFloat(v.trim());
+        q = Number.isFinite(parsed) ? parsed : 0;
+      }
+    }
+    return q > 0;
+  }
+  return false;
+}
 
 async function collectPrecompressed(rootDir, suffix) {
   const found = new Set();
@@ -45,7 +63,7 @@ async function collectPrecompressed(rootDir, suffix) {
 }
 
 export async function createStaticIdeHandler(rootDir) {
-  const resolvedRoot = path.resolve(rootDir);
+  const resolvedRoot = await realpath(path.resolve(rootDir));
   const [brotliFiles, gzipFiles] = await Promise.all([
     collectPrecompressed(resolvedRoot, ".br"),
     collectPrecompressed(resolvedRoot, ".gz"),
@@ -79,20 +97,27 @@ export async function createStaticIdeHandler(rootDir) {
       return;
     }
 
+    const hasCompressed = brotliFiles.has(normalized) || gzipFiles.has(normalized);
     const accept = String(req.headers["accept-encoding"] ?? "");
     let encoding = null;
     let filePath = candidate;
-    if (/\bbr\b/i.test(accept) && brotliFiles.has(normalized)) {
+    if (brotliFiles.has(normalized) && acceptsEncoding(accept, "br")) {
       encoding = "br";
       filePath = `${candidate}.br`;
-    } else if (/\bgzip\b/i.test(accept) && gzipFiles.has(normalized)) {
+    } else if (gzipFiles.has(normalized) && acceptsEncoding(accept, "gzip")) {
       encoding = "gzip";
       filePath = `${candidate}.gz`;
     }
 
+    let realFile;
     let info;
     try {
-      info = await stat(filePath);
+      realFile = await realpath(filePath);
+      if (realFile !== resolvedRoot && !realFile.startsWith(`${resolvedRoot}${path.sep}`)) {
+        res.writeHead(403).end();
+        return;
+      }
+      info = await stat(realFile);
       if (!info.isFile()) {
         res.writeHead(404).end();
         return;
@@ -106,20 +131,18 @@ export async function createStaticIdeHandler(rootDir) {
     const headers = {
       "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
       "content-length": String(info.size),
-      "cache-control": NO_CACHE_PATHS.has(normalized)
-        ? "no-cache"
-        : "public, max-age=31536000, immutable",
+      "cache-control": HASHED_ASSET_RE.test(normalized)
+        ? "public, max-age=31536000, immutable"
+        : "no-cache",
     };
-    if (encoding) {
-      headers["content-encoding"] = encoding;
-      headers.vary = "Accept-Encoding";
-    }
+    if (hasCompressed) headers.vary = "Accept-Encoding";
+    if (encoding) headers["content-encoding"] = encoding;
     res.writeHead(200, headers);
     if (req.method === "HEAD") {
       res.end();
       return;
     }
-    const stream = createReadStream(filePath);
+    const stream = createReadStream(realFile);
     stream.on("error", () => res.destroy());
     stream.pipe(res);
   };
@@ -133,14 +156,27 @@ function readArg(flag, fallback) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const host = readArg("--hostname", "0.0.0.0");
   const port = Number.parseInt(readArg("--port", "4400"), 10);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    process.stderr.write(`Invalid --port value: ${readArg("--port", "4400")}\n`);
+    process.exit(1);
+  }
   const rootDir = readArg(
     "--root",
     path.join(path.dirname(fileURLToPath(import.meta.url)), "lib", "frontend"),
   );
   const handler = await createStaticIdeHandler(rootDir);
   const server = http.createServer((req, res) => {
-    void handler(req, res);
+    handler(req, res).catch(() => {
+      if (!res.headersSent) res.writeHead(500).end();
+      else res.destroy();
+    });
   });
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5_000).unref();
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
   server.listen(port, host, () => {
     process.stdout.write(`Kabiro static IDE listening on http://${host}:${port}\n`);
   });

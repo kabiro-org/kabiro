@@ -57,7 +57,7 @@ const GIT_DEC: Record<string, scm.ScmResourceDecorations> = {
 
 @injectable()
 export class KabiroGitResourceResolver implements core.ResourceResolver {
-  readonly #client = new git.KabiroGitClient();
+  readonly client = new git.KabiroGitClient();
   readonly #cache = new Map<string, string>();
 
   clearWorkspace(ws: string) {
@@ -70,7 +70,7 @@ export class KabiroGitResourceResolver implements core.ResourceResolver {
     const key = gitUri(ws, path, ref).toString();
     const hit = this.#cache.get(key);
     if (hit !== undefined) return hit;
-    const res = await this.#client.show(ws, path, ref);
+    const res = await this.client.show(ws, path, ref);
     const text = res.exists ? res.content : "";
     this.#cache.set(key, text);
     return text;
@@ -225,7 +225,6 @@ export class KabiroScmContribution
     core.CommandContribution,
     core.MenuContribution
 {
-  readonly #client = new git.KabiroGitClient();
   readonly #diff = new DiffComputer();
   readonly #toDispose = new core.DisposableCollection();
   #runtime?: rtCtx.KabiroRuntimeState;
@@ -398,7 +397,7 @@ export class KabiroScmContribution
     if (!rt || !this.#provider || this.#busy) return;
     const serial = this.#serial;
     try {
-      const raw = await this.#client.request(rt.workspaceID, "status");
+      const raw = await this.resolver.client.request(rt.workspaceID, "status");
       if (serial === this.#serial && this.#provider) this.#apply(rt.workspaceID, raw);
     } catch {}
   }
@@ -420,7 +419,7 @@ export class KabiroScmContribution
     const serial = this.#serial;
     this.#busy = true;
     try {
-      const raw = await this.#client.request(rt.workspaceID, action, {
+      const raw = await this.resolver.client.request(rt.workspaceID, action, {
         commandID: crypto.randomUUID(),
         expectedHead: st.head,
         ...extra,

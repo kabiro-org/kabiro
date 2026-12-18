@@ -104,7 +104,9 @@ export function mountInlineRename(
   const commit = () => {
     if (done) return;
     done = true;
-    onCommit(input.value.trim().slice(0, 32) || current);
+    const next = input.value.trim().slice(0, 32) || current;
+    input.remove();
+    onCommit(next);
   };
   const input = el("input", {
     class: "kabiro-console-rename",

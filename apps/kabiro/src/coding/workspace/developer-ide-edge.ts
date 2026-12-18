@@ -131,13 +131,16 @@ export const isEditorApplicationFile = (suffix: string) =>
   editorApplicationFile.test(suffix) &&
   !suffix.split("/").includes("..");
 
-function injectKabiroOriginMeta(response: Response, kabiroOrigin: string): Response {
-  if (!response.body || !response.headers.get("content-type")?.includes("text/html"))
-    return response;
+function buildKabiroOriginMeta(kabiroOrigin: string): string {
   const origin = new URL(kabiroOrigin);
   if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== kabiroOrigin)
     throw new Error("Kabiro embedding requires its configured HTTP origin");
-  const meta = `<meta name="kabiro-origin" content="${origin.origin.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`;
+  return `<meta name="kabiro-origin" content="${origin.origin.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`;
+}
+
+function injectKabiroOriginMeta(response: Response, originMeta: string): Response {
+  if (!response.body || !response.headers.get("content-type")?.includes("text/html"))
+    return response;
   const headers = new Headers(response.headers);
   headers.delete("content-length");
   headers.delete("etag");
@@ -149,7 +152,7 @@ function injectKabiroOriginMeta(response: Response, kabiroOrigin: string): Respo
     })
     .on("head", {
       element(head) {
-        head.prepend(meta, { html: true });
+        head.prepend(originMeta, { html: true });
       },
     })
     .transform(response);
@@ -225,12 +228,13 @@ async function proxyEditorUpstream(input: {
   url: URL;
   endpoint: string;
   kabiroOrigin: string;
+  originMeta: string;
   userID: string;
   suffix: string;
   signal: AbortSignal;
   initialDocument: boolean;
 }): Promise<{ kind: "direct" | "track"; response: Response }> {
-  const { request, url, userID, suffix, kabiroOrigin, endpoint: origin } = input;
+  const { request, url, userID, suffix, kabiroOrigin, originMeta, endpoint: origin } = input;
   const application =
     (request.method === "GET" || request.method === "HEAD") && isEditorApplicationFile(suffix);
   const headers = new Headers();
@@ -292,7 +296,7 @@ async function proxyEditorUpstream(input: {
     kind: "track",
     response:
       isIndex && upstream.status === 200
-        ? injectKabiroOriginMeta(formatted, kabiroOrigin)
+        ? injectKabiroOriginMeta(formatted, originMeta)
         : formatted,
   };
 }
@@ -305,6 +309,7 @@ export function createDeveloperIDEEdge(
   runtime: ReturnType<typeof createDeveloperIDERuntime>,
   options?: { now?: () => number; policy?: RuntimeIdentityPolicyReader },
 ) {
+  const originMeta = buildKabiroOriginMeta(kabiroOrigin);
   const resolveEndpoint =
     typeof configuredIDEURL === "function"
       ? configuredIDEURL
@@ -437,6 +442,7 @@ export function createDeveloperIDEEdge(
       suffix: parsed.suffix,
       endpoint: authorized.endpoint,
       kabiroOrigin,
+      originMeta,
       signal,
       initialDocument,
     });

@@ -285,6 +285,7 @@ describe("developer IDE status bar", () => {
       await writeFile(path.join(dir, "bundle.js"), "console.log(1);");
       await writeFile(path.join(dir, "bundle.js.br"), Buffer.from("br-bytes"));
       await writeFile(path.join(dir, "bundle.js.gz"), Buffer.from("gz-bytes"));
+      await writeFile(path.join(dir, "chunk-ABCD1234.js"), "export const x = 1;");
       const mod = (await import(new URL("../static-server.mjs", import.meta.url).href)) as {
         createStaticIdeHandler(rootDir: string): Promise<http.RequestListener>;
       };
@@ -305,6 +306,21 @@ describe("developer IDE status bar", () => {
       expect(exts.status).toBe(200);
       expect(exts.headers.get("cache-control")).toBe("no-cache");
 
+      // Unhashed bundle.js must NOT be immutable, and must still emit Vary: Accept-Encoding when compressed variants exist.
+      const unhashed = await fetch(`${base}/bundle.js`, {
+        headers: { "accept-encoding": "identity" },
+      });
+      expect(unhashed.status).toBe(200);
+      expect(unhashed.headers.get("cache-control")).toBe("no-cache");
+      expect(unhashed.headers.get("vary")).toBe("Accept-Encoding");
+
+      // Content-hashed chunks get 1-year immutable caching.
+      const hashed = await fetch(`${base}/chunk-ABCD1234.js`, {
+        headers: { "accept-encoding": "identity" },
+      });
+      expect(hashed.status).toBe(200);
+      expect(hashed.headers.get("cache-control")).toContain("immutable");
+
       const br = await fetch(`${base}/bundle.js`, {
         headers: { "accept-encoding": "gzip, br" },
         decompress: false,
@@ -312,16 +328,16 @@ describe("developer IDE status bar", () => {
       expect(br.status).toBe(200);
       expect(br.headers.get("content-encoding")).toBe("br");
       expect(br.headers.get("vary")).toBe("Accept-Encoding");
-      expect(br.headers.get("cache-control")).toContain("immutable");
       expect(await br.text()).toBe("br-bytes");
 
-      const gz = await fetch(`${base}/bundle.js`, {
-        headers: { "accept-encoding": "gzip" },
+      // br;q=0 must reject Brotli and fall back to gzip.
+      const qZero = await fetch(`${base}/bundle.js`, {
+        headers: { "accept-encoding": "br;q=0, gzip" },
         decompress: false,
       });
-      expect(gz.status).toBe(200);
-      expect(gz.headers.get("content-encoding")).toBe("gzip");
-      expect(await gz.text()).toBe("gz-bytes");
+      expect(qZero.status).toBe(200);
+      expect(qZero.headers.get("content-encoding")).toBe("gzip");
+      expect(await qZero.text()).toBe("gz-bytes");
 
       const head = await fetch(`${base}/bundle.js`, {
         method: "HEAD",

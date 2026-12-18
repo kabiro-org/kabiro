@@ -20,7 +20,6 @@
       "!deploy/theia-ide/browser-app/src-gen",
       "!deploy/theia-ide/browser-app/esbuild.mjs",
       "!deploy/theia-ide/browser-app/gen-esbuild.browser.mjs",
-      "!deploy/theia-ide/browser-app/gen-esbuild.node.mjs",
       "!test-results",
       "!playwright-report"
     ]

@@ -156,6 +156,8 @@ func (manager *Manager) Attach(message protocol.Message) {
 	manager.mutex.Unlock()
 	if manager.send(protocol.Message{Type: "websocket-ready", StreamID: message.StreamID}) != nil {
 		manager.Close(message.StreamID)
+		_ = output.Close()
+		_ = command.Wait()
 		manager.readers.Add(-2)
 		return
 	}

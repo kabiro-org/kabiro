@@ -187,7 +187,7 @@ func fetchControlJSON[T any](
 // live Assignment (processes + channels), and childToken for version: 2
 // native-project containers using /run/ate/identity/uid.
 func readNativeProjectEnvironmentByActor(ctx context.Context, entry nativeProject, actorUID string, client *http.Client) (runtimeEnvironmentByActorResponse, error) {
-	if _, err := controlHTTPOrigin(entry.ControlURL); err != nil || !protocol.UUIDPattern.MatchString(actorUID) || !protocol.IdentityPattern.MatchString(entry.ProjectID) {
+	if !protocol.UUIDPattern.MatchString(actorUID) || !protocol.IdentityPattern.MatchString(entry.ProjectID) {
 		return runtimeEnvironmentByActorResponse{}, errors.New("native Project admission identity is invalid")
 	}
 	result, err := fetchControlJSON[runtimeEnvironmentByActorResponse](

@@ -59,7 +59,8 @@ const disabledLocalFileErr = (code: FileSystemProviderErrorCode) => async (): Pr
   );
 };
 const disabledLocalFileProvider: FileSystemProvider = {
-  capabilities: FileSystemProviderCapabilities.Readonly,
+  capabilities:
+    FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.Readonly,
   onDidChangeCapabilities: emptyEvent,
   onDidChangeFile: emptyEvent,
   onFileWatchError: emptyEvent,

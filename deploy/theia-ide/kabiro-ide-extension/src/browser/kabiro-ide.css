@@ -277,8 +277,7 @@
 }
 .theia-app-sidebar-container .lm-Widget.theia-sidebar-menu,
 .kabiro-console-header:empty,
-.kabiro-runtime-widget [hidden],
-#status-bar-session-preference-status > span:not(.codicon) {
+.kabiro-runtime-widget [hidden] {
   display: none;
 }
 #status-bar-kabiro-writing > span:not(.codicon),
