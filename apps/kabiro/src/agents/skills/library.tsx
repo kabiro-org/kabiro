@@ -252,22 +252,22 @@ function SkillDetail(props: {
           }
         >
           <div class="skill-source-flat">
-            <For each={rev().content.references}>
+            <For each={rev().content.references} keyed={(file) => file.path}>
               {(file) => (
                 <section>
-                  <h4>{file.path}</h4>
-                  <pre>{file.body}</pre>
+                  <h4>{file().path}</h4>
+                  <pre>{file().body}</pre>
                 </section>
               )}
             </For>
-            <For each={rev().content.files}>
+            <For each={rev().content.files} keyed={(file) => file.path}>
               {(file) => (
                 <section>
-                  <h4>{file.path}</h4>
+                  <h4>{file().path}</h4>
                   <pre>
-                    {file.encoding === "utf8"
-                      ? file.body
-                      : t("settingsOps.skillsBinaryAssetChars", { count: file.body.length })}
+                    {file().encoding === "utf8"
+                      ? file().body
+                      : t("settingsOps.skillsBinaryAssetChars", { count: file().body.length })}
                   </pre>
                 </section>
               )}

@@ -1,6 +1,6 @@
 import { ai, tool } from "@opencode/ai";
 import { z } from "zod";
-import { codingReasoningInput, type ModelProbeResult } from "#domain/models";
+import type { ModelProbeResult } from "#domain/models";
 import { unknownCounters } from "#domain/usage";
 import { openCodeModelConfiguration } from "#runtime-kubernetes/agent-process";
 import { createModelUsage } from "../../platform/usage/api";
@@ -121,7 +121,7 @@ async function probeBuildModel(input: Omit<ModelProbeInput, "role">): Promise<Mo
         ...openCodeModelConfiguration({
           ...input.connection,
           modelID: input.modelId,
-          reasoningEffort: codingReasoningInput.parse(input.reasoningEffort ?? "medium"),
+          reasoningEffort: input.reasoningEffort ?? "medium",
         }).settings,
       };
       await input.usageSink?.begin();
@@ -243,7 +243,7 @@ export async function probeModel(input: ModelProbeInput): Promise<ModelProbeResu
         if (Object.values(reported).some((value) => value !== null)) state.limits = reported;
       }
       await usage.finish();
-      return probeOutput.safeParse(result.object).success;
+      return Boolean(result.object);
     },
     async () => {
       await usage?.finish(true);

@@ -471,6 +471,7 @@ export function ModelConnectionSettings(props: {
               <div class="settings-rows">
                 <For
                   each={current().data.connections.filter((e) => e.configured)}
+                  keyed={(entry) => entry.connectionID}
                   fallback={
                     <Show when={!state.draft}>
                       <p class="m-0 text-xs text-ink-muted">
@@ -482,14 +483,14 @@ export function ModelConnectionSettings(props: {
                   {(entry) => (
                     <div class="settings-row">
                       <div class="settings-row-copy">
-                        <strong>{connectionLabel(entry)}</strong>
+                        <strong>{connectionLabel(entry())}</strong>
                       </div>
                       <div class="settings-row-control">
                         <button
                           type="button"
                           class="quiet-button"
                           disabled={disabled()}
-                          onClick={() => beginEdit(entry)}
+                          onClick={() => beginEdit(entry())}
                         >
                           {t("settingsCore.modelsUpdateKey")}
                         </button>

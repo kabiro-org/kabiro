@@ -136,7 +136,7 @@ const PROVIDER_CATALOGUE: ReadonlyArray<{
   },
 ];
 
-export async function providerCatalogue() {
+export function providerCatalogue() {
   return PROVIDER_CATALOGUE.map((entry) => ({
     provider: entry.provider,
     label: entry.label,

@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { and, asc, desc, eq, sql as expression, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
 import { kabiroSigningSecret } from "#auth/signing-secret";
-import type { createDatabase, DbExecutor } from "#db/client";
+import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { modelConnection, modelPreference, usageOperation } from "#db/schema";
 import {
   type CodingReasoning,
@@ -318,13 +318,6 @@ export function createModelConnections(
   }
 
   return {
-    get: (connectionID: string, userID: string): Promise<ModelConnectionView> =>
-      database.db.transaction(async (tx) => {
-        await requireSystemManagerIn(tx, userID);
-        const row = await readConnection(tx, connectionID);
-        if (!row) throw new CommandError("not-found", "Model connection not found");
-        return toConnectionView(connectionID, row);
-      }),
     resolve,
     roles: (userID: string) =>
       database.db.transaction(async (tx) => {
@@ -480,10 +473,7 @@ export function createModelConnections(
             updatedBy: userID,
           });
         } catch (cause) {
-          const code =
-            (cause as { code?: unknown; cause?: { code?: unknown } } | null)?.code ??
-            (cause as { cause?: { code?: unknown } } | null)?.cause?.code;
-          if (code === "23505")
+          if (isUniqueViolation(cause))
             throw new CommandError(
               "conflict",
               "Model connection settings changed concurrently. Reload and try again.",
@@ -551,10 +541,7 @@ export function createModelService(dependencies: {
     ReturnType<typeof createModelConnections>,
     "list" | "roles" | "save" | "selectRole"
   >;
-  access: Pick<
-    ReturnType<typeof createAccessController>,
-    "requireSystemManager" | "requireProject"
-  >;
+  access: Pick<ReturnType<typeof createAccessController>, "requireSystemManager">;
   signingKey: string;
 }) {
   const { settings, connections, access, signingKey } = dependencies;

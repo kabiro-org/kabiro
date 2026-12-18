@@ -76,15 +76,15 @@ function PermittedModelPicker(props: {
             onValueChange={setQuery}
           />
           <div class="grid max-h-52 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
-            <For each={filtered()}>
+            <For each={filtered()} keyed={(id) => id}>
               {(id) => (
                 <label class="model-checkbox flex items-center gap-2 rounded-xs px-1.5 py-1 font-mono text-xs text-ink">
                   <Checkbox
-                    checked={props.selected.includes(id)}
+                    checked={props.selected.includes(id())}
                     disabled={props.busy}
-                    onCheckedChange={(checked) => props.onToggle(id, checked === true)}
+                    onCheckedChange={(checked) => props.onToggle(id(), checked === true)}
                   />
-                  <span class="truncate">{id}</span>
+                  <span class="truncate">{id()}</span>
                 </label>
               )}
             </For>
@@ -263,7 +263,7 @@ function SystemModelSettings(props: {
   );
 }
 
-function ProjectModelSettings(props: { projectID: string; management: boolean; active?: boolean }) {
+function ProjectModelSettings(props: { projectID: string; management: boolean }) {
   const [permissionsRole, setPermissionsRole] = createSignal<ModelRole | undefined>();
   const query = createLiveQuery<InheritedModelSettingsView, string>({
     scope: () => props.projectID,
@@ -602,7 +602,6 @@ export function ModelSettings(props: {
           <Show when={props.project}>
             {(project) => (
               <ProjectModelSettings
-                active={props.active ?? true}
                 projectID={project().id}
                 management={selectedScope() === "project"}
               />

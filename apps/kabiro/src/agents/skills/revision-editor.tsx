@@ -230,19 +230,19 @@ export function SkillRevisionEditor(props: {
           />
         </label>
         <p>{t("settingsOps.skillsPackageFilesCount", { count: draft().files?.length ?? 0 })}</p>
-        <For each={draft().files}>
+        <For each={draft().files} keyed={(file) => file.path}>
           {(file) => (
             <div class="skill-file my-3 flex flex-wrap items-start justify-between gap-3">
-              <code>{file.path}</code>
+              <code>{file().path}</code>
               <button
                 type="button"
                 class="quiet-button"
                 disabled={saving()}
                 onClick={() =>
-                  update({ files: draft().files?.filter((v) => v.path !== file.path) })
+                  update({ files: draft().files?.filter((v) => v.path !== file().path) })
                 }
               >
-                {t("settingsOps.skillsRemoveFile", { path: file.path })}
+                {t("settingsOps.skillsRemoveFile", { path: file().path })}
               </button>
             </div>
           )}

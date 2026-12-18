@@ -338,7 +338,6 @@ export async function runModelLoop(options: {
   }) => Promise<{ activeTools?: string[]; toolChoice?: "auto" | "none" | "required" } | undefined>;
   onStepFinish?: (step: ModelStepSummary) => Promise<void> | void;
   onDelta?: (chunk: string) => void;
-  onText?: (text: string) => Promise<void> | void;
 }): Promise<{ text: string; object: unknown; steps: ModelStepSummary[] }> {
   const toolEntries = Object.entries(options.tools ?? {});
   const jsonOutputSchema = options.outputSchema
@@ -417,7 +416,6 @@ export async function runModelLoop(options: {
         steps.at(-1)?.finishReason === "length",
       )
     : undefined;
-  if (options.onText && finalText) await options.onText(finalText);
   return { text: finalText, object, steps };
 }
 

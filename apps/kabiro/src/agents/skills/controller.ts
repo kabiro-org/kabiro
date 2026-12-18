@@ -23,7 +23,6 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     library,
     getLibraryIn: library.viewIn,
     getLibrary: (userID: string, projectID?: string) => library.view(userID, projectID),
-    chooseLibraryIn: library.chooseIn,
     chooseLibrary: library.choose,
     async resolveAssignment(
       role: SkillRole,

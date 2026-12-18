@@ -145,10 +145,9 @@ async function listAvailableModelsImpl(
   projectID: string,
   userID: string,
 ) {
-  const [inherited, catalogue] = await Promise.all([
-    modelSettings?.getInherited(projectID, userID).catch(() => null) ?? Promise.resolve(null),
-    providerCatalogue().catch(() => []),
-  ]);
+  const inherited =
+    (await modelSettings?.getInherited(projectID, userID).catch(() => null)) ?? null;
+  const catalogue = providerCatalogue();
   const defaultModelId = inherited?.effective.planning?.available
     ? inherited.effective.planning.modelId
     : null;

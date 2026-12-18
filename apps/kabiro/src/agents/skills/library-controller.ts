@@ -91,7 +91,6 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
     .limit(1);
   const authorId = admin?.id ?? userId;
   for (const starter of missing) {
-    const parsedContent = skillContentInput.parse(starter.content);
     const [inserted] = await db
       .insert(skill)
       .values({
@@ -99,17 +98,17 @@ async function seedStarterSkillsIn(db: DbExecutor, userId: string) {
         scope: "system",
         latestRevision: 1,
         currentRevisionId: starter.revisionId,
-        currentContent: parsedContent,
-        currentContentDigest: hashSkillContent(parsedContent),
+        currentContent: starter.content,
+        currentContentDigest: hashSkillContent(starter.content),
         currentCreatedBy: authorId,
       })
       .onConflictDoNothing()
       .returning({ id: skill.id });
-    if (inserted && starter.enabled && parsedContent.roles.length) {
+    if (inserted && starter.enabled && starter.content.roles.length) {
       await db
         .insert(libraryChoice)
         .values(
-          parsedContent.roles.map((role) => ({
+          starter.content.roles.map((role) => ({
             itemKind: "skill" as const,
             itemId: starter.id,
             scope: "system" as const,
@@ -290,7 +289,7 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
     async preview(value: unknown, userId: string) {
       await requireActiveAccountIn(database.db, userId);
       try {
-        return await previewSkillImport(value);
+        return previewSkillImport(value);
       } catch (cause) {
         if (cause instanceof CommandError) throw cause;
         throw new CommandError(
@@ -302,10 +301,8 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
     viewIn,
     view: (userId: string, projectId?: string) =>
       database.db.transaction((tx) => viewIn(tx, userId, projectId)),
-    saveIn: saveSkillIn,
     save: (value: unknown, userId: string) =>
       database.db.transaction((tx) => saveSkillIn(tx, value, userId)),
-    chooseIn: chooseSkillIn,
     choose: (value: unknown, userId: string, projectId?: string) =>
       database.db.transaction((tx) => chooseSkillIn(tx, value, userId, projectId)),
     saveCover: (value: unknown, userId: string) => {

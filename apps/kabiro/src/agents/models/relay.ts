@@ -169,8 +169,6 @@ async function authorizeRelayRuntime(
       generation: runtimeAttempt.generation,
       changeId: runtimeAttempt.changeId,
       workspaceId: runtimeAttempt.workspaceId,
-      isolatedKind: runtimeAttempt.isolatedKind,
-      isolatedOwnerId: runtimeAttempt.isolatedOwnerId,
     })
     .from(runtimeAttempt)
     .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")));
