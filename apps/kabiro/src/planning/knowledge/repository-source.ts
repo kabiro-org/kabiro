@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { type ProjectSetupReadinessEntry, project as projectTable } from "#db/schema";
+import { project as projectTable } from "#db/schema";
 import type { WikiGenerationProgress, WikiPageSnapshot } from "#domain/knowledge";
 import type { createForgejoClient } from "#forge/forge";
 import { createAccessController } from "../../platform/access/api";
@@ -180,30 +180,6 @@ export async function readProjectKnowledgeState(
   return parseKnowledgeState(row?.knowledgeState);
 }
 
-export function settleWikiSetupReadiness(
-  setupReadiness: Record<string, ProjectSetupReadinessEntry> | null | undefined,
-  generation: KnowledgeGenerationRecord | null,
-  now: string,
-): Record<string, ProjectSetupReadinessEntry> | null {
-  const wiki = setupReadiness?.["wiki"];
-  const opID =
-    wiki?.state === "running" && typeof wiki.result?.["operationId"] === "string"
-      ? wiki.result["operationId"]
-      : null;
-  const gen = opID && generation?.id === opID ? generation : undefined;
-  if (!wiki || !gen || (gen.state !== "succeeded" && gen.state !== "failed")) return null;
-  return {
-    ...setupReadiness,
-    wiki: {
-      ...wiki,
-      state: gen.state === "succeeded" ? "ready" : "failed",
-      error: gen.state === "failed" ? "Wiki generation needs retry." : null,
-      completedAt: now,
-      updatedAt: now,
-    },
-  };
-}
-
 export async function mutateProjectKnowledgeState<T>(
   database: KnowledgeDatabase,
   projectID: string,
@@ -214,37 +190,21 @@ export async function mutateProjectKnowledgeState<T>(
 ): Promise<T | undefined> {
   const run = async (db: KnowledgeDb): Promise<T | undefined> => {
     const [row] = await db
-      .select({
-        knowledgeState: projectTable.knowledgeState,
-        setupReadiness: projectTable.setupReadiness,
-      })
+      .select({ knowledgeState: projectTable.knowledgeState })
       .from(projectTable)
       .where(eq(projectTable.id, projectID))
       .for(options?.lock ?? "no key update");
     if (!row) return undefined;
     const outcome = mutate(parseKnowledgeState(row.knowledgeState));
     if ("skip" in outcome) return outcome.result;
-    const settledReadiness = settleWikiSetupReadiness(
-      row.setupReadiness,
-      outcome.state.generation,
-      new Date().toISOString(),
-    );
     await db
       .update(projectTable)
-      .set({
-        knowledgeState: outcome.state,
-        ...(settledReadiness ? { setupReadiness: settledReadiness } : {}),
-      })
+      .set({ knowledgeState: outcome.state })
       .where(eq(projectTable.id, projectID));
-    await notifyInvalidation(
-      db,
-      settledReadiness
-        ? [
-            { projectId: projectID, scope: "knowledge" },
-            { projectId: projectID, scope: "lifecycle" },
-          ]
-        : { projectId: projectID, scope: "knowledge" },
-    );
+    await notifyInvalidation(db, [
+      { projectId: projectID, scope: "knowledge" },
+      { projectId: projectID, scope: "lifecycle" },
+    ]);
     return outcome.result;
   };
   return options?.tx ? run(options.tx) : database.db.transaction((tx) => run(tx));

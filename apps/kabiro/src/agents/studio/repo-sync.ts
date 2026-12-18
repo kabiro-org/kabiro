@@ -14,6 +14,7 @@ import {
 import { parseStudioRepoFiles } from "#domain/project-agents-repo";
 import { parseSystemContract, type SystemContract } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
+import { forgeRepositoryFromURL } from "#forge/repository";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import {
   deletePersonalWorkspaceFile,
@@ -104,10 +105,13 @@ export function createProjectAgentRepoSync(dependencies: {
       .select({ repositoryUrl: project.repositoryUrl })
       .from(project)
       .where(eq(project.id, projectID));
-    const name = proj?.repositoryUrl
-      ? /\/([\w.-]+?)(?:\.git)?$/i.exec(proj.repositoryUrl.trim())?.[1]
-      : undefined;
-    return name ? { owner: forgeOwner, name } : null;
+    if (!proj?.repositoryUrl) return null;
+    try {
+      const parsed = forgeRepositoryFromURL(proj.repositoryUrl);
+      return { owner: forgeOwner, name: parsed.name };
+    } catch {
+      return null;
+    }
   }
 
   async function loadForgeFiles(

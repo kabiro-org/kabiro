@@ -336,7 +336,6 @@ export function createKnowledgeService(options: {
     "generation" | "generate" | "edit" | "archive" | "sources" | "search" | "documents" | "document"
   >;
   access: Pick<ReturnType<typeof createAccessController>, "requireProject" | "requireDevelopment">;
-  observeRetry(projectID: string, userID: string, generationID: string): Promise<unknown>;
 }) {
   const { controller, access } = options;
   return {
@@ -346,9 +345,7 @@ export function createKnowledgeService(options: {
     },
     async generate(userID: string, projectID: string) {
       await access.requireProject(userID, projectID);
-      const result = await controller.generate(projectID, userID);
-      if (result) await options.observeRetry(projectID, userID, result.id);
-      return result;
+      return controller.generate(projectID, userID);
     },
     save: async (userID: string, pageID: string, input: z.output<typeof knowledgeEditInput>) =>
       controller.edit(pageID, input, userID),

@@ -305,7 +305,6 @@ async function runWikiContractSuite(db: TestDb) {
       await createKnowledgeService({
         controller: abortCtl,
         access: createAccessController(db),
-        observeRetry: async () => {},
       }).generate(uAbort, pAbort)
     )?.state,
   ).toBe("pending");

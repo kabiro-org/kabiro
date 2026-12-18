@@ -7,7 +7,6 @@ import type { SetupTask } from "#domain/project";
 import type { createEnvironmentController } from "../../coding/environments/api";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createAccessController } from "../access/api";
-import { projectAuthorityIn } from "../access/authority";
 import { logFailure } from "../server/failure-log";
 
 const TASK_ORDER: readonly SetupTask[] = [
@@ -81,10 +80,12 @@ function observeEntry(
 ) {
   const operationID = opIdOf(entry);
   let { state, error: failure = null } = entry;
-  if (taskName === "wiki" && entry.state === "running" && operationID) {
-    const gen = generation?.id === operationID ? generation : undefined;
-    if (gen?.state === "succeeded") [state, failure] = ["ready", null];
-    else if (gen?.state === "failed") [state, failure] = ["failed", "Wiki generation needs retry."];
+  if (taskName === "wiki" && generation?.id) {
+    if (generation.state === "succeeded") [state, failure] = ["ready", null];
+    else if (generation.state === "failed")
+      [state, failure] = ["failed", "Wiki generation needs retry."];
+    else if (generation.state === "pending" || generation.state === "running")
+      [state, failure] = ["running", null];
   } else if (taskName === "main-preview" && entry.state === "running" && previewState) {
     if (previewState === "ready") [state, failure] = ["ready", null];
     else if (previewState === "failed" || previewState === "stopped")
@@ -404,41 +405,6 @@ export function createSetupReadiness(input: {
     await ensureProjectReady(projectID, userID, false);
   }
 
-  async function observeWikiRetry(projectID: string, userID: string, generationID: string) {
-    await db.transaction(async (tx) => {
-      await projectAuthorityIn(tx, userID, projectID);
-      const [row] = await tx
-        .select({ setupReadiness: project.setupReadiness, knowledgeState: project.knowledgeState })
-        .from(project)
-        .where(eq(project.id, projectID));
-      const wikiEntry = row?.setupReadiness?.["wiki"];
-      const currentGen = readGeneration(row?.knowledgeState);
-      const gen = currentGen?.id === generationID ? currentGen : undefined;
-      if (!wikiEntry || !gen?.id || wikiEntry.state === "ready") return;
-      const state =
-        gen.state === "succeeded" ? "ready" : gen.state === "failed" ? "failed" : "running";
-      const nextEntry = transitionEntry(wikiEntry, state, {
-        operationId: gen.id,
-        error: gen.state === "failed" ? "Wiki generation needs retry." : null,
-      });
-      const [updated] = await tx
-        .update(project)
-        .set({
-          setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY['wiki'], ${JSON.stringify(nextEntry)}::text::jsonb, true)`,
-        })
-        .where(
-          and(
-            eq(project.id, projectID),
-            expression`(${project.setupReadiness}->'wiki') = ${JSON.stringify(wikiEntry)}::text::jsonb`,
-            expression`${project.knowledgeState}->'generation'->>'id' = ${generationID}`,
-            expression`${project.knowledgeState}->'generation'->>'state' = ${gen.state}`,
-          ),
-        )
-        .returning({ id: project.id });
-      if (updated) await notifyLifecycle(projectID, tx);
-    });
-  }
-
   async function close() {
     stopping = true;
     await Promise.allSettled([...active.values()]);
@@ -450,7 +416,6 @@ export function createSetupReadiness(input: {
     start: ensureProjectReady,
     retry,
     markConfigurationReady,
-    observeWikiRetry,
     close,
   };
 }

@@ -451,7 +451,6 @@ export async function wireProductAndServices({
       knowledge: createKnowledgeService({
         controller: knowledgeController,
         access: accessController,
-        observeRetry: (pid, uid, gid) => setupReadiness.observeWikiRetry(pid, uid, gid),
       }),
     },
     maintenance: () =>

@@ -2,7 +2,6 @@ import { sql as query } from "drizzle-orm";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import type { ProjectSetupReadinessEntry } from "#db/schema";
 import {
   mergeGeneratedDocument,
   type WikiGenerationOutput,
@@ -21,7 +20,6 @@ import {
   type KnowledgeGenerationRecord,
   parseKnowledgeState,
   readProjectKnowledgeState,
-  settleWikiSetupReadiness,
 } from "./repository-source";
 
 export type ModelSettingsController = ReturnType<typeof createModelSettingsController>;
@@ -51,13 +49,9 @@ async function saveKnowledgeStateIn(
   db: DbExecutor,
   projectID: string,
   state: ReturnType<typeof parseKnowledgeState>,
-  setupReadiness?: Record<string, ProjectSetupReadinessEntry> | null,
   settle = false,
   guard?: { generationID: string; attemptID: string; requireRunning?: boolean },
 ) {
-  const settledWiki = settle
-    ? settleWikiSetupReadiness(setupReadiness, state.generation, new Date().toISOString())?.["wiki"]
-    : null;
   const rows = await db.execute<{ id: string }>(query`
     UPDATE kabiro.project
     SET knowledge_state =
@@ -65,12 +59,6 @@ async function saveKnowledgeStateIn(
         settle && state.lastSucceededCommitSha
           ? query`jsonb_set(jsonb_set(COALESCE(knowledge_state, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(state.generation)}::text::jsonb, true), ARRAY['lastSucceededCommitSha'], ${JSON.stringify(state.lastSucceededCommitSha)}::text::jsonb, true)`
           : query`jsonb_set(COALESCE(knowledge_state, '{}'::jsonb), ARRAY['generation'], ${JSON.stringify(state.generation)}::text::jsonb, true)`
-      },
-      setup_readiness =
-      ${
-        settledWiki
-          ? query`jsonb_set(COALESCE(setup_readiness, '{}'::jsonb), ARRAY['wiki'], ${JSON.stringify(settledWiki)}::text::jsonb, true)`
-          : query`setup_readiness`
       }
     WHERE id=${projectID}
       ${
@@ -84,7 +72,7 @@ async function saveKnowledgeStateIn(
   if (guard && rows.length === 0) throw new Error("Wiki execution no longer owns publication");
   await notifyInvalidation(
     db,
-    settledWiki
+    settle
       ? [
           { projectId: projectID, scope: "knowledge" },
           { projectId: projectID, scope: "lifecycle" },
@@ -145,7 +133,6 @@ export async function resolveGenerationConnection(
           updatedAt: new Date().toISOString(),
         },
       },
-      undefined,
       false,
       { generationID, attemptID: attemptId },
     );
@@ -285,11 +272,8 @@ export async function publishWikiPackage(
 ) {
   return database.db.transaction(async (tx) => {
     await projectAuthorityIn(tx, input.userID, input.projectID);
-    const [projectRow] = await tx.execute<{
-      knowledgeState: unknown;
-      setupReadiness: Record<string, ProjectSetupReadinessEntry> | null;
-    }>(query`
-      SELECT knowledge_state AS "knowledgeState", setup_readiness AS "setupReadiness" FROM kabiro.project WHERE id=${input.projectID}`);
+    const [projectRow] = await tx.execute<{ knowledgeState: unknown }>(query`
+      SELECT knowledge_state AS "knowledgeState" FROM kabiro.project WHERE id=${input.projectID}`);
     const knowledgeState = parseKnowledgeState(projectRow?.knowledgeState);
     const activeGen = knowledgeState.generation;
     if (!activeGen || !isRunningGen(activeGen, input.generationID, input.attemptID))
@@ -329,7 +313,6 @@ export async function publishWikiPackage(
           completedAt: input.complete ? now : activeGen.completedAt,
         },
       },
-      projectRow?.setupReadiness,
       input.complete,
       { generationID: input.generationID, attemptID: input.attemptID, requireRunning: true },
     );
