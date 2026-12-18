@@ -509,6 +509,7 @@
   "desktop.changeStateVerifying": "being verified",
   "desktop.changeStateWorking": "building",
   "desktop.chapterReviewRevisions": "Review & changes",
+  "desktop.clearFocus": "Clear focus",
   "desktop.closeAssistant": "Close Assistant",
   "desktop.closeHomePane": "Close Home pane",
   "desktop.closeIde": "Close IDE",

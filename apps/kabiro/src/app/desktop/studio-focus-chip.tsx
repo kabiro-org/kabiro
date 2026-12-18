@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
+import { t } from "../i18n/client";
 import { Icon, type IconName } from "../ui/icon";
 
 const SYSTEM_FOCUS_ICONS: Partial<Record<StudioFocus["kind"], IconName>> = {
@@ -43,7 +44,7 @@ export const StudioFocusChip = (props: {
       <button
         type="button"
         class="inline-grid place-items-center flex-none size-4 min-h-0 p-0 border-0 rounded-pill bg-transparent text-ink-muted cursor-pointer hover:bg-chrome-hover hover:text-ink [&_svg]:size-2.5"
-        aria-label="Clear focus"
+        aria-label={t("desktop.clearFocus")}
         onClick={() => props.onClear?.()}
       >
         <Icon name="close" />

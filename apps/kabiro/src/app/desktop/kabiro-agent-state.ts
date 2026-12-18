@@ -14,6 +14,7 @@ import { readSessionText, removeSessionText, writeSessionText } from "../../plan
 import { ticketReference } from "../../planning/projects/contracts";
 import { type TranslationKey, t } from "../i18n/client";
 import { resizeComposer } from "../ui/client";
+import { TERMINAL_CHANGE_STATES } from "./desktop-space-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
 
 export { resizeComposer };
@@ -388,7 +389,7 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     for (const c of signals.changes()) {
       if (
         c.projectId !== project.id ||
-        ["cancelled", "cancelling", "delivering", "delivered"].includes(c.state) ||
+        TERMINAL_CHANGE_STATES.has(c.state) ||
         liveChangeIDs.has(c.id)
       )
         continue;

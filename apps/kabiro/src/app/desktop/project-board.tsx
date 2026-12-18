@@ -6,6 +6,7 @@ import { TextareaAttachments } from "../../planning/attachments/ui";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { t } from "../i18n/client";
+import { hasOpenDialog } from "../ui/client";
 import { Icon } from "../ui/icon";
 import { Textarea } from "../ui/input";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
@@ -63,7 +64,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
       isVisible() &&
       Boolean(board.selectedProject()) &&
       windowState.activeMenu() === "none" &&
-      !document.querySelector('dialog[open], [role="dialog"]'),
+      !hasOpenDialog(),
   });
 
   function openCanvasContextMenu(event: MouseEvent) {

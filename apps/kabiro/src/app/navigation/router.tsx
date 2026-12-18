@@ -12,7 +12,6 @@ import {
 export type KabiroNavigation = {
   location(): KabiroLocation;
   path(): string;
-  pathFor(destination: KabiroDestination): string;
   failure(): string;
   onFailureChange?(listener: (failure: string) => void): () => void;
   open(destination: KabiroDestination, replace?: boolean): void;
@@ -74,7 +73,6 @@ export function useKabiroNavigation(): KabiroNavigation | undefined {
   return {
     location,
     path: pathname,
-    pathFor,
     failure: () => (hasFailure() ? t("common.navigationOpenLinkError") : ""),
     onFailureChange: (listener: (failure: string) => void) => {
       failureListeners.add(listener);

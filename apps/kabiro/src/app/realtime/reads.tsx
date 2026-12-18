@@ -126,7 +126,7 @@ export function matchesSource(current: ReadSource, payload: InvalidationPayload)
   return current.projectId === payload.projectId && current.resourceId === payload.resourceId;
 }
 
-export function isUnauthorizedError(cause: unknown): boolean {
+function isUnauthorizedError(cause: unknown): boolean {
   if (typeof cause !== "object" || cause === null) return false;
   const r = cause as { status?: unknown; code?: unknown };
   return r.status === 401 || r.code === "unauthenticated";
@@ -144,7 +144,7 @@ export const browserOnline: Accessor<boolean> = () => {
   }
   return onlineSignal();
 };
-const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
+const isOffline = () => !browserOnline();
 
 function parseJsonObject(raw: unknown): Record<string, unknown> | undefined {
   if (typeof raw !== "string") return undefined;
@@ -468,19 +468,6 @@ export function observeKabiroRead(
 }
 
 export const useKabiroReadStatus = () => useContext(KabiroReads);
-
-export function useKabiroReadConnection() {
-  const owner = useContext(KabiroReads);
-  return {
-    state: (): ReadConnectionState | undefined => owner?.connection(),
-    hiddenTabDisconnect: () => {
-      const s = owner?.connection();
-      return s?.name === "disconnected" && s.reason === "hidden";
-    },
-    reconnectNow: () => owner?.reconnectNow(),
-    markNeedsAuth: () => owner?.markNeedsAuth(),
-  };
-}
 
 export type PlanningQueryError = { readonly message: string; readonly retry?: () => void };
 export interface PlanningQueryResult<T> {

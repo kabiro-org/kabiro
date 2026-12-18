@@ -199,6 +199,8 @@ export function createKabiroProjectPermissions(
     canDevelopProject: () => has(selectedProjectID(), (m) => m.role === "developer"),
     canManageSettingsProject: (projectID: string | undefined) =>
       has(projectID, (m) => m.manageProject),
+    canDevelopSettingsProject: (projectID: string | undefined) =>
+      has(projectID, (m) => m.role === "developer"),
   };
 }
 

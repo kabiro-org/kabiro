@@ -194,7 +194,6 @@ export function ChatScrollViewport(props: {
 export type StoredQueuedItem = {
   readonly id: string;
   readonly text: string;
-  readonly studioFocus?: StudioFocus | undefined;
   readonly focus?: StudioFocus | undefined;
 };
 
@@ -310,7 +309,7 @@ export function createKeyedPromptQueue<T extends { readonly id: string }>(option
 
 function formatQueuedLabel(item: StoredQueuedItem, compact: boolean): string {
   if (!compact) return item.text;
-  const focus = item.focus ?? item.studioFocus;
+  const focus = item.focus;
   const line =
     item.text
       .split("\n")
@@ -481,8 +480,11 @@ function insertTicketIntoComposer(
   textarea.setSelectionRange(start + inserted.length, start + inserted.length);
 }
 
-const hasDockDragType = (e: DragEvent): boolean =>
-  Boolean(e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes(DOCK_DRAG_MIME));
+export const hasDockDragType = (e: DragEvent): boolean =>
+  Boolean(
+    e.dataTransfer?.types &&
+      Array.from(e.dataTransfer.types).some((v) => v.toLowerCase() === DOCK_DRAG_MIME),
+  );
 
 export interface ComposerStopConfig {
   readonly show: boolean;
@@ -551,15 +553,12 @@ export function UnifiedChatComposer(props: {
       hasDockDragType(event) && props.desktop ? readDockDragPayload(event) : undefined;
     const ticket =
       payload?.kind === "ticket"
-        ? props.desktop?.core.board.ticketList().find((c) => c.id === payload.ticketID)
+        ? props.desktop?.core.board.ticketIndex().byID.get(payload.ticketID)
         : undefined;
     if (!ticket) return;
     event.preventDefault();
     event.stopPropagation();
-    const field = (event.currentTarget as HTMLFormElement).querySelector<HTMLTextAreaElement>(
-      "textarea",
-    );
-    if (field) insertTicketIntoComposer(field, ticket);
+    if (textareaEl) insertTicketIntoComposer(textareaEl, ticket);
   };
 
   const renderTextareaEl = () => (
@@ -683,8 +682,8 @@ export function UnifiedChatComposer(props: {
       }
       onDrop={props.desktop ? onDrop : undefined}
       onSubmit={props.onSubmit}
-      onReset={(e) => {
-        const input = e.currentTarget.querySelector("textarea");
+      onReset={() => {
+        const input = textareaEl;
         queueMicrotask(() => input && resizeComposer(input));
       }}
     >
@@ -737,14 +736,14 @@ function scoreTicketMatch(
 
 export function ChatObjectPicker(props: {
   tickets: readonly Ticket[];
+  textarea: () => HTMLTextAreaElement | undefined;
   reviewTicketID?: string | undefined;
   disabled?: boolean | undefined;
 }) {
-  const [adapter, setAdapter] = createSignal<ReturnType<typeof textFieldAdapter>>();
   const [query, setQuery] = createSignal("");
-  let disposed = false;
-  onCleanup(() => {
-    disposed = true;
+  const adapter = createMemo(() => {
+    const field = props.textarea();
+    return field ? textFieldAdapter(field) : undefined;
   });
 
   const matches = createMemo(() => {
@@ -762,75 +761,60 @@ export function ChatObjectPicker(props: {
   });
 
   return (
-    <span
-      class="chat-object-invoker contents"
-      ref={(el) =>
-        queueMicrotask(() => {
-          if (disposed) return;
-          const field = el.closest("form")?.querySelector("textarea");
-          if (field) setAdapter(textFieldAdapter(field));
-        })
-      }
-    >
-      <Show when={adapter()}>
-        {(editor) => (
-          <TriggerMenu
-            editor={editor()}
-            triggers={
-              props.disabled
-                ? []
-                : [{ char: "#", type: "ticket", insert: (item) => `${item.value} ` }]
-            }
-            onQueryChange={setQuery}
+    <Show when={adapter()}>
+      {(editor) => (
+        <TriggerMenu
+          editor={editor()}
+          triggers={
+            props.disabled
+              ? []
+              : [{ char: "#", type: "ticket", insert: (item) => `${item.value} ` }]
+          }
+          onQueryChange={setQuery}
+        >
+          <TriggerMenuContent
+            class="chat-object-picker w-[min(23.75rem,calc(100vw-16px))] font-sans text-sm leading-[var(--leading-label)]"
+            side="top"
+            align="start"
+            aria-label={t("desktop.mentionTicketAria")}
           >
-            <TriggerMenuContent
-              class="chat-object-picker w-[min(23.75rem,calc(100vw-16px))] font-sans text-sm leading-[var(--leading-label)]"
-              side="top"
-              align="start"
-              aria-label={t("desktop.mentionTicketAria")}
-            >
-              <div class="chat-object-picker-head flex items-center justify-between pt-1 px-2 pb-1.5 border-b border-line-subtle text-ink-faint font-sans text-[11px] font-medium leading-[1.2]">
-                <span>{t("common.tickets")}</span>
-                <span class="chat-object-picker-hint font-mono text-[10px]">↑↓ · ↵</span>
-              </div>
-              <TriggerMenuEmpty class="chat-object-picker-empty m-0 py-2.5 px-2 text-ink-muted text-xs">
-                {props.tickets.length
-                  ? t("desktop.noTicketsMatching", { query: query() })
-                  : t("desktop.noTicketsInProject")}
-              </TriggerMenuEmpty>
-              <TriggerMenuList class="chat-object-picker-list grid gap-0.5 mt-1">
-                <For each={matches()} keyed={(ticket) => ticket.id}>
-                  {(ticket) => {
-                    const stage = () =>
-                      resolveOrchestratorTicketStage(ticket(), props.reviewTicketID);
-                    const refCode = () => ticketReference(ticket().id);
-                    return (
-                      <TriggerMenuItem
-                        value={refCode()}
-                        label={`${refCode()} ${ticket().title}`}
-                        class="chat-object-option grid! grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-1.5 min-h-9 max-[760px]:min-h-11 pointer-coarse:min-h-11 py-1.5 px-2"
-                      >
-                        <span
-                          class={STAGE_DOT_CLASS}
-                          data-stage={stage().stage}
-                          aria-hidden="true"
-                        />
-                        <span class={TICKET_REF_CLASS}>{refCode()}</span>
-                        <span class="chat-object-option-title min-w-0 truncate text-sm font-medium">
-                          {ticket().title}
-                        </span>
-                        <span class="chat-object-option-stage text-ink-faint text-[11px] whitespace-nowrap">
-                          {stage().label}
-                        </span>
-                      </TriggerMenuItem>
-                    );
-                  }}
-                </For>
-              </TriggerMenuList>
-            </TriggerMenuContent>
-          </TriggerMenu>
-        )}
-      </Show>
-    </span>
+            <div class="chat-object-picker-head flex items-center justify-between pt-1 px-2 pb-1.5 border-b border-line-subtle text-ink-faint font-sans text-[11px] font-medium leading-[1.2]">
+              <span>{t("common.tickets")}</span>
+              <span class="chat-object-picker-hint font-mono text-[10px]">↑↓ · ↵</span>
+            </div>
+            <TriggerMenuEmpty class="chat-object-picker-empty m-0 py-2.5 px-2 text-ink-muted text-xs">
+              {props.tickets.length
+                ? t("desktop.noTicketsMatching", { query: query() })
+                : t("desktop.noTicketsInProject")}
+            </TriggerMenuEmpty>
+            <TriggerMenuList class="chat-object-picker-list grid gap-0.5 mt-1">
+              <For each={matches()} keyed={(ticket) => ticket.id}>
+                {(ticket) => {
+                  const stage = () =>
+                    resolveOrchestratorTicketStage(ticket(), props.reviewTicketID);
+                  const refCode = () => ticketReference(ticket().id);
+                  return (
+                    <TriggerMenuItem
+                      value={refCode()}
+                      label={`${refCode()} ${ticket().title}`}
+                      class="chat-object-option grid! grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-1.5 min-h-9 max-[760px]:min-h-11 pointer-coarse:min-h-11 py-1.5 px-2"
+                    >
+                      <span class={STAGE_DOT_CLASS} data-stage={stage().stage} aria-hidden="true" />
+                      <span class={TICKET_REF_CLASS}>{refCode()}</span>
+                      <span class="chat-object-option-title min-w-0 truncate text-sm font-medium">
+                        {ticket().title}
+                      </span>
+                      <span class="chat-object-option-stage text-ink-faint text-[11px] whitespace-nowrap">
+                        {stage().label}
+                      </span>
+                    </TriggerMenuItem>
+                  );
+                }}
+              </For>
+            </TriggerMenuList>
+          </TriggerMenuContent>
+        </TriggerMenu>
+      )}
+    </Show>
   );
 }

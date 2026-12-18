@@ -5,6 +5,7 @@ import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
+import { hasDockDragType } from "./chat-primitives";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
 import {
   type DesktopSpaceKind,
@@ -17,7 +18,7 @@ import {
 } from "./desktop-space-state";
 import { DocumentWindowPanels } from "./document-window-panels";
 import { ProjectBoard } from "./project-board";
-import { DOCK_DRAG_MIME, readDockDragPayload, writeDockDragPayload } from "./top-dock";
+import { readDockDragPayload, writeDockDragPayload } from "./top-dock";
 import { TiledDesktopSplit, WindowHeader } from "./window-header";
 
 const AssistantPanel = definePanel(async () => (await import("./assistant-panel")).AssistantPanel);
@@ -36,12 +37,6 @@ const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
   trash: "trash",
 };
 
-const isDockDrag = (e: DragEvent) =>
-  Boolean(
-    e.dataTransfer?.types &&
-      [...e.dataTransfer.types].some((v) => v.toLowerCase() === DOCK_DRAG_MIME),
-  );
-
 function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "left" | "right" {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
   const mid = rect.left + rect.width / 2;
@@ -56,7 +51,7 @@ export function DesktopStage() {
     userProfile,
     onProfileSaved,
     refreshModelAvailability,
-    core: { signals, permissions, windowState, planning, workspaces },
+    core: { signals, permissions, windowState, workspaces },
     presentation,
     controllers: { workspaceActions },
     commands: { runtimeNavigation, spaceActions, openWikiSpace },
@@ -79,7 +74,7 @@ export function DesktopStage() {
   onSettled(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    window.addEventListener("dragstart", (e) => isDockDrag(e) && setDockDragActive(true), {
+    window.addEventListener("dragstart", (e) => hasDockDragType(e) && setDockDragActive(true), {
       capture: true,
       signal,
     });
@@ -201,7 +196,7 @@ export function DesktopStage() {
   }
 
   const updateDragHover = (e: DragEvent, setEffect: boolean) => {
-    if (!isDockDrag(e) && !dockDragActive()) return;
+    if (!hasDockDragType(e) && !dockDragActive()) return;
     e.preventDefault();
     clearDragLeaveTimer();
     if (setEffect && e.dataTransfer) e.dataTransfer.dropEffect = "move";
@@ -210,7 +205,7 @@ export function DesktopStage() {
   };
 
   function handleDragLeave(e: DragEvent) {
-    if (!isDockDrag(e) && !dockDragActive()) return;
+    if (!hasDockDragType(e) && !dockDragActive()) return;
     const container = e.currentTarget as HTMLElement;
     const rel = e.relatedTarget as Node | null;
     if (rel && container.contains(rel)) return;
@@ -232,7 +227,7 @@ export function DesktopStage() {
   }
 
   async function handleDrop(e: DragEvent) {
-    if (!isDockDrag(e) && !dockDragActive()) return resetDrag();
+    if (!hasDockDragType(e) && !dockDragActive()) return resetDrag();
     e.preventDefault();
     const side = sideFromPointer(e, dropSide());
     const before = layout();
@@ -437,15 +432,7 @@ export function DesktopStage() {
                             workspaceActions.selectProject(projectID);
                           workspaceActions.selectTicket(ticketID);
                         }}
-                        developer={
-                          bootstrap.session.systemManager ||
-                          planning.memberships
-                            .data()
-                            ?.some(
-                              (m) =>
-                                m.projectId === tab().settingsProject?.id && m.role === "developer",
-                            ) === true
-                        }
+                        developer={permissions.canDevelopSettingsProject(tab().settingsProject?.id)}
                       />
                     </PaneBoundary>
                   </div>

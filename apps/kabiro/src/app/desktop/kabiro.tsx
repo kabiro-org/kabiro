@@ -164,10 +164,6 @@ function createDesktopDerived(input: {
         (i) => i.target === "inputs" && (i.needsAction || (i.unread && !i.archived)),
       ).length,
   );
-  const activeSlots = createMemo<SplitPaneSlot[]>(() => {
-    const cur = windowState.layout();
-    return cur.secondary ? [cur.primary, cur.secondary] : [cur.primary];
-  });
   const openTicketPills = createMemo<OpenTicketPill[]>(() =>
     selectOpenTicketPills({
       tabs: workspaces.tabs(),
@@ -242,7 +238,6 @@ function createDesktopDerived(input: {
     otherProjectsNeedsYouItems,
     runningBuildCount,
     settingsAlertCount,
-    activeSlots,
     openTicketPills,
     personalWorkspaceID,
     projectsLoading: () => {

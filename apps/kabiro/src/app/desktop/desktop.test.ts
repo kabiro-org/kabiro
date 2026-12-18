@@ -614,6 +614,7 @@ describe("window-state, command-state, board-projection, and localStorage persis
           } as never,
           board: {
             ticketList: () => [{ id: "t1", title: "Ship it" } as never],
+            ticketIndex: () => ({ byID: new Map([["t1", { id: "t1", title: "Ship it" }]]) }),
             selectedProject: () => undefined,
           } as never,
           conversationState: { replace: noop } as never,

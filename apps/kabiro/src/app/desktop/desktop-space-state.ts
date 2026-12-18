@@ -461,7 +461,12 @@ export function resolvePickerSelection(
   return { item: exact ?? (hasFallback ? undefined : first), choiceCount };
 }
 
-const TERMINAL_CHANGE_STATES = new Set(["cancelled", "cancelling", "delivering", "delivered"]);
+export const TERMINAL_CHANGE_STATES = new Set([
+  "cancelled",
+  "cancelling",
+  "delivering",
+  "delivered",
+]);
 
 export async function resolveLocalConnectContext(input: {
   projectID: string | undefined;
@@ -634,7 +639,7 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,I",
     icon: "ide",
     drag: { kind: "ide" },
-    isActive: (d) => d.derived.activeSlots().includes("ide"),
+    isActive: (d) => d.core.windowState.hasPane("ide"),
     isAvailable: (d) => hasProject(d) && d.core.permissions.canDevelopProject(),
     open: (d, b) => void d.commands.spaceActions.openPersonalIDE(b),
   },
@@ -649,7 +654,7 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,P",
     icon: "preview",
     drag: { kind: "preview" },
-    isActive: (d) => d.derived.activeSlots().includes("preview"),
+    isActive: (d) => d.core.windowState.hasPane("preview"),
     isAvailable: (d) => hasProject(d) && Boolean(d.commands.spaceActions.mainPreviewTarget()),
     open: (d, b) => void d.commands.spaceActions.openLiveApp(b),
   },

@@ -16,6 +16,7 @@ import {
 } from "../../platform/server-functions/agents";
 import { getDelivery, getProjectLifecycle } from "../../platform/server-functions/coding";
 import { getTicketDetail } from "../../platform/server-functions/planning";
+import { shallowEqual } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
 import { unavailableLink } from "../navigation/desktop";
@@ -152,14 +153,7 @@ type ConversationScope = {
 };
 
 const sameScope = (a: ConversationScope | undefined, b: ConversationScope | undefined) =>
-  Boolean(
-    a &&
-      b &&
-      a.projectId === b.projectId &&
-      a.ticketId === b.ticketId &&
-      a.space === b.space &&
-      a.selection === b.selection,
-  );
+  Boolean(a && b && shallowEqual(a, b));
 
 export function createDesktopReads(dependencies: {
   core: DesktopCore;

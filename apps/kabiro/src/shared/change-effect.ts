@@ -1,6 +1,6 @@
 import { type Accessor, createEffect, createMemo } from "solid-js";
 
-function shallowEqual(left: unknown, right: unknown): boolean {
+export function shallowEqual(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (Array.isArray(left) && Array.isArray(right)) {
     if (left.length !== right.length) return false;

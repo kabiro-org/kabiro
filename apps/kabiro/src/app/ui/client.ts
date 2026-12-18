@@ -34,6 +34,10 @@ export function createSettledMount(active: () => boolean, exitMs = 140) {
   return mounted;
 }
 
+export const hasOpenDialog = () =>
+  typeof document !== "undefined" &&
+  Boolean(document.querySelector('dialog[open], [role="dialog"]'));
+
 export const joinClass = (base: string, extra: unknown) =>
   typeof extra === "string" && extra.trim() ? `${base} ${extra}` : base;
 

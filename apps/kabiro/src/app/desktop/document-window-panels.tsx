@@ -204,7 +204,6 @@ export function DocumentWindowPanels(props: {
             >
               {(tabID) => {
                 const projectID = signals.selectedProjectID() ?? "";
-                const primaryTabID = `ticket-draft:${projectID}`;
                 const storageKey = tabID.replace(
                   /^ticket-draft:/,
                   `ticket-draft:${bootstrap.session.user.id}:`,
@@ -213,11 +212,7 @@ export function DocumentWindowPanels(props: {
                   <PANELS.ticketDraft
                     storageKey={storageKey}
                     initial={
-                      signals.personalDrafts.get(tabID) ??
-                      (tabID === primaryTabID
-                        ? signals.personalDrafts.get(projectID)
-                        : undefined) ??
-                      readPersonalTicketDraft(storageKey)
+                      signals.personalDrafts.get(tabID) ?? readPersonalTicketDraft(storageKey)
                     }
                     pending={pending()}
                     onCreate={(draft, state) =>
@@ -225,7 +220,6 @@ export function DocumentWindowPanels(props: {
                     }
                     onChange={(draft) => {
                       signals.personalDrafts.set(tabID, draft);
-                      if (tabID === primaryTabID) signals.personalDrafts.set(projectID, draft);
                       workspaces.update(
                         {
                           id: tabID,

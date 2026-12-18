@@ -399,19 +399,20 @@ export function SettingsWorkspace(props: {
                   <h3 class="m-0 mb-1.5 px-2 text-xs font-semibold tracking-[0.06em] text-ink-faint uppercase [overflow-wrap:anywhere]">
                     {group().label}
                   </h3>
-                  <For each={group().categories}>
+                  <For each={group().categories} keyed={(v) => v}>
                     {(value) => (
                       <button
                         type="button"
                         class="min-h-[var(--control-height)] w-full scroll-my-1 rounded-xs border-0 bg-transparent px-2 py-1.5 text-left font-sans text-sm font-medium leading-[var(--leading-label)] text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard aria-[current=page]:bg-accent aria-[current=page]:font-semibold aria-[current=page]:text-river-deep [&:hover:not([aria-current='page'])]:bg-code [&:hover:not([aria-current='page'])]:text-ink max-[760px]:min-h-11 pointer-coarse:min-h-[var(--touch-target)]"
-                        aria-current={isCurrentItem(group().scope, value) ? "page" : undefined}
+                        aria-current={isCurrentItem(group().scope, value()) ? "page" : undefined}
                         onClick={() => {
-                          if (value === "mcp") setMonitoringSetup(undefined);
-                          setSelection({ scope: group().scope, category: value });
+                          const cat = value();
+                          if (cat === "mcp") setMonitoringSetup(undefined);
+                          setSelection({ scope: group().scope, category: cat });
                           navigation.close(true);
                         }}
                       >
-                        {label(value, group().scope)}
+                        {label(value(), group().scope)}
                       </button>
                     )}
                   </For>

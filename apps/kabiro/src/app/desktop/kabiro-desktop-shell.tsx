@@ -13,7 +13,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import type { BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { PlanningSyncStatus } from "../realtime/sync-status";
-import { selectNewInboxNotifications } from "../ui/client";
+import { hasOpenDialog, selectNewInboxNotifications } from "../ui/client";
 import { definePanel } from "../ui/feedback";
 import { KabiroToastHost, notify } from "../ui/toast";
 import { SmartTooltipHost } from "../ui/tooltip";
@@ -133,19 +133,19 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
       onClose={props.onClose}
     >
       <div class="shortcuts-grid grid gap-4">
-        <For each={groups()}>
+        <For each={groups()} keyed={(group) => group.title}>
           {(group) => (
-            <section class="shortcuts-group grid gap-2" aria-label={group.title}>
+            <section class="shortcuts-group grid gap-2" aria-label={group().title}>
               <h3 class="m-0 font-mono text-xs font-semibold leading-[1.3] tracking-[var(--tracking-wide)] text-ink-muted uppercase">
-                {group.title}
+                {group().title}
               </h3>
               <ul class="shortcuts-list m-0 grid list-none divide-y divide-line-subtle overflow-hidden rounded-md border border-line-subtle bg-card p-0">
-                <For each={group.items}>
-                  {([label, keys]) => (
+                <For each={group().items} keyed={([label]) => label}>
+                  {(entry) => (
                     <li class="shortcuts-row flex items-center justify-between gap-3 px-3 py-2 text-sm text-ink">
-                      <span>{label}</span>
+                      <span>{entry()[0]}</span>
                       <span class="shortcuts-keys inline-flex flex-none items-center gap-1">
-                        <For each={keys}>
+                        <For each={entry()[1]}>
                           {(key) => (
                             <kbd class="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-xs border border-line-default bg-chrome px-1.5 font-mono text-[11px] font-semibold leading-none text-ink-soft">
                               {key}
@@ -264,7 +264,7 @@ export function KabiroDesktopShell(props: {
     !commandPaletteOpen() &&
     !shortcutsOpen() &&
     windowState.activeMenu() === "none" &&
-    !document.querySelector('dialog[open], [role="dialog"]');
+    !hasOpenDialog();
 
   const bindGlobal = (keys: string, run: () => void) =>
     useShortcut(

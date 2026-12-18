@@ -50,8 +50,11 @@ export type DesktopMenuOverlay = "none" | "project-menu" | "profile-menu";
 const isFocusable = (el: HTMLElement | undefined): boolean =>
   Boolean(el?.isConnected && !el.closest("[inert]") && el.getClientRects().length > 0);
 
-function restoreOpenerFocus(opener: HTMLElement | undefined, workspaceVisible: () => boolean) {
-  requestAnimationFrame(() => {
+function scheduleRestoreOpenerFocus(
+  opener: HTMLElement | undefined,
+  workspaceVisible: () => boolean,
+): number {
+  return requestAnimationFrame(() => {
     if (workspaceVisible()) return;
     const label = opener?.getAttribute("aria-label");
     const replacement = label
@@ -142,7 +145,7 @@ const LOCALIZED_TAB_TITLES: Partial<Record<WorkspaceView, TranslationKey>> = {
   trash: "common.trash",
 };
 const FOCUS_SELECTORS: Partial<Record<WorkspaceView, string>> = {
-  "ticket-draft": '.ticket-inline-title, [aria-label="Ticket title"]',
+  "ticket-draft": ".ticket-inline-title, .ticket-draft-title",
   ticket: "article.ticket-document:not([hidden])",
 };
 
@@ -231,7 +234,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
       return next;
     });
     if (closed) setWorkspaceFocusTarget(undefined);
-    if (restore) restoreOpenerFocus(workspaceOpener, workspaceVisible);
+    if (restore) focusFrame = scheduleRestoreOpenerFocus(workspaceOpener, workspaceVisible);
     return committed;
   }
 
@@ -601,7 +604,7 @@ export function createKabiroWorkspaceActions(dependencies: {
     selectTicket(ticketID: string, fromInbox = false, read = true, publish = true) {
       dependencies.clearInboxNavigation(!fromInbox);
       dependencies.setInboxFeedbackID(undefined);
-      const ticket = board.ticketList().find((c) => c.id === ticketID);
+      const ticket = board.ticketIndex().byID.get(ticketID);
       const retained = workspaces
         .tabs()
         .find((tab) => tab.view === "ticket" && tab.ticketID === ticketID);

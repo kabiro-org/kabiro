@@ -115,7 +115,6 @@ test("TanStack Router routes round-trip, reject malformed paths, and browser nav
     const tick = async () => { flush(); await Promise.resolve(); flush(); };
     const makeNav = (path, setPath) => ({
       path,
-      pathFor,
       location: () => {
         const currentPath = path();
         if (!currentPath.startsWith("/") || currentPath.includes("//")) return { view: "unavailable" };

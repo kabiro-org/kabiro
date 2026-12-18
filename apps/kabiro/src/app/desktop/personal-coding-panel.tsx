@@ -665,7 +665,9 @@ export function PersonalCodingComposerBody(props: {
           }
           composerKeyDown(e);
         }}
-        afterTextarea={<ChatObjectPicker tickets={board.ticketList()} />}
+        afterTextarea={
+          <ChatObjectPicker tickets={board.ticketList()} textarea={c.textareaElement} />
+        }
         toolbarStart={
           <>
             <Menu>

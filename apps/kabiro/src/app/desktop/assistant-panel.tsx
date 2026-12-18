@@ -279,7 +279,7 @@ function ChatPanelHeader(props: {
       ? undefined
       : signals.detail()?.ticket.id === id
         ? signals.detail()?.ticket
-        : board.ticketList().find((c) => c.id === id);
+        : board.ticketIndex().byID.get(id);
   };
   const activeCodingSpace = () => {
     const cur = target();

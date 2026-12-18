@@ -124,9 +124,8 @@ function createProjectAndTicketCommands(
   }
 
   const primaryDraftTabID = (pid: string) => `ticket-draft:${pid}`;
-  const readDraftForTab = (pid: string, tabID: string): PersonalTicketDraft | undefined =>
-    personalDrafts.get(tabID) ??
-    (tabID === primaryDraftTabID(pid) ? personalDrafts.get(pid) : undefined);
+  const readDraftForTab = (_pid: string, tabID: string): PersonalTicketDraft | undefined =>
+    personalDrafts.get(tabID);
 
   const projectCommands = {
     async saveEpic(input: EpicEdit, current?: Epic) {
@@ -194,7 +193,6 @@ function createProjectAndTicketCommands(
       });
       if (resolved.keepPrimaryIntact) personalDrafts.set(primaryTabID, retained);
       personalDrafts.set(resolved.tabID, resolved.draft);
-      if (resolved.tabID === primaryTabID) personalDrafts.set(projectID, resolved.draft);
       if (proposed || stage)
         ignoreStorageError(() =>
           localStorage.setItem(resolved.storageKey, JSON.stringify(resolved.draft)),
@@ -247,7 +245,6 @@ function createProjectAndTicketCommands(
             windowState.workspaceVisible() &&
             workspaces.current()?.activeTabID === draftTabID;
           personalDrafts.delete(draftTabID);
-          if (draftTabID === primaryDraftTabID(projectID)) personalDrafts.delete(projectID);
           ignoreStorageError(() =>
             localStorage.removeItem(
               draftTabID.replace(/^ticket-draft:/, `ticket-draft:${userID}:`),
@@ -413,7 +410,7 @@ function createProjectAndTicketCommands(
       const ticket =
         signals.detail()?.ticket.id === ticketID
           ? signals.detail()?.ticket
-          : board.ticketList().find((i) => i.id === ticketID);
+          : board.ticketIndex().byID.get(ticketID);
       if (action === "restore" && !ticket) return;
       await mutate(async () => {
         if (action === "restore" && ticket)

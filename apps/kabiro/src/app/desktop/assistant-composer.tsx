@@ -35,6 +35,7 @@ import {
 import { buildAgentHint, buildAgentStatus } from "./kabiro-agent-state";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { PersonalCodingComposerBody, type PersonalCodingController } from "./personal-coding-panel";
+import { spaceLabelFor } from "./window-header";
 
 const AGENT_INPUT_SHELL_EXTRA_CLASS =
   "gap-0 has-[.agent-composer[data-drop-target=true]]:border-river-deep has-[.agent-composer[data-drop-target=true]]:bg-[color-mix(in_srgb,var(--material-accent)_46%,var(--material-popover))] has-[.agent-composer[data-drop-target=true]]:[box-shadow:var(--shadow-focus),0_6px_24px_color-mix(in_srgb,var(--color-river-deep)_14%,transparent)] [&:not(:has(>.assistant-context-row>*,>:not(.assistant-context-row)))]:hidden";
@@ -81,7 +82,7 @@ function resolveStageContext(desktop: DesktopContext) {
     return {
       key: `ticket:${id}`,
       emphasis: ticketReference(id),
-      subtitle: board.ticketList().find((c) => c.id === id)?.title,
+      subtitle: board.ticketIndex().byID.get(id)?.title,
       actionLabel: t("desktop.switchToThread"),
       onAction: () => void spaceActions.openTicketThread(id),
     };
@@ -108,13 +109,7 @@ function resolveStageContext(desktop: DesktopContext) {
       ? view
       : undefined;
   if (!studioSpace || (target.kind === "coding" && target.space === studioSpace)) return undefined;
-  const label = t(
-    studioSpace === "agents"
-      ? "desktop.agents"
-      : studioSpace === "system"
-        ? "common.system"
-        : "desktop.ide",
-  );
+  const label = spaceLabelFor(studioSpace);
   return {
     key: `studio:${studioSpace}`,
     emphasis: label,
@@ -300,7 +295,7 @@ async function dispatchConversationForm(input: {
     event.preventDefault();
     if (!text) return;
     const focus = studio.activeStudioFocus();
-    enqueue({ id: crypto.randomUUID(), text, ...(focus ? { studioFocus: focus } : {}) });
+    enqueue({ id: crypto.randomUUID(), text, ...(focus ? { focus } : {}) });
     form.reset();
     setTextareaValue(field ?? undefined, "", { dispatchInput: true, resize: false });
     return;
@@ -444,7 +439,7 @@ function OrchestratorComposerBody(props: {
         taken.map((i) => i.text).join("\n\n"),
         undefined,
         undefined,
-        taken[taken.length - 1]?.studioFocus,
+        taken[taken.length - 1]?.focus,
       ),
   });
 
@@ -657,6 +652,7 @@ function OrchestratorComposerBody(props: {
               />
               <ChatObjectPicker
                 tickets={board.ticketList()}
+                textarea={textareaElement}
                 reviewTicketID={reviewTicketID()}
                 disabled={inputDisabled()}
               />
