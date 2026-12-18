@@ -55,25 +55,28 @@ type SearchResult struct {
 }
 
 func matchSegments(pats, segs []string) bool {
-	for len(pats) > 0 {
-		if pats[0] == "**" {
-			for i := 0; i <= len(segs); i++ {
-				if matchSegments(pats[1:], segs[i:]) {
-					return true
+	dp := make([]bool, len(segs)+1)
+	dp[0] = true
+	for _, pat := range pats {
+		next := make([]bool, len(segs)+1)
+		if pat == "**" {
+			matched := false
+			for j := 0; j <= len(segs); j++ {
+				matched = matched || dp[j]
+				next[j] = matched
+			}
+		} else {
+			for j := 0; j < len(segs); j++ {
+				if dp[j] {
+					if ok, _ := path.Match(pat, segs[j]); ok {
+						next[j+1] = true
+					}
 				}
 			}
-			return false
 		}
-		if len(segs) == 0 {
-			return false
-		}
-		ok, _ := path.Match(pats[0], segs[0])
-		if !ok {
-			return false
-		}
-		pats, segs = pats[1:], segs[1:]
+		dp = next
 	}
-	return len(segs) == 0
+	return dp[len(segs)]
 }
 
 func matchesAny(patterns []string, name string) bool {
@@ -97,7 +100,9 @@ func scanSearchContent(content []byte, matcher *regexp.Regexp, wholeWord bool, m
 	}
 	var found []SearchMatch
 	truncated := false
-	for row, line := range bytes.Split(content, []byte{'\n'}) {
+	row := -1
+	for line := range bytes.SplitSeq(content, []byte{'\n'}) {
+		row++
 		if len(line) > maxSearchLineBytes {
 			truncated = true
 			continue

@@ -120,25 +120,14 @@ const workspaceConfiguration = installationConfiguration.extend({ projectID: z.u
 export type SubstrateInstallationConfiguration = z.infer<typeof installationConfiguration>;
 export type SubstrateWorkspaceConfiguration = z.infer<typeof workspaceConfiguration>;
 
-const parsedWorkspaceConfigs = new WeakSet<SubstrateWorkspaceConfiguration>();
-
 export function substrateInstallationConfiguration(
   input: unknown,
 ): SubstrateInstallationConfiguration {
   const parsed = installationConfiguration.parse(input);
   return { ...parsed, resources: parsed.resources ?? computeTierResources("small", "workspace") };
 }
-export function substrateWorkspaceConfiguration(input: unknown): SubstrateWorkspaceConfiguration {
-  if (
-    input &&
-    typeof input === "object" &&
-    parsedWorkspaceConfigs.has(input as SubstrateWorkspaceConfiguration)
-  )
-    return input as SubstrateWorkspaceConfiguration;
-  const parsed = workspaceConfiguration.parse(input);
-  parsedWorkspaceConfigs.add(parsed);
-  return parsed;
-}
+export const substrateWorkspaceConfiguration = (input: unknown): SubstrateWorkspaceConfiguration =>
+  workspaceConfiguration.parse(input);
 
 const persistentControlCache = new Map<string, SubstrateCall>();
 

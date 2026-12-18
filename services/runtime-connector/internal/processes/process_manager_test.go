@@ -450,7 +450,7 @@ func TestConnectForwardsRecentOutputAndOutputEmitsAreSerialized(t *testing.T) {
 		}
 	})
 
-	t.Run("concurrent-writers-do-not-reorder-or-race", func(t *testing.T) {
+	t.Run("burst-writes-preserve-order", func(t *testing.T) {
 		a := validAssignment()
 		a.Processes = []protocol.Process{{Name: "app"}}
 		mgr := NewManager(t.Context(), a)
