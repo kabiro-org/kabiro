@@ -101,6 +101,7 @@ export function createAgentController(
     allowedOrigins?: readonly string[];
   },
   mcpBinding?: TurnMcpBinding,
+  hooks?: { onBeforeSessionRead?: () => Promise<void> | void },
 ) {
   const activity = createAgentActivity(hub, browser);
   const turns = createAgentTurnStore(database, mcpBinding);
@@ -149,7 +150,13 @@ export function createAgentController(
     monitor: monitoring.monitor,
     isMonitoring: monitoring.isMonitoring,
   });
-  const views = createAgentViews({ database, hub, archives, activity });
+  const views = createAgentViews({
+    database,
+    hub,
+    archives,
+    activity,
+    onBeforeSessionRead: hooks?.onBeforeSessionRead,
+  });
 
   async function admitAndDispatch(
     changeID: string,

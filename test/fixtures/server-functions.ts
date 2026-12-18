@@ -6,6 +6,7 @@ import {
   decodeResponse as decodeNativeResponse,
   serializeString,
 } from "@solidjs/web/server-functions/client";
+import ts from "typescript";
 import { kabiroBuildDirectory } from "../../apps/kabiro/src/platform/server/build-directory";
 import type {
   KabiroFunctionContext,
@@ -46,6 +47,39 @@ const serverFunctionsDir = resolve(
 );
 let cachedServiceFunctions: Record<string, Record<string, string>> | undefined;
 
+function unwrapExpr(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isSatisfiesExpression(cur) ||
+    ts.isNonNullExpression(cur)
+  )
+    cur = cur.expression;
+  return cur;
+}
+
+function isServerFnChain(expr: ts.Expression): boolean {
+  let cur = unwrapExpr(expr);
+  while (ts.isCallExpression(cur)) {
+    if (ts.isIdentifier(cur.expression) && cur.expression.text === "createServerFn") return true;
+    if (!ts.isPropertyAccessExpression(cur.expression)) return false;
+    cur = unwrapExpr(cur.expression.expression);
+  }
+  return false;
+}
+
+function isServiceRoot(expr: ts.Expression): boolean {
+  const cur = unwrapExpr(expr);
+  if (ts.isIdentifier(cur)) return cur.text === "context" || cur.text === "kabiro";
+  return (
+    ts.isPropertyAccessExpression(cur) &&
+    cur.name.text === "kabiro" &&
+    ts.isIdentifier(cur.expression) &&
+    cur.expression.text === "context"
+  );
+}
+
 function serviceFunctionsMap(): Record<string, Record<string, string>> {
   if (cachedServiceFunctions) return cachedServiceFunctions;
   const map: Record<string, Record<string, string>> = {};
@@ -65,13 +99,45 @@ function serviceFunctionsMap(): Record<string, Record<string, string>> {
     )
       continue;
     const source = readFileSync(resolve(serverFunctionsDir, file), "utf8");
-    for (const block of source.split(/(?=^export const \w+\s*=\s*createServerFn)/m).slice(1)) {
-      const fnName = /^export const (\w+)/.exec(block)?.[1];
-      if (!fnName) continue;
-      if (/\b(?:context|kabiro)\.readBootstrap\s*\(/.test(block))
-        record("bootstrap", fnName, "get");
-      for (const [, service, method] of block.matchAll(/\b(?:context|kabiro)\.(\w+)\??\.(\w+)\b/g))
-        if (service && method && service !== "kabiro") record(service, fnName, method);
+    const syntax = ts.createSourceFile(
+      file,
+      source,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    for (const stmt of syntax.statements) {
+      if (
+        !ts.isVariableStatement(stmt) ||
+        !ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+      )
+        continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || !decl.initializer || !isServerFnChain(decl.initializer))
+          continue;
+        const fnName = decl.name.text;
+        const walk = (node: ts.Node): void => {
+          if (
+            ts.isCallExpression(node) &&
+            ts.isPropertyAccessExpression(node.expression) &&
+            node.expression.name.text === "readBootstrap" &&
+            isServiceRoot(node.expression.expression)
+          ) {
+            record("bootstrap", fnName, "get");
+          }
+          if (
+            ts.isPropertyAccessExpression(node) &&
+            ts.isPropertyAccessExpression(node.expression) &&
+            isServiceRoot(node.expression.expression)
+          ) {
+            const service = node.expression.name.text;
+            const method = node.name.text;
+            if (service !== "kabiro") record(service, fnName, method);
+          }
+          ts.forEachChild(node, walk);
+        };
+        walk(decl.initializer);
+      }
     }
   }
   cachedServiceFunctions = map;

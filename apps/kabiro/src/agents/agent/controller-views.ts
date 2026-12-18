@@ -49,6 +49,7 @@ export type AgentViewsDeps = {
   hub: RuntimeHub;
   archives: AgentSessionArchives;
   activity: AgentActivity;
+  onBeforeSessionRead?: (() => Promise<void> | void) | undefined;
 };
 
 type TurnObservation = Awaited<ReturnType<typeof readTurnObservation>>;
@@ -449,6 +450,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
           ]
         : [],
     );
+    await deps.onBeforeSessionRead?.();
     const [session, [emptyCommit]] = await Promise.all([
       readAgentRow(database, changeID),
       turn?.state === "completed"

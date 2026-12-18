@@ -373,8 +373,19 @@ export async function fixture(
     const failed = joined.find((r) => r.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
   }
-  const controller = (startPersisted: () => Promise<null> = async () => null) => {
-    const active = createAgentController(database, hub, { startPersisted });
+  const controller = (
+    startPersisted: () => Promise<null> = async () => null,
+    hooks?: Parameters<typeof createAgentController>[6],
+  ) => {
+    const active = createAgentController(
+      database,
+      hub,
+      { startPersisted },
+      undefined,
+      undefined,
+      undefined,
+      hooks,
+    );
     controllers.add(active);
     return active;
   };

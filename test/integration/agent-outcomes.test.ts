@@ -138,14 +138,18 @@ describe("Agent no-change outcome", () => {
         withOwnedResource(
           () => fixture(undefined, undefined, connectDatabase(noChangeDatabaseURL, 1)),
           async (owned) => {
-            const controller = owned.controller();
             const originalClient = owned.database.client;
-            const originalUnsafe = originalClient.unsafe;
             const originalRequest = owned.hub.request.bind(owned.hub);
             let armed = false;
             let injected = false;
+            let settleBetweenReads: (() => Promise<void>) | undefined;
             let releasePrepare: (() => void) | undefined;
             let restoreOperation: (() => void) | undefined;
+            const controller = owned.controller(undefined, {
+              onBeforeSessionRead: async () => {
+                if (armed && boundary === "before Session read") await settleBetweenReads?.();
+              },
+            });
             try {
               const earlier = previousSubmission
                 ? await runEarlierSubmission(owned, controller)
@@ -159,7 +163,7 @@ describe("Agent no-change outcome", () => {
               expect(pending.state).toBe("waiting");
               const terminal = await owned.turn(held.commandID);
 
-              const settleBetweenReads = async () => {
+              settleBetweenReads = async () => {
                 armed = false;
                 injected = true;
                 held.prepareResult.resolve();
@@ -168,35 +172,6 @@ describe("Agent no-change outcome", () => {
                   SELECT meta->>'emptyCommitSummary' AS summary FROM kabiro.agent_turn WHERE id=${held.accepted.turn?.id ?? ""}`;
                 expect(settled?.summary).toBe(noChangeDiagnostic(previousSubmission));
               };
-              originalClient.unsafe = new Proxy(originalUnsafe, {
-                apply(target, receiver, args) {
-                  const result = Reflect.apply(target, receiver, args);
-                  const query = String(args[0]);
-                  if (
-                    !armed ||
-                    boundary !== "before Session read" ||
-                    !query.includes('from "kabiro"."agent_turn"') ||
-                    !query.includes('"kabiro"."agent_turn"."coding_prompt_id"') ||
-                    !query.includes('"kabiro"."agent_turn"."input"')
-                  )
-                    return result;
-                  return new Proxy(result, {
-                    get(t, prop) {
-                      if (prop === "values" || prop === "raw") {
-                        return async () => {
-                          const rows = await (
-                            t[prop as "values" | "raw"] as () => Promise<unknown>
-                          )();
-                          await settleBetweenReads();
-                          return rows;
-                        };
-                      }
-                      const value = Reflect.get(t, prop, t);
-                      return typeof value === "function" ? value.bind(t) : value;
-                    },
-                  });
-                },
-              });
               owned.hub.request = async (...args) => {
                 if (
                   armed &&
@@ -204,7 +179,7 @@ describe("Agent no-change outcome", () => {
                   args[2].method === "GET" &&
                   new URL(args[2].url).pathname.endsWith("/message")
                 )
-                  await settleBetweenReads();
+                  await settleBetweenReads?.();
                 return originalRequest(...args);
               };
               armed = true;
@@ -239,8 +214,6 @@ describe("Agent no-change outcome", () => {
               ).toHaveLength(0);
             } finally {
               armed = false;
-              originalClient.unsafe = originalUnsafe;
-              owned.database.client = originalClient;
               owned.hub.request = originalRequest;
               restoreOperation?.();
               releasePrepare?.();
