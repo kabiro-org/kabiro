@@ -9,7 +9,12 @@ import { t } from "../i18n/client";
 import { Icon, type IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
-import { type ChatTarget, MIN_SPLIT_PANE_PX, type SplitPaneSlot } from "./desktop-space-state";
+import {
+  type ChatTarget,
+  MIN_SPLIT_PANE_PX,
+  type SplitPaneSlot,
+  spaceLabelFor,
+} from "./desktop-space-state";
 import { writeDockDragPayload } from "./top-dock";
 
 export interface WindowHeaderProps {
@@ -173,8 +178,7 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
   );
 }
 
-export const spaceLabelFor = (space: PersonalCodingSpace): string =>
-  t(space === "system" ? "common.system" : space === "agents" ? "desktop.agents" : "desktop.ide");
+export { spaceLabelFor };
 
 export type CodingComposerMode = "build" | "plan";
 export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>

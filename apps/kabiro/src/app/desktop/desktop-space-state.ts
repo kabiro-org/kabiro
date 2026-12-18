@@ -114,6 +114,9 @@ export const desktopSpaceLabel = (
       ? options?.draftTitle?.trim() || t("common.newTicket")
       : t(STATIC_SPACE_LABELS[space as keyof typeof STATIC_SPACE_LABELS]);
 
+export const spaceLabelFor = (space: "ide" | "system" | "agents"): string =>
+  t(space === "system" ? "common.system" : space === "agents" ? "desktop.agents" : "desktop.ide");
+
 const paneLabel = (slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: string): string =>
   slot === "board"
     ? t("desktop.home")

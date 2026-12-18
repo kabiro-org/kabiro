@@ -14,7 +14,18 @@ import type { PersonalCodingMessage } from "../../coding/workspace/contracts";
 import { requirementContent, ticketReference } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
-import { buildAgentNeedsStart, type createKabiroAgentState } from "./kabiro-agent-state";
+import type { PersonalCodingController } from "./personal-coding-state";
+import type { ComposerStopConfig, ComposerSubmitConfig } from "./chat-primitives";
+import {
+  type DesktopContext,
+  type InterviewReplyTarget,
+  spaceLabelFor,
+} from "./desktop-space-state";
+import {
+  buildAgentHint,
+  buildAgentNeedsStart,
+  type createKabiroAgentState,
+} from "./kabiro-agent-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
 
 export const nextReviewTicketID = (
@@ -195,28 +206,15 @@ export function resolveWorkerBroadcastState(
     readonly ticketId: string | null;
     readonly target: string;
   }[],
-): {
-  resolved: boolean;
-  showCta: boolean;
-  tone: string;
-  dot: string;
-  tagKey:
-    | "common.published"
-    | "desktop.statusReadyForReview"
-    | "desktop.statusReviewed"
-    | "common.actionNeeded"
-    | "common.resolved"
-    | "desktop.statusNeedsYourReply"
-    | "desktop.statusAnswered";
-  ctaKey?: "common.ctaReview" | "common.ctaCheckBuild" | "common.ctaReply";
-} {
+) {
   if (payload.gate === "delivered" || ticketState === "done")
     return {
       resolved: true,
       showCta: false,
       tone: "is-done",
       dot: "is-ready",
-      tagKey: "common.published",
+      tagKey: "common.published" as const,
+      ctaKey: undefined,
     };
   const ticketInbox = needsYouItems.filter((i) => i.ticketId === payload.ticketId);
   if (payload.gate === "ready-for-review") {
@@ -226,7 +224,9 @@ export function resolveWorkerBroadcastState(
       showCta: active,
       tone: active ? "is-ready" : "is-done",
       dot: "is-ready",
-      tagKey: active ? "desktop.statusReadyForReview" : "desktop.statusReviewed",
+      tagKey: active
+        ? ("desktop.statusReadyForReview" as const)
+        : ("desktop.statusReviewed" as const),
       ...(active ? { ctaKey: "common.ctaReview" as const } : {}),
     };
   }
@@ -243,11 +243,11 @@ export function resolveWorkerBroadcastState(
     tagKey:
       payload.gate === "blocked"
         ? active
-          ? "common.actionNeeded"
-          : "common.resolved"
+          ? ("common.actionNeeded" as const)
+          : ("common.resolved" as const)
         : active
-          ? "desktop.statusNeedsYourReply"
-          : "desktop.statusAnswered",
+          ? ("desktop.statusNeedsYourReply" as const)
+          : ("desktop.statusAnswered" as const),
     ...(active
       ? {
           ctaKey:
@@ -265,38 +265,13 @@ export type PersonalThreadDisplayItem =
   | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
   | { kind: "activity-group"; id: string; messages: AgentMessage[] };
 
-function mapPersonalTool(
-  message: PersonalCodingMessage,
-  tool: PersonalCodingMessage["tools"][number],
-  index: number,
-): AgentMessage {
-  const detail =
-    tool.title && tool.filePath && tool.filePath !== tool.title
-      ? `${tool.title} · ${tool.filePath}`
-      : (tool.title ?? tool.filePath);
-  return {
-    id: `${message.id}:tool:${index}`,
-    role: "tool",
-    text: "",
-    at: message.createdAt ?? 0,
-    activity: {
-      name: tool.name,
-      status: VALID_TOOL_STATUSES.has(tool.status)
-        ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
-        : "completed",
-      ...(detail ? { detail } : {}),
-      ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
-    },
-  };
-}
-
 export function buildPersonalThreadItems(
   messages: readonly PersonalCodingMessage[],
 ): PersonalThreadDisplayItem[] {
   const items: PersonalThreadDisplayItem[] = [];
   let pendingTools: AgentMessage[] = [];
-  let lastBubbleRole: PersonalCodingMessage["role"] | undefined;
-  const flushTools = () => {
+  let lastRole: PersonalCodingMessage["role"] | undefined;
+  const flush = () => {
     const first = pendingTools[0];
     if (!first) return;
     items.push({
@@ -306,26 +281,220 @@ export function buildPersonalThreadItems(
     });
     pendingTools = [];
   };
-  for (const message of messages) {
-    if (message.role === "user") {
-      flushTools();
-      items.push({ kind: "message", id: message.id, message, grouped: lastBubbleRole === "user" });
-      lastBubbleRole = "user";
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      flush();
+      items.push({ kind: "message", id: msg.id, message: msg, grouped: lastRole === "user" });
+      lastRole = "user";
       continue;
     }
-    pendingTools.push(...message.tools.map((tool, i) => mapPersonalTool(message, tool, i)));
-    if (message.text.trim()) {
+    pendingTools.push(
+      ...msg.tools.map((tool, i): AgentMessage => {
+        const detail =
+          tool.title && tool.filePath && tool.filePath !== tool.title
+            ? `${tool.title} · ${tool.filePath}`
+            : (tool.title ?? tool.filePath);
+        return {
+          id: `${msg.id}:tool:${i}`,
+          role: "tool",
+          text: "",
+          at: msg.createdAt ?? 0,
+          activity: {
+            name: tool.name,
+            status: VALID_TOOL_STATUSES.has(tool.status)
+              ? (tool.status as NonNullable<AgentMessage["activity"]>["status"])
+              : "completed",
+            ...(detail ? { detail } : {}),
+            ...(tool.filePath ? { navigation: { path: tool.filePath } } : {}),
+          },
+        };
+      }),
+    );
+    if (msg.text.trim()) {
       const hadTools = pendingTools.length > 0;
-      flushTools();
+      flush();
       items.push({
         kind: "message",
-        id: message.id,
-        message,
-        grouped: lastBubbleRole === "assistant" || hadTools,
+        id: msg.id,
+        message: msg,
+        grouped: lastRole === "assistant" || hadTools,
       });
-      lastBubbleRole = "assistant";
+      lastRole = "assistant";
     }
   }
-  flushTools();
+  flush();
   return items;
+}
+
+export function resolveStageContext(desktop: DesktopContext) {
+  const { signals, permissions, board, windowState } = desktop.core;
+  const { spaceActions, composerRequests } = desktop.commands;
+  const [target, view] = [signals.chatTarget(), windowState.workspaceView()];
+  if (view === "ticket") {
+    const id = signals.selectedTicketID();
+    if (!id || (target.kind === "ticket" && target.ticketID === id)) return undefined;
+    return {
+      key: `ticket:${id}`,
+      emphasis: ticketReference(id),
+      subtitle: board.ticketIndex().byID.get(id)?.title,
+      actionLabel: t("desktop.switchToThread"),
+      onAction: () => void spaceActions.openTicketThread(id),
+    };
+  }
+  if (view === "ticket-draft") {
+    const title = windowState.activeWorkspaceTab()?.label || t("common.newTicket");
+    const inMain = target.kind === "orchestrator";
+    return {
+      key: `draft:${title}`,
+      emphasis: t("common.draft"),
+      subtitle: title || undefined,
+      actionLabel: t(inMain ? "desktop.askAboutDraft" : "desktop.switchToOrchestrator"),
+      onAction: () =>
+        inMain
+          ? composerRequests.requestComposer({
+              text: t("desktop.refineDraftPrefill", { title }),
+              focus: true,
+            })
+          : void spaceActions.selectChatTarget({ kind: "orchestrator" }),
+    };
+  }
+  const space =
+    view === "agents" || view === "system" || (view === "ide" && permissions.canDevelopProject())
+      ? view
+      : undefined;
+  if (!space || (target.kind === "coding" && target.space === space)) return undefined;
+  const label = spaceLabelFor(space);
+  return {
+    key: `studio:${space}`,
+    emphasis: label,
+    subtitle: undefined,
+    actionLabel: t("desktop.openSpaceThread", { space: label }),
+    onAction: () => void spaceActions.selectChatTarget({ kind: "coding", space }),
+  };
+}
+
+function resolveCodingControls(coding: PersonalCodingController) {
+  const working = coding.isWorking();
+  return {
+    placeholder: working
+      ? t("desktop.steerPlaceholder")
+      : t(
+          coding.mode() === "plan"
+            ? "desktop.codingPlanPlaceholder"
+            : "desktop.codingBuildPlaceholder",
+          { space: spaceLabelFor(coding.space()) },
+        ),
+    stop: {
+      show: working,
+      class: "h-7 min-h-7 flex-none rounded-pill px-2 bg-transparent",
+      ariaLabel: t("common.stop"),
+      onStop: () => void coding.stop(),
+    },
+    submit: {
+      disabled: !coding.draft().trim(),
+      ariaLabel: t(working ? "desktop.steerMessageAria" : "common.send"),
+      tip: t(working ? "desktop.steerMessageTip" : "desktop.sendMessage"),
+      tipKbd: "Enter",
+    },
+  };
+}
+
+function resolveBuildControls(
+  desktop: DesktopContext,
+  canQueueBuild: boolean,
+  showingBuildStop: boolean,
+  stopShownAt: number,
+) {
+  const { signals, board, pending, assistantContextLoading } = desktop.core;
+  const { agentState, presentation } = desktop;
+  const [a, canPrompt] = [agentState.agent(), presentation.canPromptBuild()];
+  const failed = a.state === "failed";
+  const busy = presentation.agentTurnBusy();
+  const placeholder = failed
+    ? t("desktop.placeholderBuildFailed")
+    : t(
+        a.state !== "stopped" && busy
+          ? "desktop.queueNextMessagePlaceholder"
+          : "desktop.placeholderBuildDefault",
+      );
+  let ariaLabel = t(failed ? "desktop.retryImplementation" : "desktop.startImplementation");
+  if (canQueueBuild) ariaLabel = t("desktop.queueMessageAria");
+  else if (canPrompt) ariaLabel = t("desktop.sendMessage");
+  let srLabel = t(a.state === "stopped" ? "common.resume" : "common.send");
+  if (canQueueBuild) srLabel = t("desktop.queueShort");
+  const idleTitle = desktop.modelRelayConfigured()
+    ? buildAgentHint(a)
+    : t("desktop.connectModelBeforeImplement");
+  return {
+    placeholder,
+    stop: {
+      show: showingBuildStop,
+      disabled: pending(),
+      ariaLabel: t("desktop.stopCoding"),
+      srLabel: t("common.stop"),
+      onStop: () =>
+        Date.now() - stopShownAt >= 350 && void desktop.commands.codingCommands.stopAgent(),
+    },
+    submit: {
+      show: !busy || canQueueBuild,
+      disabled:
+        pending() ||
+        assistantContextLoading() ||
+        !presentation.agentViewLoaded() ||
+        (!canPrompt && !desktop.modelRelayConfigured()) ||
+        board.blockersFor(signals.assistantTicketID() ?? "").length > 0,
+      icon: (canPrompt ? "send" : "play") as "send" | "play",
+      label: canPrompt ? undefined : t(failed ? "common.retry" : "common.start"),
+      srLabel,
+      ariaLabel,
+      tip: canQueueBuild ? t("desktop.queueNextMessageTip") : undefined,
+      tipKbd: canQueueBuild ? "Enter" : undefined,
+      title: canQueueBuild ? undefined : idleTitle,
+    },
+  };
+}
+
+export function resolveComposerControls(input: {
+  desktop: DesktopContext;
+  coding: PersonalCodingController | undefined;
+  isBuild: boolean;
+  canQueueBuild: boolean;
+  showingBuildStop: boolean;
+  stopShownAt: number;
+  inputDisabled: boolean;
+  reply: InterviewReplyTarget | undefined;
+}): { placeholder: string; stop: ComposerStopConfig; submit: ComposerSubmitConfig } {
+  if (input.coding) return resolveCodingControls(input.coding);
+  if (input.isBuild)
+    return resolveBuildControls(
+      input.desktop,
+      input.canQueueBuild,
+      input.showingBuildStop,
+      input.stopShownAt,
+    );
+  const busy = input.desktop.core.assistantPending();
+  const reply = input.reply;
+  const placeholder = reply
+    ? reply.question.type === "free-text"
+      ? reply.question.placeholder || t("desktop.writeYourAnswerPlaceholder")
+      : t("desktop.customAnswerPlaceholder")
+    : busy
+      ? t("desktop.queueNextMessagePlaceholder")
+      : input.desktop.presentation.conversationPlaceholder();
+  return {
+    placeholder,
+    stop: {
+      show: busy,
+      class: "gap-1.5 h-8 px-2 rounded-xs bg-card-hover",
+      ariaLabel: t("desktop.stopResponse"),
+      onStop: () => void input.desktop.commands.conversationCommands.stopProjectTurn(),
+    },
+    submit: {
+      disabled: input.inputDisabled,
+      srLabel: t(busy ? "desktop.queueShort" : "common.send"),
+      ariaLabel: t(busy ? "desktop.queueMessageAria" : "desktop.sendMessage"),
+      tip: t(busy ? "desktop.queueNextMessageTip" : "desktop.sendMessage"),
+      tipKbd: "Enter",
+    },
+  };
 }

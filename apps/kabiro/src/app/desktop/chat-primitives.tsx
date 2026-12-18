@@ -10,12 +10,13 @@ import {
   useContext,
 } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import type { Ticket } from "../../coding/change/contracts";
+import { ticketBoardStatus } from "#domain/interface";
+import type { Change, Ticket } from "../../coding/change/contracts";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { ticketReference } from "../../planning/projects/contracts";
+import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
-import { createChangeEffect } from "../realtime/reads";
 import { Button } from "../ui/button";
 import {
   COMPOSER_FORM_CLASS,
@@ -38,19 +39,21 @@ import {
 } from "../ui/trigger-menu";
 import type { ComposerRequest, DesktopContext } from "./desktop-space-state";
 import { composerKeyDown, followConversation, resizeComposer } from "./kabiro-agent-state";
-import {
-  type OrchestratorTicketStage,
-  resolveOrchestratorTicketStage,
-  STAGE_DOT_CLASS,
-  TICKET_REF_CLASS,
-} from "./orchestrator-chrome";
 import { StudioFocusChip } from "./studio-focus-chip";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
 
 export { composerKeyDown, resizeComposer };
 
+export const STAGE_DOT_CLASS =
+  "orchestrator-stage-dot size-[7px] flex-none rounded-full bg-moss data-[stage=review]:bg-warning data-[stage=review]:shadow-[0_0_0_3px_var(--color-warning-soft)] data-[stage=building]:bg-river-deep data-[stage=building]:shadow-[var(--shadow-accent-ring)] data-[stage=spec]:bg-river data-[stage=ideas]:bg-moss data-[stage=done]:bg-success data-[stage=done]:shadow-[var(--shadow-success-ring)] data-[stage=cancelled]:bg-ink-faint";
+export const TICKET_REF_CLASS =
+  "orchestrator-ticket-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-[1.2] tracking-[0.01em]";
+
 const STOP_BTN_CLASS =
-  "agent-control inline-flex items-center justify-center gap-1 border border-line-subtle text-ink-muted text-xs cursor-pointer transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
+  "agent-control inline-flex items-center justify-center gap-1 border border-line-subtle text-ink-muted text-xs cursor-pointer transition-colors hover:border-line-danger hover:text-danger [&>svg]:size-3 max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11";
+
+type OrchestratorTicketStage = "review" | "building" | "spec" | "ideas" | "done" | "cancelled";
+
 const STAGE_RANK: Record<OrchestratorTicketStage, number> = {
   review: 0,
   building: 1,
@@ -59,6 +62,50 @@ const STAGE_RANK: Record<OrchestratorTicketStage, number> = {
   done: 4,
   cancelled: 5,
 };
+const STAGE_META = {
+  done: ["common.published", "common.published"],
+  cancelled: ["common.cancelled", "common.cancelled"],
+  review: ["common.review", "desktop.statusReadyForReview"],
+  building: ["common.building", "common.building"],
+  spec: ["common.specs", "desktop.stageReadyForBuild"],
+} as const;
+
+export function resolveOrchestratorTicketStage(ticket: Ticket, reviewTicketID?: string) {
+  const stage: OrchestratorTicketStage =
+    ticket.state === "done"
+      ? "done"
+      : ticket.state === "cancelled"
+        ? "cancelled"
+        : reviewTicketID && ticket.id === reviewTicketID
+          ? "review"
+          : ticket.state === "in-progress"
+            ? "building"
+            : ticket.state === "ready"
+              ? "spec"
+              : "ideas";
+  if (stage === "ideas")
+    return {
+      stage,
+      label: t("common.ideas"),
+      status: ticketBoardStatus({ ticketState: ticket.state }),
+    };
+  const [labelKey, statusKey] = STAGE_META[stage];
+  return { stage, label: t(labelKey), status: t(statusKey) };
+}
+
+export const changeStatusLabel = (
+  c: Pick<Change, "state" | "buildTurnState">,
+  includeQueued = true,
+) =>
+  t(
+    c.state === "verifying"
+      ? "desktop.verifyingBranch"
+      : c.state === "delivering"
+        ? "desktop.deliveringChanges"
+        : includeQueued && c.buildTurnState === "queued"
+          ? "desktop.queuedForCodingAgent"
+          : "desktop.codingAgentWorking",
+  );
 
 export const ComposerShell = (props: { class?: string | undefined; children: JSX.Element }) => (
   <div
@@ -145,12 +192,10 @@ export function ChatScrollViewport(props: {
     scroller?.dispose();
     scroller = undefined;
   });
-  const unread = () => (atBottom() ? 0 : Math.max(0, props.itemCount - readCount()));
-
   return (
     <div class="relative flex min-h-0 flex-1 flex-col">
       <Show when={props.resetKey || "default"} keyed>
-        {(_key) => (
+        {(_k) => (
           <div
             class={joinClass(
               "agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto overflow-x-hidden overscroll-y-contain pt-2.5 px-2.5 pb-3.5 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]",
@@ -174,11 +219,14 @@ export function ChatScrollViewport(props: {
       <Show when={!atBottom()}>
         <button
           type="button"
-          class="chat-scroll-bottom-fab absolute right-3 bottom-2.5 z-[3] inline-flex items-center justify-center gap-1 min-w-8 h-8 max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11 px-2 rounded-pill border border-glass-border-strong bg-popover [backdrop-filter:var(--backdrop-chrome)] text-ink shadow-control cursor-pointer transition-[background-color,border-color,transform] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-chrome-hover active:scale-95"
+          class="chat-scroll-bottom-fab absolute right-3 bottom-2.5 z-[3] inline-flex items-center justify-center gap-1 min-w-8 h-8 max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11 px-2 rounded-pill border border-glass-border-strong bg-popover [backdrop-filter:var(--backdrop-chrome)] text-ink shadow-control cursor-pointer transition-colors hover:border-line-accent hover:bg-chrome-hover active:scale-95"
           aria-label={t("desktop.scrollToBottomAria")}
           onClick={() => scroller?.scrollToBottom("smooth")}
         >
-          <NotificationBadge count={unread()} tone="accent" />
+          <NotificationBadge
+            count={atBottom() ? 0 : Math.max(0, props.itemCount - readCount())}
+            tone="accent"
+          />
           <span
             class="inline-grid place-items-center text-ink-muted [&_svg]:size-3.5 [&_svg]:-rotate-90"
             aria-hidden="true"
@@ -197,12 +245,6 @@ export type StoredQueuedItem = {
   readonly focus?: StudioFocus | undefined;
 };
 
-const isQueuedItem = (v: unknown): v is StoredQueuedItem =>
-  Boolean(v) &&
-  typeof v === "object" &&
-  typeof (v as { id?: unknown }).id === "string" &&
-  typeof (v as { text?: unknown }).text === "string";
-
 export function createPersistedQueueStorage<T extends StoredQueuedItem>(
   kind: "local" | "session",
   key: string,
@@ -212,14 +254,25 @@ export function createPersistedQueueStorage<T extends StoredQueuedItem>(
   return {
     read(): Record<string, readonly T[]> {
       try {
-        const parsed = JSON.parse(store()?.getItem(key) ?? "null") as unknown;
+        const parsed = JSON.parse(store()?.getItem(key) ?? "null") as Record<
+          string,
+          unknown
+        > | null;
         if (!parsed || typeof parsed !== "object") return {};
-        const out: Record<string, readonly T[]> = {};
-        for (const [k, list] of Object.entries(parsed as Record<string, unknown>)) {
-          const valid = Array.isArray(list) ? (list.filter(isQueuedItem) as T[]) : [];
-          if (valid.length) out[k] = valid;
-        }
-        return out;
+        return Object.fromEntries(
+          Object.entries(parsed).flatMap(([k, list]) => {
+            const valid = Array.isArray(list)
+              ? list.filter(
+                  (v): v is T =>
+                    Boolean(v) &&
+                    typeof v === "object" &&
+                    typeof (v as StoredQueuedItem).id === "string" &&
+                    typeof (v as StoredQueuedItem).text === "string",
+                )
+              : [];
+            return valid.length ? [[k, valid]] : [];
+          }),
+        );
       } catch {
         return {};
       }
@@ -228,11 +281,9 @@ export function createPersistedQueueStorage<T extends StoredQueuedItem>(
       try {
         const s = store();
         if (!s) return;
-        const cleaned = Object.fromEntries(
-          Object.entries(map).filter(([, list]) => list.length > 0),
-        );
-        if (Object.keys(cleaned).length === 0) s.removeItem(key);
-        else s.setItem(key, JSON.stringify(cleaned));
+        const cleaned = Object.fromEntries(Object.entries(map).filter(([, l]) => l.length > 0));
+        if (Object.keys(cleaned).length) s.setItem(key, JSON.stringify(cleaned));
+        else s.removeItem(key);
       } catch {
         /* Queue stays in memory. */
       }
@@ -255,21 +306,11 @@ export function createKeyedPromptQueue<T extends { readonly id: string }>(option
     options.storage ? options.storage.read() : {},
   );
   const [draining, setDraining] = createSignal(false);
+  const items = () => byKey()[options.key()] ?? [];
   const update = (fn: (prev: Record<string, readonly T[]>) => Record<string, readonly T[]>) => {
     options.storage?.write(setByKey(fn));
   };
-  const items = () => byKey()[options.key()] ?? [];
-  const enqueue = (item: T, prepend = false, key = options.key()) =>
-    update((prev) => {
-      const list = prev[key] ?? [];
-      return list.some((e) => e.id === item.id)
-        ? prev
-        : { ...prev, [key]: prepend ? [item, ...list] : [...list, item] };
-    });
-  const remove = (id: string, key = options.key()) =>
-    update((prev) => ({ ...prev, [key]: (prev[key] ?? []).filter((item) => item.id !== id) }));
   const restore = (key: string, batch: readonly T[]) => {
-    if (!batch.length) return;
     update((prev) => {
       const cur = prev[key] ?? [];
       const ids = new Set(cur.map((i) => i.id));
@@ -304,19 +345,20 @@ export function createKeyedPromptQueue<T extends { readonly id: string }>(option
     },
   );
 
-  return { items, enqueue, remove };
-}
-
-function formatQueuedLabel(item: StoredQueuedItem, compact: boolean): string {
-  if (!compact) return item.text;
-  const focus = item.focus;
-  const line =
-    item.text
-      .split("\n")
-      .find((l) => l.trim())
-      ?.trim() ?? item.text.trim();
-  const combined = focus?.label && line ? `${focus.label}: ${line}` : line || focus?.label || "";
-  return combined.length > 56 ? `${combined.slice(0, 55)}…` : combined;
+  return {
+    items,
+    enqueue(item: T, prepend = false, key = options.key()) {
+      update((prev) => {
+        const list = prev[key] ?? [];
+        return list.some((e) => e.id === item.id)
+          ? prev
+          : { ...prev, [key]: prepend ? [item, ...list] : [...list, item] };
+      });
+    },
+    remove(id: string, key = options.key()) {
+      update((prev) => ({ ...prev, [key]: (prev[key] ?? []).filter((item) => item.id !== id) }));
+    },
+  };
 }
 
 export function QueuedMessagesStrip(props: {
@@ -330,6 +372,17 @@ export function QueuedMessagesStrip(props: {
   pills?: boolean | undefined;
   onRemove: (id: string) => void;
 }) {
+  const formatLabel = (item: StoredQueuedItem) => {
+    if (!props.pills) return item.text;
+    const line =
+      item.text
+        .split("\n")
+        .find((l) => l.trim())
+        ?.trim() ?? item.text.trim();
+    const out =
+      item.focus?.label && line ? `${item.focus.label}: ${line}` : line || item.focus?.label || "";
+    return out.length > 56 ? `${out.slice(0, 55)}…` : out;
+  };
   return (
     <Show when={props.messages.length > 0}>
       <div
@@ -378,7 +431,7 @@ export function QueuedMessagesStrip(props: {
                 <span
                   class={`chat-queued-text min-w-0 truncate ${props.pills ? "max-w-[200px]" : ""}`}
                 >
-                  {formatQueuedLabel(item(), Boolean(props.pills))}
+                  {formatLabel(item())}
                 </span>
                 <button
                   type="button"
@@ -431,53 +484,34 @@ export function setTextareaValue(
   if (options?.resize !== false) resizeComposer(textarea);
 }
 
-export interface ComposerRequestController {
-  registerHandler(handler: (request: ComposerRequest) => boolean): () => void;
-  flush(): void;
-}
-
 export function bindComposerRequestSync(options: {
-  controller: ComposerRequestController;
+  controller: {
+    registerHandler(handler: (req: ComposerRequest) => boolean): () => void;
+    flush(): void;
+  };
   textarea: () => HTMLTextAreaElement | undefined;
   disabled?: () => boolean;
   blocked?: () => boolean;
   onApplyText?: (text: string, request: ComposerRequest, textarea: HTMLTextAreaElement) => void;
 }): () => void {
-  const apply = (req: ComposerRequest): boolean => {
-    const textarea = untrack(options.textarea);
-    if (!textarea?.isConnected || untrack(() => options.blocked?.())) return false;
-    const disabled = untrack(() => options.disabled?.() ?? false);
-    if (req.text) {
-      if (options.onApplyText) options.onApplyText(req.text, req, textarea);
-      else if ((req.replace || !textarea.value.trim()) && (!disabled || !req.replace))
-        setTextareaValue(textarea, req.text, {
-          dispatchInput: true,
-          moveCaretToEnd: Boolean(req.replace),
-        });
-    }
-    if (req.focus && !disabled && !textarea.disabled) textarea.focus({ preventScroll: true });
-    return true;
-  };
-  onCleanup(options.controller.registerHandler(apply));
+  onCleanup(
+    options.controller.registerHandler((req) => {
+      const textarea = untrack(options.textarea);
+      if (!textarea?.isConnected || untrack(() => options.blocked?.())) return false;
+      const disabled = untrack(() => options.disabled?.() ?? false);
+      if (req.text) {
+        if (options.onApplyText) options.onApplyText(req.text, req, textarea);
+        else if ((req.replace || !textarea.value.trim()) && (!disabled || !req.replace))
+          setTextareaValue(textarea, req.text, {
+            dispatchInput: true,
+            moveCaretToEnd: Boolean(req.replace),
+          });
+      }
+      if (req.focus && !disabled && !textarea.disabled) textarea.focus({ preventScroll: true });
+      return true;
+    }),
+  );
   return () => queueMicrotask(options.controller.flush);
-}
-
-function insertTicketIntoComposer(
-  textarea: HTMLTextAreaElement,
-  ticket: { id: string; title: string },
-) {
-  if (textarea.disabled) return;
-  const focused = document.activeElement === textarea;
-  const [start, end] = focused
-    ? [textarea.selectionStart, textarea.selectionEnd]
-    : [textarea.value.length, textarea.value.length];
-  const before = textarea.value.slice(0, start);
-  const after = textarea.value.slice(end);
-  const inserted = `${before.length > 0 && !/\s$/.test(before) ? " " : ""}\`${ticketReference(ticket.id)}\` (${ticket.title})${after.length === 0 || !/^\s/.test(after) ? " " : ""}`;
-  textarea.value = before + inserted + after;
-  textarea.dispatchEvent(new Event("input", { bubbles: true }));
-  textarea.focus({ preventScroll: true });
-  textarea.setSelectionRange(start + inserted.length, start + inserted.length);
 }
 
 export const hasDockDragType = (e: DragEvent): boolean =>
@@ -540,28 +574,42 @@ export function UnifiedChatComposer(props: {
   const [dropTarget, setDropTarget] = createSignal(false);
   const stacked = () => props.layout === "stacked";
 
-  const activateDrop = (event: DragEvent, setEffect = false) => {
-    if (!hasDockDragType(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (setEffect && event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  const activateDrop = (e: DragEvent, setEffect = false) => {
+    if (!props.desktop || !hasDockDragType(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (setEffect && e.dataTransfer) e.dataTransfer.dropEffect = "move";
     setDropTarget(true);
   };
-  const onDrop = (event: DragEvent) => {
+  const onDragLeave = (e: DragEvent) => {
+    if (!props.desktop) return;
+    const rel = e.relatedTarget as Node | null;
+    if (dropTarget() && (!rel || !(e.currentTarget as HTMLElement).contains(rel)))
+      setDropTarget(false);
+  };
+  const onDrop = (e: DragEvent) => {
+    if (!props.desktop) return;
     setDropTarget(false);
-    const payload =
-      hasDockDragType(event) && props.desktop ? readDockDragPayload(event) : undefined;
+    const payload = hasDockDragType(e) ? readDockDragPayload(e) : undefined;
     const ticket =
       payload?.kind === "ticket"
-        ? props.desktop?.core.board.ticketIndex().byID.get(payload.ticketID)
+        ? props.desktop.core.board.ticketIndex().byID.get(payload.ticketID)
         : undefined;
-    if (!ticket) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (textareaEl) insertTicketIntoComposer(textareaEl, ticket);
+    if (!ticket || !textareaEl || textareaEl.disabled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const [s, end] =
+      document.activeElement === textareaEl
+        ? [textareaEl.selectionStart, textareaEl.selectionEnd]
+        : [textareaEl.value.length, textareaEl.value.length];
+    const [before, after] = [textareaEl.value.slice(0, s), textareaEl.value.slice(end)];
+    const ins = `${before.length > 0 && !/\s$/.test(before) ? " " : ""}\`${ticketReference(ticket.id)}\` (${ticket.title})${after.length === 0 || !/^\s/.test(after) ? " " : ""}`;
+    setTextareaValue(textareaEl, before + ins + after, { dispatchInput: true, resize: false });
+    textareaEl.focus({ preventScroll: true });
+    textareaEl.setSelectionRange(s + ins.length, s + ins.length);
   };
 
-  const renderTextareaEl = () => (
+  const renderField = () => (
     <Textarea
       rows={1}
       name="message"
@@ -583,27 +631,26 @@ export function UnifiedChatComposer(props: {
       }}
     />
   );
-  const renderTextarea = () =>
+  const field = () =>
     props.textareaKey !== undefined ? (
       <Show when={props.textareaKey} keyed>
-        {(_key) => renderTextareaEl()}
+        {(_k) => renderField()}
       </Show>
     ) : (
-      renderTextareaEl()
+      renderField()
     );
-
   const textareaSlot = () => (
     <>
       {props.beforeTextarea}
       <Show when={props.showTextarea ?? true}>
-        <Show when={props.attachments} fallback={renderTextarea()}>
+        <Show when={props.attachments} fallback={field()}>
           {(att) => (
             <TextareaAttachments
               disabled={Boolean(props.disabled)}
               scopeKey={att().scopeKey}
               privacy={att().privacy ?? "send"}
             >
-              {renderTextarea()}
+              {field()}
             </TextareaAttachments>
           )}
         </Show>
@@ -611,7 +658,6 @@ export function UnifiedChatComposer(props: {
       {props.afterTextarea}
     </>
   );
-
   const actionsSlot = () => (
     <div
       class={`composer-actions flex flex-none items-center gap-1.5${stacked() ? "" : " [grid-area:send] m-0 justify-self-end self-center"}`}
@@ -669,18 +715,10 @@ export function UnifiedChatComposer(props: {
           : `agent-composer ${props.formClass ?? ""} ${COMPOSER_FORM_CLASS}`
       }
       data-drop-target={props.desktop && dropTarget() ? "true" : undefined}
-      onDragEnter={props.desktop ? (e) => activateDrop(e) : undefined}
-      onDragOver={props.desktop ? (e) => activateDrop(e, true) : undefined}
-      onDragLeave={
-        props.desktop
-          ? (e) => {
-              const rel = e.relatedTarget as Node | null;
-              if (dropTarget() && (!rel || !(e.currentTarget as HTMLElement).contains(rel)))
-                setDropTarget(false);
-            }
-          : undefined
-      }
-      onDrop={props.desktop ? onDrop : undefined}
+      onDragEnter={(e) => activateDrop(e)}
+      onDragOver={(e) => activateDrop(e, true)}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
       onSubmit={props.onSubmit}
       onReset={() => {
         const input = textareaEl;
@@ -717,11 +755,8 @@ export function UnifiedChatComposer(props: {
   );
 }
 
-function scoreTicketMatch(
-  ticket: Ticket,
-  q: string,
-  reviewTicketID: string | undefined,
-): number | undefined {
+function scoreTicket(ticket: Ticket, q: string, reviewTicketID?: string): number | undefined {
+  if (ticket.trashedAt) return undefined;
   const ref = ticketReference(ticket.id).toLocaleLowerCase();
   const title = ticket.title.toLocaleLowerCase();
   const stage = resolveOrchestratorTicketStage(ticket, reviewTicketID);
@@ -729,9 +764,9 @@ function scoreTicketMatch(
   if (!q) return base;
   if (ref.startsWith(q) || ref.slice(4).startsWith(q)) return base - 20;
   if (title.startsWith(q)) return base - 10;
-  if (ref.includes(q) || title.includes(q) || stage.label.toLocaleLowerCase().includes(q))
-    return base;
-  return undefined;
+  return ref.includes(q) || title.includes(q) || stage.label.toLocaleLowerCase().includes(q)
+    ? base
+    : undefined;
 }
 
 export function ChatObjectPicker(props: {
@@ -745,16 +780,13 @@ export function ChatObjectPicker(props: {
     const field = props.textarea();
     return field ? textFieldAdapter(field) : undefined;
   });
-
   const matches = createMemo(() => {
     const q = query().trim().toLocaleLowerCase();
-    const scored: Array<{ ticket: Ticket; score: number }> = [];
-    for (const ticket of props.tickets) {
-      if (ticket.trashedAt) continue;
-      const score = scoreTicketMatch(ticket, q, props.reviewTicketID);
-      if (score !== undefined) scored.push({ ticket, score });
-    }
-    return scored
+    return props.tickets
+      .flatMap((ticket) => {
+        const score = scoreTicket(ticket, q, props.reviewTicketID);
+        return score !== undefined ? [{ ticket, score }] : [];
+      })
       .sort((a, b) => a.score - b.score)
       .slice(0, 12)
       .map((e) => e.ticket);

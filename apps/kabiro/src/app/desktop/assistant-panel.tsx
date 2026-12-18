@@ -14,27 +14,20 @@ import { HEADER_TRIGGER_CHEVRON_CLASS } from "../ui/menu";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
+import { changeStatusLabel } from "./chat-primitives";
 import {
   desktopSpaceLabel,
   isRunningProjectChange,
+  spaceLabelFor,
   useDesktopWorkspace,
 } from "./desktop-space-state";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
-import {
-  changeStatusLabel,
-  OrchestratorThreadSwitcher,
-  TelegramThreadsSidebar,
-} from "./orchestrator-chrome";
+import { OrchestratorThreadSwitcher, TelegramThreadsSidebar } from "./orchestrator-chrome";
 import {
   createPersonalCodingController,
   type PersonalCodingController,
-  PersonalCodingThread,
-} from "./personal-coding-panel";
-import {
-  type CodingSwitcherSessions,
-  resolveChatHeaderIdentity,
-  spaceLabelFor,
-} from "./window-header";
+} from "./personal-coding-state";
+import { type CodingSwitcherSessions, resolveChatHeaderIdentity } from "./window-header";
 
 const HeaderIconBtn = (props: {
   icon: IconName;
@@ -58,20 +51,7 @@ const HeaderIconBtn = (props: {
   </Button>
 );
 
-const codingTriggerDot = (c: PersonalCodingController) =>
-  c.isWorking()
-    ? { className: "animate-pulse bg-river-deep", label: t("desktop.workspaceWorking") }
-    : c.isAvailable()
-      ? { className: "bg-[var(--color-success)]", label: t("desktop.workspaceReady") }
-      : {
-          className: "animate-pulse bg-[var(--color-warning)]",
-          label: t("desktop.workspaceWaking"),
-        };
-
-function PinnedLiveStatusBar(props: {
-  showPersonalCoding: boolean;
-  codingControls: PersonalCodingController | undefined;
-}) {
+function PinnedLiveStatusBar(props: { codingControls: PersonalCodingController | undefined }) {
   const desktop = useDesktopWorkspace();
   const { signals, permissions } = desktop.core;
   const { agentState, presentation } = desktop;
@@ -79,29 +59,27 @@ function PinnedLiveStatusBar(props: {
     signals.assistantTicketID();
     return false;
   });
-
   const ticketChange = () =>
-    signals.assistantTicketID() && !props.showPersonalCoding
-      ? presentation.threadChange()
-      : undefined;
+    signals.assistantTicketID() && !props.codingControls ? presentation.threadChange() : undefined;
 
   const statusMeta = createMemo(() => {
-    if (props.showPersonalCoding && props.codingControls) {
-      if (props.codingControls.isWorking())
+    const c = props.codingControls;
+    if (c) {
+      if (c.isWorking())
         return {
           failed: false,
           running: true,
           ticketRunning: false,
           text: t("desktop.sessionStateWorking"),
-          detail: props.codingControls.activeToolLabel(),
+          detail: c.activeToolLabel(),
         };
-      return props.codingControls.view()?.state === "failed"
+      return c.view()?.state === "failed"
         ? {
             failed: true,
             running: false,
             ticketRunning: false,
             text: t("common.chatActivityFailed"),
-            detail: props.codingControls.lastError(),
+            detail: c.lastError(),
           }
         : undefined;
     }
@@ -126,7 +104,6 @@ function PinnedLiveStatusBar(props: {
         }
       : undefined;
   });
-
   const todos = () => (statusMeta()?.ticketRunning ? (agentState.agent().todos ?? []) : []);
   const doneTodos = () => todos().filter((i) => i.status === "completed").length;
 
@@ -134,21 +111,13 @@ function PinnedLiveStatusBar(props: {
     <Show when={statusMeta()}>
       {(meta) => (
         <div
-          class={`pinned-live-status-bar flex flex-none flex-col border-b border-line-subtle px-3 py-1.5 text-xs ${
-            meta().failed
-              ? "bg-danger-surface/75 text-danger"
-              : "bg-[color-mix(in_srgb,var(--material-chrome)_44%,transparent)] text-ink"
-          }`}
+          class={`pinned-live-status-bar flex flex-none flex-col border-b border-line-subtle px-3 py-1.5 text-xs ${meta().failed ? "bg-danger-surface/75 text-danger" : "bg-[color-mix(in_srgb,var(--material-chrome)_44%,transparent)] text-ink"}`}
           role="status"
         >
           <div class="flex min-w-0 items-center justify-between gap-2">
             <div class="flex min-w-0 flex-1 items-center gap-1.5">
               <span
-                class={`size-1.5 flex-none rounded-full ${
-                  meta().failed
-                    ? "bg-danger"
-                    : "bg-river-deep animate-pulse shadow-[0_0_0_2px_var(--color-river-soft)]"
-                }`}
+                class={`size-1.5 flex-none rounded-full ${meta().failed ? "bg-danger" : "bg-river-deep animate-pulse shadow-[0_0_0_2px_var(--color-river-soft)]"}`}
                 aria-hidden="true"
               />
               <span class={`flex-none font-medium ${meta().running ? "text-shimmer" : ""}`}>
@@ -207,13 +176,7 @@ function PinnedLiveStatusBar(props: {
                 {(item) => (
                   <li class="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.35]">
                     <span
-                      class={`mt-0.5 inline-flex size-3 flex-none items-center justify-center [&_svg]:size-3 ${
-                        item().status === "completed"
-                          ? "text-success"
-                          : item().status === "in_progress"
-                            ? "text-river-deep"
-                            : "text-ink-faint"
-                      }`}
+                      class={`mt-0.5 inline-flex size-3 flex-none items-center justify-center [&_svg]:size-3 ${item().status === "completed" ? "text-success" : item().status === "in_progress" ? "text-river-deep" : "text-ink-faint"}`}
                       aria-hidden="true"
                     >
                       <Switch fallback={<span class="size-1.5 rounded-full bg-current" />}>
@@ -226,13 +189,7 @@ function PinnedLiveStatusBar(props: {
                       </Switch>
                     </span>
                     <span
-                      class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
-                        item().status === "completed" || item().status === "cancelled"
-                          ? "text-ink-faint line-through"
-                          : item().status === "in_progress"
-                            ? "font-medium text-ink"
-                            : "text-ink-muted"
-                      }`}
+                      class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${item().status === "completed" || item().status === "cancelled" ? "text-ink-faint line-through" : item().status === "in_progress" ? "font-medium text-ink" : "text-ink-muted"}`}
                     >
                       {item().content}
                     </span>
@@ -306,7 +263,7 @@ function ChatPanelHeader(props: {
   const targetRef = (
     tgt: { kind: "ticket"; ticketID: string } | { kind: "coding"; space: PersonalCodingSpace },
   ) => (tgt.kind === "ticket" ? ticketReference(tgt.ticketID) : spaceLabelFor(tgt.space));
-  const backTargetLabel = () => {
+  const backLabel = () => {
     const cross = signals.crossProjectReturn();
     if (signals.chatHistory().length === 0 && cross)
       return cross.target.kind === "orchestrator"
@@ -331,43 +288,38 @@ function ChatPanelHeader(props: {
       }),
     });
   };
-  const codingTitle = () => {
-    const cur = target();
-    if (cur.kind !== "coding") return undefined;
-    const c = props.codingControls;
-    if (c && c.space() === cur.space) {
-      const v = c.view();
-      const title =
-        v?.sessionTitle?.trim() ||
-        (v?.sessionId ? v.sessions.find((s) => s.id === v.sessionId)?.title.trim() : "");
-      if (title) return title;
-    }
-    return props.codingSessions.sessionsFor(cur.space)[0]?.title.trim() || undefined;
-  };
   const statusDot = () => {
-    const cur = target();
-    if (cur.kind === "coding" && props.codingControls)
-      return codingTriggerDot(props.codingControls);
+    const [cur, c] = [target(), props.codingControls];
+    if (cur.kind === "coding" && c)
+      return c.isWorking()
+        ? { cls: "animate-pulse bg-river-deep", label: t("desktop.workspaceWorking") }
+        : c.isAvailable()
+          ? { cls: "bg-[var(--color-success)]", label: t("desktop.workspaceReady") }
+          : { cls: "animate-pulse bg-[var(--color-warning)]", label: t("desktop.workspaceWaking") };
     if (cur.kind === "ticket" && props.ticketImplementationSelected) {
       const busy = presentation.agentTurnBusy();
       return {
-        className: busy ? "bg-warning animate-pulse" : "bg-success",
+        cls: busy ? "bg-warning animate-pulse" : "bg-success",
         label: t(busy ? "desktop.codingAgentWorking" : "desktop.codingAgent"),
       };
     }
     return undefined;
   };
-  const headerTitleContent = () => {
-    const cur = target();
-    const c = props.codingControls;
+  const titleContent = () => {
+    const [cur, c] = [target(), props.codingControls];
+    const v = cur.kind === "coding" && c && c.space() === cur.space ? c.view() : undefined;
+    const sessionTitle =
+      cur.kind === "coding"
+        ? v?.sessionTitle?.trim() ||
+          (v?.sessionId ? v.sessions.find((s) => s.id === v.sessionId)?.title.trim() : "") ||
+          props.codingSessions.sessionsFor(cur.space)[0]?.title.trim() ||
+          undefined
+        : undefined;
     const id = resolveChatHeaderIdentity({
       target: cur,
       companionVisible: isCompanionVisible(),
-      sessionTitle: codingTitle(),
-      branch:
-        cur.kind === "coding" && c && c.space() === cur.space
-          ? c.view()?.branch || undefined
-          : undefined,
+      sessionTitle,
+      branch: v?.branch || undefined,
       ticketRef: threadTicketID() ? ticketReference(threadTicketID() ?? "") : undefined,
       ticketTitle: threadTicket()?.title,
       ticketImplementationSelected: props.ticketImplementationSelected,
@@ -407,7 +359,7 @@ function ChatPanelHeader(props: {
         <Show when={statusDot()}>
           {(dot) => (
             <span
-              class={`chat-thread-dot flex-none size-[7px] rounded-full ${dot().className}`}
+              class={`chat-thread-dot flex-none size-[7px] rounded-full ${dot().cls}`}
               title={dot().label}
               aria-hidden="true"
             />
@@ -454,7 +406,7 @@ function ChatPanelHeader(props: {
             <HeaderIconBtn
               icon="arrow-left"
               class="chat-header-back"
-              label={backTargetLabel()}
+              label={backLabel()}
               onClick={() => {
                 props.onSwitcherOpenChange(false);
                 void spaceActions.goBackChat();
@@ -473,8 +425,8 @@ function ChatPanelHeader(props: {
                 variant="pill"
                 size="xs"
                 class="chat-header-cross-project-back flex-none text-river-deep"
-                aria-label={backTargetLabel()}
-                data-tip={backTargetLabel()}
+                aria-label={backLabel()}
+                data-tip={backLabel()}
                 data-tip-speed="quick"
                 onClick={() => void spaceActions.goBackChat()}
               >
@@ -487,7 +439,7 @@ function ChatPanelHeader(props: {
             when={!sidebarExpanded()}
             fallback={
               <div class="inline-flex min-w-0 items-center gap-1.5 px-1 font-sans text-sm font-semibold text-ink">
-                {headerTitleContent()}
+                {titleContent()}
               </div>
             }
           >
@@ -500,7 +452,7 @@ function ChatPanelHeader(props: {
               }
               trigger={
                 <>
-                  {headerTitleContent()}
+                  {titleContent()}
                   <NotificationBadge
                     count={otherAttention()}
                     title={t("desktop.unreadAttentionCount", { count: otherAttention() })}
@@ -624,8 +576,7 @@ export function AssistantPanel(props: {
   const coding = createPersonalCodingController(desktop, () =>
     showPersonalCoding() ? codingSpace() : undefined,
   );
-
-  const allCodingSessionsQuery = createLiveQuery<
+  const allSessionsQuery = createLiveQuery<
     PersonalCodingSessionSummary[],
     { projectID: string; workspaceID: string }
   >({
@@ -648,21 +599,16 @@ export function AssistantPanel(props: {
 
   const preloadedBySpace = createMemo(() => {
     const grouped: Partial<Record<PersonalCodingSpace, PersonalCodingSessionSummary[]>> = {};
-    for (const s of allCodingSessionsQuery.data() ?? []) {
-      const list = grouped[s.space] ?? [];
-      list.push(s);
-      grouped[s.space] = list;
-    }
+    for (const s of allSessionsQuery.data() ?? [])
+      grouped[s.space] = [...(grouped[s.space] ?? []), s];
     return grouped;
   });
-
-  const allRunningCodingSessions = createMemo<PersonalCodingSessionSummary[]>(() => {
+  const runningCoding = createMemo<PersonalCodingSessionSummary[]>(() => {
     const merged = new Map<string, PersonalCodingSessionSummary>();
-    for (const s of allCodingSessionsQuery.data() ?? []) merged.set(s.id, s);
+    for (const s of allSessionsQuery.data() ?? []) merged.set(s.id, s);
     if (showPersonalCoding()) for (const s of coding.view()?.sessions ?? []) merged.set(s.id, s);
     return [...merged.values()].filter((s) => s.state === "working");
   });
-
   const showExpandedSidebar = () => !props.split && !windowState.narrowViewport();
   const activateCodingSpace = (space: PersonalCodingSpace) => {
     if (codingSpace() !== space)
@@ -671,7 +617,6 @@ export function AssistantPanel(props: {
         { openDock: !showExpandedSidebar() },
       );
   };
-
   const codingSessions: CodingSwitcherSessions = {
     sessionsFor: (space) =>
       showPersonalCoding() && coding.space() === space
@@ -688,6 +633,7 @@ export function AssistantPanel(props: {
       void coding.newSession(space);
     },
   };
+  const activeCoding = () => (showPersonalCoding() ? coding : undefined);
 
   return (
     <section
@@ -707,7 +653,7 @@ export function AssistantPanel(props: {
         ticketImplementationSelected={Boolean(
           threadTicketID() && threadTicketID() === presentation.threadChange()?.ticketId,
         )}
-        codingControls={showPersonalCoding() ? coding : undefined}
+        codingControls={activeCoding()}
         codingSessions={codingSessions}
         split={props.split}
         onExpand={props.onExpand}
@@ -720,22 +666,15 @@ export function AssistantPanel(props: {
           <TelegramThreadsSidebar codingSessions={codingSessions} />
         </Show>
         <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <PinnedLiveStatusBar
-            showPersonalCoding={showPersonalCoding()}
-            codingControls={showPersonalCoding() ? coding : undefined}
-          />
+          <PinnedLiveStatusBar codingControls={activeCoding()} />
           <div
-            class={`chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0 ${
-              !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"
-            }`}
+            class={`chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0 ${!props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"}`}
           >
-            <Show when={showPersonalCoding()} fallback={<AssistantThread />}>
-              <PersonalCodingThread controller={coding} />
-            </Show>
+            <AssistantThread codingController={activeCoding()} />
             <AssistantComposer
-              codingController={showPersonalCoding() ? coding : undefined}
+              codingController={activeCoding()}
               showExpandedSidebar={showExpandedSidebar()}
-              runningCodingSessions={allRunningCodingSessions()}
+              runningCodingSessions={runningCoding()}
               onOpenCodingSession={codingSessions.onSelectSession}
             />
           </div>
