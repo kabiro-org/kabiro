@@ -172,15 +172,15 @@ export function ActivityCatalogView(props: {
               <span class="text-right">{t("desktop.agentsColAction")}</span>
             </div>
             <div class={STUDIO_LIST_DIVIDER}>
-              <For each={props.evals}>
+              <For each={props.evals} keyed={(item) => `${item.agentSlug}:${item.evalKey}`}>
                 {(item) => (
                   <article
                     class={`grid grid-cols-1 items-center gap-2 px-5 py-3.5 md:grid-cols-[minmax(0,2fr)_160px_80px_110px] md:gap-4 ${STUDIO_ROW_HOVER}`}
                   >
                     <div class="grid min-w-0 gap-0.5">
-                      <EvalStatusTitle item={item} />
-                      <p class="m-0 line-clamp-1 pl-4 text-xs text-ink-muted">{item.prompt}</p>
-                      <Show when={item.lastReason}>
+                      <EvalStatusTitle item={item()} />
+                      <p class="m-0 line-clamp-1 pl-4 text-xs text-ink-muted">{item().prompt}</p>
+                      <Show when={item().lastReason}>
                         {(reason) => (
                           <p class="m-0 line-clamp-1 pl-4 text-xs text-ink-soft">{reason()}</p>
                         )}
@@ -189,27 +189,27 @@ export function ActivityCatalogView(props: {
                     <button
                       type="button"
                       class="inline-flex w-fit cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-xs text-ink-muted hover:text-ink"
-                      onClick={() => props.onSelectAgent(item.agentSlug)}
+                      onClick={() => props.onSelectAgent(item().agentSlug)}
                     >
-                      <AgentOrb seed={item.agentSlug} size={16} />
+                      <AgentOrb seed={item().agentSlug} size={16} />
                       <span class="truncate">
-                        {agentNameBySlug().get(item.agentSlug) ?? item.agentSlug}
+                        {agentNameBySlug().get(item().agentSlug) ?? item().agentSlug}
                       </span>
                     </button>
                     <div class="font-mono text-xs tabular-nums text-ink-muted">
-                      {formatScorePct(item.lastScore)}
+                      {formatScorePct(item().lastScore)}
                     </div>
                     <div class="flex justify-end">
                       <button
                         type="button"
                         class={STUDIO_INLINE_BTN}
                         disabled={state.runningTarget !== null}
-                        onClick={() => void runEvals(item)}
+                        onClick={() => void runEvals(item())}
                       >
                         <Icon name="play" />
                         <span>
                           {t(
-                            state.runningTarget === `${item.agentSlug}:${item.evalKey}`
+                            state.runningTarget === `${item().agentSlug}:${item().evalKey}`
                               ? "desktop.agentsEvalsRunning"
                               : "desktop.agentsEvalsRunOne",
                           )}
@@ -586,30 +586,32 @@ export function TracesList(props: {
         }
       >
         <div class={STUDIO_LIST_DIVIDER}>
-          <For each={filteredRuns()}>
+          <For each={filteredRuns()} keyed={(run) => run.id}>
             {(run) => {
               const scorePct = () =>
-                run.feedbackScore !== null ? Math.round(run.feedbackScore * 100) : null;
-              const steps = () => visibleRunSteps(run.steps);
-              const tokens = () => totalRunTokens(run.inputTokens, run.outputTokens);
-              const promoted = () => Boolean(state.promotedIds[run.id]);
+                run().feedbackScore !== null ? Math.round((run().feedbackScore ?? 0) * 100) : null;
+              const steps = () => visibleRunSteps(run().steps);
+              const tokens = () => totalRunTokens(run().inputTokens, run().outputTokens);
+              const promoted = () => Boolean(state.promotedIds[run().id]);
               return (
                 <article class={`grid gap-1.5 px-2 py-3.5 ${STUDIO_ROW_HOVER}`}>
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                      <span class={`size-2 flex-none rounded-full ${statusDotColor(run.status)}`} />
+                      <span
+                        class={`size-2 flex-none rounded-full ${statusDotColor(run().status)}`}
+                      />
                       <AgentOrb
-                        seed={slugifyAgentName(run.agentSlug || run.entityName)}
+                        seed={slugifyAgentName(run().agentSlug || run().entityName)}
                         size={16}
                       />
-                      <span class="truncate font-semibold text-ink">{run.entityName}</span>
+                      <span class="truncate font-semibold text-ink">{run().entityName}</span>
                       <span class="text-ink-faint">·</span>
                       <span class="text-ink-muted">
-                        {run.source === "production"
-                          ? run.environment || t("desktop.agentsTracesSourceProd")
+                        {run().source === "production"
+                          ? run().environment || t("desktop.agentsTracesSourceProd")
                           : t("desktop.agentsTracesSourceStudio")}
                       </span>
-                      <Show when={run.promptVersion}>
+                      <Show when={run().promptVersion}>
                         {(ver) => (
                           <span class="font-mono text-[11px] text-ink-soft">
                             <span class="mr-2 font-sans text-ink-faint">·</span>
@@ -633,75 +635,79 @@ export function TracesList(props: {
                       </Show>
                     </div>
                     <div class="flex flex-none flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums text-ink-faint">
-                      <Show when={run.modelId}>
+                      <Show when={run().modelId}>
                         {(m) => <span class="text-ink-muted">{m()}</span>}
                       </Show>
-                      <span>· {formatDuration(run.durationMs)}</span>
+                      <span>· {formatDuration(run().durationMs)}</span>
                       <Show when={tokens() !== undefined}>
                         <span>
                           · {t("desktop.agentsTracesTokensLabel", { count: tokens() ?? 0 })}
                         </span>
                       </Show>
-                      <span>· {formatTime(run.createdAt)}</span>
+                      <span>· {formatTime(run().createdAt)}</span>
                     </div>
                   </div>
 
                   <div class="flex flex-wrap items-end justify-between gap-4 pl-4">
                     <div class="grid min-w-0 flex-1 gap-0.5 text-xs leading-relaxed">
                       <p class="m-0 line-clamp-2 whitespace-pre-wrap font-medium text-ink">
-                        {run.inputText}
+                        {run().inputText}
                       </p>
-                      <Show when={run.outputText}>
+                      <Show when={run().outputText}>
                         <div
                           class={`${MARKDOWN_BODY_CLASS} line-clamp-2 text-xs text-ink-muted`}
-                          innerHTML={markdownHTML(run.outputText)}
+                          innerHTML={markdownHTML(run().outputText)}
                         />
                       </Show>
-                      <Show when={run.errorMessage}>
+                      <Show when={run().errorMessage}>
                         {(err) => <p class="m-0 text-xs font-medium text-danger">{err()}</p>}
                       </Show>
                       <Show when={steps().length > 0}>
                         <TraceStepWaterfall
-                          runDurationMs={run.durationMs}
+                          runDurationMs={run().durationMs}
                           steps={steps()}
-                          expanded={state.expandedRunId === run.id}
+                          expanded={state.expandedRunId === run().id}
                           onToggle={() =>
-                            patch({ expandedRunId: state.expandedRunId === run.id ? null : run.id })
+                            patch({
+                              expandedRunId: state.expandedRunId === run().id ? null : run().id,
+                            })
                           }
                         />
                       </Show>
                     </div>
 
                     <div class="flex flex-none flex-wrap items-center gap-1">
-                      <Show when={props.onReplayWorkflow && run.kind === "workflow"}>
+                      <Show when={props.onReplayWorkflow && run().kind === "workflow"}>
                         <button
                           type="button"
                           class={STUDIO_INLINE_BTN}
                           onClick={() =>
                             props.onReplayWorkflow?.(
-                              run.threadId || run.entityName,
-                              run.inputText || "{}",
+                              run().threadId || run().entityName,
+                              run().inputText || "{}",
                             )
                           }
                         >
                           {t("desktop.agentsTraceReplayWorkflow")}
                         </button>
                       </Show>
-                      <Show when={props.onReplayInChat && run.kind !== "workflow" && run.inputText}>
+                      <Show
+                        when={props.onReplayInChat && run().kind !== "workflow" && run().inputText}
+                      >
                         <button
                           type="button"
                           class={STUDIO_INLINE_BTN}
-                          onClick={() => props.onReplayInChat?.(run.agentSlug, run.inputText)}
+                          onClick={() => props.onReplayInChat?.(run().agentSlug, run().inputText)}
                         >
                           {t("desktop.agentsTraceReplayInChat")}
                         </button>
                       </Show>
-                      <Show when={Boolean(resolveEvalTargetSlug(run))}>
+                      <Show when={Boolean(resolveEvalTargetSlug(run()))}>
                         <button
                           type="button"
                           class={STUDIO_INLINE_BTN}
-                          disabled={promoted() || state.promotingId === run.id}
-                          onClick={() => void promoteToEval(run)}
+                          disabled={promoted() || state.promotingId === run().id}
+                          onClick={() => void promoteToEval(run())}
                         >
                           {promoted()
                             ? `${t("desktop.agentsTracePromoted")} ✓`
@@ -714,8 +720,8 @@ export function TracesList(props: {
                           class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep transition-colors hover:bg-accent"
                           onClick={() =>
                             props.onInvestigateWithAI?.({
-                              title: `Investigate trace: ${run.entityName}`,
-                              prompt: buildInvestigatePrompt(run),
+                              title: `Investigate trace: ${run().entityName}`,
+                              prompt: buildInvestigatePrompt(run()),
                             })
                           }
                         >

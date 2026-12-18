@@ -255,12 +255,12 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
         `distributed ownerToken/ownerExpiresAt lease machinery is forbidden in production code: ${file}`,
       );
     if (
-      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness)\b/.test(
+      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness|serveFileGitCgi|prepareRuntimeRepository)\b|git\s+http-backend/.test(
         clean,
       )
     )
       violations.push(
-        `retired dual-mirror / Byzantine internal-mTLS / client-journal machinery is forbidden in production code: ${file}`,
+        `retired dual-mirror / Byzantine internal-mTLS / client-journal / file-git-cgi machinery is forbidden in production code: ${file}`,
       );
     if (
       ((file.startsWith("packages/forge/src/") ||
