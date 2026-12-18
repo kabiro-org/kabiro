@@ -719,7 +719,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
 
   return {
     execute,
-    isStarting: (turnID: string) => starters.has(turnID),
 
     async recover() {
       if (activity.isClosed()) return;

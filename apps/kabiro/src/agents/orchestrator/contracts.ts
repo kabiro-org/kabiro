@@ -21,10 +21,3 @@ export const conversationObserveInput = z.strictObject({
   space: nonTicketConversationSpaceInput.optional(),
   contextId: z.union([z.uuid(), z.literal("original")]).optional(),
 });
-
-export const conversationStopInput = z.strictObject({
-  turnId: z.uuid(),
-  ticketId: z.uuid().optional(),
-  space: nonTicketConversationSpaceInput.optional(),
-  contextId: z.union([z.uuid(), z.literal("original")]).optional(),
-});

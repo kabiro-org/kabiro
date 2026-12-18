@@ -501,7 +501,6 @@
   "desktop.branchPendingNotice": "Ticket-Branch wird eingerichtet. Coding ist gleich bereit.",
   "desktop.branchPreview": "Branch-Vorschau",
   "desktop.buildUnavailable": "Build nicht verfügbar",
-  "desktop.cancelCustomAnswerAria": "Eigene Antwort abbrechen",
   "desktop.changeStateCancelling": "wird abgebrochen",
   "desktop.changeStateDelivered": "veröffentlicht",
   "desktop.changeStateDelivering": "wird veröffentlicht",

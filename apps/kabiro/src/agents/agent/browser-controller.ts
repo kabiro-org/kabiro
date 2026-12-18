@@ -2,13 +2,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { and, desc, eq, inArray, isNotNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { notifyChangeById, notifyRuntimeAttemptById } from "#db/invalidation";
-import { agentTurn, browserSession, candidateReview, reviewMedia } from "#db/schema";
+import { browserSession, candidateReview, reviewMedia } from "#db/schema";
 import {
   type BuildBrowserResult,
   buildBrowserCallInput,
   buildBrowserResultInput,
   type DesktopCall,
-  desktopCallInput,
 } from "#domain/agent-execution";
 import { reviewCueSchema } from "#domain/review";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
@@ -196,7 +195,7 @@ export function createBuildBrowserController(
         const remaining = wait - (Date.now() - startedAt);
         if (remaining > 0) await delay(remaining, undefined, { signal: finishSignal });
       }
-      const exp = new Date(Date.now() + 25_000).toISOString();
+      const exp = leaseExpiry();
       const fetchChunk = async (offset: number, length: number) => {
         signal?.throwIfAborted();
         const payload = buildBrowserOperationPayload(session, "browser-recording-chunk", exp, {
@@ -390,16 +389,14 @@ export function createBuildBrowserController(
       input: DesktopCall,
       signal?: AbortSignal,
     ): Promise<BuildBrowserResult> {
-      const output = await dispatch(session, "desktop-call", desktopCallInput.parse(input), signal);
+      const output = await dispatch(session, "desktop-call", input, signal);
       return { content: [{ type: "text", text: (output.data ?? "{}").slice(0, 32_768) }] };
     },
-    finishRecording,
     async finishTurnRecording(turnID: string, signal?: AbortSignal) {
       try {
         const [latest] = await database.db
           .select(browserSessionColumns)
           .from(browserSession)
-          .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
           .where(and(eq(browserSession.turnId, turnID), eq(browserSession.state, "active")))
           .orderBy(desc(browserSession.ordinal), desc(browserSession.createdAt))
           .limit(1);

@@ -67,7 +67,7 @@ export type ProjectTurnExecutionDeps = {
   usage: ReturnType<typeof createUsageObservations>;
   progress: Map<string, ProjectAgentProgress>;
   responses: Set<AbortController>;
-  getStreamRuntime: () => Promise<ProjectStreamRuntime>;
+  streamRuntime: ProjectStreamRuntime;
   setDeveloperRestricted?: (turnID: string, check: () => boolean) => void;
   isClosed: () => boolean;
   onDispatchStarted: (turnID: string) => void;

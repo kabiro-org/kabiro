@@ -49,7 +49,6 @@ type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type MonitorState = {
   inactiveObservations: number;
   lastObservedAt: number;
-  settled: boolean;
   needsSkillInspect: boolean;
   lastSkillSignature: string;
 };
@@ -133,7 +132,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
 
   async function settleSucceededTurn(ctx: MonitorContext, session: AgentRow) {
     if (activity.isClosed()) return;
-    const { changeID, turnID, state, signal } = ctx;
+    const { changeID, turnID, signal } = ctx;
     const activeInboxID = session.activeInboxID;
     await usageJournal.settle(turnID, "completed");
     const reviewTurn = await turns.get(turnID);
@@ -204,7 +203,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
         throw new CommandError("conflict", "Build outcome no longer owns its current authority");
       }
     }
-    state.settled = true;
     activity.notifyActivity(changeID);
     if (session.sessionID && session.runtimeAttemptID) {
       activity.run(
@@ -277,7 +275,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
             workingWhere(ctx.changeID, ctx.turnID, activeInboxID),
           ),
         );
-        ctx.state.settled = true;
         return "return";
       }
       if (outcome.state === "succeeded") {
@@ -396,7 +393,6 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       const state: MonitorState = {
         inactiveObservations: 0,
         lastObservedAt: performance.now(),
-        settled: false,
         needsSkillInspect: false,
         lastSkillSignature: "",
       };

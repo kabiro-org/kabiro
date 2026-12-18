@@ -33,7 +33,6 @@ import {
   researchQuery,
   type researchSource,
 } from "./research-service";
-import type { ProjectStreamRuntime } from "./response-stream";
 import {
   isStructuredOutputFailure,
   ProjectAgentOutputError,
@@ -104,8 +103,6 @@ export function observeProjectUsage(steps: readonly { usage: unknown }[]): TurnU
 }
 
 type ProjectResponseInput = {
-  runId?: string;
-  streamRuntime?: ProjectStreamRuntime;
   orchestratorMode?: boolean;
   attachmentContext?: string;
   attachmentRead?: (call: z.infer<typeof attachmentToolCallInput>) => Promise<BuildBrowserResult>;
@@ -148,7 +145,7 @@ type ProjectResponseInput = {
   usageObserved?: (usage: TurnUsage) => void;
   usageSink?: ModelUsageSink;
   progress?: (value: ProjectAgentProgress) => void;
-  answerText?: (text: string) => Promise<void>;
+  answerText?: (text: string) => void | Promise<void>;
 };
 
 type BoundedLookup = <T>(key: string, load: () => Promise<T>) => Promise<T>;

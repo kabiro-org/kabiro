@@ -11,7 +11,6 @@ import type {
   ConversationView,
   conversationObserveInput,
   conversationReadInput,
-  conversationStopInput,
 } from "./contracts";
 import type { createProjectAgentController } from "./controller";
 import { projectResponseStream } from "./response-stream";
@@ -157,7 +156,7 @@ export function createConversationService(options: {
     stop: async (
       userID: string,
       projectID: string,
-      input: z.output<typeof conversationStopInput>,
+      input: z.output<typeof conversationObserveInput>,
     ) =>
       required(
         await controller.stop(

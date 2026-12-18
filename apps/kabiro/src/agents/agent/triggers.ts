@@ -6,7 +6,6 @@ import { deterministicUuidV5 } from "../turn-authority/api";
 import type { Database } from "./controller-types";
 
 export const ORCHESTRATOR_FORGE_EVENTS = [
-  "push",
   "pull_request",
   "pull_request_comment",
   "pull_request_review_approved",
@@ -82,7 +81,6 @@ export function createOrchestratorTriggerRouter(deps: {
           ticketId: change.ticketId,
           state: change.state,
           createdBy: change.createdBy,
-          title: ticket.title,
         })
         .from(change)
         .innerJoin(ticket, eq(ticket.id, change.ticketId))

@@ -208,9 +208,6 @@ export function ConversationQuestionCard(props: {
         answer: { selectedOptionIds: string[]; customText: string },
       ) => void)
     | undefined;
-  onRequestCustomReply?:
-    | ((question: InterviewQuestion, selectedOptionIds: string[]) => void)
-    | undefined;
   onResume(): void;
   onCitation(citation: ConversationEntry["citations"][number]): void;
 }) {

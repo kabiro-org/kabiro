@@ -47,14 +47,13 @@ export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult
 type BrowserEndpointController = Pick<
   ReturnType<typeof createBuildBrowserController>,
   "authorizeRuntime" | "call"
-> &
-  Partial<Pick<ReturnType<typeof createBuildBrowserController>, "finishRecording">> & {
-    callDesktop?: (
-      session: Parameters<ReturnType<typeof createBuildBrowserController>["call"]>[0],
-      call: DesktopCall,
-      signal?: AbortSignal,
-    ) => Promise<BuildBrowserResult>;
-  };
+> & {
+  callDesktop?: (
+    session: Parameters<ReturnType<typeof createBuildBrowserController>["call"]>[0],
+    call: DesktopCall,
+    signal?: AbortSignal,
+  ) => Promise<BuildBrowserResult>;
+};
 
 type BrowserEndpointAuth = NonNullable<
   Awaited<ReturnType<BrowserEndpointController["authorizeRuntime"]>>

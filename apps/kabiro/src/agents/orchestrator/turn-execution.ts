@@ -86,11 +86,13 @@ export function resolveResponseLocale(
   if (command.locale) return command.locale;
   const fromReq = responseLocaleInput.safeParse(request?.payload["locale"]);
   if (fromReq.success) return fromReq.data;
-  const latest = history.findLast(
-    (e) => e.actor === "user" && responseLocaleInput.safeParse(e.payload["locale"]).success,
-  );
-  const parsed = responseLocaleInput.safeParse(latest?.payload["locale"]);
-  return parsed.success ? parsed.data : undefined;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i];
+    if (entry?.actor !== "user") continue;
+    const parsed = responseLocaleInput.safeParse(entry.payload["locale"]);
+    if (parsed.success) return parsed.data;
+  }
+  return undefined;
 }
 
 async function tryAdvanceInterviewRound(
@@ -288,27 +290,23 @@ export async function executeProjectTurn(
     const streamable =
       command.kind === "project-message" && command.intent !== "requirements-interview";
     try {
-      const [assembled, streamRuntime] = await Promise.all([
-        assembleTurnTools(
-          deps,
-          owner,
-          command,
-          abort.signal,
-          authorizeExecution,
-          state,
-          prepared.technicalPlanning,
-          prepared.canDevelop,
-        ),
-        streamable ? deps.getStreamRuntime() : Promise.resolve(undefined),
-      ]);
+      const assembled = await assembleTurnTools(
+        deps,
+        owner,
+        command,
+        abort.signal,
+        authorizeExecution,
+        state,
+        prepared.technicalPlanning,
+        prepared.canDevelop,
+      );
+      const streamRuntime = streamable ? deps.streamRuntime : undefined;
       const responseLocale = resolveResponseLocale(command, prepared.request, prepared.history);
-      const streamOpts = streamable && streamRuntime ? { runId: owner.id, streamRuntime } : {};
       const answerOpts =
         observer && streamable
-          ? { answerText: async (text: string) => observer.answerText(owner.id, text) }
+          ? { answerText: (text: string) => observer.answerText(owner.id, text) }
           : {};
       return await generateProjectResponse({
-        ...streamOpts,
         ...answerOpts,
         kabiroTools: assembled.kabiroTools,
         attachmentContext: assembled.attachmentContext,
@@ -335,7 +333,7 @@ export async function executeProjectTurn(
         progress: (val) => {
           progress.set(owner.id, val);
           observer?.progress?.(owner.id, val);
-          streamRuntime?.publishProgress(owner.id, val).catch(() => {});
+          streamRuntime?.publishProgress(owner.id, val);
         },
         usageSink: recordedModelUsage(database, {
           id: `turn:${owner.id}`,

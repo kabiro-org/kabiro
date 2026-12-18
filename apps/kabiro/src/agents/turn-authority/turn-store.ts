@@ -184,7 +184,6 @@ export function createAgentTurnAuthority(database: Database) {
       const [row] = await database.db.select().from(agentTurn).where(eq(agentTurn.id, id));
       return row ? toTurnRecord(row) : null;
     },
-    validateExecutionIn: checkTurnExecutionIn,
     validateExecution: (id: string, forward?: (tx: DbExecutor) => Promise<void>) =>
       database.db.transaction((tx) => checkTurnExecutionIn(tx, id, forward)),
   };
@@ -391,7 +390,7 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
       return row ? toTurnRecord(row) : null;
     },
 
-    observeCommit: (id: string, persist: (tx: DbExecutor, current: boolean) => Promise<void>) =>
+    observeCommit: (id: string, persist: (tx: DbExecutor) => Promise<void>) =>
       database.db.transaction(async (tx) => {
         const [row] = await tx
           .select({ id: agentTurn.id })
@@ -404,7 +403,7 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
             ),
           );
         if (!row) return false;
-        await persist(tx, true);
+        await persist(tx);
         return true;
       }),
 

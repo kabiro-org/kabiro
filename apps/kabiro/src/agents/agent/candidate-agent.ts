@@ -99,14 +99,13 @@ export function createAgentCandidates(
           password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
         },
       );
-      await turns.observeCommit(row.id, async (tx, current) => {
+      await turns.observeCommit(row.id, async (tx) => {
         await tx
           .update(agentTurn)
           .set({
             meta: query`${agentTurn.meta} || jsonb_build_object('committedSha', ${commitSHA}::text, 'committedAt', now()::text)`,
           })
           .where(eq(agentTurn.id, row.id));
-        if (!current) return;
         const [committed] = await tx
           .update(change)
           .set({

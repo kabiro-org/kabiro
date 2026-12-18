@@ -16,7 +16,6 @@ import { AssistantComposer } from "./assistant-composer";
 import { AssistantThread } from "./assistant-thread";
 import {
   desktopSpaceLabel,
-  type InterviewReplyTarget,
   isRunningProjectChange,
   useDesktopWorkspace,
 } from "./desktop-space-state";
@@ -610,16 +609,12 @@ export function AssistantPanel(props: {
   onHeaderContextMenu?: (event: MouseEvent) => void;
 }) {
   const desktop = useDesktopWorkspace();
-  const { signals, permissions, windowState, conversationSelection } = desktop.core;
+  const { signals, permissions, windowState } = desktop.core;
   const { presentation, derived } = desktop;
-  const { composerRequests, spaceActions } = desktop.commands;
+  const { spaceActions } = desktop.commands;
 
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [sidebarOpen, setSidebarOpen] = createSignal(true);
-  const [replyTarget, setReplyTarget] = createSignal<InterviewReplyTarget | undefined>((prev) => {
-    conversationSelection.key();
-    return presentation.pendingInterview() ? prev : undefined;
-  });
   const threadTicketID = () => signals.assistantTicketID();
   const codingSpace = () => {
     const cur = signals.chatTarget();
@@ -734,17 +729,7 @@ export function AssistantPanel(props: {
               !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"
             }`}
           >
-            <Show
-              when={showPersonalCoding()}
-              fallback={
-                <AssistantThread
-                  onRequestCustomReply={(next) => {
-                    setReplyTarget(next);
-                    composerRequests.requestComposer({ focus: true });
-                  }}
-                />
-              }
-            >
+            <Show when={showPersonalCoding()} fallback={<AssistantThread />}>
               <PersonalCodingThread controller={coding} />
             </Show>
             <AssistantComposer
@@ -752,8 +737,6 @@ export function AssistantPanel(props: {
               showExpandedSidebar={showExpandedSidebar()}
               runningCodingSessions={allRunningCodingSessions()}
               onOpenCodingSession={codingSessions.onSelectSession}
-              replyTarget={replyTarget()}
-              onClearReplyTarget={() => setReplyTarget(undefined)}
             />
           </div>
         </div>

@@ -122,9 +122,6 @@ export async function persistProjectOutput(
       "The conversation authority changed before the Agent response",
     );
   }
-  if (output.kind === "requirement" && current.mode !== "plan") {
-    throw new Error("Requirement proposals need Plan mode");
-  }
 
   const appendAgentEntry = (
     kind: "agent-message" | "question" | "requirement",
@@ -145,7 +142,7 @@ export async function persistProjectOutput(
     });
 
   if (output.kind === "technical-design") {
-    if (!technical || !command.ticketId || current.mode !== "plan") {
+    if (!technical || !command.ticketId) {
       throw new Error("Technical designs require an admitted Technical Planning task.");
     }
     await saveTechnicalDesignIn(db, {
@@ -180,7 +177,6 @@ export async function persistProjectOutput(
   const visibility = developerOnly ? { visibility: "developer" } : {};
 
   if (output.kind === "epic") {
-    if (current.mode !== "plan") throw new Error("Epic proposals require planning authority");
     await appendAgentEntry("requirement", output.message, {
       epicProposal: output.proposal,
       base: input?.payload["ticketContext"] ?? null,

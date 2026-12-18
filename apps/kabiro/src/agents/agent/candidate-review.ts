@@ -335,7 +335,6 @@ export function createCandidateReviewController(
       const decodedEvidence = Array.isArray(current.evidence)
         ? (current.evidence as ReviewRowArray)
         : [];
-      if (!current.result) validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
       await savePrimaryReportIn(sql, current, decodedEvidence, result, uiRequired);
     });
   }

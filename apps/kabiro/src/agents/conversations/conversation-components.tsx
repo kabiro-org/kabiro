@@ -253,9 +253,6 @@ export function ConversationEntryCard(props: {
         answer: { selectedOptionIds: string[]; customText: string },
       ) => void)
     | undefined;
-  onRequestCustomReply?:
-    | ((question: InterviewQuestion, selectedOptionIds: string[]) => void)
-    | undefined;
   onResume(): void;
   requirementVisible: boolean;
   createdTicketId?: string | undefined;
@@ -287,7 +284,6 @@ export function ConversationEntryCard(props: {
             answerStorageKey={props.answerStorageKey}
             onAnswer={props.onAnswer}
             onQuickAnswer={props.onQuickAnswer}
-            onRequestCustomReply={props.onRequestCustomReply}
             onResume={props.onResume}
             onCitation={props.onCitation}
           />

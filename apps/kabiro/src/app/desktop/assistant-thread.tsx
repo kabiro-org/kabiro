@@ -19,7 +19,6 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
 import {
-  interviewReplyLabel,
   nextReviewTicketID,
   resolveWorkerBroadcastState,
   type WorkerBroadcastGate,
@@ -28,7 +27,6 @@ import { buildTicketIndex, type TicketIndex } from "./board-projection";
 import { ChatEmptyState, ChatScrollViewport, ChatWorkingBubble } from "./chat-primitives";
 import {
   type DesktopContext,
-  type InterviewReplyTarget,
   isRunningProjectChange,
   resolveTimelineItemChapter,
   type TicketNarrativeStage,
@@ -360,9 +358,7 @@ function buildChapteredTimelineItems(
   });
 }
 
-export function AssistantThread(props: {
-  onRequestCustomReply?: (target: InterviewReplyTarget) => void;
-}) {
+export function AssistantThread() {
   const desktop = useDesktopWorkspace();
   const { bootstrap, core, agentState, presentation, controllers, commands } = desktop;
   const { signals, permissions, board, windowState, conversationState } = core;
@@ -562,18 +558,6 @@ export function AssistantThread(props: {
                               }
                               onQuickAnswer={(q, a) =>
                                 void conversationCommands.submitInterviewAnswer(entry().id, q, a)
-                              }
-                              onRequestCustomReply={
-                                props.onRequestCustomReply
-                                  ? (question, selectedOptionIds) => {
-                                      props.onRequestCustomReply?.({
-                                        entryID: entry().id,
-                                        question,
-                                        selectedOptionIds,
-                                        label: interviewReplyLabel(signals.assistantTicketID()),
-                                      });
-                                    }
-                                  : undefined
                               }
                               createdTicketId={createdTicketId()}
                               onReviewRequirements={() => reviewRequirements(desktop, entry())}

@@ -148,7 +148,7 @@ export function createProjectAgentController(
     usage,
     progress,
     responses,
-    getStreamRuntime: () => Promise.resolve(streamRuntime),
+    streamRuntime,
     setDeveloperRestricted: (turnID: string, check: () => boolean) => {
       const active = activeTurns.get(turnID);
       if (active) active.isDeveloperRestricted = check;
@@ -363,13 +363,13 @@ export function createProjectAgentController(
     await authorizeObserver();
     const currentProgress = progress.get(turnID);
     if (currentProgress) observer.progress?.(turnID, currentProgress);
-    const unsubscribeProgress = await streamRuntime.subscribeProgress(turnID, (value) => {
+    const unsubscribeProgress = streamRuntime.subscribeProgress(turnID, (value) => {
       if (!signal.aborted) observer.progress?.(turnID, value);
     });
     try {
       await waitForTurn(active.done, signal);
     } finally {
-      await unsubscribeProgress();
+      unsubscribeProgress();
     }
     return !signal.aborted;
   }
@@ -380,7 +380,7 @@ export function createProjectAgentController(
       for (const response of responses) response.abort();
       closing ??= (async () => {
         while (pending.size) await Promise.allSettled([...pending]);
-        await streamRuntime.shutdown();
+        streamRuntime.shutdown();
       })();
       return closing;
     },

@@ -269,17 +269,15 @@ async function dispatchConversationForm(input: {
   form: HTMLFormElement;
   desktop: DesktopContext;
   reply: InterviewReplyTarget | undefined;
-  onClearReply?: (() => void) | undefined;
   enqueue: (item: StoredQueuedItem) => void;
 }) {
-  const { event, form, desktop, reply, onClearReply, enqueue } = input;
+  const { event, form, desktop, reply, enqueue } = input;
   const { studio, assistantPending } = desktop.core;
   const field = form.querySelector<HTMLTextAreaElement>('textarea[name="message"]');
   const text = field ? readAttachmentContent(field).trim() : "";
   if (reply) {
     event.preventDefault();
     if (!text && !reply.selectedOptionIds.length) return;
-    onClearReply?.();
     form.reset();
     await desktop.commands.conversationCommands.submitInterviewAnswer(
       reply.entryID,
@@ -343,11 +341,7 @@ function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean 
   );
 }
 
-function OrchestratorComposerBody(props: {
-  desktop: DesktopContext;
-  replyTarget?: InterviewReplyTarget | undefined;
-  onClearReplyTarget?: (() => void) | undefined;
-}) {
+function OrchestratorComposerBody(props: { desktop: DesktopContext }) {
   const {
     signals,
     board,
@@ -377,7 +371,6 @@ function OrchestratorComposerBody(props: {
   );
 
   const activeReplyTarget = createMemo<InterviewReplyTarget | undefined>(() => {
-    if (props.replyTarget) return props.replyTarget;
     const entry = presentation.pendingInterview()
       ? presentation.currentInterviewQuestion()
       : undefined;
@@ -491,28 +484,7 @@ function OrchestratorComposerBody(props: {
         </div>
       }
     >
-      <Show when={props.replyTarget}>
-        {(target) => (
-          <ContextStrip
-            class="is-reply rounded-xs border border-line-accent/55 bg-river-soft/45 text-river-deep"
-            trailing={
-              <Show when={props.onClearReplyTarget}>
-                <button
-                  type="button"
-                  class="chat-composer-context-action inline-grid place-items-center size-5 min-w-5 min-h-5 p-0 border-0 rounded-full bg-transparent text-inherit cursor-pointer [&_svg]:size-3"
-                  aria-label={t("desktop.cancelCustomAnswerAria")}
-                  onClick={() => props.onClearReplyTarget?.()}
-                >
-                  <Icon name="close" />
-                </button>
-              </Show>
-            }
-          >
-            {target().label}
-          </ContextStrip>
-        )}
-      </Show>
-      <Show when={!props.replyTarget ? visibleStageContext() : undefined}>
+      <Show when={visibleStageContext()}>
         {(row) => (
           <ContextStrip
             class="is-viewing bg-[color-mix(in_srgb,var(--material-window)_48%,transparent)] text-ink-muted"
@@ -589,7 +561,6 @@ function OrchestratorComposerBody(props: {
                 form,
                 desktop: props.desktop,
                 reply: activeReplyTarget(),
-                onClearReply: props.onClearReplyTarget,
                 enqueue: outbox.enqueue,
               });
           }}
@@ -676,15 +647,11 @@ export function AssistantComposer(props: {
   onOpenCodingSession?:
     | ((space: PersonalCodingSessionSummary["space"], sessionId: string) => void)
     | undefined;
-  replyTarget?: InterviewReplyTarget | undefined;
-  onClearReplyTarget?: () => void;
 }) {
   const desktop = useDesktopWorkspace();
   const { signals, board } = desktop.core;
   const { spaceActions } = desktop.commands;
-  const hasInterview = () =>
-    !props.codingController &&
-    (Boolean(props.replyTarget) || desktop.presentation.pendingInterview());
+  const hasInterview = () => !props.codingController && desktop.presentation.pendingInterview();
 
   return (
     <ComposerShell
@@ -694,16 +661,7 @@ export function AssistantComposer(props: {
           : `${AGENT_INPUT_SHELL_EXTRA_CLASS} ${hasInterview() ? "interview-active min-h-0 p-0" : "p-0"}`
       }
     >
-      <Show
-        when={props.codingController}
-        fallback={
-          <OrchestratorComposerBody
-            desktop={desktop}
-            replyTarget={props.replyTarget}
-            onClearReplyTarget={props.onClearReplyTarget}
-          />
-        }
-      >
+      <Show when={props.codingController} fallback={<OrchestratorComposerBody desktop={desktop} />}>
         {(c) => <PersonalCodingComposerBody desktop={desktop} c={c()} />}
       </Show>
       <RunningTasksFooter

@@ -38,10 +38,8 @@ export function createConversationSelection(
   };
   const selected = () => selections()[scope()];
   const key = () => `assistant:${scope()}:${selected() ?? "original"}`;
-  const [readyKey, setReadyKeySignal] = createSignal<string>();
   const [readyKeys, setReadyKeys] = createSignal<ReadonlySet<string>>(new Set());
   function setReadyKey(next: string | undefined) {
-    setReadyKeySignal(next);
     if (!next) return;
     setReadyKeys((previous) => {
       if (previous.has(next)) return previous;
@@ -55,7 +53,6 @@ export function createConversationSelection(
     scope,
     selected,
     key,
-    readyKey,
     setReadyKey,
     isReady,
     setSelections,

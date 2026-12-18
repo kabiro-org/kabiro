@@ -32,7 +32,6 @@ import {
 import {
   conversationObserveInput,
   conversationReadInput,
-  conversationStopInput,
 } from "../../agents/orchestrator/contracts";
 import { idArg, noArgs, writeMiddleware, zodArgs } from "./context";
 
@@ -130,7 +129,7 @@ export const observeConversationTurn = createServerFn({
 
 export const stopConversationTurn = createServerFn({ method: "POST", strict: { output: false } })
   .middleware([writeMiddleware])
-  .validator(zodArgs(z.uuid(), conversationStopInput))
+  .validator(zodArgs(z.uuid(), conversationObserveInput))
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
     kabiro.conversations.stop(kabiro.actorID, projectID, input),
   );

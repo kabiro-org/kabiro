@@ -323,9 +323,8 @@ describe("generateProjectResponse direct AI SDK loop", () => {
     const srv = serve(() => sseChat("owned-stream", answerPayload("Streamed hello.")));
     const direct: string[] = [];
     const out = await callAgent(srv.url, {
-      runId: crypto.randomUUID(),
       modelId: "owned-stream",
-      answerText: async (t) => {
+      answerText: (t) => {
         direct.push(t);
       },
     });
@@ -333,15 +332,15 @@ describe("generateProjectResponse direct AI SDK loop", () => {
     expect(direct).toEqual(["Streamed hello."]);
   });
 
-  test("stream runtime fans out progress events across subscribers", async () => {
+  test("stream runtime fans out progress events across subscribers", () => {
     const rt = createProjectStreamRuntime();
-    cleanups.push(() => rt.shutdown());
+    cleanups.push(async () => rt.shutdown());
     const runId = crypto.randomUUID();
     const received: { phase: string; completedLookups: number }[] = [];
-    const unsub = await rt.subscribeProgress(runId, (v) => received.push(v));
-    cleanups.push(unsub);
-    await rt.publishProgress(runId, { phase: "searching", completedLookups: 0 });
-    await rt.publishProgress(runId, { phase: "reading", completedLookups: 3 });
+    const unsub = rt.subscribeProgress(runId, (v) => received.push(v));
+    cleanups.push(async () => unsub());
+    rt.publishProgress(runId, { phase: "searching", completedLookups: 0 });
+    rt.publishProgress(runId, { phase: "reading", completedLookups: 3 });
     expect(received).toEqual([
       { phase: "searching", completedLookups: 0 },
       { phase: "reading", completedLookups: 3 },

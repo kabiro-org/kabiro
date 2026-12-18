@@ -21,7 +21,7 @@ const inputClarification = monitoringDiagnosis.extend({
   explanation: z.string().trim().min(1).max(16_000),
 });
 export type InputClarification = z.infer<typeof inputClarification>;
-export const inputSkillAssignment = z.object({
+const inputSkillAssignment = z.object({
   revisionIds: z.array(z.uuid()),
   requiredRevisionIds: z.array(z.uuid()),
   projectContext: z.unknown(),

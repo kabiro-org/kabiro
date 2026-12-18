@@ -78,18 +78,15 @@ export function splitInlineCode(text: string): Array<{ code: boolean; text: stri
 }
 
 export function interviewOptions(question: InterviewQuestion) {
-  if (question.type === "free-text")
-    return { options: [], customOptionIds: [], customDescription: "" };
-  const custom = question.allowCustom
-    ? question.options.filter((o) =>
-        ["something else", "other"].includes(o.label.trim().toLowerCase()),
-      )
+  if (question.type === "free-text") return { options: [], customOptionIds: [] };
+  const customOptionIds = question.allowCustom
+    ? question.options
+        .filter((o) => ["something else", "other"].includes(o.label.trim().toLowerCase()))
+        .map((o) => o.id)
     : [];
-  const customOptionIds = custom.map((o) => o.id);
   return {
     options: question.options.filter((o) => !customOptionIds.includes(o.id)),
     customOptionIds,
-    customDescription: custom.find((o) => o.description)?.description ?? "",
   };
 }
 
