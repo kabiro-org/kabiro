@@ -41,7 +41,7 @@ export type InvalidationEvent =
 
 type DrizzleExecutor = Pick<DbExecutor, "select" | "execute">;
 
-export type InvalidationTarget = DrizzleExecutor;
+type InvalidationTarget = DrizzleExecutor;
 
 const ev = (
   projectId: string,

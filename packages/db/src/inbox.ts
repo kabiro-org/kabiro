@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { inboxItem } from "#db/schema";
 
-export type InboxItemWrite = {
+type InboxItemWrite = {
   userIds: readonly string[];
   itemKey: string;
   kind: string;

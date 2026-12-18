@@ -21,7 +21,7 @@ import { project } from "./projects";
 import { developmentWorkspace } from "./workspace";
 
 type IsolatedRuntimeKind = "staging" | "verification" | "publication";
-export type RuntimeAttemptState = "starting" | "ready" | "paused" | "stopped" | "failed";
+type RuntimeAttemptState = "starting" | "ready" | "paused" | "stopped" | "failed";
 type RuntimeComputeWaitReason = "compute-capacity" | "accounting-incomplete";
 
 export type RuntimeActorObservation = {

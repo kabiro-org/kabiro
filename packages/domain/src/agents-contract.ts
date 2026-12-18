@@ -1,11 +1,19 @@
 import { z } from "zod";
-import { commandArgv, nonEmpty, parseJsonContract, trimmed, trimmedOpt } from "./schema-primitives";
+import {
+  APP_ID_RE,
+  commandArgv,
+  nonEmpty,
+  parseJsonContract,
+  SAFE_ENV_VAR_RE,
+  trimmed,
+  trimmedOpt,
+} from "./schema-primitives";
 
 const RESERVED_TOP = new Set([".git", ".forgejo"]);
 const CONTROL_TOP = new Set([".git", ".forgejo", ".kabiro"]);
 const SAFE_SEGMENT = /^[a-zA-Z0-9._-]+$/;
 const SAFE_AGENT_ID = /^[a-z][a-z0-9_-]{0,59}$/;
-const SAFE_ENV_VAR = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SAFE_ENV_VAR = SAFE_ENV_VAR_RE;
 const FORBIDDEN_AUTH_HEADERS = new Set([
   "host",
   "cookie",
@@ -54,9 +62,7 @@ const optionalEnvVar = (msg: string) =>
 
 const agentRuntimeAdapterSchema = z.strictObject({
   kind: z.literal("http"),
-  app: z
-    .string()
-    .regex(/^[a-z][a-z0-9-]{0,26}$/, "App id must match a declared .kabiro/system.json app"),
+  app: z.string().regex(APP_ID_RE, "App id must match a declared .kabiro/system.json app"),
   chatPath: httpPath,
   voiceWsPath: httpPath.optional(),
   authHeaderEnv: optionalEnvVar("authHeaderEnv must be UPPER_SNAKE_CASE"),

@@ -44,13 +44,6 @@ RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production 
   && rm -rf \
     node_modules/drizzle-kit \
     node_modules/.bun/drizzle-kit* \
-    node_modules/tsx \
-    node_modules/.bun/tsx* \
-    node_modules/@esbuild \
-    node_modules/esbuild \
-    node_modules/@esbuild-kit \
-    node_modules/.bun/@esbuild* \
-    node_modules/.bun/esbuild* \
     node_modules/vite \
     node_modules/.bun/vite* \
     node_modules/rolldown \
@@ -59,10 +52,6 @@ RUN --mount=type=cache,target=/root/.bun/install/cache bun install --production 
     node_modules/.bun/@rolldown* \
     node_modules/lightningcss* \
     node_modules/.bun/lightningcss* \
-    node_modules/oxfmt \
-    node_modules/@oxfmt \
-    node_modules/.bun/oxfmt* \
-    node_modules/.bun/@oxfmt* \
     node_modules/prettier \
     node_modules/.bun/prettier* \
     node_modules/bun-types \
@@ -101,7 +90,7 @@ COPY templates ./templates
 # COPY retains checkout modes. Keep public code readable to the non-root
 # runtime even with umask 077, without making code writable or touching state.
 RUN find apps/kabiro/src packages scripts/kubernetes -type f \( -name '*.test.ts' -o -name '*.spec.ts' \) -delete \
-  && rm packages/db/src/generate.ts \
+  && rm packages/db/src/generate.ts packages/db/src/new-migration.ts \
   && rm -r packages/db/native \
   && chmod -R u=rwX,go=rX apps packages scripts templates deploy package.json upstream.json LICENSE
 ENV NODE_ENV=production

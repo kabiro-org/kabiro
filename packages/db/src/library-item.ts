@@ -9,8 +9,8 @@ import {
   type SkillScope,
 } from "#domain/skills-and-mcp";
 
-export type LibraryKind = "skill" | "mcp";
-export type SkillRow = typeof skill.$inferSelect;
+type LibraryKind = "skill" | "mcp";
+type SkillRow = typeof skill.$inferSelect;
 export type MCPServerRow = typeof mcpServer.$inferSelect;
 export type LibraryItemFailure = (
   code: "not-found" | "conflict" | "forbidden",

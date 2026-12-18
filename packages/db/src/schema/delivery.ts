@@ -19,8 +19,7 @@ import { project } from "./projects";
 import { runtimeAttempt } from "./runtime";
 import { ticket, ticketRevision } from "./tickets";
 
-export type ChangeAgentState =
-  "starting" | "working" | "waiting" | "stopped" | "failed" | "committed";
+type ChangeAgentState = "starting" | "working" | "waiting" | "stopped" | "failed" | "committed";
 
 type ChangeState =
   "starting" | "active" | "cancelling" | "cancelled" | "failed" | "delivering" | "delivered";

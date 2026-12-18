@@ -25,6 +25,9 @@ export const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
 export const gitCommitSha = z.string().regex(/^[0-9a-f]{40}$|^[0-9a-f]{64}$/);
 export const isoTimestamp = z.iso.datetime();
 
+export const SAFE_ENV_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+export const APP_ID_RE = /^[a-z][a-z0-9-]{0,26}$/;
+
 export const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 export const UUID_RE = new RegExp(`^${UUID_PATTERN}$`, "i");
 

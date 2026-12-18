@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-export type MigrationFile = { version: number; name: string };
+type MigrationFile = { version: number; name: string };
 
 export const migrationDirectory = resolve(import.meta.dir, "../migrations");
 

@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { commandArgv, nonEmpty, parseJsonContract, trimmed } from "./schema-primitives";
+import { APP_ID_RE, commandArgv, nonEmpty, parseJsonContract, trimmed } from "./schema-primitives";
 
 const appID = z
   .string()
-  .regex(/^[a-z][a-z0-9-]{0,26}$/)
+  .regex(APP_ID_RE)
   .refine((v) => !["agent", "ide", "terminal", "verification"].includes(v), {
     message: "App id is reserved by Kabiro",
   });

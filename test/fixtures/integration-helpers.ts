@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type postgres from "postgres";
-import type { TicketState } from "#db/schema";
 import type { DesktopBackgroundKey } from "#domain/interface";
+import type { TicketState } from "#domain/ticket";
 import type { createAttachmentStore } from "../../apps/kabiro/src/planning/attachments/store";
 import type {
   createReadInvalidationHub,

@@ -1,5 +1,12 @@
 import { z } from "zod";
-import { nonEmpty, nonNegInt, sha1Hex, trimmed, trimmedOpt } from "./schema-primitives";
+import {
+  nonEmpty,
+  nonNegInt,
+  SAFE_ENV_VAR_RE,
+  sha1Hex,
+  trimmed,
+  trimmedOpt,
+} from "./schema-primitives";
 
 export type ProjectRole = "product-contributor" | "developer";
 
@@ -33,7 +40,7 @@ const RESERVED_ENV_NAMES = new Set([
 ]);
 const variableName = z
   .string()
-  .regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)
+  .regex(SAFE_ENV_VAR_RE)
   .refine((n) => !/^(KABIRO_|KUBERNETES_|BAO_)/.test(n) && !RESERVED_ENV_NAMES.has(n), {
     message: "This variable is reserved for infrastructure",
   });

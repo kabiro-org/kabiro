@@ -48,7 +48,7 @@ type ProjectEnvironmentRecord = {
   updatedAt: string;
 };
 
-export type ProjectEnvironmentsMap = Partial<
+type ProjectEnvironmentsMap = Partial<
   Record<"development" | "main-preview", ProjectEnvironmentRecord>
 >;
 

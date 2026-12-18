@@ -1,6 +1,5 @@
 import * as auth from "./schema/auth";
 
-export type { TicketState } from "#domain/ticket";
 export * from "./schema/access";
 export * from "./schema/agents";
 export * from "./schema/attachments";

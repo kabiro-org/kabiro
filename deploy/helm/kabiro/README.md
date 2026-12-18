@@ -17,7 +17,7 @@ See [deploy/substrate/README.md](../../substrate/README.md#qualification-scope) 
 
 ## Security & Hardening
 
-- All workloads (including the built-in Traefik v3 `edge` proxy) run non-root with read-only root filesystems, dropped capabilities, no privilege escalation, and `RuntimeDefault` seccomp. Short `own-state`/`own-data`/`own-acme` init containers fix initial PVC ownership once on fresh claims.
+- All workloads (including the built-in Traefik v3 `edge` proxy) run non-root with read-only root filesystems, dropped capabilities, no privilege escalation, and `RuntimeDefault` seccomp. Short `own-data`/`own-acme` init containers fix initial PVC ownership once on fresh claims.
 - The built-in `edge` proxy runs strictly namespace-scoped using Traefik's File Provider — zero cluster-wide RBAC and zero CRDs.
 - `networkPolicy.enabled` (default `true`) applies default-deny ingress and allows only exact internal/edge flows (including automatic TCP SSH routing on port `2222`). Native Actors never receive Kabiro ServiceAccount, OpenBao root credentials, or a host Docker socket.
 - Kabiro's Router client certificate/key bundle (`/run/kabiro/substrate-control/credential-bundle.pem`) is mounted read-only into Kabiro Pod only and rotated automatically by kubelet.
@@ -97,7 +97,7 @@ mise exec -- bun run connect  # Loopback port-forwards for development=true loca
 
 ## Upgrades & Observability
 
-- **Stateless upgrades**: `deploy/kabiro` runs statelessly with `RollingUpdate` and a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 3`) so traffic drains cleanly without persistent-volume attach delays.
+- **Stateless upgrades**: `deploy/kabiro` runs statelessly with `Recreate` (so one active instance owns background sweeps without split-brain) and a `preStop` readiness drain (`rm -f /tmp/kabiro-ready.json && sleep 1`) without persistent-volume attach delays.
 - **Forward database migrations**: Fresh databases initialize from `packages/db/migrations/0001_baseline.sql`. Existing installations automatically apply sequential forward migrations (`0002_*.sql` ff.) transactionally under a PostgreSQL advisory lock with SHA-256 verification. Chart rollback is not a database rollback.
 - **Prometheus metrics**: Served on `GET /metrics` only on internal/cluster/loopback hosts (`404` on public Edge).
 

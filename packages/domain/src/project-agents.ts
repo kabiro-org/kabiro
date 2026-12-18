@@ -22,7 +22,7 @@ export type AgentVoiceSummary = {
   language?: string | undefined;
 };
 
-export type AgentCapabilitiesSummary = {
+type AgentCapabilitiesSummary = {
   tools: string[];
   toolsDeclared?: boolean | undefined;
   mcpServers: AgentMcpServerSummary[];
