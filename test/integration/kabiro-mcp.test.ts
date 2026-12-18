@@ -42,7 +42,7 @@ import {
 } from "../../apps/kabiro/src/platform/setup/configuration";
 import { ownedMCPAuthorization } from "../fixtures/auth-providers";
 import { buildModelID, fixture as changeFixture } from "../fixtures/change-agent-turns";
-import { envForgejoClient } from "../fixtures/forge";
+import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
   admitTestTurn,
   initGitRepo,
@@ -127,10 +127,12 @@ async function externalMcpFixture(kind: "personal" | "ticket" = "personal") {
     [] as Client[],
   ];
   let server: ReturnType<typeof Bun.serve> | undefined;
+  let localForge: ReturnType<typeof startLocalForgeGitServer> | undefined;
   const workspaceSources = createWorkspaceSourceController(f.database, f.hub);
   const dispose = async () => {
     for (const c of clients) await c.close();
     await server?.stop(true);
+    await localForge?.close();
     await workspaceSources.close();
     await f.dispose();
     await rm(dir, { recursive: true, force: true });
@@ -144,7 +146,8 @@ async function externalMcpFixture(kind: "personal" | "ticket" = "personal") {
         '{"version":1,"primaryApp":"web","apps":[{"id":"web","label":"Owned","command":["node","s.mjs"],"port":4300,"healthPath":"/"}]}',
       [nativeProjectTemplate.path]: nativeProjectTemplate.content,
     });
-    await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
+    localForge = startLocalForgeGitServer(repo);
+    await sql`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;
     const configuration: SubstrateInstallationConfiguration = {
       ...substrateInstallConfig(f, ca, "fresh-workspaces"),
       provisioner: { ...f.config.connection, tokenFile: "/unused/owner-token" },
@@ -166,7 +169,8 @@ async function externalMcpFixture(kind: "personal" | "ticket" = "personal") {
       configuration,
       call,
       provisionerCall: call,
-      forge: envForgejoClient(),
+      forge: localForge.forge,
+      forgeConfig: localForge.forgeConfig,
     });
     const principals = new Map<string, { userID: string; scopes: string[] }>();
     const handler = createExternalKabiroMCP({

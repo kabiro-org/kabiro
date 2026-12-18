@@ -19,7 +19,7 @@ import {
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createInternalProtocol } from "../../apps/kabiro/src/platform/server/protocols";
-import { readRepositoryFileAtRevision } from "../fixtures/file-git";
+import { readRepositoryFileAtRevision, startLocalForgeGitServer } from "../fixtures/file-git";
 import { withOwnedResource } from "../fixtures/integration-helpers";
 import {
   nativeAdapterTemplate,
@@ -124,8 +124,9 @@ async function runNativeAdapterProof(
   const connections: Array<{ role: string; id: string }> = [];
   const phases: unknown[] = [];
 
+  const localForge = startLocalForgeGitServer(resolve(live.repositoryDirectory));
   try {
-    await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
+    await sql`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;
     const labels = substrateActorSelector(secret, f.attemptID);
     const { template, projectTemplate } = nativeAdapterTemplate({
       secret,
@@ -171,6 +172,7 @@ async function runNativeAdapterProof(
     const internal = createInternalProtocol({
       database: f.database,
       kabiroOrigin,
+      forgeConfig: localForge.forgeConfig,
       runtimeEnvironmentByActorEndpoint,
     } as Parameters<typeof createInternalProtocol>[0]);
     server = Bun.serve<RuntimeSocketData>({
@@ -471,6 +473,7 @@ async function runNativeAdapterProof(
     expect([...roles].sort()).toEqual(["child", "parent"]);
   } finally {
     if (c && originalUID) await c.stop().catch(() => undefined);
+    await localForge.close();
     await server?.stop(true);
     await closeRelay?.();
     if (spaceCreated) {

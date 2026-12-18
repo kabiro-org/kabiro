@@ -12,19 +12,17 @@ import {
 import { createDeliveryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion";
 import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/retry";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import { readRepositoryFileAtRevision } from "../fixtures/file-git";
+import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
   authorizeRuntimeSourceIn,
   substrateStagingOwner,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
-import { envForgejoClient } from "../fixtures/forge";
 import {
   initGitRepo,
   seedDeveloper,
   seedUser,
   sha,
-  sha256,
   uid,
   withOwnedResource,
 } from "../fixtures/integration-helpers";
@@ -56,25 +54,13 @@ async function isolatedFixture() {
       ],
     }),
   });
-  const forge = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(request) {
-      const url = new URL(request.url);
-      const path = url.pathname.slice(
-        `/api/v1/repos/${process.env["KABIRO_FORGEJO_OWNER"]}/publication/contents/`.length,
-      );
-      const ref = url.searchParams.get("ref") ?? "";
-      const content = await readRepositoryFileAtRevision(`file://${repo}`, ref, path);
+  const localForge = startLocalForgeGitServer(repo, {
+    name: "publication",
+    onFileRead: (path, content) => {
       if (path === ".kabiro/system.json") parseSystemContract(content);
-      return Response.json({
-        content: Buffer.from(content).toString("base64"),
-        encoding: "base64",
-        sha: sha256(content),
-      });
     },
   });
-  await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
+  await sql`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;
   const config: SubstrateInstallationConfiguration = {
     ...substrateInstallConfig(f, ca, "owned-test"),
     provisioner: { ...f.config.connection, tokenFile: "/owned-provisioner" },
@@ -134,14 +120,16 @@ async function isolatedFixture() {
     config,
     revision,
     repo,
-    forgeURL: forge.url.origin,
+    repositoryURL: localForge.repositoryURL,
+    forgeURL: localForge.origin,
     creates: store.creates,
     controller: (provisioner = call, configuration = config) =>
       createRuntimeController(f.database, f.hub, "owned-native-secret", {
         configuration,
         call: editor,
         provisionerCall: provisioner,
-        forge: envForgejoClient(),
+        forge: localForge.forge,
+        forgeConfig: localForge.forgeConfig,
       }),
     lose: (m: string) => {
       lose = m;
@@ -178,7 +166,7 @@ async function isolatedFixture() {
       f.hub.processes = () => [{ name: "app", state: "running", output: "" }];
     },
     async dispose() {
-      await forge.stop(true);
+      await localForge.close();
       const attempts = await sql<
         { id: string }[]
       >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID} AND isolated_kind IN ('staging','publication')`;
@@ -334,7 +322,7 @@ test(
         await f.database.db.transaction((tx) =>
           authorizeRuntimeSourceIn(f.database, tx, attemptID),
         ),
-      ).toBe(`file://${owned.repo}`);
+      ).toBe(owned.repositoryURL);
       owned.config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
       owned.config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
       expect((await owned.controller().get(attemptID))?.native?.actorUID).toBe(

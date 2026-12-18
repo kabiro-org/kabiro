@@ -255,7 +255,7 @@ function checkProductTSAndRatchets(prodFiles: readonly FileEntry[], violations: 
         `distributed ownerToken/ownerExpiresAt lease machinery is forbidden in production code: ${file}`,
       );
     if (
-      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness|serveFileGitCgi|prepareRuntimeRepository)\b|git\s+http-backend/.test(
+      /\b(?:bindingIntent|createAgentCommandIds|ensureOpenCodeMessageBoundary|assertOpenCodeSessionMatches|authorizeBrowserLease|createStartupDispatchGate|settleWikiSetupReadiness|serveFileGitCgi|prepareRuntimeRepository|GIT_HTTP_EXPORT_ALL)\b|http-backend/.test(
         clean,
       )
     )

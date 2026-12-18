@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtimeConnectorTokens } from "#domain/runtime";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import { envForgejoClient } from "./forge";
+import { startLocalForgeGitServer } from "./file-git";
 import { initGitRepo } from "./integration-helpers";
 import { nativeProjectTemplate } from "./native-project";
 import {
@@ -58,8 +58,9 @@ export async function nativeRuntimeFixture(
     ca,
     "-----BEGIN CERTIFICATE-----\nowned-controller-ca\n-----END CERTIFICATE-----\n",
   );
+  const localForge = startLocalForgeGitServer(repository);
   await f.database
-    .client`UPDATE kabiro.project SET repository_url=${`file://${repository}`} WHERE id=${f.projectID}`;
+    .client`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;
   const configuration = {
     ...substrateInstallConfig(f, ca, "owned-test"),
     provisioner: { ...f.config.connection, tokenFile: "/owned/native-owner" },
@@ -91,7 +92,8 @@ export async function nativeRuntimeFixture(
         configuration: selected,
         call,
         provisionerCall: call,
-        forge: envForgejoClient(),
+        forge: localForge.forge,
+        forgeConfig: localForge.forgeConfig,
       }),
     loseNext(method: string) {
       lose = method;
@@ -104,6 +106,7 @@ export async function nativeRuntimeFixture(
         { id: string }[]
       >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID}`)
         f.hub.revoke(row.id);
+      await localForge.close();
       await f.dispose();
       await rm(directory, { recursive: true, force: true });
       if (previousSecret === undefined) delete process.env["KABIRO_AUTH_SECRET"];

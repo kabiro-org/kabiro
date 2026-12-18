@@ -86,7 +86,6 @@ type ChangeMeta = {
   sessionLastError?: string | null;
   sessionCreatedAt?: string | null;
   sessionStopId?: string | null;
-  sessionStopTurnId?: string | null;
   sessionNativeSessionConfirmedAt?: string | null;
   sessionImplementationSessionId?: string | null;
   sessionImplementationSessionConfirmedAt?: string | null;

@@ -18,6 +18,7 @@ import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/life
 import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/transport";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { signInCookie, uid, withMockHttpServer } from "../fixtures/integration-helpers";
+import { startLocalForgeGitServer } from "../fixtures/file-git";
 import { eventually } from "../fixtures/kabiro-process";
 import {
   configuredRuntimeProjectFiles,
@@ -113,6 +114,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     },
   );
 
+  let closeLocalForge: (() => Promise<void>) | undefined;
   try {
     await writeFile(cfgFile, JSON.stringify(installation), { mode: 0o600 });
     Object.assign(process.env, ownedRuntimeConfiguration, {
@@ -135,25 +137,6 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     });
     const addr = ingress.address();
     if (!addr || typeof addr === "string") throw new Error("Ingress address missing");
-
-    database = createDatabase();
-    const app = await createKabiroApplication();
-    servers = startKabiroTransport(app);
-    closeBackground = startKabiroLifecycle(app);
-    if (!live.directIngress)
-      closeRelay = await substrateTestTransport(
-        `${live.directory}/relay/connection.sock`,
-        addr.port,
-      );
-
-    const dev = await app.kabiroAuth.createManagedUser({
-      name: "Native Developer",
-      email: "native-developer@kabiro.local",
-      password: "owned-native-developer-password",
-    });
-    const userID = z.uuid().parse(dev?.id);
-    const workspaceID = personalWorkspaceIdentity(projectID, userID).workspaceID;
-    attemptID = runtimeIdentity(workspaceID, 1).attemptID;
 
     const repo = `${live.directory}/project-${projectID}`;
     await Bun.$`mkdir -p ${repo}/.kabiro`.quiet();
@@ -179,10 +162,31 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
       "import http from 'node:http';http.createServer((_,s)=>s.end('ok')).listen(4300,'127.0.0.1');\n",
     );
     await Bun.$`git -C ${repo} init -b main && git -C ${repo} add . && git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m init`.quiet();
+    const localForge = startLocalForgeGitServer(repo);
+    closeLocalForge = localForge.close;
+
+    database = createDatabase();
+    const app = await createKabiroApplication();
+    servers = startKabiroTransport(app);
+    closeBackground = startKabiroLifecycle(app);
+    if (!live.directIngress)
+      closeRelay = await substrateTestTransport(
+        `${live.directory}/relay/connection.sock`,
+        addr.port,
+      );
+
+    const dev = await app.kabiroAuth.createManagedUser({
+      name: "Native Developer",
+      email: "native-developer@kabiro.local",
+      password: "owned-native-developer-password",
+    });
+    const userID = z.uuid().parse(dev?.id);
+    const workspaceID = personalWorkspaceIdentity(projectID, userID).workspaceID;
+    attemptID = runtimeIdentity(workspaceID, 1).attemptID;
 
     await database.client.begin(async (tx) => {
       await tx`INSERT INTO kabiro.project(id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectID},${`native-${projectID}`},'Native',${`file://${repo}`},'main','.kabiro/actor-template.json',${userID})`;
+        VALUES(${projectID},${`native-${projectID}`},'Native',${localForge.repositoryURL},'main','.kabiro/actor-template.json',${userID})`;
       await tx`INSERT INTO kabiro.project_membership(project_id,user_id,role,updated_by) VALUES(${projectID},${userID},'developer',${userID})`;
     });
 
@@ -243,6 +247,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     expect(liveActor).toBeNull();
   } finally {
     await closeBackground?.();
+    await closeLocalForge?.();
     for (const s of servers) await s.stop(true);
     await new Promise<void>((r) => ingress.close(() => r()));
     await closeRelay?.();

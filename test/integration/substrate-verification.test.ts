@@ -351,13 +351,13 @@ test.each([
         let reconciliation: Promise<void> | undefined;
         let trashController: ReturnType<typeof createTicketTrashController> | undefined;
         try {
-          const other = await fixture(undefined, undefined, database);
           const native = owned.controller();
           const [coding, personal, staging] = [
             await native.startPersisted(owned.changeID, owned.userID),
             await native.start(owned.projectID, owned.userID),
             await native.ensureStaging(owned.projectID, owned.userID),
           ];
+          const other = await fixture(undefined, undefined, database);
           if (!coding || !personal || !staging)
             throw Error("Owned native cancellation controls missing");
           await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id IN (${coding.id},${personal.id},${staging.id})`;

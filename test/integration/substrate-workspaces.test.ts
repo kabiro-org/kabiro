@@ -14,6 +14,7 @@ import { baseTagName } from "../../apps/kabiro/src/coding/runtime/substrate-conf
 import { substrateBootstrapCA } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
+import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
   initGitRepo,
   seedDeveloper,
@@ -72,8 +73,9 @@ async function withRepoWorkspace<T>(
         const config = installConfig(f, ca);
         if (opts.resources) config.resources = opts.resources;
         const tracked: string[] = [];
+        const localForge = startLocalForgeGitServer(repo);
         try {
-          await sql`UPDATE kabiro.project SET repository_url=${`file://${repo}`} WHERE id=${f.projectID}`;
+          await sql`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;
           return await run({
             f,
             sql,
@@ -83,6 +85,7 @@ async function withRepoWorkspace<T>(
             },
           });
         } finally {
+          await localForge.close();
           for (const id of tracked) {
             f.hub.revoke(id);
           }
@@ -174,7 +177,7 @@ test("Workspace bootstrap carries registry CA, rejects private keys, and serves 
       ).toBe(401);
     },
   );
-});
+}, 60_000);
 
 test("Workspace start recovers lost Create replies idempotently without duplicating Substrate resources", () =>
   withRepoWorkspace(
@@ -247,7 +250,7 @@ test.each([
   60_000,
 );
 
-test.each(["staging-never-tags", "personal-seeds-base-tag", "fallback-NotFound"] as const)(
+test.each(["staging-seeds-base-tag", "personal-seeds-base-tag", "fallback-NotFound"] as const)(
   "Development env-versioned Project base tagging & SourceTag fallback (%s)",
   (scenario) =>
     withRepoWorkspace(
@@ -267,14 +270,14 @@ test.each(["staging-never-tags", "personal-seeds-base-tag", "fallback-NotFound"]
         markHubReady(f);
         if (scenario !== "fallback-NotFound") {
           const started =
-            scenario === "staging-never-tags"
+            scenario === "staging-seeds-base-tag"
               ? await runtime.ensureStaging(f.projectID, f.userID)
               : await runtime.start(f.projectID, f.userID);
           if (!started) throw new Error("Attempt missing");
           track(started.id);
           await runtime.status(started.id, "ready");
           expect([(await runtime.pause(started.id))?.state, store.creates.get("Tag") ?? 0]).toEqual(
-            ["paused", scenario === "personal-seeds-base-tag" ? 1 : 0],
+            ["paused", 1],
           );
           return;
         }
