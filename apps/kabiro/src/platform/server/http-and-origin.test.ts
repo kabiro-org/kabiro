@@ -1,10 +1,9 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { describe, expect, spyOn, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { DrizzleQueryError } from "drizzle-orm";
 import { z } from "zod";
+import { withEnvSync, withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { apiUpload, protocolRequest } from "../../shared/api-client";
 import {
@@ -221,17 +220,8 @@ describe("command-error", () => {
 });
 
 describe("failure-log", () => {
-  function withLogFormat(value: string | undefined, fn: () => void) {
-    const previous = process.env["KABIRO_LOG_FORMAT"];
-    if (value === undefined) delete process.env["KABIRO_LOG_FORMAT"];
-    else process.env["KABIRO_LOG_FORMAT"] = value;
-    try {
-      fn();
-    } finally {
-      if (previous === undefined) delete process.env["KABIRO_LOG_FORMAT"];
-      else process.env["KABIRO_LOG_FORMAT"] = previous;
-    }
-  }
+  const withLogFormat = (value: string | undefined, fn: () => void) =>
+    withEnvSync({ KABIRO_LOG_FORMAT: value }, fn);
 
   test("logFailure preserves causes/SQLSTATE while stripping credentials and sensitive headers", () => {
     const errorLog = spyOn(console, "error").mockImplementation(() => {});
@@ -542,21 +532,27 @@ describe("api-client", () => {
   test("apiUpload reports measured progress, preserves server errors, and requires explicit recovery on lost/malformed outcomes", async () => {
     const fixture = uploadFixture();
     const schema = z.object({ id: z.string() });
+    const startUpload = (opts: Partial<Parameters<typeof apiUpload>[2]> = {}) =>
+      apiUpload(schema, "/api/attachments/owned", {
+        body: new ArrayBuffer(0),
+        mediaType: "text/plain",
+        onProgress() {},
+        onTransferred() {},
+        ...opts,
+      });
     try {
       const progress: number[][] = [];
-      let transferred = false;
-      let settled = false;
+      let [transferred, settled] = [false, false];
       const body = new ArrayBuffer(4);
-      const promise = apiUpload(schema, "/api/attachments/owned", {
+      const promise = startUpload({
         body,
-        mediaType: "text/plain",
         onProgress: (loaded, total) => progress.push([loaded, total]),
         onTransferred: () => {
           transferred = true;
         },
-      }).then((value) => {
+      }).then((v) => {
         settled = true;
-        return value;
+        return v;
       });
       const req = fixtureValue(fixture.requests[0], "fixture.requests[0]");
       expect({ method: req.method, path: req.path, headers: req.headers, body: req.body }).toEqual({
@@ -570,17 +566,11 @@ describe("api-client", () => {
       expect(progress).toEqual([[2, 4]]);
       req.upload.onload?.();
       await Promise.resolve();
-      expect(transferred).toBe(true);
-      expect(settled).toBe(false);
+      expect([transferred, settled]).toEqual([true, false]);
       req.complete(200, { id: "owned" });
       await expect(promise).resolves.toEqual({ id: "owned" });
 
-      const conflict = apiUpload(schema, "/api/attachments/owned", {
-        body: new ArrayBuffer(0),
-        mediaType: "text/plain",
-        onProgress() {},
-        onTransferred() {},
-      });
+      const conflict = startUpload();
       fixtureValue(fixture.requests[1], "fixture.requests[1]").complete(409, {
         error: "Upload identity changed",
       });
@@ -590,12 +580,7 @@ describe("api-client", () => {
       });
 
       for (const outcome of ["network", "invalid"] as const) {
-        const reqPromise = apiUpload(schema, "/api/attachments/owned", {
-          body: new ArrayBuffer(0),
-          mediaType: "text/plain",
-          onProgress() {},
-          onTransferred() {},
-        });
+        const reqPromise = startUpload();
         const current = fixtureValue(fixture.requests.at(-1), "fixture.requests.at(-1)");
         if (outcome === "network") current.onerror?.();
         else current.complete(200, {});
@@ -613,9 +598,8 @@ describe("api-client", () => {
 });
 
 describe("static-assets and build-directory", () => {
-  test("built assets negotiate compression, ETags, artwork caching, and Start shell fallback without exposing private/missing paths", async () => {
-    const root = await mkdtemp(resolve(tmpdir(), "kabiro-static-"));
-    try {
+  test("built assets negotiate compression, ETags, artwork caching, and Start shell fallback without exposing private/missing paths", () =>
+    withTempDir("kabiro-static-", async (root) => {
       await Promise.all([mkdir(`${root}/assets`), mkdir(`${root}/.vite`), mkdir(`${root}/art`)]);
       const code = "console.log('owned asset');".repeat(100);
       const asset = "assets/app-fixture1.js";
@@ -701,10 +685,7 @@ describe("static-assets and build-directory", () => {
       expect((await get("projects/owned", undefined, "POST")).status).toBe(405);
       expect((await get("projects/owned")).status).toBe(404);
       expect((await get("", undefined, "HEAD")).body).toBeNull();
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+    }));
 
   test("kabiroBuildDirectory keeps packaged default and explicit owned artifacts separate", () => {
     expect(kabiroBuildDirectory("")).toBe(new URL("../../../dist", import.meta.url).pathname);
@@ -714,12 +695,6 @@ describe("static-assets and build-directory", () => {
 });
 
 describe("request-origin, runtime-origins, http, and http-listener", () => {
-  const baseEnv = process.env["KABIRO_BASE_URL"];
-  afterEach(() => {
-    if (baseEnv === undefined) delete process.env["KABIRO_BASE_URL"];
-    else process.env["KABIRO_BASE_URL"] = baseEnv;
-  });
-
   test("kabiroRequestURL preserves configured public origins without trusting forwarded headers", () => {
     for (const publicOrigin of [
       KABIRO_ORIGIN,
@@ -825,48 +800,48 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
     expect(() => appRuntimeOrigin(kabiro, "not-an-attempt", "app")).toThrow();
   });
 
-  test("requireKabiroOrigin accepts only exact origin and rejects malformed values without throwing", () => {
-    process.env["KABIRO_BASE_URL"] = "https://kabiro.example.com/";
-    const req = (origin?: string) =>
-      new Request("https://kabiro.example.com/x", origin ? { headers: { origin } } : {});
-    expect(requireKabiroOrigin(req(KABIRO_ORIGIN))).toBeUndefined();
-    expect(requireKabiroOrigin(req("https://evil.example.com"))?.status).toBe(403);
-    expect(requireKabiroOrigin(req("null"))?.status).toBe(403);
-    expect(requireKabiroOrigin(req())?.status).toBe(403);
-    expect(
-      requireKabiroOrigin(req("https://injected.example.com"), "https://injected.example.com"),
-    ).toBeUndefined();
-    expect(requireKabiroOrigin(req(KABIRO_ORIGIN), "https://injected.example.com")?.status).toBe(
-      403,
-    );
-  });
+  test("requireKabiroOrigin accepts only exact origin and rejects malformed values without throwing", () =>
+    withEnvSync({ KABIRO_BASE_URL: "https://kabiro.example.com/" }, () => {
+      const req = (origin?: string) =>
+        new Request("https://kabiro.example.com/x", origin ? { headers: { origin } } : {});
+      expect(requireKabiroOrigin(req(KABIRO_ORIGIN))).toBeUndefined();
+      expect(requireKabiroOrigin(req("https://evil.example.com"))?.status).toBe(403);
+      expect(requireKabiroOrigin(req("null"))?.status).toBe(403);
+      expect(requireKabiroOrigin(req())?.status).toBe(403);
+      expect(
+        requireKabiroOrigin(req("https://injected.example.com"), "https://injected.example.com"),
+      ).toBeUndefined();
+      expect(requireKabiroOrigin(req(KABIRO_ORIGIN), "https://injected.example.com")?.status).toBe(
+        403,
+      );
+    }));
 
   test.each([
-    {
-      name: "parses valid bounded JSON",
-      body: JSON.stringify({ hello: "world" }),
-      maxBytes: 64,
-      expected: { ok: true, value: { hello: "world" } },
-    },
-    {
-      name: "rejects payloads exceeding maxBytes with 413",
-      body: JSON.stringify({ pad: "x".repeat(100) }),
-      maxBytes: 32,
-      expected: { ok: false, status: 413, error: "Request body is too large." },
-    },
-    {
-      name: "rejects malformed JSON with 400",
-      body: "{not-json",
-      maxBytes: 64,
-      expected: { ok: false, status: 400, error: "Invalid JSON request body." },
-    },
-    {
-      name: "rejects missing body with 400",
-      body: undefined,
-      maxBytes: 64,
-      expected: { ok: false, status: 400, error: "Request body is required." },
-    },
-  ])("readBoundedJSON $name", async ({ body, maxBytes, expected }) => {
+    [
+      "valid bounded JSON",
+      JSON.stringify({ hello: "world" }),
+      64,
+      { ok: true, value: { hello: "world" } },
+    ],
+    [
+      "payload exceeding maxBytes -> 413",
+      JSON.stringify({ pad: "x".repeat(100) }),
+      32,
+      { ok: false, status: 413, error: "Request body is too large." },
+    ],
+    [
+      "malformed JSON -> 400",
+      "{not-json",
+      64,
+      { ok: false, status: 400, error: "Invalid JSON request body." },
+    ],
+    [
+      "missing body -> 400",
+      undefined,
+      64,
+      { ok: false, status: 400, error: "Request body is required." },
+    ],
+  ] as const)("readBoundedJSON %s", async (_name, body, maxBytes, expected) => {
     const req = new Request(
       "https://kabiro.example.com/api",
       body === undefined ? { method: "POST" } : { method: "POST", body },

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { type ModelConnectionView, modelProvider } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import {
+  chatCompletionResponse,
   createMemorySecrets,
   uid,
   withEnv,
@@ -45,54 +46,19 @@ const serve = (fn: (req: Request, step: number) => Response | Promise<Response>)
 };
 const sseStream = (lines: string[]) =>
   new Response(lines.join(""), { headers: { "content-type": "text/event-stream" } });
-const chatOk = (model: string, message: Record<string, unknown>, finish = "stop") => {
-  const usage = { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 };
-  const content = typeof message["content"] === "string" ? message["content"] : "";
-  const toolCalls = Array.isArray(message["tool_calls"])
-    ? (message["tool_calls"] as Array<{
-        id: string;
-        type: string;
-        function: { name: string; arguments: string };
-      }>)
-    : [];
-  const chunks: unknown[] = [];
-  if (content) {
-    chunks.push({
-      id: "c1",
-      object: "chat.completion.chunk",
-      created: 1,
-      model,
-      choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
-    });
-  }
-  for (const [index, tc] of toolCalls.entries()) {
-    chunks.push({
-      id: "c1",
-      object: "chat.completion.chunk",
-      created: 1,
-      model,
-      choices: [
-        {
-          index: 0,
-          delta: {
-            role: "assistant",
-            tool_calls: [{ index, id: tc.id, type: "function", function: tc.function }],
-          },
-          finish_reason: null,
-        },
-      ],
-    });
-  }
-  chunks.push({
-    id: "c1",
-    object: "chat.completion.chunk",
-    created: 1,
-    model,
-    choices: [{ index: 0, delta: {}, finish_reason: finish }],
-    usage,
-  });
-  return sseStream([...chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`), "data: [DONE]\n\n"]);
-};
+const chatOk = (
+  model: string,
+  message: { content?: string; tool_calls?: Array<Record<string, unknown>> },
+) =>
+  chatCompletionResponse(
+    true,
+    { id: "c1", model },
+    {
+      ...(message.content ? { content: message.content } : {}),
+      ...(message.tool_calls ? { toolCalls: message.tool_calls } : {}),
+      usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 },
+    },
+  );
 const providerReply = (provider: string, model?: string) => {
   if (provider === "anthropic") {
     const events: Array<[string, unknown]> = [
@@ -134,7 +100,7 @@ const providerReply = (provider: string, model?: string) => {
     };
     return sseStream([`data: ${JSON.stringify(chunk)}\n\n`]);
   }
-  return chatOk(model ?? "owned-model", { role: "assistant", content: "ok" });
+  return chatOk(model ?? "owned-model", { content: "ok" });
 };
 const mkTool = (id: string, execute?: () => Promise<unknown>): ep.ModelToolDef => ({
   description: id,
@@ -277,7 +243,7 @@ test("native OpenAI limits and DeepSeek tool loop via @opencode/ai", async () =>
     chatBodies.push(b);
     const got = [pathOf(req), req.headers.get("authorization"), b.reasoning_effort];
     expect(got).toEqual(["/v1/chat/completions", "Bearer k", "low"]);
-    return chatOk(b.model, { role: "assistant", content: "ok" });
+    return chatOk(b.model, { content: "ok" });
   });
   const m = nm.createNativeModel(
     { provider: "openai", baseURL: chat.url, apiKey: "k" },
@@ -299,8 +265,8 @@ test("native OpenAI limits and DeepSeek tool loop via @opencode/ai", async () =>
     const tool_calls = [
       { id: "t1", type: "function", function: { name: "owned_tool", arguments: "{}" } },
     ];
-    const msg = { role: "assistant", content: tc ? "" : "ok", ...(tc && { tool_calls }) };
-    return chatOk("deepseek-v4-pro", msg, tc ? "tool_calls" : "stop");
+    const msg = { content: tc ? "" : "ok", ...(tc && { tool_calls }) };
+    return chatOk("deepseek-v4-pro", msg);
   });
   const dsTool = { owned_tool: mkTool("owned_tool", async () => ({ value: "v" })) };
   const dsModel = nm.createNativeModel(
@@ -431,7 +397,7 @@ test.each([
   [6000, true],
   [9000, false],
 ] as const)("native step input counts provider prompt once (%i bytes)", async (len, ok) => {
-  const srv = serve(() => chatOk("owned-input-bound", { role: "assistant", content: "Known" }));
+  const srv = serve(() => chatOk("owned-input-bound", { content: "Known" }));
   const model = nm.createNativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-input-bound");
   const guard = ep.nativeStepGuard({ signal: sig(), maxInputBytes: 8192 });
   const run = runAgent(model, {
@@ -475,9 +441,7 @@ test("multimodal bounds, policy tool-loop budget, and rejection classification",
   for (const m of over) await expect(chk(m)).rejects.toBeInstanceOf(ep.ModelExecutionBoundError);
 
   const tc = { id: "c1", type: "function", function: { name: "read", arguments: "{}" } };
-  const srv = serve(() =>
-    chatOk("owned-policy", { role: "assistant", tool_calls: [tc] }, "tool_calls"),
-  );
+  const srv = serve(() => chatOk("owned-policy", { tool_calls: [tc] }));
   const model = nm.createNativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-policy");
   const requests = { remaining: 1 };
   const prepareStep = ep.nativeStepGuard({ signal: sig(), requests, maxInputBytes: 8192 });
@@ -521,17 +485,12 @@ test("runModelLoop feeds malformed tool JSON back to the model and recovers", as
   let executed = 0;
   const srv = serve((_req, step) =>
     step === 1
-      ? chatOk(
-          "owned-recover",
-          {
-            role: "assistant",
-            tool_calls: [
-              { id: "tc-1", type: "function", function: { name: "echo", arguments: "{bad" } },
-            ],
-          },
-          "tool_calls",
-        )
-      : chatOk("owned-recover", { role: "assistant", content: "recovered" }),
+      ? chatOk("owned-recover", {
+          tool_calls: [
+            { id: "tc-1", type: "function", function: { name: "echo", arguments: "{bad" } },
+          ],
+        })
+      : chatOk("owned-recover", { content: "recovered" }),
   );
   const model = nm.createNativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-recover");
   const tools = {

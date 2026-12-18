@@ -254,71 +254,39 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
 });
 
 test.each([
-  {
-    name: "/settings skips getProjectBoard",
-    pathname: "/settings",
-    expectedBoardProjectId: undefined,
-    expectedBoardCalls: [] as string[],
-    expectParallel: false,
-  },
-  {
-    name: "/inbox skips getProjectBoard",
-    pathname: "/inbox",
-    expectedBoardProjectId: undefined,
-    expectedBoardCalls: [] as string[],
-    expectParallel: false,
-  },
-  {
-    name: "/projects/<B> loads projects, target board, and modelAvailability in parallel",
-    pathname: `/projects/${PROJECT_B}`,
-    expectedBoardProjectId: PROJECT_B,
-    expectedBoardCalls: [PROJECT_B],
-    expectParallel: true,
-  },
-  {
-    name: "/projects/<B>/tickets/<id> loads target board in parallel",
-    pathname: `/projects/${PROJECT_B}/tickets/33333333-3333-4333-8333-333333333333`,
-    expectedBoardProjectId: PROJECT_B,
-    expectedBoardCalls: [PROJECT_B],
-    expectParallel: true,
-  },
-  {
-    name: "/ falls back to first project board",
-    pathname: "/",
-    expectedBoardProjectId: PROJECT_A,
-    expectedBoardCalls: [PROJECT_A],
-    expectParallel: false,
-  },
-  {
-    name: "omitted route falls back to first project board",
-    pathname: undefined,
-    expectedBoardProjectId: PROJECT_A,
-    expectedBoardCalls: [PROJECT_A],
-    expectParallel: false,
-  },
-  {
-    name: "/projects/<unauthorized> omits initialBoard cleanly",
-    pathname: `/projects/${PROJECT_UNAUTHORIZED}`,
-    expectedBoardProjectId: undefined,
-    expectedBoardCalls: [PROJECT_UNAUTHORIZED],
-    expectParallel: true,
-  },
-  {
-    name: "/projects/<non-uuid> falls back without passing invalid id",
-    pathname: "/projects/not-a-uuid",
-    expectedBoardProjectId: PROJECT_A,
-    expectedBoardCalls: [PROJECT_A],
-    expectParallel: false,
-  },
-])(
-  "Bootstrap route-aware planning preload: $name",
-  async ({ pathname, expectedBoardProjectId, expectedBoardCalls, expectParallel }) => {
-    let inFlight = 0;
-    let maxInFlight = 0;
+  ["/settings skips getProjectBoard", "/settings", undefined, [] as string[], false],
+  ["/inbox skips getProjectBoard", "/inbox", undefined, [] as string[], false],
+  ["/projects/<B> loads in parallel", `/projects/${PROJECT_B}`, PROJECT_B, [PROJECT_B], true],
+  [
+    "/projects/<B>/tickets/<id> loads target board in parallel",
+    `/projects/${PROJECT_B}/tickets/33333333-3333-4333-8333-333333333333`,
+    PROJECT_B,
+    [PROJECT_B],
+    true,
+  ],
+  ["/ falls back to first project board", "/", PROJECT_A, [PROJECT_A], false],
+  ["omitted route falls back to first project board", undefined, PROJECT_A, [PROJECT_A], false],
+  [
+    "/projects/<unauthorized> omits initialBoard cleanly",
+    `/projects/${PROJECT_UNAUTHORIZED}`,
+    undefined,
+    [PROJECT_UNAUTHORIZED],
+    true,
+  ],
+  [
+    "/projects/<non-uuid> falls back without invalid id",
+    "/projects/not-a-uuid",
+    PROJECT_A,
+    [PROJECT_A],
+    false,
+  ],
+] as const)(
+  "Bootstrap route-aware planning preload: %s",
+  async (_name, pathname, expectedBoardProjectId, expectedBoardCalls, expectParallel) => {
+    let [inFlight, maxInFlight] = [0, 0];
     const boardCalls: string[] = [];
     const track = async <T>(work: () => Promise<T>): Promise<T> => {
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
+      maxInFlight = Math.max(maxInFlight, ++inFlight);
       await Bun.sleep(10);
       try {
         return await work();
@@ -326,30 +294,27 @@ test.each([
         inFlight -= 1;
       }
     };
-    const planning = {
-      listProjects: () => track(async () => sampleProjects),
-      getProjectBoard: (_userID: string, projectID: string) =>
-        track(async () => {
-          boardCalls.push(projectID);
-          if (projectID === PROJECT_UNAUTHORIZED) throw new Error("forbidden");
-          return sampleBoard;
-        }),
-    };
     const service = createBootstrapService({
       ...baseOptions,
       modelAvailability: () => track(async () => true),
-      readInitialPlanning: createInitialPlanningReader(planning),
+      readInitialPlanning: createInitialPlanningReader({
+        listProjects: () => track(async () => sampleProjects),
+        getProjectBoard: (_userID: string, projectID: string) =>
+          track(async () => {
+            boardCalls.push(projectID);
+            if (projectID === PROJECT_UNAUTHORIZED) throw new Error("forbidden");
+            return sampleBoard;
+          }),
+      }),
     });
     const session = {
       user: { id: "request-user", name: "Owned", email: "owned@fixture.test" },
       systemManager: true,
     };
-
     const result =
       pathname !== undefined
         ? await service.get(session, { pathname })
         : await service.get(session);
-
     expect(result.initialProjects).toEqual(sampleProjects);
     expect(boardCalls).toEqual([...expectedBoardCalls]);
     expect(result.initialBoard?.projectId).toBe(expectedBoardProjectId);

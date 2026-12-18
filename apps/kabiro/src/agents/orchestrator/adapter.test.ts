@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ProjectAgentOutput } from "#domain/conversation";
+import { chatCompletionResponse } from "../../../../../test/fixtures/integration-helpers";
 import { planningDesign, planningProduct } from "../../../../../test/fixtures/technical-planning";
 import { nativeInputSize } from "../models/execution-policy";
 import { starterSkills } from "../skills/starters";
@@ -49,79 +50,24 @@ const chatJson = (
   model: string,
   content: string | null,
   toolCalls?: Array<{ id: string; name: string; args: unknown }>,
-  usage = { prompt_tokens: 10, completion_tokens: 5 },
-) => {
-  const chunks: unknown[] = [];
-  if (content) {
-    chunks.push({
-      id: `c-${model}`,
-      object: "chat.completion.chunk",
-      created: 1,
-      model,
-      choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
-    });
-  }
-  for (const [index, tc] of (toolCalls ?? []).entries()) {
-    chunks.push({
-      id: `c-${model}`,
-      object: "chat.completion.chunk",
-      created: 1,
-      model,
-      choices: [
-        {
-          index: 0,
-          delta: {
-            role: "assistant",
-            tool_calls: [
-              {
-                index,
-                id: tc.id,
-                type: "function",
-                function: { name: tc.name, arguments: JSON.stringify(tc.args) },
-              },
-            ],
-          },
-          finish_reason: null,
-        },
-      ],
-    });
-  }
-  chunks.push({
-    id: `c-${model}`,
-    object: "chat.completion.chunk",
-    created: 1,
-    model,
-    choices: [{ index: 0, delta: {}, finish_reason: toolCalls ? "tool_calls" : "stop" }],
-    usage,
-  });
-  return new Response(
-    `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
-    { headers: { "content-type": "text/event-stream" } },
-  );
-};
-
-const sseChat = (model: string, text: string) =>
-  new Response(
-    `${[
-      {
-        id: `c-${model}`,
-        object: "chat.completion.chunk",
-        created: 1,
-        model,
-        choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }],
-      },
-      {
-        id: `c-${model}`,
-        object: "chat.completion.chunk",
-        created: 1,
-        model,
-        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-        usage: { prompt_tokens: 12, completion_tokens: 6 },
-      },
-    ]
-      .map((e) => `data: ${JSON.stringify(e)}\n\n`)
-      .join("")}data: [DONE]\n\n`,
-    { headers: { "content-type": "text/event-stream" } },
+  usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+) =>
+  chatCompletionResponse(
+    true,
+    { id: `c-${model}`, model },
+    {
+      ...(content ? { content } : {}),
+      ...(toolCalls
+        ? {
+            toolCalls: toolCalls.map((tc) => ({
+              id: tc.id,
+              type: "function",
+              function: { name: tc.name, arguments: JSON.stringify(tc.args) },
+            })),
+          }
+        : {}),
+      usage,
+    },
   );
 
 const answerPayload = (message: string, citations: unknown[] = []) =>
@@ -320,7 +266,7 @@ describe("generateProjectResponse direct AI SDK loop", () => {
   });
 
   test("delivers answer to answerText callback", async () => {
-    const srv = serve(() => sseChat("owned-stream", answerPayload("Streamed hello.")));
+    const srv = serve(() => chatJson("owned-stream", answerPayload("Streamed hello.")));
     const direct: string[] = [];
     const out = await callAgent(srv.url, {
       modelId: "owned-stream",

@@ -44,6 +44,63 @@ const mkRec = (
   reason: null,
   ...overrides,
 });
+const mkScenario = (
+  id: string,
+  title: string,
+  startedMs: number,
+  endedMs: number | null,
+  extra: Partial<{
+    category: "normal" | "error" | "boundary";
+    observationKind: "source";
+    status: "passed" | "failed" | null;
+    hasRecordingPosition: boolean;
+  }> = {},
+) => ({
+  id,
+  title,
+  category: extra.category ?? ("normal" as const),
+  startedMs,
+  endedMs,
+  status: extra.status === undefined ? ("passed" as const) : extra.status,
+  ...(extra.observationKind ? { observationKind: extra.observationKind } : {}),
+  ...(extra.hasRecordingPosition !== undefined
+    ? { hasRecordingPosition: extra.hasRecordingPosition }
+    : {}),
+});
+const mkFeedback = (
+  id: string,
+  annotation: Parameters<typeof isFeedbackSeekable>[0]["annotation"],
+  state: "open" | "resolved" = "open",
+) => ({
+  id,
+  kind: "thread" as const,
+  state,
+  version: 1,
+  authorId: "u1",
+  author: "A",
+  commitSha: sha,
+  annotation,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  messages: [],
+});
+const box = (x: number, y: number, width: number, height: number) => ({ x, y, width, height });
+const clickCue = (tMs: number, region?: ReturnType<typeof box>, label?: string): ReviewCue => ({
+  tMs,
+  kind: "click",
+  ...(region ? { region } : {}),
+  ...(label ? { label } : {}),
+});
+const diffCue = (tMs: number, region: ReturnType<typeof box>, changedRatio: number): ReviewCue => ({
+  tMs,
+  kind: "diff",
+  region,
+  changedRatio,
+});
+const vpCue = (tMs: number, region: ReturnType<typeof box>): ReviewCue => ({
+  tMs,
+  kind: "viewport",
+  region,
+});
 
 describe("review panel state, preview bridge, and media routes", () => {
   test.each([
@@ -67,17 +124,7 @@ describe("review panel state, preview bridge, and media routes", () => {
       "recording",
       {
         recording: null,
-        scenarios: [
-          {
-            id: "s1",
-            title: "API",
-            category: "normal" as const,
-            observationKind: "source" as const,
-            startedMs: 0,
-            endedMs: null,
-            status: "passed" as const,
-          },
-        ],
+        scenarios: [mkScenario("s1", "API", 0, null, { observationKind: "source" })],
         hasLivePreview: false,
       },
     ],
@@ -117,48 +164,15 @@ describe("review panel state, preview bridge, and media routes", () => {
     }
 
     const chapters = [
-      {
-        id: "save",
-        title: "Save",
-        category: "normal" as const,
-        startedMs: 0,
-        endedMs: 5000,
-        status: "passed" as const,
-      },
-      {
-        id: "empty",
-        title: "Empty",
-        category: "error" as const,
-        startedMs: 5000,
-        endedMs: 12000,
-        status: "passed" as const,
-      },
-      {
-        id: "unknown",
-        title: "No pos",
-        category: "boundary" as const,
-        startedMs: 0,
-        endedMs: null,
+      mkScenario("save", "Save", 0, 5000),
+      mkScenario("empty", "Empty", 5000, 12000, { category: "error" }),
+      mkScenario("unknown", "No pos", 0, null, {
+        category: "boundary",
         status: null,
         hasRecordingPosition: false,
-      },
-      {
-        id: "src",
-        title: "Source",
-        category: "normal" as const,
-        observationKind: "source" as const,
-        startedMs: 8000,
-        endedMs: 10000,
-        status: "passed" as const,
-      },
-      {
-        id: "retry",
-        title: "Retry",
-        category: "boundary" as const,
-        startedMs: 12000,
-        endedMs: 20000,
-        status: "passed" as const,
-      },
+      }),
+      mkScenario("src", "Source", 8000, 10000, { observationKind: "source" }),
+      mkScenario("retry", "Retry", 12000, 20000, { category: "boundary" }),
     ];
     expect([
       scenarioAt(chapters, 0)?.id,
@@ -194,24 +208,13 @@ describe("review panel state, preview bridge, and media routes", () => {
     });
     expect(
       isFeedbackSeekable(
-        {
-          id: crypto.randomUUID(),
-          kind: "thread",
-          state: "open",
-          version: 1,
-          authorId: "u1",
-          author: "Alex",
-          commitSha: sha,
-          annotation: {
-            source: "recording",
-            mediaId: mediaID,
-            recordingId: recID,
-            timestampMs: 4200,
-            page: "/health",
-          },
-          createdAt: new Date().toISOString(),
-          messages: [],
-        },
+        mkFeedback(crypto.randomUUID(), {
+          source: "recording",
+          mediaId: mediaID,
+          recordingId: recID,
+          timestampMs: 4200,
+          page: "/health",
+        }),
         {
           feedback: [],
           recording: mkRec({ id: recID, format: "video", durationMs: 8000 }),
@@ -226,18 +229,7 @@ describe("review panel state, preview bridge, and media routes", () => {
       focus: () => focused++,
     } as unknown as HTMLElement;
     await focusFeedbackEntry(
-      {
-        id: "fb-1",
-        kind: "thread",
-        state: "resolved",
-        authorId: "u1",
-        author: "A",
-        commitSha: sha,
-        annotation: null,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        version: 1,
-        messages: [],
-      },
+      mkFeedback("fb-1", null, "resolved"),
       undefined,
       undefined,
       {
@@ -346,25 +338,14 @@ describe("review panel state, preview bridge, and media routes", () => {
     expect(
       buildPreviewPins(
         [
-          {
-            id: "fb-1",
-            kind: "thread",
-            state: "open",
-            authorId: "u1",
-            author: "A",
-            commitSha: sha,
-            createdAt: "2026-01-01T00:00:00.000Z",
-            version: 1,
-            messages: [],
-            annotation: {
-              source: "preview",
-              attemptId: "a1",
-              documentId: docId,
-              page: "/app",
-              selector: "#submit",
-              element: "Submit",
-            },
-          },
+          mkFeedback("fb-1", {
+            source: "preview",
+            attemptId: "a1",
+            documentId: docId,
+            page: "/app",
+            selector: "#submit",
+            element: "Submit",
+          }),
         ],
         "a1",
         { kind: "loaded", documentID: docId, page: "/app" },
@@ -523,94 +504,56 @@ describe("review panel state, preview bridge, and media routes", () => {
 });
 
 describe("Focus Review Video camera director (1648fcb6)", () => {
+  const focus = { focusEnabled: true, reducedMotion: false };
   test.each([
     [
-      "single click focuses target with moderate scale and click ripple",
-      [
-        {
-          tMs: 1000,
-          kind: "click" as const,
-          region: { x: 0.1, y: 0.2, width: 0.12, height: 0.06 },
-          label: "Save",
-        },
-      ],
+      "single click focuses target with ripple",
+      [clickCue(1000, box(0.1, 0.2, 0.12, 0.06), "Save")],
       1050,
-      { focusEnabled: true, reducedMotion: false },
+      focus,
       { minScale: 1.35, maxScale: 1.9, hasRegion: true, hasRipple: true },
     ],
     [
       "click followed by remote pixel diff pans to proof region",
       [
-        {
-          tMs: 1000,
-          kind: "click" as const,
-          region: { x: 0.05, y: 0.1, width: 0.1, height: 0.05 },
-          label: "Save",
-        },
-        {
-          tMs: 1200,
-          kind: "diff" as const,
-          region: { x: 0.72, y: 0.75, width: 0.22, height: 0.1 },
-          changedRatio: 0.04,
-        },
+        clickCue(1000, box(0.05, 0.1, 0.1, 0.05), "Save"),
+        diffCue(1200, box(0.72, 0.75, 0.22, 0.1), 0.04),
       ],
       1900,
-      { focusEnabled: true, reducedMotion: false },
+      focus,
       { minScale: 1.35, maxScale: 1.9, hasRegion: true, hasRipple: false },
     ],
     [
       "large navigation diff resets to wide 1x shot",
-      [
-        { tMs: 1000, kind: "click" as const, region: { x: 0.1, y: 0.1, width: 0.1, height: 0.05 } },
-        {
-          tMs: 1100,
-          kind: "diff" as const,
-          region: { x: 0, y: 0, width: 1, height: 1 },
-          changedRatio: 0.72,
-        },
-      ],
+      [clickCue(1000, box(0.1, 0.1, 0.1, 0.05)), diffCue(1100, box(0, 0, 1, 1), 0.72)],
       2000,
-      { focusEnabled: true, reducedMotion: false },
+      focus,
       { minScale: 1, maxScale: 1.01, hasRegion: false, hasRipple: false },
     ],
     [
       "narrow mobile viewport resize frames app window",
-      [
-        {
-          tMs: 500,
-          kind: "viewport" as const,
-          region: { x: 0, y: 0.1, width: 0.32, height: 0.88 },
-        },
-      ],
+      [vpCue(500, box(0, 0.1, 0.32, 0.88))],
       1200,
-      { focusEnabled: true, reducedMotion: false },
+      focus,
       { minScale: 1.05, maxScale: 2.0, hasRegion: false, hasRipple: false },
     ],
     [
       "reduced motion disables zoom while keeping subtle focus ring",
-      [{ tMs: 1000, kind: "click" as const, region: { x: 0.2, y: 0.2, width: 0.1, height: 0.06 } }],
+      [clickCue(1000, box(0.2, 0.2, 0.1, 0.06))],
       1050,
       { focusEnabled: true, reducedMotion: true },
       { minScale: 1, maxScale: 1, hasRegion: true, hasRipple: true },
     ],
     [
       "browser click without explicit region pairs with immediate pixel diff and ripple",
-      [
-        { tMs: 1000, kind: "click" as const, label: "Save" },
-        {
-          tMs: 1120,
-          kind: "diff" as const,
-          region: { x: 0.12, y: 0.22, width: 0.14, height: 0.06 },
-          changedRatio: 0.015,
-        },
-      ],
+      [clickCue(1000, undefined, "Save"), diffCue(1120, box(0.12, 0.22, 0.14, 0.06), 0.015)],
       1050,
-      { focusEnabled: true, reducedMotion: false },
+      focus,
       { minScale: 1.35, maxScale: 1.9, hasRegion: true, hasRipple: true },
     ],
     [
       "full mode disables zoom and focus ring",
-      [{ tMs: 1000, kind: "click" as const, region: { x: 0.2, y: 0.2, width: 0.1, height: 0.06 } }],
+      [clickCue(1000, box(0.2, 0.2, 0.1, 0.06))],
       1050,
       { focusEnabled: false, reducedMotion: false },
       { minScale: 1, maxScale: 1, hasRegion: false, hasRipple: false },
@@ -634,30 +577,11 @@ describe("Focus Review Video camera director (1648fcb6)", () => {
       tZoom,
     );
     expect([back.x, back.y]).toEqual([expect.closeTo(0.5, 5), expect.closeTo(0.4, 5)]);
-    expect([
-      nextPlaybackSpeed(1),
-      nextPlaybackSpeed(1.5),
-      nextPlaybackSpeed(2),
-      nextPlaybackSpeed(0.75),
-    ]).toEqual([1.5, 2, 0.75, 1]);
+    expect(([1, 1.5, 2, 0.75] as const).map(nextPlaybackSpeed)).toEqual([1.5, 2, 0.75, 1]);
 
     const scenarios = [
-      {
-        id: "s1",
-        title: "Open",
-        category: "normal" as const,
-        startedMs: 2500,
-        endedMs: 5000,
-        status: "passed" as const,
-      },
-      {
-        id: "s2",
-        title: "Fail",
-        category: "error" as const,
-        startedMs: 5000,
-        endedMs: 8000,
-        status: "failed" as const,
-      },
+      mkScenario("s1", "Open", 2500, 5000),
+      mkScenario("s2", "Fail", 5000, 8000, { category: "error", status: "failed" }),
     ];
     expect([
       resolveInitialPlayheadSeconds(scenarios, true),
@@ -666,26 +590,13 @@ describe("Focus Review Video camera director (1648fcb6)", () => {
     ]).toEqual([5, 2.5, 0]);
 
     const cues: ReviewCue[] = [
-      {
-        tMs: 1000,
-        kind: "click",
-        region: { x: 0.08, y: 0.12, width: 0.1, height: 0.05 },
-        label: "Save",
-      },
-      {
-        tMs: 1200,
-        kind: "diff",
-        region: { x: 0.72, y: 0.74, width: 0.2, height: 0.1 },
-        changedRatio: 0.04,
-      },
+      clickCue(1000, box(0.08, 0.12, 0.1, 0.05), "Save"),
+      diffCue(1200, box(0.72, 0.74, 0.2, 0.1), 0.04),
     ];
     const shots = planCameraShots(cues, 5000);
     let prevScale = 1;
     for (let tMs = 0; tMs <= 4000; tMs += 10) {
-      const { scale } = evaluateCameraAt(shots, cues, tMs, {
-        focusEnabled: true,
-        reducedMotion: false,
-      }).transform;
+      const { scale } = evaluateCameraAt(shots, cues, tMs, focus).transform;
       expect(Math.abs(scale - prevScale)).toBeLessThan(0.08);
       prevScale = scale;
     }
@@ -693,43 +604,20 @@ describe("Focus Review Video camera director (1648fcb6)", () => {
 
   test("camera handles unsorted cues, clustered action merge, and smooth viewport zoom-out", () => {
     const unsorted: ReviewCue[] = [
-      {
-        tMs: 2000,
-        kind: "click",
-        region: { x: 0.6, y: 0.6, width: 0.1, height: 0.06 },
-        label: "Confirm",
-      },
+      clickCue(2000, box(0.6, 0.6, 0.1, 0.06), "Confirm"),
       { tMs: 2050, kind: "key", label: "Enter" },
-      {
-        tMs: 1000,
-        kind: "click",
-        region: { x: 0.1, y: 0.1, width: 0.1, height: 0.06 },
-        label: "Open",
-      },
+      clickCue(1000, box(0.1, 0.1, 0.1, 0.06), "Open"),
     ];
     const order = unsorted.map((c) => c.tMs);
-    const ev = evaluateCameraAt(planCameraShots(unsorted, 5000), unsorted, 2100, {
-      focusEnabled: true,
-      reducedMotion: false,
-    });
+    const ev = evaluateCameraAt(planCameraShots(unsorted, 5000), unsorted, 2100, focus);
     expect(unsorted.map((c) => c.tMs)).toEqual(order);
     expect([ev.activeCue?.label, ev.keyLabel]).toEqual(["Enter", "Enter"]);
     expect(ev.ripple?.cx).toBeCloseTo(0.65, 3);
 
     const merged = planCameraShots(
       [
-        {
-          tMs: 1000,
-          kind: "click",
-          region: { x: 0.2, y: 0.2, width: 0.08, height: 0.05 },
-          label: "First",
-        },
-        {
-          tMs: 1400,
-          kind: "click",
-          region: { x: 0.3, y: 0.25, width: 0.08, height: 0.05 },
-          label: "Second",
-        },
+        clickCue(1000, box(0.2, 0.2, 0.08, 0.05), "First"),
+        clickCue(1400, box(0.3, 0.25, 0.08, 0.05), "Second"),
       ],
       5000,
     );
@@ -738,14 +626,12 @@ describe("Focus Review Video camera director (1648fcb6)", () => {
     expect(merged[0]?.region?.width).toBeCloseTo(0.18, 5);
 
     const vpCues: ReviewCue[] = [
-      { tMs: 500, kind: "viewport", region: { x: 0, y: 0.1, width: 0.4, height: 0.5 } },
-      { tMs: 1500, kind: "viewport", region: { x: 0, y: 0, width: 1, height: 1 } },
-      { tMs: 3000, kind: "viewport", region: { x: 0, y: 0.1, width: 0.45, height: 0.55 } },
+      vpCue(500, box(0, 0.1, 0.4, 0.5)),
+      vpCue(1500, box(0, 0, 1, 1)),
+      vpCue(3000, box(0, 0.1, 0.45, 0.55)),
     ];
     const vpShots = planCameraShots(vpCues, 5000);
-    const scaleAt = (ms: number) =>
-      evaluateCameraAt(vpShots, vpCues, ms, { focusEnabled: true, reducedMotion: false }).transform
-        .scale;
+    const scaleAt = (ms: number) => evaluateCameraAt(vpShots, vpCues, ms, focus).transform.scale;
     expect(scaleAt(1500)).toBeGreaterThan(1.5);
     expect(scaleAt(1660)).toBeLessThan(scaleAt(1500) - 0.1);
     expect(scaleAt(2200)).toBe(1);

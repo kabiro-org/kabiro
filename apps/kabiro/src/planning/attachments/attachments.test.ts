@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { attachmentIDs, attachmentMarkdown, attachmentToolCatalogue } from "#domain/conversation";
@@ -9,6 +8,7 @@ import {
   attachmentPDF,
   scannedAttachmentPDF,
 } from "../../../../../test/fixtures/attachment-files";
+import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { createBuildBrowserEndpoint } from "../../agents/agent/browser-endpoint";
 import { markdownHTML } from "../editor/client";
@@ -141,16 +141,16 @@ describe("attachment conversion and worker isolation", () => {
         ),
     ).toEqual([]);
 
-    const dir = await mkdtemp(join(tmpdir(), "kabiro-conversion-isolation-"));
-    let child: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const preload = join(dir, "preload.mjs");
-      const runner = join(dir, "runner.mjs");
-      await writeFile(preload, "globalThis.kabiroConversionPreloaded = true;");
-      await writeFile(
-        runner,
-        `
+    await withTempDir("kabiro-conversion-isolation-", async (dir) => {
+      let child: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const preload = join(dir, "preload.mjs");
+        const runner = join(dir, "runner.mjs");
+        await writeFile(preload, "globalThis.kabiroConversionPreloaded = true;");
+        await writeFile(
+          runner,
+          `
         import assert from "node:assert/strict";
         import { processAttachment } from ${JSON.stringify(new URL("./store.ts", import.meta.url).href)};
         assert.equal(globalThis.kabiroConversionPreloaded, true);
@@ -201,23 +201,23 @@ describe("attachment conversion and worker isolation", () => {
           URL.revokeObjectURL(probe);
         }
         `,
-      );
-      child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, runner], {
-        env: { KABIRO_CONVERSION_TEST_CREDENTIAL: "owned-test-credential" },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      timer = setTimeout(() => child?.kill(), 5_000);
-      const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
-      expect(stderr).toBe("");
-      expect(exit).toBe(0);
-    } finally {
-      if (timer) clearTimeout(timer);
-      child?.kill();
-      await child?.exited;
-      await rm(dir, { recursive: true, force: true });
-    }
+        );
+        child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, runner], {
+          env: { KABIRO_CONVERSION_TEST_CREDENTIAL: "owned-test-credential" },
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        timer = setTimeout(() => child?.kill(), 5_000);
+        const [exit, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+        expect(stderr).toBe("");
+        expect(exit).toBe(0);
+      } finally {
+        if (timer) clearTimeout(timer);
+        child?.kill();
+        await child?.exited;
+      }
+    });
   });
 });
 

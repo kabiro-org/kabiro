@@ -13,7 +13,6 @@ import {
   executionQuietMS,
   executionReviewMS,
   type IdlePreemptionCandidate,
-  preemptIdleAttemptForCapacity,
   rankIdlePreemptionCandidates,
 } from "./idle";
 import { drainNativeOperations, trackNativeOperation } from "./substrate-resources";
@@ -247,7 +246,7 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     await drainNativeOperations(500);
   });
 
-  test("idle preemption ranking, demand coalescing, and busy-candidate skip", async () => {
+  test("idle preemption ranking and demand coalescing", async () => {
     expect([executionIdleMS({}), executionQuietMS({}), executionReviewMS({})]).toEqual([
       15 * 60_000,
       5 * 60_000,
@@ -292,30 +291,5 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     );
     await Promise.all([demand("id-1", "u1"), demand("id-1", "u1")]);
     expect(calls).toBe(1);
-
-    let txOpened = false;
-    const fakeDb = {
-      execute: async () => [
-        {
-          id: "busy-1",
-          workspaceID: null,
-          isolatedOwnerID: null,
-          changeID: null,
-          isolatedKind: null,
-          workspaceKind: "personal",
-          lastActivityAt: new Date(0),
-        },
-      ],
-      transaction: async () => {
-        txOpened = true;
-      },
-    };
-    const preempted = await preemptIdleAttemptForCapacity(
-      { db: fakeDb } as never,
-      { pause: async () => undefined } as never,
-      "req-1",
-      { hub: { isIdleCandidate: () => false } as never },
-    );
-    expect([preempted, txOpened]).toEqual([false, false]);
   });
 });

@@ -44,52 +44,50 @@ describe("Agent Studio thin Voice WebSocket Relay", () => {
     const closedUpstreams: number[] = [];
     const receivedFrames: Array<{ type: 1 | 2; text: string }> = [];
     let resolveCalls = 0;
-    let releaseUpstream: (() => void) | undefined;
 
-    const handler = createAgentVoiceLiveHandler({
-      runtimeHub: {
-        openAppSocket: async () => {
-          if (releaseUpstream)
-            await new Promise<void>((r) => {
-              const prev = releaseUpstream;
-              releaseUpstream = () => {
-                prev?.();
-                r();
-              };
+    const makeVoiceHandler = (gate?: Promise<void>) =>
+      createAgentVoiceLiveHandler({
+        runtimeHub: {
+          openAppSocket: async () => {
+            if (gate) await gate;
+            let ctrl: ReadableStreamDefaultController<{
+              messageType: 1 | 2;
+              data: Uint8Array;
+            }> | null = null;
+            const messages = new ReadableStream<{ messageType: 1 | 2; data: Uint8Array }>({
+              start(c) {
+                ctrl = c;
+              },
             });
-          let ctrl: ReadableStreamDefaultController<{
-            messageType: 1 | 2;
-            data: Uint8Array;
-          }> | null = null;
-          const messages = new ReadableStream<{ messageType: 1 | 2; data: Uint8Array }>({
-            start(c) {
-              ctrl = c;
-            },
-          });
-          return {
-            protocol: "",
-            messages,
-            send: async (type, data) =>
-              void receivedFrames.push({ type, text: new TextDecoder().decode(data) }),
-            close: () => {
-              closedUpstreams.push(1);
-              try {
-                ctrl?.close();
-              } catch {
-                /* closed */
-              }
-            },
-          };
+            return {
+              protocol: "",
+              messages,
+              send: async (type, data) =>
+                void receivedFrames.push({ type, text: new TextDecoder().decode(data) }),
+              close: () => {
+                closedUpstreams.push(1);
+                try {
+                  ctrl?.close();
+                } catch {}
+              },
+            };
+          },
         },
-      },
-      resolveVoiceTarget: async (userID) => {
-        resolveCalls += 1;
-        return userID === "outsider"
-          ? { ok: false, status: 403, error: "Forbidden" }
-          : { ok: true, attemptID: "att-1", channel: "app-api", path: "/voice/live", headers: {} };
-      },
-    });
+        resolveVoiceTarget: async (userID) => {
+          resolveCalls += 1;
+          return userID === "outsider"
+            ? { ok: false, status: 403, error: "Forbidden" }
+            : {
+                ok: true,
+                attemptID: "att-1",
+                channel: "app-api",
+                path: "/voice/live",
+                headers: {},
+              };
+        },
+      });
 
+    const handler = makeVoiceHandler();
     expect(await handler.authorizeUpgrade("", "p1", "support-agent")).toMatchObject({
       ok: false,
       status: 401,
@@ -99,36 +97,9 @@ describe("Agent Studio thin Voice WebSocket Relay", () => {
       status: 403,
     });
 
-    // Reuse authorized target without double-resolving & buffer early client frames
     resolveCalls = 0;
-    let gateResolve!: () => void;
-    const gate = new Promise<void>((r) => {
-      gateResolve = r;
-    });
-    const bufferedHandler = createAgentVoiceLiveHandler({
-      runtimeHub: {
-        openAppSocket: async () => {
-          await gate;
-          return {
-            protocol: "",
-            messages: new ReadableStream(),
-            send: async (type, data) =>
-              void receivedFrames.push({ type, text: new TextDecoder().decode(data) }),
-            close: () => undefined,
-          };
-        },
-      },
-      resolveVoiceTarget: async () => {
-        resolveCalls += 1;
-        return {
-          ok: true,
-          attemptID: "att-1",
-          channel: "app-api",
-          path: "/voice/live",
-          headers: {},
-        };
-      },
-    });
+    const gate = Promise.withResolvers<void>();
+    const bufferedHandler = makeVoiceHandler(gate.promise);
     expect(await bufferedHandler.authorizeUpgrade("u1", PROJECT_ID, "support-agent")).toEqual({
       ok: true,
     });
@@ -136,7 +107,7 @@ describe("Agent Studio thin Voice WebSocket Relay", () => {
     bufferedHandler.open(early.socket);
     bufferedHandler.message(early.socket, '{"type":"session.start"}');
     bufferedHandler.message(early.socket, '{"type":"audio.chunk","seq":1}');
-    gateResolve();
+    gate.resolve();
     await Bun.sleep(20);
     expect(resolveCalls).toBe(1);
     expect(receivedFrames).toEqual([
@@ -146,7 +117,6 @@ describe("Agent Studio thin Voice WebSocket Relay", () => {
     bufferedHandler.message(early.socket, "x".repeat(130 * 1024));
     expect(early.isClosed()).toBe(true);
 
-    // Per-user cap & revocation
     expect(await handler.authorizeUpgrade("u1", "p1", "support-agent")).toEqual({ ok: true });
     const sockets = Array.from({ length: MAX_AGENT_VOICE_SESSIONS_PER_USER }, (_, i) =>
       createFakeLiveSocket("u1", `s-${i}`),
@@ -457,15 +427,18 @@ describe("Workspace execution, eval commands, and repoSync safety", () => {
       }).inspectProjectRepository("p1", "u1", { fresh: true, requireFreshOverlay: true }),
     ).rejects.toThrow("Could not read uncommitted files");
 
+    const headSha = "a".repeat(40);
     const branches = new Map<string, string>([
-      ["main", "a".repeat(40)],
+      ["main", headSha],
       ["kabiro/agent-support", "b".repeat(40)],
     ]);
     const openPrs = new Map<string, { headSha: string; number: number; url: string }>();
     const branchFiles = new Map<string, string>();
-    const probedBranches: string[] = [];
-    const upsertBranches: string[] = [];
-    const createdPrBranches: string[] = [];
+    const [probedBranches, upsertBranches, createdPrBranches] = [
+      [] as string[],
+      [] as string[],
+      [] as string[],
+    ];
     const repoSync = createProjectAgentRepoSync({
       database: {
         db: {
@@ -479,38 +452,36 @@ describe("Workspace execution, eval commands, and repoSync safety", () => {
       } as never,
       forgeOwner: "kabiro",
       forge: {
-        getDefaultBranch: async () => ({ name: "main", headSha: "a".repeat(40) }),
-        getDefaultBranchCached: async () => ({ name: "main", headSha: "a".repeat(40) }),
+        getDefaultBranch: async () => ({ name: "main", headSha }),
+        getDefaultBranchCached: async () => ({ name: "main", headSha }),
         getBranch: async (_r: unknown, name: string) => {
           probedBranches.push(name);
           return branches.has(name) ? { name, headSha: branches.get(name) } : null;
         },
         ensureBranch: async (_r: unknown, name: string, sha: string) =>
           void branches.set(name, sha),
-        getPullRequest: async (_r: unknown, base: string, head: string) => {
-          if (head === "kabiro/agent-support") {
+        getPullRequest: async (_r: unknown, baseBranch: string, headBranch: string) => {
+          if (headBranch === "kabiro/agent-support") {
             return {
               number: 1,
               url: "https://forge.example/pulls/1",
               state: "closed",
               merged: true,
-              baseBranch: base,
-              baseSha: "a".repeat(40),
-              headBranch: head,
+              baseBranch,
+              baseSha: headSha,
+              headBranch,
               headSha: "b".repeat(40),
             };
           }
-          const open = openPrs.get(head);
+          const open = openPrs.get(headBranch);
           return open
             ? {
-                number: open.number,
-                url: open.url,
+                ...open,
                 state: "open",
                 merged: false,
-                baseBranch: base,
-                baseSha: "a".repeat(40),
-                headBranch: head,
-                headSha: open.headSha,
+                baseBranch,
+                baseSha: headSha,
+                headBranch,
               }
             : null;
         },
@@ -523,9 +494,8 @@ describe("Workspace execution, eval commands, and repoSync safety", () => {
           upsertBranches.push(input.branch);
           const nextSha = String(upsertBranches.length).padStart(40, "d");
           branches.set(input.branch, nextSha);
-          for (const f of input.files) {
+          for (const f of input.files)
             if ("content" in f) branchFiles.set(`${nextSha}:${f.path}`, f.content);
-          }
           const existing = openPrs.get(input.branch);
           if (existing) existing.headSha = nextSha;
           return { commitSha: nextSha };

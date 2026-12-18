@@ -45,50 +45,45 @@ describe("preview-status", () => {
   test.each([
     [
       "starting compute",
-      { attempt: { state: "starting" }, app, waited: 5_000, phase: "loading" as const },
-      { headlineContains: "Starting preview" },
+      { attempt: { state: "starting" }, app, waited: 5_000 },
+      "Starting preview",
+      undefined,
     ],
     [
       "paused workspace",
-      { attempt: { state: "paused" }, app, waited: 0, phase: "loading" as const },
-      { headline: "Waking preview…", detailContains: "as soon as the app responds" },
+      { attempt: { state: "paused" }, app, waited: 0 },
+      "Waking preview…",
+      "as soon as the app responds",
     ],
     [
-      "running compute waiting",
-      { attempt: { state: "ready" }, app, waited: 5_000, phase: "loading" as const },
-      { headline: "Waiting for the app on port 3000…" },
+      "running waiting",
+      { attempt: { state: "ready" }, app, waited: 5_000 },
+      "Waiting for the app on port 3000…",
+      undefined,
     ],
     [
-      "running compute slow",
-      { attempt: { state: "ready" }, app, waited: 31_000, phase: "loading" as const },
-      {
-        headline: "The app on port 3000 hasn't responded yet. You can keep waiting.",
-        detailContains: "Still waiting",
-      },
+      "running slow",
+      { attempt: { state: "ready" }, app, waited: 31_000 },
+      "The app on port 3000 hasn't responded yet. You can keep waiting.",
+      "Still waiting",
     ],
-    ["generic opening", { waited: 0, phase: "loading" as const }, { headline: "Opening preview…" }],
+    ["generic opening", { waited: 0 }, "Opening preview…", undefined],
     [
       "generic slow",
-      { waited: 31_000, phase: "loading" as const },
-      { headline: "Preview is taking longer than usual. You can keep waiting." },
+      { waited: 31_000 },
+      "Preview is taking longer than usual. You can keep waiting.",
+      undefined,
     ],
     [
       "capacity wait",
-      {
-        attempt: { state: "starting", computeWait: "capacity" },
-        waited: 0,
-        phase: "loading" as const,
-      },
-      { headlineContains: "available workspace" },
+      { attempt: { state: "starting", computeWait: "capacity" as const }, waited: 0 },
+      "available workspace",
+      undefined,
     ],
-  ])("loading state: %s", (_label, input, expected) => {
-    const status = previewStatus(input);
-    if ("headline" in expected && expected.headline)
-      expect(status.headline).toBe(expected.headline);
-    if ("headlineContains" in expected && expected.headlineContains)
-      expect(status.headline).toContain(expected.headlineContains);
-    if ("detailContains" in expected && expected.detailContains)
-      expect(status.detail).toContain(expected.detailContains);
+  ] as const)("loading state: %s", (_label, input, headlineContains, detailContains) => {
+    const status = previewStatus({ ...input, phase: "loading" });
+    expect(status.headline).toContain(headlineContains);
+    if (detailContains) expect(status.detail).toContain(detailContains);
   });
 
   test("failure causes, exited processes, unreachable vs refused, 5xx notice, and bounded logs", () => {

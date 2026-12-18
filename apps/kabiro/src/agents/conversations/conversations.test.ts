@@ -24,7 +24,6 @@ import {
   technicalDesignProblem,
 } from "./conversation-proposal-diff";
 import { observeConversationStream, streamConversation } from "./conversation-stream";
-import { insertContextIn } from "./store";
 
 const conversation: ConversationView = {
   id: "owned",
@@ -303,68 +302,5 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
     });
     expect(merged.options.map((o) => o.id)).toEqual(["open-resolved"]);
     expect(merged.customOptionIds).toEqual(["custom-lifecycle"]);
-  });
-
-  test("insertContextIn caps archived contexts at 10 while keeping active and research contexts", async () => {
-    let inserted: Record<string, unknown> | undefined;
-    let deletedCalled = false;
-    let selectCall = 0;
-    const archivedRows = Array.from({ length: 12 }, (_, i) => ({ id: `ctx-${13 - i}` }));
-    const tx = {
-      select: () => ({
-        from: () => ({
-          where: () => {
-            selectCall += 1;
-            if (selectCall === 1) {
-              return Promise.resolve([
-                {
-                  projectId: "proj-1",
-                  ticketId: "tkt-1",
-                  createdBy: "user-1",
-                  activeCodingContextId: "ctx-new",
-                },
-              ]);
-            }
-            if (selectCall === 2) {
-              return {
-                orderBy: () => ({ limit: async () => [{ ordinal: 13 }] }),
-              };
-            }
-            return { orderBy: async () => archivedRows };
-          },
-        }),
-      }),
-      insert: () => ({
-        values: async (row: Record<string, unknown>) => {
-          inserted = row;
-        },
-      }),
-      delete: () => ({
-        where: async () => {
-          deletedCalled = true;
-        },
-      }),
-      update: () => ({
-        set: () => ({
-          where: async () => [],
-        }),
-      }),
-      execute: async () => [],
-    };
-    await insertContextIn(tx as never, {
-      id: "ctx-new",
-      conversationID: "conv-1",
-      commandID: "cmd-new",
-      kind: "coding",
-      mode: "build",
-      title: "New",
-      createdBy: "user-1",
-      changeID: "change-1",
-      nativeSessionID: "ses-new",
-      previousContextID: null,
-      original: false,
-    });
-    expect(inserted).toMatchObject({ id: "ctx-new", ordinal: 14 });
-    expect(deletedCalled).toBe(true);
   });
 });

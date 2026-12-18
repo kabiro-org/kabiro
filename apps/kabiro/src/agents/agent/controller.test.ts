@@ -237,68 +237,72 @@ describe("follower, archives, lease renewal & usage", () => {
     expect(parseArchivedSessionFields(null).confirmed).toBe(false);
   });
 
+  const uuid = (hex: string) =>
+    `${hex.repeat(8)}-${hex.repeat(4)}-4${hex.repeat(3)}-8${hex.repeat(3)}-${hex.repeat(12)}`;
   const ids = {
-    commandId: "11111111-1111-4111-8111-111111111111",
-    projectId: "22222222-2222-4222-8222-222222222222",
-    otherProject: "33333333-3333-4333-8333-333333333333",
-    userId: "44444444-4444-4444-8444-444444444444",
-    otherUser: "55555555-5555-4555-8555-555555555555",
-    ticketId: "66666666-6666-4666-8666-666666666666",
-    otherTicket: "77777777-7777-4777-8777-777777777777",
-    changeId: "88888888-8888-4888-8888-888888888888",
-    otherChange: "99999999-9999-4999-8999-999999999999",
-    conversationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    contextId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-    reviewId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-    otherReview: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
-    questionId: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
-    otherQuestion: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    commandId: uuid("1"),
+    projectId: uuid("2"),
+    otherProject: uuid("3"),
+    userId: uuid("4"),
+    otherUser: uuid("5"),
+    ticketId: uuid("6"),
+    changeId: uuid("8"),
+    otherChange: uuid("9"),
+    conversationId: uuid("a"),
+    contextId: uuid("b"),
+    reviewId: uuid("c"),
+    otherReview: uuid("d"),
+    questionId: uuid("e"),
+    otherQuestion: uuid("f"),
   };
-  const projectCmd: AgentTurnCommand = {
-    kind: "project-message",
+  const baseCmd = {
     commandId: ids.commandId,
     projectId: ids.projectId,
     createdBy: ids.userId,
     conversationId: ids.conversationId,
+  };
+  const projectCmd: AgentTurnCommand = {
+    ...baseCmd,
+    kind: "project-message",
     ticketId: null,
     space: "project",
     text: "Plan this",
   };
   const changeCmd: AgentTurnCommand = {
+    ...baseCmd,
     kind: "change-prompt",
-    commandId: ids.commandId,
-    projectId: ids.projectId,
-    createdBy: ids.userId,
-    conversationId: ids.conversationId,
     ticketId: ids.ticketId,
     changeId: ids.changeId,
     text: "Implement it",
   };
   const reviewCmd: AgentTurnCommand = {
+    ...baseCmd,
     kind: "change-review",
     commandId: ids.reviewId,
-    projectId: ids.projectId,
-    createdBy: ids.userId,
-    conversationId: ids.conversationId,
     ticketId: ids.ticketId,
     changeId: ids.changeId,
     reviewId: ids.reviewId,
     contextId: ids.contextId,
   };
   const answerCmd: AgentTurnCommand = {
+    ...baseCmd,
     kind: "project-answer",
-    commandId: ids.commandId,
-    projectId: ids.projectId,
-    createdBy: ids.userId,
-    conversationId: ids.conversationId,
     ticketId: ids.ticketId,
     questionEntryId: ids.questionId,
     answer: { selectedOptionIds: ["a"], customText: "" },
   };
 
-  test.each([
+  test.each<
+    readonly [
+      string,
+      AgentTurnCommand,
+      CommandScopeExpectation,
+      { checkContextId?: boolean } | undefined,
+      boolean,
+    ]
+  >([
     [
-      "same project scope with omitted default space",
+      "same project scope with omitted space",
       projectCmd,
       { ...projectCmd, space: undefined },
       undefined,
@@ -350,7 +354,7 @@ describe("follower, archives, lease renewal & usage", () => {
       false,
     ],
     [
-      "same review without contextId check",
+      "same review without contextId",
       reviewCmd,
       { ...reviewCmd, contextId: undefined },
       { checkContextId: false },
@@ -363,13 +367,7 @@ describe("follower, archives, lease renewal & usage", () => {
       undefined,
       false,
     ],
-  ] as readonly [
-    string,
-    AgentTurnCommand,
-    CommandScopeExpectation,
-    { checkContextId?: boolean } | undefined,
-    boolean,
-  ][])("assertSameCommandScope: %s", (_label, existing, expected, options, allowed) => {
+  ])("assertSameCommandScope: %s", (_label, existing, expected, options, allowed) => {
     if (allowed) {
       expect(() => assertSameCommandScope(existing, expected, options)).not.toThrow();
     } else {

@@ -4,28 +4,13 @@ import {
   forgeRepositoryBindingMatrix,
   useForgeBindingEnvironment,
 } from "../../../../../test/fixtures/forge-repository-binding";
+import { withEnv } from "../../../../../test/fixtures/integration-helpers";
 import {
   resolveRepositoryRevision,
   runtimeSourceCapability,
   serveRuntimeRepository,
   validRuntimeSourceCapability,
 } from "./git-http";
-
-async function withEnv(values: Record<string, string | undefined>, fn: () => Promise<void>) {
-  const previous = Object.fromEntries(Object.keys(values).map((k) => [k, process.env[k]]));
-  for (const [k, v] of Object.entries(values)) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  try {
-    await fn();
-  } finally {
-    for (const [k, v] of Object.entries(previous)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
 
 describe("runtime Git HTTP and repository bindings", () => {
   test("rejects malformed bindings and file:// URLs before native calls and streams authenticated Forge reads", async () => {

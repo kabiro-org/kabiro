@@ -556,55 +556,20 @@ describe("runtimeReconnecting", () => {
   };
 
   test.each([
-    ["undefined attempt", undefined, false],
-    ["starting without failure", { ...baseAttempt, state: "starting" }, false],
-    [
-      "starting with parent connector reconnecting",
-      { ...baseAttempt, state: "starting", failure: "parent connector reconnecting" },
-      true,
-    ],
-    [
-      "starting with child connector reconnecting",
-      { ...baseAttempt, state: "starting", failure: "child connector reconnecting" },
-      true,
-    ],
-    [
-      "starting with Waiting for runtime connectors",
-      { ...baseAttempt, state: "starting", failure: "Waiting for runtime connectors" },
-      true,
-    ],
-    [
-      "ready with Waiting for runtime connectors",
-      { ...baseAttempt, state: "ready", failure: "Waiting for runtime connectors" },
-      true,
-    ],
-    [
-      "ready with parent connector reconnecting",
-      { ...baseAttempt, state: "ready", failure: "parent connector reconnecting" },
-      true,
-    ],
-    ["ready without failure", { ...baseAttempt, state: "ready" }, false],
-    [
-      "starting with unrelated failure",
-      { ...baseAttempt, state: "starting", failure: "Native execution crashed" },
-      false,
-    ],
-    [
-      "failed with Waiting for runtime connectors",
-      { ...baseAttempt, state: "failed", failure: "Waiting for runtime connectors" },
-      false,
-    ],
-    [
-      "stopped with child connector reconnecting",
-      { ...baseAttempt, state: "stopped", failure: "child connector reconnecting" },
-      false,
-    ],
-    [
-      "paused with Waiting for runtime connectors",
-      { ...baseAttempt, state: "paused", failure: "Waiting for runtime connectors" },
-      false,
-    ],
-  ])("%s -> %s", (_label, attempt, expected) => {
+    [undefined, undefined, false],
+    ["starting", undefined, false],
+    ["starting", "parent connector reconnecting", true],
+    ["starting", "child connector reconnecting", true],
+    ["starting", "Waiting for runtime connectors", true],
+    ["ready", "Waiting for runtime connectors", true],
+    ["ready", "parent connector reconnecting", true],
+    ["ready", undefined, false],
+    ["starting", "Native execution crashed", false],
+    ["failed", "Waiting for runtime connectors", false],
+    ["stopped", "child connector reconnecting", false],
+    ["paused", "Waiting for runtime connectors", false],
+  ] as const)("state=%s failure=%s -> %s", (state, failure, expected) => {
+    const attempt = state ? { ...baseAttempt, state, ...(failure ? { failure } : {}) } : undefined;
     expect(runtimeReconnecting(attempt)).toBe(expected);
   });
 

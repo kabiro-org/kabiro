@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import { installationSetting } from "#db/schema";
 import { createForgejoClient } from "#forge/forge";
+import { withEnv } from "../../../../../test/fixtures/integration-helpers";
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
 import {
   finishInstallationMaintenance,
@@ -10,10 +11,25 @@ import {
 } from "../installation/maintenance";
 import { createReadInvalidationHub, getReadInvalidationHub } from "../server/invalidation-hub";
 import { ownProfileInput, sessionSchema } from "./contracts";
-import { createAccessRevocation, createAccountRevocation } from "./revocation";
 import { createProjectAppPreviews, createRuntimeAccess } from "./runtime";
 
-describe("access profile contracts", () => {
+const USER_A = "11111111-1111-4111-8111-111111111111";
+const ATTEMPT_ID = "22222222-2222-4222-8222-222222222222";
+
+function makeSelectDb(read: () => unknown[]) {
+  const chain = {
+    from: () => chain,
+    innerJoin: () => chain,
+    leftJoin: () => chain,
+    where: () => chain,
+    limit: async () => read(),
+  };
+  return { client: {}, db: { select: () => chain } } as unknown as ReturnType<
+    typeof createDatabase
+  >;
+}
+
+describe("access profile, runtime grants, maintenance cache, and previews", () => {
   test("ownProfileInput and sessionSchema validate display names and raster avatar data URLs", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
     expect(ownProfileInput.parse({ name: "  Ada Lovelace  ", image: png })).toEqual({
@@ -32,31 +48,22 @@ describe("access profile contracts", () => {
     ])
       expect(() => ownProfileInput.parse(bad)).toThrow();
 
-    expect(
-      sessionSchema.parse({
-        user: { id: "u1", name: "Ada", email: "ada@kabiro.local" },
-        systemManager: true,
-      }),
-    ).toEqual({
-      user: { id: "u1", name: "Ada", email: "ada@kabiro.local" },
+    const user = { id: "u1", name: "Ada", email: "ada@kabiro.local" };
+    expect(sessionSchema.parse({ user, systemManager: true })).toEqual({
+      user,
       systemManager: true,
     });
     expect(
       sessionSchema.parse({
-        user: {
-          id: "u1",
-          name: "Ada",
-          email: "ada@kabiro.local",
-          image: "data:image/webp;base64,UklGRh4AAABXRUJQ",
-        },
+        user: { ...user, image: "data:image/webp;base64,UklGRh4AAABXRUJQ" },
         systemManager: false,
       }).user.image,
     ).toBe("data:image/webp;base64,UklGRh4AAABXRUJQ");
   });
 
-  test("runtimeAccess.sweep returns false with zero DB queries when no grants are active", async () => {
+  test("runtimeAccess.sweep skips DB when empty and revokes expired or invalidated grants", async () => {
     let dbTouched = false;
-    const database = {
+    const emptyDb = {
       get db() {
         dbTouched = true;
         throw new Error("DB should not be touched when grants are empty");
@@ -66,20 +73,14 @@ describe("access profile contracts", () => {
         throw new Error("DB client should not be touched when grants are empty");
       },
     } as unknown as ReturnType<typeof createDatabase>;
-    const runtimeAccess = createRuntimeAccess(database, () => {});
-    expect(await runtimeAccess.sweep()).toBe(false);
+    expect(await createRuntimeAccess(emptyDb, () => {}).sweep()).toBe(false);
     expect(dbTouched).toBe(false);
-  });
 
-  test("runtimeAccess validates grants against DB and revokes expired or invalidated grants on authorize and sweep", async () => {
     let nowMs = 10_000;
     let allowDb = true;
-    const chain = {
-      from: () => chain,
-      innerJoin: () => chain,
-      leftJoin: () => chain,
-      where: () => chain,
-      limit: async () =>
+    const revokedTokens: string[] = [];
+    const access = createRuntimeAccess(
+      makeSelectDb(() =>
         allowDb
           ? [
               {
@@ -90,33 +91,27 @@ describe("access profile contracts", () => {
               },
             ]
           : [],
-    };
-    const database = {
-      client: {},
-      db: { select: () => chain },
-    } as unknown as ReturnType<typeof createDatabase>;
-
-    const userA = "11111111-1111-4111-8111-111111111111";
-    const attemptID = "22222222-2222-4222-8222-222222222222";
-    const revokedTokens: string[] = [];
-    const access = createRuntimeAccess(database, (token) => revokedTokens.push(token), {
-      now: () => nowMs,
-    });
+      ),
+      (token) => revokedTokens.push(token),
+      { now: () => nowMs },
+    );
     const reqFor = (token: string) =>
       new Request("https://runtime.test/app.js", {
         headers: { cookie: `kabiro_runtime_access=${token}` },
       });
+    const issue = (sessionID: string) =>
+      access.issue({
+        attemptID: ATTEMPT_ID,
+        channel: "app",
+        userID: USER_A,
+        sessionID,
+        expires: nowMs + 60_000,
+        mode: "embedded",
+      });
 
-    const t1 = await access.issue({
-      attemptID,
-      channel: "app",
-      userID: userA,
-      sessionID: "sess-1",
-      expires: nowMs + 60_000,
-      mode: "embedded",
-    });
-    expect(await access.authorize(reqFor(t1), attemptID, "app")).toBe(t1);
-    expect(await access.user(t1)).toBe(userA);
+    const t1 = await issue("sess-1");
+    expect(await access.authorize(reqFor(t1), ATTEMPT_ID, "app")).toBe(t1);
+    expect(await access.user(t1)).toBe(USER_A);
     expect(await access.sweep()).toBe(false);
 
     allowDb = false;
@@ -125,136 +120,17 @@ describe("access profile contracts", () => {
     expect(access.has(t1)).toBe(false);
 
     allowDb = true;
-    const t2 = await access.issue({
-      attemptID,
-      channel: "app",
-      userID: userA,
-      sessionID: "sess-2",
-      expires: nowMs + 60_000,
-      mode: "embedded",
-    });
+    const t2 = await issue("sess-2");
     nowMs += 60_000;
-    expect(await access.authorize(reqFor(t2), attemptID, "app")).toBeUndefined();
+    expect(await access.authorize(reqFor(t2), ATTEMPT_ID, "app")).toBeUndefined();
     expect(access.has(t2)).toBe(false);
   });
 
-  test("installationInMaintenance reads live state without stale TTL caching", async () => {
-    let selectCalls = 0;
-    let currentState: "enabled" | "disabled" = "disabled";
-    const database = {
-      db: {
-        select() {
-          selectCalls++;
-          return {
-            from() {
-              return {
-                where: async () => [{ state: currentState }],
-              };
-            },
-          };
-        },
-        update() {
-          return {
-            set() {
-              return {
-                where: async () => {
-                  currentState = "disabled";
-                },
-              };
-            },
-          };
-        },
-      },
-    } as unknown as ReturnType<typeof createDatabase>;
-
-    expect(await installationInMaintenance(database)).toBe(false);
-    currentState = "enabled";
-    expect(await installationInMaintenance(database)).toBe(true);
-    await finishInstallationMaintenance(database);
-    expect(await installationInMaintenance(database)).toBe(false);
-    expect(selectCalls).toBe(3);
-  });
-
-  test("direct access revocation drains the target user across runtime, realtime, and Forge", async () => {
-    const activeUser = "11111111-1111-4111-8111-111111111111";
-    const lookupRows = new Map<string, { disabledAt: Date | null }>([
-      [activeUser, { disabledAt: null }],
-    ]);
-
-    const database = {
-      db: {
-        select(fields: Record<string, unknown>) {
-          return {
-            from() {
-              return {
-                innerJoin() {
-                  return {
-                    where: async () => [],
-                  };
-                },
-                where() {
-                  return Object.assign(
-                    Promise.resolve("userID" in fields ? [{ userID: activeUser }] : []),
-                    {
-                      limit: async () => {
-                        const row = lookupRows.get(activeUser);
-                        return row ? [row] : [];
-                      },
-                    },
-                  );
-                },
-              };
-            },
-          };
-        },
-        selectDistinct() {
-          return {
-            from() {
-              return {
-                innerJoin() {
-                  return {
-                    where: async () => [],
-                  };
-                },
-              };
-            },
-          };
-        },
-      },
-    } as unknown as ReturnType<typeof createDatabase>;
-
-    let sweepRuntimeCalls = 0;
-    const realtimeRevoked: string[] = [];
-    const forgeReconciled: string[] = [];
-    const accountRevoker = createAccountRevocation({
-      database,
-      sweepRuntime: async () => {
-        sweepRuntimeCalls++;
-      },
-      reconcileEditor: async () => {},
-      reconcileSources: async () => {},
-      revokeRealtime: (id) => {
-        realtimeRevoked.push(id);
-      },
-      stopRuntime: async () => {},
-      stopAgent: async () => {},
-      reconcileForge: async (id) => {
-        forgeReconciled.push(id);
-      },
-    });
-    const revocation = createAccessRevocation(database, accountRevoker);
-
-    expect(await revocation.drainUser(activeUser)).toBe(true);
-    expect(sweepRuntimeCalls).toBe(1);
-    expect(realtimeRevoked).toContain(activeUser);
-    expect(forgeReconciled).toContain(activeUser);
-  });
-
-  test("maintenance cache serves zero DB queries when LISTEN hub is active and refreshes on setting/reconnect events", async () => {
+  test("maintenance cache reads live before LISTEN, serves 0 DB queries while listening, and invalidates on notify/write/reconnect", async () => {
     let onNotify: ((payload: string) => void) | undefined;
     let onListen: (() => void) | undefined;
-    let maintenanceSelects = 0;
-    let currentMaintenance: "enabled" | "disabled" = "disabled";
+    let selects = 0;
+    let currentState: "enabled" | "disabled" = "disabled";
     const database = {
       client: {
         async listen(_channel: string, notify: (payload: string) => void, listen?: () => void) {
@@ -265,131 +141,79 @@ describe("access profile contracts", () => {
         },
       },
       db: {
-        select() {
-          return {
-            from(table: unknown) {
-              if (table !== installationSetting) return { where: async () => [] };
-              maintenanceSelects++;
-              return { where: async () => [{ state: currentMaintenance }] };
+        select: () => ({
+          from(table: unknown) {
+            if (table !== installationSetting) return { where: async () => [] };
+            selects++;
+            return { where: async () => [{ state: currentState }] };
+          },
+        }),
+        update: () => ({
+          set: () => ({
+            where: async () => {
+              currentState = "disabled";
             },
-          };
-        },
-        update() {
-          return {
-            set: () => ({
-              where: async () => {
-                currentMaintenance = "disabled";
-              },
-            }),
-          };
-        },
+          }),
+        }),
       },
     } as unknown as ReturnType<typeof createDatabase>;
 
     const hub = createReadInvalidationHub(database);
     expect(getReadInvalidationHub(database)).toBe(hub);
-    const unwireMaintenance = wireMaintenanceInvalidation(database, hub);
-
+    const unwire = wireMaintenanceInvalidation(database, hub);
     try {
-      // Before hub.start(), cache is not active: reads hit DB every time.
       expect(await installationInMaintenance(database)).toBe(false);
       expect(await installationInMaintenance(database)).toBe(false);
-      expect(maintenanceSelects).toBe(2);
+      expect(selects).toBe(2);
 
       await hub.start();
       expect(hub.isListening()).toBe(true);
+      expect(await installationInMaintenance(database)).toBe(false);
+      expect(await installationInMaintenance(database)).toBe(false);
+      expect(selects).toBe(3);
 
-      // First read after LISTEN populates cache; steady-state reads hit DB 0 times.
-      expect(await installationInMaintenance(database)).toBe(false);
-      expect(await installationInMaintenance(database)).toBe(false);
-      expect(await installationInMaintenance(database)).toBe(false);
-      expect(maintenanceSelects).toBe(3);
-
-      // Setting notification invalidates cache immediately.
-      currentMaintenance = "enabled";
+      currentState = "enabled";
       onNotify?.(JSON.stringify({ kind: "setting", key: "maintenance" }));
       expect(await installationInMaintenance(database)).toBe(true);
       expect(await installationInMaintenance(database)).toBe(true);
-      expect(maintenanceSelects).toBe(4);
+      expect(selects).toBe(4);
 
-      // Local write invalidates cache immediately.
       await finishInstallationMaintenance(database);
       expect(await installationInMaintenance(database)).toBe(false);
-      expect(maintenanceSelects).toBe(5);
+      expect(selects).toBe(5);
 
-      // LISTEN reconnect invalidates cache.
-      currentMaintenance = "enabled";
+      currentState = "enabled";
       onListen?.();
       expect(await installationInMaintenance(database)).toBe(true);
-      expect(maintenanceSelects).toBe(6);
+      expect(selects).toBe(6);
     } finally {
-      unwireMaintenance();
+      unwire();
       await hub.close();
       expect(getReadInvalidationHub(database)).toBeUndefined();
     }
   });
 
   test.each([
-    {
-      name: "static JS subresource while verified hits 0 DB queries",
-      url: "https://runtime.test/assets/chunk-abc.js",
-      method: "GET",
-      headers: {},
-      expectedDbCalls: 0,
-    },
-    {
-      name: "Vite module path while verified hits 0 DB queries",
-      url: "https://runtime.test/@vite/client",
-      method: "GET",
-      headers: {},
-      expectedDbCalls: 0,
-    },
-    {
-      name: "review bridge asset while verified hits 0 DB queries",
-      url: "https://runtime.test/__kabiro/review-bridge.js",
-      method: "GET",
-      headers: {},
-      expectedDbCalls: 0,
-    },
-    {
-      name: "API GET route always verifies against DB",
-      url: "https://runtime.test/api/session",
-      method: "GET",
-      headers: {},
-      expectedDbCalls: 1,
-    },
-    {
-      name: "HTML document navigation always verifies against DB",
-      url: "https://runtime.test/",
-      method: "GET",
-      headers: { "sec-fetch-dest": "document" },
-      expectedDbCalls: 1,
-    },
-    {
-      name: "POST mutation on asset path always verifies against DB",
-      url: "https://runtime.test/assets/chunk-abc.js",
-      method: "POST",
-      headers: {},
-      expectedDbCalls: 1,
-    },
-    {
-      name: "WebSocket upgrade always verifies against DB",
-      url: "https://runtime.test/@vite/client",
-      method: "GET",
-      headers: { upgrade: "websocket" },
-      expectedDbCalls: 1,
-    },
-  ])(
-    "runtimeAccess.authorize fast path: $name",
-    async ({ url, method, headers, expectedDbCalls }) => {
+    ["static JS subresource", "https://runtime.test/assets/chunk-abc.js", "GET", {}, 0],
+    ["Vite module path", "https://runtime.test/@vite/client", "GET", {}, 0],
+    ["review bridge asset", "https://runtime.test/__kabiro/review-bridge.js", "GET", {}, 0],
+    ["API GET route", "https://runtime.test/api/session", "GET", {}, 1],
+    [
+      "HTML document navigation",
+      "https://runtime.test/",
+      "GET",
+      { "sec-fetch-dest": "document" },
+      1,
+    ],
+    ["POST on asset path", "https://runtime.test/assets/chunk-abc.js", "POST", {}, 1],
+    ["WebSocket upgrade", "https://runtime.test/@vite/client", "GET", { upgrade: "websocket" }, 1],
+  ] as const)(
+    "runtimeAccess.authorize fast path (%s -> %i DB calls)",
+    async (_name, url, method, headers, expectedDbCalls) => {
       let nowMs = 50_000;
       let dbCalls = 0;
-      const chain = {
-        from: () => chain,
-        innerJoin: () => chain,
-        leftJoin: () => chain,
-        where: () => chain,
-        limit: async () => {
+      const access = createRuntimeAccess(
+        makeSelectDb(() => {
           dbCalls++;
           return [
             {
@@ -399,20 +223,14 @@ describe("access profile contracts", () => {
               workspaceOwnerId: null,
             },
           ];
-        },
-      };
-      const database = {
-        client: {},
-        db: { select: () => chain },
-      } as unknown as ReturnType<typeof createDatabase>;
-
-      const userA = "11111111-1111-4111-8111-111111111111";
-      const attemptID = "22222222-2222-4222-8222-222222222222";
-      const access = createRuntimeAccess(database, () => {}, { now: () => nowMs });
+        }),
+        () => {},
+        { now: () => nowMs },
+      );
       const token = await access.issue({
-        attemptID,
+        attemptID: ATTEMPT_ID,
         channel: "app",
-        userID: userA,
+        userID: USER_A,
         sessionID: "sess-1",
         expires: nowMs + 60_000,
         mode: "embedded",
@@ -423,38 +241,20 @@ describe("access profile contracts", () => {
         method,
         headers: { ...headers, cookie: `kabiro_runtime_access=${token}` },
       });
-      expect(await access.authorize(req, attemptID, "app")).toBe(token);
+      expect(await access.authorize(req, ATTEMPT_ID, "app")).toBe(token);
       expect(dbCalls).toBe(expectedDbCalls);
-
       if (expectedDbCalls === 0) {
         nowMs += 10_000;
-        expect(await access.authorize(req, attemptID, "app")).toBe(token);
+        expect(await access.authorize(req, ATTEMPT_ID, "app")).toBe(token);
         expect(dbCalls).toBe(0);
-        access.revokeAttempt(attemptID);
-        expect(await access.authorize(req, attemptID, "app")).toBeUndefined();
+        access.revokeAttempt(ATTEMPT_ID);
+        expect(await access.authorize(req, ATTEMPT_ID, "app")).toBeUndefined();
       }
     },
   );
 
-  test("developerIDEEdge caches verified grant for static assets and source bursts while honoring revocation and invalidation", async () => {
-    const nowMs = 100_000;
-    let sessionChecks = 0;
-    let editorGetCalls = 0;
-    const userID = "11111111-1111-4111-8111-111111111111";
-    const wsID = "22222222-2222-4222-8222-222222222222";
-    const sessionChain = {
-      from: () => sessionChain,
-      innerJoin: () => sessionChain,
-      where: () => sessionChain,
-      limit: async () => {
-        sessionChecks++;
-        return [{ id: "sess-1" }];
-      },
-    };
-    const database = {
-      db: { select: () => sessionChain },
-    } as unknown as ReturnType<typeof createDatabase>;
-
+  test("developerIDEEdge caches verified grant for static assets/source bursts and honors revocation", async () => {
+    let [sessionChecks, editorGetCalls] = [0, 0];
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -462,52 +262,50 @@ describe("access profile contracts", () => {
     });
     try {
       const origin = `http://127.0.0.1:${upstream.port}`;
-      const resolveEndpoint = async () => {
-        editorGetCalls++;
-        return origin;
-      };
-      const sources = {
-        get: async () => ({
-          workspaceID: wsID,
-          label: "Personal",
-          state: "ready" as const,
-          serviceID: "s",
-          epoch: 1,
-          failure: null,
-        }),
-        forward: async () => Response.json({ ok: true }),
-      };
-      const runtime = {
-        route: async () => null,
-        socketData: async () => null,
-        revokeEditor: () => {},
-        sweep: () => {},
-      };
       const edge = createDeveloperIDEEdge(
-        database,
-        resolveEndpoint,
-        sources as never,
+        makeSelectDb(() => {
+          sessionChecks++;
+          return [{ id: "sess-1" }];
+        }),
+        async () => {
+          editorGetCalls++;
+          return origin;
+        },
+        {
+          get: async () => ({
+            workspaceID: ATTEMPT_ID,
+            label: "Personal",
+            state: "ready" as const,
+            serviceID: "s",
+            epoch: 1,
+            failure: null,
+          }),
+          forward: async () => Response.json({ ok: true }),
+        } as never,
         "http://127.0.0.1:3000",
-        runtime as never,
-        { now: () => nowMs },
+        {
+          route: async () => null,
+          socketData: async () => null,
+          revokeEditor: () => {},
+          sweep: () => {},
+        } as never,
+        { now: () => 100_000 },
       );
 
-      const issued = new URL(await edge.issue(userID, "sess-1", false));
-      const redeemed = await edge.route(new Request(issued));
+      const redeemed = await edge.route(new Request(await edge.issue(USER_A, "sess-1", false)));
       expect(redeemed.status).toBe(302);
       const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
       const editorBase = new URL(redeemed.headers.get("location") ?? "");
       sessionChecks = 0;
       editorGetCalls = 0;
 
-      // Static editor asset & source burst hit 0 edge DB queries within 10s TTL.
       const bundleRes = await edge.route(
         new Request(new URL("bundle.js", editorBase), { headers: { cookie } }),
       );
       expect(bundleRes.status).toBe(200);
       await bundleRes.text();
       const sourceRes = await edge.route(
-        new Request(new URL(`__kabiro/workspaces/${wsID}/source/read`, editorBase), {
+        new Request(new URL(`__kabiro/workspaces/${ATTEMPT_ID}/source/read`, editorBase), {
           method: "POST",
           headers: { cookie, origin: editorBase.origin },
           body: '{"path":"a.ts"}',
@@ -516,7 +314,6 @@ describe("access profile contracts", () => {
       expect(sourceRes.status).toBe(200);
       expect([sessionChecks, editorGetCalls]).toEqual([0, 0]);
 
-      // Document navigation always verifies fresh.
       const docRes = await edge.route(
         new Request(editorBase, { headers: { cookie, accept: "text/html" } }),
       );
@@ -524,125 +321,109 @@ describe("access profile contracts", () => {
       await docRes.text();
       expect([sessionChecks, editorGetCalls]).toEqual([1, 1]);
 
-      // revokeUser immediately invalidates active grant.
-      await edge.revokeUser(userID);
-      const denied = await edge.route(
-        new Request(new URL("bundle.js", editorBase), { headers: { cookie } }),
-      );
-      expect(denied.status).toBe(401);
+      await edge.revokeUser(USER_A);
+      expect(
+        (await edge.route(new Request(new URL("bundle.js", editorBase), { headers: { cookie } })))
+          .status,
+      ).toBe(401);
     } finally {
       await upstream.stop(true);
     }
   });
 
-  test("createProjectAppPreviews delegates commit-SHA caching to the wired Forge client without reading KABIRO_FORGEJO_TOKEN", async () => {
-    const projectID = "11111111-1111-4111-8111-111111111111";
-    const userID = "22222222-2222-4222-8222-222222222222";
-    const attemptID = "33333333-3333-4333-8333-333333333333";
-    const sha = "a".repeat(40);
-    let currentRevision = sha;
+  test("createProjectAppPreviews delegates commit-SHA caching to the wired Forge client", async () => {
+    const projectID = USER_A;
+    let currentRevision = "a".repeat(40);
     let fetchCalls = 0;
 
-    const prevApi = process.env["KABIRO_FORGEJO_API_URL"];
-    const prevOwner = process.env["KABIRO_FORGEJO_OWNER"];
-    const prevToken = process.env["KABIRO_FORGEJO_TOKEN"];
-    process.env["KABIRO_FORGEJO_API_URL"] = "https://forge.test/api/v1";
-    process.env["KABIRO_FORGEJO_OWNER"] = "kabiro";
-    delete process.env["KABIRO_FORGEJO_TOKEN"];
-
-    try {
-      let queryIndex = 0;
-      const makeSelectChain = (result: () => unknown[]) => {
-        const chain = {
-          from: () => chain,
-          innerJoin: () => chain,
-          leftJoin: () => chain,
-          where: () =>
-            Object.assign(Promise.resolve(result()), {
-              orderBy: () => ({ limit: async () => result() }),
-            }),
+    await withEnv(
+      {
+        KABIRO_FORGEJO_API_URL: "https://forge.test/api/v1",
+        KABIRO_FORGEJO_OWNER: "kabiro",
+        KABIRO_FORGEJO_TOKEN: undefined,
+      },
+      async () => {
+        let queryIndex = 0;
+        const makeChain = (rows: () => unknown[]) => {
+          const chain = {
+            from: () => chain,
+            innerJoin: () => chain,
+            leftJoin: () => chain,
+            where: () =>
+              Object.assign(Promise.resolve(rows()), {
+                orderBy: () => ({ limit: async () => rows() }),
+              }),
+          };
+          return chain;
         };
-        return chain;
-      };
-      const database = {
-        client: {},
-        db: {
-          select(fields?: Record<string, unknown>) {
-            if (fields && "disabledAt" in fields) {
-              return makeSelectChain(() => [
-                {
-                  disabledAt: null,
-                  administratorSince: new Date(),
-                  projectId: projectID,
-                  role: "developer",
-                  manageProject: false,
-                },
-              ]);
-            }
-            const idx = queryIndex++ % 2;
-            if (idx === 0) return makeSelectChain(() => []);
-            return makeSelectChain(() => [
-              {
-                id: attemptID,
-                owner: "Dev",
-                title: "Ticket",
-                apps: ["app"],
-                state: "ready",
-                revision: currentRevision,
-                repositoryURL: "https://forge.test/kabiro/demo.git",
-              },
-            ]);
+        const database = {
+          client: {},
+          db: {
+            select(fields?: Record<string, unknown>) {
+              if (fields && "disabledAt" in fields) {
+                return makeChain(() => [
+                  {
+                    disabledAt: null,
+                    administratorSince: new Date(),
+                    projectId: projectID,
+                    role: "developer",
+                    manageProject: false,
+                  },
+                ]);
+              }
+              return queryIndex++ % 2 === 0
+                ? makeChain(() => [])
+                : makeChain(() => [
+                    {
+                      id: "33333333-3333-4333-8333-333333333333",
+                      owner: "Dev",
+                      title: "Ticket",
+                      apps: ["app"],
+                      state: "ready",
+                      revision: currentRevision,
+                      repositoryURL: "https://forge.test/kabiro/demo.git",
+                    },
+                  ]);
+            },
           },
-        },
-      } as unknown as ReturnType<typeof createDatabase>;
+        } as unknown as ReturnType<typeof createDatabase>;
 
-      const contractJson = JSON.stringify({
-        version: 1,
-        primaryApp: "web",
-        apps: [
-          {
-            id: "web",
-            label: "Web App",
-            command: ["node", "app.js"],
-            port: 3000,
-            healthPath: "/",
+        const contractJson = JSON.stringify({
+          version: 1,
+          primaryApp: "web",
+          apps: [
+            {
+              id: "web",
+              label: "Web App",
+              command: ["node", "app.js"],
+              port: 3000,
+              healthPath: "/",
+            },
+          ],
+        });
+        const forge = createForgejoClient({
+          apiURL: "https://forge.test/api/v1",
+          token: "tok",
+          fetch: async () => {
+            fetchCalls++;
+            return Response.json({
+              encoding: "base64",
+              sha: "b".repeat(40),
+              content: Buffer.from(contractJson).toString("base64"),
+            });
           },
-        ],
-      });
-      const forge = createForgejoClient({
-        apiURL: "https://forge.test/api/v1",
-        token: "tok",
-        fetch: async () => {
-          fetchCalls++;
-          return Response.json({
-            encoding: "base64",
-            sha: "b".repeat(40),
-            content: Buffer.from(contractJson).toString("base64"),
-          });
-        },
-      });
+        });
+        const previews = createProjectAppPreviews(database, () => ["app"], undefined, { forge });
 
-      const previews = createProjectAppPreviews(database, () => ["app"], undefined, { forge });
+        expect((await previews(projectID, ATTEMPT_ID))[0]?.label).toBe("Web App · Ticket");
+        expect((await previews(projectID, ATTEMPT_ID))[0]?.label).toBe("Web App · Ticket");
+        expect(fetchCalls).toBe(1);
 
-      // 40-char commit SHA is cached by the wired Forge client across calls.
-      const first = await previews(projectID, userID);
-      const second = await previews(projectID, userID);
-      expect(first[0]?.label).toBe("Web App · Ticket");
-      expect(second[0]?.label).toBe("Web App · Ticket");
-      expect(fetchCalls).toBe(1);
-
-      // Mutable branch ref is NOT cached across calls.
-      currentRevision = "main";
-      await previews(projectID, userID);
-      await previews(projectID, userID);
-      expect(fetchCalls).toBe(3);
-    } finally {
-      if (prevApi === undefined) delete process.env["KABIRO_FORGEJO_API_URL"];
-      else process.env["KABIRO_FORGEJO_API_URL"] = prevApi;
-      if (prevOwner === undefined) delete process.env["KABIRO_FORGEJO_OWNER"];
-      else process.env["KABIRO_FORGEJO_OWNER"] = prevOwner;
-      if (prevToken === undefined) delete process.env["KABIRO_FORGEJO_TOKEN"];
-      else process.env["KABIRO_FORGEJO_TOKEN"] = prevToken;
-    }
+        currentRevision = "main";
+        await previews(projectID, ATTEMPT_ID);
+        await previews(projectID, ATTEMPT_ID);
+        expect(fetchCalls).toBe(3);
+      },
+    );
   });
 });

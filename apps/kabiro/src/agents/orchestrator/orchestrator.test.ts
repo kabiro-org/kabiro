@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import type { ModelConnectionReference, ModelRole } from "#domain/models";
+import { uid, withEnv } from "../../../../../test/fixtures/integration-helpers";
 import { planningDesign } from "../../../../../test/fixtures/technical-planning";
 import { CommandError } from "../../shared/command-error";
 import type { ConversationEntry } from "../conversations/store";
@@ -30,7 +31,6 @@ import {
 } from "./turn-execution";
 import { stripUnsupportedCitationReferences } from "./turn-publication";
 
-const uid = () => crypto.randomUUID();
 const mkEntry = (
   ordinal: number,
   overrides: Partial<ConversationEntry> = {},
@@ -48,22 +48,6 @@ const mkEntry = (
   createdAt: "2026-10-13T00:00:00Z",
   ...overrides,
 });
-
-async function withEnv<T>(values: Record<string, string | undefined>, run: () => T | Promise<T>) {
-  const prev = new Map(Object.keys(values).map((k) => [k, process.env[k]]));
-  for (const [k, v] of Object.entries(values)) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  try {
-    return await run();
-  } finally {
-    for (const [k, v] of prev) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  }
-}
 
 async function drain<T>(reader: ReadableStreamDefaultReader<T>): Promise<T[]> {
   const out: T[] = [];

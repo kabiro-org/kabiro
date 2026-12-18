@@ -3,7 +3,6 @@ import { createRoot, createSignal, flush, untrack } from "solid-js";
 import type { NonTicketConversationSpace } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { createConversationSelection } from "../../agents/orchestrator/selection";
-import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import { createWorkspaceState } from "../../coding/workspace/state";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { buildPersonalThreadItems, resolveWorkerBroadcastState } from "./assistant-presentation";
@@ -535,56 +534,50 @@ describe("window-state, command-state, board-projection, and localStorage persis
       edges: Array<{ ticketId: string; prerequisiteId: string }>,
       changes: Array<Record<string, unknown>>,
     ) =>
-      withRoot(() => {
-        const [selectedProjectID] = createSignal<string | undefined>(undefined);
-        const [projectSearchQuery] = createSignal("");
-        const [ticketLimit] = createSignal(200);
-        const [historyLimit] = createSignal(50);
-        const [boardHistoryOpen] = createSignal(false);
-        return createBoardProjection({
+      withRoot(() =>
+        createBoardProjection({
           changes: () => changes as never,
           dependencies: { ...empty, data: () => edges as never },
           attempts: () => [],
           projects: empty as never,
-          selectedProjectID,
-          projectSearchQuery,
+          selectedProjectID: createSignal<string | undefined>(undefined)[0],
+          projectSearchQuery: createSignal("")[0],
           tickets: { ...empty, data: () => tickets as never },
-          ticketLimit,
+          ticketLimit: createSignal(200)[0],
           history: empty as never,
-          historyLimit,
+          historyLimit: createSignal(50)[0],
           prerequisiteTickets: empty as never,
           trashTickets: empty as never,
           detail: () => undefined,
           epics: empty as never,
-          boardHistoryOpen,
-        });
-      });
+          boardHistoryOpen: createSignal(false)[0],
+        }),
+      );
 
-    const open = projectFor([{ id: "prerequisite", title: "First", state: "inbox" }], [], []);
-    expect(open.blockersFor("next")).toEqual([]);
-
-    const blocked = projectFor(
-      [{ id: "prerequisite", title: "First", state: "inbox" }],
-      [{ ticketId: "next", prerequisiteId: "prerequisite" }],
+    expect(
+      projectFor([{ id: "prerequisite", title: "First", state: "inbox" }], [], []).blockersFor(
+        "next",
+      ),
+    ).toEqual([]);
+    const edge = [{ ticketId: "next", prerequisiteId: "prerequisite" }];
+    expect(
+      projectFor([{ id: "prerequisite", title: "First", state: "inbox" }], edge, []).blockersFor(
+        "next",
+      )[0]?.title,
+    ).toBe("First");
+    const delivered = projectFor([{ id: "prerequisite", title: "Finished", state: "done" }], edge, [
+      {
+        ticketId: "prerequisite",
+        state: "delivered",
+        verificationState: "succeeded",
+        mergeState: "succeeded",
+        promotionState: "succeeded",
+      },
+    ]);
+    expect([delivered.blockersFor("next"), delivered.prerequisitesFor("next")[0]?.title]).toEqual([
       [],
-    );
-    expect(blocked.blockersFor("next")[0]?.title).toBe("First");
-
-    const delivered = projectFor(
-      [{ id: "prerequisite", title: "Finished", state: "done" }],
-      [{ ticketId: "next", prerequisiteId: "prerequisite" }],
-      [
-        {
-          ticketId: "prerequisite",
-          state: "delivered",
-          verificationState: "succeeded",
-          mergeState: "succeeded",
-          promotionState: "succeeded",
-        },
-      ],
-    );
-    expect(delivered.blockersFor("next")).toEqual([]);
-    expect(delivered.prerequisitesFor("next")[0]?.title).toBe("Finished");
+      "Finished",
+    ]);
   });
 
   test("workspace actions select/discard tickets and close tabs cleanly", () => {
@@ -703,16 +696,5 @@ describe("window-state, command-state, board-projection, and localStorage persis
       if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
       else Reflect.deleteProperty(globalThis, "localStorage");
     }
-  });
-
-  test("personal coding session summary type compatibility", () => {
-    const session: PersonalCodingSessionSummary = {
-      id: "s1",
-      space: "ide",
-      title: "Refactor",
-      state: "idle",
-      updatedAt: "2026-01-01T00:00:00.000Z",
-    };
-    expect(session.space).toBe("ide");
   });
 });

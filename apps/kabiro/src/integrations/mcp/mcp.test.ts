@@ -8,6 +8,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { createRoot, createSignal, flush, untrack } from "solid-js";
 import { z } from "zod";
 import { type MCPDefinition, mcpReviewInput } from "#domain/skills-and-mcp";
+import { chatCompletionResponse } from "../../../../../test/fixtures/integration-helpers";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../../platform/setup/configuration";
 import { createSettingsAction } from "../../shared/settings-action";
@@ -25,61 +26,20 @@ import { createMCPOAuthCallback } from "./oauth-provider";
 import { createRemoteMCP, publicMCPAddress, secureMCPFetch } from "./oauth-provider";
 import { compileSourceToolSchema, evictCompiledMCPSchemas, mcpSourceAlias } from "./sources";
 
-function mcpChatReply(
+const mcpChatReply = (
   id: string,
   model: string,
-  message: Record<string, unknown>,
-  toolCall: boolean,
-) {
-  const content = typeof message["content"] === "string" ? message["content"] : "";
-  const toolCalls = Array.isArray(message["tool_calls"])
-    ? (message["tool_calls"] as Array<{
-        id: string;
-        type: string;
-        function: { name: string; arguments: string };
-      }>)
-    : [];
-  const chunks: unknown[] = [];
-  if (content) {
-    chunks.push({
-      id,
-      object: "chat.completion.chunk",
-      created: 1,
-      model,
-      choices: [{ index: 0, delta: { role: "assistant", content }, finish_reason: null }],
-    });
-  }
-  for (const [index, tc] of toolCalls.entries()) {
-    chunks.push({
-      id,
-      object: "chat.completion.chunk",
-      created: 1,
-      model,
-      choices: [
-        {
-          index: 0,
-          delta: {
-            role: "assistant",
-            tool_calls: [{ index, id: tc.id, type: "function", function: tc.function }],
-          },
-          finish_reason: null,
-        },
-      ],
-    });
-  }
-  chunks.push({
-    id,
-    object: "chat.completion.chunk",
-    created: 1,
-    model,
-    choices: [{ index: 0, delta: {}, finish_reason: toolCall ? "tool_calls" : "stop" }],
-    usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
-  });
-  return new Response(
-    `${chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("")}data: [DONE]\n\n`,
-    { headers: { "content-type": "text/event-stream" } },
+  message: { content?: string | null; tool_calls?: Array<Record<string, unknown>> },
+) =>
+  chatCompletionResponse(
+    true,
+    { id, model },
+    {
+      ...(message.content ? { content: message.content } : {}),
+      ...(message.tool_calls ? { toolCalls: message.tool_calls } : {}),
+      usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+    },
   );
-}
 
 describe("MCP planning, sources, network egress, canonical digests, and OAuth callback", () => {
   test("source aliases fit engine limits without collisions; canonical JSON & digests preserve array order", () => {
@@ -127,26 +87,53 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
   });
 
   test("Mastra planning consumes approved MCP tools and enforces required source before input requirements", async () => {
-    let reqs = 0;
-    let calls = 0;
-    let authorized = 0;
-    const planProvider = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        const body = await request.json();
-        reqs++;
-        const tool = body.tools?.find(
-          (t: { function: { name: string } }) => t.function.name === "source_owned_read",
-        );
+    const runPlanWithServer = async (
+      handler: (body: Record<string, unknown>, step: number) => Response,
+      opts: Partial<Parameters<typeof generateProjectResponse>[0]>,
+    ) => {
+      let step = 0;
+      const srv = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: async (req) => handler((await req.json()) as Record<string, unknown>, ++step),
+      });
+      try {
+        const result = await generateProjectResponse({
+          mode: "plan",
+          modelId: "owned-mcp-planning",
+          connection: { baseURL: `http://127.0.0.1:${srv.port}/v1`, apiKey: "owned-key" },
+          prompt: "Read the owned external issue",
+          history: [],
+          signal: AbortSignal.timeout(5000),
+          research: {
+            search: async () => [],
+            read: async () => {
+              throw new Error("Not needed");
+            },
+          },
+          ...opts,
+        });
+        return { result, reqs: step };
+      } finally {
+        await srv.stop(true);
+      }
+    };
+
+    let [calls, authorized] = [0, 0];
+    const plan = await runPlanWithServer(
+      (body, step) => {
+        const tools = body["tools"] as Array<{
+          function: { name: string; parameters: { properties: { id: { type: string } } } };
+        }>;
+        const tool = tools?.find((t) => t.function.name === "source_owned_read");
         expect(tool?.function.parameters.properties.id.type).toBe("string");
-        if (reqs === 2) expect(JSON.stringify(body.messages)).toContain("Owned external issue 42");
+        if (step === 2)
+          expect(JSON.stringify(body["messages"])).toContain("Owned external issue 42");
         return mcpChatReply(
-          `owned-mcp-plan-${reqs}`,
+          `owned-mcp-plan-${step}`,
           "owned-mcp-planning",
-          reqs === 1
+          step === 1
             ? {
-                role: "assistant",
                 content: null,
                 tool_calls: [
                   {
@@ -160,7 +147,6 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
                 ],
               }
             : {
-                role: "assistant",
                 content: JSON.stringify({
                   output: {
                     kind: "answer",
@@ -169,21 +155,9 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
                   },
                 }),
               },
-          reqs === 1,
         );
       },
-    });
-    try {
-      const result = await generateProjectResponse({
-        mode: "plan",
-        modelId: "owned-mcp-planning",
-        connection: {
-          baseURL: `http://127.0.0.1:${planProvider.port}/v1`,
-          apiKey: "owned-model-fixture",
-        },
-        prompt: "Read the owned external issue",
-        history: [],
-        signal: AbortSignal.timeout(5000),
+      {
         research: {
           authorize: async () => void authorized++,
           search: async () => [],
@@ -208,41 +182,33 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
             },
           },
         ],
-      });
-      expect(result.kind).toBe("answer");
-      expect({ calls, reqs }).toEqual({ calls: 1, reqs: 2 });
-      expect(authorized).toBeGreaterThanOrEqual(1);
-    } finally {
-      await planProvider.stop(true);
-    }
+      },
+    );
+    expect([plan.result.kind, calls, plan.reqs]).toEqual(["answer", 1, 2]);
+    expect(authorized).toBeGreaterThanOrEqual(1);
 
-    let inputReqs = 0;
     let consulted = false;
-    const inputProvider = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(request) {
-        const body = await request.json();
-        inputReqs++;
-        expect(JSON.stringify(body)).not.toContain("UNTRUSTED_MANUAL_GUIDANCE");
-        expect(JSON.stringify(body)).not.toContain("The human explicitly invoked these skills");
-        if (inputReqs === 1) {
-          expect(body.tool_choice).toBe("required");
-          expect(body.tools.map((t: { function: { name: string } }) => t.function.name)).toEqual([
-            "source_owned_read",
-          ]);
+    const input = await runPlanWithServer(
+      (body, step) => {
+        const raw = JSON.stringify(body);
+        expect(raw).not.toContain("UNTRUSTED_MANUAL_GUIDANCE");
+        expect(raw).not.toContain("The human explicitly invoked these skills");
+        if (step === 1) {
+          expect(body["tool_choice"]).toBe("required");
+          expect(
+            (body["tools"] as Array<{ function: { name: string } }>).map((t) => t.function.name),
+          ).toEqual(["source_owned_read"]);
         } else {
           expect(consulted).toBe(true);
-          expect(JSON.stringify(body.messages)).toContain(
+          expect(JSON.stringify(body["messages"])).toContain(
             "Export is hidden in the invoice detail menu.",
           );
         }
         return mcpChatReply(
-          `owned-input-${inputReqs}`,
+          `owned-input-${step}`,
           "owned-planning",
-          inputReqs === 1
+          step === 1
             ? {
-                role: "assistant",
                 content: null,
                 tool_calls: [
                   {
@@ -253,7 +219,6 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
                 ],
               }
             : {
-                role: "assistant",
                 content: JSON.stringify({
                   output: {
                     kind: "requirement",
@@ -271,21 +236,15 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
                   },
                 }),
               },
-          inputReqs === 1,
         );
       },
-    });
-    try {
-      const result = await generateProjectResponse({
-        mode: "plan",
+      {
         modelId: "owned-planning",
-        connection: { baseURL: `http://127.0.0.1:${inputProvider.port}/v1`, apiKey: "owned-key" },
         inputTask: {
           instructions: "Prepare feedback requirements.",
           remainingTools: () => (consulted ? [] : ["source_owned_read"]),
         },
         prompt: "External feedback about export /payload-override",
-        history: [],
         skills: [
           {
             id: crypto.randomUUID(),
@@ -302,14 +261,6 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
             },
           },
         ],
-        signal: AbortSignal.timeout(5000),
-        research: {
-          authorize: async () => {},
-          search: async () => [],
-          read: async () => {
-            throw new Error("No Project reads");
-          },
-        },
         mcpTools: [
           {
             name: "source_owned_read",
@@ -321,12 +272,9 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
             },
           },
         ],
-      });
-      expect(result.kind).toBe("requirement");
-      expect(inputReqs).toBe(2);
-    } finally {
-      await inputProvider.stop(true);
-    }
+      },
+    );
+    expect([input.result.kind, input.reqs]).toEqual(["requirement", 2]);
   });
 
   test("network egress blocks private/unsafe addresses and OAuth callback binds actor safely", async () => {

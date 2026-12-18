@@ -81,19 +81,21 @@ const makeSessionRow = (overrides: Record<string, unknown> = {}) => ({
 
 function createFakeDatabase() {
   const notifications: Array<{ values: unknown[] }> = [];
+  const row = [{ projectId: PROJECT_ID, id: WORKSPACE_ID, ownerUserId: USER_ID }];
   const client = Object.assign(
-    (_strings: TemplateStringsArray, ...values: unknown[]) => {
+    (_s: TemplateStringsArray, ...values: unknown[]) => {
       notifications.push({ values });
       return Promise.resolve([]);
     },
     {
-      unsafe: (_query: string, params: unknown[] = []) => {
+      unsafe: (_q: string, params: unknown[] = []) => {
         notifications.push({ values: [params[0], params.slice(1)] });
         return Promise.resolve([]);
       },
     },
   );
   const dialect = new PgDialect();
+  const limit = () => Promise.resolve(row);
   const db = {
     execute: (query: SQL) => {
       const { params } = dialect.sqlToQuery(query);
@@ -101,18 +103,7 @@ function createFakeDatabase() {
       return Promise.resolve([]);
     },
     select: () => ({
-      from: () => ({
-        innerJoin: () => ({
-          where: () => ({
-            limit: () =>
-              Promise.resolve([{ projectId: PROJECT_ID, id: WORKSPACE_ID, ownerUserId: USER_ID }]),
-          }),
-        }),
-        where: () => ({
-          limit: () =>
-            Promise.resolve([{ projectId: PROJECT_ID, id: WORKSPACE_ID, ownerUserId: USER_ID }]),
-        }),
-      }),
+      from: () => ({ innerJoin: () => ({ where: () => ({ limit }) }), where: () => ({ limit }) }),
     }),
     insert: () => ({ values: () => Promise.resolve([]) }),
     update: () => ({
@@ -407,34 +398,30 @@ describe("personal coding controller, forms, steer & ship", () => {
       delivery?: "steer",
     ) => {
       const rpcs: string[] = [];
+      const rec =
+        <T>(name: string, fn: () => Promise<T> | T) =>
+        async () => {
+          rpcs.push(name);
+          return fn();
+        };
       const client = {
         location: {
-          get: async () => {
-            rpcs.push("location.get");
-            return { directory: "/ws", project: { directory: "/ws" } };
-          },
+          get: rec("location.get", () => ({ directory: "/ws", project: { directory: "/ws" } })),
         },
         model: {
-          list: async () => {
-            rpcs.push("model.list");
-            return { data: [{ providerID: "kabiro", id: "kabiro-coding-model" }] };
-          },
+          list: rec("model.list", () => ({
+            data: [{ providerID: "kabiro", id: "kabiro-coding-model" }],
+          })),
         },
         session: {
-          get: async () => {
-            rpcs.push("session.get");
+          get: rec("session.get", () => {
             throw new Error("404");
-          },
-          update: async () => {
-            rpcs.push("session.update");
+          }),
+          update: rec("session.update", () => {
             if (updateFails) throw new Error("404");
-          },
-          create: async () => {
-            rpcs.push("session.create");
-          },
-          prompt: async () => {
-            rpcs.push("session.prompt");
-          },
+          }),
+          create: rec("session.create", () => undefined),
+          prompt: rec("session.prompt", () => undefined),
           active: async () => ({ [OC_SESSION_ID]: true }),
           form: { list: async () => [] },
         },

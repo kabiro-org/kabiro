@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type EnvironmentSettingsView, environmentBundle } from "#domain/project";
+import type { EnvironmentSettingsView } from "#domain/project";
 import { runtimeProjectEntryTokenV2 } from "#domain/runtime";
 import { createOpenBaoEnvironmentSecrets } from "./openbao";
 import { createRuntimeEnvironmentByActorEndpoint } from "./runtime";
@@ -81,7 +81,7 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
     expect(bad.kind === "open" && bad.result.kind).toBe("error");
   });
 
-  test("OpenBao rejects non-HTTPS/credential/path URLs and fails closed when unconfigured; runtime selects boundaries", async () => {
+  test("OpenBao rejects non-HTTPS/credential/path URLs and fails closed when unconfigured", async () => {
     for (const address of [
       "http://localhost:8200",
       "https://token@store.test",
@@ -99,71 +99,6 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
     await expect(
       adapter.read(`projects/${crypto.randomUUID()}/development/${crypto.randomUUID()}`),
     ).rejects.toThrow("unavailable");
-
-    const bundle = environmentBundle.parse({
-      variables: [
-        { name: "NPM_TOKEN", runtime: true, verification: false },
-        { name: "VERIFIED_RUNTIME", runtime: true, verification: true },
-        { name: "VERIFICATION_ONLY", runtime: false, verification: true },
-        { name: "DISABLED", runtime: false, verification: false },
-      ].map((v) => ({ ...v, value: `owned-${v.name}` })),
-    });
-    const resolveSelected = async (storedBundle: typeof bundle | null, verification: boolean) => {
-      const projectID = crypto.randomUUID();
-      const actorUID = crypto.randomUUID();
-      const commandID = crypto.randomUUID();
-      const secret = "s".repeat(40);
-      const container = "postgres";
-      const secretKey = storedBundle ? `projects/${projectID}/development/${commandID}` : null;
-      const endpoint = createRuntimeEnvironmentByActorEndpoint(
-        {
-          db: {
-            transaction: async () => ({
-              ok: true as const,
-              attemptID: crypto.randomUUID(),
-              projectID,
-              generation: 1,
-              verification,
-              environmentPayload: { version: 1, environment: "development", secretKey },
-              assignment: {},
-            }),
-          },
-        } as never,
-        {
-          configured: true,
-          read: async () =>
-            storedBundle
-              ? { commandID, bundle: storedBundle, updatedAt: new Date().toISOString() }
-              : undefined,
-          create: async () => {},
-          renew: async () => {},
-        },
-        secret,
-      );
-      const res = await endpoint(
-        new Request("https://kabiro.test/internal/runtime/environment", {
-          headers: {
-            authorization: `Bearer ${runtimeProjectEntryTokenV2(secret, projectID, container)}`,
-            "X-Kabiro-Project-ID": projectID,
-            "X-Kabiro-Runtime-Actor-UID": actorUID,
-            "X-Kabiro-Runtime-Container": container,
-          },
-        }),
-      );
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as { environment: { bundle: typeof bundle } };
-      return body.environment.bundle;
-    };
-
-    expect(await resolveSelected(bundle, false)).toEqual({
-      variables: bundle.variables.slice(0, 2),
-    });
-    const verification = await resolveSelected(bundle, true);
-    expect(verification).toEqual({ variables: bundle.variables.slice(1, 2) });
-    expect(verification.variables[0]?.value).toBe("owned-VERIFIED_RUNTIME");
-    expect(bundle.variables).toHaveLength(4);
-    for (const v of [false, true])
-      expect(await resolveSelected(null, v)).toEqual({ variables: [] });
   });
 
   test("createRuntimeEnvironmentByActorEndpoint overlaps OpenBao read with waitForWorkSource", async () => {

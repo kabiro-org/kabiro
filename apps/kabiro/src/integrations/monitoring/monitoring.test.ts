@@ -24,6 +24,28 @@ const resourceSpan = (attrs: ReturnType<typeof otlpAttr>[], spans: Record<string
   scopeSpans: [{ spans }],
 });
 
+const otlpSpan = (
+  traceId: string,
+  spanId: string,
+  name: string,
+  attributes: ReturnType<typeof otlpAttr>[],
+  opts: {
+    parentSpanId?: string;
+    startNs?: string;
+    endNs?: string;
+    status?: { code: number; message?: string };
+  } = {},
+) => ({
+  traceId,
+  spanId,
+  ...(opts.parentSpanId ? { parentSpanId: opts.parentSpanId } : {}),
+  name,
+  startTimeUnixNano: opts.startNs ?? "1700000000000000000",
+  endTimeUnixNano: opts.endNs ?? "1700000001000000000",
+  ...(opts.status ? { status: opts.status } : {}),
+  attributes,
+});
+
 const firstSignal = (input: unknown) => fixtureValue(monitoringSignals(input)[0], "firstSignal");
 
 describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
@@ -57,13 +79,11 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
             otlpAttr("deployment.environment.name", "production"),
           ],
           [
-            {
-              traceId: "aaa111",
-              spanId: "s1",
-              name: "agent.turn",
-              startTimeUnixNano: "1700000000000000000",
-              endTimeUnixNano: "1700000001250000000",
-              attributes: [
+            otlpSpan(
+              "aaa111",
+              "s1",
+              "agent.turn",
+              [
                 otlpAttr("gen_ai.agent.name", "support-assistant"),
                 otlpAttr("gen_ai.request.model", "gpt-6.1-sol"),
                 otlpAttr("gen_ai.prompt.version", "prompt-v4"),
@@ -73,28 +93,32 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
                 otlpAttr("gen_ai.prompt", "Refund request from anna@example.de"),
                 otlpAttr("gen_ai.completion", "Refunds are possible within 30 days."),
               ],
-            },
-            {
-              traceId: "aaa111",
-              spanId: "s2",
-              parentSpanId: "s1",
-              name: "lookup-policy",
-              startTimeUnixNano: "1700000000100000000",
-              endTimeUnixNano: "1700000000320000000",
-              attributes: [
+              { endNs: "1700000001250000000" },
+            ),
+            otlpSpan(
+              "aaa111",
+              "s2",
+              "lookup-policy",
+              [
                 otlpAttr("gen_ai.operation.name", "execute_tool"),
                 otlpAttr("gen_ai.tool.name", "lookup-policy"),
               ],
-            },
-            {
-              traceId: "bbb222",
-              spanId: "s3",
-              name: "GET /api/checkout",
-              startTimeUnixNano: "1700000000000000000",
-              endTimeUnixNano: "1700000000500000000",
-              status: { code: 2, message: "Upstream payment gateway 503" },
-              attributes: [otlpAttr("http.route", "/api/checkout")],
-            },
+              {
+                parentSpanId: "s1",
+                startNs: "1700000000100000000",
+                endNs: "1700000000320000000",
+              },
+            ),
+            otlpSpan(
+              "bbb222",
+              "s3",
+              "GET /api/checkout",
+              [otlpAttr("http.route", "/api/checkout")],
+              {
+                endNs: "1700000000500000000",
+                status: { code: 2, message: "Upstream payment gateway 503" },
+              },
+            ),
           ],
         ),
       ],
@@ -144,21 +168,19 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
             resourceSpan(
               [otlpAttr("deployment.environment.name", "production")],
               [
-                {
-                  traceId: "reg-trace-1",
-                  spanId: "sp-1",
-                  name: "agent.run",
-                  startTimeUnixNano: "1700000000000000000",
-                  endTimeUnixNano: "1700000001000000000",
-                  status,
-                  attributes: [
+                otlpSpan(
+                  "reg-trace-1",
+                  "sp-1",
+                  "agent.run",
+                  [
                     otlpAttr("gen_ai.agent.name", "billing-agent"),
                     otlpAttr("gen_ai.prompt.version", "v5"),
                     ...(score !== undefined
                       ? [otlpAttr("feedback.score", score, "doubleValue")]
                       : []),
                   ],
-                },
+                  { status },
+                ),
               ],
             ),
           ],
@@ -171,56 +193,40 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
       expect(reg.signals[0]?.title).toContain(expectedFragment);
     }
 
+    const svcAttrs = (name: string) => [
+      otlpAttr("service.name", name),
+      otlpAttr("service.version", "1.4.2"),
+      otlpAttr("deployment.environment.name", "production"),
+    ];
     const topo = parseOtlpTraces(
       {
         resourceSpans: [
-          resourceSpan(
-            [
-              otlpAttr("service.name", "web-api"),
-              otlpAttr("service.version", "1.4.2"),
-              otlpAttr("deployment.environment.name", "production"),
-            ],
-            [
+          resourceSpan(svcAttrs("web-api"), [
+            otlpSpan("live-1", "sp-web", "GET /orders", [otlpAttr("http.route", "/orders")], {
+              endNs: "1700000000045000000",
+              status: { code: 1 },
+            }),
+            otlpSpan("live-1", "sp-db", "SELECT orders", [otlpAttr("db.system", "postgresql")], {
+              parentSpanId: "sp-web",
+              startNs: "1700000000005000000",
+              endNs: "1700000000012000000",
+              status: { code: 1 },
+            }),
+          ]),
+          resourceSpan(svcAttrs("billing-worker"), [
+            otlpSpan(
+              "live-1",
+              "sp-worker",
+              "charge.invoice",
+              [otlpAttr("messaging.system", "redis")],
               {
-                traceId: "live-1",
-                spanId: "sp-web",
-                name: "GET /orders",
-                startTimeUnixNano: "1700000000000000000",
-                endTimeUnixNano: "1700000000045000000",
-                status: { code: 1 },
-                attributes: [otlpAttr("http.route", "/orders")],
-              },
-              {
-                traceId: "live-1",
-                spanId: "sp-db",
                 parentSpanId: "sp-web",
-                name: "SELECT orders",
-                startTimeUnixNano: "1700000000005000000",
-                endTimeUnixNano: "1700000000012000000",
+                startNs: "1700000000015000000",
+                endNs: "1700000000035000000",
                 status: { code: 1 },
-                attributes: [otlpAttr("db.system", "postgresql")],
               },
-            ],
-          ),
-          resourceSpan(
-            [
-              otlpAttr("service.name", "billing-worker"),
-              otlpAttr("service.version", "1.4.2"),
-              otlpAttr("deployment.environment.name", "production"),
-            ],
-            [
-              {
-                traceId: "live-1",
-                spanId: "sp-worker",
-                parentSpanId: "sp-web",
-                name: "charge.invoice",
-                startTimeUnixNano: "1700000000015000000",
-                endTimeUnixNano: "1700000000035000000",
-                status: { code: 1 },
-                attributes: [otlpAttr("messaging.system", "redis")],
-              },
-            ],
-          ),
+            ),
+          ]),
         ],
       },
       { capturePayloads: false },
@@ -434,163 +440,106 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
       },
     } satisfies MCPLibraryView["entries"][number];
     const rev0 = base.current;
-    const planningOnly = { ...rev0, content: { ...rev0.content, roles: ["planning" as const] } };
     const shared = { ...base, scope: "system" as const, projectId: null };
-
-    expect(monitoringSourceAvailable(base, "project")).toBe(true);
-    expect(monitoringSourceAvailable(base, "another-project")).toBe(false);
-    expect(monitoringSourceAvailable({ ...base, scope: "personal" }, "project")).toBe(false);
-    expect(monitoringSourceAvailable({ ...base, connection: null }, "project")).toBe(false);
-    for (const state of ["authorizing", "reconnect", "revoked"] as const)
-      expect(
-        monitoringSourceAvailable(
+    const cases: Array<[MCPLibraryView["entries"][number], string, boolean]> = [
+      [base, "project", true],
+      [base, "another-project", false],
+      [{ ...base, scope: "personal" }, "project", false],
+      [{ ...base, connection: null }, "project", false],
+      ...(["authorizing", "reconnect", "revoked"] as const).map(
+        (state): [MCPLibraryView["entries"][number], string, boolean] => [
           { ...base, connection: { ...base.connection, state } },
           "project",
-        ),
-      ).toBe(false);
-    expect(
-      monitoringSourceAvailable(
-        { ...base, connection: { ...base.connection, allowedTools: [] } },
-        "project",
+          false,
+        ],
       ),
-    ).toBe(false);
-    expect(monitoringSourceAvailable(shared, "project")).toBe(false);
-    expect(
-      monitoringSourceAvailable(
+      [{ ...base, connection: { ...base.connection, allowedTools: [] } }, "project", false],
+      [shared, "project", false],
+      [
         { ...shared, connection: { ...base.connection, projectGrants: ["another-project"] } },
         "project",
-      ),
-    ).toBe(false);
-    expect(
-      monitoringSourceAvailable(
+        false,
+      ],
+      [
         { ...shared, connection: { ...base.connection, projectGrants: ["project"] } },
         "project",
-      ),
-    ).toBe(true);
-    expect(
-      monitoringSourceAvailable({ ...base, current: { ...rev0, id: "unconnected" } }, "project"),
-    ).toBe(false);
-    expect(monitoringSourceAvailable({ ...base, current: planningOnly }, "project")).toBe(false);
+        true,
+      ],
+      [{ ...base, current: { ...rev0, id: "unconnected" } }, "project", false],
+      [
+        { ...base, current: { ...rev0, content: { ...rev0.content, roles: ["planning"] } } },
+        "project",
+        false,
+      ],
+    ];
+    for (const [entry, projectId, expected] of cases)
+      expect(monitoringSourceAvailable(entry, projectId)).toBe(expected);
   });
 
-  test("routes accept external webhook + hook-secret OTLP, reject browser Origin and settings paths", async () => {
+  test("routes accept external webhook + hook-secret OTLP, forward pre-auth preview once, and reject browser Origin/settings paths", async () => {
     const id = crypto.randomUUID();
     const key = "a".repeat(43);
+    const preview = { projectId: crypto.randomUUID(), captureOtelPayloads: true } as const;
     const received: unknown[][] = [];
+    const otelCalls: unknown[][] = [];
     const routes = createMonitoringRoutes({
-      authenticate: async (hook: string, secret: string) => hook === id && secret === key,
+      authenticate: async (hook: string, secret: string) =>
+        hook === id && secret === key ? preview : null,
       receive: async (...args: unknown[]) => {
         received.push(args);
         return { limited: false, accepted: 1, duplicates: 0, ignored: 0 };
       },
+      receiveOtel: async (...args: unknown[]) => {
+        otelCalls.push(args);
+        return { limited: false, tracesAccepted: 2, incidentsAccepted: 0 };
+      },
     } as unknown as ReturnType<typeof createMonitoringController>);
     expect(routes).not.toHaveProperty("settings");
+
     const body = JSON.stringify({ title: "Owned external request", id: "owned-request" });
-    for (const kind of ["inputs", "monitoring"]) {
-      const res = await routes.intake(
-        new Request(`https://kabiro.test/hooks/${kind}/${id}/${key}`, {
+    const postJson = (path: string, payload: string, extra?: Record<string, string>) =>
+      routes.intake(
+        new Request(`https://kabiro.test${path}`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body,
+          headers: { "content-type": "application/json", ...extra },
+          body: payload,
         }),
       );
-      expect(res?.status).toBe(202);
-      expect(res?.headers.get("cache-control")).toBe("no-store");
-      expect(res?.headers.get("referrer-policy")).toBe("no-referrer");
+
+    for (const kind of ["inputs", "monitoring"]) {
+      const res = await postJson(`/hooks/${kind}/${id}/${key}`, body);
+      expect([
+        res?.status,
+        res?.headers.get("cache-control"),
+        res?.headers.get("referrer-policy"),
+      ]).toEqual([202, "no-store", "no-referrer"]);
     }
     expect(received).toHaveLength(2);
     expect(received[0]?.slice(0, 2)).toEqual([id, key]);
+    expect(received[0]?.[3]).toEqual(preview);
+
     expect(
-      (
-        await routes.intake(
-          new Request(`https://kabiro.test/hooks/inputs/${id}/${key}`, {
-            method: "POST",
-            headers: { "content-type": "application/json", origin: "https://kabiro.test" },
-            body,
-          }),
-        )
-      )?.status,
+      (await postJson(`/hooks/inputs/${id}/${key}`, body, { origin: "https://kabiro.test" }))
+        ?.status,
     ).toBe(404);
     expect(received).toHaveLength(2);
     expect(
       await routes.intake(new Request(`https://kabiro.test/api/projects/${id}/inputs`)),
     ).toBeUndefined();
 
-    const otelCalls: unknown[][] = [];
-    const otelRoutes = createMonitoringRoutes({
-      authenticate: async (hook: string, secret: string) => hook === id && secret === key,
-      receiveOtel: async (...args: unknown[]) => {
-        otelCalls.push(args);
-        return { limited: false, tracesAccepted: 2, incidentsAccepted: 0 };
-      },
-    } as unknown as ReturnType<typeof createMonitoringController>);
-    expect(
-      (
-        await otelRoutes.intake(
-          new Request(`https://kabiro.test/hooks/monitoring/${id}/${key}/v1/traces`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ resourceSpans: [] }),
-          }),
-        )
-      )?.status,
-    ).toBe(200);
+    const otelBody = JSON.stringify({ resourceSpans: [] });
+    expect((await postJson(`/hooks/monitoring/${id}/${key}/v1/traces`, otelBody))?.status).toBe(
+      200,
+    );
     expect(otelCalls).toHaveLength(1);
+    expect(otelCalls[0]?.[3]).toEqual(preview);
     expect(
       (
-        await otelRoutes.intake(
-          new Request(`https://kabiro.test/hooks/monitoring/${id}/v1/traces`, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: "Bearer deploy-otel-token-1234567890abcdef",
-            },
-            body: JSON.stringify({ resourceSpans: [] }),
-          }),
-        )
+        await postJson(`/hooks/monitoring/${id}/v1/traces`, otelBody, {
+          authorization: "Bearer deploy-otel-token-1234567890abcdef",
+        })
       )?.status,
     ).toBe(404);
-
-    // Pre-authenticated hook preview from authenticate() is forwarded once to receive()/receiveOtel().
-    const preview = { projectId: crypto.randomUUID(), captureOtelPayloads: true } as const;
-    const forwardedAlert: unknown[][] = [];
-    const forwardedOtel: unknown[][] = [];
-    const singleAuthRoutes = createMonitoringRoutes({
-      authenticate: async (hook: string, secret: string) =>
-        hook === id && secret === key ? preview : null,
-      receive: async (...args: unknown[]) => {
-        forwardedAlert.push(args);
-        return { limited: false, accepted: 1, duplicates: 0, ignored: 0 };
-      },
-      receiveOtel: async (...args: unknown[]) => {
-        forwardedOtel.push(args);
-        return { limited: false, tracesAccepted: 1, incidentsAccepted: 0 };
-      },
-    } as unknown as ReturnType<typeof createMonitoringController>);
-    expect(
-      (
-        await singleAuthRoutes.intake(
-          new Request(`https://kabiro.test/hooks/inputs/${id}/${key}`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body,
-          }),
-        )
-      )?.status,
-    ).toBe(202);
-    expect(forwardedAlert[0]?.[3]).toEqual(preview);
-    expect(
-      (
-        await singleAuthRoutes.intake(
-          new Request(`https://kabiro.test/hooks/monitoring/${id}/${key}/v1/traces`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ resourceSpans: [] }),
-          }),
-        )
-      )?.status,
-    ).toBe(200);
-    expect(forwardedOtel[0]?.[3]).toEqual(preview);
   });
 
   test("monitoringSaveNotice formats disclaimers and createMonitoringDraft initializes defaults", () => {

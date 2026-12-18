@@ -407,6 +407,120 @@ test("kabiroForgeSource, Source controller binding matrix, and public commit lin
   expect(repositoryLink("https://forge.example/team/app", rev, "../secret")).toBeUndefined();
 });
 
+const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+const USER_ID = "33333333-3333-4333-8333-333333333333";
+
+function makeKnowledgeStateFixture(
+  genState: "succeeded" | "failed" | "running",
+  genSha: string,
+  includeDigest = true,
+): ProjectKnowledgeState {
+  const now = new Date(Date.now() - 5_000).toISOString();
+  const targetUrl = `https://kabiro.test/api/wiki/source-events/${PROJECT_ID}`;
+  const configDigest = createHash("sha256")
+    .update(
+      JSON.stringify({
+        target: targetUrl,
+        branchFilter: "main",
+        events: ["push"],
+        secretHash: createHash("sha256")
+          .update(wikiHookSecret("s".repeat(32), PROJECT_ID))
+          .digest("hex"),
+      }),
+    )
+    .digest("hex");
+  return {
+    generation: {
+      id: "22222222-2222-4222-8222-222222222222",
+      projectId: PROJECT_ID,
+      state: genState,
+      sourceCommitSha: genSha,
+      pageCount: null,
+      failure: genState === "failed" ? "Model error" : null,
+      createdBy: USER_ID,
+      modelId: "m1",
+      attemptId: null,
+      modelConnectionId: null,
+      modelConnectionVersion: null,
+      progress: null,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: genState === "running" ? null : now,
+    } satisfies KnowledgeGenerationRecord,
+    lastSucceededCommitSha: genState === "succeeded" ? genSha : null,
+    sourceUpdate: {
+      id: "44444444-4444-4444-8444-444444444444",
+      projectId: PROJECT_ID,
+      state: "ready",
+      targetUrl,
+      hookId: 9,
+      ...(includeDigest ? { configDigest } : {}),
+      eventVersion: "2",
+      handledVersion: "1",
+      nextAttemptAt: now,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    },
+  };
+}
+
+function makeWikiUpdateDb(initialState: ProjectKnowledgeState, strictRaw = false) {
+  let state = initialState;
+  let updates = 0;
+  const repoUrl = `${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`;
+  const fixture = forgeBindingDatabase(
+    () => {
+      if (strictRaw) throw new Error("Reconcile must not run raw queries when headSha is settled");
+      return [];
+    },
+    (text, params) => {
+      if (text.includes("pg_notify")) return [];
+      if (text.startsWith("update")) {
+        updates++;
+        const next = params[0];
+        state = (typeof next === "string" ? JSON.parse(next) : next) as ProjectKnowledgeState;
+        return [];
+      }
+      if (text.includes("->'generation' IS NOT NULL"))
+        return [[PROJECT_ID, repoUrl, "main", state, USER_ID]];
+      if (text.includes('"repository_url"')) return [[repoUrl, "main"]];
+      if (text.includes("handledVersion")) {
+        const latest = state.sourceUpdate;
+        return latest &&
+          BigInt(latest.handledVersion) < BigInt(latest.eventVersion) &&
+          Date.parse(latest.nextAttemptAt) <= Date.now()
+          ? [[PROJECT_ID, state]]
+          : [];
+      }
+      if (text.includes("->>'configDigest'")) {
+        const latest = state.sourceUpdate;
+        return [
+          [
+            PROJECT_ID,
+            "main",
+            latest?.state ?? "",
+            latest?.targetUrl ?? "",
+            latest?.configDigest ?? null,
+          ],
+        ];
+      }
+      if (text.includes('"knowledge_state"')) return [[state]];
+      if (strictRaw) throw new Error(`Unexpected query during settled reconcile: ${text}`);
+      return [];
+    },
+  );
+  attachFixtureDb(fixture.database);
+  return {
+    database: fixture.database,
+    getState: () => state,
+    setSourceUpdate: (next: NonNullable<ProjectKnowledgeState["sourceUpdate"]>) => {
+      state.sourceUpdate = next;
+    },
+    updates: () => updates,
+  };
+}
+
 test.each([
   ["succeeded generation advances handledVersion", "succeeded" as const, "a".repeat(40), "2"],
   ["failed generation advances handledVersion", "failed" as const, "a".repeat(40), "2"],
@@ -415,113 +529,20 @@ test.each([
 ])(
   "wiki source updates drain (%s), ensure skips matching hooks, and repair filters settled projects",
   async (_label, genState, genSha, expectedHandled) => {
-    const projectID = "11111111-1111-4111-8111-111111111111";
     const headSha = "a".repeat(40);
-    const now = new Date(Date.now() - 5_000).toISOString();
-    let knowledgeState: ProjectKnowledgeState = {
-      generation: {
-        id: "22222222-2222-4222-8222-222222222222",
-        projectId: projectID,
-        state: genState,
-        sourceCommitSha: genSha,
-        pageCount: null,
-        failure: genState === "failed" ? "Model error" : null,
-        createdBy: "33333333-3333-4333-8333-333333333333",
-        modelId: "m1",
-        attemptId: null,
-        modelConnectionId: null,
-        modelConnectionVersion: null,
-        progress: null,
-        createdAt: now,
-        updatedAt: now,
-        completedAt: genState === "running" ? null : now,
-      },
-      lastSucceededCommitSha: genState === "succeeded" ? genSha : null,
-      sourceUpdate: {
-        id: "44444444-4444-4444-8444-444444444444",
-        projectId: projectID,
-        state: "ready",
-        targetUrl: `https://kabiro.test/api/wiki/source-events/${projectID}`,
-        hookId: 9,
-        configDigest: createHash("sha256")
-          .update(
-            JSON.stringify({
-              target: `https://kabiro.test/api/wiki/source-events/${projectID}`,
-              branchFilter: "main",
-              events: ["push"],
-              secretHash: createHash("sha256")
-                .update(wikiHookSecret("s".repeat(32), projectID))
-                .digest("hex"),
-            }),
-          )
-          .digest("hex"),
-        eventVersion: "2",
-        handledVersion: "1",
-        nextAttemptAt: now,
-        error: null,
-        createdAt: now,
-        updatedAt: now,
-      },
-    };
-    let updates = 0;
-    const fixture = forgeBindingDatabase(
-      () => [],
-      (text, params) => {
-        if (text.includes("pg_notify")) return [];
-        if (text.startsWith("update")) {
-          updates++;
-          const next = params[0];
-          knowledgeState = (
-            typeof next === "string" ? JSON.parse(next) : next
-          ) as ProjectKnowledgeState;
-          return [];
-        }
-        if (text.includes('"repository_url"')) {
-          return [[`${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`, "main"]];
-        }
-        if (text.includes("handledVersion")) {
-          const latest = knowledgeState.sourceUpdate;
-          if (
-            latest &&
-            BigInt(latest.handledVersion) < BigInt(latest.eventVersion) &&
-            Date.parse(latest.nextAttemptAt) <= Date.now()
-          ) {
-            return [[projectID, knowledgeState]];
-          }
-          return [];
-        }
-        if (text.includes("->>'configDigest'")) {
-          const latest = knowledgeState.sourceUpdate;
-          return [
-            [
-              projectID,
-              "main",
-              latest?.state ?? "",
-              latest?.targetUrl ?? "",
-              latest?.configDigest ?? null,
-            ],
-          ];
-        }
-        if (text.includes('"knowledge_state"')) {
-          return [[knowledgeState]];
-        }
-        return [];
-      },
-    );
-    attachFixtureDb(fixture.database);
-    let configures = 0;
-    let creates = 0;
+    const db = makeWikiUpdateDb(makeKnowledgeStateFixture(genState, genSha));
+    let [configures, creates] = [0, 0];
     let hooks = [
       {
         id: 9,
         active: true,
         events: ["push"],
-        targetURL: `https://kabiro.test/api/wiki/source-events/${projectID}`,
+        targetURL: `https://kabiro.test/api/wiki/source-events/${PROJECT_ID}`,
         branchFilter: "main",
       },
     ];
     const sourceUpdates = createWikiSourceUpdates({
-      database: fixture.database,
+      database: db.database,
       apiURL: forgeBinding.apiURL,
       publicURL: forgeBinding.publicURL,
       owner: forgeBinding.owner,
@@ -543,146 +564,63 @@ test.each([
     });
 
     expect(await sourceUpdates.drain()).toBe(true);
-    expect(knowledgeState.sourceUpdate?.handledVersion).toBe(expectedHandled);
+    expect(db.getState().sourceUpdate?.handledVersion).toBe(expectedHandled);
     expect(await sourceUpdates.drain()).toBe(false);
 
-    // Matching Forgejo hook skips configurePushHook and skips redundant DB write when already ready.
-    const updatesBeforeEnsure = updates;
-    await sourceUpdates.ensure(projectID);
-    expect([creates, configures, updates - updatesBeforeEnsure]).toEqual([0, 0, 0]);
-
-    // Settled project is filtered out in SQL by repair(), returning false when idle.
+    const beforeEnsure = db.updates();
+    await sourceUpdates.ensure(PROJECT_ID);
+    expect([creates, configures, db.updates() - beforeEnsure]).toEqual([0, 0, 0]);
     expect(await sourceUpdates.repair()).toBe(false);
 
-    // Drifted Forgejo hook triggers configurePushHook and 1 clean DB update when state isn't ready.
-    const [firstHook] = hooks;
-    const firstUpdate = knowledgeState.sourceUpdate;
+    const firstHook = hooks[0];
+    const firstUpdate = db.getState().sourceUpdate;
     if (!firstHook || !firstUpdate) throw new Error("Expected fixture hook and sourceUpdate");
     hooks = [{ ...firstHook, branchFilter: "develop" }];
-    knowledgeState.sourceUpdate = { ...firstUpdate, state: "failed" };
-    const updatesBeforeRepair = updates;
+    db.setSourceUpdate({ ...firstUpdate, state: "failed" });
+    const beforeRepair = db.updates();
     expect(await sourceUpdates.repair()).toBe(true);
-    expect([creates, configures, updates - updatesBeforeRepair]).toEqual([0, 1, 1]);
-    expect(knowledgeState.sourceUpdate?.state).toBe("ready");
+    expect([creates, configures, db.updates() - beforeRepair]).toEqual([0, 1, 1]);
+    expect(db.getState().sourceUpdate?.state).toBe("ready");
 
-    // Stale configDigest (e.g. secret rotation) triggers repair even when state is ready and targetUrl matches.
-    const repairedUpdate = knowledgeState.sourceUpdate;
-    if (!repairedUpdate) throw new Error("Expected repaired sourceUpdate");
+    const repaired = db.getState().sourceUpdate;
+    if (!repaired) throw new Error("Expected repaired sourceUpdate");
     hooks = [{ ...firstHook, branchFilter: "main" }];
-    knowledgeState.sourceUpdate = {
-      ...repairedUpdate,
-      state: "ready",
-      configDigest: "stale-digest",
-    };
-    const configuresBeforeRotate = configures;
-    const updatesBeforeRotate = updates;
+    db.setSourceUpdate({ ...repaired, state: "ready", configDigest: "stale-digest" });
+    const [cfgBefore, updBefore] = [configures, db.updates()];
     expect(await sourceUpdates.repair()).toBe(true);
-    expect([configures - configuresBeforeRotate, updates - updatesBeforeRotate]).toEqual([1, 1]);
+    expect([configures - cfgBefore, db.updates() - updBefore]).toEqual([1, 1]);
     expect(await sourceUpdates.repair()).toBe(false);
   },
 );
 
 test("knowledge controller reconcile short-circuits on attempted headSha before listFiles or model lookup", async () => {
   const restore = useForgeBindingEnvironment();
-  const projectID = "11111111-1111-4111-8111-111111111111";
-  const userID = "33333333-3333-4333-8333-333333333333";
   const rev = "a".repeat(40);
-  const attempted: KnowledgeGenerationRecord = {
-    id: "22222222-2222-4222-8222-222222222222",
-    projectId: projectID,
-    state: "failed",
-    sourceCommitSha: rev,
-    pageCount: null,
-    failure: "Previous failure",
-    createdBy: userID,
-    modelId: "m1",
-    attemptId: null,
-    modelConnectionId: null,
-    modelConnectionVersion: null,
-    progress: null,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    completedAt: new Date().toISOString(),
-  };
-  let listFilesCalls = 0;
-  let defaultBranchCalls = 0;
-  const now = new Date(Date.now() - 5_000).toISOString();
-  let knowledgeState: ProjectKnowledgeState = {
-    generation: attempted,
-    lastSucceededCommitSha: rev,
-    sourceUpdate: {
-      id: "44444444-4444-4444-8444-444444444444",
-      projectId: projectID,
-      state: "ready",
-      targetUrl: `https://kabiro.test/api/wiki/source-events/${projectID}`,
-      hookId: 9,
-      eventVersion: "2",
-      handledVersion: "1",
-      nextAttemptAt: now,
-      error: null,
-      createdAt: now,
-      updatedAt: now,
-    },
-  };
-  const fixture = forgeBindingDatabase(
-    () => {
-      throw new Error("Reconcile must not run raw queries when headSha is already attempted");
-    },
-    (text, params) => {
-      if (text.includes("pg_notify")) return [];
-      if (text.startsWith("update")) {
-        const next = params[0];
-        knowledgeState = (
-          typeof next === "string" ? JSON.parse(next) : next
-        ) as ProjectKnowledgeState;
-        return [];
-      }
-      if (text.includes("->'generation' IS NOT NULL")) {
-        return [
-          [
-            projectID,
-            `${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`,
-            "main",
-            knowledgeState,
-            userID,
-          ],
-        ];
-      }
-      if (text.includes("handledVersion")) return [[projectID, knowledgeState]];
-      if (text.includes('"repository_url"'))
-        return [[`${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`, "main"]];
-      if (text.includes('"knowledge_state"')) return [[knowledgeState]];
-      throw new Error(`Unexpected query during settled reconcile: ${text}`);
-    },
-  );
-  attachFixtureDb(fixture.database);
+  const state = makeKnowledgeStateFixture("failed", rev, false);
+  state.lastSucceededCommitSha = rev;
+  const db = makeWikiUpdateDb(state, true);
+  let [listFilesCalls, defaultBranchCalls] = [0, 0];
   const forge = {
-    async getDefaultBranch() {
+    getDefaultBranch: async () => {
       defaultBranchCalls++;
       return { name: "main", headSha: rev };
     },
-    async listFiles() {
+    listFiles: async () => {
       listFilesCalls++;
       return [];
     },
-    async getFileInfo() {
+    getFileInfo: async () => {
       throw new Error("Unexpected blob read");
     },
-    async listPushHooks() {
-      return [];
-    },
-    async createPushHook() {
-      return 9;
-    },
-    async configurePushHook(_repo: unknown, id: number) {
-      return id;
-    },
+    listPushHooks: async () => [],
+    createPushHook: async () => 9,
+    configurePushHook: async (_repo: unknown, id: number) => id,
   };
-  const controller = createKnowledgeController(fixture.database, forge, async () => {
+  const controller = createKnowledgeController(db.database, forge, async () => {
     throw new Error("Unexpected generation");
   });
   const sourceUpdates = createWikiSourceUpdates({
-    database: fixture.database,
+    database: db.database,
     forge,
     apiURL: forgeBinding.apiURL,
     publicURL: forgeBinding.publicURL,
@@ -696,7 +634,7 @@ test("knowledge controller reconcile short-circuits on attempted headSha before 
     expect([defaultBranchCalls, listFilesCalls]).toEqual([1, 0]);
     expect(await sourceUpdates.drain()).toBe(true);
     expect(defaultBranchCalls).toBe(3);
-    expect(knowledgeState.sourceUpdate?.handledVersion).toBe("2");
+    expect(db.getState().sourceUpdate?.handledVersion).toBe("2");
   } finally {
     await controller.close();
     restore();

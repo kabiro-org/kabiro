@@ -329,48 +329,36 @@ describe("starter template catalog", () => {
   });
 
   test.each([
-    {
-      name: "single-object generation succeeded",
-      knowledgeState: { generation: { id: "gen-1", state: "succeeded" } },
-      expectedState: "ready",
-    },
-    {
-      name: "single-object generation failed",
-      knowledgeState: { generation: { id: "gen-1", state: "failed" } },
-      expectedState: "failed",
-    },
-  ])(
-    "setup readiness status observes wiki completion from $name",
-    async ({ knowledgeState, expectedState }) => {
+    ["succeeded", "ready"],
+    ["failed", "failed"],
+  ] as const)(
+    "setup readiness status observes wiki completion from generation %s",
+    async (genState, expectedState) => {
       const database = {
         client: {},
         db: {
-          select() {
-            return {
-              from() {
-                return {
-                  where: async () => [
-                    {
-                      setupReadiness: {
-                        wiki: {
-                          id: "entry-1",
-                          state: "running",
-                          payload: { task: "wiki", commandId: "cmd-1" },
-                          result: { operationId: "gen-1" },
-                          error: null,
-                          createdBy: "user-1",
-                          createdAt: "2026-12-14T00:00:00.000Z",
-                          updatedAt: "2026-12-14T00:00:00.000Z",
-                          completedAt: null,
-                        },
-                      },
-                      knowledgeState,
+          select: () => ({
+            from: () => ({
+              where: async () => [
+                {
+                  setupReadiness: {
+                    wiki: {
+                      id: "entry-1",
+                      state: "running",
+                      payload: { task: "wiki", commandId: "cmd-1" },
+                      result: { operationId: "gen-1" },
+                      error: null,
+                      createdBy: "user-1",
+                      createdAt: "2026-12-14T00:00:00.000Z",
+                      updatedAt: "2026-12-14T00:00:00.000Z",
+                      completedAt: null,
                     },
-                  ],
-                };
-              },
-            };
-          },
+                  },
+                  knowledgeState: { generation: { id: "gen-1", state: genState } },
+                },
+              ],
+            }),
+          }),
         },
       } as unknown as ReturnType<typeof createDatabase>;
 
@@ -384,47 +372,38 @@ describe("starter template catalog", () => {
         preview: async () => "attempt-1",
         access: { requireProject: async () => ({}) as never },
       });
-
-      const observed = await readiness.status("proj-1", "user-1");
-      expect(observed).toEqual([
-        expect.objectContaining({
-          task: "wiki",
-          state: expectedState,
-          operationID: "gen-1",
-        }),
+      expect(await readiness.status("proj-1", "user-1")).toEqual([
+        expect.objectContaining({ task: "wiki", state: expectedState, operationID: "gen-1" }),
       ]);
     },
   );
 
   test.each([
-    {
-      name: "v-prefixed Node 22 .nvmrc selects node22Work and pnpm verification uses checkout root",
-      filePaths: ["package.json", "pnpm-lock.yaml", ".nvmrc"],
-      existingFiles: {
+    [
+      "v-prefixed Node 22 .nvmrc",
+      ["package.json", "pnpm-lock.yaml", ".nvmrc"],
+      {
         "package.json": JSON.stringify({ name: "app", packageManager: "pnpm@11.8.0" }),
         ".nvmrc": "v22.14.0\n",
       },
-      imageOverrides: undefined,
-      expectLabel: "Node 22 (pnpm@11.8.0)",
-      expectSubCommand: null,
-      expectServiceImage: null,
-    },
-    {
-      name: "v-prefixed Node 24 .node-version selects node24Work",
-      filePaths: ["package.json", "pnpm-lock.yaml", ".node-version"],
-      existingFiles: {
-        "package.json": JSON.stringify({ name: "app" }),
-        ".node-version": "v24.17.0\n",
-      },
-      imageOverrides: undefined,
-      expectLabel: "Node 24 (pnpm@10)",
-      expectSubCommand: null,
-      expectServiceImage: null,
-    },
-    {
-      name: "Bun monorepo uses --cwd for lazy secondary sub-apps and preserves service imageOverrides",
-      filePaths: ["package.json", "bun.lock", "apps/api/package.json", "docker-compose.yml"],
-      existingFiles: {
+      undefined,
+      "Node 22 (pnpm@11.8.0)",
+      null,
+      null,
+    ],
+    [
+      "v-prefixed Node 24 .node-version",
+      ["package.json", "pnpm-lock.yaml", ".node-version"],
+      { "package.json": JSON.stringify({ name: "app" }), ".node-version": "v24.17.0\n" },
+      undefined,
+      "Node 24 (pnpm@10)",
+      null,
+      null,
+    ],
+    [
+      "Bun monorepo lazy sub-apps and service imageOverrides",
+      ["package.json", "bun.lock", "apps/api/package.json", "docker-compose.yml"],
+      {
         "package.json": JSON.stringify({ name: "mono", scripts: { dev: "bun run index.ts" } }),
         "apps/api/package.json": JSON.stringify({
           name: "@mono/api",
@@ -432,37 +411,30 @@ describe("starter template catalog", () => {
         }),
         "docker-compose.yml": "services:\n  db:\n    image: postgres:17\n",
       },
-      imageOverrides: { postgres: `registry.example.test/pg@sha256:${digestB}` },
-      expectLabel: "Bun",
-      expectSubCommand: ["bun", "run", "--cwd", "apps/api", "dev"],
-      expectServiceImage: `registry.example.test/pg@sha256:${digestB}`,
-    },
-  ])(
-    "proposeRepositorySetup handles $name",
-    ({
-      filePaths,
-      existingFiles,
-      imageOverrides,
-      expectLabel,
-      expectSubCommand,
-      expectServiceImage,
-    }) => {
+      { postgres: `registry.example.test/pg@sha256:${digestB}` },
+      "Bun",
+      ["bun", "run", "--cwd", "apps/api", "dev"],
+      `registry.example.test/pg@sha256:${digestB}`,
+    ],
+  ] as const)(
+    "proposeRepositorySetup handles %s",
+    (_name, filePaths, existingFiles, imageOverrides, expectLabel, expectSubCmd, expectSvcImg) => {
       const proposal = proposeRepositorySetup({ filePaths, existingFiles, imageOverrides });
       expect(proposal.stackLabel).toBe(expectLabel);
-      const workflow = proposal.files.find((f) => f.path === workflowPath)?.content ?? "";
-      expect(workflow).toContain("working-directory: $" + "{{ env.KABIRO_CHECKOUT_ROOT }}");
-      if (expectSubCommand) {
+      expect(proposal.files.find((f) => f.path === workflowPath)?.content ?? "").toContain(
+        "working-directory: $" + "{{ env.KABIRO_CHECKOUT_ROOT }}",
+      );
+      if (expectSubCmd) {
         const sys = JSON.parse(
           proposal.files.find((f) => f.path === ".kabiro/system.json")?.content ?? "{}",
         ) as { apps: Array<{ id: string; command: string[]; autoStart?: boolean }> };
-        const api = sys.apps.find((a) => a.id === "api");
-        expect(api?.command).toEqual([...expectSubCommand]);
-        expect(api?.autoStart).toBe(false);
+        expect(sys.apps.find((a) => a.id === "api")).toMatchObject({
+          command: [...expectSubCmd],
+          autoStart: false,
+        });
       }
-      if (expectServiceImage) {
-        expect(proposal.services.find((s) => s.name === "postgres")?.image).toBe(
-          expectServiceImage,
-        );
+      if (expectSvcImg) {
+        expect(proposal.services.find((s) => s.name === "postgres")?.image).toBe(expectSvcImg);
       }
     },
   );

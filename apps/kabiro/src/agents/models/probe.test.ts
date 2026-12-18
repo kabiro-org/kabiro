@@ -83,43 +83,52 @@ const runPlan = (
   signal: AbortSignal = sig(),
 ) => probeModel({ connection: { provider, apiKey: key, baseURL }, modelId, signal });
 
-const anthSSE = (model: string) => [
-  {
-    type: "message_start",
-    message: {
-      id: "m1",
-      type: "message",
-      role: "assistant",
-      model,
-      content: [],
-      stop_reason: null,
-      stop_sequence: null,
-      usage: {
-        input_tokens: 100,
-        output_tokens: 0,
-        cache_read_input_tokens: 40,
-        cache_creation_input_tokens: 5,
+const anthSSE = (
+  model: string,
+  opts: {
+    id?: string;
+    tool?: { name: string; partialJson: string };
+    text?: string;
+    usage?: Record<string, number>;
+    outputTokens?: number;
+  } = {},
+) => {
+  const startBlock = opts.tool
+    ? { type: "tool_use", id: "t1", name: opts.tool.name, input: {} }
+    : { type: "text", text: "" };
+  const delta = opts.tool
+    ? { type: "input_json_delta", partial_json: opts.tool.partialJson }
+    : { type: "text_delta", text: opts.text ?? "" };
+  return [
+    {
+      type: "message_start",
+      message: {
+        id: opts.id ?? "m1",
+        type: "message",
+        role: "assistant",
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: opts.usage ?? {
+          input_tokens: 100,
+          output_tokens: 0,
+          cache_read_input_tokens: 40,
+          cache_creation_input_tokens: 5,
+        },
       },
     },
-  },
-  {
-    type: "content_block_start",
-    index: 0,
-    content_block: { type: "tool_use", id: "t1", name: "kabiro_connection_probe", input: {} },
-  },
-  {
-    type: "content_block_delta",
-    index: 0,
-    delta: { type: "input_json_delta", partial_json: okArgs },
-  },
-  { type: "content_block_stop", index: 0 },
-  {
-    type: "message_delta",
-    delta: { stop_reason: "tool_use", stop_sequence: null },
-    usage: { output_tokens: 50 },
-  },
-  { type: "message_stop" },
-];
+    { type: "content_block_start", index: 0, content_block: startBlock },
+    { type: "content_block_delta", index: 0, delta },
+    { type: "content_block_stop", index: 0 },
+    {
+      type: "message_delta",
+      delta: { stop_reason: opts.tool ? "tool_use" : "end_turn", stop_sequence: null },
+      usage: { output_tokens: opts.outputTokens ?? 50 },
+    },
+    { type: "message_stop" },
+  ];
+};
 const dsSSE = (model: string) => [
   {
     id: "c1",
@@ -305,9 +314,12 @@ test.each([
         required: ["verified", "value"],
         additionalProperties: false,
       });
-      return sse(isAnth ? anthSSE(modelId) : dsSSE(modelId), {
-        "x-ratelimit-limit-tokens": "20000",
-      });
+      return sse(
+        isAnth
+          ? anthSSE(modelId, { tool: { name: "kabiro_connection_probe", partialJson: okArgs } })
+          : dsSSE(modelId),
+        { "x-ratelimit-limit-tokens": "20000" },
+      );
     });
     const r = await runBuild(s.url, { modelId, usageSink: sink.usageSink }, provider);
     expect([r.status, r.toolCall, r.structuredOutput, r.limits.tokens, s.hits()]).toEqual([
@@ -453,67 +465,14 @@ test("Planning probe Anthropic flow, HTTP errors, pre-aborted Stop, and probe ex
     };
     expect(b.tools.some((t) => t.name === "probe")).toBe(true);
     if (step === 2) expect(JSON.stringify(b.messages)).toContain(okVal);
-    const events: Array<[string, unknown]> = [
-      [
-        "message_start",
-        {
-          type: "message_start",
-          message: {
-            id: `m${step}`,
-            type: "message",
-            role: "assistant",
-            model: b.model,
-            content: [],
-            usage: { input_tokens: 3, output_tokens: 0 },
-          },
-        },
-      ],
-      ...(step === 1
-        ? ([
-            [
-              "content_block_start",
-              {
-                type: "content_block_start",
-                index: 0,
-                content_block: { type: "tool_use", id: "t1", name: "probe", input: {} },
-              },
-            ],
-            [
-              "content_block_delta",
-              {
-                type: "content_block_delta",
-                index: 0,
-                delta: { type: "input_json_delta", partial_json: "{}" },
-              },
-            ],
-          ] as Array<[string, unknown]>)
-        : ([
-            [
-              "content_block_start",
-              { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
-            ],
-            [
-              "content_block_delta",
-              {
-                type: "content_block_delta",
-                index: 0,
-                delta: { type: "text_delta", text: okArgs },
-              },
-            ],
-          ] as Array<[string, unknown]>)),
-      ["content_block_stop", { type: "content_block_stop", index: 0 }],
-      [
-        "message_delta",
-        {
-          type: "message_delta",
-          delta: { stop_reason: step === 1 ? "tool_use" : "end_turn" },
-          usage: { output_tokens: 5 },
-        },
-      ],
-      ["message_stop", { type: "message_stop" }],
-    ];
+    const events = anthSSE(b.model, {
+      id: `m${step}`,
+      ...(step === 1 ? { tool: { name: "probe", partialJson: "{}" } } : { text: okArgs }),
+      usage: { input_tokens: 3, output_tokens: 0 },
+      outputTokens: 5,
+    });
     return new Response(
-      events.map(([ev, data]) => `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`).join(""),
+      events.map((ev) => `event: ${ev.type}\ndata: ${JSON.stringify(ev)}\n\n`).join(""),
       { headers: { "content-type": "text/event-stream", ...anthHeaders } },
     );
   });

@@ -154,6 +154,7 @@ export async function subscribeInvalidationSse(
   hub: ReturnType<typeof createReadInvalidationHub>,
   userID: string,
   onEvent: (event: ReadInvalidationEvent) => void,
+  onClose?: () => void,
 ): Promise<() => void> {
   const ctrl = new AbortController();
   const req = new Request("http://localhost/api/events/invalidation", {
@@ -161,7 +162,10 @@ export async function subscribeInvalidationSse(
     signal: ctrl.signal,
   });
   const res = await hub.handleRoute(req, userID);
-  if (res?.status !== 200 || !res.body) return () => {};
+  if (res?.status !== 200 || !res.body) {
+    onClose?.();
+    return () => {};
+  }
   const [reader, dec] = [res.body.getReader(), new TextDecoder()];
   let buf = "";
   void (async () => {
@@ -180,6 +184,8 @@ export async function subscribeInvalidationSse(
       }
     } catch {
       /* Stream aborted on cleanup. */
+    } finally {
+      onClose?.();
     }
   })();
   return () => {

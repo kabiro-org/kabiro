@@ -10,17 +10,23 @@ import type { ActivityEvent, AgentView } from "./contracts";
 import { observeAgentStream } from "./observe-stream";
 import { agentActivityStream, createAgentService } from "./service";
 
-function mkStream(coalesceMS = 0) {
+function mkStream(
+  opts: {
+    coalesceMS?: number;
+    authorize?: () => Promise<unknown>;
+    read?: (auth: unknown) => Promise<unknown>;
+  } = {},
+) {
   let notify = () => {};
   let reads = 0;
   let version = 0;
   let detached = false;
   const reader = agentActivityStream({
     signal: new AbortController().signal,
-    authorize: async () => {},
-    read: async () => {
+    authorize: opts.authorize ?? (async () => {}),
+    read: async (auth) => {
       reads++;
-      return { version };
+      return opts.read ? opts.read(auth) : { version };
     },
     subscribe: async (fn) => {
       notify = fn;
@@ -29,7 +35,7 @@ function mkStream(coalesceMS = 0) {
       };
     },
     reconcileMS: 60_000,
-    coalesceMS,
+    coalesceMS: opts.coalesceMS ?? 0,
   }).getReader();
   return {
     reader,
@@ -43,7 +49,7 @@ function mkStream(coalesceMS = 0) {
 }
 
 test("initial snapshot, event replacement, heartbeat, cancellation, and open-time authorization", async () => {
-  const s = mkStream(0);
+  const s = mkStream();
   s.setVersion(1);
   expect((await s.reader.read()).value).toEqual({ type: "snapshot", view: { version: 1 } });
   await Bun.sleep(50);
@@ -58,62 +64,43 @@ test("initial snapshot, event replacement, heartbeat, cancellation, and open-tim
   expect(s.detached()).toBe(true);
 
   let authCalls = 0;
-  let subscribed = false;
-  let readCalled = false;
-  const rejected = agentActivityStream({
-    signal: new AbortController().signal,
+  const rejected = mkStream({
     authorize: async () => {
       authCalls++;
       throw new CommandError("forbidden", "Revoked");
     },
-    read: async () => {
-      readCalled = true;
-      return { source: "must-not-leak" };
-    },
-    subscribe: async () => {
-      subscribed = true;
-      return () => {};
-    },
-  }).getReader();
-  await expect(rejected.read()).rejects.toThrow("Revoked");
-  expect([authCalls, subscribed, readCalled]).toEqual([1, false, false]);
+  });
+  await expect(rejected.reader.read()).rejects.toThrow("Revoked");
+  expect([authCalls, rejected.reads(), rejected.detached()]).toEqual([1, 0, false]);
 
-  let notify = () => {};
   let singleAuthCalls = 0;
   let version = 1;
-  const onceReader = agentActivityStream({
-    signal: new AbortController().signal,
+  const once = mkStream({
     authorize: async () => {
       singleAuthCalls++;
       return "token-1";
     },
     read: async (auth) => ({ auth, version }),
-    subscribe: async (fn) => {
-      notify = fn;
-      return () => {};
-    },
-    reconcileMS: 60_000,
-    coalesceMS: 0,
-  }).getReader();
+  });
   try {
-    expect((await onceReader.read()).value).toEqual({
+    expect((await once.reader.read()).value).toEqual({
       type: "snapshot",
       view: { auth: "token-1", version: 1 },
     });
     version = 2;
-    notify();
-    expect((await onceReader.read()).value).toEqual({
+    once.notify();
+    expect((await once.reader.read()).value).toEqual({
       type: "snapshot",
       view: { auth: "token-1", version: 2 },
     });
     expect(singleAuthCalls).toBe(1);
   } finally {
-    await onceReader.cancel().catch(() => {});
+    await once.reader.cancel().catch(() => {});
   }
 });
 
 test.each([0, 20])("slow reader keeps only newest snapshot (%dms coalescing)", async (ms) => {
-  const s = mkStream(ms);
+  const s = mkStream({ coalesceMS: ms });
   try {
     while (s.reads() < 1) await Bun.sleep(1);
     for (let i = 1; i <= 5; i++) {
@@ -530,77 +517,54 @@ describe("build browser MCP endpoint & failure classification", () => {
     [
       "Resume unconfirmed",
       new Error("Native Browser Resume is unconfirmed; its RPC was not repeated"),
-      true,
-      true,
       "Native Browser Resume is unconfirmed; its RPC was not repeated",
     ],
     [
       "identity unconfirmed",
       new Error("Native Browser identity was not confirmed"),
-      true,
-      true,
       "Native Browser identity was not confirmed",
     ],
     [
       "TLS unconfirmed",
       new Error("Native Browser TLS connection was not confirmed"),
-      true,
-      true,
       "Native Browser TLS connection was not confirmed",
     ],
     [
       "operation timed out",
       new Error("Native Browser operation timed out; do not replay it"),
-      true,
-      true,
       "Native Browser operation timed out; do not replay it",
     ],
     [
       "connection ended",
       new Error("Native Browser connection ended; do not replay unknown operations"),
-      true,
-      true,
       "Native Browser connection ended; do not replay unknown operations",
     ],
     [
       "SubstrateRPCError Unavailable",
       new SubstrateRPCError("Unavailable", "internal router detail"),
-      true,
-      true,
       "Native Browser compute operation was not confirmed",
     ],
     [
       "SubstrateRPCError ResourceExhausted",
       new SubstrateRPCError("ResourceExhausted", "no worker capacity"),
-      true,
-      false,
       "Native Browser compute operation was not confirmed",
     ],
     [
       "ComputeCapacityError",
       new ComputeCapacityError(),
-      true,
-      true,
       "Compute allowance is occupied. Existing work and source editing remain available.",
     ],
     [
       "Untrusted secret refused",
       new RuntimeParentOperationError("browser-call", "Native Browser secret-token"),
-      false,
-      false,
       null,
     ],
     [
       "Channel disconnected not reopenable",
       new RuntimeParentOperationError("browser-call", "Runtime channel disconnected"),
-      false,
-      false,
       null,
     ],
-  ] as const)(
-    "classifies browser failure cleanly: %s",
-    (_l, cause, _reopenable, _transient, safe) => {
-      expect(classifyBrowserFailure(cause)).toBe(safe);
-    },
-  );
+  ] as const)("classifies browser failure cleanly: %s", (_l, cause, safe) => {
+    expect(classifyBrowserFailure(cause)).toBe(safe);
+  });
 });

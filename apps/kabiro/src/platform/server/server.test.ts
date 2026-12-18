@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import { CommandError } from "../../shared/command-error";
 import { readServerConfig } from "./config";
@@ -9,15 +9,6 @@ import { startKabiroLifecycle } from "./lifecycle";
 import { createPageHint, createStaticAssets } from "./static-assets";
 import { startKabiroTransport, stopKabiroServers } from "./transport";
 import { createWiringRefs } from "./wiring-runtime";
-
-async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>): Promise<T> {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
-  try {
-    return await fn(dir);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
 
 const SERVICE_NAMES = [
   "agentController",
@@ -98,6 +89,18 @@ function stubTimers() {
   }) as typeof clearTimeout);
   return {
     pending: () => scheduled.filter((item) => !item.cancelled),
+    async fire(delay?: number) {
+      const next =
+        delay === undefined
+          ? scheduled.find((e) => !e.cancelled)
+          : scheduled.find((e) => !e.cancelled && e.delay === delay);
+      if (next) {
+        next.cancelled = true;
+        next.fn();
+      }
+      for (let i = 0; i < 60; i++) await Promise.resolve();
+      return next?.delay;
+    },
     async flushMicrotasks() {
       for (let i = 0; i < 60; i++) await Promise.resolve();
     },
@@ -273,15 +276,7 @@ describe("startKabiroLifecycle scheduling, backoff, gating, and drain", () => {
     );
     try {
       await timers2.flushMicrotasks();
-      for (let i = 0; i < 2; i++) {
-        const next = timers2.pending().find((e) => e.delay === 10_000);
-        expect(next).toBeDefined();
-        if (next) {
-          next.cancelled = true;
-          next.fn();
-        }
-        await timers2.flushMicrotasks();
-      }
+      for (let i = 0; i < 2; i++) expect(await timers2.fire(10_000)).toBe(10_000);
       const logged = log.mock.calls.flat().join(" ");
       expect(logged).toContain("Input observation failed");
       expect(logged).toContain("provider refused");
@@ -315,13 +310,8 @@ describe("startKabiroLifecycle scheduling, backoff, gating, and drain", () => {
       const delays: number[] = [];
       for (let i = 0; i < 5; i++) {
         if (i === 4) isActive = true;
-        const next = timers.pending()[0];
-        if (next) {
-          delays.push(next.delay);
-          next.cancelled = true;
-          next.fn();
-        }
-        await timers.flushMicrotasks();
+        const d = await timers.fire();
+        if (d !== undefined) delays.push(d);
       }
       expect(delays).toEqual([5_000, 10_000, 20_000, 30_000, 30_000]);
       expect(timers.pending()[0]?.delay).toBe(5_000);
@@ -349,14 +339,7 @@ describe("startKabiroLifecycle scheduling, backoff, gating, and drain", () => {
     try {
       await timers.flushMicrotasks();
       for (const e of timers.pending()) if (e.delay !== 5_000) e.cancelled = true;
-      for (let i = 0; i < 2; i++) {
-        const next = timers.pending()[0];
-        if (next) {
-          next.cancelled = true;
-          next.fn();
-        }
-        await timers.flushMicrotasks();
-      }
+      for (let i = 0; i < 2; i++) await timers.fire();
       expect(timers.pending()[0]?.delay).toBe(expectedDelay);
     } finally {
       await close();

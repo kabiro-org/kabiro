@@ -238,48 +238,38 @@ describe("document editor, selection, and slash commands", () => {
     const input = { anchor, bounds, width: 240, height: 40, gap: 8, preferBelow: false };
     const caret = { left: 640, right: 640, top: 499, bottom: 516 };
     const h = editorCommandHeight(caret, bounds, 8, 96);
-    expect(h).toBe(296);
-    expect(
-      editorPopoverPosition({ ...input, anchor: caret, height: h, preferBelow: true }),
-    ).toEqual({
-      left: 640,
-      top: 524,
-    });
-    expect(editorCommandHeight({ ...caret, top: 790, bottom: 810 }, bounds, 8, 96)).toBe(662);
-    expect(editorPopoverPosition(input)).toEqual({ left: 400, top: 202 });
-    expect(
-      editorPopoverPosition({ ...input, anchor: { ...anchor, left: 1060, right: 1090 } }),
-    ).toEqual({
-      left: 860,
-      top: 202,
-    });
-    expect(
-      editorPopoverPosition({ ...input, anchor: { ...anchor, top: 124, bottom: 148 } }),
-    ).toEqual({
-      left: 400,
-      top: 156,
-    });
-    expect(editorPopoverPosition({ ...input, preferBelow: true })).toEqual({ left: 430, top: 282 });
-    expect(
-      editorPopoverPosition({
-        ...input,
-        preferBelow: true,
-        anchor: { ...anchor, top: 780, bottom: 804 },
-      }),
-    ).toEqual({ left: 430, top: 732 });
-    expect(editorPopoverPosition({ ...input, width: 384, height: 100, align: "start" })).toEqual({
-      left: 430,
-      top: 142,
-    });
-    expect(
-      editorPopoverPosition({
-        ...input,
-        bounds: { left: 20, top: 120, right: 370, bottom: 820 },
-        anchor: { left: 270, right: 320, top: 155, bottom: 178 },
-        width: 384,
-        height: 100,
-      }),
-    ).toEqual({ left: 20, top: 186 });
+    expect([h, editorCommandHeight({ ...caret, top: 790, bottom: 810 }, bounds, 8, 96)]).toEqual([
+      296, 662,
+    ]);
+    for (const [override, expected] of [
+      [
+        { anchor: caret, height: h, preferBelow: true },
+        { left: 640, top: 524 },
+      ],
+      [{}, { left: 400, top: 202 }],
+      [{ anchor: { ...anchor, left: 1060, right: 1090 } }, { left: 860, top: 202 }],
+      [{ anchor: { ...anchor, top: 124, bottom: 148 } }, { left: 400, top: 156 }],
+      [{ preferBelow: true }, { left: 430, top: 282 }],
+      [
+        { preferBelow: true, anchor: { ...anchor, top: 780, bottom: 804 } },
+        { left: 430, top: 732 },
+      ],
+      [
+        { width: 384, height: 100, align: "start" as const },
+        { left: 430, top: 142 },
+      ],
+      [
+        {
+          bounds: { left: 20, top: 120, right: 370, bottom: 820 },
+          anchor: { left: 270, right: 320, top: 155, bottom: 178 },
+          width: 384,
+          height: 100,
+        },
+        { left: 20, top: 186 },
+      ],
+    ] as const) {
+      expect(editorPopoverPosition({ ...input, ...override })).toEqual(expected);
+    }
   });
 
   test.each([
@@ -423,13 +413,17 @@ describe("document editor, selection, and slash commands", () => {
       "acceptance",
       "non-goal",
     ]);
-    expect(filterDocumentBlocks(blocks, "h1").map((b) => b.id)).toEqual(["heading-1"]);
-    expect(filterDocumentBlocks(blocks, "h2").map((b) => b.id)).toEqual(["heading-2"]);
-    expect(filterDocumentBlocks(blocks, "h3").map((b) => b.id)).toEqual(["heading-3"]);
-    expect(filterDocumentBlocks(blocks, "callout").map((b) => b.id)).toEqual(["callout"]);
-    expect(filterDocumentBlocks(blocks, "toggle").map((b) => b.id)).toEqual(["toggle"]);
-    expect(filterDocumentBlocks(blocks, "akzeptanz").map((b) => b.id)).toEqual(["acceptance"]);
-    expect(filterDocumentBlocks(blocks, "out-of-scope").map((b) => b.id)).toEqual(["non-goal"]);
+    for (const [q, id] of [
+      ["h1", "heading-1"],
+      ["h2", "heading-2"],
+      ["h3", "heading-3"],
+      ["callout", "callout"],
+      ["toggle", "toggle"],
+      ["akzeptanz", "acceptance"],
+      ["out-of-scope", "non-goal"],
+    ] as const) {
+      expect(filterDocumentBlocks(blocks, q).map((b) => b.id)).toEqual([id]);
+    }
   });
 
   test.each([
@@ -525,23 +519,24 @@ describe("document editor, selection, and slash commands", () => {
   });
 
   test.each([
-    {
-      name: "callout",
-      initialAttrs: { kind: "note", sentinel: "v1" },
-      updatedAttrs: { kind: "tip", sentinel: "v2" },
-      expectedDispatched: { kind: "warning", sentinel: "v2" },
-      expectedDomAttr: ["data-callout", "tip"] as const,
-    },
-    {
-      name: "toggle",
-      initialAttrs: { open: true, sentinel: "v1" },
-      updatedAttrs: { open: false, sentinel: "v2" },
-      expectedDispatched: { open: true, sentinel: "v2" },
-      expectedDomAttr: ["data-open", "false"] as const,
-    },
+    [
+      "callout",
+      { kind: "note", sentinel: "v1" },
+      { kind: "tip", sentinel: "v2" },
+      { kind: "warning", sentinel: "v2" },
+      ["data-callout", "tip"] as const,
+    ],
+    [
+      "toggle",
+      { open: true, sentinel: "v1" },
+      { open: false, sentinel: "v2" },
+      { open: true, sentinel: "v2" },
+      ["data-open", "false"] as const,
+    ],
   ] as const)(
-    "$name NodeView avoids stale node closure across updates and exposes accessible controls",
-    ({ name, initialAttrs, updatedAttrs, expectedDispatched, expectedDomAttr }) => {
+    "%s NodeView avoids stale node closure across updates and exposes accessible controls",
+    (name, initialAttrs, updatedAttrs, expectedDispatched, expectedDomAttr) => {
+      type ClickFn = (e: { preventDefault(): void }) => void;
       type FakeEl = {
         tagName: string;
         className: string;
@@ -550,17 +545,18 @@ describe("document editor, selection, and slash commands", () => {
         title: string;
         textContent: string;
         innerHTML: string;
-        attrs: Record<string, string>;
         children: FakeEl[];
-        listeners: Record<string, Array<(event: { preventDefault(): void }) => void>>;
-        setAttribute(key: string, value: string): void;
-        getAttribute(key: string): string | null;
-        append(...nodes: FakeEl[]): void;
-        addEventListener(type: string, fn: (event: { preventDefault(): void }) => void): void;
-        contains(target: unknown): boolean;
-        click(): void;
+        setAttribute: (k: string, v: string) => void;
+        getAttribute: (k: string) => string | null;
+        append: (...nodes: FakeEl[]) => void;
+        addEventListener: (t: string, fn: ClickFn) => void;
+        contains: (target: unknown) => boolean;
+        click: () => void;
       };
       const makeEl = (tagName: string): FakeEl => {
+        const attrs: Record<string, string> = {};
+        const children: FakeEl[] = [];
+        const listeners: Record<string, ClickFn[]> = {};
         const el: FakeEl = {
           tagName,
           className: "",
@@ -569,28 +565,22 @@ describe("document editor, selection, and slash commands", () => {
           title: "",
           textContent: "",
           innerHTML: "",
-          attrs: {},
-          children: [],
-          listeners: {},
-          setAttribute(key, value) {
-            this.attrs[key] = value;
+          children,
+          setAttribute: (k, v) => {
+            attrs[k] = v;
           },
-          getAttribute(key) {
-            return this.attrs[key] ?? null;
+          getAttribute: (k) => attrs[k] ?? null,
+          append: (...nodes) => {
+            children.push(...nodes);
           },
-          append(...nodes) {
-            this.children.push(...nodes);
-          },
-          addEventListener(type, fn) {
-            const list = this.listeners[type] ?? [];
+          addEventListener: (t, fn) => {
+            const list = listeners[t] ?? [];
             list.push(fn);
-            this.listeners[type] = list;
+            listeners[t] = list;
           },
-          contains(target) {
-            return target === this || this.children.some((child) => child.contains(target));
-          },
-          click() {
-            for (const fn of this.listeners["click"] ?? []) fn({ preventDefault() {} });
+          contains: (target) => target === el || children.some((c) => c.contains(target)),
+          click: () => {
+            for (const fn of listeners["click"] ?? []) fn({ preventDefault() {} });
           },
         };
         return el;
@@ -600,8 +590,7 @@ describe("document editor, selection, and slash commands", () => {
       globalThis.document = { createElement: makeEl } as unknown as Document;
       try {
         const ext = documentExtensions().find((item) => item.name === name) as TipTapNode;
-        expect(ext).toBeDefined();
-        const factory = ext.config.addNodeView?.call({} as never);
+        const factory = ext?.config.addNodeView?.call({} as never);
         expect(factory).toBeDefined();
 
         const nodeType = { name };
@@ -610,15 +599,15 @@ describe("document editor, selection, and slash commands", () => {
           isEditable: true,
           state: {
             tr: {
-              setNodeMarkup(pos: number, _type: unknown, attrs: Record<string, unknown>) {
-                return { pos, attrs };
-              },
+              setNodeMarkup: (pos: number, _t: unknown, attrs: Record<string, unknown>) => ({
+                pos,
+                attrs,
+              }),
             },
           },
           view: {
-            dispatch(tr: { pos: number; attrs: Record<string, unknown> }) {
-              dispatched.push(tr);
-            },
+            dispatch: (tr: { pos: number; attrs: Record<string, unknown> }) =>
+              void dispatched.push(tr),
           },
         };
         const view = factory?.({
@@ -626,14 +615,13 @@ describe("document editor, selection, and slash commands", () => {
           editor: fakeEditor,
           getPos: () => 4,
         } as never) as unknown as {
-          dom: FakeEl;
+          dom: ReturnType<typeof makeEl>;
           update(next: { type: unknown; attrs: Record<string, unknown> }): boolean;
         };
 
         const button = view.dom.children[0];
-        expect(button).toBeDefined();
+        expect(button?.tagName).toBe("button");
         if (!button) return;
-        expect(button.tagName).toBe("button");
         if (name === "callout") {
           expect(button.title).toContain("Click to change callout tone");
           expect(button.getAttribute("aria-label")).toContain("Click to change callout tone");
@@ -643,7 +631,6 @@ describe("document editor, selection, and slash commands", () => {
 
         expect(view.update({ type: nodeType, attrs: updatedAttrs })).toBe(true);
         expect(view.dom.getAttribute(expectedDomAttr[0])).toBe(expectedDomAttr[1]);
-
         button.click();
         expect(dispatched).toEqual([{ pos: 4, attrs: expectedDispatched }]);
 
