@@ -441,7 +441,7 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
     const mcpCalls: unknown[] = [];
     const endpoint = createBuildBrowserEndpoint(
       {
-        authorize: async (_id, auth) =>
+        authorizeRuntime: async (_a, _t, auth) =>
           auth === "Bearer owned"
             ? {
                 session: {
@@ -457,7 +457,6 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
                 },
               }
             : null,
-        authorizeRuntime: async () => null,
         call: async () => {
           throw new Error("No browser action");
         },
@@ -484,13 +483,18 @@ describe("composer, mentions, upload state, routes, and MCP endpoint", () => {
           params: { name: "attachment_read", arguments: args, _meta: { progressToken: 7 } },
         }),
       });
-    expect((await (await endpoint(mcpReq({ id }), id)).json()).result.content[0].text).toBe(
-      "Owned attachment",
-    );
+    expect(
+      (await (await endpoint(mcpReq({ id }), { attemptID: id, turnID: id })).json()).result
+        .content[0].text,
+    ).toBe("Owned attachment");
     expect(mcpCalls).toHaveLength(1);
-    expect((await (await endpoint(mcpReq({ id, extra: "forged" }), id)).json()).error.code).toBe(
-      -32602,
-    );
+    expect(
+      (
+        await (
+          await endpoint(mcpReq({ id, extra: "forged" }), { attemptID: id, turnID: id })
+        ).json()
+      ).error.code,
+    ).toBe(-32602);
     expect(mcpCalls).toHaveLength(1);
   });
 });

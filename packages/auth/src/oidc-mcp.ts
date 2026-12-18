@@ -1,10 +1,10 @@
 import { oauthProviderResourceClient } from "@better-auth/oauth-provider/resource-client";
 import { APIError } from "better-auth";
-import { and, arrayContains, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, arrayContains, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { authSession, authUser, oauthClient, oauthConsent } from "#db/schema";
 import type { AuthDatabase } from "./adapter-bridge";
-import { forgeBackchannelMetadata, forgeClientID, forgeClientSecret } from "./forge-issuer";
+import { forgeBackchannelMetadata, forgeClientID } from "./forge-issuer";
 import { kabiroMCPClientPrefix, kabiroMCPResource, kabiroMCPScopes } from "./mcp-registration";
 import type { IdentityPolicy } from "./policy";
 import type { KabiroBetterAuth } from "./server";
@@ -20,7 +20,7 @@ export function createOidcMcpHelpers(deps: {
   backchannel: URL | undefined;
   getSession: (request: Request) => Promise<{ user: { id: string } } | null>;
 }) {
-  const { database, auth, policy, baseURL, secret, internalIssuer, backchannel, getSession } = deps;
+  const { database, auth, policy, baseURL, internalIssuer, backchannel, getSession } = deps;
   const { db } = database;
   const resourceActions = oauthProviderResourceClient(auth).getActions();
 
@@ -113,40 +113,15 @@ export function createOidcMcpHelpers(deps: {
       };
     },
     async ensureForgeClient(headers: Headers, redirectURI: string) {
-      const session = await getSession(new Request(baseURL, { headers }));
-      if (!session) throw new APIError("UNAUTHORIZED");
-      const [manager] = await db
-        .select({ userID: authUser.id })
-        .from(authUser)
-        .where(and(eq(authUser.id, session.user.id), isNotNull(authUser.administratorSince)));
-      if (!manager) throw new APIError("FORBIDDEN");
-      const expectedSecretHash = new Bun.CryptoHasher("sha256")
-        .update(forgeClientSecret(secret))
-        .digest("base64url");
-      const findExisting = async () => {
-        const [existing] = await db
-          .select({
-            redirectUris: oauthClient.redirectUris,
-            disabled: oauthClient.disabled,
-            clientSecret: oauthClient.clientSecret,
-            requirePKCE: oauthClient.requirePKCE,
-            tokenEndpointAuthMethod: oauthClient.tokenEndpointAuthMethod,
-          })
-          .from(oauthClient)
-          .where(eq(oauthClient.clientId, forgeClientID));
-        if (!existing) return false;
-        if (
-          existing.disabled ||
-          existing.redirectUris.length !== 1 ||
-          existing.redirectUris[0] !== redirectURI ||
-          existing.clientSecret !== expectedSecretHash ||
-          existing.requirePKCE !== true ||
-          existing.tokenEndpointAuthMethod !== "client_secret_basic"
-        )
+      const [existing] = await db
+        .select({ redirectUris: oauthClient.redirectUris, disabled: oauthClient.disabled })
+        .from(oauthClient)
+        .where(eq(oauthClient.clientId, forgeClientID));
+      if (existing) {
+        if (existing.disabled || existing.redirectUris[0] !== redirectURI)
           throw new Error("Forgejo callback differs from its registered identity");
-        return true;
-      };
-      if (await findExisting()) return forgeClientID;
+        return forgeClientID;
+      }
       try {
         await auth.api.adminCreateOAuthClient({
           headers,
@@ -167,7 +142,11 @@ export function createOidcMcpHelpers(deps: {
           },
         });
       } catch (cause) {
-        if (!(await findExisting())) throw cause;
+        const [raced] = await db
+          .select({ id: oauthClient.id })
+          .from(oauthClient)
+          .where(eq(oauthClient.clientId, forgeClientID));
+        if (!raced) throw cause;
       }
       return forgeClientID;
     },

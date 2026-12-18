@@ -27,16 +27,11 @@ type Database = ReturnType<typeof createDatabase>;
 type Membership = { userId: string; role: ProjectRole; manageProject: boolean };
 type MembershipSetting = { email: string; role: ProjectRole; manageProject: boolean };
 
-async function lockAccountAccess(
-  db: DbExecutor,
-  userID: string,
-  mode: "update" | "no key update" = "no key update",
-) {
+async function requireExistingAccount(db: DbExecutor, userID: string) {
   const [account] = await db
     .select({ userId: authUser.id, disabledAt: authUser.disabledAt })
     .from(authUser)
-    .where(eq(authUser.id, userID))
-    .for(mode);
+    .where(eq(authUser.id, userID));
   if (!account) throw new CommandError("not-found", "Account not found");
   return account;
 }
@@ -186,7 +181,7 @@ export function createAccessService(options: {
     await database.db.transaction(async (db) => {
       if (requireManager) await requireSystemManagerIn(db, actorID);
       else await requireActiveAccountIn(db, actorID);
-      await lockAccountAccess(db, userID);
+      await requireExistingAccount(db, userID);
       await db.delete(authSession).where(eq(authSession.userId, userID));
     });
     await options.revokeAccount(userID, false);
@@ -310,7 +305,7 @@ export function createAccessService(options: {
             "conflict",
             "The emergency administrator and your own account must remain available",
           );
-        const previous = await lockAccountAccess(db, userID);
+        const previous = await requireExistingAccount(db, userID);
         if (disabled) {
           const other = alias(projectMembership, "other");
           const [stranded] = await db

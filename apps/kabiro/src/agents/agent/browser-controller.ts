@@ -254,7 +254,7 @@ export function createBuildBrowserController(
   async function closeSession(id: string, cause?: unknown) {
     const failure = classifyBrowserFailure(cause);
     const summary =
-      (failure.message ? `Inspection ended: ${failure.message}` : null) ??
+      (failure ? `Inspection ended: ${failure}` : null) ??
       "Original native Browser Actor and template deletion confirmed";
     const [row] = await database.db
       .update(browserSession)
@@ -368,25 +368,13 @@ export function createBuildBrowserController(
       const failure = classifyBrowserFailure(cause);
       throw new CommandError(
         "conflict",
-        `Browser inspection was not confirmed${failure.message ? `: ${failure.message}` : ""}. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.`,
+        `Browser inspection was not confirmed${failure ? `: ${failure}` : ""}. Do not replay a UI mutation without checking the App; start a new authorized turn if its browser has ended.`,
       );
     }
   }
 
   return {
     prepare: (turnID: string) => prepareBrowserSession(secret, turns, turnID),
-    authorize: (
-      id: string,
-      authorization: string | null,
-      purpose: "browser" | "facade" = "browser",
-    ) =>
-      authorizeBrowserTarget(
-        database,
-        secret,
-        { kind: "session", id },
-        authorization,
-        purpose === "facade",
-      ),
     authorizeRuntime: (
       attemptID: string,
       turnID: string,
@@ -396,7 +384,7 @@ export function createBuildBrowserController(
       authorizeBrowserTarget(
         database,
         secret,
-        { kind: "runtime", attemptID, turnID },
+        { attemptID, turnID },
         authorization,
         purpose === "facade",
       ),

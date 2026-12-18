@@ -83,7 +83,11 @@ async function ownedBrowser() {
     const native = makeNative();
     const controller = createBuildBrowserController(f.database, "owned-browser-secret", native);
     const grant = await controller.prepare(turn.id);
-    const auth = await controller.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
+    const auth = await controller.authorizeRuntime(
+      grant.attemptID,
+      turn.id,
+      `Bearer ${grant.runtimeBearer}`,
+    );
     if (!auth) throw new Error("Owned Browser authorization unavailable");
     calls.length = 0;
     const isBrowserName = (name: string) => /^(?:browser|preview-browser)-/.test(name);
@@ -305,8 +309,8 @@ test.each([
   { message: "Native Browser identity changed", category: "reopenable" },
   { message: "Native Browser running identity is unconfirmed", category: "reopenable" },
   { message: "Native Browser identity was not confirmed", category: "transient" },
-] as const)("classifyBrowserFailure classifies %s cleanly", ({ message, category }) => {
-  expect(classifyBrowserFailure(new Error(message))).toEqual({ category, message });
+] as const)("classifyBrowserFailure extracts safe message for %s", ({ message }) => {
+  expect(classifyBrowserFailure(new Error(message))).toBe(message);
 });
 
 run(
@@ -332,7 +336,11 @@ run(
 
       const emittedBefore = f.emitted.length;
       expect(
-        await f.controller.authorize(f.grant.sessionID, `Bearer ${f.grant.bearer}`),
+        await f.controller.authorizeRuntime(
+          f.grant.attemptID,
+          f.turn.id,
+          `Bearer ${f.grant.runtimeBearer}`,
+        ),
       ).toBeNull();
       expect(f.emitted.slice(emittedBefore)).toEqual([]);
 

@@ -5,11 +5,7 @@ import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { classifyBrowserFailure } from "./browser-controller-session";
-import {
-  browserMcpResult,
-  createBuildBrowserEndpoint,
-  decodeBuildBrowserCall,
-} from "./browser-endpoint";
+import { browserMcpResult, createBuildBrowserEndpoint } from "./browser-endpoint";
 import type { ActivityEvent, AgentView } from "./contracts";
 import { observeAgentStream } from "./observe-stream";
 import { agentActivityStream, createAgentService } from "./service";
@@ -388,23 +384,23 @@ describe("build browser MCP endpoint & failure classification", () => {
   type Ep = ReturnType<typeof createBuildBrowserEndpoint>;
   const rpc = async (ep: Ep, method: string, params: unknown, bearer = "Bearer owned") =>
     ep(
-      new Request("https://kabiro.invalid/internal/build-browser/owned", {
+      new Request("https://kabiro.invalid/internal/build-browser/owned/turn", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: bearer },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
       }),
-      "owned",
+      { attemptID: "owned", turnID: "turn" },
     );
 
   test("MCP facade routes Verification reads and desktop QA tools with server-owned authority", async () => {
     const turnID = crypto.randomUUID();
     const verificationID = crypto.randomUUID();
     const calls: unknown[] = [];
-    const authorize = async (_id: string, b: string | null) =>
+    const authorizeRuntime = async (_a: string, _t: string, b: string | null) =>
       b === "Bearer owned" ? { session: { turnID } } : null;
 
     const ep = createBuildBrowserEndpoint(
-      { authorize } as unknown as Parameters<typeof createBuildBrowserEndpoint>[0],
+      { authorizeRuntime } as unknown as Parameters<typeof createBuildBrowserEndpoint>[0],
       undefined,
       undefined,
       undefined,
@@ -451,7 +447,7 @@ describe("build browser MCP endpoint & failure classification", () => {
     const dispatched: unknown[] = [];
     const deskEp = createBuildBrowserEndpoint(
       {
-        authorize,
+        authorizeRuntime,
         callDesktop: async (_s: unknown, call: { name: string }) => {
           dispatched.push(call);
           return { content: [{ type: "text", text: `ok:${call.name}` }] };
@@ -483,24 +479,7 @@ describe("build browser MCP endpoint & failure classification", () => {
     ]);
   });
 
-  test("decodeBuildBrowserCall strips _meta and rejects invalid arguments; browserMcpResult bounds provenance", () => {
-    const call = { name: "browser_screenshot" as const, arguments: {} };
-    expect(
-      decodeBuildBrowserCall({
-        ...call,
-        _meta: { "ai.opencode/sessionID": "ses_foreign", progressToken: "p" },
-      }),
-    ).toEqual(call);
-    for (const bad of [
-      { ...call, sessionID: "ses_other" },
-      { ...call, arbitrary: true },
-      { ...call, arguments: { url: "https://example.invalid" } },
-      { ...call, arguments: { script: "return 1" } },
-      { ...call, _meta: "not-an-object" },
-      { name: "evaluate_script", arguments: {} },
-    ])
-      expect(decodeBuildBrowserCall(bad)).toBeNull();
-
+  test("browserMcpResult bounds provenance", () => {
     const ctx = {
       sessionId: crypto.randomUUID(),
       turnId: crypto.randomUUID(),
@@ -620,13 +599,8 @@ describe("build browser MCP endpoint & failure classification", () => {
     ],
   ] as const)(
     "classifies browser failure cleanly: %s",
-    (_l, cause, reopenable, transient, safe) => {
-      const classified = classifyBrowserFailure(cause);
-      expect([
-        classified.category !== "terminal",
-        classified.category === "transient",
-        classified.message,
-      ]).toEqual([reopenable, transient, safe]);
+    (_l, cause, _reopenable, _transient, safe) => {
+      expect(classifyBrowserFailure(cause)).toBe(safe);
     },
   );
 });

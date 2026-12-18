@@ -1,6 +1,6 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHash } from "node:crypto";
 import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
-import type { createDatabase, DbExecutor } from "#db/client";
+import type { createDatabase } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, browserSession, change, runtimeAttempt } from "#db/schema";
 import type { BuildBrowserCall, DesktopCall } from "#domain/agent-execution";
@@ -11,7 +11,6 @@ import {
 } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
-import { projectAuthorityIn } from "../../platform/access/authority";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -65,22 +64,9 @@ export const browserSessionColumns = {
   state: browserSession.state,
 } as const;
 
-const sessionCapability = (secret: string, id: string) =>
-  createHmac("sha256", secret).update(`kabiro-build-browser-v1:${id}`).digest("hex");
-
 const liveTurnFilter = () => inArray(agentTurn.state, DISPATCHED_TURN_STATES);
 
 export const leaseExpiry = () => new Date(Date.now() + 25_000).toISOString();
-
-async function hasProjectAuthority(db: DbExecutor, userID: string, projectID: string) {
-  try {
-    await projectAuthorityIn(db, userID, projectID);
-    return true;
-  } catch (cause) {
-    if (cause instanceof CommandError) return false;
-    throw cause;
-  }
-}
 
 export const buildBrowserOperationPayload = (
   session: BrowserSession,
@@ -102,47 +88,20 @@ export const buildBrowserOperationPayload = (
   }),
 });
 
-const TRANSIENT_NATIVE =
-  /^Native Browser (?:Resume is unconfirmed|identity was not confirmed|TLS connection was not confirmed|operation timed out|connection ended|frame could not be sent)\b/;
 const REOPENABLE_PARENT =
   /^browser (?:session|execution authority ended|control connection ended|tool exceeded)/;
 
-export function classifyBrowserFailure(cause: unknown): {
-  category: "transient" | "reopenable" | "terminal";
-  message: string | null;
-} {
-  if (cause instanceof ComputeCapacityError)
-    return { category: "transient", message: cause.message };
-  if (cause instanceof SubstrateRPCError) {
-    return {
-      category:
-        cause.code === "Unavailable" || cause.code === "DeadlineExceeded"
-          ? "transient"
-          : "reopenable",
-      message: "Native Browser compute operation was not confirmed",
-    };
-  }
-  if (cause instanceof RuntimeParentOperationError) {
+export function classifyBrowserFailure(cause: unknown): string | null {
+  if (cause instanceof ComputeCapacityError) return cause.message;
+  if (cause instanceof SubstrateRPCError)
+    return "Native Browser compute operation was not confirmed";
+  if (cause instanceof RuntimeParentOperationError)
     return REOPENABLE_PARENT.test(cause.message)
-      ? { category: "reopenable", message: "Browser session ended; open a fresh browser session." }
-      : { category: "terminal", message: null };
-  }
-  if (cause instanceof CommandError) return { category: "terminal", message: cause.message };
-  if (cause instanceof Error) {
-    if (cause.message.startsWith("Native Browser")) {
-      return {
-        category: TRANSIENT_NATIVE.test(cause.message) ? "transient" : "reopenable",
-        message: cause.message,
-      };
-    }
-    if (
-      cause.message === "Runtime channel disconnected" ||
-      cause.message.startsWith("Runtime parent ")
-    ) {
-      return { category: "transient", message: null };
-    }
-  }
-  return { category: "terminal", message: null };
+      ? "Browser session ended; open a fresh browser session."
+      : null;
+  if (cause instanceof CommandError) return cause.message;
+  if (cause instanceof Error && cause.message.startsWith("Native Browser")) return cause.message;
+  return null;
 }
 
 export const toBrowserSession = (
@@ -227,7 +186,7 @@ export async function prepareBrowserSession(
   }
   return {
     sessionID: session.id,
-    bearer: sessionCapability(secret, session.id),
+    attemptID: session.attemptID,
     runtimeEndpoint: substrateKabiroURL(
       `/internal/build-browser/${session.attemptID}/${turnID}`,
       runtimeConfig,
@@ -239,60 +198,44 @@ export async function prepareBrowserSession(
 export async function authorizeBrowserTarget(
   database: BrowserControllerDatabase,
   secret: string,
-  target: { kind: "session"; id: string } | { kind: "runtime"; attemptID: string; turnID: string },
+  target: { attemptID: string; turnID: string },
   authorization: string | null,
   allowClosed: boolean,
 ): Promise<{ session: BrowserSession; expiresAt?: string } | null> {
+  const [row] = await database.db
+    .select({
+      session: browserSessionColumns,
+      generation: runtimeAttempt.generation,
+    })
+    .from(browserSession)
+    .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
+    .innerJoin(change, eq(change.id, agentTurn.changeId))
+    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, browserSession.runtimeAttemptId))
+    .where(
+      and(
+        eq(change.sessionActiveTurnId, agentTurn.id),
+        liveTurnFilter(),
+        allowClosed ? undefined : eq(browserSession.state, "active"),
+        eq(runtimeAttempt.id, target.attemptID),
+        eq(runtimeAttempt.state, "ready"),
+        eq(runtimeAttempt.changeId, agentTurn.changeId),
+        eq(agentTurn.id, target.turnID),
+        eq(browserSession.generation, runtimeAttempt.generation),
+      ),
+    )
+    .orderBy(desc(browserSession.ordinal), desc(browserSession.createdAt))
+    .limit(1);
   if (
-    target.kind === "session" &&
-    !timingSafeEqualString(authorization, `Bearer ${sessionCapability(secret, target.id)}`)
+    !row ||
+    !timingSafeEqualString(
+      authorization,
+      `Bearer ${runtimeBuildBrowserToken(secret, target.attemptID, row.generation)}`,
+    )
   ) {
     return null;
   }
-  return database.db.transaction(async (tx) => {
-    const [row] = await tx
-      .select({
-        session: browserSessionColumns,
-        projectId: agentTurn.projectId,
-        userId: agentTurn.createdBy,
-        generation: runtimeAttempt.generation,
-      })
-      .from(browserSession)
-      .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
-      .innerJoin(change, eq(change.id, agentTurn.changeId))
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, browserSession.runtimeAttemptId))
-      .where(
-        and(
-          eq(change.sessionActiveTurnId, agentTurn.id),
-          liveTurnFilter(),
-          allowClosed ? undefined : eq(browserSession.state, "active"),
-          target.kind === "session"
-            ? eq(browserSession.id, target.id)
-            : and(
-                eq(runtimeAttempt.id, target.attemptID),
-                eq(runtimeAttempt.state, "ready"),
-                eq(runtimeAttempt.changeId, agentTurn.changeId),
-                eq(agentTurn.id, target.turnID),
-                eq(browserSession.generation, runtimeAttempt.generation),
-              ),
-        ),
-      )
-      .orderBy(desc(browserSession.ordinal), desc(browserSession.createdAt))
-      .limit(1);
-    if (
-      !row ||
-      (target.kind === "runtime" &&
-        !timingSafeEqualString(
-          authorization,
-          `Bearer ${runtimeBuildBrowserToken(secret, target.attemptID, row.generation)}`,
-        )) ||
-      !(await hasProjectAuthority(tx, row.userId, row.projectId))
-    ) {
-      return null;
-    }
-    return {
-      session: toBrowserSession(row.session),
-      expiresAt: leaseExpiry(),
-    };
-  });
+  return {
+    session: toBrowserSession(row.session),
+    expiresAt: leaseExpiry(),
+  };
 }

@@ -228,7 +228,7 @@ export function createForgeIdentityRoutes(options: {
         .insert(installationSetting)
         .values({
           key: FORGE_CONNECTION_KEY,
-          state: "create-intended",
+          state: "pending",
           updatedBy: userID,
           payload: {
             sourceName: "Kabiro",
@@ -240,19 +240,6 @@ export function createForgeIdentityRoutes(options: {
           },
         })
         .onConflictDoNothing({ target: installationSetting.key });
-      const [intent] = await db
-        .select({
-          discoveryURL: typedSQL<string>`${installationSetting.payload}->>'discoveryUrl'`,
-          redirectURI: typedSQL<string>`${installationSetting.payload}->>'redirectUri'`,
-        })
-        .from(installationSetting)
-        .where(eq(installationSetting.key, FORGE_CONNECTION_KEY));
-      if (
-        !intent ||
-        intent.discoveryURL !== input.discoveryURL ||
-        intent.redirectURI !== input.redirectURI
-      )
-        return json({ error: "Forge connection identity differs from its intent" }, 409);
       return json({
         clientID: await options.identity.ensureForgeClient(request.headers, input.redirectURI),
       });

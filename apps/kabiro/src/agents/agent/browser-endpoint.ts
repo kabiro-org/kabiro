@@ -20,22 +20,6 @@ import type { createBuildBrowserController } from "./browser-controller";
 import type { createCandidateReviewController } from "./candidate-review";
 import type { createVerificationTools } from "./verification-tools";
 
-const toolCallEnvelope = z.strictObject({
-  name: z.string(),
-  arguments: z.record(z.string(), z.unknown()),
-  _meta: z.record(z.string(), z.unknown()).optional(),
-});
-
-export function decodeBuildBrowserCall(params: unknown) {
-  const env = toolCallEnvelope.safeParse(params);
-  if (!env.success) return null;
-  const call = buildBrowserCallInput.safeParse({
-    name: env.data.name,
-    arguments: env.data.arguments,
-  });
-  return call.success ? call.data : null;
-}
-
 export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult {
   if (result.isError || !result.structuredContent) return result;
   const text = [
@@ -62,7 +46,7 @@ export function browserMcpResult(result: BuildBrowserResult): BuildBrowserResult
 
 type BrowserEndpointController = Pick<
   ReturnType<typeof createBuildBrowserController>,
-  "authorize" | "authorizeRuntime" | "call"
+  "authorizeRuntime" | "call"
 > &
   Partial<Pick<ReturnType<typeof createBuildBrowserController>, "finishRecording">> & {
     callDesktop?: (
@@ -72,7 +56,9 @@ type BrowserEndpointController = Pick<
     ) => Promise<BuildBrowserResult>;
   };
 
-type BrowserEndpointAuth = NonNullable<Awaited<ReturnType<BrowserEndpointController["authorize"]>>>;
+type BrowserEndpointAuth = NonNullable<
+  Awaited<ReturnType<BrowserEndpointController["authorizeRuntime"]>>
+>;
 type ToolDescriptor = { name: string; description: string; inputSchema: Record<string, unknown> };
 type ToolRoute = {
   descriptor: ToolDescriptor;
@@ -220,13 +206,16 @@ export function createBuildBrowserEndpoint(
     ]);
   }
 
-  return async (request: Request, target: string | { attemptID: string; turnID: string }) => {
+  return async (request: Request, target: { attemptID: string; turnID: string }) => {
     if (request.headers.has("origin"))
       return json({ error: "Browser-origin MCP requests are not permitted" }, 403);
     const authHeader = request.headers.get("authorization");
-    const authorized = await (typeof target === "string"
-      ? controller.authorize(target, authHeader, "facade")
-      : controller.authorizeRuntime(target.attemptID, target.turnID, authHeader, "facade"));
+    const authorized = await controller.authorizeRuntime(
+      target.attemptID,
+      target.turnID,
+      authHeader,
+      "facade",
+    );
     if (!authorized) return json({ error: "No active Build browser authority" }, 403);
     if (request.method !== "POST")
       return new Response(null, { status: 405, headers: { allow: "POST" } });

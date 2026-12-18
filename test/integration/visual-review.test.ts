@@ -229,7 +229,11 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
       const browser = createBuildBrowserController(f.database, f.hub, "owned-secret", media);
       const active = await f.activeReview();
       const grant = await browser.prepare(active.id);
-      const auth = await browser.authorize(grant.sessionID, `Bearer ${grant.bearer}`);
+      const auth = await browser.authorizeRuntime(
+        grant.attemptID,
+        active.id,
+        `Bearer ${grant.runtimeBearer}`,
+      );
       if (!auth) throw new Error("Missing browser auth");
       await browser.call(auth.session, { name: "browser_open", arguments: { app: "app" } }, 1);
       await browser.finishTurnRecording(active.id);
