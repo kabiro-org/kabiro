@@ -58,21 +58,11 @@ function isActiveSweepOutcome(outcome: unknown): boolean {
 }
 
 // One process owns these observations; skipped ticks are never queued, and idle sweeps back off smoothly.
-function createLaneScheduler(ready: () => Promise<boolean>) {
+function createLaneScheduler() {
   const cancelTimers = new Set<() => void>();
   const running = new Set<Promise<void>>();
-  const triggers: Array<() => void> = [];
   let stopping = false;
-  let isReady = false;
   let closing: Promise<void> | undefined;
-
-  async function checkReady() {
-    if (stopping) return false;
-    if (isReady) return true;
-    const ok = await ready();
-    if (!stopping && ok) isReady = true;
-    return !stopping && ok;
-  }
 
   function scheduleLane([delay, tasks, maxIdleDelayMs]: LaneSpec) {
     const baseDelay = Math.max(1, delay);
@@ -126,12 +116,9 @@ function createLaneScheduler(ready: () => Promise<boolean>) {
       if (stopping || active) return;
       clear();
       active = true;
-      let ran = false;
       let activeOrFailed = false;
       const task = Promise.resolve()
         .then(async () => {
-          if (!(await checkReady())) return;
-          ran = true;
           activeOrFailed = await runTasks();
         })
         .catch((cause) => {
@@ -142,7 +129,6 @@ function createLaneScheduler(ready: () => Promise<boolean>) {
           active = false;
           running.delete(task);
           if (stopping) return;
-          if (!ran) return scheduleNext(baseDelay);
           idleStreak = activeOrFailed ? 0 : idleStreak + 1;
           currentDelay = activeOrFailed
             ? baseDelay
@@ -154,30 +140,8 @@ function createLaneScheduler(ready: () => Promise<boolean>) {
       running.add(task);
     };
 
-    triggers.push(() => {
-      idleStreak = 0;
-      currentDelay = baseDelay;
-      run();
-    });
     run();
   }
-
-  const probe = () => {
-    if (stopping || isReady) return stopProbe();
-    void checkReady().then((ok) => {
-      if (!ok || stopping) return;
-      stopProbe();
-      for (const trigger of triggers) trigger();
-    });
-  };
-  const readyProbe = setInterval(probe, 250);
-  const stopProbe = () => {
-    clearInterval(readyProbe);
-    cancelTimers.delete(stopProbe);
-  };
-  readyProbe.unref();
-  cancelTimers.add(stopProbe);
-  probe();
 
   return {
     scheduleLane,
@@ -186,28 +150,16 @@ function createLaneScheduler(ready: () => Promise<boolean>) {
       stopping = true;
       for (const cancel of cancelTimers) cancel();
       cancelTimers.clear();
-      triggers.length = 0;
       closing = Promise.all([...running]).then(() => {});
       return closing;
     },
   };
 }
 
-export function startKabiroLifecycle(
-  app: LifecycleServices,
-  dispatchReady: () => Promise<boolean> = async () => true,
-) {
-  let stopping = false;
-  let activated = false;
-  const scheduler = createLaneScheduler(async () => {
-    if (stopping || !(await dispatchReady()) || stopping) return false;
-    if (!activated) {
-      activated = true;
-      app.observeRecoveredRuntimes();
-      if (!app.idleCompute.sweep) app.idleCompute.start();
-    }
-    return true;
-  });
+export function startKabiroLifecycle(app: LifecycleServices) {
+  app.observeRecoveredRuntimes();
+  if (!app.idleCompute.sweep) app.idleCompute.start();
+  const scheduler = createLaneScheduler();
 
   // 4 non-overlapping lanes avoid spawning dozens of independent timers competing for PostgreSQL.
   const lanes: readonly LaneSpec[] = [
@@ -288,7 +240,6 @@ export function startKabiroLifecycle(
 
   let closing: Promise<void> | undefined;
   return () => {
-    stopping = true;
     closing ??= (async () => {
       // Stop admitting ticks synchronously, drain native pause/resume ops, then join owned work.
       await Promise.all([

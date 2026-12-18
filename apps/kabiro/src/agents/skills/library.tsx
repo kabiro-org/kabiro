@@ -21,6 +21,7 @@ import {
   LibraryGalleryGrid,
   LibraryHeader,
   LibraryScopeHeader,
+  LibraryStatusFooter,
   libraryAvailabilityHeading,
   libraryScopeOptions,
   localizedLibraryRole,
@@ -689,29 +690,22 @@ export function SkillLibrary(props: {
           </Show>
         </div>
       </div>
-      <p role="status" class="skill-library-status text-ink-muted not-empty:mt-3">
-        {mutation.busy()
-          ? t("common.saving")
-          : query.loading()
-            ? t("settingsOps.skillsLoading")
-            : mutation.notice()}
-      </p>
-      <Show when={error()}>
-        <div class="skill-library-error mt-3 flex flex-wrap items-center gap-3 text-danger">
-          <p role="alert">{error()}</p>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={mutation.busy() || query.loading()}
-            onClick={() => {
-              mutation.clearError();
-              void query.reload();
-            }}
-          >
-            {t("settingsOps.skillsReloadLibrary")}
-          </button>
-        </div>
-      </Show>
+      <LibraryStatusFooter
+        statusText={
+          mutation.busy()
+            ? t("common.saving")
+            : query.loading()
+              ? t("settingsOps.skillsLoading")
+              : mutation.notice()
+        }
+        errorText={error() || undefined}
+        retryLabel={t("settingsOps.skillsReloadLibrary")}
+        retryDisabled={mutation.busy() || query.loading()}
+        onRetry={() => {
+          mutation.clearError();
+          void query.reload();
+        }}
+      />
     </div>
   );
 }

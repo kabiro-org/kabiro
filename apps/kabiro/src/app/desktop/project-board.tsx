@@ -1,5 +1,5 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import { VoiceInputButton } from "../../integrations/voice/client";
 import { TextareaAttachments } from "../../planning/attachments/ui";
@@ -322,7 +322,6 @@ function HomeBrainDump(props: {
   const [listening, setListening] = createSignal(false);
   const [interim, setInterim] = createSignal("");
   let textareaRef: HTMLTextAreaElement | undefined;
-  let resizeObserver: ResizeObserver | undefined;
 
   const syncHeight = (el = textareaRef) => {
     if (!el) return;
@@ -338,7 +337,6 @@ function HomeBrainDump(props: {
     el.style.overflowY = measured > 200 ? "auto" : "hidden";
     setMultiline(h > 44 || el.value.includes("\n"));
   };
-  onSettled(() => () => resizeObserver?.disconnect());
 
   const resetInput = () => {
     setText("");
@@ -346,7 +344,6 @@ function HomeBrainDump(props: {
     setMultiline(false);
     if (!textareaRef) return;
     textareaRef.value = "";
-    textareaRef.dispatchEvent(new Event("input", { bubbles: true }));
     textareaRef.form?.reset();
     textareaRef.style.height = "36px";
     textareaRef.style.overflowY = "hidden";
@@ -439,11 +436,6 @@ function HomeBrainDump(props: {
             <Textarea
               ref={(el) => {
                 textareaRef = el;
-                resizeObserver?.disconnect();
-                if (typeof ResizeObserver !== "undefined") {
-                  resizeObserver = new ResizeObserver(() => syncHeight(el));
-                  resizeObserver.observe(el);
-                }
               }}
               rows={1}
               name="brain-dump"

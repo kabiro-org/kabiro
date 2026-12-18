@@ -20,6 +20,7 @@ import {
   LibraryHeader,
   LibraryRoleFieldset,
   LibraryScopeHeader,
+  LibraryStatusFooter,
   libraryScopeOptions,
   localizedLibraryScope,
 } from "../../app/ui/library-chrome";
@@ -372,33 +373,14 @@ export function MCPLibrary(props: {
           </Show>
         }
       />
-      <Show when={libraryQuery.error()}>
-        <div
-          class="skill-library-error mt-3 mb-3 flex flex-wrap items-center gap-3 text-danger"
-          role="alert"
-        >
-          <span>{libraryQuery.error()}</span>
-          <button
-            type="button"
-            class="quiet-button"
-            disabled={libraryQuery.loading() || action.busy()}
-            onClick={() => void libraryQuery.reload()}
-          >
-            {t("common.retryLoading")}
-          </button>
-        </div>
-      </Show>
-      <Show when={action.error()}>
-        <p
-          class="skill-library-error mt-3 mb-3 flex flex-wrap items-center gap-3 text-danger"
-          role="alert"
-        >
-          {action.error()}
-        </p>
-      </Show>
-      <p class="skill-library-status text-ink-muted not-empty:mt-3" role="status">
-        {libraryQuery.loading() ? t("common.loadingConnections") : action.notice()}
-      </p>
+      <LibraryStatusFooter
+        statusText={libraryQuery.loading() ? t("common.loadingConnections") : action.notice()}
+        errorText={libraryQuery.error() || undefined}
+        actionError={action.error() || undefined}
+        retryLabel={t("common.retryLoading")}
+        retryDisabled={libraryQuery.loading() || action.busy()}
+        onRetry={() => void libraryQuery.reload()}
+      />
       <div class={LIBRARY_SCREEN_CLASS} hidden={!editor()}>
         <Show when={draft()}>
           {(current) => (

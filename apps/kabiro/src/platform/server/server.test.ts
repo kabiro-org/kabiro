@@ -364,29 +364,14 @@ describe("startKabiroLifecycle scheduling, backoff, gating, and drain", () => {
     }
   });
 
-  test("gates startup recovery on readiness, aborts if closed early, and drains all subsystems on shutdown", async () => {
+  test("starts runtime recovery immediately and drains all subsystems on shutdown", async () => {
     const f1 = makeLifecycleApp({}, true);
-    let ready = false;
-    const close1 = startKabiroLifecycle(f1.application, async () => ready);
+    const close1 = startKabiroLifecycle(f1.application);
     try {
-      await Bun.sleep(20);
-      expect(f1.calls).toEqual([]);
-      ready = true;
-      const deadline = Date.now() + 2_500;
-      while (!f1.calls.length && Date.now() < deadline) await Bun.sleep(10);
       expect(f1.calls.filter((v) => v === "runtime-recovery")).toHaveLength(1);
     } finally {
       await close1();
     }
-
-    const f2 = makeLifecycleApp({}, true);
-    const pendingReady = Promise.withResolvers<boolean>();
-    const close2 = startKabiroLifecycle(f2.application, () => pendingReady.promise);
-    await Bun.sleep(10);
-    const closing2 = close2();
-    pendingReady.resolve(true);
-    await closing2;
-    expect(f2.calls).toEqual([]);
 
     const finish = Promise.withResolvers<void>();
     const finishSetup = Promise.withResolvers<void>();

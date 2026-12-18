@@ -140,7 +140,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     database = createDatabase();
     const app = await createKabiroApplication();
     servers = startKabiroTransport(app);
-    closeBackground = startKabiroLifecycle(app, async () => true);
+    closeBackground = startKabiroLifecycle(app);
     if (!live.directIngress)
       closeRelay = await substrateTestTransport(
         `${live.directory}/relay/connection.sock`,

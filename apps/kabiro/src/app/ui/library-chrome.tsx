@@ -520,3 +520,41 @@ export function LibraryAvailabilitySelect(props: {
     </div>
   );
 }
+
+export function LibraryStatusFooter(props: {
+  statusText: string;
+  errorText?: string | undefined;
+  actionError?: string | undefined;
+  retryLabel: string;
+  retryDisabled: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <>
+      <Show when={props.errorText}>
+        <div class="skill-library-error mt-3 flex flex-wrap items-center gap-3 text-danger">
+          <p role="alert">{props.errorText}</p>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={props.retryDisabled}
+            onClick={props.onRetry}
+          >
+            {props.retryLabel}
+          </button>
+        </div>
+      </Show>
+      <Show when={props.actionError}>
+        <p
+          class="skill-library-error mt-3 mb-3 flex flex-wrap items-center gap-3 text-danger"
+          role="alert"
+        >
+          {props.actionError}
+        </p>
+      </Show>
+      <p role="status" class="skill-library-status text-ink-muted not-empty:mt-3">
+        {props.statusText}
+      </p>
+    </>
+  );
+}
