@@ -236,18 +236,6 @@ describe("project agents domain contracts", () => {
     );
     expect(updated?.["customFlag"]).toBe(true);
     expect(["category", "followUps", "checks"].some((k) => k in (updated ?? {}))).toBe(false);
-
-    expect(
-      JSON.parse(
-        patchEvalsJson(removed.content, {
-          kind: "upsertBatch",
-          entries: [
-            { name: "A", prompt: "P1", expected: "E1" },
-            { name: "B", prompt: "P2", expected: "E2" },
-          ],
-        }).content,
-      ),
-    ).toHaveLength(3);
     const dup =
       '[{"name":"Same","prompt":"P1","expected":"E1"},{"name":"Same","prompt":"P2","expected":"E2"}]';
     expect(parseEvalList(dup).map((e) => e.id)).toEqual(["same", "same-2"]);

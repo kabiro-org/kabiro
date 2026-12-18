@@ -16,9 +16,7 @@ import { SystemReleasesPanel, SystemSignalsPanel } from "./system-panels";
 export type StudioOrchestratorHandoff = {
   focus: StudioFocus;
   message?: string | undefined;
-  mode?: "build" | "plan" | undefined;
   autoSend?: boolean | undefined;
-  background?: boolean | undefined;
 };
 
 export type SystemStudioWorkspaceProps = {

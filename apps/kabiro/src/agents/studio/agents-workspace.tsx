@@ -40,12 +40,7 @@ export interface AgentsWorkspaceProps {
   onCreateTicketDraft?: ((input: { title: string; body: string }) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onOpenStudioOrchestrator?:
-    | ((input: {
-        focus: StudioFocus;
-        message?: string;
-        mode?: "build" | "plan";
-        autoSend?: boolean;
-      }) => void)
+    | ((input: { focus: StudioFocus; message?: string; autoSend?: boolean }) => void)
     | undefined;
   onOpenSettings?: ((category?: "environment") => void) | undefined;
   onOpenSystem?: (() => void) | undefined;
@@ -193,7 +188,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     input: {
       title?: string | undefined;
       prompt?: string | undefined;
-      mode?: "build" | "plan" | undefined;
       autoSend?: boolean | undefined;
     },
   ) {
@@ -201,7 +195,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       props.onOpenStudioOrchestrator({
         focus,
         ...(input.prompt ? { message: input.prompt } : {}),
-        ...(input.mode ? { mode: input.mode } : {}),
         autoSend: input.autoSend ?? false,
       });
     } else if (input.prompt) {
@@ -242,7 +235,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
     if (snapshot()?.canDevelop) return patchUi({ scaffoldOpen: true });
     openOrchestrator(
       { studio: "agents", kind: "agent", id: "new-agent", label: t("desktop.agentsNewAgent") },
-      { mode: "plan", autoSend: false },
+      { autoSend: false },
     );
   }
 
@@ -401,7 +394,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                                 title: input.focus.label,
                                 prompt: input.message,
                                 autoSend: input.autoSend ?? false,
-                                mode: input.mode,
                               })
                             }
                             onOpenWorkflow={openWorkflowById}
@@ -431,7 +423,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                           id: wf?.id ?? "new-workflow",
                           label: wf?.name ?? t("desktop.agentsCapCardWorkflowsTitle"),
                         },
-                        { mode: snap().canDevelop ? "build" : "plan", autoSend: false },
+                        { autoSend: false },
                       )
                     }
                     onFocusMcpWithAI={() =>
@@ -442,7 +434,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                           id: "mcp",
                           label: t("desktop.agentsMcpsTitle"),
                         },
-                        { mode: snap().canDevelop ? "build" : "plan", autoSend: false },
+                        { autoSend: false },
                       )
                     }
                     onOpenSettings={props.onOpenSettings}

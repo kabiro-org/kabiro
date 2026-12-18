@@ -111,7 +111,6 @@ function buildAddComponentHandoff(entry: SystemComponentCatalogItem): StudioOrch
       label: entry.label,
       subtitle: "System component",
     },
-    mode: "build",
     message: `Add ${entry.promptHint} to this project. Inspect the repository, local \`.kabiro/actor-template.json\`, and any existing IaC/CI definitions first. Ask one concise question form only for real product or architecture choices, then wire env vars, OpenTelemetry OTLP, and local/GitOps config cleanly and verify with checks.`,
     autoSend: true,
   };
@@ -126,7 +125,6 @@ export function buildWebPostgresStarterHandoff(): StudioOrchestratorHandoff {
       label: "Web + PostgreSQL",
       subtitle: "GitOps starter",
     },
-    mode: "build",
     message:
       "Inspect this repository and scaffold a clean Web Service + PostgreSQL setup: local Substrate `.kabiro/actor-template.json`, production Dockerfile, OpenTelemetry OTLP tracing (`OTEL_EXPORTER_OTLP_ENDPOINT`, `service.version`, `deployment.environment.name`), and GitOps IaC + CI deployment workflow using cloud-native OIDC and immutable image digests. Verify with checks.",
     autoSend: true,
@@ -149,7 +147,6 @@ export function buildGitOpsHandoff(
       label: `${projectName} · GitOps IaC & CI`,
       subtitle: "Production handover",
     },
-    mode: "build",
     message: `${detected} Author clean production IaC (Terraform/OpenTofu, Pulumi, or Helm) and CI/CD workflows (GitHub Actions, GitLab CI, or Forgejo Actions) for ${projectName} using cloud-native OIDC (zero static cloud keys), immutable release digests, and OpenTelemetry OTLP wired to Kabiro. Inspect the repo first, ask one concise choice form only for target cloud, IaC tool, and CI platform, then generate the files and verify with checks.`,
     autoSend: true,
   };
@@ -170,7 +167,6 @@ export function buildInspectNodeHandoff(
     .join(", ");
   return {
     focus: nodeToStudioFocus(node),
-    mode: "build",
     message: `Inspect **${node.label}** (${details}) in ${projectName}. Check its implementation, wiring, dependencies, and any health or configuration issues, summarize what you find concisely, and ask what changes I'd like to make.`,
     autoSend: true,
   };
@@ -185,7 +181,6 @@ export function buildOtelInstrumentationHandoff(projectName: string): StudioOrch
       label: "OpenTelemetry OTLP",
       subtitle: projectName,
     },
-    mode: "build",
     message:
       "Wire standard OpenTelemetry OTLP tracing into our services using Kabiro's OTLP environment variables (`service.name`, `service.version`, `deployment.environment.name`) so live health, versions, and dependencies appear in System Studio.",
     autoSend: true,

@@ -73,7 +73,6 @@ export interface AgentStudioDetailProps {
         focus: StudioFocus;
         message?: string | undefined;
         autoSend?: boolean | undefined;
-        mode?: "build" | "plan" | undefined;
       }) => void)
     | undefined;
   onOpenWorkflow?: ((workflowId: string) => void) | undefined;
@@ -257,7 +256,6 @@ function AgentDetailHeader() {
                       id: dp.agent.slug,
                       label: dp.agent.name,
                     },
-                    mode: dp.canDevelop ? "build" : "plan",
                     autoSend: false,
                   })
                 }
@@ -465,7 +463,6 @@ export function AgentStudioDetail(props: AgentStudioDetailProps) {
           id: a.slug,
           label: `${a.name} · ${t("common.tests")}`,
         },
-        mode: props.canDevelop ? "build" : "plan",
         autoSend: true,
         message: `Generate regression eval test cases for **${a.name}** (\`${targetPath}\`). Preserve existing cases and custom fields, add clear categories and deterministic checks where appropriate, and match the language of the agent instructions.`,
       });

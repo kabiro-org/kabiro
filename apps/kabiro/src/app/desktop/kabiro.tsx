@@ -258,13 +258,11 @@ function createDesktopDerived(input: {
     async openStudioOrchestrator(req: {
       focus: StudioFocus;
       message?: string | undefined;
-      mode?: "build" | "plan" | undefined;
       autoSend?: boolean | undefined;
-      background?: boolean | undefined;
     }) {
       if (!signals.selectedProjectID()) return;
       const trimmed = req.message?.trim();
-      await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: !req.background });
+      await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
       studio.setActiveStudioFocus(req.focus);
       if (req.autoSend && trimmed && input.modelRelayConfigured()) {
         await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, req.focus);

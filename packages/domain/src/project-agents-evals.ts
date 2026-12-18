@@ -104,11 +104,8 @@ function mergeEvalRecord(
 
 export function patchEvalsJson(
   existingRaw: string | undefined,
-  op:
-    | { kind: "upsert"; entry: EvalUpsertPayload }
-    | { kind: "upsertBatch"; entries: readonly EvalUpsertPayload[] }
-    | { kind: "delete"; evalKey: string },
-): { content: string; evalKey: string; count?: number | undefined } {
+  op: { kind: "upsert"; entry: EvalUpsertPayload } | { kind: "delete"; evalKey: string },
+): { content: string; evalKey: string } {
   const parsed = existingRaw?.trim() ? safeParseJson(existingRaw) : [];
   if (!Array.isArray(parsed))
     throw new Error("Existing evals.json is not a valid JSON array — fix syntax before editing.");
@@ -120,35 +117,28 @@ export function patchEvalsJson(
     const next = items.filter((rec, idx) => assignEvalKey(rec, idx, usedIds) !== op.evalKey);
     return { content: `${JSON.stringify(next, null, 2)}\n`, evalKey: op.evalKey };
   }
-  const entries = op.kind === "upsertBatch" ? op.entries : [op.entry];
-  let cur = items;
-  let evalKey = "";
-  for (const entry of entries) {
-    const usedIds = new Set<string>();
-    const keys = cur.map((rec, idx) => assignEvalKey(rec, idx, usedIds));
-    const explicitId = entry.id?.trim();
-    const targetId = explicitId || slugifyAgentName(entry.name);
-    const existingIdx = explicitId
-      ? cur.findIndex((_r, idx) => keys[idx] === explicitId)
-      : cur.findIndex(
-          (rec, idx) =>
-            keys[idx] === targetId ||
-            (typeof rec["name"] === "string" && rec["name"].trim() === entry.name.trim()),
-        );
-    const merged = mergeEvalRecord(
-      existingIdx >= 0 ? cur[existingIdx] : undefined,
-      entry,
-      targetId,
-    );
-    cur =
-      existingIdx >= 0 ? cur.map((rec, i) => (i === existingIdx ? merged : rec)) : [...cur, merged];
-    evalKey = String(merged["id"]);
-  }
-  return {
-    content: `${JSON.stringify(cur, null, 2)}\n`,
-    evalKey,
-    ...(op.kind === "upsertBatch" ? { count: entries.length } : {}),
-  };
+  const { entry } = op;
+  const usedIds = new Set<string>();
+  const keys = items.map((rec, idx) => assignEvalKey(rec, idx, usedIds));
+  const explicitId = entry.id?.trim();
+  const targetId = explicitId || slugifyAgentName(entry.name);
+  const existingIdx = explicitId
+    ? items.findIndex((_r, idx) => keys[idx] === explicitId)
+    : items.findIndex(
+        (rec, idx) =>
+          keys[idx] === targetId ||
+          (typeof rec["name"] === "string" && rec["name"].trim() === entry.name.trim()),
+      );
+  const merged = mergeEvalRecord(
+    existingIdx >= 0 ? items[existingIdx] : undefined,
+    entry,
+    targetId,
+  );
+  const next =
+    existingIdx >= 0
+      ? items.map((rec, i) => (i === existingIdx ? merged : rec))
+      : [...items, merged];
+  return { content: `${JSON.stringify(next, null, 2)}\n`, evalKey: String(merged["id"]) };
 }
 
 /** Rejects regex patterns prone to catastrophic backtracking (ReDoS). */

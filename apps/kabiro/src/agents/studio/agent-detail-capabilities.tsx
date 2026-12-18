@@ -145,7 +145,6 @@ export function AgentCoreSection() {
                       id: dp.agent.slug,
                       label: `${dp.agent.name} · ${t("desktop.agentsFieldInstructions")}`,
                     },
-                    mode: dp.canDevelop ? "build" : "plan",
                     autoSend: false,
                   })
                 }
@@ -357,7 +356,7 @@ export function AgentRepoInventorySection() {
       id: dp.agent.slug,
       label: `${dp.agent.name} · ${card.title}`,
     };
-    dp.onAskOrchestrator?.({ focus, mode: dp.canDevelop ? "build" : "plan", autoSend: false });
+    dp.onAskOrchestrator?.({ focus, autoSend: false });
   };
 
   return (
