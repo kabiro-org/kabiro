@@ -479,9 +479,6 @@ test.each([
         if (text.includes('"repository_url"')) {
           return [[`${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`, "main"]];
         }
-        if (text.includes('"setup_readiness"')) {
-          return [[knowledgeState, {}]];
-        }
         if (text.includes("handledVersion")) {
           const latest = knowledgeState.sourceUpdate;
           if (
@@ -654,7 +651,6 @@ test("knowledge controller reconcile short-circuits on attempted headSha before 
       if (text.includes("handledVersion")) return [[projectID, knowledgeState]];
       if (text.includes('"repository_url"'))
         return [[`${forgeBinding.publicURL}/${forgeBinding.owner}/repo.git`, "main"]];
-      if (text.includes('"setup_readiness"')) return [[knowledgeState, {}]];
       if (text.includes('"knowledge_state"')) return [[knowledgeState]];
       throw new Error(`Unexpected query during settled reconcile: ${text}`);
     },

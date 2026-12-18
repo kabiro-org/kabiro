@@ -58,15 +58,13 @@ export const parseSkillRevisionRow = (row: {
 }): SkillRevision =>
   skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) });
 
-const skillCapabilitiesIn = libraryCapabilitiesIn;
-
 async function authorizeSkillScopeIn(
   db: DbExecutor,
   userId: string,
   scope: SkillScope,
   projectId?: string,
 ) {
-  const access = await skillCapabilitiesIn(db, userId, projectId);
+  const access = await libraryCapabilitiesIn(db, userId, projectId);
   if (!canManageLibraryScope(access, scope, projectId))
     throw new CommandError(
       "forbidden",
@@ -137,7 +135,7 @@ async function viewSkillLibraryIn(
   projectId?: string,
   existingAccess?: LibraryCapabilities,
 ): Promise<SkillLibraryView> {
-  const access = existingAccess ?? (await skillCapabilitiesIn(db, userId, projectId));
+  const access = existingAccess ?? (await libraryCapabilitiesIn(db, userId, projectId));
   const visible = await listVisibleSkillsIn(db, userId, projectId);
   const choices = (
     await listVisibleLibraryChoicesIn(
@@ -177,7 +175,7 @@ async function inspectSkillRevisionIn(
   userId: string,
   projectId?: string,
 ): Promise<SkillRevision> {
-  await skillCapabilitiesIn(db, userId, projectId);
+  await libraryCapabilitiesIn(db, userId, projectId);
   const [row] = await db
     .select(skillRevisionColumns)
     .from(skill)
@@ -273,7 +271,7 @@ async function chooseSkillIn(db: DbExecutor, value: unknown, userId: string, pro
 
 export function createSkillLibraryController(database: ReturnType<typeof createDatabase>) {
   const viewIn = async (db: DbExecutor, userId: string, projectId?: string) => {
-    const access = await skillCapabilitiesIn(db, userId, projectId);
+    const access = await libraryCapabilitiesIn(db, userId, projectId);
     await seedStarterSkillsIn(db, userId);
     return viewSkillLibraryIn(db, userId, projectId, access);
   };
@@ -287,7 +285,7 @@ export function createSkillLibraryController(database: ReturnType<typeof createD
       database.db.transaction((tx) => viewIn(tx, userId, projectId)),
     saveIn: saveSkillIn,
     save: (value: unknown, userId: string) =>
-      database.db.transaction((tx) => saveSkillIn(tx, skillLibrarySaveInput.parse(value), userId)),
+      database.db.transaction((tx) => saveSkillIn(tx, value, userId)),
     chooseIn: chooseSkillIn,
     choose: (value: unknown, userId: string, projectId?: string) =>
       database.db.transaction((tx) => chooseSkillIn(tx, value, userId, projectId)),

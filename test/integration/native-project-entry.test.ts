@@ -141,7 +141,7 @@ async function entryFixture(
         VALUES(${attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},
           ${generation},${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
           jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent','{}'::jsonb),
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
           ${provisionIntent}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (f.kind === "ticket")

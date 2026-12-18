@@ -21,16 +21,6 @@ export function createAgentCandidates(
 ) {
   const committing = new Map<string, Promise<void>>();
   const turns = createAgentTurnStore(database);
-  const commitTransport = (
-    attemptID: string,
-    operation: Record<string, string> & {
-      operationId: string;
-      action: "git-prepare-commit" | "git-prepare-integration" | "git-push";
-      expectedSha: string;
-      commitSha?: string;
-      branch?: string;
-    },
-  ) => hub.parentOperation(attemptID, operation);
 
   const waitingSessionForTurn = (
     db: DbExecutor,
@@ -92,20 +82,23 @@ export function createAgentCandidates(
     const mergeParentSha = row.mergeParentSHA ?? "";
     const target = { id: row.id, changeID: row.changeID, attemptID: row.attemptID };
     try {
-      const commitSHA = await prepareAndPushChangeCommit(commitTransport, {
-        attemptID: row.attemptID,
-        operationId: row.id,
-        prepareAction: "git-prepare-commit",
-        expectedPrepareSha: expectedParentSHA,
-        mergeParentSha,
-        commitMessage: row.ticketTitle,
-        authorName: "Kabiro",
-        authorEmail: "kabiro@localhost",
-        branch: row.branchName,
-        repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent),
-        username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
-        password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
-      });
+      const commitSHA = await prepareAndPushChangeCommit(
+        (attemptID, op) => hub.parentOperation(attemptID, op),
+        {
+          attemptID: row.attemptID,
+          operationId: row.id,
+          prepareAction: "git-prepare-commit",
+          expectedPrepareSha: expectedParentSHA,
+          mergeParentSha,
+          commitMessage: row.ticketTitle,
+          authorName: "Kabiro",
+          authorEmail: "kabiro@localhost",
+          branch: row.branchName,
+          repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent),
+          username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
+          password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
+        },
+      );
       await turns.observeCommit(row.id, async (tx, current) => {
         await tx
           .update(agentTurn)

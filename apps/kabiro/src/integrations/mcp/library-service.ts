@@ -25,11 +25,14 @@ import {
   parseLibraryCoverKey,
   resolveMCPChoice,
 } from "#domain/skills-and-mcp";
-import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
+import {
+  libraryCapabilitiesIn,
+  projectAuthorityIn,
+  requireActiveAccountIn,
+} from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
   authorizeIn,
-  capabilitiesIn,
   connectionIn,
   type MCPConnection,
   type MCPDatabase,
@@ -57,7 +60,7 @@ async function viewMCPLibraryIn(
   userId: string,
   projectId?: string,
 ): Promise<MCPLibraryView> {
-  const access = await capabilitiesIn(db, userId, projectId);
+  const access = await libraryCapabilitiesIn(db, userId, projectId);
   const entries = await listVisibleMCPServersIn(db, userId, projectId);
   const mappedEntries = entries.flatMap((entry) => {
     const current = parseCurrentMCPRevision(entry);
@@ -126,7 +129,7 @@ async function validateMCPChoiceIn(
   userId: string,
   input: typeof mcpChoiceInput._output,
 ) {
-  const access = await capabilitiesIn(db, userId, input.projectId);
+  const access = await libraryCapabilitiesIn(db, userId, input.projectId);
   if (!input.projectId && input.scope !== "system")
     throw new CommandError("conflict", "Select a Project before choosing MCP connections");
   if (
@@ -164,7 +167,7 @@ export function createMCPLibrary(database: MCPDatabase) {
     save: async (value: unknown, userId: string) => {
       const input = mcpSaveInput.parse(value);
       return database.db.transaction(async (db) => {
-        const access = await capabilitiesIn(db, userId, input.projectId);
+        const access = await libraryCapabilitiesIn(db, userId, input.projectId);
         if (!canManageLibraryScope(access, input.scope, input.projectId))
           throw new CommandError("forbidden", "Manager access is required for shared MCP entries");
         const content = mcpDefinition.parse(input.content);

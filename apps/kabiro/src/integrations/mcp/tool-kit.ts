@@ -16,12 +16,17 @@ export function defineZodMcpTool<T extends z.ZodType>(
     execute: (args: z.output<T>) => Promise<unknown>;
   },
 ): MCPSourceTool {
-  const inputSchema = z.toJSONSchema(spec.schema, { io: "input" }) as Record<string, unknown>;
-  delete inputSchema["$schema"];
+  let cachedJsonSchema: Record<string, unknown> | undefined;
   return {
     name: spec.name,
     description: spec.description,
-    inputSchema,
+    get inputSchema() {
+      if (!cachedJsonSchema) {
+        cachedJsonSchema = z.toJSONSchema(spec.schema, { io: "input" }) as Record<string, unknown>;
+        delete cachedJsonSchema["$schema"];
+      }
+      return cachedJsonSchema;
+    },
     zodSchema: spec.schema,
     async run(args) {
       scope.signal.throwIfAborted();

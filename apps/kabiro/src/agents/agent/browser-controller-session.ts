@@ -167,7 +167,7 @@ export async function prepareBrowserSession(
   const ownerID = createHash("sha256").update(turnID).digest("hex");
   const id = deterministicUuidV5(`kabiro-browser-v1:${turnID}`);
   let session: BrowserSession | undefined;
-  let bindingIntent: unknown;
+  let runtimeConfig: unknown;
   const allowed = await turns.validateExecution(turnID, async (tx) => {
     const [turn] = await tx
       .select({
@@ -186,7 +186,7 @@ export async function prepareBrowserSession(
         projectId: runtimeAttempt.projectId,
         generation: runtimeAttempt.generation,
         atespace: runtimeAttempt.atespace,
-        bindingIntent: query<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
+        runtimeConfig: query<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
       })
       .from(runtimeAttempt)
       .where(eq(runtimeAttempt.id, turn.attemptID));
@@ -220,7 +220,7 @@ export async function prepareBrowserSession(
       )[0];
     if (inserted) await notifyRuntimeAttemptById(tx, attempt.id);
     session = row ? toBrowserSession(row) : undefined;
-    if (attempt.atespace !== null) bindingIntent = attempt.bindingIntent;
+    if (attempt.atespace !== null) runtimeConfig = attempt.runtimeConfig;
   });
   if (!allowed || session?.state !== "active") {
     throw new CommandError("conflict", "Browser requires the current admitted Build execution");
@@ -230,7 +230,7 @@ export async function prepareBrowserSession(
     bearer: sessionCapability(secret, session.id),
     runtimeEndpoint: substrateKabiroURL(
       `/internal/build-browser/${session.attemptID}/${turnID}`,
-      bindingIntent,
+      runtimeConfig,
     ),
     runtimeBearer: runtimeBuildBrowserToken(secret, session.attemptID, session.generation),
   };

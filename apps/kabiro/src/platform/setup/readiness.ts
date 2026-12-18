@@ -78,9 +78,10 @@ function observeEntry(
   generation: GenerationSummary | undefined,
   previewState: string | undefined,
 ) {
-  const operationID = opIdOf(entry);
+  let operationID = opIdOf(entry);
   let { state, error: failure = null } = entry;
   if (taskName === "wiki" && generation?.id) {
+    operationID = generation.id;
     if (generation.state === "succeeded") [state, failure] = ["ready", null];
     else if (generation.state === "failed")
       [state, failure] = ["failed", "Wiki generation needs retry."];
@@ -387,7 +388,7 @@ export function createSetupReadiness(input: {
         entry.state === "failed" ||
         (observed?.state === "failed" &&
           entry.state === "running" &&
-          opIdOf(entry) === observed.operationID);
+          (name === "wiki" || opIdOf(entry) === observed.operationID));
       return canReset
         ? { result: true, next: transitionEntry(entry, "pending", { operationId: null }) }
         : null;

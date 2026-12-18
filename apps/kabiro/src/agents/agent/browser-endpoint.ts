@@ -69,7 +69,6 @@ type BrowserEndpointController = Pick<
       session: Parameters<ReturnType<typeof createBuildBrowserController>["call"]>[0],
       call: DesktopCall,
       signal?: AbortSignal,
-      authorizedExpiresAt?: string,
     ) => Promise<BuildBrowserResult>;
   };
 
@@ -183,19 +182,19 @@ export function createBuildBrowserEndpoint(
     const callDesktop = controller.callDesktop;
     return new Map<string, ToolRoute>([
       ...routeGroup(buildBrowserToolCatalogue, buildBrowserCallInput, async (call, rpcID, s) => {
-        const { session, expiresAt } = s.authorized;
+        const { session } = s.authorized;
         if (session.state === "closed")
           throw new CommandError("forbidden", "No active Build browser authority");
-        const result = await controller.call(session, call, rpcID, s.signal, expiresAt);
+        const result = await controller.call(session, call, rpcID, s.signal);
         await review?.observeBrowser(session.turnID, call, rpcID, result);
         return browserMcpResult(result);
       }),
       ...(callDesktop && review
         ? routeGroup(desktopToolCatalogue, desktopCallInput, async (call, _rpcID, s) => {
-            const { session, expiresAt } = s.authorized;
+            const { session } = s.authorized;
             if (session.state === "closed")
               throw new CommandError("forbidden", "No active Build browser authority");
-            return browserMcpResult(await callDesktop(session, call, s.signal, expiresAt));
+            return browserMcpResult(await callDesktop(session, call, s.signal));
           })
         : []),
       ...(review

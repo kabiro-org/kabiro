@@ -118,7 +118,7 @@ test(
     INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,updated_at,atespace,meta)
       SELECT id,${owned.projectID},workspace_id,1,${"a".repeat(40)},'ready',${owned.userID},
         updated_at,'fa-' || replace(id::text,'-',''),
-        jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'actorName','runtime-' || replace(id::text,'-',''),'bindingIntent','{}'::jsonb)
+        jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'actorName','runtime-' || replace(id::text,'-',''))
       FROM prepared`;
       await idle.close();
       const checked = new Set<string>();
@@ -222,15 +222,13 @@ test.each([
           ${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: jobHandle })}::text::jsonb)`;
       if (kind === "capacity-wait" || kind === "accounting-wait") {
         const attemptID = runtimeIdentity(verificationID, 1).attemptID;
-        const [atespaceUID, templateUID] = [crypto.randomUUID(), crypto.randomUUID()];
         await database.client.begin(async (sql) => {
           await sql`INSERT INTO kabiro.runtime_attempt(
             id,project_id,generation,revision,state,created_by,isolated_kind,verification_id,atespace,meta,provision_intent)
             VALUES(${attemptID},${owned.projectID},1,${"a".repeat(40)},'starting',
               ${owned.userID},'verification',${verificationID},${`fa-${attemptID.replaceAll("-", "")}`},
               jsonb_build_object('parentConnectorTokenHash',${"b".repeat(64)}::text,'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
-                'computeWaitReason',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}::text,
-                'bindingIntent',${JSON.stringify({ projectID: owned.projectID, generation: 1, verificationID, atespaceUID, templateUID, templateVersion: "1", templateSHA256: "d".repeat(64) })}::text::jsonb),
+                'computeWaitReason',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}::text),
               jsonb_build_object('configuration',jsonb_build_object('projectID',${owned.projectID}::text,'database',current_database()),'revision',${"a".repeat(40)}::text,'runnerUUID',${runnerUUID}::text,'jobHandle',${jobHandle}::text,'templateSHA256',${"d".repeat(64)}::text))`;
           await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${verificationID}`;
         });

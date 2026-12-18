@@ -96,14 +96,15 @@ export function createBuildBrowserController(
     action: BrowserAction,
     call?: BrowserOperationCall,
     signal?: AbortSignal,
-    authorizedExpiresAt?: string,
   ) {
     signal?.throwIfAborted();
-    const exp = authorizedExpiresAt ?? leaseExpiry();
     if (action === "browser-call" && call?.name === "browser_open") {
       await native.prepare(session, signal);
     }
-    return native.operation(session, buildBrowserOperationPayload(session, action, exp, call));
+    return native.operation(
+      session,
+      buildBrowserOperationPayload(session, action, leaseExpiry(), call),
+    );
   }
 
   async function beginRecording(session: BrowserSession) {
@@ -307,7 +308,6 @@ export function createBuildBrowserController(
     input: unknown,
     requestID: string | number,
     signal?: AbortSignal,
-    authorizedExpiresAt?: string,
   ): Promise<BuildBrowserResult> {
     const call = buildBrowserCallInput.parse(input);
     const [reported] = await database.db
@@ -326,7 +326,7 @@ export function createBuildBrowserController(
       );
     claimCallSlot(session, requestID);
     try {
-      const output = await dispatch(session, "browser-call", call, signal, authorizedExpiresAt);
+      const output = await dispatch(session, "browser-call", call, signal);
       signal?.throwIfAborted();
       if (!output.data) throw new CommandError("conflict", "Browser result unavailable");
       const parsed = buildBrowserResultInput.safeParse(JSON.parse(output.data));
@@ -405,15 +405,8 @@ export function createBuildBrowserController(
       session: BrowserSession,
       input: DesktopCall,
       signal?: AbortSignal,
-      authorizedExpiresAt?: string,
     ): Promise<BuildBrowserResult> {
-      const output = await dispatch(
-        session,
-        "desktop-call",
-        desktopCallInput.parse(input),
-        signal,
-        authorizedExpiresAt,
-      );
+      const output = await dispatch(session, "desktop-call", desktopCallInput.parse(input), signal);
       return { content: [{ type: "text", text: (output.data ?? "{}").slice(0, 32_768) }] };
     },
     finishRecording,

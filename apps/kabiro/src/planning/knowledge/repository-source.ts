@@ -201,10 +201,18 @@ export async function mutateProjectKnowledgeState<T>(
       .update(projectTable)
       .set({ knowledgeState: outcome.state })
       .where(eq(projectTable.id, projectID));
-    await notifyInvalidation(db, [
-      { projectId: projectID, scope: "knowledge" },
-      { projectId: projectID, scope: "lifecycle" },
-    ]);
+    const terminalGen =
+      outcome.state.generation?.state === "succeeded" ||
+      outcome.state.generation?.state === "failed";
+    await notifyInvalidation(
+      db,
+      terminalGen
+        ? [
+            { projectId: projectID, scope: "knowledge" },
+            { projectId: projectID, scope: "lifecycle" },
+          ]
+        : { projectId: projectID, scope: "knowledge" },
+    );
     return outcome.result;
   };
   return options?.tx ? run(options.tx) : database.db.transaction((tx) => run(tx));

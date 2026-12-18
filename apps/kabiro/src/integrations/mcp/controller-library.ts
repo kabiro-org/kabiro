@@ -42,8 +42,6 @@ export type MCPConnection = {
 export const normalizeMCPTools = (raw: unknown): MCPTool[] =>
   Array.isArray(raw) ? (raw as MCPTool[]) : [];
 
-export const capabilitiesIn = libraryCapabilitiesIn;
-
 async function entryIn(db: DbExecutor, id: string): Promise<MCPServerRow> {
   const [entry] = await db.select().from(mcpServer).where(eq(mcpServer.id, id));
   if (!entry) throw new CommandError("not-found", "MCP library entry not found");
@@ -56,7 +54,7 @@ export async function authorizeIn(db: DbExecutor, id: string, userId: string) {
     !canEditLibraryEntry(
       entry,
       userId,
-      await capabilitiesIn(db, userId, entry.projectId ?? undefined),
+      await libraryCapabilitiesIn(db, userId, entry.projectId ?? undefined),
     )
   )
     throw new CommandError("forbidden", "You cannot manage this MCP connection");
