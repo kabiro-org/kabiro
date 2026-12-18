@@ -427,6 +427,32 @@ export async function withTestDb<T>(
   run: (db: TestDb, host: TestHost) => Promise<T>,
   opts: { maxConnections?: number; endTimeout?: number; env?: Record<string, string> } = {},
 ): Promise<T> {
+  if (run.length <= 1 && !opts.env) {
+    const [{ createDatabase }, { ownedTestDatabase, resolveTestPostgres }] = await Promise.all([
+      import("#db/client"),
+      import("./postgres-server"),
+    ]);
+    const pg = await resolveTestPostgres();
+    try {
+      const shared = await ownedTestDatabase(pg.identity, crypto.randomUUID());
+      try {
+        const db = withEnvSync({ DATABASE_URL: shared.url }, () =>
+          createDatabase(opts.maxConnections ?? 10),
+        );
+        try {
+          return await (run as (db: TestDb) => Promise<T>)(db);
+        } finally {
+          await db.client.end(
+            opts.endTimeout !== undefined ? { timeout: opts.endTimeout } : undefined,
+          );
+        }
+      } finally {
+        await shared.dispose();
+      }
+    } finally {
+      await pg.dispose();
+    }
+  }
   const { kabiroProcess } = await import("./kabiro-process");
   return withOwnedResource(
     () => (opts.env ? kabiroProcess(opts.env) : kabiroProcess()),

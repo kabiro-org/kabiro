@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createDatabase } from "#db/client";
 import { verificationEnvironment } from "../../scripts/testing/test-prerequisites";
@@ -64,6 +64,7 @@ export type KabiroProcessOverrides = {
 // Separate database and listener. Never restart the user's Kabiro or recover its runtimes.
 export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
   const id = crypto.randomUUID();
+  const stateDirectory = resolve(".kabiro/test-results/kabiro-process", id);
   const processes: ReturnType<typeof Bun.spawn>[] = [];
   let pg: Awaited<ReturnType<typeof resolveTestPostgres>> | undefined;
   let shared: Awaited<ReturnType<typeof ownedTestDatabase>> | undefined;
@@ -81,6 +82,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       shared = undefined;
       await pg?.dispose();
       pg = undefined;
+      await rm(stateDirectory, { recursive: true, force: true }).catch(() => {});
     }
   }
   try {
@@ -94,7 +96,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
     const base = `http://127.0.0.1:${port}`;
     let nativeConfiguration = modelOverrides?.KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION;
     if (!nativeConfiguration) {
-      const directory = resolve(".kabiro/test-results/kabiro-process", id);
+      const directory = stateDirectory;
       await mkdir(directory, { recursive: true });
       const caFile = resolve(directory, "fixture-native-ca.pem");
       await writeFile(

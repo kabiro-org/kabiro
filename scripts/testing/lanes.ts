@@ -4,11 +4,9 @@ import { basename, resolve } from "node:path";
 import { runProcess } from "../owned-client-process";
 
 const set = (s: string) => new Set(s.split(" "));
-const nativeIntegrationExceptions = new Set<string>();
 const selfContainedIntegrationExceptions = set(
   "native-project-entry.test.ts substrate-adapter.native.test.ts substrate-workspaces.test.ts workspace-commands.test.ts",
 );
-const serverFunctionDatabaseExceptions = new Set(["server-function-authority.test.ts"]);
 const noSharedDatabaseExceptions = set(
   "runtime-declared-apps.test.ts substrate-isolated.test.ts substrate-verification.test.ts",
 );
@@ -18,16 +16,10 @@ const noApplicationBuildExceptions = set(
 export const heavyUnitFiles = set("scripts/kubernetes/chart.test.ts");
 
 export const laneExceptionSets = [
-  { name: "nativeIntegrationExceptions", suffix: ".test.ts", entries: nativeIntegrationExceptions },
   {
     name: "selfContainedIntegrationExceptions",
     suffix: "",
     entries: selfContainedIntegrationExceptions,
-  },
-  {
-    name: "serverFunctionDatabaseExceptions",
-    suffix: "",
-    entries: serverFunctionDatabaseExceptions,
   },
   { name: "noSharedDatabaseExceptions", suffix: "", entries: noSharedDatabaseExceptions },
   { name: "noApplicationBuildExceptions", suffix: "", entries: noApplicationBuildExceptions },
@@ -40,7 +32,7 @@ export function controllerNeedsDatabase(path: string) {
   const name = basename(path);
   return (
     !isSelfContained(name) &&
-    !(name.startsWith("server-function-") && !serverFunctionDatabaseExceptions.has(name)) &&
+    !name.startsWith("server-function-") &&
     !name.startsWith("substrate-adapter") &&
     !name.startsWith("substrate-workspace") &&
     !noSharedDatabaseExceptions.has(name)
@@ -54,11 +46,7 @@ export function integrationNeedsApplicationBuild(path: string) {
 
 export function integrationLane(path: string) {
   const name = basename(path).replace(/\.test\.ts$/, "");
-  return name.endsWith(".native") ||
-    name.startsWith("opencode-") ||
-    nativeIntegrationExceptions.has(name)
-    ? "native"
-    : "controllers";
+  return name.endsWith(".native") ? "native" : "controllers";
 }
 
 export function laneSelections(requested: string[]) {
