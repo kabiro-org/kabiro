@@ -9,10 +9,10 @@ import type { createProjectAgentsController } from "../../agents/studio/controll
 import type { Bootstrap, BootstrapRouteContext } from "../../app/bootstrap/contracts";
 import type { createBootstrapService } from "../../app/bootstrap/service";
 import type { createTicketService } from "../../coding/change/service";
-import type { createDeliveryService } from "../../coding/delivery/controller";
+import type { createDeliveryController } from "../../coding/delivery/controller";
 import type { createEnvironmentController } from "../../coding/environments/controller";
 import type { createReleaseController } from "../../coding/releases/controller";
-import type { createReviewService } from "../../coding/review/controller";
+import type { createVisualReviewController } from "../../coding/review/controller";
 import type { createRuntimeService } from "../../coding/runtime/api";
 import type { createSystemTopologyController } from "../../coding/system-topology/controller";
 import type { createPersonalCoding } from "../../coding/workspace/personal-coding";
@@ -24,7 +24,7 @@ import type { createRepositoryMirrorController } from "../../integrations/reposi
 import type { createAttachmentStore } from "../../planning/attachments/store";
 import type { createPlanningService } from "../../planning/board/service";
 import type { createInboxService } from "../../planning/inbox/service";
-import type { createKnowledgeService } from "../../planning/knowledge/controller";
+import type { createKnowledgeController } from "../../planning/knowledge/controller";
 import type { createProjectService } from "../../planning/projects/service";
 import type { createAccessService } from "../access/service";
 import type { createUserSSHKeys } from "../access/ssh-keys";
@@ -53,7 +53,13 @@ export type KabiroServices = {
   skills: ReturnType<typeof createSkillController>;
   mcp: Pick<ReturnType<typeof createMCPConnections>, "library" | "connect">;
   monitoring: Pick<ReturnType<typeof createMonitoringController>, "view" | "save" | "change">;
-  review: ReturnType<typeof createReviewService>;
+  review: Pick<ReturnType<typeof createVisualReviewController>, "get" | "create" | "update"> & {
+    send(
+      userID: string,
+      changeID: string,
+      input: Parameters<ReturnType<typeof createVisualReviewController>["dispatch"]>[2],
+    ): ReturnType<ReturnType<typeof createVisualReviewController>["dispatch"]>;
+  };
   attachments: Pick<ReturnType<typeof createAttachmentStore>, "metadata" | "begin">;
   workspaces: {
     sources: Pick<
@@ -62,10 +68,10 @@ export type KabiroServices = {
     >;
     personalCoding?: ReturnType<typeof createPersonalCoding>;
   };
-  knowledge: ReturnType<typeof createKnowledgeService>;
+  knowledge: ReturnType<typeof createKnowledgeController>;
   tickets: ReturnType<typeof createTicketService>;
   projects: ReturnType<typeof createProjectService>;
-  delivery: ReturnType<typeof createDeliveryService>;
+  delivery: ReturnType<typeof createDeliveryController>;
   runtime: ReturnType<typeof createRuntimeService>;
   agent: ReturnType<typeof createAgentService>;
   conversations: ReturnType<typeof createConversationService>;

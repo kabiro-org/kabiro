@@ -7,10 +7,7 @@ import {
 } from "../../apps/kabiro/src/planning/board/knowledge-mutations";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { knowledgeSaveSchema } from "../../apps/kabiro/src/planning/knowledge/contracts";
-import {
-  createKnowledgeController,
-  createKnowledgeService,
-} from "../../apps/kabiro/src/planning/knowledge/controller";
+import { createKnowledgeController } from "../../apps/kabiro/src/planning/knowledge/controller";
 import { editKnowledgeIn } from "../../apps/kabiro/src/planning/knowledge/edit";
 import { WikiGenerationError } from "../../apps/kabiro/src/planning/knowledge/generation-support";
 import { publishWikiPackage } from "../../apps/kabiro/src/planning/knowledge/publication";
@@ -19,7 +16,6 @@ import {
   createWikiSourceUpdates,
   wikiHookSecret,
 } from "../../apps/kabiro/src/planning/knowledge/source-updates";
-import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import {
   seedProjectGraph,
   type TestDb,
@@ -300,14 +296,7 @@ async function runWikiContractSuite(db: TestDb) {
     );
     return { pages: [] };
   });
-  expect(
-    (
-      await createKnowledgeService({
-        controller: abortCtl,
-        access: createAccessController(db),
-      }).generate(uAbort, pAbort)
-    )?.state,
-  ).toBe("pending");
+  expect((await abortCtl.generate(pAbort, uAbort))?.state).toBe("pending");
   await started.promise;
   await abortCtl.close();
   expect(aborted).toBe(true);

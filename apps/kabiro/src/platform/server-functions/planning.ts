@@ -125,52 +125,52 @@ export const setPlanningKnowledgePageIcon = createServerFn({ method: "POST" })
 export const getKnowledgeGeneration = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.knowledge.generation(kabiro.actorID, projectID),
+    kabiro.knowledge.generation(projectID, kabiro.actorID),
   );
 
 export const generateKnowledge = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.knowledge.generate(kabiro.actorID, projectID),
+    kabiro.knowledge.generate(projectID, kabiro.actorID),
   );
 
 export const saveKnowledgePage = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), knowledgeEditInput))
   .handler(({ data: [pageID, input], context: { kabiro } }) =>
-    kabiro.knowledge.save(kabiro.actorID, pageID, input),
+    kabiro.knowledge.edit(pageID, input, kabiro.actorID),
   );
 
 export const archiveKnowledgePage = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), expectedVersion))
-  .handler(({ data: [pageID, version], context: { kabiro } }) =>
-    kabiro.knowledge.archive(kabiro.actorID, pageID, version),
-  );
+  .handler(async ({ data: [pageID, version], context: { kabiro } }) => {
+    await kabiro.knowledge.archive(pageID, version, kabiro.actorID);
+  });
 
 export const getKnowledgeSources = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [pageID], context: { kabiro } }) =>
-    kabiro.knowledge.sources(kabiro.actorID, pageID),
+    kabiro.knowledge.sources(pageID, kabiro.actorID),
   );
 
 export const searchKnowledge = createServerFn({ method: "POST" })
   .validator(zodArgs(z.uuid(), z.string()))
   .handler(({ data: [projectID, query], context: { kabiro } }) =>
-    kabiro.knowledge.search(kabiro.actorID, projectID, query),
+    kabiro.knowledge.searchForUser(kabiro.actorID, projectID, query),
   );
 
 export const getRepositoryDocuments = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.knowledge.documents(kabiro.actorID, projectID),
+    kabiro.knowledge.documentsForUser(kabiro.actorID, projectID),
   );
 
 export const getRepositoryDocument = createServerFn({ method: "POST" })
   .validator(zodArgs(z.uuid(), z.string().min(1)))
   .handler(({ data: [projectID, path], context: { kabiro } }) =>
-    kabiro.knowledge.document(kabiro.actorID, projectID, path),
+    kabiro.knowledge.documentForUser(kabiro.actorID, projectID, path),
   );
 
 // Tickets & board

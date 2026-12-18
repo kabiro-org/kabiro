@@ -25,9 +25,8 @@ import { createChangeController } from "../../coding/change/controller";
 import { createTicketDocumentController } from "../../coding/change/document";
 import { createTicketService } from "../../coding/change/service";
 import { createTicketTrashController } from "../../coding/change/trash";
-import { createDeliveryController, createDeliveryService } from "../../coding/delivery/controller";
+import { createDeliveryController } from "../../coding/delivery/controller";
 import { createChangeIntegration } from "../../coding/delivery/integration";
-import { createReviewService } from "../../coding/review/controller";
 import { createRuntimeService } from "../../coding/runtime/api";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createExternalKabiroMCP } from "../../integrations/mcp/external";
@@ -42,10 +41,7 @@ import { createVoiceRoutes } from "../../integrations/voice/routes";
 import { convertAttachment } from "../../planning/attachments/conversion";
 import { createPlanningService } from "../../planning/board/service";
 import { createInboxService } from "../../planning/inbox/service";
-import {
-  createKnowledgeController,
-  createKnowledgeService,
-} from "../../planning/knowledge/controller";
+import { createKnowledgeController } from "../../planning/knowledge/controller";
 import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
 import { createProjectIn } from "../../planning/projects/creation";
@@ -391,7 +387,7 @@ export async function wireProductAndServices({
       planning: planningService,
       releases: runtime.releaseController,
       projects: projectService,
-      delivery: createDeliveryService({ access: accessController, controller: deliveryController }),
+      delivery: deliveryController,
       runtime: createRuntimeService({
         database,
         access: accessController,
@@ -433,20 +429,30 @@ export async function wireProductAndServices({
       skills: platform.skillController,
       mcp: mcpConnections,
       monitoring: monitoringController,
-      review: createReviewService({
-        controller: runtime.visualReview,
-        admit: (cid, uid, tx, text, cmd) => agentController.admitPromptIn(tx, cid, uid, text, cmd),
-        dispatchPending: (cid) => agentController.dispatchPending(cid),
-      }),
+      review: {
+        get: runtime.visualReview.get,
+        create: runtime.visualReview.create,
+        update: runtime.visualReview.update,
+        async send(
+          userID: string,
+          changeID: string,
+          input: Parameters<typeof runtime.visualReview.dispatch>[2],
+        ) {
+          const result = await runtime.visualReview.dispatch(changeID, userID, input, (tx, t, c) =>
+            agentController.admitPromptIn(tx, changeID, userID, t, c),
+          );
+          void agentController
+            .dispatchPending(changeID)
+            .catch(reportFailure("Review correction dispatch needs reconciliation"));
+          return result;
+        },
+      },
       attachments: runtime.attachmentStore,
       workspaces: {
         sources: runtime.workspaceSources,
         personalCoding: runtime.personalCoding,
       },
-      knowledge: createKnowledgeService({
-        controller: knowledgeController,
-        access: accessController,
-      }),
+      knowledge: knowledgeController,
     },
     maintenance: () =>
       config.helmRelease ? installationInMaintenance(database) : Promise.resolve(false),

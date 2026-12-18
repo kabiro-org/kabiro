@@ -1,8 +1,6 @@
 import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "drizzle-orm";
-import type { z } from "zod";
 import { notifyInvalidation } from "#db/invalidation";
 import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
-import type { knowledgeEditInput } from "#domain/knowledge";
 import { createModelSettingsController } from "../../agents/models/api";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -79,7 +77,10 @@ export function createKnowledgeController(
   repositoryReader: RepositoryReader,
   generationAgent: (input: WikiGenerationInput) => ReturnType<typeof generateWiki> = generateWiki,
   options?: {
-    access?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment" | "canDevelop">;
+    access?: Pick<
+      ReturnType<typeof createAccessController>,
+      "requireProject" | "requireDevelopment" | "canDevelop"
+    >;
     forgeOrigin?: ForgeOrigin;
     modelConnections?: ModelConnectionsController;
   },
@@ -316,7 +317,8 @@ export function createKnowledgeController(
       });
       return worked;
     },
-    async generation(projectID: string): Promise<KnowledgeGeneration | null> {
+    async generation(projectID: string, userID?: string): Promise<KnowledgeGeneration | null> {
+      if (userID) await access.requireProject(userID, projectID);
       const latest = (await readProjectKnowledgeState(database.db, projectID)).generation;
       if (!latest) return null;
       return {
@@ -327,43 +329,17 @@ export function createKnowledgeController(
         progress: latest.progress ?? undefined,
       };
     },
-  };
-}
-
-export function createKnowledgeService(options: {
-  controller: Pick<
-    ReturnType<typeof createKnowledgeController>,
-    "generation" | "generate" | "edit" | "archive" | "sources" | "search" | "documents" | "document"
-  >;
-  access: Pick<ReturnType<typeof createAccessController>, "requireProject" | "requireDevelopment">;
-}) {
-  const { controller, access } = options;
-  return {
-    async generation(userID: string, projectID: string) {
+    async searchForUser(userID: string, projectID: string, query: string) {
       await access.requireProject(userID, projectID);
-      return controller.generation(projectID);
+      return { results: await pages.search(projectID, query, userID) };
     },
-    async generate(userID: string, projectID: string) {
-      await access.requireProject(userID, projectID);
-      return controller.generate(projectID, userID);
-    },
-    save: async (userID: string, pageID: string, input: z.output<typeof knowledgeEditInput>) =>
-      controller.edit(pageID, input, userID),
-    archive: async (userID: string, pageID: string, expectedVersion: number) => {
-      await controller.archive(pageID, expectedVersion, userID);
-    },
-    sources: (userID: string, pageID: string) => controller.sources(pageID, userID),
-    async search(userID: string, projectID: string, query: string) {
-      await access.requireProject(userID, projectID);
-      return { results: await controller.search(projectID, query, userID) };
-    },
-    async documents(userID: string, projectID: string) {
+    async documentsForUser(userID: string, projectID: string) {
       await access.requireDevelopment(userID, projectID);
-      return controller.documents(projectID);
+      return repository.documents(projectID);
     },
-    async document(userID: string, projectID: string, path: string) {
+    async documentForUser(userID: string, projectID: string, path: string) {
       await access.requireDevelopment(userID, projectID);
-      return controller.document(projectID, path);
+      return repository.document(projectID, path);
     },
   };
 }

@@ -6,12 +6,8 @@ import type { createForgejoClient } from "#forge/forge";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createVerificationTools } from "../../apps/kabiro/src/agents/agent/verification-tools";
-import {
-  createDeliveryController,
-  createDeliveryService,
-} from "../../apps/kabiro/src/coding/delivery/controller";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
-import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import {
@@ -114,10 +110,6 @@ async function setupDelivery(f: ReviewFixture) {
     async () => {},
     { owner: "owned", client: forge },
   );
-  const service = createDeliveryService({
-    access: createAccessController(f.database),
-    controller,
-  });
 
   async function complete(result: ReturnType<typeof candidateReviewResultInput.parse>) {
     const turn = await f.activeReview();
@@ -135,7 +127,6 @@ async function setupDelivery(f: ReviewFixture) {
     ...f,
     sql,
     controller,
-    service,
     reviews,
     corrections,
     complete,
@@ -195,26 +186,24 @@ describe("Candidate review delivery gating", () => {
       withDelivery(async (f) => {
         const stopID = uid();
         await markStoppedChange(f.sql, f.changeID, stopID);
-        expect(await f.service.get(f.userID, f.changeID)).toMatchObject({ checksStopId: stopID });
-
-        await f.service.resumeChecks(f.userID, f.changeID, {
-          commandId: uid(),
-          verificationId: f.verificationID,
-          stopId: stopID,
+        expect(await f.controller.view(f.userID, f.changeID)).toMatchObject({
+          checksStopId: stopID,
         });
+
+        await f.controller.retryStepView(f.userID, f.changeID, uid(), { kind: "resume-checks" });
         const [resumed] = await f.sql<{ state: string }[]>`
           SELECT session_state AS state FROM kabiro.change WHERE id=${f.changeID}`;
         expect(resumed?.state).toBe("committed");
 
         await f.complete(deliveryIncomplete);
         const retryCmd = uid();
-        await f.service.retryReview(f.userID, f.changeID, {
-          commandId: retryCmd,
-          reviewId: f.reviewID,
+        await f.controller.retryStepView(f.userID, f.changeID, retryCmd, {
+          kind: "review",
+          previousReviewID: f.reviewID,
         });
-        await f.service.retryReview(f.userID, f.changeID, {
-          commandId: retryCmd,
-          reviewId: f.reviewID,
+        await f.controller.retryStepView(f.userID, f.changeID, retryCmd, {
+          kind: "review",
+          previousReviewID: f.reviewID,
         });
         expect(f.reviews).toContain(retryCmd);
         const [newRev] = await f.sql<{ ordinal: number }[]>`

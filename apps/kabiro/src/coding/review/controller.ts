@@ -32,7 +32,6 @@ import {
   freezeFeedbackAttachmentsIn,
 } from "../../planning/attachments/api";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 
 type Database = ReturnType<typeof createDatabase>;
@@ -676,36 +675,6 @@ export function createVisualReviewController(
         return { turnId };
       });
       return dispatched;
-    },
-  };
-}
-
-type ReviewController = ReturnType<typeof createVisualReviewController>;
-
-export function createReviewService(options: {
-  controller: Pick<ReviewController, "get" | "create" | "update" | "dispatch">;
-  admit(
-    changeID: string,
-    userID: string,
-    ...args: Parameters<Parameters<ReviewController["dispatch"]>[3]>
-  ): Promise<string>;
-  dispatchPending(changeID: string): Promise<unknown>;
-}) {
-  const { controller } = options;
-  return {
-    get: (userID: string, changeID: string) => controller.get(changeID, userID),
-    create: (userID: string, changeID: string, input: z.output<typeof feedbackCreateInput>) =>
-      controller.create(changeID, userID, input),
-    update: (userID: string, changeID: string, input: z.output<typeof feedbackUpdateInput>) =>
-      controller.update(changeID, userID, input),
-    async send(userID: string, changeID: string, input: z.output<typeof feedbackDispatchInput>) {
-      const result = await controller.dispatch(changeID, userID, input, (...args) =>
-        options.admit(changeID, userID, ...args),
-      );
-      void options
-        .dispatchPending(changeID)
-        .catch(reportFailure("Review correction dispatch needs reconciliation"));
-      return result;
     },
   };
 }

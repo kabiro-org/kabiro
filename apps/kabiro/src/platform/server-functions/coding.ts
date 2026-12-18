@@ -42,35 +42,52 @@ const personalViewArgs = (
 export const getDelivery = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [changeID], context: { kabiro } }) =>
-    kabiro.delivery.get(kabiro.actorID, changeID),
+    kabiro.delivery.view(kabiro.actorID, changeID),
   );
 
 export const approveDelivery = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
   .handler(({ data: [changeID], context: { kabiro } }) =>
-    kabiro.delivery.approve(kabiro.actorID, changeID),
+    kabiro.delivery.approveView(kabiro.actorID, changeID),
   );
 
 export const retryCandidateReview = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), candidateReviewRetryInput))
   .handler(({ data: [changeID, input], context: { kabiro } }) =>
-    kabiro.delivery.retryReview(kabiro.actorID, changeID, input),
+    kabiro.delivery.retryStepView(kabiro.actorID, changeID, input.commandId, {
+      kind: "review",
+      previousReviewID: input.reviewId,
+    }),
   );
 
 export const retryStagingPromotion = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), promotionRetryInput))
   .handler(({ data: [changeID, input], context: { kabiro } }) =>
-    kabiro.delivery.retryPromotion(kabiro.actorID, changeID, input),
+    kabiro.delivery.retryStepView(kabiro.actorID, changeID, input.commandId, {
+      kind: "promotion",
+      promotionID: input.promotionId,
+    }),
   );
 
 export const resumeVerification = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), verificationResumeInput))
   .handler(({ data: [changeID, input], context: { kabiro } }) =>
-    kabiro.delivery.resumeChecks(kabiro.actorID, changeID, input),
+    kabiro.delivery.retryStepView(
+      kabiro.actorID,
+      changeID,
+      input.commandId,
+      "runtimeAttemptId" in input
+        ? {
+            kind: "bootstrap",
+            verificationID: input.verificationId,
+            runtimeAttemptID: input.runtimeAttemptId,
+          }
+        : { kind: "resume-checks" },
+    ),
   );
 
 // --- Review ---
@@ -78,21 +95,21 @@ export const resumeVerification = createServerFn({ method: "POST" })
 export const getVisualReview = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [changeID], context: { kabiro } }) =>
-    kabiro.review.get(kabiro.actorID, changeID),
+    kabiro.review.get(changeID, kabiro.actorID),
   );
 
 export const createReviewFeedback = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), feedbackCreateInput))
   .handler(({ data: [changeID, input], context: { kabiro } }) =>
-    kabiro.review.create(kabiro.actorID, changeID, input),
+    kabiro.review.create(changeID, kabiro.actorID, input),
   );
 
 export const updateReviewFeedback = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), feedbackUpdateInput))
   .handler(({ data: [changeID, input], context: { kabiro } }) =>
-    kabiro.review.update(kabiro.actorID, changeID, input),
+    kabiro.review.update(changeID, kabiro.actorID, input),
   );
 
 export const sendReviewRevision = createServerFn({ method: "POST" })

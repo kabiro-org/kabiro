@@ -2,10 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import type { VisualReview } from "#domain/review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import {
-  createReviewService,
-  createVisualReviewController,
-} from "../../apps/kabiro/src/coding/review/controller";
+import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
 import {
@@ -74,19 +71,26 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
         {
           origin: "https://review.test",
           services: {
-            review: createReviewService({
-              controller,
-              admit: async (changeID, userID, sql, text, commandId) =>
-                (
-                  await createChangeAdmission(f.database, buildModelID).admitIn(
-                    sql,
-                    changeID,
-                    userID,
-                    { kind: "change-prompt", commandId, text },
-                  )
-                ).turn.id,
-              dispatchPending: async () => {},
-            }),
+            review: {
+              get: controller.get,
+              create: controller.create,
+              update: controller.update,
+              send: (userID, changeID, input) =>
+                controller.dispatch(
+                  changeID,
+                  userID,
+                  input,
+                  async (sql, text, commandId) =>
+                    (
+                      await createChangeAdmission(f.database, buildModelID).admitIn(
+                        sql,
+                        changeID,
+                        userID,
+                        { kind: "change-prompt", commandId, text },
+                      )
+                    ).turn.id,
+                ),
+            },
           } as KabiroServices,
           session: async () => ({ user: { id: f.userID } }),
           maintenance: async () => false,

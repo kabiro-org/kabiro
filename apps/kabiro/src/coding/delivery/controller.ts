@@ -1,12 +1,6 @@
 import { sql as query } from "drizzle-orm";
-import type { z } from "zod";
 import { notifyInvalidation } from "#db/invalidation";
-import type { promotionRetryInput } from "#domain/change";
-import {
-  candidateReviewResultInput,
-  type candidateReviewRetryInput,
-  type verificationResumeInput,
-} from "#domain/review";
+import { candidateReviewResultInput } from "#domain/review";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { publishWorkspaceCandidate } from "../../agents/agent/api";
 import { createAccessController } from "../../platform/access/api";
@@ -44,7 +38,12 @@ export function createDeliveryController(
   retireBranch: (changeID: string) => Promise<void>,
   forgeBinding: { client: ForgeClient; owner: string },
   integration?: DeliveryIntegration,
-  options?: { access?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment"> },
+  options?: {
+    access?: Pick<
+      ReturnType<typeof createAccessController>,
+      "requireDevelopment" | "requireChange"
+    >;
+  },
 ) {
   const db = database.db;
   const access = options?.access ?? createAccessController(database);
@@ -291,7 +290,12 @@ export function createDeliveryController(
     }
   }
 
-  return {
+  const requireView = (view: DeliveryView | null): DeliveryView => {
+    if (!view) throw new CommandError("not-found", "Change not found");
+    return view;
+  };
+
+  const api = {
     async sweep(): Promise<boolean> {
       if (closed) return false;
       if (reconcilingAll) return true;
@@ -469,46 +473,23 @@ export function createDeliveryController(
       await checks.revokeRetainedRunners(changeID, repo);
     },
     get: (changeID: string) => getDeliveryView(database, changeID),
+    async view(userID: string, changeID: string): Promise<DeliveryView> {
+      await access.requireChange(userID, changeID);
+      return requireView(await getDeliveryView(database, changeID));
+    },
+    approveView: async (userID: string, changeID: string): Promise<DeliveryView> =>
+      requireView(await api.approve(changeID, userID)),
+    retryStepView: async (
+      userID: string,
+      changeID: string,
+      commandID: string,
+      step:
+        | { kind: "promotion"; promotionID: string }
+        | { kind: "bootstrap"; verificationID: string; runtimeAttemptID: string }
+        | { kind: "resume-checks" }
+        | { kind: "review"; previousReviewID: string },
+    ): Promise<DeliveryView> => requireView(await api.retryStep(changeID, userID, commandID, step)),
     reconcile,
   };
-}
-
-export function createDeliveryService(options: {
-  access: Pick<ReturnType<typeof createAccessController>, "requireChange" | "requireDevelopment">;
-  controller: Pick<ReturnType<typeof createDeliveryController>, "get" | "approve" | "retryStep">;
-}) {
-  const requireView = (view: DeliveryView | null): DeliveryView => {
-    if (!view) throw new CommandError("not-found", "Change not found");
-    return view;
-  };
-  const retry = (
-    userID: string,
-    changeID: string,
-    cmd: string,
-    step: Parameters<typeof options.controller.retryStep>[3],
-  ) => options.controller.retryStep(changeID, userID, cmd, step).then(requireView);
-  return {
-    async get(userID: string, changeID: string) {
-      await options.access.requireChange(userID, changeID);
-      return requireView(await options.controller.get(changeID));
-    },
-    approve: (u: string, c: string) => options.controller.approve(c, u).then(requireView),
-    retryReview: (u: string, c: string, i: z.output<typeof candidateReviewRetryInput>) =>
-      retry(u, c, i.commandId, { kind: "review", previousReviewID: i.reviewId }),
-    retryPromotion: (u: string, c: string, i: z.output<typeof promotionRetryInput>) =>
-      retry(u, c, i.commandId, { kind: "promotion", promotionID: i.promotionId }),
-    resumeChecks: (u: string, c: string, i: z.output<typeof verificationResumeInput>) =>
-      retry(
-        u,
-        c,
-        i.commandId,
-        "runtimeAttemptId" in i
-          ? {
-              kind: "bootstrap",
-              verificationID: i.verificationId,
-              runtimeAttemptID: i.runtimeAttemptId,
-            }
-          : { kind: "resume-checks" },
-      ),
-  };
+  return api;
 }
