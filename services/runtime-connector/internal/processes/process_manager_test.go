@@ -370,9 +370,12 @@ func TestStartupFailureExplanationsAndRedaction(t *testing.T) {
 
 func TestProcessFailureDiagnosticMasksCredentialsAndBoundsLength(t *testing.T) {
 	secret := "super-secret-token-value"
-	raw := strings.Repeat("ERROR: failed ", 200) + "\nERROR: https://user:" + secret + "@git.example/repo.git Authorization: Bearer " + secret
-	detail := ProcessFailureDiagnostic(raw, protocol.Assignment{RuntimeEnvironment: map[string]string{"API_TOKEN": secret}})
-	checkf(t, !strings.Contains(detail, secret) && len(detail) <= 1024, "diagnostic leaked secret or exceeded bound: len=%d", len(detail))
+	raw := strings.Repeat("ERROR: failed ", 200) + "\nERROR: port 3000 line 1 https://user:" + secret + "@git.example/repo.git Authorization: Bearer " + secret
+	detail := ProcessFailureDiagnostic(raw, protocol.Assignment{
+		RuntimeEnvironment: map[string]string{"API_TOKEN": secret},
+		Processes:          []protocol.Process{{Name: "web", Env: map[string]string{"CI": "1", "PORT": "3000"}}},
+	})
+	checkf(t, !strings.Contains(detail, secret) && strings.Contains(detail, "port 3000 line 1") && len(detail) <= 1024, "diagnostic leaked secret, mangled short env, or exceeded bound: %q", detail)
 }
 
 func TestAutoStartFalseSkippedOnStartAllAndEnsureRunningIsIdempotent(t *testing.T) {

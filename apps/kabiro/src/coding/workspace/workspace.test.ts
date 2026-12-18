@@ -6,7 +6,6 @@ import {
   classifyWorkspaceSource,
   createDeveloperIDESession,
   editorFrameOverlayMessage,
-  postWorkspaceSelection,
   sourceWaitDetailMessage,
 } from "./ide-messages";
 import { createPersonalCoding } from "./personal-coding";
@@ -71,44 +70,6 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
     const active = session.start("sourceRecovery");
     session.abortAll();
     expect(active.signal.aborted).toBe(true);
-
-    const posted: Array<{ message: unknown; origin: string }> = [];
-    const frame = {
-      contentWindow: {
-        postMessage: (message: unknown, origin: string) => posted.push({ message, origin }),
-      },
-    } as unknown as HTMLIFrameElement;
-    postWorkspaceSelection(frame, "https://editor.example", true, true, true, "ws-1", "ws-1");
-    postWorkspaceSelection(
-      frame,
-      "https://editor.example",
-      true,
-      true,
-      true,
-      "ws-1",
-      "ws-1",
-      "ws-1",
-    );
-    postWorkspaceSelection(
-      frame,
-      "https://editor.example",
-      true,
-      true,
-      true,
-      "ws-2",
-      "ws-2",
-      "ws-1",
-    );
-    expect(posted).toEqual([
-      {
-        message: { type: "kabiro:select-workspace", workspaceID: "ws-1" },
-        origin: "https://editor.example",
-      },
-      {
-        message: { type: "kabiro:select-workspace", workspaceID: "ws-2" },
-        origin: "https://editor.example",
-      },
-    ]);
 
     const owner = "01994a7d-0000-7000-8000-000000000001";
     expect(developerIDEOrigin("http://127.0.0.1:3000", owner, 1)).toBe(

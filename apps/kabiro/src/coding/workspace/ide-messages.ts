@@ -198,28 +198,6 @@ export function createDeveloperIDESession(): DeveloperIDESession {
   };
 }
 
-export function postWorkspaceSelection(
-  frame: HTMLIFrameElement | undefined,
-  origin: string | undefined,
-  active: boolean,
-  allowed: boolean,
-  ready: boolean,
-  workspaceID: string | undefined,
-  availableSource: string | undefined,
-  selectedWorkspaceID?: string | undefined,
-) {
-  if (
-    active &&
-    allowed &&
-    ready &&
-    workspaceID &&
-    availableSource === workspaceID &&
-    selectedWorkspaceID !== workspaceID &&
-    origin
-  )
-    frame?.contentWindow?.postMessage({ type: "kabiro:select-workspace", workspaceID }, origin);
-}
-
 export function handleEditorFrameMessage<Preview extends { workspaceID: string }>(
   message: unknown,
   options: {

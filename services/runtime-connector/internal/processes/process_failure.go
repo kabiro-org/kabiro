@@ -76,7 +76,7 @@ func maskRuntimeDiagnostic(text string, assignment protocol.Assignment) string {
 	}
 	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
 	for _, value := range values {
-		if value == "" {
+		if len(value) < 6 {
 			continue
 		}
 		encoded, _ := json.Marshal(value)

@@ -504,9 +504,6 @@ type BaseSubstrateExecutionConfig = {
   atespace?: string | undefined;
   templateName?: string | undefined;
   sourceTag?: { atespace: string; name: string } | undefined;
-  atespaceUID?: string | undefined;
-  templateUID?: string | undefined;
-  templateVersion?: string | undefined;
   templateSHA256?: string | undefined;
   profile: string;
   runtime: NativeRuntime;
