@@ -354,7 +354,6 @@
   "desktop.agentsEvalsGenerate": "Mit KI generieren",
   "desktop.agentsEvalsImportFile": "Datei wählen",
   "desktop.agentsEvalsImportPlaceholder": "name,prompt,expected\nRückgabefrist,\"Kann ich nach 20 Tagen stornieren?\",\"Erklärt 30-Tage-Frist\"\n\nOder JSON: [{\"id\":\"...\",\"category\":\"...\",\"name\":\"...\",\"prompt\":\"...\",\"expected\":\"...\"}]",
-  "desktop.agentsEvalsImportProgress": "Importiere {{ done }}/{{ total }}…",
   "desktop.agentsEvalsImportReadyOne": "1 Testfall bereit",
   "desktop.agentsEvalsImportReadyOther": "{{ count }} Testfälle bereit",
   "desktop.agentsEvalsImportTitle": "Testfälle importieren (CSV oder JSON)",

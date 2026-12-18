@@ -33,7 +33,6 @@ type AgentsStudioTarget = {
 
 export interface AgentsWorkspaceProps {
   projectID: string;
-  projectName: string;
   active?: boolean | undefined;
   initialTarget?: AgentsStudioTarget | undefined;
   orchestratorOpen?: boolean | undefined;
@@ -48,7 +47,6 @@ export interface AgentsWorkspaceProps {
         message?: string;
         mode?: "build" | "plan";
         autoSend?: boolean;
-        background?: boolean;
       }) => void)
     | undefined;
   onOpenSettings?: ((category?: "environment") => void) | undefined;
@@ -185,7 +183,7 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
   ) => patchUi({ ...partial, overriddenTargetKey: targetKey() });
 
   const switcherOptions = createMemo<UnifiedAgentOption[]>(() =>
-    agents().map(({ slug, name, hasWorkspaceChanges }) => ({ slug, name, hasWorkspaceChanges })),
+    agents().map(({ slug, name }) => ({ slug, name })),
   );
   const selectedAgent = createMemo<StudioAgentSummary | undefined>(() =>
     nav().selectedAgentSlug ? agents().find((a) => a.slug === nav().selectedAgentSlug) : undefined,
@@ -199,7 +197,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
       prompt?: string | undefined;
       mode?: "build" | "plan" | undefined;
       autoSend?: boolean | undefined;
-      background?: boolean | undefined;
     },
   ) {
     if (props.onOpenStudioOrchestrator) {
@@ -208,7 +205,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
         ...(input.prompt ? { message: input.prompt } : {}),
         ...(input.mode ? { mode: input.mode } : {}),
         autoSend: input.autoSend ?? false,
-        ...(input.background ? { background: true } : {}),
       });
     } else if (input.prompt) {
       props.onBuildWithOrchestrator({ title: input.title ?? focus.label, prompt: input.prompt });

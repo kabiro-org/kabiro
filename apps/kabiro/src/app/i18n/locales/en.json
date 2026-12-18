@@ -354,7 +354,6 @@
   "desktop.agentsEvalsGenerate": "Generate with AI",
   "desktop.agentsEvalsImportFile": "Choose file",
   "desktop.agentsEvalsImportPlaceholder": "name,prompt,expected\nRefund window,\"Can I get a refund after 20 days?\",\"Explains 30-day window\"\n\nOr JSON: [{\"id\":\"...\",\"category\":\"...\",\"name\":\"...\",\"prompt\":\"...\",\"expected\":\"...\"}]",
-  "desktop.agentsEvalsImportProgress": "Importing {{ done }}/{{ total }}…",
   "desktop.agentsEvalsImportReadyOne": "1 test case ready",
   "desktop.agentsEvalsImportReadyOther": "{{ count }} test cases ready",
   "desktop.agentsEvalsImportTitle": "Import test cases (CSV or JSON)",

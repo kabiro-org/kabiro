@@ -22,7 +22,7 @@ import {
 import { AgentOrb } from "./agent-orb";
 import { ModelCombobox } from "./model-combobox";
 
-export const AGENT_STARTER_PRESETS: ReadonlyArray<{
+const AGENT_STARTER_PRESETS: ReadonlyArray<{
   seed: string;
   nameKey: Parameters<typeof t>[0];
   descKey: Parameters<typeof t>[0];

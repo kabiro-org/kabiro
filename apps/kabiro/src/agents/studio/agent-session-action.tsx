@@ -28,7 +28,7 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
   const space = () => props.space ?? "agents";
   const [popoverOpen, setPopoverOpen] = createSignal(false);
   const shipAction = createSettingsAction();
-  const [shipped, setShipped] = createSignal<{ ticketId: string; branch: string } | null>(null);
+  const [shipped, setShipped] = createSignal<{ ticketId: string } | null>(null);
 
   const codingQuery = createLiveQuery<PersonalCodingView>({
     scope: () =>
@@ -113,7 +113,7 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
         `${space() === "system" ? "System Studio" : "Agents Studio"}: ${props.agentName} updates`;
       const res = await shipPersonalCoding({ data: [workspaceID, { space: space(), title }] });
       if (shipAction.disposed()) return;
-      setShipped({ ticketId: res.ticketId, branch: res.branch });
+      setShipped({ ticketId: res.ticketId });
       setPopoverOpen(false);
       await codingQuery.reload();
     });
@@ -169,11 +169,11 @@ export function AgentSessionAction(props: AgentSessionActionProps) {
                 )}
               </Show>
               <div class="max-h-44 divide-y divide-line-subtle overflow-y-auto rounded-md border border-line-subtle bg-window/60">
-                <For each={dirtyFiles()}>
+                <For each={dirtyFiles()} keyed={(file) => file.path}>
                   {(file) => (
                     <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 font-mono text-[11px]">
-                      <span class="truncate text-ink">{file.path}</span>
-                      <span class="flex-none text-[10px] text-ink-faint">{file.status}</span>
+                      <span class="truncate text-ink">{file().path}</span>
+                      <span class="flex-none text-[10px] text-ink-faint">{file().status}</span>
                     </div>
                   )}
                 </For>

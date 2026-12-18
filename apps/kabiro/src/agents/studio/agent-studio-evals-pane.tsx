@@ -101,7 +101,6 @@ export function AgentStudioEvalsPane() {
     expected: "",
     importText: "",
     importing: false,
-    importProgress: null as { done: number; total: number } | null,
     importError: "",
   });
   const patchUi = (partial: Partial<typeof ui>) =>
@@ -127,13 +126,6 @@ export function AgentStudioEvalsPane() {
   const parsedImport = createMemo(() =>
     ui.importText.trim() ? parseEvalImportText(ui.importText.trim()) : null,
   );
-  const importProgressText = () =>
-    ui.importProgress
-      ? t("desktop.agentsEvalsImportProgress", {
-          done: ui.importProgress.done,
-          total: ui.importProgress.total,
-        })
-      : null;
 
   async function submitNewEval(event: Event) {
     event.preventDefault();
@@ -161,15 +153,9 @@ export function AgentStudioEvalsPane() {
     if (ui.importing) return;
     const parsed = parseEvalImportText(ui.importText);
     if (!parsed.ok) return patchUi({ importError: parsed.error });
-    patchUi({
-      importing: true,
-      importError: "",
-      importProgress: { done: 0, total: parsed.cases.length },
-    });
+    patchUi({ importing: true, importError: "" });
     try {
-      const outcome = await wb.importEvalBatch(parsed.cases, (done, total) =>
-        patchUi({ importProgress: { done, total } }),
-      );
+      const outcome = await wb.importEvalBatch(parsed.cases);
       if (outcome.failed > 0) {
         const prefix = `${outcome.created}/${parsed.cases.length} imported`;
         patchUi({ importError: outcome.error ? `${prefix}: ${outcome.error}` : `${prefix}.` });
@@ -177,7 +163,7 @@ export function AgentStudioEvalsPane() {
         patchUi({ importText: "", mode: "none" });
       }
     } finally {
-      patchUi({ importing: false, importProgress: null });
+      patchUi({ importing: false });
     }
   }
 
@@ -476,26 +462,25 @@ export function AgentStudioEvalsPane() {
               </Show>
               <div class="flex items-center justify-between gap-2">
                 <span class="text-xs text-ink-muted">
-                  {importProgressText() ??
-                    (() => {
-                      const res = parsedImport();
-                      if (!res) return null;
-                      return res.ok ? (
-                        formatPlural(res.cases.length, {
-                          one: "desktop.agentsEvalsImportReadyOne",
-                          other: "desktop.agentsEvalsImportReadyOther",
-                        })
-                      ) : (
-                        <span class="text-danger">{res.error}</span>
-                      );
-                    })()}
+                  {(() => {
+                    const res = parsedImport();
+                    if (!res) return null;
+                    return res.ok ? (
+                      formatPlural(res.cases.length, {
+                        one: "desktop.agentsEvalsImportReadyOne",
+                        other: "desktop.agentsEvalsImportReadyOther",
+                      })
+                    ) : (
+                      <span class="text-danger">{res.error}</span>
+                    );
+                  })()}
                 </span>
                 <Button
                   type="submit"
                   class="primary-button h-7.5 px-3 text-xs"
                   disabled={ui.importing || !parsedImport()?.ok}
                 >
-                  {(ui.importing && importProgressText()) || t("common.import")}
+                  {t(ui.importing ? "common.saving" : "common.import")}
                 </Button>
               </div>
             </form>

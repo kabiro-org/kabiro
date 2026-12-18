@@ -317,17 +317,14 @@ export function useAgentWorkbench(props: AgentStudioDetailProps) {
       }, "runningRepoSuite"),
     async importEvalBatch(
       cases: readonly StudioEvalUpsert[],
-      onProgress: (done: number, total: number) => void,
     ): Promise<{ created: number; failed: number; error?: string }> {
       patchInstr({ error: "" });
       if (cases.length === 0) return { created: 0, failed: 0 };
-      onProgress(0, cases.length);
       try {
         const outcome = await upsertProjectAgentEvalBatch({
           data: [props.projectID, props.agent.slug, [...cases]],
         });
         patchInstr({ lastOutcome: outcome });
-        onProgress(cases.length, cases.length);
         await props.onChanged();
         return { created: outcome.count, failed: 0 };
       } catch (cause) {

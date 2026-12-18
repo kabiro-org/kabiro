@@ -176,17 +176,17 @@ export function AgentStudioChatPane() {
               footer={
                 <Show when={ctx.agentEvals().length > 0}>
                   <div class="mt-1 flex flex-wrap justify-center gap-1.5">
-                    <For each={ctx.agentEvals().slice(0, 3)}>
+                    <For each={ctx.agentEvals().slice(0, 3)} keyed={(s) => s.evalKey}>
                       {(sample) => (
                         <button
                           type="button"
                           class="max-w-[260px] cursor-pointer truncate rounded-pill border border-line-subtle bg-card px-3 py-1.5 text-xs text-ink-soft transition-colors hover:border-line-accent hover:text-ink"
                           onClick={() => {
-                            wb.patch({ chatInput: sample.prompt });
+                            wb.patch({ chatInput: sample().prompt });
                             void wb.sendChat();
                           }}
                         >
-                          {sample.prompt}
+                          {sample().prompt}
                         </button>
                       )}
                     </For>

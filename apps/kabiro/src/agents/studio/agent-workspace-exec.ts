@@ -471,9 +471,7 @@ export function createWorkspaceAgentExecutor(dependencies: {
     ws: { workspaceID: string; attemptID: string };
     userID: string;
     command: string;
-    env: Record<string, string>;
     timeoutMs: number;
-    signal?: AbortSignal | undefined;
   }) => {
     const commandID = crypto.randomUUID();
     return waitForWorkspaceCommand({
@@ -483,13 +481,12 @@ export function createWorkspaceAgentExecutor(dependencies: {
       userID: input.userID,
       commandID,
       timeoutMs: input.timeoutMs,
-      signal: input.signal,
       start: async () => {
         await workspaceCommands.start(input.userID, {
           requestID: commandID,
           workspaceID: input.ws.workspaceID,
           command: input.command,
-          env: input.env,
+          env: {},
         });
       },
     });
@@ -653,7 +650,6 @@ export function createWorkspaceAgentExecutor(dependencies: {
         ws,
         userID: input.userID,
         command: input.command.map(shellQuote).join(" "),
-        env: {},
         timeoutMs: RUN_TIMEOUT_MS,
       });
       const failDetail = stderr.trim().slice(0, 400);

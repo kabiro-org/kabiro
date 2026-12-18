@@ -72,7 +72,7 @@ const emptyRepoInfo = (): RepoInspectionResult => ({
 async function extractKnowledgeText(
   bytes: Uint8Array,
   mediaType: string,
-  convertDocument: ProjectAgentsContext["convertDocument"],
+  convertDocument: ProjectAgentsControllerDependencies["convertDocument"],
 ): Promise<string> {
   if (mediaType === "application/json" || mediaType.startsWith("text/")) {
     try {
@@ -196,7 +196,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
 
   const ctx: ProjectAgentsContext = {
     database,
-    convertDocument,
     requireMember,
     resolveProjectModel: (projectID, userID, preferredModelId) =>
       resolveProjectModelImpl(dependencies, projectID, userID, preferredModelId),

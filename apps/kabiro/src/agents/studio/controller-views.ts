@@ -25,7 +25,7 @@ import { createNativeModel } from "../models/native";
 import type { DevelopmentRuntimeSecrets, WorkspaceAgentExecutor } from "./agent-workspace-exec";
 import type { createProjectAgentRepoSync } from "./repo-sync";
 
-export type RunRow = typeof projectAgentRun.$inferSelect;
+type RunRow = typeof projectAgentRun.$inferSelect;
 
 export type ProjectAgentsControllerDependencies = {
   database: ReturnType<typeof createDatabase>;
@@ -55,7 +55,6 @@ export type ProjectAgentsControllerDependencies = {
 
 export type ProjectAgentsContext = {
   database: ReturnType<typeof createDatabase>;
-  convertDocument: ProjectAgentsControllerDependencies["convertDocument"];
   requireMember: (
     userID: string,
     projectID: string,
@@ -202,7 +201,7 @@ export async function executeAgentTurn(
     });
     if (wsRes.executed) {
       const { executed: _, ...execution } = wsRes;
-      return { execution };
+      return execution;
     }
     throw new CommandError(
       wsRes.reason === "workspace-unavailable" ? "unavailable" : "conflict",
@@ -214,8 +213,7 @@ export async function executeAgentTurn(
     input.modelId && input.connection
       ? { modelId: input.modelId, connection: input.connection }
       : await ctx.resolveProjectModel(input.projectID, input.userID, input.agent.model);
-  const execution = await executeProjectAgentChat({
-    agentSlug: input.agent.slug,
+  return executeProjectAgentChat({
     name: input.agent.name,
     instructions: input.agent.instructions,
     knowledgeDocs: input.agent.knowledgeDocs,
@@ -229,7 +227,6 @@ export async function executeAgentTurn(
     ...(input.stream?.onDelta ? { onDelta: input.stream.onDelta } : {}),
     ...(input.stream?.onStep ? { onStep: input.stream.onStep } : {}),
   });
-  return { execution };
 }
 
 export async function recordAgentRun(
@@ -292,7 +289,6 @@ export function normalizeKnowledgeMediaType(fileName: string, mediaType: string)
 }
 
 type ProjectAgentChatExecutionInput = {
-  agentSlug: string;
   name: string;
   instructions: string;
   knowledgeDocs: readonly RepoKnowledgeDoc[];
@@ -307,7 +303,7 @@ type ProjectAgentChatExecutionInput = {
   onStep?: ((step: ProjectAgentRunStep) => void) | undefined;
 };
 
-export type ProjectAgentChatExecutionResult = {
+type ProjectAgentChatExecutionResult = {
   outputText: string;
   modelId: string;
   durationMs: number;
@@ -430,5 +426,5 @@ export async function gradeAgentEvalResponse(input: {
     maxOutputTokens: 600,
     abortSignal: timeoutSignal(input.signal, 45_000),
   });
-  return evalVerdictSchema.parse(response.object);
+  return response.object as z.output<typeof evalVerdictSchema>;
 }

@@ -55,7 +55,7 @@ export function ActivityCatalogView(props: {
   canContribute?: boolean | undefined;
   onSelectAgent: (agentSlug: string) => void;
   onReplayInChat?: ((agentSlug: string, prompt: string) => void) | undefined;
-  onReplayWorkflow?: ((workflowId: string, inputJson: string) => void) | undefined;
+  onReplayWorkflow?: ((workflowId: string) => void) | undefined;
   onRefresh: () => Promise<void>;
   onInvestigateWithAI: (input: { title: string; prompt: string }) => void;
   onOpenSettings?: (() => void) | undefined;
@@ -328,7 +328,7 @@ export function TracesList(props: {
   canContribute?: boolean | undefined;
   onCreatedEval?: (() => Promise<void>) | undefined;
   onReplayInChat?: ((agentSlug: string, prompt: string) => void) | undefined;
-  onReplayWorkflow?: ((workflowId: string, inputJson: string) => void) | undefined;
+  onReplayWorkflow?: ((workflowId: string) => void) | undefined;
   onInvestigateWithAI?: ((input: { title: string; prompt: string }) => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
 }) {
@@ -403,6 +403,10 @@ export function TracesList(props: {
       avgScorePct: g.scN > 0 ? Math.round((g.sc / g.scN) * 100) : null,
     }));
   });
+
+  const hasAnyVersionScore = createMemo(() =>
+    versionSummaries().some((r) => r.avgScorePct !== null),
+  );
 
   const resolveEvalTargetSlug = (run: ProjectAgentRunView) =>
     props.canContribute === false
@@ -512,66 +516,63 @@ export function TracesList(props: {
             <span class="text-[11px] text-ink-faint">{t("desktop.agentsTracesCompareHint")}</span>
           </div>
           <div class="divide-y divide-line-subtle border-y border-line-subtle">
-            <For each={versionSummaries()}>
-              {(row) => {
-                const hasScore = () => versionSummaries().some((r) => r.avgScorePct !== null);
-                return (
-                  <button
-                    type="button"
-                    data-active={state.versionFilter === row.version ? "true" : "false"}
-                    data-has-score={hasScore() ? "true" : "false"}
-                    class={`grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-score=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))] ${STUDIO_ROW_HOVER}`}
-                    onClick={() =>
-                      patch({
-                        versionFilter: state.versionFilter === row.version ? "all" : row.version,
-                      })
-                    }
-                  >
-                    <div class="flex min-w-0 items-center gap-2.5">
-                      <span
-                        class={`size-1.5 flex-none rounded-full ${statusDotColor(row.errorRatePct === 0 ? "ok" : "error")}`}
-                      />
-                      <span class="truncate font-mono text-xs font-semibold text-ink">
-                        {row.version}
-                      </span>
-                      <span class="text-xs text-ink-faint">
-                        {formatPlural(row.count, {
-                          one: "desktop.agentsTracesRunsOne",
-                          other: "desktop.agentsTracesRunsOther",
-                        })}
-                      </span>
-                    </div>
-                    <MetricCell
-                      label={t("desktop.agentsTracesMetricSuccess")}
-                      value={`${100 - row.errorRatePct}%`}
-                      valueClass={`font-semibold ${
-                        row.errorRatePct === 0
-                          ? "text-[var(--color-success)]"
-                          : row.errorRatePct >= 40
-                            ? "text-[var(--color-danger)]"
-                            : "text-ink"
-                      }`}
+            <For each={versionSummaries()} keyed={(row) => row.version}>
+              {(row) => (
+                <button
+                  type="button"
+                  data-active={state.versionFilter === row().version ? "true" : "false"}
+                  data-has-score={hasAnyVersionScore() ? "true" : "false"}
+                  class={`grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-score=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))] ${STUDIO_ROW_HOVER}`}
+                  onClick={() =>
+                    patch({
+                      versionFilter: state.versionFilter === row().version ? "all" : row().version,
+                    })
+                  }
+                >
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <span
+                      class={`size-1.5 flex-none rounded-full ${statusDotColor(row().errorRatePct === 0 ? "ok" : "error")}`}
                     />
+                    <span class="truncate font-mono text-xs font-semibold text-ink">
+                      {row().version}
+                    </span>
+                    <span class="text-xs text-ink-faint">
+                      {formatPlural(row().count, {
+                        one: "desktop.agentsTracesRunsOne",
+                        other: "desktop.agentsTracesRunsOther",
+                      })}
+                    </span>
+                  </div>
+                  <MetricCell
+                    label={t("desktop.agentsTracesMetricSuccess")}
+                    value={`${100 - row().errorRatePct}%`}
+                    valueClass={`font-semibold ${
+                      row().errorRatePct === 0
+                        ? "text-[var(--color-success)]"
+                        : row().errorRatePct >= 40
+                          ? "text-[var(--color-danger)]"
+                          : "text-ink"
+                    }`}
+                  />
+                  <MetricCell
+                    hideOnMobile
+                    label={t("desktop.agentsTracesMetricLatency")}
+                    value={formatDuration(row().avgDurationMs)}
+                  />
+                  <MetricCell
+                    hideOnMobile
+                    label={t("desktop.agentsTracesMetricTokens")}
+                    value={row().avgTokens ?? "—"}
+                  />
+                  <Show when={hasAnyVersionScore()}>
                     <MetricCell
                       hideOnMobile
-                      label={t("desktop.agentsTracesMetricLatency")}
-                      value={formatDuration(row.avgDurationMs)}
+                      label={t("desktop.agentsTracesMetricScore")}
+                      value={row().avgScorePct !== null ? `${row().avgScorePct}%` : "—"}
                     />
-                    <MetricCell
-                      hideOnMobile
-                      label={t("desktop.agentsTracesMetricTokens")}
-                      value={row.avgTokens ?? "—"}
-                    />
-                    <Show when={hasScore()}>
-                      <MetricCell
-                        hideOnMobile
-                        label={t("desktop.agentsTracesMetricScore")}
-                        value={row.avgScorePct !== null ? `${row.avgScorePct}%` : "—"}
-                      />
-                    </Show>
-                  </button>
-                );
-              }}
+                  </Show>
+                </button>
+              )}
             </For>
           </div>
         </section>
@@ -682,10 +683,7 @@ export function TracesList(props: {
                           type="button"
                           class={STUDIO_INLINE_BTN}
                           onClick={() =>
-                            props.onReplayWorkflow?.(
-                              run().threadId || run().entityName,
-                              run().inputText || "{}",
-                            )
+                            props.onReplayWorkflow?.(run().threadId || run().entityName)
                           }
                         >
                           {t("desktop.agentsTraceReplayWorkflow")}

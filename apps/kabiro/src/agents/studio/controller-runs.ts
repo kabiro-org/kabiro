@@ -103,7 +103,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
         createdBy: userID,
       };
       try {
-        const { execution } = await executeAgentTurn(ctx, {
+        const execution = await executeAgentTurn(ctx, {
           userID,
           projectID,
           agent,
@@ -169,7 +169,7 @@ export function createRunOperations(ctx: ProjectAgentsContext) {
         systemContract: SystemContract | null,
         preferTarget: "staging" | "personal",
       ) => {
-        const { execution } = await executeAgentTurn(ctx, {
+        const execution = await executeAgentTurn(ctx, {
           userID,
           projectID,
           agent,
@@ -220,7 +220,7 @@ async function runMultiTurnMessages(
   let lastModelId = input.judgeModelId ?? input.agent.model ?? "workspace-adapter";
 
   for (const prompt of input.messages) {
-    const turn = await executeAgentTurn(ctx, {
+    const execution = await executeAgentTurn(ctx, {
       userID: input.userID,
       projectID: input.projectID,
       agent: input.agent,
@@ -230,15 +230,15 @@ async function runMultiTurnMessages(
       modelId: input.judgeModelId,
       connection: input.judgeConnection,
     });
-    lastOutput = turn.execution.outputText;
+    lastOutput = execution.outputText;
     assistantOutputs.push(lastOutput);
-    lastModelId = turn.execution.modelId;
-    totalDurationMs += turn.execution.durationMs;
-    if (turn.execution.inputTokens !== null)
-      totalInputTokens = (totalInputTokens ?? 0) + turn.execution.inputTokens;
-    if (turn.execution.outputTokens !== null)
-      totalOutputTokens = (totalOutputTokens ?? 0) + turn.execution.outputTokens;
-    allSteps.push(...turn.execution.steps);
+    lastModelId = execution.modelId;
+    totalDurationMs += execution.durationMs;
+    if (execution.inputTokens !== null)
+      totalInputTokens = (totalInputTokens ?? 0) + execution.inputTokens;
+    if (execution.outputTokens !== null)
+      totalOutputTokens = (totalOutputTokens ?? 0) + execution.outputTokens;
+    allSteps.push(...execution.steps);
     history.push({ role: "user", content: prompt }, { role: "assistant", content: lastOutput });
   }
 

@@ -7,7 +7,7 @@ import { SettingsScopeTabs } from "../../app/ui/settings-controls";
 import { AgentOrb } from "./agent-orb";
 import { CodeSnippetBlock } from "./code-snippet-block";
 
-export type StudioAgentMcpEntry = AgentMcpServerSummary & {
+type StudioAgentMcpEntry = AgentMcpServerSummary & {
   agentName: string;
   agentSlug: string;
 };
@@ -122,20 +122,20 @@ export function ToolsAndFlowsCatalogView(props: {
             <div class="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[260px_minmax(0,1fr)]">
               <div class="min-h-0 overflow-y-auto border-b border-line-subtle p-3 lg:border-r lg:border-b-0">
                 <div class="grid gap-1">
-                  <For each={props.workflows}>
+                  <For each={props.workflows} keyed={(wf) => wf.id}>
                     {(wf) => (
                       <button
                         type="button"
                         class={`grid w-full cursor-pointer gap-0.5 rounded-md border px-3 py-2 text-left transition-colors ${
-                          activeWorkflow()?.id === wf.id
+                          activeWorkflow()?.id === wf().id
                             ? "border-line-accent bg-accent text-river-deep"
                             : "border-transparent bg-transparent text-ink hover:bg-card"
                         }`}
-                        onClick={() => setSelectedWorkflowId(wf.id)}
+                        onClick={() => setSelectedWorkflowId(wf().id)}
                       >
-                        <span class="truncate text-xs font-semibold">{wf.name}</span>
+                        <span class="truncate text-xs font-semibold">{wf().name}</span>
                         <span class="truncate font-mono text-[10.5px] text-ink-muted">
-                          {wf.path}
+                          {wf().path}
                         </span>
                       </button>
                     )}
@@ -218,30 +218,30 @@ export function ToolsAndFlowsCatalogView(props: {
               }
             >
               <div class="divide-y divide-line-subtle border-b border-line-subtle px-5">
-                <For each={props.agentMcpServers}>
+                <For each={props.agentMcpServers} keyed={(srv) => `${srv.agentSlug}:${srv.id}`}>
                   {(srv) => (
                     <article class="grid gap-1.5 py-3.5">
                       <div class="flex flex-wrap items-center justify-between gap-2">
                         <div class="flex items-center gap-2.5">
                           <span
-                            class={`size-1.5 rounded-full ${srv.enabled ? "bg-[var(--color-success)]" : "bg-ink-faint"}`}
+                            class={`size-1.5 rounded-full ${srv().enabled ? "bg-[var(--color-success)]" : "bg-ink-faint"}`}
                           />
-                          <h2 class="m-0 font-sans text-sm font-semibold text-ink">{srv.name}</h2>
+                          <h2 class="m-0 font-sans text-sm font-semibold text-ink">{srv().name}</h2>
                         </div>
                         <Show when={props.onSelectAgent}>
                           <button
                             type="button"
                             class="inline-flex cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-card py-0.5 pr-2.5 pl-1.5 text-xs font-medium text-ink-soft hover:border-line-accent hover:text-ink"
-                            onClick={() => props.onSelectAgent?.(srv.agentSlug)}
+                            onClick={() => props.onSelectAgent?.(srv().agentSlug)}
                           >
-                            <AgentOrb seed={srv.agentSlug} size={14} />
-                            <span>{srv.agentName}</span>
+                            <AgentOrb seed={srv().agentSlug} size={14} />
+                            <span>{srv().agentName}</span>
                           </button>
                         </Show>
                       </div>
                       <p class="m-0 pl-4 font-mono text-xs text-ink-muted">
-                        {srv.url}
-                        {srv.authEnvVar ? ` · ${srv.authEnvVar}` : ""}
+                        {srv().url}
+                        {srv().authEnvVar ? ` · ${srv().authEnvVar}` : ""}
                       </p>
                     </article>
                   )}

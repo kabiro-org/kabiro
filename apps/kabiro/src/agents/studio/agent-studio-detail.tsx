@@ -44,7 +44,6 @@ import { TracesList } from "./studio-activity-view";
 export interface UnifiedAgentOption {
   slug: string;
   name: string;
-  hasWorkspaceChanges: boolean;
 }
 
 export interface AgentStudioDetailProps {
@@ -157,20 +156,20 @@ function AgentDetailHeader() {
                   </span>
                 </MenuTrigger>
                 <MenuContent align="start" class="min-w-[220px]" aria-label={t("desktop.agents")}>
-                  <For each={dp.switcherOptions}>
+                  <For each={dp.switcherOptions} keyed={(opt) => opt.slug}>
                     {(opt) => {
-                      const selected = () => opt.slug === dp.agent.slug;
+                      const selected = () => opt().slug === dp.agent.slug;
                       return (
                         <MenuItem
-                          value={opt.slug}
+                          value={opt().slug}
                           class={MENU_ACTIVE_ITEM_CLASS}
                           data-selected={selected() ? "true" : undefined}
-                          onSelect={() => dp.onSelectOption(opt.slug)}
+                          onSelect={() => dp.onSelectOption(opt().slug)}
                         >
                           <span class="inline-grid size-4 flex-none place-items-center">
-                            <AgentOrb seed={opt.slug} size={14} />
+                            <AgentOrb seed={opt().slug} size={14} />
                           </span>
-                          <span class="min-w-0 flex-1 truncate">{opt.name}</span>
+                          <span class="min-w-0 flex-1 truncate">{opt().name}</span>
                           <Show when={selected()}>
                             <span
                               class="ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"

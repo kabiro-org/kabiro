@@ -152,7 +152,6 @@ export function DocumentWindowPanels(props: {
   };
   const sharedStudioProps = (kind: "system" | "agents") => ({
     projectID: signals.selectedProjectID() ?? "",
-    projectName: board.selectedProject()?.name ?? t("common.project"),
     active: windowState.workspaceVisible() && windowState.workspaceView() === kind,
     orchestratorOpen: windowState.agentOpen(),
     codingChatOpen:
@@ -423,6 +422,7 @@ export function DocumentWindowPanels(props: {
       >
         <PANELS.system
           {...sharedStudioProps("system")}
+          projectName={board.selectedProject()?.name ?? t("common.project")}
           projectSlug={board.selectedProject()?.slug}
           initialTab={derived.systemInitialTab()}
           onFocusForOrchestrator={(focus) => studio.setActiveStudioFocus(focus)}
