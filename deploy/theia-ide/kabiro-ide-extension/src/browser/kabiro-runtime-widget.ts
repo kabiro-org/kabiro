@@ -254,11 +254,16 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
       this.#reconnect.reset();
       try {
         const val = JSON.parse((ev as MessageEvent<string>).data) as { processes?: Proc[] };
+        const procKey = (list: readonly Proc[]) =>
+          list.map((p) => `${p.name}:${p.state}:${p.exitCode ?? ""}`).join("|");
+        const prevKey = procKey(this.#procs);
+        const prevSvc = this.#svcName;
         this.#procs = Array.isArray(val.processes) ? val.processes : [];
         rtCtx.kabiroProcessHub.publish(this.#procs);
         if (!this.#termID && !this.#procs.some((p) => p.name === this.#svcName))
           this.#svcName = this.#defaultSvc();
-        this.#render();
+        if (prevKey === procKey(this.#procs) && prevSvc === this.#svcName) this.#renderOutput();
+        else this.#render();
       } catch {
         this.#output.textContent = "Process events are unavailable.";
       }
@@ -275,7 +280,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
   #saveTerms() {
     if (!this.#rt) return;
     this.#catalogue.set(this.#rt.attemptID, this.#terms);
-    term.writeStoredTerminals(this.#rt, this.#terms, this.#termID);
+    term.writeStoredTerminals(this.#rt, this.#terms);
   }
 
   #createTerminal() {
@@ -457,31 +462,33 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
           ]
         : []),
     );
-    this.#terminalList.replaceChildren(
-      el(
-        "div",
-        "kabiro-console-section-title",
-        el("span", null, "Terminals"),
-        newBtn("New terminal session", "New Linux terminal", {
-          className: "kabiro-console-section-add",
-        }),
-      ),
-      ...(this.#terms.length === 0
-        ? [
-            el(
-              "button",
-              {
-                type: "button",
-                class: "kabiro-console-spawn",
-                disabled: !canWrite,
-                on: { click: () => this.#createTerminal() },
-              },
-              codicon("terminal", "kabiro-console-kind-icon"),
-              el("span", null, canWrite ? "New terminal" : "Read-only"),
-            ),
-          ]
-        : this.#terms.map((t) => this.#terminalRow(t))),
-    );
+    if (!this.#terminalList.querySelector("input")) {
+      this.#terminalList.replaceChildren(
+        el(
+          "div",
+          "kabiro-console-section-title",
+          el("span", null, "Terminals"),
+          newBtn("New terminal session", "New Linux terminal", {
+            className: "kabiro-console-section-add",
+          }),
+        ),
+        ...(this.#terms.length === 0
+          ? [
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "kabiro-console-spawn",
+                  disabled: !canWrite,
+                  on: { click: () => this.#createTerminal() },
+                },
+                codicon("terminal", "kabiro-console-kind-icon"),
+                el("span", null, canWrite ? "New terminal" : "Read-only"),
+              ),
+            ]
+          : this.#terms.map((t) => this.#terminalRow(t))),
+      );
+    }
 
     if (canWrite && this.isVisible) {
       const [mode, opts] = [this.#mode(), term.resolveTerminalThemeOptions()];
@@ -507,22 +514,28 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
         this.#output,
       );
 
-    if (!showTerm) {
-      const switched = sel?.name !== this.#renderedSvc;
-      const prev = this.#output.scrollTop;
-      const atBottom = this.#output.scrollHeight - prev - this.#output.clientHeight < 8;
-      this.#renderedSvc = sel?.name;
-      this.#output.setAttribute("aria-live", "off");
-      const out = sel?.output ?? "";
-      const cleared = sel ? this.#cleared.get(sel.name) : undefined;
-      this.#output.textContent =
-        cleared !== undefined && out.startsWith(cleared)
-          ? out.slice(cleared.length)
-          : out || `${sel ? rtCtx.processLabel(sel) : "Workspace"} has no output yet.`;
-      this.#output.scrollTop = switched || atBottom ? this.#output.scrollHeight : prev;
-    }
+    if (!showTerm) this.#renderOutput();
     if (focus?.[1])
       this.node.querySelector<HTMLElement>(`[data-${focus[0]}="${CSS.escape(focus[1])}"]`)?.focus();
+  }
+
+  #renderOutput() {
+    if (!this.#rt) return;
+    const canWrite = rtCtx.kabiroRuntimeContext.allowsWrite(this.#rt.workspaceID);
+    if (this.#termID && canWrite) return;
+    const sel = this.#selectedSvc();
+    const switched = sel?.name !== this.#renderedSvc;
+    const prev = this.#output.scrollTop;
+    const atBottom = this.#output.scrollHeight - prev - this.#output.clientHeight < 8;
+    this.#renderedSvc = sel?.name;
+    this.#output.setAttribute("aria-live", "off");
+    const out = sel?.output ?? "";
+    const cleared = sel ? this.#cleared.get(sel.name) : undefined;
+    this.#output.textContent =
+      cleared !== undefined && out.startsWith(cleared)
+        ? out.slice(cleared.length)
+        : out || `${sel ? rtCtx.processLabel(sel) : "Workspace"} has no output yet.`;
+    this.#output.scrollTop = switched || atBottom ? this.#output.scrollHeight : prev;
   }
 
   #renderUnavailable() {

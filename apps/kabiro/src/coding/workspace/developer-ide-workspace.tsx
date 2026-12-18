@@ -122,7 +122,6 @@ export function DeveloperIDEWorkspace(props: {
     if (palette.accent) params.set("accent", palette.accent);
     if (palette.surfaceRGB) params.set("surface", palette.surfaceRGB);
     if (reload) params.set("reload", String(reload));
-    lastSentThemeKey = themeSyncKey(theme, palette);
     return `${SHARED_EDITOR_URL}&${params.toString()}`;
   };
 
@@ -423,10 +422,13 @@ export function DeveloperIDEWorkspace(props: {
     cancel.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   };
 
-  const isEditorSlow = () => editorPhase().kind === "loading-frame" && frameWaited() >= 30_000;
   const effectivePhase = (): EditorPhase => {
     const p = editorPhase();
     return p.kind === "loading-frame" ? { ...p, slow: frameWaited() >= 30_000 } : p;
+  };
+  const isEditorSlow = () => {
+    const p = effectivePhase();
+    return p.kind === "loading-frame" && p.slow;
   };
   const isSelectionStalled = () => ready() && selectionStalled();
   const ideOverlayActive = () => !ready() || !props.workspaceID || selected() !== props.workspaceID;
@@ -488,7 +490,7 @@ export function DeveloperIDEWorkspace(props: {
                             ? p
                             : { kind: "loading-frame", slow: false, reconnecting: false },
                         );
-                        if (!ready()) reloadFrame();
+                        reloadFrame();
                       }}
                     >
                       {t("common.retry")}

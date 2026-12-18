@@ -378,7 +378,8 @@ export class KabiroLanguageTools
       this.#workspaceID = ws;
       this.#lastReadyAttemptID = undefined;
       this.#failures.clear();
-      if (ws) rtCtx.kabiroRuntimeContext.select(ws);
+      if (ws && rtCtx.kabiroRuntimeContext.value?.workspaceID !== ws)
+        rtCtx.kabiroRuntimeContext.select(ws);
     }
     this.#reconcile();
   }

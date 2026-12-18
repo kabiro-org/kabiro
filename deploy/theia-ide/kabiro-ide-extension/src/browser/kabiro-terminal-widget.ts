@@ -45,16 +45,9 @@ export function readStoredTerminals(rt: Ref): StoredTerminal[] {
   }
 }
 
-export function writeStoredTerminals(
-  rt: Ref,
-  terminals: readonly StoredTerminal[],
-  activeID?: string,
-) {
+export function writeStoredTerminals(rt: Ref, terminals: readonly StoredTerminal[]) {
   try {
-    const k = keyOf(rt);
-    localStorage.setItem(k, JSON.stringify(terminals));
-    if (activeID) localStorage.setItem(`${k}:active`, activeID);
-    else localStorage.removeItem(`${k}:active`);
+    localStorage.setItem(keyOf(rt), JSON.stringify(terminals));
   } catch {}
 }
 
@@ -75,7 +68,6 @@ export const resolveTerminalThemeOptions = (): ThemeOpts => ({
 
 export async function closeKabiroTerminalSession(rt: Ref, id: string) {
   const path = rtCtx.kabiroTerminalClosePath(rt, id);
-  if (!path) throw new Error("Terminal context is unavailable");
   if (!(await fetch(path, { method: "DELETE", credentials: "same-origin" })).ok)
     throw new Error("Terminal could not be closed");
 }
@@ -338,7 +330,7 @@ export class TerminalView {
   #connect() {
     const term = this.#term;
     const path = rtCtx.kabiroTerminalPath(this.runtime, this.id);
-    if (!path || this.#disposed || !term) return;
+    if (this.#disposed || !term) return;
     this.#reconnect.cancel();
     this.#setState("connecting", true, true);
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";

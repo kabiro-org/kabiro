@@ -103,7 +103,13 @@ export function installAccessibility(document: Document): () => void {
       hardenDocument(document);
     });
   };
-  const observer = new view.MutationObserver(schedule);
+  const ignoredContainer = (node: Node | null): boolean => {
+    const el = node instanceof view.Element ? node : node?.parentElement;
+    return Boolean(el?.closest(".monaco-editor, .xterm, .kabiro-runtime-output"));
+  };
+  const observer = new view.MutationObserver((records) => {
+    if (records.some((r) => !ignoredContainer(r.target))) schedule();
+  });
   observer.observe(document.documentElement, {
     childList: true,
     subtree: true,

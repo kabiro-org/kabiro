@@ -100,8 +100,7 @@ export class KabiroSourceClient implements SourceTransport {
   ) {}
 
   private url(workspaceID: string, operation: string): URL {
-    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(workspaceID))
-      throw new Error("Invalid Workspace identity");
+    if (!workspaceAuthorityPattern.test(workspaceID)) throw new Error("Invalid Workspace identity");
     return new URL(`__kabiro/workspaces/${workspaceID}/source/${operation}`, this.base);
   }
 
