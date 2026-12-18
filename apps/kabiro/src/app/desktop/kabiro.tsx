@@ -55,12 +55,6 @@ import {
 import { createPrimaryDesktopQueries } from "./reads";
 import type { OpenTicketPill } from "./top-dock";
 
-export interface StudioQueuedPromptState {
-  text: string;
-  mode: "build" | "plan";
-  focus?: StudioFocus | undefined;
-}
-
 export function createKabiroStudioState(dependencies: {
   selectedProjectID: Accessor<string | undefined>;
   canDevelopProject: () => boolean;
@@ -75,12 +69,6 @@ export function createKabiroStudioState(dependencies: {
     selectedProjectID();
     return undefined;
   });
-  const [hasPendingPrompt, setHasPendingPrompt] = createSignal(() => {
-    selectedProjectID();
-    return false;
-  });
-  let promptHandler: ((prompt: StudioQueuedPromptState) => boolean) | undefined;
-  let pendingPrompt: { projectID: string; prompt: StudioQueuedPromptState } | undefined;
 
   const workspaceQuery = createLiveQuery<string | undefined, string>({
     scope: () => {
@@ -103,31 +91,6 @@ export function createKabiroStudioState(dependencies: {
     activeStudioFocus,
     setActiveStudioFocus,
     studioWorkspaceID: workspaceQuery.data,
-    hasPendingPrompt,
-    enqueuePrompt(prompt: StudioQueuedPromptState) {
-      const projectID = untrack(selectedProjectID);
-      if (!projectID) return;
-      if (promptHandler?.(prompt)) {
-        pendingPrompt = undefined;
-        return void setHasPendingPrompt(false);
-      }
-      pendingPrompt = { projectID, prompt };
-      setHasPendingPrompt(true);
-    },
-    registerPromptHandler(handler: (prompt: StudioQueuedPromptState) => boolean) {
-      promptHandler = handler;
-      if (
-        pendingPrompt &&
-        pendingPrompt.projectID === untrack(selectedProjectID) &&
-        handler(pendingPrompt.prompt)
-      ) {
-        pendingPrompt = undefined;
-        setHasPendingPrompt(false);
-      }
-      return () => {
-        if (promptHandler === handler) promptHandler = undefined;
-      };
-    },
     wakePersonalWorkspace: () => void workspaceQuery.reload(),
   };
 }
@@ -248,7 +211,7 @@ function createDesktopDerived(input: {
         Boolean(dest && "projectID" in dest && dest.projectID)
       );
     },
-    hasBackgroundStudioWork: () => Boolean(studio.hasPendingPrompt() || studio.activeStudioFocus()),
+    hasBackgroundStudioWork: () => Boolean(studio.activeStudioFocus()),
     agentsInitialTarget,
     systemInitialTab,
     openAgentsSpace(
@@ -301,24 +264,11 @@ function createDesktopDerived(input: {
     }) {
       if (!signals.selectedProjectID()) return;
       const trimmed = req.message?.trim();
+      await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: !req.background });
       studio.setActiveStudioFocus(req.focus);
-      if (permissions.canDevelopProject()) {
-        await spaceActions.selectChatTarget(
-          { kind: "coding", space: req.focus.studio === "agents" ? "agents" : "system" },
-          { openDock: !req.background },
-        );
-        if (req.autoSend && trimmed)
-          return studio.enqueuePrompt({
-            text: trimmed,
-            mode: req.mode ?? "build",
-            focus: req.focus,
-          });
-      } else {
-        await spaceActions.selectChatTarget({ kind: "orchestrator" }, { openDock: true });
-        if (req.autoSend && trimmed && input.modelRelayConfigured()) {
-          await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, req.focus);
-          return void studio.setActiveStudioFocus(undefined);
-        }
+      if (req.autoSend && trimmed && input.modelRelayConfigured()) {
+        await conversationCommands.sendProjectMessage(trimmed, undefined, undefined, req.focus);
+        return void studio.setActiveStudioFocus(undefined);
       }
       composerRequests.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
     },

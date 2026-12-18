@@ -28,8 +28,6 @@ export type SystemStudioWorkspaceProps = {
   initialTab?: SystemStudioTab | undefined;
   active?: boolean | undefined;
   orchestratorOpen?: boolean | undefined;
-  codingChatOpen?: boolean | undefined;
-  personalWorkspaceID?: string | undefined;
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
   onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
@@ -158,8 +156,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             sharedTopology={topology()}
             sharedLoading={loading()}
             orchestratorOpen={props.orchestratorOpen}
-            codingChatOpen={props.codingChatOpen}
-            personalWorkspaceID={props.personalWorkspaceID}
             onFocusForOrchestrator={props.onFocusForOrchestrator}
             onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
             onRefresh={() => refresh()}

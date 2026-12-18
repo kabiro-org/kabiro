@@ -62,7 +62,7 @@ const makeFormInfo = (overrides: Partial<FormInfo> = {}): FormInfo => ({
 const makeSessionRow = (overrides: Record<string, unknown> = {}) => ({
   id: ROW_ID,
   workspaceId: WORKSPACE_ID,
-  space: "agents" as const,
+  space: "ide" as const,
   title: "Build support agent",
   runtimeAttemptId: ATTEMPT_ID,
   opencodeSessionId: OC_SESSION_ID,
@@ -178,7 +178,7 @@ describe("personal coding sessions, forms & stream", () => {
       } as unknown as OpenCodeClient;
       await ensureOpenCodeSession(client, {
         sessionID: OC_SESSION_ID,
-        title: "Kabiro agents",
+        title: "Kabiro ide",
         location: { directory: "/workspace/project" },
         modelID: "kabiro-coding-model",
         mode,
@@ -326,6 +326,9 @@ describe("personal coding controller, forms, steer & ship", () => {
     [personalCodingFormCancelInput, { formID: "f1", message: "x".repeat(401) }, false],
     [personalCodingPromptInput, { text: "Switch", delivery: "steer" }, true],
     [personalCodingPromptInput, { text: "Switch", delivery: "interrupt" }, false],
+    [personalCodingPromptInput, { text: "Edit", space: "ide" }, true],
+    [personalCodingPromptInput, { text: "Edit", space: "system" }, false],
+    [personalCodingPromptInput, { text: "Edit", space: "agents" }, false],
   ] as const)("schema validation %#", (schema, payload, valid) => {
     expect(schema.safeParse(payload).success).toBe(valid);
   });
@@ -364,7 +367,7 @@ describe("personal coding controller, forms, steer & ship", () => {
       },
     });
     const view = await pc.replyForm(USER_ID, WORKSPACE_ID, {
-      space: "agents",
+      space: "ide",
       sessionId: OC_SESSION_ID,
       formID: "form_live",
       answer: { storage: "postgres" },
@@ -374,7 +377,7 @@ describe("personal coding controller, forms, steer & ship", () => {
     expect(view.pendingForm).toBeNull();
 
     await pc.cancelForm(USER_ID, WORKSPACE_ID, {
-      space: "agents",
+      space: "ide",
       formID: "form_live",
       message: "Skip",
     });
@@ -444,7 +447,7 @@ describe("personal coding controller, forms, steer & ship", () => {
         },
       });
       await pc.prompt(USER_ID, WORKSPACE_ID, {
-        space: "agents",
+        space: "ide",
         text: "Update",
         mode: "build",
         ...(delivery ? { delivery } : {}),
@@ -472,7 +475,7 @@ describe("personal coding controller, forms, steer & ship", () => {
   test.each([
     [
       "main",
-      "system",
+      "ide",
       [{ path: "src/index.ts", status: "M" }],
       [{ sha: "a".repeat(40), message: "init" }],
       1,

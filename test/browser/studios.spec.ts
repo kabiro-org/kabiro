@@ -99,9 +99,7 @@ test("Agents Studio responds to G,A keyboard chord and stays clean on 390px mobi
   await expectNoHorizontalOverflow(page, undefined, 2);
 });
 
-test("Agents Studio Version Comparison Traces ingest OTLP spans with PII redaction", async ({
-  page,
-}) => {
+test("Agents Studio Traces ingest OTLP spans with PII redaction", async ({ page }) => {
   const { projectId: projectID } = await session.addProject({
     name: "Traces Studio Project",
     slugPrefix: "traces-studio",
@@ -128,13 +126,12 @@ test("Agents Studio Version Comparison Traces ingest OTLP spans with PII redacti
   expect(savedHook.url).toBeTruthy();
   await postOtlpTraces(page, savedHook.url ?? "");
 
-  // 2. Open Tests & Traces -> verify Version comparison and PII redaction
+  // 2. Open Tests & Traces -> verify trace details, version tag, score, and PII redaction
   await page.goto(`/projects/${projectID}/agents`, { waitUntil: "domcontentloaded" });
   const studioNav = page.getByRole("navigation", { name: "Agents" });
   await studioNav.getByRole("button", { name: /Tests & Traces/ }).click();
   await page.getByRole("button", { name: /^Traces \(2\)/ }).click();
-  await expect(page.getByText("Version comparison")).toBeVisible();
-  await expect(page.getByRole("button", { name: /prompt-v2.*Avg\. tokens 217/ })).toBeVisible();
+  await expect(page.getByText("prompt-v2").first()).toBeVisible();
   await expect(page.getByText("Rating 96%")).toBeVisible();
   await expect(page.getByText(/\[redacted-email\]/)).toBeVisible();
 });

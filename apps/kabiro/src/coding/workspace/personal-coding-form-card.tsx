@@ -417,7 +417,6 @@ const diffLineClass = (line: string) =>
 
 export function PersonalCodingChangeReceipt(props: {
   dirtyFiles: readonly PersonalCodingDirtyFile[];
-  inlineDiff?: boolean | undefined;
   canUndoLast: boolean;
   diffOpen: boolean;
   activeDiff: { path: string; diff: string } | null;
@@ -430,7 +429,6 @@ export function PersonalCodingChangeReceipt(props: {
   onOpenFileDiff: (path: string) => void;
   onShipToReview: () => void;
 }) {
-  const showInlineDiff = () => props.inlineDiff !== false;
   const countLabel = () =>
     formatPlural(props.dirtyFiles.length, {
       one: "common.attachmentFileOne",
@@ -442,24 +440,17 @@ export function PersonalCodingChangeReceipt(props: {
       <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
         <button
           type="button"
-          disabled={!showInlineDiff()}
-          class={`inline-flex items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink ${
-            showInlineDiff()
-              ? "cursor-pointer hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
-              : "cursor-default"
-          }`}
-          aria-expanded={showInlineDiff() ? (props.diffOpen ? "true" : "false") : undefined}
-          onClick={() => showInlineDiff() && props.onToggleDiff()}
+          class="inline-flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-xs font-medium text-ink hover:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus"
+          aria-expanded={props.diffOpen ? "true" : "false"}
+          onClick={() => props.onToggleDiff()}
         >
           <span class="size-1.5 flex-none rounded-full bg-success" aria-hidden="true" />
           <span>{countLabel()}</span>
         </button>
         <div class="flex items-center gap-2">
-          <Show when={showInlineDiff()}>
-            <button type="button" class={LINK_BTN} onClick={props.onToggleDiff}>
-              {t("common.chatDiff")}
-            </button>
-          </Show>
+          <button type="button" class={LINK_BTN} onClick={props.onToggleDiff}>
+            {t("common.chatDiff")}
+          </button>
           <Show when={props.canUndoLast}>
             <button
               type="button"
@@ -480,7 +471,7 @@ export function PersonalCodingChangeReceipt(props: {
           </button>
         </div>
       </div>
-      <Show when={showInlineDiff() && props.diffOpen}>
+      <Show when={props.diffOpen}>
         <div class="grid max-h-56 gap-1 overflow-y-auto border-t border-line-subtle bg-window/65 p-2">
           <div class="flex items-center justify-end px-1 pb-0.5">
             <button

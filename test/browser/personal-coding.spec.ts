@@ -46,7 +46,7 @@ const msg = (
 ): PersonalCodingMessage => ({ id, role, text, tools });
 const sessionItem = (id: string, title: string) => ({
   id,
-  space: "system" as const,
+  space: "ide" as const,
   title,
   state: "idle" as const,
   updatedAt: new Date().toISOString(),
@@ -64,9 +64,13 @@ const mockReadyStart = (
     },
     workspaces,
   });
-async function openSystemPanel(page: Page, projectID: string) {
-  await page.goto(`/projects/${projectID}/system`, { waitUntil: "domcontentloaded" });
-  await expect(page.getByRole("navigation", { name: "System studio navigation" })).toBeVisible();
+async function openIdeCodingPanel(page: Page, projectID: string) {
+  await page.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
+  const ideBtn = page
+    .locator("nav.top-dock-center")
+    .getByRole("button", { name: "IDE", exact: true });
+  await expect(ideBtn).toBeEnabled();
+  await ideBtn.click();
   await page.evaluate(() => {
     const p = window as ProbeWin;
     p.__codingIntervalCount = 0;
@@ -76,7 +80,7 @@ async function openSystemPanel(page: Page, projectID: string) {
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
   const panel = page.locator(".agent-panel");
-  await panel.getByRole("button", { name: /Open System/ }).click();
+  await panel.getByRole("button", { name: /Open IDE/ }).click();
   return panel;
 }
 const mockIDEHtml = (parentOrigin: string) =>
@@ -102,7 +106,7 @@ async function mountCodingStore(
 ) {
   let view: PersonalCodingView = {
     workspaceID,
-    space: "system",
+    space: "ide",
     sessionId: null,
     sessionTitle: "",
     sessions: [],
@@ -260,7 +264,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
       },
     },
   );
-  const panel = await openSystemPanel(page, projectID);
+  const panel = await openIdeCodingPanel(page, projectID);
   const btn = (name: string | RegExp, exact = typeof name === "string") =>
     panel.getByRole("button", { name, exact });
   const text = (value: string, exact = false) => panel.getByText(value, { exact });
@@ -276,7 +280,7 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await page.getByRole("menuitem", { name: /Plan/ }).click();
   await expect(modeTrigger).toHaveText("Plan");
   const composer = panel.locator('textarea[name="message"]');
-  await expect(composer).toHaveAttribute("placeholder", "Plan System changes…");
+  await expect(composer).toHaveAttribute("placeholder", "Plan IDE changes…");
   await expect(text("main", true)).toBeVisible();
   await expect(text("Plan · main")).toHaveCount(0);
   await composer.fill("Plan an alert rule for 5xx spikes");
@@ -285,12 +289,12 @@ test("Personal Coding panel supports hydrated sessions, Plan/Build toggle, inlin
   await btn(/^read Done/).click();
   await expect(text("Read infra/otel.ts")).toBeVisible();
   expect(store.prompts).toEqual([
-    { text: "Plan an alert rule for 5xx spikes", mode: "plan", space: "system" },
+    { text: "Plan an alert rule for 5xx spikes", mode: "plan", space: "ide" },
   ]);
   await modeTrigger.click();
   await page.getByRole("menuitem", { name: /Build/ }).click();
   await expect(modeTrigger).toHaveText("Build");
-  await expect(composer).toHaveAttribute("placeholder", "Edit System live…");
+  await expect(composer).toHaveAttribute("placeholder", "Edit IDE live…");
   await expect(text("main", true)).toBeVisible();
   await expect(text("2 files", true)).toBeVisible();
   await btn("Diff").click();
@@ -372,7 +376,7 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
       }),
     },
   );
-  const panel = await openSystemPanel(page, projectID);
+  const panel = await openIdeCodingPanel(page, projectID);
   await firstStartObserved.promise;
   firstStartGate.resolve();
   const retryButtons = panel.getByRole("button", { name: /retry/i });
@@ -389,7 +393,7 @@ test("Personal Coding silently auto-wakes and self-heals after a transient start
   await panel.locator('textarea[name="message"]').fill(promptText);
   await panel.getByRole("button", { name: "Send", exact: true }).click();
   await expect(panel.getByText(replyText)).toBeVisible();
-  expect(store.prompts).toEqual([{ text: promptText, mode: "build", space: "system" }]);
+  expect(store.prompts).toEqual([{ text: promptText, mode: "build", space: "ide" }]);
   expect(store.calls()).toBeGreaterThanOrEqual(2);
   expect(await page.evaluate(() => (window as ProbeWin).__codingIntervalCount ?? -1)).toBe(0);
   expect(errors).toEqual([]);

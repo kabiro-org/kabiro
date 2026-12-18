@@ -1,5 +1,4 @@
-import { createMemo, createSignal, createStore, onCleanup, untrack } from "solid-js";
-import type { StudioFocus } from "#domain/conversation";
+import { createMemo, createSignal, createStore, untrack } from "solid-js";
 import type { PersonalCodingSpace, PersonalCodingView } from "../../coding/workspace/contracts";
 import {
   diffPersonalCodingFile,
@@ -21,7 +20,6 @@ type QueuedCodingItem = {
   readonly id: string;
   readonly text: string;
   readonly mode: CodingComposerMode;
-  readonly focus?: StudioFocus | undefined;
   readonly delivery?: "steer" | "queue" | undefined;
 };
 
@@ -181,7 +179,6 @@ export function createPersonalCodingController(
                 text: item.text,
                 mode: item.mode,
                 ...sessionOpts(s),
-                ...(item.focus ? { studioFocus: item.focus } : {}),
                 ...(item.delivery ? { delivery: item.delivery } : {}),
               },
             ],
@@ -231,14 +228,6 @@ export function createPersonalCodingController(
     promptQueue.enqueue({ ...item, id: crypto.randomUUID() });
     return Promise.resolve(true);
   };
-  onCleanup(
-    studio.registerPromptHandler((incoming) => {
-      if (!untrack(activeSpace)) return false;
-      setMode(incoming.mode);
-      void dispatch(incoming);
-      return true;
-    }),
-  );
 
   return {
     space,
@@ -347,8 +336,7 @@ export function createPersonalCodingController(
       if (!text) return;
       setDraft("");
       setTextareaValue(textareaElement(), "");
-      const focus = studio.activeStudioFocus();
-      await dispatch({ text, mode: mode(), ...(focus ? { focus } : {}) }, true, forceQueue);
+      await dispatch({ text, mode: mode() }, true, forceQueue);
     },
   };
 }

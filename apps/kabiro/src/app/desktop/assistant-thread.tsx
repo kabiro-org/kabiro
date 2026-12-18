@@ -14,7 +14,6 @@ import {
 } from "../../agents/conversations/conversation-message-parts";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { Ticket } from "../../coding/change/contracts";
-import type { PersonalCodingSpace } from "../../coding/workspace/contracts";
 import { PersonalCodingFormCard } from "../../coding/workspace/personal-coding-form-card";
 import { repositoryLink } from "../../planning/knowledge/source-link";
 import { ticketReference } from "../../planning/projects/contracts";
@@ -52,11 +51,6 @@ import {
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
 import { writeDockDragPayload } from "./top-dock";
 
-const CODING_EMPTY_KEYS: Record<PersonalCodingSpace, readonly [TranslationKey, TranslationKey]> = {
-  system: ["desktop.codingEmptySystemTitle", "desktop.codingEmptySystemBody"],
-  agents: ["desktop.codingEmptyAgentsTitle", "desktop.codingEmptyAgentsBody"],
-  ide: ["desktop.codingEmptyIdeTitle", "desktop.codingEmptyIdeBody"],
-};
 const TICKET_REF_RE = /\bTCK-([A-Z0-9]{4,10})\b/gi;
 const ticketProposalSchema = z.object({
   title: z.string().max(200),
@@ -363,9 +357,9 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
         when={messages().length > 0 || wakingWithQueue() || Boolean(pendingForm())}
         fallback={
           <ChatEmptyState
-            icon={props.c.space()}
-            title={t(CODING_EMPTY_KEYS[props.c.space()][0])}
-            body={t(CODING_EMPTY_KEYS[props.c.space()][1])}
+            icon="ide"
+            title={t("desktop.codingEmptyIdeTitle")}
+            body={t("desktop.codingEmptyIdeBody")}
           />
         }
       >
@@ -401,7 +395,6 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
                   grouped={entry().grouped}
                   groupedAssistantMargin="mt-1"
                   timestamp={entry().message.createdAt}
-                  focus={entry().message.studioFocus}
                 />
               )}
             </Show>

@@ -6,7 +6,6 @@ import {
   type SystemComponentCatalogItem,
   type SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
-import { AgentSessionAction } from "../../agents/studio/agent-session-action";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
@@ -49,8 +48,6 @@ export type SystemCanvasWorkspaceProps = {
   sharedTopology: SystemTopologySnapshot | null;
   sharedLoading?: boolean | undefined;
   orchestratorOpen?: boolean | undefined;
-  codingChatOpen?: boolean | undefined;
-  personalWorkspaceID?: string | undefined;
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
   onRefresh: () => Promise<void> | void;
@@ -72,7 +69,6 @@ function SystemCanvasToolbar(props: {
   onGenerateGitOps: () => void;
   loading: boolean;
   onRefresh: () => void;
-  sessionAction?: JSX.Element | undefined;
 }) {
   const envOptions = () => [
     { value: "all", label: t("desktop.systemEnvAll") },
@@ -210,8 +206,6 @@ function SystemCanvasToolbar(props: {
               </MenuItem>
             </MenuContent>
           </Menu>
-
-          {props.sessionAction}
         </>
       }
       windowControls={
@@ -263,29 +257,6 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         onGenerateGitOps={openGitOpsHandoff}
         loading={s.loading()}
         onRefresh={() => void s.refreshData()}
-        sessionAction={
-          <Show when={props.personalWorkspaceID}>
-            <AgentSessionAction
-              projectID={props.projectID}
-              space="system"
-              active={props.active}
-              chatOpen={props.codingChatOpen}
-              personalWorkspaceID={props.personalWorkspaceID}
-              agentName={props.projectName}
-              onViewOrchestrator={() =>
-                s.openSystemChat({
-                  focus: {
-                    studio: "system",
-                    kind: "topology",
-                    id: "system-topology",
-                    label: props.projectName,
-                  },
-                })
-              }
-              onOpenTicket={props.onOpenTicket}
-            />
-          </Show>
-        }
       />
 
       <div

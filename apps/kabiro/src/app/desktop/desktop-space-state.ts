@@ -30,7 +30,7 @@ export type DesktopSpaceKind =
 export type ChatTarget =
   | { readonly kind: "orchestrator" }
   | { readonly kind: "ticket"; readonly ticketID: string }
-  | { readonly kind: "coding"; readonly space: "ide" | "system" | "agents" };
+  | { readonly kind: "coding"; readonly space: "ide" };
 export type SplitPaneSlot = "board" | "document" | "ide" | "preview" | "chat";
 export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
 export type SplitDropSide = "left" | "right";
@@ -114,8 +114,7 @@ export const desktopSpaceLabel = (
       ? options?.draftTitle?.trim() || t("common.newTicket")
       : t(STATIC_SPACE_LABELS[space as keyof typeof STATIC_SPACE_LABELS]);
 
-export const spaceLabelFor = (space: "ide" | "system" | "agents"): string =>
-  t(space === "system" ? "common.system" : space === "agents" ? "desktop.agents" : "desktop.ide");
+export const spaceLabelFor = (_space: "ide"): string => t("desktop.ide");
 
 const paneLabel = (slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: string): string =>
   slot === "board"

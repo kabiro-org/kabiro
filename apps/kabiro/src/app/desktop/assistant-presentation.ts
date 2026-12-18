@@ -358,18 +358,15 @@ export function resolveStageContext(desktop: DesktopContext) {
           : void spaceActions.selectChatTarget({ kind: "orchestrator" }),
     };
   }
-  const space =
-    view === "agents" || view === "system" || (view === "ide" && permissions.canDevelopProject())
-      ? view
-      : undefined;
-  if (!space || (target.kind === "coding" && target.space === space)) return undefined;
-  const label = spaceLabelFor(space);
+  if (view !== "ide" || !permissions.canDevelopProject()) return undefined;
+  if (target.kind === "coding" && target.space === "ide") return undefined;
+  const label = spaceLabelFor("ide");
   return {
-    key: `studio:${space}`,
+    key: "studio:ide",
     emphasis: label,
     subtitle: undefined,
     actionLabel: t("desktop.openSpaceThread", { space: label }),
-    onAction: () => void spaceActions.selectChatTarget({ kind: "coding", space }),
+    onAction: () => void spaceActions.selectChatTarget({ kind: "coding", space: "ide" }),
   };
 }
 

@@ -127,10 +127,9 @@ export function createDesktopSpaceActions(
     signals.setChatTarget(next);
     if (options?.openDock) windowState.dockChat({ openOnlyIfClosed: true });
     if (!projectID) return;
-    if (next.kind === "coding" && (next.space === "ide" || permissions.canDevelopProject()))
-      return focusChatComposer();
+    if (next.kind === "coding") return focusChatComposer();
     const ticketID = next.kind === "ticket" ? next.ticketID : undefined;
-    if (next.kind !== "coding") ensureThreadSelection(projectID, ticketID);
+    ensureThreadSelection(projectID, ticketID);
     await refreshConversationAndFocus(projectID, ticketID).catch(() => undefined);
   }
 

@@ -1,12 +1,12 @@
 import { createMemo, createStore, For, Show } from "solid-js";
 import type { AgentEvalView } from "#domain/project-agents";
-import { formatPlural, t } from "../../app/i18n/client";
+import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
-import { Input, Textarea } from "../../app/ui/input";
+import { Input } from "../../app/ui/input";
 import { markdownHTML } from "../../planning/editor/client";
 import { MARKDOWN_BODY_CLASS } from "../conversations/conversation-components";
-import { formatDuration, formatScorePct, parseEvalImportText } from "./agent-detail-helpers";
+import { formatDuration, formatScorePct } from "./agent-detail-helpers";
 import { useAgentDetailContext } from "./agent-detail-workbench-state";
 
 const EVAL_ACTION_BTN =
@@ -94,20 +94,16 @@ export function AgentStudioEvalsPane() {
     categoryFilter: "all",
     searchQuery: "",
     expandedEvalKey: null as string | null,
-    mode: "none" as "none" | "form" | "import",
+    showForm: false,
     category: "",
     name: "",
     prompt: "",
     expected: "",
-    importText: "",
-    importing: false,
-    importError: "",
   });
   const patchUi = (partial: Partial<typeof ui>) =>
     setUi((s) => {
       Object.assign(s, partial);
     });
-  let importFileInput: HTMLInputElement | undefined;
 
   const categories = createMemo(() =>
     [...new Set(evals().flatMap((e) => (e.category ? [e.category] : [])))].sort(),
@@ -123,9 +119,6 @@ export function AgentStudioEvalsPane() {
           (item.category ?? "").toLowerCase().includes(q)),
     );
   });
-  const parsedImport = createMemo(() =>
-    ui.importText.trim() ? parseEvalImportText(ui.importText.trim()) : null,
-  );
 
   async function submitNewEval(event: Event) {
     event.preventDefault();
@@ -133,38 +126,7 @@ export function AgentStudioEvalsPane() {
     if (!name || !prompt || !expected) return;
     const category = ui.category.trim() || undefined;
     if (await wb.upsertEval({ ...(category ? { category } : {}), name, prompt, expected }))
-      patchUi({ category: "", name: "", prompt: "", expected: "", mode: "none" });
-  }
-
-  async function handleImportFile(file: File | undefined) {
-    if (!file) return;
-    patchUi({ importError: "" });
-    try {
-      patchUi({ importText: await file.text() });
-    } catch {
-      patchUi({ importError: "Failed to read file." });
-    } finally {
-      if (importFileInput) importFileInput.value = "";
-    }
-  }
-
-  async function submitBatchImport(event: Event) {
-    event.preventDefault();
-    if (ui.importing) return;
-    const parsed = parseEvalImportText(ui.importText);
-    if (!parsed.ok) return patchUi({ importError: parsed.error });
-    patchUi({ importing: true, importError: "" });
-    try {
-      const outcome = await wb.importEvalBatch(parsed.cases);
-      if (outcome.failed > 0) {
-        const prefix = `${outcome.created}/${parsed.cases.length} imported`;
-        patchUi({ importError: outcome.error ? `${prefix}: ${outcome.error}` : `${prefix}.` });
-      } else {
-        patchUi({ importText: "", mode: "none" });
-      }
-    } finally {
-      patchUi({ importing: false });
-    }
+      patchUi({ category: "", name: "", prompt: "", expected: "", showForm: false });
   }
 
   const busy = () => wb.state.runningEvals || wb.state.runningRepoSuite;
@@ -387,110 +349,20 @@ export function AgentStudioEvalsPane() {
             </div>
           </Show>
 
-          <Show when={canEditEvals() && evals().length > 0 && ui.mode === "none"}>
+          <Show when={canEditEvals() && evals().length > 0 && !ui.showForm}>
             <div class="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 class={EVAL_ACTION_BTN}
-                onClick={() => patchUi({ mode: "form" })}
+                onClick={() => patchUi({ showForm: true })}
               >
                 <Icon name="plus" />
                 <span>{t("desktop.agentsEvalsNewToggle")}</span>
               </button>
-              <button
-                type="button"
-                class={EVAL_ACTION_BTN}
-                onClick={() => patchUi({ mode: "import", importError: "" })}
-              >
-                <Icon name="attachment" />
-                <span>{t("desktop.agentsEvalsImportToggle")}</span>
-              </button>
             </div>
           </Show>
 
-          <Show when={canEditEvals() && ui.mode === "import"}>
-            <form
-              class="grid gap-2 border-t border-line-subtle pt-3"
-              onSubmit={(e) => void submitBatchImport(e)}
-            >
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-ink">
-                  {t("desktop.agentsEvalsImportTitle")}
-                </span>
-                <div class="flex items-center gap-1.5">
-                  <input
-                    ref={importFileInput}
-                    type="file"
-                    accept=".csv,.json,text/csv,application/json"
-                    class="sr-only"
-                    onChange={(e) => void handleImportFile(e.currentTarget.files?.[0])}
-                  />
-                  <button
-                    type="button"
-                    class={EVAL_ACTION_BTN}
-                    disabled={ui.importing}
-                    onClick={() => importFileInput?.click()}
-                  >
-                    <Icon name="attachment" />
-                    <span>{t("desktop.agentsEvalsImportFile")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class={DISMISS_BTN}
-                    aria-label={t("common.close")}
-                    disabled={ui.importing}
-                    onClick={() => patchUi({ mode: "none" })}
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-              <Textarea
-                rows={5}
-                class="w-full resize-y rounded-sm border border-line-subtle bg-window p-2.5 font-mono text-xs leading-relaxed text-ink focus:border-line-accent focus:outline-none"
-                placeholder={t("desktop.agentsEvalsImportPlaceholder")}
-                value={ui.importText}
-                disabled={ui.importing}
-                onValueChange={(importText) => patchUi({ importText, importError: "" })}
-              />
-              <Show when={ui.importError}>
-                {(err) => (
-                  <p class="m-0 text-xs font-medium text-danger" role="alert">
-                    {err()}
-                  </p>
-                )}
-              </Show>
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-xs text-ink-muted">
-                  {(() => {
-                    const res = parsedImport();
-                    if (!res) return null;
-                    return res.ok ? (
-                      formatPlural(res.cases.length, {
-                        one: "desktop.agentsEvalsImportReadyOne",
-                        other: "desktop.agentsEvalsImportReadyOther",
-                      })
-                    ) : (
-                      <span class="text-danger">{res.error}</span>
-                    );
-                  })()}
-                </span>
-                <Button
-                  type="submit"
-                  class="primary-button h-7.5 px-3 text-xs"
-                  disabled={ui.importing || !parsedImport()?.ok}
-                >
-                  {t(ui.importing ? "common.saving" : "common.import")}
-                </Button>
-              </div>
-            </form>
-          </Show>
-
-          <Show
-            when={
-              canEditEvals() && ui.mode !== "import" && (ui.mode === "form" || evals().length === 0)
-            }
-          >
+          <Show when={canEditEvals() && (ui.showForm || evals().length === 0)}>
             <form
               class="grid gap-2 border-t border-line-subtle pt-3"
               onSubmit={(e) => void submitNewEval(e)}
@@ -499,25 +371,15 @@ export function AgentStudioEvalsPane() {
                 <span class="text-xs font-semibold text-ink">
                   {t("desktop.agentsEvalsAddTitle")}
                 </span>
-                <div class="flex items-center gap-1.5">
+                <Show when={evals().length > 0}>
                   <button
                     type="button"
-                    class={EVAL_ACTION_BTN}
-                    onClick={() => patchUi({ mode: "import", importError: "" })}
+                    class={DISMISS_BTN}
+                    onClick={() => patchUi({ showForm: false })}
                   >
-                    <Icon name="attachment" />
-                    <span>{t("desktop.agentsEvalsImportToggle")}</span>
+                    ×
                   </button>
-                  <Show when={evals().length > 0}>
-                    <button
-                      type="button"
-                      class={DISMISS_BTN}
-                      onClick={() => patchUi({ mode: "none" })}
-                    >
-                      ×
-                    </button>
-                  </Show>
-                </div>
+                </Show>
               </div>
               <div class="grid gap-2 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
                 <Input

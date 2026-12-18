@@ -25,8 +25,6 @@ type Database = ReturnType<typeof createDatabase>;
 type PersonalGit = ReturnType<typeof createPersonalGit>;
 
 const SPACE_LABEL: Record<PersonalCodingSpace, string> = {
-  system: "System Studio",
-  agents: "Agents Studio",
   ide: "Workspace",
 };
 

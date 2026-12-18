@@ -154,11 +154,6 @@ export function DocumentWindowPanels(props: {
     projectID: signals.selectedProjectID() ?? "",
     active: windowState.workspaceVisible() && windowState.workspaceView() === kind,
     orchestratorOpen: windowState.agentOpen(),
-    codingChatOpen:
-      windowState.agentOpen() &&
-      signals.chatTarget().kind === "coding" &&
-      (signals.chatTarget() as { space?: string }).space === kind,
-    personalWorkspaceID: derived.personalWorkspaceID(),
     windowChrome: props.studioWindowChrome,
     onOpenStudioOrchestrator: (input: Parameters<typeof derived.openStudioOrchestrator>[0]) =>
       void derived.openStudioOrchestrator(input),
@@ -512,6 +507,7 @@ export function DocumentWindowPanels(props: {
       >
         <PANELS.agents
           {...sharedStudioProps("agents")}
+          personalWorkspaceID={derived.personalWorkspaceID()}
           onBuildWithOrchestrator={(input) =>
             void derived.openStudioOrchestrator({
               focus: { studio: "agents", kind: "agent", id: input.title, label: input.title },
@@ -520,7 +516,6 @@ export function DocumentWindowPanels(props: {
             })
           }
           initialTarget={derived.agentsInitialTarget()}
-          onOpenTicket={(id) => workspaceActions.selectTicket(id)}
           onCreateTicketDraft={(input) =>
             createTicketFromWikiSelection(desktop, input.body, input.title)
           }

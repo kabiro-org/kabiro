@@ -6,10 +6,9 @@ import {
   type StudioAgentSummary,
   slugifyAgentName,
 } from "#domain/project-agents";
-import { formatPlural, formatTime, t } from "../../app/i18n/client";
+import { formatTime, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
-import { ChoiceSelect } from "../../app/ui/select";
 import { SettingsScopeTabs } from "../../app/ui/settings-controls";
 import { markdownHTML } from "../../planning/editor/client";
 import {
@@ -227,20 +226,6 @@ export function ActivityCatalogView(props: {
   );
 }
 
-const MetricCell = (props: {
-  label: string;
-  value: string | number;
-  valueClass?: string;
-  hideOnMobile?: boolean;
-}) => (
-  <div
-    class={`${props.hideOnMobile ? "hidden sm:flex" : "flex"} items-baseline justify-end gap-1.5 text-xs tabular-nums`}
-  >
-    <span class="text-[11px] text-ink-faint">{props.label}</span>
-    <span class={`font-mono ${props.valueClass ?? "font-medium text-ink"}`}>{props.value}</span>
-  </div>
-);
-
 function TraceStepWaterfall(props: {
   runDurationMs: number;
   steps: readonly ProjectAgentRunStep[];
@@ -334,7 +319,6 @@ export function TracesList(props: {
 }) {
   const [state, setState] = createStore({
     sourceFilter: "all" as "all" | "production" | "studio",
-    versionFilter: "all",
     promotedIds: {} as Record<string, boolean>,
     promotingId: null as string | null,
     promoteError: "",
@@ -346,66 +330,8 @@ export function TracesList(props: {
     });
 
   const prodCount = createMemo(() => props.runs.filter((r) => r.source === "production").length);
-  const availableVersions = createMemo(() =>
-    [...new Set(props.runs.flatMap((r) => (r.promptVersion ? [r.promptVersion] : [])))].sort(),
-  );
   const filteredRuns = createMemo(() =>
-    props.runs.filter(
-      (run) =>
-        matchesSourceFilter(run, state.sourceFilter) &&
-        (state.versionFilter === "all" || run.promptVersion === state.versionFilter),
-    ),
-  );
-  const versionSummaries = createMemo(() => {
-    const groups = new Map<
-      string,
-      {
-        count: number;
-        errors: number;
-        dur: number;
-        tok: number;
-        tokN: number;
-        sc: number;
-        scN: number;
-      }
-    >();
-    for (const run of props.runs) {
-      if (!matchesSourceFilter(run, state.sourceFilter) || !run.promptVersion) continue;
-      const g = groups.get(run.promptVersion) ?? {
-        count: 0,
-        errors: 0,
-        dur: 0,
-        tok: 0,
-        tokN: 0,
-        sc: 0,
-        scN: 0,
-      };
-      g.count += 1;
-      if (run.status === "error") g.errors += 1;
-      g.dur += run.durationMs;
-      const tokens = totalRunTokens(run.inputTokens, run.outputTokens);
-      if (tokens !== undefined) {
-        g.tok += tokens;
-        g.tokN += 1;
-      }
-      if (run.feedbackScore !== null) {
-        g.sc += run.feedbackScore;
-        g.scN += 1;
-      }
-      groups.set(run.promptVersion, g);
-    }
-    return [...groups.entries()].map(([version, g]) => ({
-      version,
-      count: g.count,
-      errorRatePct: Math.round((g.errors / g.count) * 100),
-      avgDurationMs: Math.round(g.dur / g.count),
-      avgTokens: g.tokN > 0 ? Math.round(g.tok / g.tokN) : null,
-      avgScorePct: g.scN > 0 ? Math.round((g.sc / g.scN) * 100) : null,
-    }));
-  });
-
-  const hasAnyVersionScore = createMemo(() =>
-    versionSummaries().some((r) => r.avgScorePct !== null),
+    props.runs.filter((run) => matchesSourceFilter(run, state.sourceFilter)),
   );
 
   const resolveEvalTargetSlug = (run: ProjectAgentRunView) =>
@@ -492,90 +418,7 @@ export function TracesList(props: {
             ]}
             onChange={(sourceFilter) => patch({ sourceFilter })}
           />
-          <Show when={availableVersions().length > 0}>
-            <ChoiceSelect
-              aria-label={t("desktop.agentsTracesVersionFilter")}
-              class="min-h-8 py-1 text-xs"
-              value={state.versionFilter}
-              options={[
-                { value: "all", label: t("desktop.agentsTracesAllVersions") },
-                ...availableVersions().map((v) => ({ value: v, label: v })),
-              ]}
-              onChange={(versionFilter) => patch({ versionFilter })}
-            />
-          </Show>
         </div>
-      </Show>
-
-      <Show when={versionSummaries().length > 0}>
-        <section class="grid gap-1.5">
-          <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 class="m-0 text-[11px] font-semibold tracking-[0.06em] text-ink-faint uppercase">
-              {t("desktop.agentsTracesCompareTitle")}
-            </h2>
-            <span class="text-[11px] text-ink-faint">{t("desktop.agentsTracesCompareHint")}</span>
-          </div>
-          <div class="divide-y divide-line-subtle border-y border-line-subtle">
-            <For each={versionSummaries()} keyed={(row) => row.version}>
-              {(row) => (
-                <button
-                  type="button"
-                  data-active={state.versionFilter === row().version ? "true" : "false"}
-                  data-has-score={hasAnyVersionScore() ? "true" : "false"}
-                  class={`grid w-full cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-0 bg-transparent px-2 py-2.5 text-left data-[active=true]:bg-accent/55 sm:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(84px,auto))] data-[has-score=true]:sm:grid-cols-[minmax(0,1.3fr)_repeat(4,minmax(84px,auto))] ${STUDIO_ROW_HOVER}`}
-                  onClick={() =>
-                    patch({
-                      versionFilter: state.versionFilter === row().version ? "all" : row().version,
-                    })
-                  }
-                >
-                  <div class="flex min-w-0 items-center gap-2.5">
-                    <span
-                      class={`size-1.5 flex-none rounded-full ${statusDotColor(row().errorRatePct === 0 ? "ok" : "error")}`}
-                    />
-                    <span class="truncate font-mono text-xs font-semibold text-ink">
-                      {row().version}
-                    </span>
-                    <span class="text-xs text-ink-faint">
-                      {formatPlural(row().count, {
-                        one: "desktop.agentsTracesRunsOne",
-                        other: "desktop.agentsTracesRunsOther",
-                      })}
-                    </span>
-                  </div>
-                  <MetricCell
-                    label={t("desktop.agentsTracesMetricSuccess")}
-                    value={`${100 - row().errorRatePct}%`}
-                    valueClass={`font-semibold ${
-                      row().errorRatePct === 0
-                        ? "text-[var(--color-success)]"
-                        : row().errorRatePct >= 40
-                          ? "text-[var(--color-danger)]"
-                          : "text-ink"
-                    }`}
-                  />
-                  <MetricCell
-                    hideOnMobile
-                    label={t("desktop.agentsTracesMetricLatency")}
-                    value={formatDuration(row().avgDurationMs)}
-                  />
-                  <MetricCell
-                    hideOnMobile
-                    label={t("desktop.agentsTracesMetricTokens")}
-                    value={row().avgTokens ?? "—"}
-                  />
-                  <Show when={hasAnyVersionScore()}>
-                    <MetricCell
-                      hideOnMobile
-                      label={t("desktop.agentsTracesMetricScore")}
-                      value={row().avgScorePct !== null ? `${row().avgScorePct}%` : "—"}
-                    />
-                  </Show>
-                </button>
-              )}
-            </For>
-          </div>
-        </section>
       </Show>
 
       <Show

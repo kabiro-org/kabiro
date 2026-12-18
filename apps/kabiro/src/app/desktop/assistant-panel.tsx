@@ -255,10 +255,7 @@ function ChatPanelHeader(props: {
     const cur = target();
     return cur.kind === "ticket"
       ? isTicketOnStage()
-      : cur.kind === "coding" &&
-          (cur.space === "ide"
-            ? windowState.hasPane("ide")
-            : windowState.hasPane("document") && windowState.workspaceView() === cur.space);
+      : cur.kind === "coding" && windowState.hasPane("ide");
   };
   const targetRef = (
     tgt: { kind: "ticket"; ticketID: string } | { kind: "coding"; space: PersonalCodingSpace },

@@ -1,13 +1,11 @@
 import { z } from "zod";
-import type { StudioFocus } from "#domain/conversation";
 
-export type PersonalCodingSpace = "ide" | "system" | "agents";
+export type PersonalCodingSpace = "ide";
 
 export type PersonalCodingMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
-  studioFocus?: StudioFocus | undefined;
   tools: Array<{ name: string; status: string; title?: string; filePath?: string }>;
   createdAt?: number;
 };

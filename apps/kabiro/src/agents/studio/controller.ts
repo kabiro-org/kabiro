@@ -11,7 +11,6 @@ import {
   type StudioEvalUpsert,
   type StudioScaffoldAgent,
   safeFileSlug,
-  studioEvalBatchUpsertInput,
   studioEvalUpsertInput,
   studioKnowledgeUploadInput,
   studioSaveInstructionsInput,
@@ -515,23 +514,6 @@ export function createProjectAgentsController(dependencies: ProjectAgentsControl
         (name) => `Update eval "${entry.name}" for ${name}`,
       );
       return { ...outcome, evalKey };
-    },
-
-    async upsertEvalBatch(
-      userID: string,
-      projectID: string,
-      agentSlug: string,
-      raw: readonly StudioEvalUpsert[],
-    ): Promise<ContentWriteOutcome & { count: number }> {
-      const entries = studioEvalBatchUpsertInput.parse(raw);
-      const { outcome } = await mutateAgentEvals(
-        userID,
-        projectID,
-        agentSlug,
-        { kind: "upsertBatch", entries },
-        (name) => `Import ${entries.length} eval cases for ${name}`,
-      );
-      return { ...outcome, count: entries.length };
     },
 
     async deleteEval(

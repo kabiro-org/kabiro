@@ -16,7 +16,6 @@ import type {
   PersonalCodingView,
 } from "./contracts";
 import {
-  buildFocusPrefix,
   createPersonalCodingStream,
   deriveSessionTitle,
   ensureOpenCodeSession,
@@ -91,7 +90,7 @@ type PersonalCodingDeps = Partial<{
 const mapSessionSummaries = (
   rows: ReadonlyArray<{
     id: string;
-    space: PersonalCodingSpace;
+    space: string;
     title: string;
     state: PersonalCodingSessionSummary["state"];
     updatedAt: Date;
@@ -99,7 +98,7 @@ const mapSessionSummaries = (
 ): PersonalCodingSessionSummary[] =>
   rows.map((s) => ({
     id: s.id,
-    space: s.space,
+    space: "ide",
     title: s.title || "New session",
     state: s.state,
     updatedAt: s.updatedAt.toISOString(),
@@ -453,7 +452,7 @@ export function createPersonalCoding(
       const sessionID = existing?.opencodeSessionId ?? newSessionID();
       const promptID = newPromptID();
       const client = clientFor(target.attemptID);
-      const promptText = `${buildFocusPrefix(input.studioFocus)}${input.text}`;
+      const promptText = input.text;
 
       if (existing?.state === "working" && input.delivery === "steer") {
         await sendOpenCodePrompt(client, sessionID, promptID, promptText, "steer").catch(
@@ -476,7 +475,7 @@ export function createPersonalCoding(
         mode: input.mode,
       });
 
-      const title = existing?.title || deriveSessionTitle(input.text, input.studioFocus);
+      const title = existing?.title || deriveSessionTitle(input.text);
       const nowMS = Date.now();
       const nextCached = [
         ...prevCached,
@@ -484,7 +483,6 @@ export function createPersonalCoding(
           id: promptID,
           role: "user" as const,
           text: input.text,
-          ...(input.studioFocus ? { studioFocus: input.studioFocus } : {}),
           tools: [],
           createdAt: nowMS,
         },
@@ -724,7 +722,7 @@ export function createPersonalCoding(
         userID,
         workspaceID,
         projectID: target.projectID,
-        space: input.space ?? "system",
+        space: input.space ?? "ide",
         requestedTitle: input.title,
       });
     },

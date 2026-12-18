@@ -203,8 +203,6 @@ export const studioEvalUpsertInput = z.strictObject({
 });
 export type StudioEvalUpsert = z.input<typeof studioEvalUpsertInput>;
 
-export const studioEvalBatchUpsertInput = z.array(studioEvalUpsertInput).min(1).max(100);
-
 export const studioScaffoldAgentInput = z.strictObject({
   name: trimmed(120),
   description: trimmedOpt(500).default(""),

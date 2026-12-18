@@ -15,7 +15,6 @@ import {
   saveProjectAgentInstructions,
   uploadProjectAgentKnowledge,
   upsertProjectAgentEval,
-  upsertProjectAgentEvalBatch,
 } from "../../platform/server-functions/agents";
 import {
   buildChatThreads,
@@ -315,24 +314,6 @@ export function useAgentWorkbench(props: AgentStudioDetailProps) {
         await runProjectAgentRepoEvalSuite({ data: [props.projectID, props.agent.slug] });
         return undefined;
       }, "runningRepoSuite"),
-    async importEvalBatch(
-      cases: readonly StudioEvalUpsert[],
-    ): Promise<{ created: number; failed: number; error?: string }> {
-      patchInstr({ error: "" });
-      if (cases.length === 0) return { created: 0, failed: 0 };
-      try {
-        const outcome = await upsertProjectAgentEvalBatch({
-          data: [props.projectID, props.agent.slug, [...cases]],
-        });
-        patchInstr({ lastOutcome: outcome });
-        await props.onChanged();
-        return { created: outcome.count, failed: 0 };
-      } catch (cause) {
-        const message = errorText(cause);
-        patchInstr({ error: message });
-        return { created: 0, failed: cases.length, error: message };
-      }
-    },
   };
 }
 

@@ -205,13 +205,6 @@ test("repo-first Agents Studio discovers manifest agents, enforces roles, and pa
     expect(mem.files.has("agents/billing-bot/instructions.md")).toBe(true);
     expect(mem.files.get(".kabiro/agents.json")).toContain('"billing-bot"');
 
-    const batchOutcome = await controller.upsertEvalBatch(contributorId, projectId, "support", [
-      { name: "Batch One", prompt: "Q1", expected: "A1" },
-      { name: "Batch Two", prompt: "Q2", expected: "A2" },
-    ]);
-    expect(batchOutcome.count).toBe(2);
-    expect(JSON.parse(mem.files.get("apps/api/agents/support/evals.json") ?? "[]")).toHaveLength(3);
-
     const contribVoice = await controller.resolveVoiceTarget(contributorId, projectId, "support");
     expect(contribVoice).toMatchObject({ ok: false, status: 403 });
 

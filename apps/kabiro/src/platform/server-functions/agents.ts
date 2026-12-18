@@ -15,7 +15,6 @@ import {
 } from "#domain/models";
 import {
   studioAgentSlugInput,
-  studioEvalBatchUpsertInput,
   studioEvalUpsertInput,
   studioKnowledgeUploadInput,
   studioSaveInstructionsInput,
@@ -274,13 +273,6 @@ export const upsertProjectAgentEval = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(slugAnd(studioEvalUpsertInput))
   .handler(withActor((kabiro, actor, args) => kabiro.projectAgents.upsertEval(actor, ...args)));
-
-export const upsertProjectAgentEvalBatch = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(slugAnd(studioEvalBatchUpsertInput))
-  .handler(
-    withActor((kabiro, actor, args) => kabiro.projectAgents.upsertEvalBatch(actor, ...args)),
-  );
 
 export const deleteProjectAgentEval = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])

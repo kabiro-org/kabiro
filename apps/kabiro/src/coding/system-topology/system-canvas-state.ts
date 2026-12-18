@@ -291,12 +291,7 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
     },
     handleAddComponent(entry: SystemComponentCatalogItem) {
       setSelectedNodeId(null);
-      const handoff = buildAddComponentHandoff(entry);
-      if (props.personalWorkspaceID && props.onOpenStudioOrchestrator) {
-        openSystemChat({ ...handoff, autoSend: true });
-        return;
-      }
-      openSystemChat(handoff);
+      openSystemChat(buildAddComponentHandoff(entry));
     },
   };
 }

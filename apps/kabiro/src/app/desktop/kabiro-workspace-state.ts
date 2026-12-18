@@ -154,11 +154,7 @@ export function createKabiroWorkspaceSignals(
     clarificationOrigins: new Map<string, string | undefined>(),
     assistantTicketID: () =>
       state.chatTarget.kind === "ticket" ? state.chatTarget.ticketID : undefined,
-    assistantSpace: (): NonTicketConversationSpace =>
-      state.chatTarget.kind === "coding" &&
-      (state.chatTarget.space === "system" || state.chatTarget.space === "agents")
-        ? state.chatTarget.space
-        : "project",
+    assistantSpace: (): NonTicketConversationSpace => "project",
     ideNavigation: () => state.ideNavigation,
     setIDENavigation: write("ideNavigation"),
     pendingInterviewAnswer: () => state.pendingInterviewAnswer,

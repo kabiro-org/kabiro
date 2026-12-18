@@ -36,9 +36,7 @@ export interface AgentsWorkspaceProps {
   active?: boolean | undefined;
   initialTarget?: AgentsStudioTarget | undefined;
   orchestratorOpen?: boolean | undefined;
-  codingChatOpen?: boolean | undefined;
   personalWorkspaceID?: string | undefined;
-  onOpenTicket?: ((ticketID: string) => void) | undefined;
   onCreateTicketDraft?: ((input: { title: string; body: string }) => void) | undefined;
   onBuildWithOrchestrator: (input: { title: string; prompt: string }) => void;
   onOpenStudioOrchestrator?:
@@ -392,9 +390,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                             canContribute={snap().canContribute}
                             replayPrompt={ui.replayPrompt}
                             orchestratorOpen={props.orchestratorOpen}
-                            codingChatOpen={props.codingChatOpen}
-                            personalWorkspaceID={props.personalWorkspaceID}
-                            onOpenTicket={props.onOpenTicket}
                             onCreateTicketDraft={props.onCreateTicketDraft}
                             windowChrome={props.windowChrome}
                             onBack={() =>
@@ -408,17 +403,6 @@ export function AgentsWorkspace(props: AgentsWorkspaceProps) {
                                 autoSend: input.autoSend ?? false,
                                 mode: input.mode,
                               })
-                            }
-                            onViewOrchestrator={() =>
-                              openOrchestrator(
-                                {
-                                  studio: "agents",
-                                  kind: "agent",
-                                  id: agent().slug,
-                                  label: agent().name,
-                                },
-                                { title: agent().name, autoSend: false },
-                              )
                             }
                             onOpenWorkflow={openWorkflowById}
                             onOpenSystem={props.onOpenSystem}

@@ -36,7 +36,6 @@ import {
   useAgentWorkbench,
 } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
-import { AgentSessionAction } from "./agent-session-action";
 import { AgentStudioChatPane } from "./agent-studio-chat-pane";
 import { AgentStudioEvalsPane } from "./agent-studio-evals-pane";
 import { TracesList } from "./studio-activity-view";
@@ -65,9 +64,6 @@ export interface AgentStudioDetailProps {
   canContribute: boolean;
   replayPrompt?: { id: string; text: string } | undefined;
   orchestratorOpen?: boolean | undefined;
-  codingChatOpen?: boolean | undefined;
-  personalWorkspaceID?: string | undefined;
-  onOpenTicket?: ((ticketID: string) => void) | undefined;
   onCreateTicketDraft?: ((input: { title: string; body: string }) => void) | undefined;
   windowChrome?: StudioWindowChrome | undefined;
   onBack: () => void;
@@ -80,7 +76,6 @@ export interface AgentStudioDetailProps {
         mode?: "build" | "plan" | undefined;
       }) => void)
     | undefined;
-  onViewOrchestrator?: (() => void) | undefined;
   onOpenWorkflow?: ((workflowId: string) => void) | undefined;
   onOpenSystem?: (() => void) | undefined;
   onOpenSystemSignals?: (() => void) | undefined;
@@ -95,7 +90,6 @@ function AgentDetailHeader() {
   const ctx = useAgentDetailContext();
   const dp = ctx.detail;
   const evalCount = () => ctx.agentEvals().length;
-  const evalPassedCount = () => ctx.agentEvals().filter((e) => e.lastStatus === "pass").length;
 
   const tabs: ReadonlyArray<{ id: DetailTab; label: () => string; count?: () => number }> = [
     { id: "configure", label: () => t("desktop.agentsTabConfigure") },
@@ -238,64 +232,47 @@ function AgentDetailHeader() {
           </nav>
         }
         actions={
-          <>
-            <AgentSessionAction
-              projectID={dp.projectID}
-              active={dp.active}
-              chatOpen={dp.codingChatOpen}
-              personalWorkspaceID={dp.personalWorkspaceID}
-              agentName={dp.agent.name}
-              evalSummary={
-                evalCount() > 0 ? { passed: evalPassedCount(), total: evalCount() } : undefined
-              }
-              onViewOrchestrator={dp.onViewOrchestrator}
-              onOpenTicket={dp.onOpenTicket}
-            />
-            <Menu>
-              <MenuTrigger
-                type="button"
-                aria-label={t("desktop.agentsMoreActionsAria")}
-                class="inline-grid size-7 cursor-pointer place-items-center rounded-pill border border-transparent bg-transparent text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_svg]:size-3.5"
-              >
-                <Icon name="more" />
-              </MenuTrigger>
-              <MenuContent align="end" class="w-60" aria-label={t("desktop.agentsMoreActionsAria")}>
-                <Show when={dp.onOpenIDE}>
-                  <MenuItem
-                    value="open-ide"
-                    onSelect={() => dp.onOpenIDE?.({ path: dp.agent.path })}
-                  >
-                    <Icon name="ide" />
-                    <span>{t("desktop.agentsOpenAgentInIde")}</span>
-                  </MenuItem>
-                </Show>
-                <MenuItem
-                  value="continue-orchestrator"
-                  onSelect={() =>
-                    dp.onAskOrchestrator?.({
-                      focus: {
-                        studio: "agents",
-                        kind: "agent",
-                        id: dp.agent.slug,
-                        label: dp.agent.name,
-                      },
-                      mode: dp.canDevelop ? "build" : "plan",
-                      autoSend: false,
-                    })
-                  }
-                >
-                  <Icon name="agent" />
-                  <span>{t("desktop.agentsContinueWithOrchestrator")}</span>
+          <Menu>
+            <MenuTrigger
+              type="button"
+              aria-label={t("desktop.agentsMoreActionsAria")}
+              class="inline-grid size-7 cursor-pointer place-items-center rounded-pill border border-transparent bg-transparent text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink data-[open]:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] [&_svg]:size-3.5"
+            >
+              <Icon name="more" />
+            </MenuTrigger>
+            <MenuContent align="end" class="w-60" aria-label={t("desktop.agentsMoreActionsAria")}>
+              <Show when={dp.onOpenIDE}>
+                <MenuItem value="open-ide" onSelect={() => dp.onOpenIDE?.({ path: dp.agent.path })}>
+                  <Icon name="ide" />
+                  <span>{t("desktop.agentsOpenAgentInIde")}</span>
                 </MenuItem>
-                <Show when={dp.onOpenSystem}>
-                  <MenuItem value="open-system" onSelect={() => dp.onOpenSystem?.()}>
-                    <Icon name="system" />
-                    <span>{t("desktop.agentsOpenInSystem")}</span>
-                  </MenuItem>
-                </Show>
-              </MenuContent>
-            </Menu>
-          </>
+              </Show>
+              <MenuItem
+                value="continue-orchestrator"
+                onSelect={() =>
+                  dp.onAskOrchestrator?.({
+                    focus: {
+                      studio: "agents",
+                      kind: "agent",
+                      id: dp.agent.slug,
+                      label: dp.agent.name,
+                    },
+                    mode: dp.canDevelop ? "build" : "plan",
+                    autoSend: false,
+                  })
+                }
+              >
+                <Icon name="agent" />
+                <span>{t("desktop.agentsContinueWithOrchestrator")}</span>
+              </MenuItem>
+              <Show when={dp.onOpenSystem}>
+                <MenuItem value="open-system" onSelect={() => dp.onOpenSystem?.()}>
+                  <Icon name="system" />
+                  <span>{t("desktop.agentsOpenInSystem")}</span>
+                </MenuItem>
+              </Show>
+            </MenuContent>
+          </Menu>
         }
         windowControls={
           <WindowControlCluster

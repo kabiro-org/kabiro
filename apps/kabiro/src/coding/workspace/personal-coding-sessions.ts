@@ -4,7 +4,6 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import { workspaceCodingSession } from "#db/schema";
-import { type StudioFocus, studioFocusInput } from "#domain/conversation";
 import {
   type createOpenCodeClient,
   ensureNativeOpenCodeSession,
@@ -37,14 +36,13 @@ type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type ModelSettings = ReturnType<typeof createModelSettingsController>;
 type PersonalGit = ReturnType<typeof createPersonalGit>;
 
-const personalCodingSpaceInput = z.enum(["ide", "system", "agents"]);
+const personalCodingSpaceInput = z.literal("ide");
 
 export const personalCodingPromptInput = z.strictObject({
   text: z.string().trim().min(1).max(32_000),
   mode: z.enum(["build", "plan"]).default("build"),
   space: personalCodingSpaceInput.optional(),
   sessionId: z.uuid().optional(),
-  studioFocus: studioFocusInput.optional(),
   delivery: z.enum(["steer", "queue"]).optional(),
 });
 export const personalCodingViewInput = z.strictObject({
@@ -168,14 +166,7 @@ export const notifyPersonalCoding = (
     audience: userId,
   });
 
-function projectMessages(
-  raw: ReadonlyArray<RawOpenCodeMessage>,
-  previousCached?: readonly PersonalCodingMessage[],
-): PersonalCodingMessage[] {
-  const focusByUserText = new Map<string, StudioFocus>();
-  for (const prev of previousCached ?? [])
-    if (prev.role === "user" && prev.studioFocus)
-      focusByUserText.set(prev.text.trim(), prev.studioFocus);
+function projectMessages(raw: ReadonlyArray<RawOpenCodeMessage>): PersonalCodingMessage[] {
   return raw
     .flatMap((item): PersonalCodingMessage[] => {
       const extracted = extractOpenCodeMessageContent(item);
@@ -188,16 +179,14 @@ function projectMessages(
       const rawText = extracted.textParts.join("\n").trim();
       const text =
         extracted.role === "user"
-          ? rawText.replace(/^\[Kabiro Focus:[^\]]+\]\n\n/, "").trim()
+          ? rawText
           : rawText || (extracted.errorText ? `Error: ${extracted.errorText}` : "");
       if (!text && tools.length === 0) return [];
-      const focus = extracted.role === "user" ? focusByUserText.get(text) : undefined;
       return [
         {
           id: item.id,
           role: extracted.role,
           text,
-          ...(focus ? { studioFocus: focus } : {}),
           tools,
           createdAt: item.time?.created ?? Date.now(),
         },
@@ -223,10 +212,9 @@ const readCachedMessages = (raw: unknown): PersonalCodingMessage[] =>
         .slice(-50)
     : [];
 
-export function deriveSessionTitle(text: string, focus?: StudioFocus): string {
+export function deriveSessionTitle(text: string): string {
   const clean = text.replace(/\s+/g, " ").trim();
-  if (focus?.label && clean.length > 48) return `${focus.label}: ${clean.slice(0, 36)}…`;
-  return clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || focus?.label || "Session";
+  return clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session";
 }
 
 export const parseDirtyFiles = (
@@ -242,13 +230,6 @@ export const parseDirtyFiles = (
           ? "deleted"
           : "modified",
   }));
-
-export function buildFocusPrefix(focus?: StudioFocus): string {
-  if (!focus) return "";
-  const detail = focus.subtitle ? `, detail="${focus.subtitle}"` : "";
-  const meta = focus.meta ? `, meta=${JSON.stringify(focus.meta)}` : "";
-  return `[Kabiro Focus: studio=${focus.studio}, kind=${focus.kind}, label="${focus.label}"${detail}${meta}]\n\n`;
-}
 
 export async function resolvePersonalWorkspace(
   database: Database,
@@ -306,7 +287,12 @@ export const loadAllPersonalSessions = (database: Database, workspaceID: string)
       updatedAt: workspaceCodingSession.updatedAt,
     })
     .from(workspaceCodingSession)
-    .where(eq(workspaceCodingSession.workspaceId, workspaceID))
+    .where(
+      and(
+        eq(workspaceCodingSession.workspaceId, workspaceID),
+        eq(workspaceCodingSession.space, "ide"),
+      ),
+    )
     .orderBy(desc(workspaceCodingSession.updatedAt))
     .limit(40);
 
@@ -424,10 +410,7 @@ export async function syncSessionMessages(
       { sessionID: opencodeSessionID, limit: 80, order: "desc" },
       { signal: AbortSignal.timeout(5_000) },
     );
-    const live = projectMessages(
-      listed.data as unknown as ReadonlyArray<RawOpenCodeMessage>,
-      cached,
-    );
+    const live = projectMessages(listed.data as unknown as ReadonlyArray<RawOpenCodeMessage>);
     const nextCached = live.length > 0 ? live : cached;
     const nextCheckpoint =
       [...nextCached].reverse().find((m) => m.role === "user")?.id ?? fallbackCheckpoint;

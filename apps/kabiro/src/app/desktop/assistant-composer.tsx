@@ -261,9 +261,8 @@ function ComposerStatusHeaders(props: {
         {(c) => (
           <PersonalCodingChangeReceipt
             dirtyFiles={dirty()}
-            inlineDiff={c().space() !== "ide"}
             canUndoLast={Boolean(c().view()?.canUndoLast)}
-            diffOpen={c().space() !== "ide" && c().ui.diffOpen}
+            diffOpen={c().ui.diffOpen}
             activeDiff={c().ui.activeDiff}
             diffLoading={c().ui.diffLoading}
             actionBusy={c().busyAction() !== "idle"}
@@ -505,7 +504,7 @@ export function AssistantComposer(props: {
         shellClass: undefined,
         formClass: undefined,
         attachments: undefined,
-        focus: studio.activeStudioFocus(),
+        focus: undefined,
         showVoice: true,
         voiceDisabled: false,
         showQueueBtn: c.isWorking() && c.draft().trim().length > 0,

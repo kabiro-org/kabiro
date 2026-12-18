@@ -35,8 +35,6 @@ const THREAD_ROW =
 const THREAD_META =
   "chat-thread-meta flex flex-col gap-0.5 min-w-0 flex-auto text-left [&>strong]:flex [&>strong]:items-center [&>strong]:gap-1.5 [&>strong]:min-w-0 [&>strong]:text-sm [&>strong]:font-medium [&>strong]:text-ink [&>strong>span:last-child]:truncate [&>small]:truncate [&>small]:text-xs [&>small]:text-ink-faint [&>small]:font-normal [&>small]:normal-case [&>small]:tracking-normal";
 const SPACE_META: readonly [PersonalCodingSpace, TranslationKey, TranslationKey][] = [
-  ["system", "common.system", "desktop.paletteKeywordsSystem"],
-  ["agents", "desktop.agents", "desktop.paletteKeywordsAgents"],
   ["ide", "desktop.ide", "desktop.paletteKeywordsIde"],
 ];
 
