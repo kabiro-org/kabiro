@@ -41,7 +41,7 @@
     translate: 2px 0;
   }
 }
-@keyframes kabiro-toast-spin {
+@keyframes kabiro-spin {
   to {
     transform: rotate(360deg);
   }
@@ -170,6 +170,7 @@
         .home-dump-send,
         .lane-add-ticket,
         .primary-button,
+        .danger-button,
         .stage-drop-pill,
         [data-active="true"]
       ) {
@@ -332,7 +333,7 @@
   border: 1.75px solid color-mix(in srgb, var(--color-river-deep) 28%, transparent);
   border-top-color: var(--color-river-deep);
   border-radius: var(--radius-pill);
-  animation: kabiro-toast-spin 800ms linear infinite;
+  animation: kabiro-spin 800ms linear infinite;
 }
 .kabiro-toast-body {
   display: flex;

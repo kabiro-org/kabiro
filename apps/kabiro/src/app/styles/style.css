@@ -20,12 +20,10 @@
   --color-ink-faint: var(--color-ink-faint);
   --color-ink-inverse: var(--color-ink-inverse);
   --color-paper: var(--color-paper);
-  --color-paper-cool: var(--color-paper-cool);
   --color-river: var(--color-river);
   --color-river-deep: var(--color-river-deep);
   --color-river-soft: var(--color-river-soft);
   --color-moss: var(--color-moss);
-  --color-wheat: var(--color-wheat);
   --color-danger: var(--color-danger);
   --color-danger-soft: var(--color-danger-soft);
   --color-success: var(--color-success);
@@ -40,7 +38,6 @@
   --color-line-accent: var(--line-accent);
   --color-line-danger: var(--line-danger);
   --color-glass-border: var(--glass-border);
-  --color-glass-border-subtle: var(--glass-border-subtle);
   --color-glass-border-strong: var(--glass-border-strong);
 
   --color-chrome: var(--material-chrome);
@@ -69,7 +66,6 @@
   --radius-pill: var(--radius-pill);
   --radius-window: var(--radius-window);
   --radius-control: var(--radius-control);
-  --radius-popover: var(--popover-radius);
   --radius-popover-item: var(--popover-item-radius);
   --radius-menu: var(--menu-radius);
   --radius-menu-item: var(--menu-item-radius);
@@ -82,7 +78,6 @@
   --shadow-float: var(--shadow-float);
   --shadow-window: var(--shadow-window);
   --shadow-focus: var(--shadow-focus);
-  --shadow-selection-ring: var(--shadow-selection-ring);
   --shadow-segment-active: var(--shadow-segment-active);
 
   --text-xs: var(--text-xs);
@@ -90,15 +85,10 @@
   --text-md: var(--text-md);
   --text-lg: var(--text-lg);
   --text-xl: var(--text-xl);
-  --text-display: var(--text-display);
-  --text-title: var(--text-title);
-  --text-title-mobile: var(--text-title-mobile);
-  --text-window-title: var(--text-window-title);
   --text-2xl: var(--text-2xl);
 
   --ease-standard: var(--ease-standard);
   --ease-enter: var(--ease-enter);
-  --ease-exit: var(--ease-exit);
   --ease-spring: var(--ease-spring);
   --ease-glass-spring: var(--ease-glass-spring);
 }
@@ -179,7 +169,8 @@
     min-height: 100dvh;
     background: var(--color-paper-cool);
   }
-  dt {
+  dt,
+  .eyebrow {
     font: var(--weight-medium) var(--text-xs) var(--font-technical);
     letter-spacing: var(--tracking-label);
     text-transform: uppercase;
@@ -202,12 +193,6 @@
 }
 
 @layer components {
-  .eyebrow {
-    font: var(--weight-medium) var(--text-xs) var(--font-technical);
-    letter-spacing: var(--tracking-label);
-    text-transform: uppercase;
-    color: var(--color-river-deep);
-  }
   .error,
   .inline-error {
     color: var(--color-danger);
@@ -254,7 +239,6 @@
   }
   /* Kabiro desktop & painting backdrop */
   .kabiro-desktop {
-    --hairline: var(--line-default);
     --desktop-gutter: 10px;
     position: relative;
     overflow-x: clip;
@@ -277,18 +261,6 @@
       overflow: clip;
       @media (max-width: 640px) {
         --top-dock-height: 40px;
-      }
-    }
-    &:not([data-space]):has(> .workspace-window) {
-      display: flex;
-      flex-direction: column;
-      width: 100%;
-      height: 100dvh;
-      min-height: 0;
-      overflow: clip;
-      > .workspace-window {
-        flex: 1;
-        min-height: 0;
       }
     }
   }
@@ -316,13 +288,10 @@
     border-radius: 50%;
   }
   .icon-button {
+    @apply glass-chrome;
     position: relative;
     width: 2.45rem;
     height: 2.45rem;
-    border: 1px solid var(--glass-border);
-    background: var(--material-chrome);
-    box-shadow: var(--shadow-control);
-    backdrop-filter: var(--backdrop-chrome);
     -webkit-tap-highlight-color: transparent;
   }
   .bare-icon {

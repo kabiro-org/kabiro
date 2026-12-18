@@ -28,10 +28,6 @@
     @media (max-width: 760px) {
       padding: var(--space-4);
     }
-    [hidden] {
-      /* biome-ignore lint/complexity/noImportantStyles: hidden views must stay collapsed */
-      display: none !important;
-    }
     &::selection,
     ::selection {
       background: var(--material-accent-strong);
@@ -63,12 +59,6 @@
       min-width: 0;
       gap: var(--space-1);
       font: var(--weight-medium) var(--text-sm) / var(--leading-body) var(--font-sans);
-      letter-spacing: normal;
-      text-transform: none;
-    }
-    :is(input, textarea) {
-      min-width: 0;
-      max-width: 100%;
     }
     input:not([type="checkbox"]) {
       min-height: 38px;
@@ -87,11 +77,6 @@
       padding: var(--space-3);
       font: var(--text-xs) / var(--leading-body) var(--font-mono);
     }
-    @media (pointer: coarse) {
-      :is(button.quiet-button, input:not([type="checkbox"])) {
-        min-height: var(--touch-target);
-      }
-    }
   }
 }
 
@@ -108,10 +93,6 @@
         width: 100%;
         max-width: calc(var(--settings-gallery-max) + 2 * var(--settings-canvas-inline));
         flex: 1 1 0%;
-      }
-      .settings-configuration {
-        height: 100%;
-        min-height: 0;
       }
     }
     form > button[type="submit"] {
@@ -172,29 +153,16 @@
     }
   }
 
-  .ticket-flow-status {
-    > :is(
-        .review-thread-count,
-        span:not(.ticket-meta-accent, .clarification-status, .review-thread-count)
-      ) {
-      display: inline-flex;
-      min-height: 28px;
-      align-items: center;
-      border-radius: var(--radius-pill);
-      padding: 0.25rem 0.5rem;
-      font: var(--weight-medium) var(--text-xs) / var(--leading-label) var(--font-interface);
-    }
-    > .review-thread-count {
-      border: 1px solid color-mix(in srgb, var(--color-warning) 28%, transparent);
-      background: var(--color-warning-soft);
-      color: var(--color-warning);
-    }
-    > span:not(.ticket-meta-accent, .clarification-status, .review-thread-count) {
-      white-space: nowrap;
-      border: 1px solid var(--line-subtle);
-      background: var(--material-metadata);
-      color: var(--color-ink-muted);
-    }
+  .ticket-flow-status > .review-thread-count {
+    display: inline-flex;
+    min-height: 28px;
+    align-items: center;
+    border-radius: var(--radius-pill);
+    padding: 0.25rem 0.5rem;
+    font: var(--weight-medium) var(--text-xs) / var(--leading-label) var(--font-interface);
+    border: 1px solid color-mix(in srgb, var(--color-warning) 28%, transparent);
+    background: var(--color-warning-soft);
+    color: var(--color-warning);
   }
 
   .home-brain-dump {

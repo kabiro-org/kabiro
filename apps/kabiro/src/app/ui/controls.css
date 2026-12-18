@@ -188,23 +188,6 @@
       border-color: var(--color-danger);
     }
   }
-  .text-button {
-    display: inline;
-    min-height: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    color: var(--color-river-deep);
-    box-shadow: none;
-    font-weight: var(--weight-medium);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-    &:hover:not(:disabled) {
-      background-color: transparent;
-      color: var(--color-ink);
-    }
-  }
   @media (pointer: coarse) {
     :is(button, .workspace-action, .control-check) {
       min-height: var(--touch-target);
@@ -303,7 +286,7 @@
     border: 1.5px solid currentColor;
     border-inline-end-color: transparent;
     border-radius: var(--radius-pill);
-    animation: feedback-working var(--duration-activity) linear infinite;
+    animation: kabiro-spin var(--duration-activity) linear infinite;
   }
   [data-feedback="success"] > .feedback-mark::before {
     inset-block-start: 0.08em;
@@ -359,11 +342,6 @@
     }
     &::after {
       content: attr(data-reserve-error);
-    }
-  }
-  @keyframes feedback-working {
-    to {
-      transform: rotate(360deg);
     }
   }
   @keyframes feedback-confirm {
