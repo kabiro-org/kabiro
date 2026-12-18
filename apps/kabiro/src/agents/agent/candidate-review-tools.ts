@@ -68,48 +68,6 @@ export function formatReviewTextResult(value: unknown): BuildBrowserResult {
   };
 }
 
-export function createBoundedReviewCache() {
-  const cache = new Map<string, { promise: Promise<unknown>; bytes: number }>();
-  let cacheBytes = 0;
-  const forget = (key: string) => {
-    cacheBytes -= cache.get(key)?.bytes ?? 0;
-    cache.delete(key);
-  };
-  const forgetOldest = () => {
-    const key = cache.keys().next().value;
-    if (key === undefined) return false;
-    forget(key);
-    return true;
-  };
-  return async function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
-    const old = cache.get(key);
-    if (old) {
-      cache.delete(key);
-      cache.set(key, old);
-      return old.promise as Promise<T>;
-    }
-    if (cache.size >= 1024) forgetOldest();
-    const entry = { promise: Promise.resolve<unknown>(undefined), bytes: 0 };
-    entry.promise = load()
-      .then((value) => {
-        if (cache.get(key) === entry) {
-          entry.bytes = Buffer.byteLength(
-            typeof value === "string" ? value : JSON.stringify(value),
-          );
-          cacheBytes += entry.bytes;
-          while (cacheBytes > 16 * 1_048_576 && forgetOldest()) {}
-        }
-        return value;
-      })
-      .catch((cause) => {
-        if (cache.get(key) === entry) forget(key);
-        throw cause;
-      });
-    cache.set(key, entry);
-    return entry.promise as Promise<T>;
-  };
-}
-
 const inventoryByPath = new WeakMap<Inventory, ReadonlyMap<string, Inventory[number]>>();
 
 function indexInventory(files: Inventory): ReadonlyMap<string, Inventory[number]> {
@@ -121,23 +79,16 @@ function indexInventory(files: Inventory): ReadonlyMap<string, Inventory[number]
   return map;
 }
 
-export function createReviewSourceReader(
-  forge: ReviewForgeClient,
-  binding: ReviewForgeBinding,
-  cached: ReturnType<typeof createBoundedReviewCache>,
-) {
+export function createReviewSourceReader(forge: ReviewForgeClient, binding: ReviewForgeBinding) {
   const repoFor = (scope: ReviewScope) =>
     boundForgeRepositoryFromURL(
       scope.repositoryURL,
       binding,
       () => new Error("Review repository is not the configured Project forge"),
     );
-  const listRef = (scope: ReviewScope, sha: string) =>
-    cached(`inventory:${scope.repositoryURL}:${sha}`, () => forge.listFiles(repoFor(scope), sha));
+  const listRef = (scope: ReviewScope, sha: string) => forge.listFiles(repoFor(scope), sha);
   const readRawFile = (scope: ReviewScope, path: string, ref: string) =>
-    cached(`file:${scope.repositoryURL}:${ref}:${path}`, () =>
-      forge.getFile(repoFor(scope), path, ref),
-    );
+    forge.getFile(repoFor(scope), path, ref);
 
   return {
     async inventories(scope: ReviewScope): Promise<ReviewInventories> {

@@ -246,7 +246,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           sessionActiveTurnId: ctx.turnID,
           sessionUpdatedAt: expression`now()`,
           meta: expression`${changeTable.meta} || jsonb_build_object(
-            'sessionCreatedAt', COALESCE(${changeTable.meta}->>'sessionCreatedAt', now()::text),
             'sessionImplementationSessionId', COALESCE(${implSessionID}::text, ${changeTable.meta}->>'sessionImplementationSessionId', ${changeTable.opencodeSessionId}),
             'sessionImplementationSessionConfirmedAt', COALESCE(${changeTable.meta}->>'sessionImplementationSessionConfirmedAt',
               CASE WHEN (${changeTable.meta}->>'sessionImplementationSessionId') IS NULL THEN ${changeTable.meta}->>'sessionNativeSessionConfirmedAt' END),

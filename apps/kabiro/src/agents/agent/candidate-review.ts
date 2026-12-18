@@ -14,7 +14,6 @@ import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore } from "../turn-authority/api";
 import {
   actualAppObservation,
-  createBoundedReviewCache,
   createEnvForgeClient,
   createReviewSourceReader,
   type Database,
@@ -130,7 +129,7 @@ export function createCandidateReviewController(
   const forgeOverride =
     forgeOrOptions && "listFiles" in forgeOrOptions ? forgeOrOptions : forgeOrOptions?.forge;
   const forge = forgeOverride ?? createEnvForgeClient(binding);
-  const sourceReader = createReviewSourceReader(forge, binding, createBoundedReviewCache());
+  const sourceReader = createReviewSourceReader(forge, binding);
 
   async function authorized<T>(
     turnID: string,
