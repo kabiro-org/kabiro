@@ -108,7 +108,6 @@ test("ticket actions, status, recovery, markdown, workflow steps, and drafts", (
     selectPrimaryHeaderActionId(pool, {
       ...base,
       continueTechnical: true,
-      technicalPlanningPending: true,
     }),
     canShowReviewFeedback({ change: ch({ headSha: SHA }) }),
     canShowReviewFeedback({ change: ch() }),

@@ -26,16 +26,17 @@ import {
   type AgentTurnStore,
   type AgentUsageJournal,
   awaitReadyChange,
+  bounded,
   type Database,
   type ExecuteTurn,
   type MonitorTurn,
   markSessionFailedIn,
   type RuntimeController,
+  readableError,
   readAgentRow,
   readCurrentChange,
   recordNativeSkillLoads,
 } from "./controller-types";
-import { bounded, readableError } from "./controller-types";
 import {
   awaitOpenCodeModel,
   createAttemptOpenCodeClient,
@@ -387,7 +388,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     flags: DispatchFlags,
     turnSignal: AbortSignal,
   ) {
-    const { owned, intent, changeID, userID, turnID } = ctx;
+    const { owned, intent, changeID, turnID } = ctx;
     if (owned.authority.mode !== "build") return;
     const { skillRevisionIds, review: reviewAuthority, modelId } = owned.authority;
     const readyChange = await awaitReadyChange(
@@ -456,7 +457,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
           ...(intent.bootstrap
             ? [client.session.switchAgent({ sessionID: intent.sessionID, agent: "build" })]
             : []),
-          usageJournal.prepare(turnID, client, intent.sessionID),
+          usageJournal.prepare(turnID),
         ]);
       },
     });
@@ -494,9 +495,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     if (!running) {
       throw new CommandError("conflict", "Build authority changed after prompt acceptance");
     }
-    await monitor(changeID, userID, owned.id, {
+    await monitor(changeID, owned.id, {
       promptID: intent.promptID,
-      sessionID: intent.sessionID,
       signal: turnSignal,
     });
   }
@@ -593,11 +593,11 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     state: { queueWakeRequested: boolean },
     turnSignal: AbortSignal,
   ): Promise<"continue" | "sleep" | "done"> {
-    const { intent, changeID, userID, turnID } = ctx;
+    const { intent, changeID, turnID } = ctx;
     await recordNativeSkillLoads(database, turnID, intent.promptID, messages.data);
     const input = messages.data.find((m) => m.type === "user" && m.id === intent.promptID);
     if (!input) {
-      await usageJournal.prepare(turnID, client, intent.sessionID);
+      await usageJournal.prepare(turnID);
       const admitted = await promptRecordedOpenCodeInput(client, intent, false);
       if (admitted.state === "queued" && !state.queueWakeRequested) {
         await promptRecordedOpenCodeInput(client, intent, true);
@@ -615,7 +615,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       );
     }
     if (await restoreWorkingSession(ctx, attemptID)) {
-      await monitor(changeID, userID, turnID, { signal: turnSignal });
+      await monitor(changeID, turnID, { signal: turnSignal });
     }
     return "done";
   }

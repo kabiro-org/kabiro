@@ -23,7 +23,7 @@ import {
 
 type SourceDatabase = ReturnType<typeof createDatabase>;
 
-export interface SourceWorkspaceView {
+interface SourceWorkspaceView {
   readonly workspaceID: string;
   readonly label: string;
   readonly state: WorkspaceSourceState;

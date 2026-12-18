@@ -20,7 +20,6 @@ import {
 type TicketPrimaryActionContext = {
   ticketState: TicketView["state"];
   continueTechnical: boolean;
-  technicalPlanningPending: boolean;
 };
 
 export function canShowReviewFeedback(options: {
@@ -313,7 +312,6 @@ export function createTicketWorkspaceActions(options: {
     const primaryId = selectPrimaryHeaderActionId(actions, {
       ticketState: tk.state,
       continueTechnical: Boolean(continueTechnical),
-      technicalPlanningPending: Boolean(p.current.technicalPlanningPending),
     });
     return primaryId
       ? actions.map((a) => (a.id === primaryId ? { ...a, primary: true } : a))

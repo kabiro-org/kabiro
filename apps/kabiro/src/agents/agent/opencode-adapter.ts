@@ -366,15 +366,10 @@ async function connectOpenCodeRemoteMcp(
     url: string;
     bearer: string;
     timeout: { startup: number; catalog: number; execution: number };
-    signal?: AbortSignal;
   },
 ): Promise<boolean> {
-  const addSignal = options.signal
-    ? AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
-    : AbortSignal.timeout(30_000);
-  const listSignal = options.signal
-    ? AbortSignal.any([options.signal, AbortSignal.timeout(5_000)])
-    : AbortSignal.timeout(5_000);
+  const addSignal = AbortSignal.timeout(30_000);
+  const listSignal = AbortSignal.timeout(5_000);
   await client.experimental.mcp.add(
     {
       server: options.server,

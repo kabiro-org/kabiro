@@ -13,7 +13,13 @@ export function createProjectStreamRuntime() {
     publishProgress(runId: string, progress: ProjectAgentProgress) {
       const set = listeners.get(runId);
       if (!set) return;
-      for (const listener of [...set]) listener(progress);
+      for (const listener of [...set]) {
+        try {
+          listener(progress);
+        } catch {
+          /* Isolate detached stream subscribers from the active turn. */
+        }
+      }
     },
     subscribeProgress(runId: string, onProgress: (progress: ProjectAgentProgress) => void) {
       let set = listeners.get(runId);

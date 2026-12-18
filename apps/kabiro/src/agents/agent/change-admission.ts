@@ -621,7 +621,6 @@ type ReviewChangeRow = {
   baseSHA: string;
   commitSHA: string;
   verificationID: string;
-  supersedesID: string | null;
   contextID: string | null;
   focus: { reviewId: string; commit: string; report: unknown } | null;
 };
@@ -713,7 +712,6 @@ export function createReviewAdmission(
           conv.id AS "conversationID",conv.version::float8 AS "conversationVersion",
           conv.active_coding_context_id AS "contextID",
           r.base_sha AS "baseSHA",r.commit_sha AS "commitSHA",r.verification_id AS "verificationID",
-          r.supersedes_id AS "supersedesID",
           CASE WHEN focus.id IS NOT NULL THEN json_build_object(
             'reviewId',focus.id,'commit',focus.commit_sha,'report',focus.result) END AS focus
         FROM kabiro.change ch

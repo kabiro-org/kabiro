@@ -14,6 +14,7 @@ import type { AgentTodoItem } from "./contracts";
 import {
   type AgentActivity,
   type AgentSessionArchives,
+  bounded,
   type Database,
   readAgentRow,
 } from "./controller-types";
@@ -24,7 +25,6 @@ import {
   type projectMessages,
   readOpenCodePageMessages,
 } from "./message-projection";
-import { bounded } from "./controller-types";
 import {
   createAttemptOpenCodeClient,
   observeOpenCodeUsage,

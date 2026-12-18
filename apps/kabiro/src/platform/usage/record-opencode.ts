@@ -55,7 +55,7 @@ export function createRecordedOpenCodeUsage(database: Database) {
   return {
     drain: (turnID: string, client: Client, root: string, sessionIDs?: readonly string[]) =>
       drainSessions(`turn:${turnID}`, client, root, sessionIDs),
-    async prepare(turnID: string, _client: Client, _root: string) {
+    async prepare(turnID: string) {
       const [turn] = await database.db
         .select({
           projectID: agentTurn.projectId,
@@ -93,8 +93,6 @@ export function createRecordedOpenCodeUsage(database: Database) {
       purpose?: "coding" | undefined;
       modelID: string;
       modelConnection?: { connectionID: string; version: number } | undefined;
-      client: Client;
-      root: string;
     }) {
       const [connRow] = input.modelConnection
         ? await database.db

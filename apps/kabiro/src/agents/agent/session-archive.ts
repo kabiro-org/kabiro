@@ -183,8 +183,6 @@ export function createSessionArchives(database: Database, client: (attemptID: st
   }
 
   return {
-    retainMessages,
-
     async retainedMessages(target: string | CurrentTranscript) {
       if (typeof target === "string") {
         const [ctx] = await database.db

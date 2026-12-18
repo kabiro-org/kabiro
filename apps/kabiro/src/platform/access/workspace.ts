@@ -15,11 +15,8 @@ import { projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
 type WorkspaceDb = Pick<DbExecutor, "select">;
-export type WorkspaceSQL = WorkspaceDb;
 
-const workspaceDb = (target: WorkspaceSQL): WorkspaceDb => target;
-
-export type WorkspaceAuthority = {
+type WorkspaceAuthority = {
   projectID: string;
   kind: string;
   ownerID: string | null;
@@ -69,7 +66,7 @@ function attemptJoinCondition(mode: "none" | "latest" | "ready" | "active-change
 
 /** Single-query resolver for workspace lookup, developer/owner authority, write conflict check, and RuntimeAttempt. */
 export async function resolveAuthorizedWorkspaceIn(
-  sql: WorkspaceSQL,
+  sql: WorkspaceDb,
   target:
     | { workspaceID: string; userID: string }
     | { projectID: string; userID: string; kind: "personal" },
@@ -95,7 +92,7 @@ export async function resolveAuthorizedWorkspaceIn(
           eq(developmentWorkspace.ownerUserId, userID),
         );
 
-  const [row] = await workspaceDb(sql)
+  const [row] = await sql
     .select({
       workspaceID: developmentWorkspace.id,
       projectID: developmentWorkspace.projectId,
@@ -184,23 +181,20 @@ const pickAuthority = ({
   changeID,
 });
 
-export const workspaceAuthorityIn = async (
-  sql: WorkspaceSQL,
-  workspaceID: string,
-  userID: string,
-) => pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }));
+export const workspaceAuthorityIn = async (sql: WorkspaceDb, workspaceID: string, userID: string) =>
+  pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }));
 
 export const workspaceWriteAuthorityIn = async (
-  sql: WorkspaceSQL,
+  sql: WorkspaceDb,
   workspaceID: string,
   userID: string,
 ) =>
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }, { write: true }));
 
-export async function readChangeScopeIn(sql: WorkspaceSQL, changeID: string) {
+export async function readChangeScopeIn(sql: WorkspaceDb, changeID: string) {
   const lockedChange = alias(change, "change");
   const lockedTicket = alias(ticket, "ticket");
-  const [locked] = await workspaceDb(sql)
+  const [locked] = await sql
     .select({
       projectID: lockedChange.projectId,
       available: expression<boolean>`${lockedChange.state} IN ('starting','active','failed') AND ${lockedChange.cancelRequestedAt} IS NULL AND ${lockedTicket.trashedAt} IS NULL`,
@@ -212,8 +206,8 @@ export async function readChangeScopeIn(sql: WorkspaceSQL, changeID: string) {
   return locked;
 }
 
-export async function hasActiveCodingTurnIn(sql: WorkspaceSQL, changeID: string): Promise<boolean> {
-  const [activeTurn] = await workspaceDb(sql)
+export async function hasActiveCodingTurnIn(sql: WorkspaceDb, changeID: string): Promise<boolean> {
+  const [activeTurn] = await sql
     .select({ id: agentTurn.id })
     .from(agentTurn)
     .where(

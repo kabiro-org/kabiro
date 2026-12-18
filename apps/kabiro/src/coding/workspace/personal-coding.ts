@@ -58,7 +58,7 @@ type OpenCodeClient = ReturnType<typeof createAttemptOpenCodeClient>;
 type SessionRow = Awaited<ReturnType<typeof loadPersonalSessions>>[number];
 type GitStatus = Awaited<ReturnType<typeof readPersonalGitStatus>>;
 
-export type PersonalCodingDeps = Partial<{
+type PersonalCodingDeps = Partial<{
   clientFor: (attemptID: string) => OpenCodeClient;
   stream: ReturnType<typeof createPersonalCodingStream>;
   resolveWorkspace: typeof resolvePersonalWorkspace;
@@ -79,8 +79,6 @@ export type PersonalCodingDeps = Partial<{
     userID: string;
     modelID: string;
     modelConnection?: { connectionID: string; version: number } | undefined;
-    client: OpenCodeClient;
-    root: string;
   }) => Promise<void>;
   settleUsage: (
     operationID: string,
@@ -514,8 +512,6 @@ export function createPersonalCoding(
         userID,
         modelID: resolvedModel.modelId,
         modelConnection: resolvedModel.modelConnection,
-        client,
-        root: sessionID,
       }).catch(() => {});
 
       const gitStatusPromise = readGitStatus(git, workspaceID, userID);

@@ -70,9 +70,8 @@ export type AgentActivity = {
 
 export type MonitorTurn = (
   changeID: string,
-  userID: string,
   turnID: string,
-  known?: { promptID?: string; sessionID?: string; signal?: AbortSignal },
+  known?: { promptID?: string; signal?: AbortSignal },
 ) => Promise<void>;
 export type ExecuteTurn = (turnID: string) => Promise<void>;
 

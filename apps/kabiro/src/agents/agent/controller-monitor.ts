@@ -15,14 +15,15 @@ import {
   type AgentStop,
   type AgentTurnStore,
   type AgentUsageJournal,
+  bounded,
   type Database,
   type MonitorTurn,
   markSessionFailedIn,
+  readableError,
   readAgentRow,
   recordNativeSkillLoads,
 } from "./controller-types";
 import { extractOpenCodeToolPart } from "./message-projection";
-import { bounded, readableError } from "./controller-types";
 import {
   createActivityWake,
   createAttemptOpenCodeClient,
@@ -371,9 +372,8 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
 
   async function monitor(
     changeID: string,
-    _userID: string,
     turnID: string,
-    known?: { promptID?: string; sessionID?: string; signal?: AbortSignal },
+    known?: { promptID?: string; signal?: AbortSignal },
   ) {
     if (activity.isClosed() || monitors.has(turnID)) return;
     monitors.add(turnID);

@@ -136,8 +136,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   const draftDescription = () => currentFields().description;
   const draftBody = () => currentFields().body;
   const setTitle = (title: string) => setEditedFields({ ...untrack(currentFields), title });
-  const setDescription = (description: string) =>
-    setEditedFields({ ...untrack(currentFields), description });
 
   const parsedRequirement = createMemo(() =>
     parseRequirementMarkdown(draftBody(), { includeStandaloneCheckboxes: false }),
@@ -375,7 +373,6 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     title: draftTitle,
     setTitle,
     description: draftDescription,
-    setDescription,
     summary: draftSummary,
     bodyMarkdown: draftBody,
     updateBody,

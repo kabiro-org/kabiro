@@ -110,11 +110,8 @@ export function createAgentService(options: {
   }
   async function get(userID: string, changeID: string, history = true) {
     const projectID = await access.requireChange(userID, changeID);
-    const [developer, view] = await Promise.all([
-      access.canDevelop(userID, projectID),
-      controller.get(changeID, undefined, history, true),
-    ]);
-    return projectView(view, developer);
+    const developer = await access.canDevelop(userID, projectID);
+    return projectView(await controller.get(changeID, undefined, history, developer), developer);
   }
   async function sendPrompt(
     userID: string,

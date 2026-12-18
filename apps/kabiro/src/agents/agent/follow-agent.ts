@@ -46,7 +46,7 @@ export function createAgentFollower() {
         primed = false;
         offered.clear();
       }
-      const fresh: Array<{ key: string; target: FollowTarget }> = [];
+      const fresh: FollowTarget[] = [];
       for (const message of messages) {
         const activity = message.activity;
         const navigation = activity?.navigation;
@@ -61,13 +61,13 @@ export function createAgentFollower() {
         const key = `${message.id}:${line ?? ""}`;
         if (offered.has(key)) continue;
         offered.add(key);
-        fresh.push({ key, target: { path: navigation.path, ...(line ? { line } : {}) } });
+        fresh.push({ path: navigation.path, ...(line ? { line } : {}) });
       }
       if (!primed) {
         primed = true;
         return undefined;
       }
-      return fresh.at(-1)?.target;
+      return fresh.at(-1);
     },
   };
 }

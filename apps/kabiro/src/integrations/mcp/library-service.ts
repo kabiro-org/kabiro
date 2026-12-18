@@ -216,16 +216,20 @@ export function createMCPLibrary(database: MCPDatabase) {
           key: input.key,
           fail,
           async authorize(item) {
-            const { systemManager } = await requireActiveAccountIn(tx, userId);
             if (item.scope === "personal") {
               if (item.ownerId !== userId)
                 throw new CommandError("forbidden", "Personal MCP management requires ownership");
-            } else if (item.scope === "system") {
-              if (!systemManager)
-                throw new CommandError("forbidden", "Kabiro administrator access required");
-            } else if (item.projectId) {
-              await projectAuthorityIn(tx, userId, item.projectId, true, { systemManager });
+              await requireActiveAccountIn(tx, userId);
+              return;
             }
+            const access = await libraryCapabilitiesIn(tx, userId, item.projectId ?? undefined);
+            if (!canManageLibraryScope(access, item.scope, item.projectId ?? undefined))
+              throw new CommandError(
+                "forbidden",
+                item.scope === "system"
+                  ? "Kabiro administrator access required"
+                  : "Manager access is required for shared MCP entries",
+              );
           },
         }),
       );

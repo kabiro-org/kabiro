@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { monitoringHook, monitoringIncident, project, projectAgentRun } from "#db/schema";
@@ -12,10 +12,11 @@ import {
   readProjectReleasesSummary,
 } from "../../integrations/mcp/api";
 import { attachmentContextIn, createAttachmentTools } from "../../planning/attachments/api";
-import { codeReadInput } from "../../planning/knowledge/contracts";
+import type { codeReadInput } from "../../planning/knowledge/contracts";
 import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "#domain/agent-execution";
 import type { ConversationEntry } from "../conversations/api";
+import { latestEvalResultsIn } from "../studio/api";
 import { appendLoadedSkillRevisionIdsIn } from "../turn-authority/api";
 import { readResearch, searchResearch } from "./research-service";
 import type { ProjectTurnExecutionDeps } from "./turn-admission";
@@ -85,38 +86,16 @@ function projectStudioTools(
       maxChars: 6_000,
       execute: async (input) => {
         const [evalResults, runs] = await Promise.all([
-          database.db
-            .selectDistinctOn([projectAgentRun.agentSlug, projectAgentRun.evalKey], {
-              agentSlug: projectAgentRun.agentSlug,
-              evalKey: projectAgentRun.evalKey,
-              lastStatus: projectAgentRun.status,
-              lastScore: projectAgentRun.feedbackScore,
-              lastReason: projectAgentRun.evalReason,
-              lastRunAt: projectAgentRun.createdAt,
-            })
-            .from(projectAgentRun)
-            .where(
-              input.agentSlug
-                ? and(
-                    eq(projectAgentRun.projectId, scope.projectID),
-                    eq(projectAgentRun.agentSlug, input.agentSlug),
-                    isNotNull(projectAgentRun.evalKey),
-                  )
-                : and(
-                    eq(projectAgentRun.projectId, scope.projectID),
-                    isNotNull(projectAgentRun.evalKey),
-                  ),
-            )
-            .orderBy(
-              projectAgentRun.agentSlug,
-              projectAgentRun.evalKey,
-              desc(projectAgentRun.createdAt),
-              desc(projectAgentRun.id),
-            )
-            .limit(40)
-            .then((rows) =>
-              rows.map((r) => ({ ...r, lastStatus: r.lastStatus === "ok" ? "pass" : "fail" })),
-            ),
+          latestEvalResultsIn(database.db, scope.projectID, input.agentSlug, 40).then((rows) =>
+            rows.map((r) => ({
+              agentSlug: r.agentSlug,
+              evalKey: r.evalKey,
+              lastStatus: r.status === "ok" ? "pass" : "fail",
+              lastScore: r.feedbackScore,
+              lastReason: r.evalReason,
+              lastRunAt: r.createdAt,
+            })),
+          ),
           database.db
             .select({
               agentSlug: projectAgentRun.agentSlug,
@@ -312,17 +291,16 @@ export async function assembleTurnTools(
                 state.codeRead = true;
                 return res;
               },
-              read: async (value: Parameters<typeof knowledge.code>[1]) => {
-                const parsed = codeReadInput.parse(value);
-                if (technicalPlanning && parsed.commitSha !== technicalPlanning.sourceCommit) {
+              read: async (value: z.infer<typeof codeReadInput>) => {
+                if (technicalPlanning && value.commitSha !== technicalPlanning.sourceCommit) {
                   throw new CommandError(
                     "conflict",
                     "Read the source pinned to this Technical Planning task.",
                   );
                 }
-                const res = await knowledge.code(command.projectId, parsed, command.createdBy);
+                const res = await knowledge.code(command.projectId, value, command.createdBy);
                 state.codeRead = true;
-                state.readCodeSources.add(`${parsed.commitSha}:${parsed.path}`);
+                state.readCodeSources.add(`${value.commitSha}:${value.path}`);
                 return res;
               },
             },

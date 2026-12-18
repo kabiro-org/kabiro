@@ -14,7 +14,6 @@ import {
   parseStoredExecutionPolicy,
   tighterExecutionPolicy,
   type UsageSettingsView,
-  usageMonth,
 } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
@@ -29,13 +28,11 @@ type GlobalExecutionPolicyPayload = {
   updatedBy: string;
   updatedAt: string;
 };
-type UsageSQL = DbExecutor;
-const asUsageDb = (target: UsageSQL): DbExecutor => target;
 export type ComputeResources = { cpuMilli: number; memoryMiB: number };
-export type ComputeAllocation = ComputeResources & { sandboxes: number };
+type ComputeAllocation = ComputeResources & { sandboxes: number };
 
 async function authorizeUsageScopeIn(
-  sql: UsageSQL,
+  sql: DbExecutor,
   actorID: string,
   projectID: string | null,
   manage = false,
@@ -52,8 +49,8 @@ async function authorizeUsageScopeIn(
   return { systemManager, manager: access.manage };
 }
 
-export async function policyIn(sql: UsageSQL, projectID: string | null) {
-  const db = asUsageDb(sql);
+export async function policyIn(sql: DbExecutor, projectID: string | null) {
+  const db = sql;
   const [[kabiroRow], [projectRow]] = await Promise.all([
     db
       .select({ payload: installationSetting.payload })
@@ -80,10 +77,10 @@ export async function policyIn(sql: UsageSQL, projectID: string | null) {
 }
 
 export async function computeScopedAllocationsIn(
-  sql: UsageSQL,
+  sql: DbExecutor,
   projectID: string | null,
 ): Promise<{ kabiro: ComputeAllocation; project: ComputeAllocation }> {
-  const [row] = await asUsageDb(sql).execute<{
+  const [row] = await sql.execute<{
     kabiroSandboxes: number;
     kabiroCpuMilli: number;
     kabiroMemoryMiB: number;
@@ -136,7 +133,7 @@ export async function computeScopedAllocationsIn(
   };
 }
 
-export const computeAllocationIn = async (sql: UsageSQL, projectID: string | null) => {
+export const computeAllocationIn = async (sql: DbExecutor, projectID: string | null) => {
   const allocations = await computeScopedAllocationsIn(sql, projectID);
   return projectID ? allocations.project : allocations.kabiro;
 };
@@ -216,12 +213,11 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
       projectID: string | null,
       month?: string,
     ): Promise<UsageSettingsView> {
-      const normalizedMonth = month ? usageMonth.parse(month) : undefined;
       const [rights, policy] = await Promise.all([
         authorizeUsageScopeIn(database.db, actorID, projectID),
         policyIn(database.db, projectID),
       ]);
-      return readView(actorID, projectID, rights, policy, normalizedMonth);
+      return readView(actorID, projectID, rights, policy, month);
     },
     async set(actorID: string, projectID: string | null, raw: unknown): Promise<UsageSettingsView> {
       const input = executionPolicyCommand.parse(raw);

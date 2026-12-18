@@ -12,7 +12,7 @@ import {
   readableCodePath,
   readCodePage,
 } from "./code-read";
-import { codeReadInput, codeReadResult } from "./contracts";
+import { codeReadInput, type codeReadResult } from "./contracts";
 import { kabiroForgeSource } from "./forge-source";
 
 type RepositoryFile = { path: string; sha: string; size: number };
@@ -423,7 +423,11 @@ export function createKnowledgeRepository(
       const current = await inventory(projectID, commitSha);
       return { commitSha: current.commitSha, ...findReadableCodePaths(current.files, query) };
     },
-    async code(projectID: string, value: unknown, userID: string) {
+    async code(
+      projectID: string,
+      value: unknown,
+      userID: string,
+    ): Promise<typeof codeReadResult._output> {
       await access.requireDevelopment(userID, projectID);
       const input = codeReadInput.parse(value);
       const current = await inventory(projectID, input.commitSha);
@@ -434,11 +438,11 @@ export function createKnowledgeRepository(
         maxBytes: Math.max(250_000, entry.size),
         rejectNull: true,
       });
-      return codeReadResult.parse({
+      return {
         ...input,
         ...readCodePage(content, input),
         url: `${current.project.repositoryURL.replace(/\.git$/, "")}/src/commit/${input.commitSha}/${input.path.split("/").map(encodeURIComponent).join("/")}`,
-      });
+      };
     },
     async documents(projectID: string) {
       const current = await inventory(projectID);

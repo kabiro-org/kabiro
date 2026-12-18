@@ -17,11 +17,9 @@ import { projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
 type AuthorityDb = Pick<DbExecutor, "select">;
-type AuthoritySQL = AuthorityDb;
-const authorityDb = (target: AuthoritySQL): AuthorityDb => target;
 
-export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string) {
-  const [account] = await authorityDb(sql)
+export async function requireActiveAccountIn(sql: AuthorityDb, userID: string) {
+  const [account] = await sql
     .select({
       disabledAt: authUser.disabledAt,
       administratorSince: authUser.administratorSince,
@@ -34,7 +32,7 @@ export async function requireActiveAccountIn(sql: AuthoritySQL, userID: string) 
 }
 
 export async function requireSystemManagerIn(
-  sql: AuthoritySQL,
+  sql: AuthorityDb,
   userID: string,
   message = "System Manager access required",
 ) {
@@ -43,12 +41,12 @@ export async function requireSystemManagerIn(
 }
 
 export async function projectAccessIn(
-  sql: AuthoritySQL,
+  sql: AuthorityDb,
   userID: string,
   projectID: string,
   account?: { systemManager: boolean },
 ) {
-  const db = authorityDb(sql);
+  const db = sql;
   if (!account) {
     const [row] = await db
       .select({
@@ -95,7 +93,7 @@ export async function projectAccessIn(
 }
 
 export async function projectAuthorityIn(
-  sql: AuthoritySQL,
+  sql: AuthorityDb,
   userID: string,
   projectID: string,
   manage = false,
@@ -108,7 +106,7 @@ export async function projectAuthorityIn(
 }
 
 export async function projectDevelopmentAuthorityIn(
-  sql: AuthoritySQL,
+  sql: AuthorityDb,
   userID: string,
   projectID: string,
   account?: { systemManager: boolean },
