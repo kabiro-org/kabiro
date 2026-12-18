@@ -25,7 +25,6 @@ import {
   type FlatCodingThreadEntry,
   matchesSwitcherText,
   resolveFlatCodingThreads,
-  spaceIconFor,
   spaceLabelFor,
 } from "./window-header";
 
@@ -563,7 +562,7 @@ function OrchestratorThreadSections(props: {
   };
   const codingRow = (e: FlatCodingThreadEntry): ThreadRowSpec => ({
     id: `coding:${e.id}`,
-    icon: spaceIconFor(e.space),
+    icon: e.space,
     iconClass:
       e.state === "working" || e.active
         ? "text-river-deep"

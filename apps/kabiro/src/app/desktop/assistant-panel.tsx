@@ -682,7 +682,6 @@ export function AssistantPanel(props: {
       showPersonalCoding() && coding.space() === space
         ? (coding.view()?.sessions ?? [])
         : (preloadedBySpace()[space] ?? []),
-    activeSpace: () => (showPersonalCoding() ? coding.space() : undefined),
     activeSessionId: () => (showPersonalCoding() ? coding.view()?.sessionId : undefined),
     canCreateSession: () => Boolean(coding.workspaceReady() || derived.personalWorkspaceID()),
     onSelectSession: (space, sessionId) => {

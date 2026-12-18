@@ -59,7 +59,6 @@ const makeWs = (over: Partial<TicketWorkspaceProps> = {}): TicketWorkspaceProps 
     },
     drafts: new Map(),
     clarificationAction: { label: "Clarify", status: false },
-    codingOptionsOpen: false,
     implementationAvailable: true,
     canDevelop: true,
     onSaveDocument: async () => undefined,

@@ -163,15 +163,6 @@ export function DocumentWindowPanels(props: {
     windowChrome: props.studioWindowChrome,
     onOpenStudioOrchestrator: (input: Parameters<typeof derived.openStudioOrchestrator>[0]) =>
       void derived.openStudioOrchestrator(input),
-    onBuildWithOrchestrator: (input: { title: string; prompt: string }) =>
-      void derived.openStudioOrchestrator({
-        focus:
-          kind === "system"
-            ? { studio: "system", kind: "topology", id: "system-topology", label: input.title }
-            : { studio: "agents", kind: "agent", id: input.title, label: input.title },
-        message: input.prompt,
-        autoSend: false,
-      }),
   });
 
   return (
@@ -319,13 +310,7 @@ export function DocumentWindowPanels(props: {
                   }}
                   onTrash={() => void ticketCommands.ticketTrashCommand(ticket().id, "trash")}
                   onRestore={() => void ticketCommands.ticketTrashCommand(ticket().id, "restore")}
-                  onImplement={(revisionID) =>
-                    void ticketCommands.implementTicket(
-                      revisionID,
-                      presentation.preparingImplementation()?.reasoning,
-                    )
-                  }
-                  codingOptionsOpen={Boolean(presentation.preparingImplementation())}
+                  onImplement={(revisionID) => void ticketCommands.implementTicket(revisionID)}
                   implementationAvailable={modelRelayConfigured()}
                   computeWait={agentState.agent().computeWait}
                   onStopImplementation={() => void codingCommands.stopAgent()}
@@ -533,6 +518,13 @@ export function DocumentWindowPanels(props: {
       >
         <PANELS.agents
           {...sharedStudioProps("agents")}
+          onBuildWithOrchestrator={(input) =>
+            void derived.openStudioOrchestrator({
+              focus: { studio: "agents", kind: "agent", id: input.title, label: input.title },
+              message: input.prompt,
+              autoSend: false,
+            })
+          }
           initialTarget={derived.agentsInitialTarget()}
           onOpenTicket={(id) => workspaceActions.selectTicket(id)}
           onCreateTicketDraft={(input) =>

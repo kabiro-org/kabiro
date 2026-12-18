@@ -141,7 +141,7 @@ export function createTicketWorkspaceActions(options: {
   };
   const implementationDisabled = () => Boolean(implementationDisabledReason());
   const visibleDisabledReason = () => {
-    if (!canImplement() || p.codingOptionsOpen) return undefined;
+    if (!canImplement()) return undefined;
     const reason = implementationDisabledReason();
     return reason === t("tickets.actionReasonFinishing") ||
       reason === t("tickets.actionReasonSavingReqs")
@@ -215,15 +215,14 @@ export function createTicketWorkspaceActions(options: {
         describedBy: "ticket-action-reason",
         run: () => {},
       },
-      canImplement() &&
-        !p.codingOptionsOpen && {
-          id: "implement",
-          label: t("tickets.actionImplement"),
-          disabled: implementationDisabled(),
-          title: implementationDisabledReason(),
-          describedBy: visibleDisabledReason() ? "ticket-action-reason" : undefined,
-          run: () => p.latestRevision && p.onImplement(p.latestRevision.id),
-        },
+      canImplement() && {
+        id: "implement",
+        label: t("tickets.actionImplement"),
+        disabled: implementationDisabled(),
+        title: implementationDisabledReason(),
+        describedBy: visibleDisabledReason() ? "ticket-action-reason" : undefined,
+        run: () => p.latestRevision && p.onImplement(p.latestRevision.id),
+      },
     ];
   };
 

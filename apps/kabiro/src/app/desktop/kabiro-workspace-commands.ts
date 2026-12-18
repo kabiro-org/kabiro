@@ -1,5 +1,4 @@
 import type { EpicProposal } from "#domain/conversation";
-import type { CodingReasoning } from "#domain/models";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import {
   type PersonalTicketDraft,
@@ -27,7 +26,6 @@ import {
   saveTicketTechnicalDesign,
   trashTicket,
 } from "../../platform/server-functions/planning";
-import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import {
   assignBoardTicketEpic,
@@ -120,24 +118,9 @@ function createProjectAndTicketCommands(
   const deliveryFor = (changeID: string) =>
     presentation.selectedChange()?.id === changeID ? signals.delivery() : undefined;
 
-  async function finalizeImplementedTicket(
-    projectID: string,
-    ticketID: string,
-    prepared: ReturnType<typeof presentation.preparingImplementation>,
-  ) {
+  async function finalizeImplementedTicket(projectID: string, ticketID: string) {
     if (signals.selectedProjectID() === projectID && signals.selectedTicketID() === ticketID)
       await openTicketThread(ticketID);
-    if (
-      prepared &&
-      signals.implementationPreparation() === prepared &&
-      signals.selectedProjectID() === projectID &&
-      signals.selectedTicketID() === ticketID &&
-      signals.assistantTicketID() === ticketID
-    ) {
-      signals.setImplementationPreparation(undefined);
-      const change = board.changeFor(ticketID);
-      if (change) signals.setCorrectionTarget(change.id);
-    }
   }
 
   const primaryDraftTabID = (pid: string) => `ticket-draft:${pid}`;
@@ -439,73 +422,32 @@ function createProjectAndTicketCommands(
         await reads.refreshServerState();
       });
     },
-    openCodingOptions(revisionID: string) {
-      const [projectID, ticket] = [signals.selectedProjectID(), signals.detail()?.ticket];
-      if (
-        !projectID ||
-        !ticket ||
-        !permissions.canDevelopProject() ||
-        presentation.selectedChange()
-      )
-        return;
-      const prev = signals.implementationPreparation();
-      const prevReasoning =
-        prev?.projectID === projectID &&
-        prev.ticketID === ticket.id &&
-        prev.revisionID === revisionID
-          ? prev.reasoning
-          : undefined;
-      signals.setImplementationPreparation({
-        projectID,
-        ticketID: ticket.id,
-        revisionID,
-        reasoning: prevReasoning,
-        failure: undefined,
-      });
-    },
-    async implementTicket(revisionID: string, codingReasoning?: CodingReasoning) {
+    async implementTicket(revisionID: string) {
       const [projectID, ticket] = [signals.selectedProjectID(), signals.detail()?.ticket];
       if (!ticket || !projectID) return;
-      const prepared = presentation.preparingImplementation();
       await mutate(async () => {
         const technicalID = signals.detail()?.technicalDesigns?.[0]?.id;
-        const options = {
-          ...(codingReasoning ? { codingReasoning } : {}),
-          ...(technicalID ? { technicalDesignRevisionId: technicalID } : {}),
-        };
-        try {
-          await requestImplementation({
-            data: [
-              ticket.id,
-              { commandId: crypto.randomUUID(), revisionId: revisionID, ...options },
-            ],
-          });
-        } catch (cause) {
-          if (!prepared) throw cause;
-          const failure =
-            cause instanceof Error
-              ? plainErrorMessage(cause.message)
-              : t("desktop.errImplementationResponseUnavailable");
-          signals.setImplementationPreparation((cur) =>
-            cur?.projectID === projectID &&
-            cur.ticketID === ticket.id &&
-            cur.revisionID === revisionID
-              ? { ...cur, failure }
-              : cur,
-          );
-          return;
-        }
+        await requestImplementation({
+          data: [
+            ticket.id,
+            {
+              commandId: crypto.randomUUID(),
+              revisionId: revisionID,
+              ...(technicalID ? { technicalDesignRevisionId: technicalID } : {}),
+            },
+          ],
+        });
         await Promise.all([
           reads.refreshLifecycleState(),
           reads.refreshTicketDetail(ticket.id).catch(() => undefined),
         ]);
-        await finalizeImplementedTicket(projectID, ticket.id, prepared);
+        await finalizeImplementedTicket(projectID, ticket.id);
       });
     },
     approveDelivery: (changeID: string) =>
       void runDeliveryMutation(changeID, () => requestDeliveryApproval({ data: [changeID] }), true),
-    async retryReview(changeID: string, explicitReviewID?: string) {
-      const reviewId = explicitReviewID ?? deliveryFor(changeID)?.reviewId;
+    async retryReview(changeID: string) {
+      const reviewId = deliveryFor(changeID)?.reviewId;
       if (!reviewId) return;
       await runDeliveryMutation(changeID, () =>
         retryCandidateReview({ data: [changeID, { commandId: crypto.randomUUID(), reviewId }] }),

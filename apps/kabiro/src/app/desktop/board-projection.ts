@@ -176,13 +176,9 @@ export function createBoardProjection(dependencies: {
           ? hist
             ? "desktop.loadingCompletedTickets"
             : "desktop.loadingActiveTickets"
-          : boardHasMore()
-            ? hist
-              ? "desktop.showMoreCompletedTickets"
-              : "desktop.showMoreActiveTickets"
-            : hist
-              ? "desktop.allCompletedTicketsShown"
-              : "desktop.allActiveTicketsShown",
+          : hist
+            ? "desktop.showMoreCompletedTickets"
+            : "desktop.showMoreActiveTickets",
       );
     },
     boardStatus: (ticket: Ticket) => ticketBoardStatus(stageInput(ticket)),

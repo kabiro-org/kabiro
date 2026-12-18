@@ -313,11 +313,7 @@ function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean 
   const { agentState, presentation } = props.desktop;
   const agent = () => agentState.agent();
   const activeTurn = () =>
-    presentation.preparingImplementation()
-      ? undefined
-      : props.isBuild && presentation.threadChange()
-        ? agent().turn
-        : conversationState.current()?.turn;
+    props.isBuild && presentation.threadChange() ? agent().turn : conversationState.current()?.turn;
   const changeState = () => presentation.threadChange()?.state;
   return (
     <>

@@ -75,9 +75,7 @@ export function SettingsWorkspace(props: {
       (Boolean(props.project) && (props.developer || props.projectManager))
     )
       return { scope: props.systemManager ? "system" : "project", category: "models" };
-    return props.project && props.projectManager
-      ? { scope: "project", category: "people" }
-      : { scope: "personal", category: "security" };
+    return { scope: "personal", category: "security" };
   });
   const incomingSelection = createMemo(() => props.initialSelection, {
     equals: (a, b) => a?.scope === b?.scope && a?.category === b?.category,

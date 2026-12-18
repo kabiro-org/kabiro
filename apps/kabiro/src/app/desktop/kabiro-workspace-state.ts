@@ -41,7 +41,7 @@ import type { createBoardProjection } from "./board-projection";
 import type { createConversationState } from "./conversation-state";
 import type { ChatTarget } from "./desktop-space-state";
 import type { createKabiroStudioState } from "./kabiro";
-import type { createKabiroAgentState, ImplementationPreparation } from "./kabiro-agent-state";
+import type { createKabiroAgentState } from "./kabiro-agent-state";
 import {
   type createKabiroWindowState,
   createKabiroWorkspaceActions,
@@ -89,8 +89,6 @@ export interface DesktopWorkspaceStore {
   syncError: string;
   projectSearchQuery: string;
   boardHistoryOpen: boolean;
-  correctionTarget: string | undefined;
-  implementationPreparation: ImplementationPreparation | undefined;
 }
 
 export const createDesktopWorkspaceStore = (initialLocation: KabiroLocation | undefined) =>
@@ -107,8 +105,6 @@ export const createDesktopWorkspaceStore = (initialLocation: KabiroLocation | un
     syncError: "",
     projectSearchQuery: "",
     boardHistoryOpen: false,
-    correctionTarget: undefined,
-    implementationPreparation: undefined,
   });
 
 type PrimaryDesktopQueries = ReturnType<typeof createPrimaryDesktopQueries>;
@@ -143,8 +139,6 @@ export function createKabiroWorkspaceSignals(
     };
 
   return {
-    state,
-    setState,
     selectedProjectID: () => state.selectedProjectID,
     setSelectedProjectID: write("selectedProjectID", hooks?.onProjectChange),
     selectedTicketID: () => state.selectedTicketID,
@@ -186,10 +180,6 @@ export function createKabiroWorkspaceSignals(
     setProjectSearchQuery: write("projectSearchQuery"),
     boardHistoryOpen: () => state.boardHistoryOpen,
     setBoardHistoryOpen: write("boardHistoryOpen"),
-    correctionTarget: () => state.correctionTarget,
-    setCorrectionTarget: write("correctionTarget"),
-    implementationPreparation: () => state.implementationPreparation,
-    setImplementationPreparation: write("implementationPreparation"),
   };
 }
 
@@ -462,9 +452,6 @@ export function createKabiroWorkspaceControllers(
     ) => patchInbox({ position: typeof next === "function" ? next(inboxStore.position) : next }),
     inboxRestoreKey: () => inboxStore.restoreKey,
     inboxFeedbackID: () => inboxStore.feedbackID,
-    setInboxFeedbackID: (feedbackID: string | undefined) => patchInbox({ feedbackID }),
-    clearNavigation: clearInboxNavigation,
-    returnToInbox,
     nextInboxItem: () =>
       inboxStore.queue
         ? nextInboxQueueItem(inboxStore.queue, inbox.view()?.items ?? [])
@@ -675,8 +662,6 @@ export function createKabiroWorkspaceControllers(
     inboxState,
     urlSync: {
       desktopNavigation,
-      publishLocation,
-      publishWorkspaceLocation,
       selectKnowledgePage(pageID: string) {
         const pid = signals.selectedProjectID();
         if (!pid) return;

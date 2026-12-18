@@ -14,7 +14,6 @@ import {
   answerConversationQuestion,
   sendConversationMessage as commissionConversationMessage,
   getConversation,
-  requestCodingChanges,
   sendCodingPrompt,
   startCoding,
   stopCoding,
@@ -473,8 +472,7 @@ export function createCodingCommands(dependencies: {
   reads: DesktopControllers["reads"];
 }) {
   const { core, agentState, presentation, reads } = dependencies;
-  const { assistantContextLoading, conversationSelection, conversationState, signals, mutate } =
-    core;
+  const { assistantContextLoading, conversationSelection, conversationState, mutate } = core;
 
   const isSelectedChange = (changeID: string) => presentation.threadChange()?.id === changeID;
   const isPromptTargetActive = (changeID: string, targetKey: string) =>
@@ -505,11 +503,9 @@ export function createCodingCommands(dependencies: {
         createdAt: new Date().toISOString(),
         state: "sending",
       });
-      const send =
-        signals.correctionTarget() === change.id ? requestCodingChanges : sendCodingPrompt;
       let value: AgentView;
       try {
-        value = await send({
+        value = await sendCodingPrompt({
           data: [change.id, { commandId, text, ...(contextId ? { contextId } : {}) }],
         });
       } catch (cause) {

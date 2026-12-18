@@ -333,7 +333,6 @@ export function TicketDocumentHeader(props: {
           when={
             !status().banner?.hasActionReasonId &&
             props.actions.canImplement() &&
-            !props.workspace.codingOptionsOpen &&
             props.actions.visibleDisabledReason()
           }
         >

@@ -324,9 +324,6 @@ export function KabiroDesktopShell(props: {
         sharedTicket={Boolean(signals.assistantTicketID())}
       >
         <main
-          ref={(el) => {
-            windowState.refs.desktopElement = el;
-          }}
           class="kabiro-desktop"
           data-background={windowState.desktopBackgroundKey()}
           data-space={windowState.desktopSpace()}

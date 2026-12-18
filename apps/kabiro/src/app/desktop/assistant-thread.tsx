@@ -427,7 +427,6 @@ export function AssistantThread(props: {
   const emptyMessage = () => {
     if (core.assistantContextLoading()) return t("desktop.loadingConversation");
     if (presentation.conversationMode() === "build") {
-      if (presentation.preparingImplementation()) return t("desktop.chooseReasoningFirstBuild");
       if (!presentation.agentViewLoaded()) return t("desktop.loadingImplementation");
       return presentation.threadChange()
         ? buildAgentEmptyMessage(agentState.agent())

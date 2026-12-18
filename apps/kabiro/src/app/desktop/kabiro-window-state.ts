@@ -173,13 +173,7 @@ export function createKabiroWindowState(dependencies: KabiroWindowStateDependenc
   const [activeMenu, setActiveMenu] = createSignal<DesktopMenuOverlay>("none");
   const [narrowViewport, setNarrowViewport] = createSignal(false);
   const [backgroundSaves, setBackgroundSaves] = createSignal<Record<string, boolean>>({});
-  const refs: {
-    workspaceElement: HTMLElement | undefined;
-    desktopElement: HTMLElement | undefined;
-  } = {
-    workspaceElement: undefined,
-    desktopElement: undefined,
-  };
+  const refs: { workspaceElement: HTMLElement | undefined } = { workspaceElement: undefined };
   let workspaceOpener: HTMLElement | undefined;
   let focusFrame = 0;
   const cancelFocus = () => {

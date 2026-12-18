@@ -109,7 +109,6 @@ export type TicketWorkspaceProps = {
   onTrash(): void;
   onRestore(): void;
   onImplement(revisionID: string): void;
-  codingOptionsOpen: boolean;
   implementationAvailable: boolean;
   computeWait?: string | null | undefined;
   onStopImplementation(): void;

@@ -44,7 +44,6 @@ import { type DesktopContext, useDesktopWorkspace } from "./desktop-space-state"
 import {
   type CodingComposerMode,
   isCodingModeShortcut,
-  spaceIconFor,
   spaceLabelFor,
   toggleCodingMode,
 } from "./window-header";
@@ -475,7 +474,7 @@ export function PersonalCodingThread(props: { controller: PersonalCodingControll
         when={messages().length > 0 || hasQueuedWhileWaking() || Boolean(pendingForm())}
         fallback={
           <ChatEmptyState
-            icon={spaceIconFor(c.space())}
+            icon={c.space()}
             title={t(CODING_EMPTY_KEYS[c.space()][0])}
             body={t(CODING_EMPTY_KEYS[c.space()][1])}
           />

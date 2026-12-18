@@ -35,7 +35,6 @@ export type SystemStudioWorkspaceProps = {
   onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
   onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string, projectID?: string) => void) | undefined;
-  onBuildWithOrchestrator?: ((input: { title: string; prompt: string }) => void) | undefined;
   windowChrome?: StudioWindowChrome | undefined;
 };
 

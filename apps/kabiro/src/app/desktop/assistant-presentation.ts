@@ -36,7 +36,6 @@ export function createAssistantPresentation(dependencies: {
   const {
     signals,
     board,
-    permissions,
     windowState,
     conversationSelection,
     conversationState,
@@ -59,8 +58,7 @@ export function createAssistantPresentation(dependencies: {
     const conv = conversation();
     if (conv?.contexts.find((c) => c.id === conv.contextId)?.kind === "research")
       return conv.mode ?? "plan";
-    return conv?.mode === "build" ||
-      (signals.correctionTarget() && signals.correctionTarget() === threadChange()?.id)
+    return conv?.mode === "build"
       ? "build"
       : assistantContext({ ticketChangeId: threadChange()?.id });
   };
@@ -97,22 +95,6 @@ export function createAssistantPresentation(dependencies: {
     selectedChange,
     threadChange,
     latestRevision,
-    preparingImplementation: () => {
-      const p = signals.implementationPreparation();
-      const d = signals.detail();
-      return p &&
-        p.projectID === signals.selectedProjectID() &&
-        p.ticketID === signals.selectedTicketID() &&
-        p.ticketID === signals.assistantTicketID() &&
-        p.revisionID === d?.revisions[0]?.id &&
-        d.ticket.state === "ready" &&
-        !d.ticket.trashedAt &&
-        !d.ticket.convertedToEpicId &&
-        permissions.canDevelopProject() &&
-        !selectedChange()
-        ? p
-        : undefined;
-    },
     conversationMode,
     historicalCoding,
     canPromptBuild: () => {
@@ -124,9 +106,7 @@ export function createAssistantPresentation(dependencies: {
         conversationMode() === "build" &&
         agentCanRun() &&
         !historicalCoding() &&
-        (separate ||
-          signals.correctionTarget() === threadChange()?.id ||
-          !buildAgentNeedsStart(agentState.agent()))
+        (separate || !buildAgentNeedsStart(agentState.agent()))
       );
     },
     pendingInterview: () =>

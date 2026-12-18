@@ -489,7 +489,6 @@ export interface ComposerStopConfig {
   readonly disabled?: boolean | undefined;
   readonly ariaLabel?: string | undefined;
   readonly srLabel?: string | undefined;
-  readonly guardActive?: boolean | undefined;
   readonly class?: string | undefined;
   readonly onStop: () => void;
 }
@@ -633,8 +632,7 @@ export function UnifiedChatComposer(props: {
             aria-label={stop().ariaLabel ?? t("common.stop")}
             data-tip={stop().ariaLabel ?? t("common.stop")}
             disabled={stop().disabled}
-            data-stop-guard={stop().guardActive ? "true" : undefined}
-            onClick={() => !stop().guardActive && stop().onStop()}
+            onClick={() => stop().onStop()}
           >
             <Icon name="stop" />
             <span class="sr-only">{stop().srLabel ?? stop().ariaLabel ?? t("common.stop")}</span>

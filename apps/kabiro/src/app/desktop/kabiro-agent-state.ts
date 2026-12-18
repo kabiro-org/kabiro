@@ -1,7 +1,6 @@
 import { createStickToBottom } from "@ui-sdk/core";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { deliveryBlocker } from "#domain/interface";
-import type { CodingReasoning } from "#domain/models";
 import type { AgentView } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
 import type { Change } from "../../coding/change/contracts";
@@ -49,10 +48,6 @@ export function followConversation(
   const disconnect = stick.connect(element);
   stick.scrollToBottom({ behavior: "instant" });
   return {
-    reset() {
-      options?.onAtBottomChange?.(true);
-      stick.scrollToBottom({ behavior: "instant" });
-    },
     scrollToBottom(behavior: ScrollBehavior = "smooth") {
       options?.onAtBottomChange?.(true);
       stick.scrollToBottom({ behavior });
@@ -220,14 +215,6 @@ function createComposerState(input: { userID: string }) {
   return { read, bind, clear };
 }
 
-export interface ImplementationPreparation {
-  projectID: string;
-  ticketID: string;
-  revisionID: string;
-  reasoning: CodingReasoning | undefined;
-  failure: string | undefined;
-}
-
 export interface KabiroAgentStateDependencies {
   core: Pick<
     DesktopCore,
@@ -339,22 +326,6 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     if (!read) {
       agentReadFence.commandPublished();
       setAgentActivityRevision((r) => r + 1);
-    }
-    if (view.turn) {
-      const prepared = signals.implementationPreparation();
-      if (
-        prepared &&
-        prepared.projectID === signals.selectedProjectID() &&
-        prepared.ticketID === signals.selectedTicketID() &&
-        prepared.ticketID === signals.assistantTicketID() &&
-        prepared.revisionID === signals.detail()?.revisions[0]?.id &&
-        dependencies.selectedChange()?.id === changeID &&
-        permissions.canDevelopProject() &&
-        view.turn.engine === "opencode"
-      ) {
-        signals.setCorrectionTarget(changeID);
-        signals.setImplementationPreparation(undefined);
-      }
     }
     lastAgentSnapshot = retainAgentActivity(lastAgentSnapshot, changeID, view, historyRequested);
     setAgent(lastAgentSnapshot.view);

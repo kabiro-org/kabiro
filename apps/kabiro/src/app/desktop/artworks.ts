@@ -5,64 +5,19 @@ export type DesktopBackground = {
   title: string;
   artist: string;
   date: string;
-  museum: string;
-  image: string;
 };
 
-const BG_ROWS: readonly [DesktopBackgroundKey, string, string, string, string][] = [
-  [
-    "seaport-at-sunrise",
-    "A Seaport at Sunrise",
-    "Claude Lorrain",
-    "1674",
-    "Alte Pinakothek, Munich",
-  ],
-  [
-    "the-harvesters",
-    "The Harvesters",
-    "Pieter Bruegel the Elder",
-    "1565",
-    "The Metropolitan Museum of Art",
-  ],
-  [
-    "vesuvius-from-portici",
-    "Eruption of Vesuvius",
-    "Joseph Wright of Derby",
-    "c. 1774–1776",
-    "The Huntington Library",
-  ],
-  [
-    "gulf-of-marseille",
-    "The Gulf of Marseille",
-    "Paul Cézanne",
-    "c. 1885",
-    "The Metropolitan Museum of Art",
-  ],
-  [
-    "grand-canal-venice",
-    "The Grand Canal, Venice",
-    "Canaletto",
-    "1730s",
-    "The Metropolitan Museum of Art",
-  ],
-  [
-    "keelmen-by-moonlight",
-    "Keelmen Heaving in Coals by Moonlight",
-    "J. M. W. Turner",
-    "1835",
-    "National Gallery of Art",
-  ],
+const BG_ROWS: readonly [DesktopBackgroundKey, string, string, string][] = [
+  ["seaport-at-sunrise", "A Seaport at Sunrise", "Claude Lorrain", "1674"],
+  ["the-harvesters", "The Harvesters", "Pieter Bruegel the Elder", "1565"],
+  ["vesuvius-from-portici", "Eruption of Vesuvius", "Joseph Wright of Derby", "c. 1774–1776"],
+  ["gulf-of-marseille", "The Gulf of Marseille", "Paul Cézanne", "c. 1885"],
+  ["grand-canal-venice", "The Grand Canal, Venice", "Canaletto", "1730s"],
+  ["keelmen-by-moonlight", "Keelmen Heaving in Coals by Moonlight", "J. M. W. Turner", "1835"],
 ];
 
 export const desktopBackgrounds: readonly DesktopBackground[] = BG_ROWS.map(
-  ([key, title, artist, date, museum]) => ({
-    key,
-    title,
-    artist,
-    date,
-    museum,
-    image: `/art/${key}.jpg`,
-  }),
+  ([key, title, artist, date]) => ({ key, title, artist, date }),
 );
 
 const LAST_BG_KEY = "kabiro:bg:last";

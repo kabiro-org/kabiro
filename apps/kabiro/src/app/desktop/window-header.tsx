@@ -21,7 +21,6 @@ export interface WindowHeaderProps {
   slot: SplitPaneSlot;
   icon?: IconName | undefined;
   title: string;
-  subtitle?: string | undefined;
   context?: JSX.Element;
   actions?: JSX.Element;
   hasActions?: boolean | undefined;
@@ -58,16 +57,6 @@ export function WindowHeader(props: WindowHeaderProps) {
             >
               {props.title}
             </strong>
-            <Show when={props.subtitle}>
-              {(subtitle) => (
-                <span
-                  class="desktop-pane-subtitle min-w-0 truncate text-xs text-ink-muted"
-                  title={subtitle()}
-                >
-                  {subtitle()}
-                </span>
-              )}
-            </Show>
           </div>
           <Show when={props.context}>
             <span class="flex-none text-xs text-ink-faint/60 select-none" aria-hidden="true">
@@ -99,7 +88,6 @@ export interface TiledDesktopSplitProps {
   activeNarrowPane: "primary" | "secondary";
   onNarrowPaneChange: (pane: "primary" | "secondary") => void;
   ratioKey?: string | undefined;
-  hidden?: boolean | undefined;
   children: JSX.Element;
 }
 
@@ -179,8 +167,7 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
   return (
     <div
       ref={container}
-      class="tiled-desktop-split group/split flex size-full min-h-0 min-w-0 flex-col gap-2 [&[hidden]]:hidden data-[dragging=true]:cursor-col-resize data-[dragging=true]:select-none"
-      hidden={props.hidden}
+      class="tiled-desktop-split group/split flex size-full min-h-0 min-w-0 flex-col gap-2 data-[dragging=true]:cursor-col-resize data-[dragging=true]:select-none"
       data-split={desktopSplit() ? "true" : "false"}
       data-narrow={props.narrow ? "true" : "false"}
       data-narrow-pane={props.activeNarrowPane}
@@ -238,7 +225,6 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
 
 export const spaceLabelFor = (space: PersonalCodingSpace): string =>
   t(space === "system" ? "common.system" : space === "agents" ? "desktop.agents" : "desktop.ide");
-export const spaceIconFor = (space: PersonalCodingSpace): "system" | "agents" | "ide" => space;
 
 export type CodingComposerMode = "build" | "plan";
 export const toggleCodingMode = (mode: CodingComposerMode): CodingComposerMode =>
@@ -249,7 +235,6 @@ export const isCodingModeShortcut = (
 
 export interface CodingSwitcherSessions {
   readonly sessionsFor: (space: PersonalCodingSpace) => readonly PersonalCodingSessionSummary[];
-  readonly activeSpace: () => PersonalCodingSpace | undefined;
   readonly activeSessionId: () => string | null | undefined;
   readonly canCreateSession: () => boolean;
   readonly onSelectSession: (space: PersonalCodingSpace, sessionId: string) => void;
