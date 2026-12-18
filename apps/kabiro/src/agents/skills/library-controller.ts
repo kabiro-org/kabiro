@@ -31,7 +31,7 @@ import {
   skillRevisionInput,
   skillScopeInput,
 } from "#domain/skills-and-mcp";
-import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
+import { libraryCapabilitiesIn, requireActiveAccountIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { starterSkills } from "./starters";
 
@@ -58,19 +58,7 @@ export const parseSkillRevisionRow = (row: {
 }): SkillRevision =>
   skillRevisionInput.parse({ ...row, content: skillContentInput.parse(row.content) });
 
-async function skillCapabilitiesIn(
-  db: DbExecutor,
-  userId: string,
-  projectId?: string,
-): Promise<LibraryCapabilities> {
-  const { systemManager } = await requireActiveAccountIn(db, userId);
-  return {
-    canManageSystem: systemManager,
-    canManageProject: projectId
-      ? await projectAuthorityIn(db, userId, projectId, false, { systemManager })
-      : false,
-  };
-}
+const skillCapabilitiesIn = libraryCapabilitiesIn;
 
 async function authorizeSkillScopeIn(
   db: DbExecutor,

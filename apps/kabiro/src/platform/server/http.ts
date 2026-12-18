@@ -158,13 +158,12 @@ export type ParsedKabiroOrigin = {
   readonly isHttps: boolean;
 };
 
-const parsedOriginCache = new Map<string, ParsedKabiroOrigin>();
+let lastParsedOrigin: { raw: string; parsed: ParsedKabiroOrigin } | undefined;
 const RUNTIME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const RUNTIME_APP_LABEL_RE = /^([a-f0-9]{32})(?:-(app)|(app-[a-z][a-z0-9-]{0,26}))$/;
 
 export function parseKabiroOrigin(kabiroOrigin: string): ParsedKabiroOrigin {
-  const cached = parsedOriginCache.get(kabiroOrigin);
-  if (cached) return cached;
+  if (lastParsedOrigin?.raw === kabiroOrigin) return lastParsedOrigin.parsed;
   const c = new URL(kabiroOrigin);
   if (
     (c.protocol !== "http:" && c.protocol !== "https:") ||
@@ -186,11 +185,7 @@ export function parseKabiroOrigin(kabiroOrigin: string): ParsedKabiroOrigin {
     ),
     isHttps: c.protocol === "https:",
   };
-  if (parsedOriginCache.size >= 32) {
-    const oldest = parsedOriginCache.keys().next().value;
-    if (oldest !== undefined) parsedOriginCache.delete(oldest);
-  }
-  parsedOriginCache.set(kabiroOrigin, parsed);
+  lastParsedOrigin = { raw: kabiroOrigin, parsed };
   return parsed;
 }
 

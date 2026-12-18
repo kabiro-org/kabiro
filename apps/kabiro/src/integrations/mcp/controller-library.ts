@@ -10,11 +10,14 @@ import { type MCPProjectGrantRecord, mcpServer } from "#db/schema";
 import {
   canEditLibraryEntry,
   canonicalJSON,
-  type LibraryCapabilities,
   type MCPTool,
   mcpRevision,
 } from "#domain/skills-and-mcp";
-import { projectAuthorityIn, requireActiveAccountIn } from "../../platform/access/authority";
+import {
+  libraryCapabilitiesIn,
+  projectAuthorityIn,
+  requireActiveAccountIn,
+} from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 
 export const canonicalMCPJSON = canonicalJSON;
@@ -39,19 +42,7 @@ export type MCPConnection = {
 export const normalizeMCPTools = (raw: unknown): MCPTool[] =>
   Array.isArray(raw) ? (raw as MCPTool[]) : [];
 
-export async function capabilitiesIn(
-  db: DbExecutor,
-  userId: string,
-  projectId?: string,
-): Promise<LibraryCapabilities> {
-  const { systemManager } = await requireActiveAccountIn(db, userId);
-  return {
-    canManageSystem: systemManager,
-    canManageProject: projectId
-      ? await projectAuthorityIn(db, userId, projectId, false, { systemManager })
-      : false,
-  };
-}
+export const capabilitiesIn = libraryCapabilitiesIn;
 
 async function entryIn(db: DbExecutor, id: string): Promise<MCPServerRow> {
   const [entry] = await db.select().from(mcpServer).where(eq(mcpServer.id, id));

@@ -105,7 +105,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
 
   const listIncidents = async (userID: string, projectID: string, limit: number) =>
     services.monitoring
-      ? (await services.monitoring.get(userID, projectID)).incidents
+      ? (await services.monitoring.view(projectID, userID)).incidents
           .slice(0, limit)
           .map((i) => ({ ...i, lastSeenAt: iso(i.lastSeenAt) }))
       : [];

@@ -54,9 +54,9 @@ export type ExternalMCPServices = {
   };
   topology?: { snapshot(userID: string, projectID: string): Promise<unknown> };
   monitoring?: {
-    get(
-      userID: string,
+    view(
       projectID: string,
+      userID: string,
     ): Promise<{
       incidents: Array<{
         id: string;

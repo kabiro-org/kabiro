@@ -26,77 +26,85 @@ export const getMCPLibrary = createServerFn({
 })
   .validator((args: [projectID?: string | undefined]) => mcpLibraryArgs.parse(args ?? []))
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.mcp.get(kabiro.actorID, projectID),
+    kabiro.mcp.library.view(kabiro.actorID, projectID),
   );
 
 export const saveMCPDefinition = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(mcpSaveInput))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.mcp.save(kabiro.actorID, input));
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.mcp.library.save(input, kabiro.actorID),
+  );
 
 export const saveMCPChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(mcpChoiceInput))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.mcp.choose(kabiro.actorID, input));
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.mcp.library.choose(input, kabiro.actorID),
+  );
 
 export const saveMCPCover = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(libraryCoverInput))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.mcp.saveCover(kabiro.actorID, input));
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.mcp.library.saveCover(input, kabiro.actorID),
+  );
 
 export const connectMCP = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), mcpConnectInput))
   .handler(({ data: [id, input], context: { kabiro } }) =>
-    kabiro.mcp.connect(kabiro.actorID, id, input),
+    kabiro.mcp.connect(id, kabiro.actorID, input),
   );
 
 export const reviewMCPAccess = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), mcpReviewInput))
   .handler(({ data: [id, input], context: { kabiro } }) =>
-    kabiro.mcp.review(kabiro.actorID, id, input),
+    kabiro.mcp.library.review(id, kabiro.actorID, input.tools),
   );
 
 export const grantMCPProject = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), mcpGrantInput))
   .handler(({ data: [id, input], context: { kabiro } }) =>
-    kabiro.mcp.grant(kabiro.actorID, id, input),
+    kabiro.mcp.library.grant(id, input.projectId, kabiro.actorID, input.enabled),
   );
 
 export const disconnectMCP = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
-  .handler(({ data: [id], context: { kabiro } }) => kabiro.mcp.disconnect(kabiro.actorID, id));
+  .handler(({ data: [id], context: { kabiro } }) =>
+    kabiro.mcp.library.disconnect(id, kabiro.actorID),
+  );
 
 // --- Monitoring ---
 
 export const getProjectMonitoring = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.monitoring.get(kabiro.actorID, projectID),
+    kabiro.monitoring.view(projectID, kabiro.actorID),
   );
 
 export const saveProjectMonitoring = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), monitoringSave))
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.monitoring.save(kabiro.actorID, projectID, input),
+    kabiro.monitoring.save(projectID, kabiro.actorID, input),
   );
 
 export const disableProjectMonitoring = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), z.uuid(), monitoringChange))
   .handler(({ data: [projectID, id, input], context: { kabiro } }) =>
-    kabiro.monitoring.disable(kabiro.actorID, projectID, id, input),
+    kabiro.monitoring.change(projectID, id, kabiro.actorID, "disable", input),
   );
 
 export const rotateProjectMonitoring = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), z.uuid(), monitoringChange))
   .handler(({ data: [projectID, id, input], context: { kabiro } }) =>
-    kabiro.monitoring.rotate(kabiro.actorID, projectID, id, input),
+    kabiro.monitoring.change(projectID, id, kabiro.actorID, "rotate", input),
   );
 
 // --- Repository Mirrors ---

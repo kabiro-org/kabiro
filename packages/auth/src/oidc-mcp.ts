@@ -100,26 +100,6 @@ export function createOidcMcpHelpers(deps: {
       if (!row) throw new APIError("UNAUTHORIZED", { message: "Kabiro MCP access was revoked" });
       return { userID, sessionID, clientID, scopes: scopes.filter((s) => row.scopes.includes(s)) };
     },
-    async mcpConsent(request: Request, query: string, accept: boolean, work: boolean) {
-      await mcpConsentDetails(request, query);
-      const scope = (new URLSearchParams(query).get("scope")?.split(/\s+/) ?? [])
-        .filter((v) => kabiroMCPScopes.some((a) => a === v) && (work || v !== "kabiro:work"))
-        .join(" ");
-      const headers = new Headers(request.headers);
-      headers.set("origin", new URL(baseURL).origin);
-      headers.set("content-type", "application/json");
-      headers.set("accept", "application/json");
-      const response = await auth.handler(
-        new Request(`${baseURL}/api/auth/oauth2/consent`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ oauth_query: query, accept, scope }),
-        }),
-      );
-      if (!response.ok)
-        throw new APIError("BAD_REQUEST", { message: "OAuth consent was not accepted" });
-      return z.object({ redirect: z.boolean(), url: z.url() }).parse(await response.json());
-    },
     async discovery() {
       const native = await auth.api.getOpenIdConfig();
       if (!internalIssuer) return forgeBackchannelMetadata(native, backchannel);

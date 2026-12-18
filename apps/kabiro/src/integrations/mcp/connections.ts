@@ -1,21 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { type FetchLike, UnauthorizedError } from "@modelcontextprotocol/client";
 import { eq, sql as expression } from "drizzle-orm";
-import type { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { updateMCPItemIn } from "#db/library-item";
 import { mcpServer } from "#db/schema";
-import {
-  libraryCoverInput,
-  type MCPAssignment,
-  type MCPTool,
-  mcpChoiceInput,
-  mcpConnectInput,
-  mcpGrantInput,
-  mcpReviewInput,
-  mcpSaveInput,
-} from "#domain/skills-and-mcp";
-import { CommandError, parseBoundedCommand } from "../../shared/command-error";
+import { type MCPAssignment, type MCPTool, mcpConnectInput } from "#domain/skills-and-mcp";
+import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { mcpDigest } from "./controller-library";
 import { createMCPLibrary } from "./library-service";
@@ -272,32 +262,5 @@ export function createMCPConnections(
         throw new CommandError("conflict", "MCP result exceeds the context limit");
       return { content: text, isError: result.isError === true };
     },
-  };
-}
-
-const parseMCPCommand = <T>(input: unknown, schema: z.ZodType<T>) =>
-  parseBoundedCommand(input, schema, 128_000, "MCP command");
-
-export function createMCPService(
-  connections: Pick<ReturnType<typeof createMCPConnections>, "library" | "connect">,
-) {
-  const { library } = connections;
-  return {
-    get: (userID: string, projectID?: string) => library.view(userID, projectID),
-    save: (userID: string, input: z.input<typeof mcpSaveInput>) =>
-      library.save(parseMCPCommand(input, mcpSaveInput), userID),
-    choose: (userID: string, input: z.input<typeof mcpChoiceInput>) =>
-      library.choose(parseMCPCommand(input, mcpChoiceInput), userID),
-    saveCover: (userID: string, input: z.input<typeof libraryCoverInput>) =>
-      library.saveCover(parseMCPCommand(input, libraryCoverInput), userID),
-    connect: (userID: string, id: string, input: z.input<typeof mcpConnectInput>) =>
-      connections.connect(id, userID, parseMCPCommand(input, mcpConnectInput)),
-    review: (userID: string, id: string, input: z.input<typeof mcpReviewInput>) =>
-      library.review(id, userID, parseMCPCommand(input, mcpReviewInput).tools),
-    grant: (userID: string, id: string, input: z.input<typeof mcpGrantInput>) => {
-      const value = parseMCPCommand(input, mcpGrantInput);
-      return library.grant(id, value.projectId, userID, value.enabled);
-    },
-    disconnect: (userID: string, id: string) => library.disconnect(id, userID),
   };
 }

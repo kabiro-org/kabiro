@@ -12,7 +12,7 @@ import {
 } from "#domain/monitoring";
 import { slugifyAgentName } from "#domain/project-agents";
 import { projectAuthorityIn } from "../../platform/access/authority";
-import { CommandError, parseBoundedCommand } from "../../shared/command-error";
+import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import {
   ACTIVE_INCIDENT_STATES,
@@ -580,30 +580,5 @@ export function createMonitoringController(
       if (outcome.incidentsAccepted > 0) wake(outcome.projectId);
       return outcome;
     },
-  };
-}
-
-const parseMonitoringInput = <T>(input: unknown, schema: z.ZodType<T>) =>
-  parseBoundedCommand(input, schema, 16_000, "Input command");
-
-export function createMonitoringService(
-  controller: Pick<ReturnType<typeof createMonitoringController>, "view" | "save" | "change">,
-) {
-  const change =
-    (action: "disable" | "rotate") =>
-    (userID: string, projectID: string, id: string, input: z.input<typeof monitoringChange>) =>
-      controller.change(
-        projectID,
-        id,
-        userID,
-        action,
-        parseMonitoringInput(input, monitoringChange),
-      );
-  return {
-    get: (userID: string, projectID: string) => controller.view(projectID, userID),
-    save: (userID: string, projectID: string, input: z.input<typeof monitoringSave>) =>
-      controller.save(projectID, userID, parseMonitoringInput(input, monitoringSave)),
-    disable: change("disable"),
-    rotate: change("rotate"),
   };
 }

@@ -31,14 +31,10 @@ import { createReviewService } from "../../coding/review/controller";
 import { createRuntimeService } from "../../coding/runtime/api";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
 import { createWorkspaceService } from "../../coding/workspace/api";
-import { createMCPService } from "../../integrations/mcp/connections";
 import { createExternalKabiroMCP } from "../../integrations/mcp/external";
 import { createMCPLibrary } from "../../integrations/mcp/library-service";
 import { inputTicketAssignmentsIn } from "../../integrations/monitoring/authority";
-import {
-  createMonitoringController,
-  createMonitoringService,
-} from "../../integrations/monitoring/controller";
+import { createMonitoringController } from "../../integrations/monitoring/controller";
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
 import { createMonitoringWorker } from "../../integrations/monitoring/worker";
 import { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
@@ -367,7 +363,6 @@ export async function wireProductAndServices({
     access: accessController,
   });
   const planningService = createPlanningService(database, accessController);
-  const monitoringService = createMonitoringService(monitoringController);
 
   const sweepVoiceStreams = async (): Promise<boolean> => {
     let checked = 0;
@@ -440,8 +435,8 @@ export async function wireProductAndServices({
       }),
       setup: setupService,
       skills: platform.skillService,
-      mcp: createMCPService(mcpConnections),
-      monitoring: monitoringService,
+      mcp: mcpConnections,
+      monitoring: monitoringController,
       review: createReviewService({
         controller: runtime.visualReview,
         admit: (cid, uid, tx, text, cmd) => agentController.admitPromptIn(tx, cid, uid, text, cmd),
@@ -493,7 +488,7 @@ export async function wireProductAndServices({
       planning: planningService,
       studio: projectAgentsController,
       topology: systemTopologyController,
-      monitoring: monitoringService,
+      monitoring: monitoringController,
       releases: runtime.releaseController,
       tickets: ticketService,
       setup: {

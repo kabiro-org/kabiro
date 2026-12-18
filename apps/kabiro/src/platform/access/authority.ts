@@ -146,6 +146,20 @@ export async function assertUntrashedChangeTicketIn(db: GuardDB, changeId: strin
   if (target?.ticketId) await assertUntrashedTicketIn(db, target.ticketId);
 }
 
+export async function libraryCapabilitiesIn(
+  db: DbExecutor,
+  userId: string,
+  projectId?: string,
+): Promise<{ canManageSystem: boolean; canManageProject: boolean }> {
+  const { systemManager } = await requireActiveAccountIn(db, userId);
+  return {
+    canManageSystem: systemManager,
+    canManageProject: projectId
+      ? await projectAuthorityIn(db, userId, projectId, false, { systemManager })
+      : false,
+  };
+}
+
 export async function requireSetupReady(db: DbExecutor, projectID: string) {
   const [blocked] = await db
     .select({ id: project.id })
