@@ -272,23 +272,23 @@ export function AgentStudioEvalsPane() {
             }
           >
             <div class={STUDIO_LIST_DIVIDER}>
-              <For each={filteredEvals()}>
+              <For each={filteredEvals()} keyed={(item) => item.evalKey}>
                 {(item) => {
-                  const checkPills = summarizeChecks(item);
-                  const isExpanded = () => ui.expandedEvalKey === item.evalKey;
+                  const checkPills = () => summarizeChecks(item());
+                  const isExpanded = () => ui.expandedEvalKey === item().evalKey;
                   const hasOutputDetails = () =>
-                    Boolean(item.lastOutput || item.lastTools.length > 0);
+                    Boolean(item().lastOutput || item().lastTools.length > 0);
                   return (
                     <article class={`grid gap-1.5 px-1.5 py-3 ${STUDIO_ROW_HOVER}`}>
                       <div class="flex items-center justify-between gap-2">
-                        <EvalStatusTitle item={item} showInlineScore />
+                        <EvalStatusTitle item={item()} showInlineScore />
                         <div class="flex flex-none items-center gap-1">
                           <Show when={hasOutputDetails()}>
                             <button
                               type="button"
                               class={STUDIO_INLINE_BTN}
                               onClick={() =>
-                                patchUi({ expandedEvalKey: isExpanded() ? null : item.evalKey })
+                                patchUi({ expandedEvalKey: isExpanded() ? null : item().evalKey })
                               }
                             >
                               {t(
@@ -302,7 +302,7 @@ export function AgentStudioEvalsPane() {
                             type="button"
                             class={STUDIO_INLINE_BTN}
                             disabled={busy()}
-                            onClick={() => void wb.runEvals(item.evalKey)}
+                            onClick={() => void wb.runEvals(item().evalKey)}
                           >
                             {t("desktop.agentsEvalsRunOne")}
                           </button>
@@ -310,8 +310,8 @@ export function AgentStudioEvalsPane() {
                             <button
                               type="button"
                               class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-                              aria-label={t("common.removeNamed", { name: item.name })}
-                              onClick={() => void wb.removeEval(item.evalKey)}
+                              aria-label={t("common.removeNamed", { name: item().name })}
+                              onClick={() => void wb.removeEval(item().evalKey)}
                             >
                               ×
                             </button>
@@ -322,20 +322,20 @@ export function AgentStudioEvalsPane() {
                         <strong class="font-medium text-ink">
                           {t("desktop.agentsEvalsPromptLabel")}:
                         </strong>{" "}
-                        {item.prompt}
-                        <Show when={(item.followUps?.length ?? 0) > 0}>
-                          <span class="text-ink-muted"> → {item.followUps?.join(" → ")}</span>
+                        {item().prompt}
+                        <Show when={(item().followUps?.length ?? 0) > 0}>
+                          <span class="text-ink-muted"> → {item().followUps?.join(" → ")}</span>
                         </Show>
                       </p>
                       <p class="m-0 pl-4 text-xs text-ink-muted">
                         <strong class="font-medium text-ink-soft">
                           {t("desktop.agentsEvalsExpectedLabel")}:
                         </strong>{" "}
-                        {item.expected}
+                        {item().expected}
                       </p>
-                      <Show when={checkPills.length > 0}>
+                      <Show when={checkPills().length > 0}>
                         <div class="flex flex-wrap items-center gap-1 pl-4">
-                          <For each={checkPills}>
+                          <For each={checkPills()}>
                             {(pill) => (
                               <span class="rounded-pill border border-line-subtle bg-window px-2 py-0.5 font-mono text-[10px] text-ink-muted">
                                 {pill}
@@ -344,19 +344,19 @@ export function AgentStudioEvalsPane() {
                           </For>
                         </div>
                       </Show>
-                      <Show when={item.lastReason}>
+                      <Show when={item().lastReason}>
                         {(reason) => (
                           <p class="m-0 pl-4 font-mono text-[11px] text-ink-muted">{reason()}</p>
                         )}
                       </Show>
                       <Show when={isExpanded() && hasOutputDetails()}>
                         <div class="mt-1 ml-4 grid gap-2 rounded-md border border-line-subtle bg-window/80 p-3">
-                          <Show when={item.lastTools.length > 0}>
+                          <Show when={item().lastTools.length > 0}>
                             <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
                               <span class="font-semibold text-ink-faint uppercase">
                                 {t("desktop.agentsToolsTitle")}:
                               </span>
-                              <For each={item.lastTools}>
+                              <For each={item().lastTools}>
                                 {(tool) => (
                                   <span class="rounded-pill bg-code px-2 py-0.5 font-mono text-[10.5px] text-ink">
                                     {tool}
@@ -365,7 +365,7 @@ export function AgentStudioEvalsPane() {
                               </For>
                             </div>
                           </Show>
-                          <Show when={item.lastOutput}>
+                          <Show when={item().lastOutput}>
                             {(output) => (
                               <div class="grid gap-1">
                                 <span class="text-[10.5px] font-semibold text-ink-faint uppercase">

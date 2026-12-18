@@ -431,19 +431,21 @@ export function UsageSettings(props: {
                     </Show>
                     <Show when={form.draft.policy.egressHosts.length > 0}>
                       <div class="flex flex-wrap gap-1.5">
-                        <For each={form.draft.policy.egressHosts}>
+                        <For each={form.draft.policy.egressHosts} keyed={(host) => host}>
                           {(host) => (
                             <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-subtle px-2.5 py-1 text-xs">
-                              {host}
+                              {host()}
                               <button
                                 type="button"
-                                aria-label={t("settingsCore.usageEgressHostsRemoveAria", { host })}
+                                aria-label={t("settingsCore.usageEgressHostsRemoveAria", {
+                                  host: host(),
+                                })}
                                 class="border-0 bg-transparent p-0 text-ink-muted cursor-pointer"
                                 disabled={disabled()}
                                 onClick={() =>
                                   patchPolicy({
                                     egressHosts: form.draft.policy.egressHosts.filter(
-                                      (h) => h !== host,
+                                      (h) => h !== host(),
                                     ),
                                   })
                                 }
@@ -510,23 +512,28 @@ export function UsageSettings(props: {
                       </tr>
                     </thead>
                     <tbody>
-                      <For each={current().summary}>
+                      <For
+                        each={current().summary}
+                        keyed={(row) => `${row.purpose}:${row.provider}:${row.model}`}
+                      >
                         {(row) => (
                           <tr class="border-b border-line-subtle/60">
                             <td class="py-2 pr-3">
                               {(() => {
-                                const key = PURPOSE_KEYS[row.purpose];
-                                return key ? t(key) : row.purpose;
+                                const key = PURPOSE_KEYS[row().purpose];
+                                return key ? t(key) : row().purpose;
                               })()}
                             </td>
                             <td class="py-2 pr-3 font-mono">
-                              {row.provider}/{row.model}
+                              {row().provider}/{row().model}
                             </td>
                             <td class="py-2 pr-3 text-right">
                               {formatNumber(
-                                Number(row.input) + Number(row.cacheRead) + Number(row.cacheWrite),
+                                Number(row().input) +
+                                  Number(row().cacheRead) +
+                                  Number(row().cacheWrite),
                               )}{" "}
-                              / {formatNumber(Number(row.output))}
+                              / {formatNumber(Number(row().output))}
                             </td>
                           </tr>
                         )}

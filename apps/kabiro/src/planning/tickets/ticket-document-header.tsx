@@ -246,17 +246,17 @@ export function TicketDocumentHeader(props: {
                   </Button>
                 )}
               </Show>
-              <For each={activeBlockers()}>
+              <For each={activeBlockers()} keyed={(blocker) => blocker.id}>
                 {(blocker) => (
                   <Button
                     variant="pill"
                     size="xs"
                     class="max-w-full text-ink-muted"
-                    onClick={() => props.workspace.dependencies.onOpen(blocker.id)}
+                    onClick={() => props.workspace.dependencies.onOpen(blocker().id)}
                   >
                     <Icon name="link" />
                     <span class="truncate">
-                      {t("tickets.propertyBlockedBy", { title: blocker.title })}
+                      {t("tickets.propertyBlockedBy", { title: blocker().title })}
                     </span>
                   </Button>
                 )}
@@ -376,14 +376,14 @@ export function TicketDocumentHeader(props: {
           </button>
         )}
       </Show>
-      <For each={props.workspace.current.followUps}>
+      <For each={props.workspace.current.followUps} keyed={(ticket) => ticket.id}>
         {(ticket) => (
           <button
             type="button"
             class={RELATED_LINK_CLASS}
-            onClick={() => props.workspace.onOpenTicket(ticket.id)}
+            onClick={() => props.workspace.onOpenTicket(ticket().id)}
           >
-            {ticket.title}
+            {ticket().title}
           </button>
         )}
       </For>

@@ -267,49 +267,49 @@ export function AttachmentPicker(props: {
             aria-label={t("common.attachmentPreparedListAria")}
             tabindex={horiz() ? 0 : undefined}
           >
-            <For each={prepared()}>
+            <For each={prepared()} keyed={(file) => file.id}>
               {(file) => {
-                const queued = () => draft().queued.some((i) => i.id === file.id);
-                const img = file.mediaType.startsWith("image/");
+                const queued = () => draft().queued.some((i) => i.id === file().id);
+                const img = () => file().mediaType.startsWith("image/");
                 return (
                   <li
                     class={`attachment-file grid items-center gap-x-2 gap-y-1 min-w-0 border border-line-default rounded-control bg-input ${horiz() ? `flex-none ${queued() ? "basis-[17rem] grid-cols-[minmax(0,1fr)_auto_auto]" : "basis-[13rem] grid-cols-[minmax(0,1fr)_auto]"} p-1` : "grid-cols-[minmax(0,1fr)_auto] p-2"}`}
                   >
                     <a
                       class={`attachment-file-open group/file-open flex items-center ${horiz() ? "gap-2" : "gap-3"} min-w-0 text-ink no-underline rounded-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-1`}
-                      href={attachmentURL(file.id)}
+                      href={attachmentURL(file().id)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      download={!img}
+                      download={!img()}
                       aria-label={t(
-                        img ? "common.attachmentOpenImage" : "common.attachmentDownloadFile",
-                        { name: file.name },
+                        img() ? "common.attachmentOpenImage" : "common.attachmentDownloadFile",
+                        { name: file().name },
                       )}
-                      title={file.name}
+                      title={file().name}
                     >
                       <span
                         class={`attachment-file-preview grid place-items-center flex-none ${horiz() ? "basis-8 size-8" : "basis-12 size-12"} rounded-xs overflow-hidden text-river-deep bg-accent [&>img]:size-full [&>img]:object-cover [&>svg]:size-6`}
                       >
-                        <Show when={img} fallback={<Icon name="file" />}>
-                          <img src={attachmentURL(file.id, 0)} alt="" width={48} height={48} />
+                        <Show when={img()} fallback={<Icon name="file" />}>
+                          <img src={attachmentURL(file().id, 0)} alt="" width={48} height={48} />
                         </Show>
                       </span>
                       <span
                         class={`attachment-file-details grid grid-cols-[minmax(0,1fr)] ${horiz() ? "gap-0.5" : "gap-1"} min-w-0`}
                       >
                         <span class="attachment-file-name overflow-hidden text-ellipsis whitespace-nowrap font-medium group-hover/file-open:underline group-hover/file-open:underline-offset-[0.16em]">
-                          {file.name}
+                          {file().name}
                         </span>
                         <small
                           class={`flex min-w-0 items-center gap-2 text-ink-muted${horiz() ? " whitespace-nowrap" : ""}`}
                         >
                           <span class="attachment-file-meta min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
-                            {formatFileSize(file.bytes)} ·{" "}
-                            {img
+                            {formatFileSize(file().bytes)} ·{" "}
+                            {img()
                               ? t("common.attachmentTypeImage")
-                              : file.name.split(".").at(-1)?.toUpperCase()}
+                              : file().name.split(".").at(-1)?.toUpperCase()}
                           </span>
-                          <Show when={file.state === "ready"}>
+                          <Show when={file().state === "ready"}>
                             <span
                               class="attachment-file-ready inline-flex flex-none text-success [&>svg]:size-[var(--control-icon-size)]"
                               data-feedback="success"
@@ -326,12 +326,13 @@ export function AttachmentPicker(props: {
                         type="button"
                         class={`quiet-button attachment-file-attach ${horiz() ? "row-start-1" : "row-start-2"}`}
                         disabled={blocked()}
-                        aria-label={t("common.attachmentAttachPreparedAria", { name: file.name })}
+                        aria-label={t("common.attachmentAttachPreparedAria", { name: file().name })}
                         onClick={() => {
+                          const current = file();
                           const insert = props.prepare();
-                          if (!ids().includes(file.id)) insert(attachmentMarkdown(file));
+                          if (!ids().includes(current.id)) insert(attachmentMarkdown(current));
                           insert("");
-                          dropQueued(file.id);
+                          dropQueued(current.id);
                         }}
                       >
                         {t(horiz() ? "common.attachmentAttach" : "common.attachmentAttachToDraft")}
@@ -342,10 +343,11 @@ export function AttachmentPicker(props: {
                         type="button"
                         class="quiet-button attachment-file-remove grid place-items-center min-w-[var(--control-height)] min-h-[var(--control-height)] p-1 max-[480px]:min-w-11 max-[480px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11 [&>svg]:size-[var(--control-icon-size)]"
                         disabled={blocked()}
-                        aria-label={t("common.attachmentRemoveAria", { name: file.name })}
+                        aria-label={t("common.attachmentRemoveAria", { name: file().name })}
                         onClick={() => {
-                          props.remove?.(file.id);
-                          dropQueued(file.id);
+                          const id = file().id;
+                          props.remove?.(id);
+                          dropQueued(id);
                         }}
                       >
                         <Icon name="close" />

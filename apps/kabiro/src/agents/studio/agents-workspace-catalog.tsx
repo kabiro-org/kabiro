@@ -189,21 +189,21 @@ export function AgentsCatalogHome(props: {
         </div>
 
         <div class="divide-y divide-line-subtle border-b border-line-subtle">
-          <For each={props.agents}>
+          <For each={props.agents} keyed={(agent) => agent.slug}>
             {(agent) => (
               <button
                 type="button"
                 class="group grid w-full cursor-pointer grid-cols-1 items-center gap-2 border-0 bg-transparent px-5 py-3.5 text-left transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] md:grid-cols-[minmax(0,2.2fr)_180px_130px_90px_148px] md:gap-4"
-                onClick={() => props.onSelectAgent(agent.slug)}
+                onClick={() => props.onSelectAgent(agent().slug)}
               >
                 <div class="flex min-w-0 items-center gap-3">
-                  <AgentOrb seed={agent.slug} size={28} />
+                  <AgentOrb seed={agent().slug} size={28} />
                   <div class="grid min-w-0 gap-0.5">
                     <div class="flex items-center gap-2">
                       <h3 class="m-0 truncate font-sans text-sm font-semibold text-ink">
-                        {agent.name}
+                        {agent().name}
                       </h3>
-                      <Show when={agent.runtime}>
+                      <Show when={agent().runtime}>
                         {(rt) => (
                           <span class="hidden flex-none rounded-pill border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[10px] text-ink-muted lg:inline">
                             {`HTTP · ${rt().app}`}
@@ -212,32 +212,32 @@ export function AgentsCatalogHome(props: {
                       </Show>
                     </div>
                     <p class="m-0 line-clamp-1 text-xs text-ink-muted">
-                      {agent.description || agent.instructions.slice(0, 120)}
+                      {agent().description || agent().instructions.slice(0, 120)}
                     </p>
                   </div>
                 </div>
                 <div class="truncate font-mono text-[11.5px] text-ink-soft">
-                  {agent.model || props.defaultModelId || t("common.projectDefault")}
+                  {agent().model || props.defaultModelId || t("common.projectDefault")}
                 </div>
                 <div class="text-xs text-ink-muted">
                   {formatToolsSummary(
-                    agent.capabilities.tools.length,
-                    agent.capabilities.mcpServers.filter((s) => s.enabled).length,
+                    agent().capabilities.tools.length,
+                    agent().capabilities.mcpServers.filter((s) => s.enabled).length,
                   )}
                 </div>
                 <div class="font-mono text-xs tabular-nums text-ink-muted">
-                  {formatTestsSummary(agent.evals.length)}
+                  {formatTestsSummary(agent().evals.length)}
                 </div>
                 <div class="flex items-center justify-end gap-2">
                   <span
                     class={`whitespace-nowrap rounded-pill px-2.5 py-0.5 text-[11px] font-medium ${
-                      agent.hasWorkspaceChanges
+                      agent().hasWorkspaceChanges
                         ? "bg-accent/70 text-river-deep"
                         : "bg-[color-mix(in_srgb,var(--color-success)_16%,transparent)] text-ink"
                     }`}
                   >
                     {t(
-                      agent.hasWorkspaceChanges
+                      agent().hasWorkspaceChanges
                         ? "desktop.agentsStatusModified"
                         : "desktop.agentsStatusLive",
                     )}
@@ -258,8 +258,8 @@ export function AgentsCatalogHome(props: {
             </div>
             <Show when={remainingPresets().length > 0}>
               <div class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                <For each={remainingPresets()}>
-                  {(preset) => renderPresetButton(preset, "card")}
+                <For each={remainingPresets()} keyed={(preset) => preset.seed}>
+                  {(preset) => renderPresetButton(preset(), "card")}
                 </For>
               </div>
             </Show>

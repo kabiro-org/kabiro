@@ -88,21 +88,21 @@ function InterviewAnswerForm(props: {
               class="interview-choice-chips flex flex-col divide-y divide-line-subtle/75 m-0 p-0 border-0"
               aria-label={t("common.chatAnswerOptionsAria")}
             >
-              <For each={choices().options}>
+              <For each={choices().options} keyed={(o) => o.id}>
                 {(option) => (
                   <button
                     type="button"
                     class="interview-choice-chip flex items-center justify-between gap-2 w-full py-2 px-3 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-[14px]"
                     disabled={props.pending}
                     onClick={() =>
-                      quickAnswer()({ selectedOptionIds: [option.id], customText: "" })
+                      quickAnswer()({ selectedOptionIds: [option().id], customText: "" })
                     }
                   >
                     <span class="flex min-w-0 flex-1 flex-col gap-0.5">
                       <strong class="text-sm font-medium text-ink">
-                        <InlineCodeText text={option.label} />
+                        <InlineCodeText text={option().label} />
                       </strong>
-                      <Show when={option.description}>
+                      <Show when={option().description}>
                         {(description) => (
                           <small class="text-xs text-ink-muted font-normal normal-case tracking-normal leading-[1.4]">
                             <InlineCodeText text={description()} />
@@ -131,20 +131,20 @@ function InterviewAnswerForm(props: {
           }}
         >
           <fieldset class={INTERVIEW_OPTIONS_CLASS} aria-label={t("common.chatAnswerOptionsAria")}>
-            <For each={choices().options}>
+            <For each={choices().options} keyed={(o) => o.id}>
               {(option) => (
                 <label>
                   <Checkbox
                     name="option"
-                    value={option.id}
-                    checked={selected().includes(option.id)}
-                    onCheckedChange={(checked) => choose(option.id, checked === true)}
+                    value={option().id}
+                    checked={selected().includes(option().id)}
+                    onCheckedChange={(checked) => choose(option().id, checked === true)}
                   />
                   <span>
                     <strong>
-                      <InlineCodeText text={option.label} />
+                      <InlineCodeText text={option().label} />
                     </strong>
-                    <Show when={option.description}>
+                    <Show when={option().description}>
                       {(description) => (
                         <small>
                           <InlineCodeText text={description()} />
@@ -246,9 +246,9 @@ export function ConversationQuestionCard(props: {
                 class="interview-poll-frozen grid gap-1 mt-0.5 mb-0 mx-0 p-0 list-none"
                 aria-label={t("common.chatAnsweredOptionsAria")}
               >
-                <For each={choices().options}>
+                <For each={choices().options} keyed={(o) => o.id}>
                   {(option) => {
-                    const chosen = () => normalizedAnswer().includes(option.label.toLowerCase());
+                    const chosen = () => normalizedAnswer().includes(option().label.toLowerCase());
                     return (
                       <li
                         class={`interview-poll-frozen-item flex items-baseline gap-1.5 text-xs ${
@@ -262,7 +262,7 @@ export function ConversationQuestionCard(props: {
                           {chosen() ? "✓" : "○"}
                         </span>
                         <span>
-                          <InlineCodeText text={option.label} />
+                          <InlineCodeText text={option().label} />
                         </span>
                       </li>
                     );

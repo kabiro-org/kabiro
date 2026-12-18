@@ -197,63 +197,64 @@ export function AgentStudioChatPane() {
           }
         >
           <div class="mx-auto flex w-full max-w-2xl flex-col gap-0.5">
-            <For each={wb.turns}>
+            <For each={wb.turns} keyed={(turn) => turn.id}>
               {(turn) => (
                 <>
                   <Show
                     when={
-                      turn.role === "assistant" &&
-                      !turn.content &&
-                      !turn.error &&
-                      !turn.comparison &&
+                      turn().role === "assistant" &&
+                      !turn().content &&
+                      !turn().error &&
+                      !turn().comparison &&
                       wb.state.sending
                     }
                     fallback={
                       <ChatMessageBubble
-                        sender={turn.role}
-                        text={turn.content}
-                        copyScope={turn.id}
+                        sender={turn().role}
+                        text={turn().content}
+                        copyScope={turn().id}
                         streaming={
                           wb.state.sending &&
-                          turn.role === "assistant" &&
-                          wb.turns.at(-1)?.id === turn.id
+                          turn().role === "assistant" &&
+                          wb.turns.at(-1)?.id === turn().id
                         }
-                        error={turn.error}
-                        contentOverride={
-                          turn.comparison ? (
+                        error={turn().error}
+                        contentOverride={(() => {
+                          const comparison = turn().comparison;
+                          return comparison ? (
                             <div class="grid gap-3 sm:grid-cols-2">
                               <ComparisonPane
                                 title={t("desktop.agentsChatComparePublished")}
                                 titleClass="text-ink-muted"
-                                data={turn.comparison.published}
+                                data={comparison.published}
                                 divider
                               />
                               <ComparisonPane
                                 title={t("desktop.agentsChatCompareDraft")}
                                 titleClass="text-river-deep"
-                                data={turn.comparison.draft}
+                                data={comparison.draft}
                               />
                             </div>
-                          ) : undefined
-                        }
+                          ) : undefined;
+                        })()}
                       />
                     }
                   >
                     <ChatWorkingBubble label={t("desktop.agentsChatSending")} />
                   </Show>
-                  <Show when={visibleRunSteps(turn.steps).length > 0}>
+                  <Show when={visibleRunSteps(turn().steps).length > 0}>
                     <div class="mt-1 grid w-full max-w-[92%] gap-1.5 self-start">
-                      <For each={visibleRunSteps(turn.steps)}>
-                        {(step) => <ToolStepInspectorCard step={step} />}
+                      <For each={visibleRunSteps(turn().steps)} keyed={(step) => step.id}>
+                        {(step) => <ToolStepInspectorCard step={step()} />}
                       </For>
                     </div>
                   </Show>
-                  <Show when={turn.role === "assistant" && turn.durationMs !== undefined}>
+                  <Show when={turn().role === "assistant" && turn().durationMs !== undefined}>
                     <div class="mt-0.5 flex items-center gap-2 self-start font-mono text-[10px] text-ink-faint">
-                      <span>{formatDuration(turn.durationMs ?? 0)}</span>
-                      <Show when={turn.tokens !== undefined}>
+                      <span>{formatDuration(turn().durationMs ?? 0)}</span>
+                      <Show when={turn().tokens !== undefined}>
                         <span>
-                          · {t("desktop.agentsTracesTokensLabel", { count: turn.tokens ?? 0 })}
+                          · {t("desktop.agentsTracesTokensLabel", { count: turn().tokens ?? 0 })}
                         </span>
                       </Show>
                     </div>

@@ -473,32 +473,36 @@ export function AgentRepoInventorySection() {
                   }
                 >
                   <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <For each={card.items}>
+                    <For each={card.items} keyed={(pill) => pill.key}>
                       {(pill) => {
                         const interactive = () =>
                           Boolean(
-                            (pill.workflowId && dp.onOpenWorkflow) ||
-                              (pill.path && dp.onOpenIDE && !pill.docPath),
+                            (pill().workflowId && dp.onOpenWorkflow) ||
+                              (pill().path && dp.onOpenIDE && !pill().docPath),
                           );
                         return (
                           <Show
                             when={interactive()}
                             fallback={
-                              <span class={CAP_PILL_STATIC_CLASS} title={pill.detail || pill.label}>
-                                <span class="truncate">{pill.label}</span>
-                                <Show when={pill.detail && pill.docPath}>
+                              <span
+                                class={CAP_PILL_STATIC_CLASS}
+                                title={pill().detail || pill().label}
+                              >
+                                <span class="truncate">{pill().label}</span>
+                                <Show when={pill().detail && pill().docPath}>
                                   <span class="flex-none text-[10px] text-ink-faint">
-                                    {pill.detail}
+                                    {pill().detail}
                                   </span>
                                 </Show>
-                                <Show when={pill.docPath && dp.canContribute}>
+                                <Show when={pill().docPath && dp.canContribute}>
                                   <button
                                     type="button"
                                     class="cursor-pointer border-0 bg-transparent p-0 text-xs leading-none text-ink-faint hover:text-ink"
-                                    aria-label={t("common.removeNamed", { name: pill.label })}
-                                    onClick={() =>
-                                      pill.docPath && void wb.removeKnowledge(pill.docPath)
-                                    }
+                                    aria-label={t("common.removeNamed", { name: pill().label })}
+                                    onClick={() => {
+                                      const docPath = pill().docPath;
+                                      if (docPath) void wb.removeKnowledge(docPath);
+                                    }}
                                   >
                                     ×
                                   </button>
@@ -508,16 +512,17 @@ export function AgentRepoInventorySection() {
                           >
                             <button
                               type="button"
-                              title={pill.detail || pill.path || pill.label}
+                              title={pill().detail || pill().path || pill().label}
                               class={CAP_PILL_BTN_CLASS}
                               onClick={() => {
-                                if (pill.workflowId && dp.onOpenWorkflow)
-                                  dp.onOpenWorkflow(pill.workflowId);
-                                else if (pill.path) dp.onOpenIDE?.({ path: pill.path });
+                                const current = pill();
+                                if (current.workflowId && dp.onOpenWorkflow)
+                                  dp.onOpenWorkflow(current.workflowId);
+                                else if (current.path) dp.onOpenIDE?.({ path: current.path });
                               }}
                             >
-                              <span class="truncate">{pill.label}</span>
-                              <Show when={pill.path}>
+                              <span class="truncate">{pill().label}</span>
+                              <Show when={pill().path}>
                                 <Icon name="ide" />
                               </Show>
                             </button>

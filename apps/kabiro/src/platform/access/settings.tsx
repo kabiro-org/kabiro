@@ -298,19 +298,20 @@ export function AccessSettings(props: {
               </form>
             </Show>
             <ul class={LIST_CLASS}>
-              <For each={users()}>
+              <For each={users()} keyed={(user) => user.id}>
                 {(user) => {
                   const pendingAction = () => {
                     const cur = ui();
-                    return cur.kind === "account-action" && cur.id === user.id
+                    return cur.kind === "account-action" && cur.id === user().id
                       ? cur.action
                       : undefined;
                   };
                   const runAccountChange = (kind: "access" | "sessions", disabled = true) =>
                     act(async () => {
+                      const uid = user().id;
                       await (kind === "access"
-                        ? setAccountAccess({ data: [user.id, disabled] })
-                        : endAccountSessions({ data: [user.id] }));
+                        ? setAccountAccess({ data: [uid, disabled] })
+                        : endAccountSessions({ data: [uid] }));
                       await finishAction(
                         t(
                           kind === "sessions"
@@ -325,14 +326,18 @@ export function AccessSettings(props: {
                   return (
                     <li class="flex items-center flex-wrap gap-y-2 gap-x-3 py-3 px-4">
                       <div class="access-person flex-1 min-w-0 max-[480px]:basis-full">
-                        <strong class="block wrap-anywhere text-sm font-medium">{user.name}</strong>
-                        <span class="block wrap-anywhere text-ink-muted text-xs">{user.email}</span>
+                        <strong class="block wrap-anywhere text-sm font-medium">
+                          {user().name}
+                        </strong>
+                        <span class="block wrap-anywhere text-ink-muted text-xs">
+                          {user().email}
+                        </span>
                       </div>
                       <small class="text-ink-muted text-xs">
                         {t(
-                          user.disabled
+                          user().disabled
                             ? "common.disabled"
-                            : user.systemManager
+                            : user().systemManager
                               ? "settingsCore.accessStatusSystemManager"
                               : "common.account",
                         )}
@@ -341,21 +346,21 @@ export function AccessSettings(props: {
                         when={pendingAction()}
                         fallback={
                           <AccountActions
-                            name={user.name}
-                            disabled={user.disabled}
+                            name={user().name}
+                            disabled={user().disabled}
                             busy={busy()}
                             protectedReason={
-                              user.id === props.userID
+                              user().id === props.userID
                                 ? t("settingsCore.accessProtectedOwnAccount")
-                                : user.emergency
+                                : user().emergency
                                   ? t("settingsCore.accessProtectedEmergencyAdmin")
                                   : undefined
                             }
                             onSessions={() =>
-                              setUi({ kind: "account-action", id: user.id, action: "sessions" })
+                              setUi({ kind: "account-action", id: user().id, action: "sessions" })
                             }
                             onDisable={() =>
-                              setUi({ kind: "account-action", id: user.id, action: "disable" })
+                              setUi({ kind: "account-action", id: user().id, action: "disable" })
                             }
                             onEnable={() => void runAccountChange("access", false)}
                           />
@@ -482,31 +487,37 @@ export function AccessSettings(props: {
               </form>
             </Show>
             <ul class={LIST_CLASS}>
-              <For each={members()}>
+              <For each={members()} keyed={(member) => member.userId}>
                 {(member) => (
                   <li class="flex items-center flex-wrap gap-y-2 gap-x-3 py-3 px-4">
                     <div class="access-person flex-1 min-w-0 max-[480px]:basis-full">
-                      <strong class="block wrap-anywhere text-sm font-medium">{member.name}</strong>
-                      <span class="block wrap-anywhere text-ink-muted text-xs">{member.email}</span>
+                      <strong class="block wrap-anywhere text-sm font-medium">
+                        {member().name}
+                      </strong>
+                      <span class="block wrap-anywhere text-ink-muted text-xs">
+                        {member().email}
+                      </span>
                     </div>
                     <Show
                       when={
                         ui().kind === "remove-member" &&
-                        (ui() as { id: string }).id === member.userId
+                        (ui() as { id: string }).id === member().userId
                       }
                       fallback={
                         <>
                           <ChoiceSelect
-                            aria-label={t("settingsCore.accessRoleForAria", { name: member.name })}
-                            value={member.role}
+                            aria-label={t("settingsCore.accessRoleForAria", {
+                              name: member().name,
+                            })}
+                            value={member().role}
                             disabled={busy()}
                             options={roleOptions()}
                             onChange={(value) =>
                               void act(() =>
                                 setMember(
-                                  member.email,
+                                  member().email,
                                   memberInput.shape.role.parse(value),
-                                  member.manageProject,
+                                  member().manageProject,
                                 ),
                               )
                             }
@@ -514,12 +525,14 @@ export function AccessSettings(props: {
                           <label class="control-check access-permission items-center whitespace-nowrap">
                             <Checkbox
                               aria-label={t("settingsCore.accessManageProjectForAria", {
-                                name: member.name,
+                                name: member().name,
                               })}
-                              checked={pendingManagement()[member.userId] ?? member.manageProject}
+                              checked={
+                                pendingManagement()[member().userId] ?? member().manageProject
+                              }
                               disabled={busy()}
                               onCheckedChange={(next) =>
-                                void act(() => toggleManageProject(member, next === true))
+                                void act(() => toggleManageProject(member(), next === true))
                               }
                             />
                             {t("settingsCore.accessManageProject")}
@@ -528,10 +541,10 @@ export function AccessSettings(props: {
                             type="button"
                             class="quiet-button"
                             aria-label={t("settingsCore.accessRemoveMemberAria", {
-                              name: member.name,
+                              name: member().name,
                             })}
                             disabled={busy()}
-                            onClick={() => setUi({ kind: "remove-member", id: member.userId })}
+                            onClick={() => setUi({ kind: "remove-member", id: member().userId })}
                           >
                             {t("common.remove")}
                           </button>
@@ -548,9 +561,10 @@ export function AccessSettings(props: {
                           void act(async () => {
                             const projectID = props.project?.id;
                             if (!projectID) return;
-                            await removeProjectMember({ data: [projectID, member.userId] });
+                            const current = member();
+                            await removeProjectMember({ data: [projectID, current.userId] });
                             await finishAction(
-                              t("settingsCore.accessMemberRemoved", { name: member.name }),
+                              t("settingsCore.accessMemberRemoved", { name: current.name }),
                               true,
                             );
                           })

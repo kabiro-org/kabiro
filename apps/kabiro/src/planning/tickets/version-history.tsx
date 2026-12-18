@@ -63,21 +63,22 @@ export function VersionHistory(props: {
         </button>
       </header>
       <div class="version-history-list min-h-0 overflow-auto p-2">
-        <For each={props.versions}>
+        <For each={props.versions} keyed={(version) => version.id}>
           {(version) => (
             <button
               type="button"
               class="version-history-item grid w-full gap-1 rounded-sm px-3 py-2 text-left text-xs text-ink-muted hover:bg-accent aria-pressed:bg-accent"
-              aria-pressed={props.selectedID === version.id ? "true" : "false"}
-              onClick={() => props.onSelect(version.id)}
+              aria-pressed={props.selectedID === version().id ? "true" : "false"}
+              onClick={() => props.onSelect(version().id)}
             >
-              <strong class="font-medium text-ink">{version.label}</strong>
-              <span>{version.state}</span>
-              <small>{version.author ?? t("tickets.authorUnavailable")}</small>
-              <time datetime={version.createdAt}>
-                {version.createdAt
-                  ? formatDateTime(version.createdAt)
-                  : t("tickets.dateUnavailable")}
+              <strong class="font-medium text-ink">{version().label}</strong>
+              <span>{version().state}</span>
+              <small>{version().author ?? t("tickets.authorUnavailable")}</small>
+              <time datetime={version().createdAt}>
+                {(() => {
+                  const at = version().createdAt;
+                  return at ? formatDateTime(at) : t("tickets.dateUnavailable");
+                })()}
               </time>
             </button>
           )}

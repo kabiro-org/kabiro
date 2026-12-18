@@ -492,34 +492,34 @@ export function PersonalCodingChangeReceipt(props: {
               {t("desktop.workspaceDiscardAll")}
             </button>
           </div>
-          <For each={props.dirtyFiles}>
+          <For each={props.dirtyFiles} keyed={(file) => file.path}>
             {(file) => (
               <div class="grid gap-1">
                 <div class="flex items-center justify-between gap-2 rounded-[5px] px-2 py-1 font-mono text-[11px] hover:bg-code/70">
                   <button
                     type="button"
                     class="min-w-0 flex-1 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-ink"
-                    onClick={() => props.onOpenFileDiff(file.path)}
+                    onClick={() => props.onOpenFileDiff(file().path)}
                   >
                     <span class="mr-1.5 text-ink-faint">
-                      {file.status === "untracked" || file.status === "added"
+                      {file().status === "untracked" || file().status === "added"
                         ? "+"
-                        : file.status === "deleted"
+                        : file().status === "deleted"
                           ? "-"
                           : "~"}
                     </span>
-                    {file.path}
+                    {file().path}
                   </button>
                   <button
                     type="button"
                     disabled={props.actionBusy}
                     class={`flex-none ${DANGER_LINK}`}
-                    onClick={() => props.onDiscard(file.path)}
+                    onClick={() => props.onDiscard(file().path)}
                   >
                     {t("common.discard")}
                   </button>
                 </div>
-                <Show when={props.activeDiff?.path === file.path}>
+                <Show when={props.activeDiff?.path === file().path}>
                   <div class="max-h-44 overflow-auto rounded-[6px] border border-line-subtle bg-code py-1 font-mono text-[10.5px] leading-[1.45]">
                     <Show
                       when={!props.diffLoading && props.activeDiff?.diff}

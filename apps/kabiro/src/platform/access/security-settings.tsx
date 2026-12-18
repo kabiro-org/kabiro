@@ -293,18 +293,18 @@ function SSHKeysSettings(props: { userKey: string }) {
           }
         >
           <div class="grid divide-y divide-line-subtle rounded-md border border-line-subtle">
-            <For each={keys()}>
+            <For each={keys()} keyed={(item) => item.id}>
               {(item) => (
                 <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
                   <div class="grid min-w-0 gap-0.5">
                     <div class="flex items-center gap-2">
-                      <span class="truncate text-sm font-medium text-ink">{item.title}</span>
+                      <span class="truncate text-sm font-medium text-ink">{item().title}</span>
                       <span class="rounded bg-metadata px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                        {item.keyType}
+                        {item().keyType}
                       </span>
                     </div>
                     <code class="truncate font-mono text-xs text-ink-muted">
-                      {item.fingerprint}
+                      {item().fingerprint}
                     </code>
                   </div>
                   <button
@@ -314,8 +314,9 @@ function SSHKeysSettings(props: { userKey: string }) {
                     onClick={() =>
                       void action.run(
                         async () => {
-                          await removeSSHKey({ data: [item.id] });
-                          query.mutate(keys().filter((k) => k.id !== item.id));
+                          const id = item().id;
+                          await removeSSHKey({ data: [id] });
+                          query.mutate(keys().filter((k) => k.id !== id));
                         },
                         { fallbackError: t("settingsCore.sshKeysRemoveFailed") },
                       )

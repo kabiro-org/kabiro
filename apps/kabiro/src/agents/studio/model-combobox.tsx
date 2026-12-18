@@ -188,38 +188,38 @@ export function ModelCombobox(props: ModelComboboxProps) {
             </button>
           </Show>
 
-          <For each={grouped()}>
+          <For each={grouped()} keyed={(group) => group.meta.id}>
             {(group) => (
               <div class="mt-2 first:mt-1">
                 <div class="flex items-center justify-between px-2.5 py-1">
                   <span class="text-[10px] font-semibold tracking-wider text-ink-faint uppercase">
-                    {providerLabel(group.meta.id)}
+                    {providerLabel(group().meta.id)}
                   </span>
                   <span class="inline-flex items-center gap-1 text-[10px] text-ink-faint">
                     <span
-                      class={`size-1.5 rounded-full ${group.hasEnv ? "bg-[var(--color-success)]" : "bg-ink-faint/40"}`}
+                      class={`size-1.5 rounded-full ${group().hasEnv ? "bg-[var(--color-success)]" : "bg-ink-faint/40"}`}
                     />
                     <span>
                       {t(
-                        group.hasEnv
+                        group().hasEnv
                           ? "desktop.agentsModelEnvReady"
                           : "desktop.agentsModelEnvMissing",
                       )}
                     </span>
                   </span>
                 </div>
-                <For each={group.visible}>
+                <For each={group().visible} keyed={(id) => id}>
                   {(modelId) => {
-                    const selected = () => props.value === modelId;
+                    const selected = () => props.value === modelId();
                     return (
                       <button
                         type="button"
                         role="option"
                         aria-selected={selected() ? "true" : "false"}
                         class={`${OPTION_BTN_CLASS} font-mono`}
-                        onClick={() => selectModel(modelId)}
+                        onClick={() => selectModel(modelId())}
                       >
-                        <span class="truncate">{modelId}</span>
+                        <span class="truncate">{modelId()}</span>
                         <Show when={selected()}>
                           <span class="text-[11px]">✓</span>
                         </Show>
@@ -227,17 +227,17 @@ export function ModelCombobox(props: ModelComboboxProps) {
                     );
                   }}
                 </For>
-                <Show when={group.hiddenCount > 0}>
+                <Show when={group().hiddenCount > 0}>
                   <button
                     type="button"
                     class="w-full cursor-pointer rounded-lg border-0 bg-transparent px-2.5 py-1 text-left text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
                     onClick={() =>
-                      setExpandedGroups((prev) => ({ ...prev, [group.meta.id]: true }))
+                      setExpandedGroups((prev) => ({ ...prev, [group().meta.id]: true }))
                     }
                   >
                     {t("desktop.agentsModelShowMore", {
-                      count: group.hiddenCount,
-                      provider: providerLabel(group.meta.id),
+                      count: group().hiddenCount,
+                      provider: providerLabel(group().meta.id),
                     })}
                   </button>
                 </Show>

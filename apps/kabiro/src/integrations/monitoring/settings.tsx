@@ -155,15 +155,15 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
                 {t("settingsOps.monitoringConnectedSources")}
               </legend>
               <div class="flex flex-wrap items-center gap-2">
-                <For each={props.state.selectedIds()}>
+                <For each={props.state.selectedIds()} keyed={(id) => id}>
                   {(id) => (
                     <button
                       type="button"
                       class="input-chip inline-flex items-center gap-2 rounded-pill bg-accent px-2 py-1 text-sm"
-                      aria-label={t("common.removeNamed", { name: props.state.sourceName(id) })}
-                      onClick={() => props.state.toggleSource(id)}
+                      aria-label={t("common.removeNamed", { name: props.state.sourceName(id()) })}
+                      onClick={() => props.state.toggleSource(id())}
                     >
-                      {props.state.sourceName(id)}
+                      {props.state.sourceName(id())}
                       <Icon name="close" />
                     </button>
                   )}

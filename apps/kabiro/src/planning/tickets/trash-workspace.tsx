@@ -31,27 +31,27 @@ export function TrashWorkspace(props: {
         }
       >
         <div class="model-settings-body px-7 pt-4 pb-6">
-          <For each={props.tickets}>
+          <For each={props.tickets} keyed={(ticket) => ticket.id}>
             {(ticket) => (
               <div class="trash-ticket-row flex items-center gap-3 border-b border-line-subtle py-3">
                 <button
                   type="button"
                   class="trash-ticket-title min-w-0 flex-1 bg-transparent text-left hover:bg-transparent hover:underline"
-                  onClick={() => props.onOpen(ticket.id)}
+                  onClick={() => props.onOpen(ticket().id)}
                 >
-                  {ticket.title}
+                  {ticket().title}
                 </button>
-                <Show when={ticket.trashStopPending}>
+                <Show when={ticket().trashStopPending}>
                   <small role="status" class="text-xs text-ink-muted">
                     {t("common.trashStoppingWork")}
                   </small>
                 </Show>
-                <Show when={ticket.trashError}>
+                <Show when={ticket().trashError}>
                   <button
                     type="button"
                     class="quiet-button"
                     disabled={props.pending}
-                    onClick={() => props.onRetry(ticket.id)}
+                    onClick={() => props.onRetry(ticket().id)}
                   >
                     {t("common.trashRetryStop")}
                   </button>
@@ -59,8 +59,8 @@ export function TrashWorkspace(props: {
                 <button
                   type="button"
                   class="quiet-button"
-                  disabled={props.pending || Boolean(ticket.trashStopPending)}
-                  onClick={() => props.onRestore(ticket.id)}
+                  disabled={props.pending || Boolean(ticket().trashStopPending)}
+                  onClick={() => props.onRestore(ticket().id)}
                 >
                   {t("common.restore")}
                 </button>

@@ -282,22 +282,22 @@ export function TicketSpecificationSection(props: {
             </Show>
           </header>
           <ul class="m-0 grid list-none gap-1.5 p-0">
-            <For each={deps().prerequisites}>
+            <For each={deps().prerequisites} keyed={(p) => p.id}>
               {(p) => (
                 <li class="flex items-center justify-between gap-2">
                   <div class="grid min-w-0 gap-1">
                     <button
                       type="button"
                       class="dependency-link min-h-0 min-w-0 border-0 bg-transparent p-0 text-left text-ink [overflow-wrap:anywhere] hover:bg-transparent hover:underline"
-                      onClick={() => deps().onOpen(p.id)}
+                      onClick={() => deps().onOpen(p().id)}
                     >
-                      {p.title}
+                      {p().title}
                     </button>
                     <small class="text-xs text-ink-muted">
                       {t(
-                        p.delivered
+                        p().delivered
                           ? "common.published"
-                          : p.state === "cancelled"
+                          : p().state === "cancelled"
                             ? "tickets.depsCancelledBlocking"
                             : "tickets.depsAwaitingDelivery",
                       )}
@@ -306,9 +306,9 @@ export function TicketSpecificationSection(props: {
                   <button
                     type="button"
                     class="bare-icon"
-                    aria-label={t("tickets.depsRemoveAria", { title: p.title })}
+                    aria-label={t("tickets.depsRemoveAria", { title: p().title })}
                     disabled={props.workspace.pending || Boolean(deps().pending)}
-                    onClick={() => deps().onRemove(p.id)}
+                    onClick={() => deps().onRemove(p().id)}
                   >
                     <Icon name="close" />
                   </button>

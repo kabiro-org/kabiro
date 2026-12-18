@@ -107,7 +107,7 @@ export function TicketBoardCard(props: {
           <small class="font-mono text-xs font-normal text-ink-muted">
             {t("tickets.blockedBy")}
           </small>
-          <For each={blockers()}>
+          <For each={blockers()} keyed={(p) => p.id}>
             {(prerequisite) => (
               <button
                 type="button"
@@ -115,10 +115,10 @@ export function TicketBoardCard(props: {
                 disabled={props.ctx.pending()}
                 onClick={() => {
                   props.ctx.onCloseEpic();
-                  props.ctx.onSelect(prerequisite.id);
+                  props.ctx.onSelect(prerequisite().id);
                 }}
               >
-                {prerequisite.title}
+                {prerequisite().title}
               </button>
             )}
           </For>
