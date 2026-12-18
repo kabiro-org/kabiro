@@ -33,7 +33,7 @@ import {
 } from "../../planning/attachments/api";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
-import { CommandError, parseBoundedCommand } from "../../shared/command-error";
+import { CommandError } from "../../shared/command-error";
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -680,9 +680,6 @@ export function createVisualReviewController(
   };
 }
 
-const parseReviewCommand = <T>(raw: unknown, schema: z.ZodType<T>) =>
-  parseBoundedCommand(raw, schema, 32_768, "Review command");
-
 type ReviewController = ReturnType<typeof createVisualReviewController>;
 
 export function createReviewService(options: {
@@ -697,19 +694,14 @@ export function createReviewService(options: {
   const { controller } = options;
   return {
     get: (userID: string, changeID: string) => controller.get(changeID, userID),
-    create: (userID: string, changeID: string, raw: z.input<typeof feedbackCreateInput>) =>
-      controller.create(changeID, userID, parseReviewCommand(raw, feedbackCreateInput)),
-    update: (userID: string, changeID: string, raw: z.input<typeof feedbackUpdateInput>) =>
-      controller.update(changeID, userID, parseReviewCommand(raw, feedbackUpdateInput)),
-    async send(userID: string, changeID: string, raw: z.input<typeof feedbackDispatchInput>) {
-      const result = await controller.dispatch(
-        changeID,
-        userID,
-        parseReviewCommand(raw, feedbackDispatchInput),
-        (...args) => options.admit(changeID, userID, ...args),
+    create: (userID: string, changeID: string, input: z.output<typeof feedbackCreateInput>) =>
+      controller.create(changeID, userID, input),
+    update: (userID: string, changeID: string, input: z.output<typeof feedbackUpdateInput>) =>
+      controller.update(changeID, userID, input),
+    async send(userID: string, changeID: string, input: z.output<typeof feedbackDispatchInput>) {
+      const result = await controller.dispatch(changeID, userID, input, (...args) =>
+        options.admit(changeID, userID, ...args),
       );
-      // Only persisted pending work may dispatch. Reconnect never admits a new
-      // turn, and a failed observation does not replay the human command.
       void options
         .dispatchPending(changeID)
         .catch(reportFailure("Review correction dispatch needs reconciliation"));

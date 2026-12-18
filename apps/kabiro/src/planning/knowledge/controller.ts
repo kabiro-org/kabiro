@@ -2,7 +2,7 @@ import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "dri
 import type { z } from "zod";
 import { notifyInvalidation } from "#db/invalidation";
 import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
-import { knowledgeEditInput } from "#domain/knowledge";
+import type { knowledgeEditInput } from "#domain/knowledge";
 import { createModelSettingsController } from "../../agents/models/api";
 import { createAccessController } from "../../platform/access/api";
 import { projectAuthorityIn } from "../../platform/access/authority";
@@ -12,7 +12,7 @@ import { createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import type { KnowledgeGeneration } from "./contracts";
-import { kabiroForgeSource, recordObservedBranch } from "./forge-source";
+import { kabiroForgeSource } from "./forge-source";
 import { executeWikiGeneration } from "./generation-execution";
 import { generateWiki, type WikiGenerationInput } from "./generation-workflow";
 import { createKnowledgePages } from "./page-operations";
@@ -301,7 +301,6 @@ export function createKnowledgeController(
         try {
           const forgeRepo = kabiroForgeSource(project.repositoryUrl, apiURL, owner, publicURL);
           const branch = await repositoryReader.getDefaultBranch(forgeRepo);
-          recordObservedBranch(repositoryReader, forgeRepo, branch);
           if (branch.name !== project.defaultBranch) return;
           if (
             state.generation?.sourceCommitSha === branch.headSha ||
@@ -351,8 +350,8 @@ export function createKnowledgeService(options: {
       if (result) await options.observeRetry(projectID, userID, result.id);
       return result;
     },
-    save: async (userID: string, pageID: string, input: z.input<typeof knowledgeEditInput>) =>
-      controller.edit(pageID, knowledgeEditInput.parse(input), userID),
+    save: async (userID: string, pageID: string, input: z.output<typeof knowledgeEditInput>) =>
+      controller.edit(pageID, input, userID),
     archive: async (userID: string, pageID: string, expectedVersion: number) => {
       await controller.archive(pageID, expectedVersion, userID);
     },

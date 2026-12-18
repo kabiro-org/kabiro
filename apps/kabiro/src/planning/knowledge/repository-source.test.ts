@@ -699,8 +699,7 @@ test("knowledge controller reconcile short-circuits on attempted headSha before 
     expect(await controller.reconcile()).toBe(false);
     expect([defaultBranchCalls, listFilesCalls]).toEqual([1, 0]);
     expect(await sourceUpdates.drain()).toBe(true);
-    // drain() reuses the branch resolved by controller.reconcile() instead of calling getDefaultBranch twice.
-    expect(defaultBranchCalls).toBe(2);
+    expect(defaultBranchCalls).toBe(3);
     expect(knowledgeState.sourceUpdate?.handledVersion).toBe("2");
   } finally {
     await controller.close();

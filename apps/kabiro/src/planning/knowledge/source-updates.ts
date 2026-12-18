@@ -10,7 +10,7 @@ import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
-import { consumeObservedBranch, kabiroForgeSource } from "./forge-source";
+import { kabiroForgeSource } from "./forge-source";
 import {
   type KnowledgeSourceUpdateRecord,
   mutateProjectKnowledgeState,
@@ -321,12 +321,9 @@ export function createWikiSourceUpdates(options: {
         .slice(0, 20);
       await runBounded(pending, 6, async (row) => {
         try {
-          const startedAt = Date.now();
           await options.reconcile(row.id);
           const cur = await project(row.id);
-          const head =
-            consumeObservedBranch(options.forge, cur.repository, startedAt) ??
-            (await options.forge.getDefaultBranch(cur.repository));
+          const head = await options.forge.getDefaultBranch(cur.repository);
           const ks = await readProjectKnowledgeState(db, row.id);
           const gen = ks.generation?.sourceCommitSha === head.headSha ? ks.generation : null;
           const hasActive = gen?.state === "pending" || gen?.state === "running";
