@@ -171,10 +171,6 @@ export function createChangeController(
   const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
   if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER)
     throw new Error("Forgejo configuration is required");
-  const forgeOrigins = new Set([
-    new URL(KABIRO_FORGEJO_API_URL).origin,
-    ...(KABIRO_FORGEJO_PUBLIC_URL ? [new URL(KABIRO_FORGEJO_PUBLIC_URL).origin] : []),
-  ]);
   const running = new Set<string>();
   let closed = false;
 
@@ -332,7 +328,12 @@ export function createChangeController(
         ticketID,
         userID,
         implementation,
-        { forge, forgeOrigins, forgeOwner: KABIRO_FORGEJO_OWNER },
+        {
+          forge,
+          apiURL: KABIRO_FORGEJO_API_URL,
+          publicURL: KABIRO_FORGEJO_PUBLIC_URL,
+          forgeOwner: KABIRO_FORGEJO_OWNER,
+        },
       );
       await ensureChangeBranch(changeID, defaultBranch);
       const change = await this.get(changeID);

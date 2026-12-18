@@ -288,14 +288,6 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         }
       />
 
-      <Show when={s.error()}>
-        {(msg) => (
-          <div class="border-b border-line-danger bg-danger-surface px-6 py-2 text-xs text-danger">
-            {msg()}
-          </div>
-        )}
-      </Show>
-
       <div
         class={`grid min-h-0 flex-1 ${
           s.view.selectedNode() && !props.orchestratorOpen
@@ -308,8 +300,7 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <Show
               when={
                 s.view.architecturalTiers().length > 0 ||
-                (s.snapshot()?.deliveryArtifacts.length ?? 0) > 0 ||
-                s.pendingComponents().length > 0
+                (s.snapshot()?.deliveryArtifacts.length ?? 0) > 0
               }
               fallback={
                 <SystemCanvasEmptyState
@@ -323,43 +314,6 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               }
             >
               <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
-                <Show when={s.pendingComponents().length > 0}>
-                  <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                    <For each={s.pendingComponents()}>
-                      {(item) => (
-                        <div class="flex items-center justify-between gap-3 rounded-xl border border-dashed border-river-deep/75 bg-[color-mix(in_srgb,var(--color-river-deep)_8%,var(--material-panel))] px-3.5 py-3 shadow-[0_0_20px_color-mix(in_srgb,var(--color-river-deep)_18%,transparent)]">
-                          <div class="flex min-w-0 items-center gap-2.5">
-                            <SystemComponentIcon
-                              id={item.id}
-                              label={item.label}
-                              kind={item.kind}
-                              brandSize={15}
-                              boxClass="inline-grid size-7 flex-none animate-pulse place-items-center rounded-lg bg-accent text-river-deep [&_svg]:size-3.5"
-                            />
-                            <div class="grid min-w-0">
-                              <span class="truncate text-xs font-semibold text-ink">
-                                {item.label}
-                              </span>
-                              <span class="inline-flex items-center gap-1.5 text-[11px] text-river-deep">
-                                <span class="size-1.5 animate-pulse rounded-full bg-river-deep" />
-                                <span>Building on session branch…</span>
-                              </span>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-                            aria-label={`Dismiss ${item.label}`}
-                            onClick={() => s.dismissPendingComponent(item.id)}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-
                 <SystemArchitectureStack
                   projectName={props.projectName}
                   snapshot={s.snapshot()}

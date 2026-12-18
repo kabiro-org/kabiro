@@ -134,34 +134,34 @@ export function SystemReleasesPanel(props: {
               }
             >
               <div class="divide-y divide-line-subtle border-t border-line-subtle">
-                <For each={envGroups()}>
+                <For each={envGroups()} keyed={(g) => g.environment}>
                   {(group) => (
                     <div
                       class={`flex flex-wrap items-center justify-between gap-4 px-6 py-3 text-xs ${ROW_HOVER_CLASS}`}
                     >
                       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
                         <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
-                          {group.environment}
+                          {group().environment}
                         </span>
-                        <For each={group.services}>
+                        <For each={group().services} keyed={(svc) => svc.name}>
                           {(svc) => (
                             <span class="inline-flex items-center gap-1.5 rounded-md border border-line-subtle bg-card px-2 py-0.5 font-mono text-[11px] text-ink">
                               <span
                                 class={`size-1.5 rounded-full ${
-                                  svc.errors > 0
+                                  svc().errors > 0
                                     ? "bg-[var(--color-warning)]"
                                     : "bg-[var(--color-success)]"
                                 }`}
                               />
-                              <span>{svc.name}</span>
-                              <Show when={svc.version}>
+                              <span>{svc().name}</span>
+                              <Show when={svc().version}>
                                 {(ver) => <span class="text-ink-muted">{ver()}</span>}
                               </Show>
                             </span>
                           )}
                         </For>
                       </div>
-                      <Show when={group.services[0]?.lastSeenAt}>
+                      <Show when={group().services[0]?.lastSeenAt}>
                         {(at) => (
                           <span class="font-mono text-[11px] tabular-nums text-ink-faint">
                             {formatTime(at())}
@@ -219,7 +219,7 @@ export function SystemSignalsPanel(props: {
                 </h2>
               </div>
               <div class="divide-y divide-line-subtle border-t border-line-subtle">
-                <For each={incidents().slice(0, 10)}>
+                <For each={incidents().slice(0, 10)} keyed={(inc) => inc.id}>
                   {(inc) => (
                     <div
                       class={`flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 text-xs ${ROW_HOVER_CLASS}`}
@@ -227,30 +227,32 @@ export function SystemSignalsPanel(props: {
                       <div class="flex min-w-0 flex-wrap items-center gap-2">
                         <span
                           class={`size-1.5 flex-none rounded-full ${
-                            OPEN_INCIDENT_STATUSES.has(inc.status)
+                            OPEN_INCIDENT_STATUSES.has(inc().status)
                               ? "bg-[var(--color-danger)]"
                               : "bg-ink-faint"
                           }`}
                         />
-                        <strong class="truncate text-ink">{inc.title}</strong>
-                        <span class="font-mono text-[10.5px] text-ink-faint">{inc.service}</span>
-                        <Show when={inc.version}>
-                          <span class="font-mono text-[10.5px] text-ink-muted">{inc.version}</span>
+                        <strong class="truncate text-ink">{inc().title}</strong>
+                        <span class="font-mono text-[10.5px] text-ink-faint">{inc().service}</span>
+                        <Show when={inc().version}>
+                          <span class="font-mono text-[10.5px] text-ink-muted">
+                            {inc().version}
+                          </span>
                         </Show>
-                        <Show when={inc.route}>
-                          <span class="font-mono text-[10.5px] text-ink-faint">{inc.route}</span>
+                        <Show when={inc().route}>
+                          <span class="font-mono text-[10.5px] text-ink-faint">{inc().route}</span>
                         </Show>
                       </div>
                       <div class="flex flex-none items-center gap-2.5">
                         <span class="font-mono text-[10.5px] tabular-nums text-ink-faint">
-                          {formatTime(inc.createdAt)}
+                          {formatTime(inc().createdAt)}
                         </span>
-                        <Show when={inc.ticketId && props.onOpenTicket}>
+                        <Show when={inc().ticketId && props.onOpenTicket}>
                           <button
                             type="button"
                             class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-1 text-xs font-medium text-river-deep hover:bg-code"
                             onClick={() =>
-                              props.onOpenTicket?.(inc.ticketId ?? "", props.projectID)
+                              props.onOpenTicket?.(inc().ticketId ?? "", props.projectID)
                             }
                           >
                             {t("desktop.openTicket")}
@@ -259,25 +261,26 @@ export function SystemSignalsPanel(props: {
                         <button
                           type="button"
                           class="cursor-pointer rounded-pill border border-line-subtle bg-card px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-line-accent hover:text-ink"
-                          onClick={() =>
+                          onClick={() => {
+                            const item = inc();
                             props.onOpenStudioOrchestrator?.({
                               focus: {
                                 studio: "system",
                                 kind: "incident",
-                                id: inc.id,
-                                label: inc.service,
-                                subtitle: inc.version || inc.route || inc.status,
+                                id: item.id,
+                                label: item.service,
+                                subtitle: item.version || item.route || item.status,
                                 meta: {
-                                  incidentId: inc.id,
-                                  title: inc.title.slice(0, 200),
-                                  ...(inc.route ? { route: inc.route } : {}),
-                                  ...(inc.version ? { version: inc.version } : {}),
+                                  incidentId: item.id,
+                                  title: item.title.slice(0, 200),
+                                  ...(item.route ? { route: item.route } : {}),
+                                  ...(item.version ? { version: item.version } : {}),
                                 },
                               },
-                              message: `Investigate and help fix "${inc.title}" on ${inc.service}.`,
+                              message: `Investigate and help fix "${item.title}" on ${item.service}.`,
                               autoSend: true,
-                            })
-                          }
+                            });
+                          }}
                         >
                           {t("desktop.systemFixInThread")}
                         </button>

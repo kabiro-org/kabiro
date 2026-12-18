@@ -1,11 +1,10 @@
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import type { SystemTopologySnapshot } from "#domain/system-topology-discovery";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery, type LiveQuery } from "../../app/realtime/reads";
 import { Icon, type IconName } from "../../app/ui/icon";
 import {
-  KeepMounted,
   type StudioWindowChrome,
   WINDOW_HEADER_TAB_CLASS,
   WINDOW_HEADER_TAB_INDICATOR_CLASS,
@@ -149,66 +148,54 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
 
   return (
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-transparent text-ink">
-      <KeepMounted
-        active={activeTab() === "topology"}
-        resetKey={props.projectID}
-        class="flex h-full min-h-0 flex-1 flex-col"
-      >
-        <SystemCanvasWorkspace
-          projectID={props.projectID}
-          projectName={props.projectName}
-          projectSlug={props.projectSlug}
-          headerNav={renderTabBar()}
-          active={props.active !== false && activeTab() === "topology"}
-          sharedTopology={topology()}
-          sharedLoading={loading()}
-          orchestratorOpen={props.orchestratorOpen}
-          codingChatOpen={props.codingChatOpen}
-          personalWorkspaceID={props.personalWorkspaceID}
-          onFocusForOrchestrator={props.onFocusForOrchestrator}
-          onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
-          onRefresh={() => refresh()}
-          onNavigateTab={setActiveTab}
-          onOpenSettings={props.onOpenSettings}
-          onOpenAgents={props.onOpenAgents}
-          onOpenTicket={(ticketID) => props.onOpenTicket?.(ticketID, props.projectID)}
-          windowChrome={props.windowChrome}
-        />
-      </KeepMounted>
-
-      <KeepMounted
-        active={activeTab() === "releases"}
-        resetKey={props.projectID}
-        class="flex h-full min-h-0 flex-1 flex-col"
-      >
-        <SystemReleasesPanel
-          projectID={props.projectID}
-          headerNav={renderTabBar()}
-          active={props.active !== false && activeTab() === "releases"}
-          sharedTopology={topology()}
-          onRefresh={() => refresh()}
-          onOpenSignals={() => setActiveTab("signals")}
-          windowChrome={props.windowChrome}
-        />
-      </KeepMounted>
-
-      <KeepMounted
-        active={activeTab() === "signals"}
-        resetKey={props.projectID}
-        class="flex h-full min-h-0 flex-1 flex-col"
-      >
-        <SystemSignalsPanel
-          projectID={props.projectID}
-          projectName={props.projectName}
-          headerNav={renderTabBar()}
-          active={props.active !== false && activeTab() === "signals"}
-          sharedIncidents={topology()?.recentIncidents ?? null}
-          onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
-          onOpenMCP={() => props.onOpenSettings?.()}
-          onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
-          windowChrome={props.windowChrome}
-        />
-      </KeepMounted>
+      <Switch>
+        <Match when={activeTab() === "topology"}>
+          <SystemCanvasWorkspace
+            projectID={props.projectID}
+            projectName={props.projectName}
+            projectSlug={props.projectSlug}
+            headerNav={renderTabBar()}
+            active={props.active !== false}
+            sharedTopology={topology()}
+            sharedLoading={loading()}
+            orchestratorOpen={props.orchestratorOpen}
+            codingChatOpen={props.codingChatOpen}
+            personalWorkspaceID={props.personalWorkspaceID}
+            onFocusForOrchestrator={props.onFocusForOrchestrator}
+            onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
+            onRefresh={() => refresh()}
+            onNavigateTab={setActiveTab}
+            onOpenSettings={props.onOpenSettings}
+            onOpenAgents={props.onOpenAgents}
+            onOpenTicket={(ticketID) => props.onOpenTicket?.(ticketID, props.projectID)}
+            windowChrome={props.windowChrome}
+          />
+        </Match>
+        <Match when={activeTab() === "releases"}>
+          <SystemReleasesPanel
+            projectID={props.projectID}
+            headerNav={renderTabBar()}
+            active={props.active !== false}
+            sharedTopology={topology()}
+            onRefresh={() => refresh()}
+            onOpenSignals={() => setActiveTab("signals")}
+            windowChrome={props.windowChrome}
+          />
+        </Match>
+        <Match when={activeTab() === "signals"}>
+          <SystemSignalsPanel
+            projectID={props.projectID}
+            projectName={props.projectName}
+            headerNav={renderTabBar()}
+            active={props.active !== false}
+            sharedIncidents={topology()?.recentIncidents ?? null}
+            onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
+            onOpenMCP={() => props.onOpenSettings?.()}
+            onOpenTicket={(ticketID, projectID) => props.onOpenTicket?.(ticketID, projectID)}
+            windowChrome={props.windowChrome}
+          />
+        </Match>
+      </Switch>
     </div>
   );
 }

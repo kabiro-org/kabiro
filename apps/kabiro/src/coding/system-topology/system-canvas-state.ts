@@ -252,24 +252,12 @@ function createTopologyViewMemos(input: {
 }
 
 export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
-  const [error, setError] = createSignal("");
   const [envFilter, setEnvFilter] = createSignal<string>("all");
   const [selectedNodeId, setSelectedNodeId] = createSignal<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
   const snapshot = createMemo(() => props.sharedTopology);
   const loading = createMemo(() => Boolean(props.sharedLoading));
-  const topologyNodeCount = createMemo(() => snapshot()?.nodes.length ?? 0);
-  const [pendingComponents, setPendingComponents] = createSignal<SystemComponentCatalogItem[]>(
-    () => {
-      void topologyNodeCount();
-      return [];
-    },
-  );
-  async function refreshData() {
-    setError("");
-    await props.onRefresh();
-  }
-  const data = { snapshot, loading, refreshData };
+  const data = { snapshot, loading, refreshData: () => props.onRefresh() };
   const view = createTopologyViewMemos({
     snapshot: data.snapshot,
     envFilter,
@@ -283,16 +271,11 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
 
   return {
     ...data,
-    error,
     envFilter,
     setEnvFilter,
     selectedNodeId,
     setSelectedNodeId,
     setHoveredNodeId,
-    pendingComponents,
-    dismissPendingComponent(id: string) {
-      setPendingComponents((prev) => prev.filter((item) => item.id !== id));
-    },
     view,
     openSystemChat,
     openTabOrSettings(tab: SystemStudioTab, fallbackCategory: "monitoring" | "releases") {
@@ -310,9 +293,6 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
       setSelectedNodeId(null);
       const handoff = buildAddComponentHandoff(entry);
       if (props.personalWorkspaceID && props.onOpenStudioOrchestrator) {
-        setPendingComponents((prev) =>
-          prev.some((item) => item.id === entry.id) ? prev : [...prev, entry],
-        );
         openSystemChat({ ...handoff, autoSend: true });
         return;
       }

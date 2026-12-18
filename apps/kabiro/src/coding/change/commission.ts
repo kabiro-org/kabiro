@@ -17,7 +17,7 @@ import {
 import { changeIdentity } from "#domain/change";
 import type { CodingReasoning } from "#domain/models";
 import type { createForgejoClient } from "#forge/forge";
-import { forgeRepositoryFromURL } from "#forge/repository";
+import { boundForgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import {
@@ -38,7 +38,8 @@ export type ImplementationAdmission = {
 
 export type ForgeCommissionConfig = {
   forge: ReturnType<typeof createForgejoClient>;
-  forgeOrigins: ReadonlySet<string>;
+  apiURL: string;
+  publicURL?: string | undefined;
   forgeOwner: string;
 };
 
@@ -46,28 +47,6 @@ export type CommissionedChange = {
   changeID: string;
   defaultBranch?: { name: string; headSha: string };
 };
-
-function validateForgeRepository(
-  repositoryURL: string,
-  forgeOrigins: ReadonlySet<string>,
-  forgeOwner: string,
-) {
-  const url = new URL(repositoryURL);
-  const parts = url.pathname.split("/").slice(1).map(decodeURIComponent);
-  if (
-    !forgeOrigins.has(url.origin) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    parts.length !== 2 ||
-    parts.some((p) => !p || p === "." || p === ".." || /[/\\\0]/.test(p))
-  )
-    throw new Error("Project repository is not on the configured Forge");
-  const repository = forgeRepositoryFromURL(repositoryURL);
-  if (repository.owner !== forgeOwner) throw new Error("Project Forge owner is not allowed");
-  return repository;
-}
 
 const lockedTicket = alias(ticketTable, "ticket");
 const ticketProjectQuery = (db: ChangeDb, ticketID: string) =>
@@ -243,10 +222,14 @@ export async function commissionChangeIn(
   let defaultBranch: { name: string; headSha: string } | undefined;
   if (!(await findActiveChange(database.db, ticketID))) {
     await requireDeliveredPrerequisites(database.db, meta.projectID, ticketID);
-    const repository = validateForgeRepository(
+    const repository = boundForgeRepositoryFromURL(
       meta.repositoryURL,
-      forgeConfig.forgeOrigins,
-      forgeConfig.forgeOwner,
+      {
+        apiURL: forgeConfig.apiURL,
+        publicURL: forgeConfig.publicURL,
+        owner: forgeConfig.forgeOwner,
+      },
+      () => new Error("Project repository is not on the configured Forge"),
     );
     const resolved = await forgeConfig.forge.getDefaultBranch(repository);
     if (resolved.name !== meta.defaultBranch)
