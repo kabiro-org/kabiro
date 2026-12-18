@@ -38,6 +38,7 @@ import {
   buildAppChannels,
   isOomOrMemoryCrash,
   renderSubstrateBrowserTemplate,
+  substrateActorSelector,
 } from "./substrate-template";
 
 type BrowserDatabase = ReturnType<typeof createDatabase>;
@@ -128,7 +129,13 @@ const initialActorState = (
   completedAt: null,
 });
 
-async function loadReadyParent(db: DbExecutor, hub: RuntimeHub, attemptID: string) {
+async function loadReadyParent(
+  db: DbExecutor,
+  hub: RuntimeHub,
+  attemptID: string,
+  secret: string,
+  workerSelector?: Record<string, string>,
+) {
   const [a] = await db.execute<{
     id: string;
     workspaceId: string | null;
@@ -136,19 +143,22 @@ async function loadReadyParent(db: DbExecutor, hub: RuntimeHub, attemptID: strin
     atespace: string | null;
     projectID: string;
     uid: string | null;
-    intent: { actorSelector: Record<string, string>; [k: string]: unknown } | null;
     previewDesktop: Record<string, unknown> | null;
     provisionIntent: {
+      configuration?: { workerSelector?: Record<string, string> };
       systemContract?: SystemContract;
       declaration?: { channels?: Array<BrowserAppSpec & { kind: string }> };
     } | null;
   }>(expression`SELECT id, workspace_id AS "workspaceId", generation::int AS generation, atespace, project_id AS "projectID",
-      actor_uid AS uid, NULLIF(meta->'bindingIntent','null'::jsonb) AS intent, preview_desktop AS "previewDesktop",
+      actor_uid AS uid, preview_desktop AS "previewDesktop",
       provision_intent AS "provisionIntent"
     FROM kabiro.runtime_attempt WHERE id=${attemptID} AND state='ready' AND atespace IS NOT NULL AND deleted_at IS NULL`);
-  if (!a?.uid || !a.atespace || !a.intent?.actorSelector)
-    return { parent: null, channelsReady: false };
+  if (!a?.uid || !a.atespace) return { parent: null, channelsReady: false };
   const prov = a.provisionIntent;
+  const actorSelector =
+    prov?.configuration?.workerSelector ??
+    workerSelector ??
+    substrateActorSelector(secret, attemptID);
   const apps = !prov
     ? undefined
     : a.workspaceId
@@ -164,7 +174,9 @@ async function loadReadyParent(db: DbExecutor, hub: RuntimeHub, attemptID: strin
             healthPath,
           }));
   return {
-    parent: apps ? { ...a, atespace: a.atespace, uid: a.uid, intent: a.intent, apps } : null,
+    parent: apps
+      ? { ...a, atespace: a.atespace, uid: a.uid, intent: { actorSelector }, apps }
+      : null,
     channelsReady: Boolean(apps?.every((app) => hub.hasAppChannel(attemptID, app.name))),
   };
 }
@@ -440,7 +452,13 @@ export function createSubstrateBrowsers(
   async function createPreviewDesktop(attemptID: string, userID: string) {
     const selected = browserInstallation.safeParse(options.browser ?? configuredBrowser());
     if (!selected.success) return undefined;
-    const { parent, channelsReady } = await loadReadyParent(database.db, hub, attemptID);
+    const { parent, channelsReady } = await loadReadyParent(
+      database.db,
+      hub,
+      attemptID,
+      secret,
+      installation.workerSelector,
+    );
     if (!parent?.apps.length || !channelsReady) return undefined;
     let lastOom = lastOomSizeOf(parent.previewDesktop);
     let allocated = await resolveBrowserComputeSize(
@@ -570,7 +588,13 @@ export function createSubstrateBrowsers(
           if (session?.native) return session.native;
           if (!session || (session.state !== "intended" && session.state !== "active"))
             throw new Error("Native Browser requires its current confirmed Parent binding");
-          const { parent: a, channelsReady } = await loadReadyParent(tx, hub, scope.attemptID);
+          const { parent: a, channelsReady } = await loadReadyParent(
+            tx,
+            hub,
+            scope.attemptID,
+            secret,
+            installation.workerSelector,
+          );
           if (!a || a.generation !== scope.generation || !a.workspaceId)
             throw new Error("Native Browser requires its confirmed Workspace Actor");
           if (!channelsReady)

@@ -132,11 +132,7 @@ export function createSubstrateExecution(
   const call = rpc ?? cachedPersistentControl(config.connection);
   const tokens = runtimeConnectorTokens(secret, attemptID, config.generation);
   const endpoint = new URL(config.connectorURL);
-  const { sourceTag: _sourceTag, ...configWithoutTag } = config;
-  const retainedIntent = {
-    ...configWithoutTag,
-    actorSelector: config.workerSelector ?? substrateActorSelector(secret, attemptID),
-  };
+  const actorSelector = config.workerSelector ?? substrateActorSelector(secret, attemptID);
   const egressRules = resolveActorEgressRules({
     connectorHost: endpoint.hostname,
     connectorPort: Number(endpoint.port || 443),
@@ -325,7 +321,6 @@ export function createSubstrateExecution(
     const metaJson = JSON.stringify({
       parentConnectorTokenHash: hashConnectorToken(tokens.parent),
       actorName,
-      bindingIntent: retainedIntent as Record<string, unknown>,
       ...(environmentIntent ? { environmentIntent } : {}),
       ...(workspaceID && fields.sourceOnly ? { sourceOnlyStart: true } : {}),
     });
@@ -408,7 +403,7 @@ export function createSubstrateExecution(
         actor: {
           metadata: ref,
           actorTemplate: { atespace, name: templateName },
-          workerSelector: { matchLabels: retainedIntent.actorSelector },
+          workerSelector: { matchLabels: actorSelector },
           ...(includeTag && config.sourceTag ? { sourceTag: config.sourceTag } : {}),
         },
       });

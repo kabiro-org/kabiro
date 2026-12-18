@@ -25,7 +25,6 @@ const attemptMeta = (id: string) =>
   JSON.stringify({
     parentConnectorTokenHash: "b".repeat(64),
     actorName: `runtime-${id.replaceAll("-", "")}`,
-    bindingIntent: {},
   });
 
 async function seedStagingAttempt(db: Db, owned: Owned, ageSeconds = 300) {

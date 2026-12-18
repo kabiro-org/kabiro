@@ -86,15 +86,7 @@ export function registerWorkspaceControlTools(
     const access = await database.db.transaction((tx) =>
       workspaceAuthorityIn(tx, workspaceID, userID),
     );
-    const [attempt] = await latestAttempt(workspaceID);
-    const intent =
-      attempt?.meta && typeof attempt.meta["bindingIntent"] === "object"
-        ? (attempt.meta["bindingIntent"] as Record<string, unknown> | null)
-        : null;
-    const remoteFolder =
-      typeof intent?.["workspaceFolder"] === "string" && intent["workspaceFolder"].startsWith("/")
-        ? intent["workspaceFolder"]
-        : DEFAULT_NATIVE_WORKSPACE_FOLDER;
+    const remoteFolder = DEFAULT_NATIVE_WORKSPACE_FOLDER;
     const ssh = resolvePublicSSHConfig(kabiroOrigin);
     const coords = { host: ssh.host, port: ssh.port, workspaceID, remoteFolder };
     return {

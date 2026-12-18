@@ -82,7 +82,7 @@ export function createWorkspaceSubmission(
         changeID: change.id,
         attemptID: runtimeAttempt.id,
         repositoryURL: project.repositoryUrl,
-        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
+        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
         branch: change.branchName,
         authorName: authUser.name,
         authorEmail: authUser.email,
@@ -162,21 +162,15 @@ export function createWorkspaceSubmission(
       throw new CommandError("conflict", "Submission identity already records different input");
   }
 
-  async function authorize(tx: DbExecutor, saved: Saved, userID: string, expectedCloneURL: string) {
+  async function authorize(tx: DbExecutor, saved: Saved, userID: string) {
     const locked = await readChangeScopeIn(tx, saved.changeID);
     await workspaceWriteAuthorityIn(tx, saved.workspaceID, userID);
     if (!locked.available)
       throw new CommandError("conflict", "Shared submission authority changed");
     const attempt = alias(runtimeAttempt, "attempt");
-    const destination = alias(project, "project");
     const [active] = await tx
-      .select({
-        id: change.id,
-        repositoryURL: destination.repositoryUrl,
-        nativeIntent: query<unknown>`NULLIF(${attempt.meta}->'bindingIntent', 'null'::jsonb)`,
-      })
+      .select({ id: change.id })
       .from(change)
-      .innerJoin(destination, eq(destination.id, change.projectId))
       .innerJoin(attempt, eq(attempt.id, change.runtimeAttemptId))
       .where(
         and(
@@ -188,8 +182,6 @@ export function createWorkspaceSubmission(
       );
     if (!active)
       throw new CommandError("conflict", "Submission dispatch no longer matches its saved intent");
-    if (substrateRepositoryCloneURL(active.repositoryURL, active.nativeIntent) !== expectedCloneURL)
-      throw new CommandError("conflict", "Submission destination changed before dispatch");
   }
 
   async function prepareAndPushSubmission(
@@ -356,7 +348,7 @@ export function createWorkspaceSubmission(
       if (replayed.state === "succeeded" || replayed.state === "failed") return view(replayed);
     }
     try {
-      await database.db.transaction((tx) => authorize(tx, saved, userID, cloneURL));
+      await database.db.transaction((tx) => authorize(tx, saved, userID));
       const commitSHA = await prepareAndPushSubmission(saved, input, cloneURL);
       await recordSubmissionSuccess(saved, userID, input, cloneURL, commitSHA);
       return {

@@ -186,7 +186,7 @@ export async function prepareBrowserSession(
         projectId: runtimeAttempt.projectId,
         generation: runtimeAttempt.generation,
         atespace: runtimeAttempt.atespace,
-        bindingIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
+        bindingIntent: query<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
       })
       .from(runtimeAttempt)
       .where(eq(runtimeAttempt.id, turn.attemptID));

@@ -67,7 +67,6 @@ export type BuildBrowserNativeState = {
 type RuntimeAttemptMeta = {
   parentConnectorTokenHash?: string | null;
   actorName?: string | null;
-  bindingIntent?: Record<string, unknown> | null;
   checkpoint?: Record<string, unknown> | null;
   environmentIntent?: Record<string, unknown> | null;
   computeWaitReason?: RuntimeComputeWaitReason | null;

@@ -514,10 +514,13 @@ export async function recordUncreatedWorkspaceAttempt(
     >`SELECT current_database() AS database,project_id AS "projectID",change_id AS "changeID",source_revision AS revision FROM kabiro.development_workspace WHERE id=${value.workspaceID}`;
     if (!scope || !/^owned_[a-f0-9]{32}$/.test(scope.database))
       throw Error("Uncreated native fixture admission requires an owned database and Workspace");
-    const binding = JSON.stringify({ connectorURL: value.connectorURL, egressHosts: [] });
-    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,meta)
+    const provision = JSON.stringify({
+      configuration: { connectorURL: value.connectorURL, egressHosts: [] },
+    });
+    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,meta,provision_intent)
       VALUES(${attemptID},${scope.projectID},${scope.changeID},${value.workspaceID},${value.generation},${value.revision ?? scope.revision},'starting',${value.createdBy},${`proj-${scope.projectID.replaceAll("-", "")}`},
-        jsonb_build_object('parentConnectorTokenHash',${value.parentHash}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${binding}::text::jsonb))`;
+        jsonb_build_object('parentConnectorTokenHash',${value.parentHash}::text,'createIntendedAt',now()::text,'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
+        ${provision}::text::jsonb)`;
     if (value.recordEnvironment !== false) await recordRuntimeEnvironmentIntent(sql, attemptID);
     if (state !== "starting")
       await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;

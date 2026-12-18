@@ -71,7 +71,7 @@ export function createAgentCandidates(
         mergeParentSHA: query<string | null>`${change.meta}->>'integrationConflictBaseSha'`,
         ticketTitle: ticket.title,
         repositoryURL: project.repositoryUrl,
-        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
+        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
       })
       .from(agentTurn)
       .innerJoin(change, eq(change.id, agentTurn.changeId))

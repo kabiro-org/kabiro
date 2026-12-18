@@ -102,9 +102,10 @@ export async function fixture(
       await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by) VALUES (${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${branch}, ${baseSHA}, 'active', ${userID})`;
       await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by) VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${branch}, ${baseSHA}, ${userID})`;
       if (deferredRuntime) return;
-      await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta)
+      await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, meta, provision_intent)
         VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'starting', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},
-          jsonb_build_object('parentConnectorTokenHash', ${"b".repeat(64)}::text, 'createIntendedAt', now()::text, 'actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text, 'bindingIntent', '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}'::jsonb))`;
+          jsonb_build_object('parentConnectorTokenHash', ${"b".repeat(64)}::text, 'createIntendedAt', now()::text, 'actorName', ${`runtime-${attemptID.replaceAll("-", "")}`}::text),
+          '{"configuration":{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[]}}'::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, session_runtime_attempt_id=${attemptID}, opencode_session_id=${sessionID}, session_state='committed', session_created_by=${userID}, session_updated_at=now(), meta=meta || jsonb_build_object('sessionNativeSessionConfirmedAt', now()::text, 'sessionCreatedAt', now()::text) WHERE id=${changeID}`;

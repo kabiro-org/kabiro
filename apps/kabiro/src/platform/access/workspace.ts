@@ -124,7 +124,7 @@ export async function resolveAuthorizedWorkspaceIn(
       attemptGeneration: expression<string | null>`${runtimeAttempt.generation}::text`,
       attemptReady: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorSql})`,
       attemptReadable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorSql})`,
-      attemptBinding: expression<unknown>`NULLIF(${runtimeAttempt.meta}->'bindingIntent', 'null'::jsonb)`,
+      attemptBinding: expression<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
     })
     .from(developmentWorkspace)
     .innerJoin(project, eq(project.id, developmentWorkspace.projectId))

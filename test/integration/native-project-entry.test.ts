@@ -244,8 +244,6 @@ async function isolatedEntryFixture(
               updatedAt: nowIso,
             })}::text::jsonb,${f.userID})`;
       }
-      const atespace = { metadata: { uid: crypto.randomUUID() } };
-      const template = { metadata: { uid: crypto.randomUUID(), version: "1" } };
       const intent = {
         configuration: { projectID: f.projectID, database: scope.database, connectorURL },
         revision: "a".repeat(40),
@@ -264,24 +262,11 @@ async function isolatedEntryFixture(
         jobHandle: kind === "publication" || kind === "verification" ? "owned-entry-job" : null,
         version: "1.0.0",
       };
-      const binding = {
-        projectID: f.projectID,
-        generation: 1,
-        verificationID: kind === "verification" ? ownerID : null,
-        isolatedID: kind === "staging" || kind === "publication" ? ownerID : null,
-        isolatedKind: kind,
-        promotionID: null,
-        atespaceUID: atespace.metadata.uid,
-        templateUID: template.metadata.uid,
-        templateVersion: "1",
-        templateSHA256: intent.templateSHA256,
-        environment,
-      };
       await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
         VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? null : ownerID},${kind === "verification" ? ownerID : null},1,
           ${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
           jsonb_build_object('parentConnectorTokenHash',${hashConnectorToken(tokens.parent)}::text,
-            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,'bindingIntent',${JSON.stringify(binding)}::text::jsonb),
+            'actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
           ${JSON.stringify(intent)}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (kind === "verification")

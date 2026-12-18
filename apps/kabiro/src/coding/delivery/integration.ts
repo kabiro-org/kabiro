@@ -104,7 +104,7 @@ export function createChangeIntegration(
       return null;
     }
     const [ready] = await database.client<{ id: string; nativeIntent: unknown }[]>`
-      SELECT a.id, NULLIF(a.meta->'bindingIntent','null'::jsonb) AS "nativeIntent"
+      SELECT a.id, NULLIF(a.provision_intent->'configuration','null'::jsonb) AS "nativeIntent"
       FROM kabiro.change c JOIN kabiro.runtime_attempt a ON a.id=c.runtime_attempt_id
       WHERE c.id=${changeID} AND a.state='ready' AND a.atespace IS NOT NULL`;
     return ready ?? null;
