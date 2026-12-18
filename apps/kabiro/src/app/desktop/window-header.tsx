@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resizable";
 import { createMemo, createSignal, Show } from "solid-js";
 import type {
   PersonalCodingSessionSummary,
@@ -8,13 +9,7 @@ import { t } from "../i18n/client";
 import { Icon, type IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
-import {
-  type ChatTarget,
-  clampSplitRatio,
-  MIN_SPLIT_PANE_PX,
-  SPLIT_DIVIDER_PX,
-  type SplitPaneSlot,
-} from "./desktop-space-state";
+import { type ChatTarget, MIN_SPLIT_PANE_PX, type SplitPaneSlot } from "./desktop-space-state";
 import { writeDockDragPayload } from "./top-dock";
 
 export interface WindowHeaderProps {
@@ -95,84 +90,19 @@ const NARROW_TAB_CLASS =
   "tiled-split-narrow-tab min-h-9 cursor-pointer truncate rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
 
 export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
-  let container: HTMLDivElement | undefined;
-  let pendingResize: { pointerId: number; downX: number } | undefined;
   const [ratios, setRatios] = createSignal<Record<string, number>>({});
   const key = () => props.ratioKey ?? "default";
   const desktopSplit = createMemo(() => Boolean(props.split && !props.narrow));
-  const [dragging, setDragging] = createSignal(() => {
-    desktopSplit();
-    return false;
-  });
   const currentRatio = () => ratios()[key()] ?? props.defaultRatio;
-  const setRatio = (next: number) =>
-    setRatios((prev) => ({
-      ...prev,
-      [key()]: clampSplitRatio(
-        next,
-        container?.clientWidth ?? 1200,
-        MIN_SPLIT_PANE_PX,
-        SPLIT_DIVIDER_PX,
-      ),
-    }));
-
-  const onPointerDown = (e: PointerEvent) => {
-    if (e.button !== 0 || !desktopSplit()) return;
-    e.preventDefault();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    pendingResize = { pointerId: e.pointerId, downX: e.clientX };
-  };
-  const onPointerMove = (e: PointerEvent) => {
-    if (!desktopSplit()) {
-      pendingResize = undefined;
-      return;
-    }
-    if (!dragging()) {
-      if (
-        !pendingResize ||
-        pendingResize.pointerId !== e.pointerId ||
-        Math.abs(e.clientX - pendingResize.downX) < 4
-      )
-        return;
-      setDragging(true);
-    }
-    if (!container) return;
-    const { left, width } = container.getBoundingClientRect();
-    setRatio(
-      ((e.clientX - left - SPLIT_DIVIDER_PX / 2) / Math.max(1, width - SPLIT_DIVIDER_PX)) * 100,
-    );
-  };
-  const onPointerUp = (e: PointerEvent) => {
-    if (pendingResize?.pointerId === e.pointerId) pendingResize = undefined;
-    if (dragging()) setDragging(false);
-    const el = e.currentTarget as HTMLElement;
-    if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
-  };
-  const onKeyDown = (e: KeyboardEvent) => {
-    const step = e.shiftKey ? 10 : 5;
-    const map: Record<string, number> = {
-      ArrowLeft: currentRatio() - step,
-      ArrowRight: currentRatio() + step,
-      Home: 0,
-      End: 100,
-      Enter: props.defaultRatio,
-      " ": props.defaultRatio,
-    };
-    const next = map[e.key];
-    if (next === undefined) return;
-    e.preventDefault();
-    setRatio(next);
-  };
+  const setRatio = (next: number) => setRatios((prev) => ({ ...prev, [key()]: next }));
 
   return (
     <div
-      ref={container}
-      class="tiled-desktop-split group/split flex size-full min-h-0 min-w-0 flex-col gap-2 data-[dragging=true]:cursor-col-resize data-[dragging=true]:select-none"
+      class="tiled-desktop-split group/split flex size-full min-h-0 min-w-0 flex-col gap-2 has-[[data-dragging]]:cursor-col-resize has-[[data-dragging]]:select-none"
       data-split={desktopSplit() ? "true" : "false"}
       data-narrow={props.narrow ? "true" : "false"}
       data-narrow-pane={props.activeNarrowPane}
-      data-dragging={dragging() ? "true" : "false"}
-      style={{ "--split-primary": `${currentRatio()}%` }}
+      style={{ "--split-primary": `${currentRatio() / 100}` }}
     >
       <Show when={props.split && props.narrow}>
         <ToggleGroup
@@ -193,30 +123,50 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
           </Toggle>
         </ToggleGroup>
       </Show>
-      <div class="tiled-split-panes relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-0 group-data-[split=true]/split:grid-cols-[minmax(320px,var(--split-primary,55%))_10px_minmax(320px,1fr)] [&>.tiled-split-pane]:relative [&>.tiled-split-pane]:inset-auto [&>.tiled-split-pane]:m-0 [&>.tiled-split-pane]:flex [&>.tiled-split-pane]:size-full [&>.tiled-split-pane]:min-h-0 [&>.tiled-split-pane]:min-w-0 [&>.tiled-split-pane]:flex-col [&>.tiled-split-pane]:text-ink [&>.tiled-split-pane]:animate-[window-in_var(--duration-normal)_var(--ease-enter)] [&>.tiled-split-pane[hidden]]:hidden [&>.tiled-split-pane:not(.is-solo-board)]:overflow-hidden [&>.tiled-split-pane:not(.is-solo-board)]:glass-window [&>.tiled-split-pane.is-solo-board]:overflow-visible [&>.tiled-split-pane.is-solo-board]:rounded-none [&>.tiled-split-pane.is-solo-board]:border-0 [&>.tiled-split-pane.is-solo-board]:bg-transparent [&>.tiled-split-pane.is-solo-board]:shadow-none [&>.tiled-split-pane[data-slot=primary]]:col-start-1 [&>.tiled-split-pane[data-slot=primary]]:row-start-1 [&>.tiled-split-pane[data-slot=secondary]]:col-start-3 [&>.tiled-split-pane[data-slot=secondary]]:row-start-1 group-data-[split=false]/split:[&>.tiled-split-pane[data-slot=secondary]]:col-start-1">
+      <div class="tiled-split-panes relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-0 group-data-[split=true]/split:grid-cols-[minmax(320px,calc((100%-10px)*var(--split-primary,0.55)))_10px_minmax(320px,1fr)] [&>.tiled-split-pane]:relative [&>.tiled-split-pane]:inset-auto [&>.tiled-split-pane]:m-0 [&>.tiled-split-pane]:flex [&>.tiled-split-pane]:size-full [&>.tiled-split-pane]:min-h-0 [&>.tiled-split-pane]:min-w-0 [&>.tiled-split-pane]:flex-col [&>.tiled-split-pane]:text-ink [&>.tiled-split-pane]:animate-[window-in_var(--duration-normal)_var(--ease-enter)] [&>.tiled-split-pane[hidden]]:hidden [&>.tiled-split-pane:not(.is-solo-board)]:overflow-hidden [&>.tiled-split-pane:not(.is-solo-board)]:glass-window [&>.tiled-split-pane.is-solo-board]:overflow-visible [&>.tiled-split-pane.is-solo-board]:rounded-none [&>.tiled-split-pane.is-solo-board]:border-0 [&>.tiled-split-pane.is-solo-board]:bg-transparent [&>.tiled-split-pane.is-solo-board]:shadow-none [&>.tiled-split-pane[data-slot=primary]]:col-start-1 [&>.tiled-split-pane[data-slot=primary]]:row-start-1 [&>.tiled-split-pane[data-slot=secondary]]:col-start-3 [&>.tiled-split-pane[data-slot=secondary]]:row-start-1 group-data-[split=false]/split:[&>.tiled-split-pane[data-slot=secondary]]:col-start-1">
         {props.children}
         <Show when={desktopSplit()}>
-          <hr
-            class="tiled-split-divider relative col-start-2 row-start-1 m-0 grid h-full w-full cursor-col-resize touch-none place-items-center border-0 bg-transparent p-0 outline-none after:h-11 after:w-1 after:rounded-pill after:bg-[color-mix(in_srgb,var(--color-ink)_16%,transparent)] after:transition-[background-color,height,box-shadow] after:duration-150 after:ease-standard hover:after:h-[72px] hover:after:bg-river-deep focus-visible:after:h-[72px] focus-visible:after:bg-river-deep focus-visible:after:shadow-focus group-data-[dragging=true]/split:after:h-[72px] group-data-[dragging=true]/split:after:bg-river-deep"
-            aria-orientation="vertical"
-            aria-label={t("desktop.resizePanesAria", {
-              primary: props.primaryLabel,
-              secondary: props.secondaryLabel,
-            })}
-            data-tip={dragging() ? undefined : t("desktop.resizeDividerTip")}
-            data-tip-anchor="pointer"
-            data-tip-speed="quick"
-            aria-valuenow={Math.round(currentRatio())}
-            aria-valuemin={20}
-            aria-valuemax={80}
-            tabindex={0}
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
-            onDblClick={() => setRatio(props.defaultRatio)}
-            onKeyDown={onKeyDown}
-          />
+          <Resizable
+            class="pointer-events-none absolute inset-0 z-10 flex size-full"
+            orientation="horizontal"
+            step={5}
+            largeStep={10}
+            layout={[currentRatio(), 100 - currentRatio()]}
+            onLayoutChange={([primary]) => {
+              if (primary !== undefined) setRatio(primary);
+            }}
+          >
+            <ResizablePanel
+              id="primary"
+              minSize={`${MIN_SPLIT_PANE_PX}px`}
+              class="pointer-events-none"
+            />
+            <ResizableHandle
+              class="tiled-split-divider pointer-events-auto relative grid h-full w-[10px] flex-none cursor-col-resize touch-none place-items-center bg-transparent outline-none after:h-11 after:w-1 after:rounded-pill after:bg-[color-mix(in_srgb,var(--color-ink)_16%,transparent)] after:transition-[background-color,height,box-shadow] after:duration-150 after:ease-standard hover:after:h-[72px] hover:after:bg-river-deep focus-visible:after:h-[72px] focus-visible:after:bg-river-deep focus-visible:after:shadow-focus data-[dragging]:after:h-[72px] data-[dragging]:after:bg-river-deep"
+              aria-label={t("desktop.resizePanesAria", {
+                primary: props.primaryLabel,
+                secondary: props.secondaryLabel,
+              })}
+              data-tip={t("desktop.resizeDividerTip")}
+              data-tip-anchor="pointer"
+              data-tip-speed="quick"
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  setRatio(props.defaultRatio);
+                }
+              }}
+              onDblClick={(event) => {
+                event.preventDefault();
+                setRatio(props.defaultRatio);
+              }}
+            />
+            <ResizablePanel
+              id="secondary"
+              minSize={`${MIN_SPLIT_PANE_PX}px`}
+              class="pointer-events-none"
+            />
+          </Resizable>
         </Show>
       </div>
     </div>

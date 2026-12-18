@@ -89,7 +89,7 @@ export type LayoutOptions = {
 export const DesktopWorkspaceContext = createContext<DesktopContext>();
 export const useDesktopWorkspace = (): DesktopContext => useContext(DesktopWorkspaceContext);
 export const MIN_SPLIT_PANE_PX = 320;
-export const SPLIT_DIVIDER_PX = 10;
+const SPLIT_DIVIDER_PX = 10;
 
 const STATIC_SPACE_LABELS = {
   board: "desktop.home",

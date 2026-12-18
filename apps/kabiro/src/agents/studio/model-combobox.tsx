@@ -1,11 +1,24 @@
+import {
+  Combobox,
+  ComboboxClear,
+  ComboboxContent,
+  ComboboxCreate,
+  ComboboxGroup,
+  ComboboxGroupLabel,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxItemIndicator,
+  ComboboxItemText,
+  ComboboxList,
+  ComboboxTrigger,
+} from "@ui-sdk/solid/combobox";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
+import { FLOATING_SURFACE_CLASS } from "../../app/ui/client";
 import { Icon } from "../../app/ui/icon";
-import { Input } from "../../app/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { detectModelProvider, type ModelProviderGroup } from "../models/inference-contracts";
 
-const PROVIDER_GROUPS: ReadonlyArray<{
+const PROVIDERS: ReadonlyArray<{
   id: ModelProviderGroup;
   label: string;
   envHints: readonly string[];
@@ -28,13 +41,13 @@ const PROVIDER_GROUPS: ReadonlyArray<{
   { id: "custom", label: "Other", envHints: [] },
 ];
 
-const OPTION_BTN_CLASS =
-  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-code aria-selected:bg-accent aria-selected:text-river-deep";
+const ITEM_CLASS =
+  "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink transition-colors data-[highlighted]:bg-code data-[selected]:bg-accent data-[selected]:text-river-deep";
 
 const providerLabel = (id: ModelProviderGroup) =>
   id === "custom"
     ? t("desktop.agentsModelProviderOther")
-    : (PROVIDER_GROUPS.find((g) => g.id === id)?.label ?? t("common.model"));
+    : (PROVIDERS.find((g) => g.id === id)?.label ?? t("common.model"));
 
 export interface ModelComboboxProps {
   value: string;
@@ -49,149 +62,119 @@ export interface ModelComboboxProps {
 
 export function ModelCombobox(props: ModelComboboxProps) {
   const [open, setOpen] = createSignal(false);
-  const [query, setQuery] = createSignal("");
-  const [expandedGroups, setExpandedGroups] = createSignal<Record<string, boolean>>({});
-  let searchInputRef: HTMLInputElement | undefined;
-
+  const [draftQuery, setDraftQuery] = createSignal<string | null>(null);
+  const [expanded, setExpanded] = createSignal<Record<string, boolean>>({});
+  const inputQuery = () => draftQuery() ?? props.value;
   const envSet = createMemo(() => new Set((props.configuredEnvKeys ?? []).map((k) => k.trim())));
   const defaultProvider = createMemo(() =>
     props.defaultModelId ? detectModelProvider(props.defaultModelId) : undefined,
   );
-  const normalizedQuery = () => query().trim().toLowerCase();
-
   const grouped = createMemo(() => {
-    const q = normalizedQuery();
-    const all = [...new Set([props.value, ...props.availableModels].filter(Boolean))];
+    const q = (draftQuery() ?? "").trim().toLowerCase();
     const buckets = new Map<ModelProviderGroup, string[]>();
-    for (const m of all) {
+    for (const m of new Set([props.value, ...props.availableModels].filter(Boolean))) {
       const p = detectModelProvider(m);
-      if (q && !m.toLowerCase().includes(q) && !providerLabel(p).toLowerCase().includes(q))
-        continue;
-      const list = buckets.get(p) ?? [];
-      list.push(m);
-      buckets.set(p, list);
+      buckets.set(p, [...(buckets.get(p) ?? []), m]);
     }
-    return PROVIDER_GROUPS.map((meta) => {
+    return PROVIDERS.map((meta) => {
       const items = buckets.get(meta.id) ?? [];
-      const visible = q || expandedGroups()[meta.id] ? items : items.slice(0, 6);
+      const visible = q || expanded()[meta.id] ? items : items.slice(0, 6);
       return {
         meta,
-        hasEnv: meta.id === defaultProvider() || meta.envHints.some((hint) => envSet().has(hint)),
-        total: items.length,
+        hasEnv: meta.id === defaultProvider() || meta.envHints.some((h) => envSet().has(h)),
         hiddenCount: Math.max(0, items.length - visible.length),
         visible,
       };
-    }).filter((g) => g.total > 0);
+    }).filter((g) => g.visible.length > 0);
   });
-
-  const exactMatchExists = createMemo(() => {
-    const q = normalizedQuery();
-    return !q || props.availableModels.some((m) => m.toLowerCase() === q);
-  });
-
-  function selectModel(next: string) {
-    props.onChange(next);
-    setOpen(false);
-    setQuery("");
-  }
 
   return (
-    <Popover
+    <Combobox
+      value={props.value || null}
       open={open()}
+      query={inputQuery()}
+      autoHighlight
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) queueMicrotask(() => searchInputRef?.focus());
-        else setQuery("");
+        if (!next) setDraftQuery(null);
+      }}
+      onQueryChange={(next, details) => {
+        setDraftQuery(details.reason === "input-change" ? next : null);
+      }}
+      onValueChange={(next, details) => {
+        if (details.reason !== "input-change") setDraftQuery(null);
+        props.onChange(!next || next === "__default__" ? "" : next);
       }}
     >
-      <PopoverTrigger
-        type="button"
-        aria-label={props.ariaLabel}
-        class="flex min-h-8.5 w-full cursor-pointer items-center justify-between gap-2 rounded-sm border border-line-subtle bg-card px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:border-line-accent focus:border-line-accent focus:outline-none disabled:cursor-default disabled:opacity-75"
-      >
-        <span class="min-w-0 truncate font-mono text-xs text-ink">
-          {props.value || props.defaultLabel}
+      <div class="flex min-h-8.5 w-full items-center gap-1.5 rounded-sm border border-line-subtle bg-card px-2.5 py-1 text-xs text-ink transition-colors focus-within:border-line-accent hover:border-line-accent">
+        <span class="text-ink-faint [&_svg]:size-3.5" aria-hidden="true">
+          <Icon name="search" />
         </span>
-        <span class="flex flex-none items-center gap-1.5">
+        <ComboboxInput
+          aria-label={props.ariaLabel}
+          placeholder={props.defaultLabel || t("desktop.agentsModelSearchPlaceholder")}
+          class="min-h-0 flex-1 border-0 bg-transparent p-0 font-mono text-xs text-ink shadow-none placeholder:text-ink-muted focus:outline-none"
+        />
+        <ComboboxClear
+          aria-label={t("common.close")}
+          class="min-h-0 cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
+        >
+          ×
+        </ComboboxClear>
+        <ComboboxTrigger
+          aria-label={props.ariaLabel}
+          class="flex min-h-0 flex-none items-center gap-1.5 border-0 bg-transparent p-0"
+        >
           <span class="rounded-pill bg-code px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
             {props.value
               ? providerLabel(detectModelProvider(props.value))
               : t("desktop.agentsModelDefaultBadge")}
           </span>
           <span class="text-[10px] text-ink-faint">▾</span>
-        </span>
-      </PopoverTrigger>
-
-      <PopoverContent
+        </ComboboxTrigger>
+      </div>
+      <ComboboxContent
         align="start"
-        class="z-50 flex w-[min(360px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line-subtle bg-card p-0 shadow-float"
+        sideOffset={4}
+        collisionPadding={8}
+        class={`glass-popover z-50 flex w-[min(360px,calc(100vw-32px))] flex-col overflow-hidden rounded-xl border border-line-subtle bg-card p-0 shadow-float ${FLOATING_SURFACE_CLASS}`}
       >
-        <div class="flex items-center gap-2 border-b border-line-subtle px-3 py-2">
-          <span class="text-ink-faint [&_svg]:size-3.5">
-            <Icon name="search" />
-          </span>
-          <Input
-            ref={searchInputRef}
-            type="text"
-            class="w-full border-0 bg-transparent text-xs text-ink placeholder:text-ink-faint focus:outline-none"
-            placeholder={t("desktop.agentsModelSearchPlaceholder")}
-            value={query()}
-            onValueChange={setQuery}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && query().trim()) {
-                e.preventDefault();
-                const first = grouped()[0]?.visible[0];
-                selectModel(exactMatchExists() && first ? first : query().trim());
-              }
-            }}
-          />
-          <Show when={query().length > 0}>
-            <button
-              type="button"
-              class="cursor-pointer border-0 bg-transparent px-1 text-xs text-ink-faint hover:text-ink"
-              aria-label={t("common.close")}
-              onClick={() => setQuery("")}
-            >
-              ×
-            </button>
-          </Show>
-        </div>
-
-        <div class="max-h-72 overflow-y-auto p-1.5">
-          <Show when={!normalizedQuery()}>
-            <button
-              type="button"
-              role="option"
-              aria-selected={!props.value ? "true" : "false"}
-              class={OPTION_BTN_CLASS}
-              onClick={() => selectModel("")}
-            >
-              <span class="truncate font-medium">{props.defaultLabel}</span>
-              <Show when={!props.value}>
-                <span class="text-[11px]">✓</span>
-              </Show>
-            </button>
-          </Show>
-
-          <Show when={query().trim() && !exactMatchExists()}>
-            <button
-              type="button"
-              role="option"
-              aria-selected="false"
-              class={`${OPTION_BTN_CLASS} text-river-deep`}
-              onClick={() => selectModel(query().trim())}
-            >
-              <span class="truncate font-mono">
-                {t("desktop.agentsModelUseCustom", { model: query().trim() })}
+        <ComboboxList class="max-h-72 overflow-y-auto p-1.5">
+          <ComboboxItem
+            value="__default__"
+            label={props.defaultLabel}
+            data-selected={!props.value ? "" : undefined}
+            class={ITEM_CLASS}
+          >
+            <ComboboxItemText class="truncate font-medium">{props.defaultLabel}</ComboboxItemText>
+            <Show when={!props.value}>
+              <span class="text-[11px]" aria-hidden="true">
+                ✓
               </span>
-              <span class="text-[10px] text-ink-faint">↵</span>
-            </button>
-          </Show>
-
-          <For each={grouped()} keyed={(group) => group.meta.id}>
+            </Show>
+          </ComboboxItem>
+          <ComboboxCreate
+            class={`${ITEM_CLASS} text-river-deep`}
+            onCreate={(custom) => {
+              const trimmed = custom.trim();
+              setDraftQuery(null);
+              props.onChange(trimmed);
+              setOpen(false);
+            }}
+          >
+            {(s) => (
+              <>
+                <span class="truncate font-mono">
+                  {t("desktop.agentsModelUseCustom", { model: s.query.trim() })}
+                </span>
+                <span class="text-[10px] text-ink-faint">↵</span>
+              </>
+            )}
+          </ComboboxCreate>
+          <For each={grouped()} keyed={(g) => g.meta.id}>
             {(group) => (
-              <div class="mt-2 first:mt-1">
-                <div class="flex items-center justify-between px-2.5 py-1">
+              <ComboboxGroup class="mt-2 first:mt-1">
+                <ComboboxGroupLabel class="flex items-center justify-between px-2.5 py-1">
                   <span class="text-[10px] font-semibold tracking-wider text-ink-faint uppercase">
                     {providerLabel(group().meta.id)}
                   </span>
@@ -207,33 +190,25 @@ export function ModelCombobox(props: ModelComboboxProps) {
                       )}
                     </span>
                   </span>
-                </div>
+                </ComboboxGroupLabel>
                 <For each={group().visible} keyed={(id) => id}>
-                  {(modelId) => {
-                    const selected = () => props.value === modelId();
-                    return (
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={selected() ? "true" : "false"}
-                        class={`${OPTION_BTN_CLASS} font-mono`}
-                        onClick={() => selectModel(modelId())}
-                      >
-                        <span class="truncate">{modelId()}</span>
-                        <Show when={selected()}>
-                          <span class="text-[11px]">✓</span>
-                        </Show>
-                      </button>
-                    );
-                  }}
+                  {(modelId) => (
+                    <ComboboxItem
+                      value={modelId()}
+                      label={modelId()}
+                      keywords={[providerLabel(group().meta.id)]}
+                      class={`${ITEM_CLASS} font-mono`}
+                    >
+                      <ComboboxItemText class="truncate">{modelId()}</ComboboxItemText>
+                      <ComboboxItemIndicator class="text-[11px]">✓</ComboboxItemIndicator>
+                    </ComboboxItem>
+                  )}
                 </For>
                 <Show when={group().hiddenCount > 0}>
                   <button
                     type="button"
                     class="w-full cursor-pointer rounded-lg border-0 bg-transparent px-2.5 py-1 text-left text-[11px] font-medium text-ink-muted hover:bg-code hover:text-ink"
-                    onClick={() =>
-                      setExpandedGroups((prev) => ({ ...prev, [group().meta.id]: true }))
-                    }
+                    onClick={() => setExpanded((prev) => ({ ...prev, [group().meta.id]: true }))}
                   >
                     {t("desktop.agentsModelShowMore", {
                       count: group().hiddenCount,
@@ -241,11 +216,10 @@ export function ModelCombobox(props: ModelComboboxProps) {
                     })}
                   </button>
                 </Show>
-              </div>
+              </ComboboxGroup>
             )}
           </For>
-        </div>
-
+        </ComboboxList>
         <Show when={props.onOpenSettings}>
           <div class="flex items-center justify-between border-t border-line-subtle px-3 py-1.5">
             <span class="text-[10.5px] text-ink-faint">{t("desktop.agentsModelSettingsHint")}</span>
@@ -261,7 +235,7 @@ export function ModelCombobox(props: ModelComboboxProps) {
             </button>
           </div>
         </Show>
-      </PopoverContent>
-    </Popover>
+      </ComboboxContent>
+    </Combobox>
   );
 }

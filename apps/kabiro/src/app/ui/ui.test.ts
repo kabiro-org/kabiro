@@ -1,72 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import {
-  computeTooltipPlacement,
-  defaultTooltipTiming,
-  type InboxToastCandidate,
-  resolveTooltipDelay,
-  selectNewInboxNotifications,
-} from "./client";
+import { type InboxToastCandidate, selectNewInboxNotifications } from "./client";
 import { type IconName, type IconWeight, iconSvgMarkup } from "./icon-glyphs";
 
-describe("UI tooltip timing/placement, feedback states, and icons", () => {
-  test("tooltip timing warm-up window and viewport clamping", () => {
-    const cold = { active: false, lastHiddenAt: 0 };
-    expect(resolveTooltipDelay(cold, "normal", 1_000)).toBe(defaultTooltipTiming.normalDelayMs);
-    expect(resolveTooltipDelay(cold, "quick", 1_000)).toBe(defaultTooltipTiming.quickDelayMs);
-    expect(resolveTooltipDelay({ active: true, lastHiddenAt: 0 }, "normal", 1_000)).toBe(0);
-    expect(resolveTooltipDelay({ active: false, lastHiddenAt: 1_000 }, "normal", 1_250)).toBe(0);
-    expect(resolveTooltipDelay({ active: false, lastHiddenAt: 1_000 }, "normal", 2_000)).toBe(
-      defaultTooltipTiming.normalDelayMs,
-    );
-
-    expect(
-      computeTooltipPlacement(
-        { left: 200, top: 20, right: 240, bottom: 56, width: 40, height: 36 },
-        { width: 120, height: 28 },
-        { width: 1280, height: 800 },
-      ),
-    ).toMatchObject({ side: "bottom", top: 64, left: 160 });
-    expect(
-      computeTooltipPlacement(
-        { left: 1220, top: 750, right: 1260, bottom: 786, width: 40, height: 36 },
-        { width: 140, height: 28 },
-        { width: 1280, height: 800 },
-      ),
-    ).toMatchObject({ side: "top", top: 714, left: 1132 });
-
-    // Tall vertical resize divider uses pointer-anchored placement so the tooltip stays at the divider
-    expect(
-      computeTooltipPlacement(
-        { left: 635, top: 64, right: 645, bottom: 890, width: 10, height: 826 },
-        { width: 220, height: 28 },
-        { width: 1280, height: 900 },
-        8,
-        8,
-        { anchorMode: "pointer", pointerY: 440 },
-      ),
-    ).toMatchObject({ side: "top", top: 398, left: 530 });
-    expect(
-      computeTooltipPlacement(
-        { left: 635, top: 64, right: 645, bottom: 890, width: 10, height: 826 },
-        { width: 220, height: 28 },
-        { width: 1280, height: 900 },
-        8,
-        8,
-        { anchorMode: "pointer", pointerY: 70 },
-      ),
-    ).toMatchObject({ side: "bottom", top: 88, left: 530 });
-    expect(
-      computeTooltipPlacement(
-        { left: 635, top: 64, right: 645, bottom: 890, width: 10, height: 826 },
-        { width: 220, height: 28 },
-        { width: 1280, height: 900 },
-        8,
-        8,
-        { anchorMode: "pointer" },
-      ),
-    ).toMatchObject({ side: "top", top: 435, left: 530 });
-  });
-
+describe("UI notifications and icons", () => {
   const inboxNotificationCases: ReadonlyArray<{
     readonly label: string;
     readonly items: readonly InboxToastCandidate[];

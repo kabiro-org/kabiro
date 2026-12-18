@@ -1,31 +1,35 @@
-import { Portal } from "@solidjs/web";
+import type { VirtualAnchor } from "@ui-sdk/core";
+import { Tooltip, TooltipContent } from "@ui-sdk/solid/tooltip";
 import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
-import {
-  computeTooltipPlacement,
-  defaultTooltipTiming,
-  resolveTooltipDelay,
-  type TooltipAnchorMode,
-  type TooltipWarmupState,
-} from "./client";
 
 interface ActiveTooltip {
   readonly element: HTMLElement;
+  readonly anchor: HTMLElement | VirtualAnchor;
+  readonly pointer: boolean;
   readonly text: string;
   readonly shortcuts: readonly string[];
-  readonly left: number;
-  readonly top: number;
-  readonly side: "bottom" | "top";
   readonly instant: boolean;
 }
 
-const tooltipTargetFrom = (node: EventTarget | null): HTMLElement | null => {
+const NORMAL_DELAY_MS = 520;
+const QUICK_DELAY_MS = 160;
+const WARMUP_MS = 450;
+const EXIT_GRACE_MS = 85;
+
+const tipTarget = (node: EventTarget | null): HTMLElement | null => {
   const match = node instanceof Element ? node.closest<HTMLElement>("[data-tip]") : null;
   return match?.getAttribute("data-tip")?.trim() ? match : null;
 };
-const anchorModeOf = (el: HTMLElement): TooltipAnchorMode =>
-  el.getAttribute("data-tip-anchor") === "pointer" ? "pointer" : "edge";
+const isPointerAnchored = (el: HTMLElement) => el.getAttribute("data-tip-anchor") === "pointer";
+const makePointerAnchor = (el: HTMLElement, y?: number): VirtualAnchor => ({
+  getBoundingClientRect() {
+    const r = el.getBoundingClientRect();
+    const clampedY = Math.max(r.top + 8, Math.min(y ?? r.top + r.height / 2, r.bottom - 8));
+    return { x: r.left + r.width / 2, y: clampedY, width: 0, height: 0 };
+  },
+});
 
-function updateDescribedBy(el: HTMLElement | null, id: string, add: boolean) {
+function setDescribed(el: HTMLElement | null, id: string, add: boolean) {
   if (!el) return;
   const tokens = (el.getAttribute("aria-describedby") ?? "")
     .split(/\s+/)
@@ -38,163 +42,129 @@ function updateDescribedBy(el: HTMLElement | null, id: string, add: boolean) {
 export function SmartTooltipHost() {
   const tooltipId = `kabiro-smart-tooltip-${createUniqueId()}`;
   const [active, setActive] = createSignal<ActiveTooltip | null>(null);
-  let tooltipEl: HTMLDivElement | undefined;
   let describedEl: HTMLElement | null = null;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let exitTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingTarget: HTMLElement | null = null;
-  let pendingPointerY: number | undefined;
-  let activePointerY: number | undefined;
-  let shownTop = 0;
-  let shownLeft = 0;
-  let warmup: TooltipWarmupState = { active: false, lastHiddenAt: 0 };
+  let pendingY: number | undefined;
+  let shownAt: { top: number; left: number } = { top: 0, left: 0 };
+  let warm = false;
+  let lastHiddenAt = 0;
 
-  const setDescribedBy = (el: HTMLElement | null) => {
+  const describe = (el: HTMLElement | null) => {
     if (describedEl === el) return;
-    updateDescribedBy(describedEl, tooltipId, false);
+    setDescribed(describedEl, tooltipId, false);
     describedEl = el;
-    updateDescribedBy(el, tooltipId, true);
+    setDescribed(el, tooltipId, true);
   };
-  const placeFor = (
-    el: HTMLElement,
-    size: { width: number; height: number },
-    anchor = el.getBoundingClientRect(),
-  ) =>
-    computeTooltipPlacement(
-      anchor,
-      size,
-      { width: window.innerWidth, height: window.innerHeight },
-      8,
-      8,
-      { anchorMode: anchorModeOf(el), pointerY: activePointerY },
-    );
-  const clearPending = () => {
+  const clearTimers = () => {
     clearTimeout(pendingTimer);
-    pendingTimer = pendingPointerY = undefined;
+    clearTimeout(exitTimer);
+    pendingTimer = exitTimer = pendingY = undefined;
     pendingTarget = null;
   };
-  const clearExit = () => {
-    clearTimeout(exitTimer);
-    exitTimer = undefined;
-  };
-  const hide = (recordWarmup = true) => {
-    clearPending();
-    clearExit();
-    activePointerY = undefined;
-    setDescribedBy(null);
-    warmup = { active: false, lastHiddenAt: warmup.active && recordWarmup ? Date.now() : 0 };
+  const hide = (recordWarm = true) => {
+    clearTimers();
+    describe(null);
+    lastHiddenAt = warm && recordWarm ? Date.now() : 0;
+    warm = false;
     if (active()) setActive(null);
   };
-  const scheduleHide = (recordWarmup = true) => {
-    clearPending();
+  const scheduleHide = () => {
+    clearTimeout(pendingTimer);
+    pendingTimer = pendingY = undefined;
+    pendingTarget = null;
     if (!active() || exitTimer !== undefined) return;
     exitTimer = setTimeout(() => {
       exitTimer = undefined;
-      hide(recordWarmup);
-    }, defaultTooltipTiming.exitGraceMs);
+      hide(true);
+    }, EXIT_GRACE_MS);
   };
-
   const showFor = (element: HTMLElement, instant: boolean, pointerY?: number) => {
-    clearExit();
+    clearTimeout(exitTimer);
+    exitTimer = undefined;
     const text = element.isConnected ? element.getAttribute("data-tip")?.trim() : "";
-    const anchor = text ? element.getBoundingClientRect() : undefined;
-    if (!text || !anchor || (anchor.width === 0 && anchor.height === 0)) return hide(false);
+    const rect = text ? element.getBoundingClientRect() : undefined;
+    if (!text || !rect || (rect.width === 0 && rect.height === 0)) return hide(false);
+    const pointer = isPointerAnchored(element);
     const shortcuts = (element.getAttribute("data-tip-kbd") ?? "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    activePointerY = anchorModeOf(element) === "pointer" ? pointerY : undefined;
-    shownTop = anchor.top;
-    shownLeft = anchor.left;
-    warmup = { active: true, lastHiddenAt: 0 };
-    setDescribedBy(element);
+    shownAt = { top: rect.top, left: rect.left };
+    warm = true;
+    lastHiddenAt = 0;
+    describe(element);
     setActive({
       element,
+      anchor: pointer ? makePointerAnchor(element, pointerY) : element,
+      pointer,
       text,
       shortcuts,
-      ...placeFor(
-        element,
-        { width: Math.min(260, text.length * 7 + shortcuts.length * 24 + 24), height: 28 },
-        anchor,
-      ),
       instant,
     });
-    queueMicrotask(() => {
-      if (!tooltipEl || !element.isConnected || active()?.element !== element) return;
-      const rect = element.getBoundingClientRect();
-      shownTop = rect.top;
-      shownLeft = rect.left;
-      const measured = placeFor(
-        element,
-        { width: tooltipEl.offsetWidth, height: tooltipEl.offsetHeight },
-        rect,
-      );
-      setActive((cur) => (cur?.element === element ? { ...cur, ...measured } : cur));
-    });
   };
-
   const scheduleShow = (element: HTMLElement, pointerY?: number) => {
-    clearExit();
+    clearTimeout(exitTimer);
+    exitTimer = undefined;
     if (active()?.element === element) return;
     if (pendingTarget === element) {
-      if (pointerY !== undefined) pendingPointerY = pointerY;
+      if (pointerY !== undefined) pendingY = pointerY;
       return;
     }
-    clearPending();
-    const speed = element.getAttribute("data-tip-speed") === "quick" ? "quick" : "normal";
-    const delay = resolveTooltipDelay(warmup, speed, Date.now());
-    if (delay === 0) return showFor(element, true, pointerY);
+    clearTimeout(pendingTimer);
+    const isWarm = warm || (lastHiddenAt > 0 && Date.now() - lastHiddenAt <= WARMUP_MS);
+    if (isWarm) return showFor(element, true, pointerY);
+    const delay =
+      element.getAttribute("data-tip-speed") === "quick" ? QUICK_DELAY_MS : NORMAL_DELAY_MS;
     pendingTarget = element;
-    pendingPointerY = pointerY;
+    pendingY = pointerY;
     pendingTimer = setTimeout(() => {
-      const [target, savedY] = [pendingTarget, pendingPointerY];
-      clearPending();
-      if (target) showFor(target, false, savedY);
+      const [target, y] = [pendingTarget, pendingY];
+      pendingTimer = pendingY = undefined;
+      pendingTarget = null;
+      if (target) showFor(target, false, y);
     }, delay);
   };
 
   onSettled(() => {
-    const controller = new AbortController();
-    const capture = { capture: true, signal: controller.signal };
+    const ac = new AbortController();
+    const capture = { capture: true, signal: ac.signal };
     const dismiss = () => hide(false);
-    const on = <K extends keyof DocumentEventMap>(
-      type: K,
-      handler: (event: DocumentEventMap[K]) => void,
-    ) => document.addEventListener(type, handler, capture);
+    const on = <K extends keyof DocumentEventMap>(type: K, fn: (e: DocumentEventMap[K]) => void) =>
+      document.addEventListener(type, fn, capture);
 
     on("pointerover", (e) => {
       if (e.pointerType === "touch") return;
-      const target = tooltipTargetFrom(e.target);
+      const target = tipTarget(e.target);
       if (target) scheduleShow(target, e.clientY);
-      else if (active() || pendingTarget) scheduleHide(true);
+      else if (active() || pendingTarget) scheduleHide();
     });
     on("pointermove", (e) => {
       if (e.pointerType === "touch") return;
-      if (pendingTarget && anchorModeOf(pendingTarget) === "pointer") {
-        pendingPointerY = e.clientY;
+      if (pendingTarget && isPointerAnchored(pendingTarget)) {
+        pendingY = e.clientY;
         return;
       }
       const cur = active();
-      if (!cur || !tooltipEl || anchorModeOf(cur.element) !== "pointer") return;
-      activePointerY = e.clientY;
-      const m = placeFor(cur.element, {
-        width: tooltipEl.offsetWidth,
-        height: tooltipEl.offsetHeight,
-      });
-      if (m.left !== cur.left || m.top !== cur.top || m.side !== cur.side)
-        setActive((prev) => (prev?.element === cur.element ? { ...prev, ...m } : prev));
+      if (!cur?.pointer) return;
+      setActive((prev) =>
+        prev?.element === cur.element
+          ? { ...prev, anchor: makePointerAnchor(cur.element, e.clientY) }
+          : prev,
+      );
     });
     on("pointerout", (e) => {
       if (e.pointerType === "touch") return;
       const cur = active()?.element ?? pendingTarget;
       if (!cur || (e.relatedTarget instanceof Node && cur.contains(e.relatedTarget))) return;
-      const next = tooltipTargetFrom(e.relatedTarget);
+      const next = tipTarget(e.relatedTarget);
       if (next) scheduleShow(next, e.clientY);
-      else scheduleHide(true);
+      else scheduleHide();
     });
     on("pointerdown", dismiss);
     on("focusin", (e) => {
-      const target = tooltipTargetFrom(e.target);
+      const target = tipTarget(e.target);
       try {
         if (target?.matches(":focus-visible")) scheduleShow(target);
       } catch {
@@ -211,32 +181,32 @@ export function SmartTooltipHost() {
         if (e.target instanceof Node && e.target !== document && !e.target.contains(cur.element))
           return;
         const rect = cur.element.getBoundingClientRect();
-        if (Math.abs(rect.top - shownTop) >= 4 || Math.abs(rect.left - shownLeft) >= 4) hide(false);
+        if (Math.abs(rect.top - shownAt.top) >= 4 || Math.abs(rect.left - shownAt.left) >= 4)
+          hide(false);
       },
       capture,
     );
-    window.addEventListener("resize", dismiss, { signal: controller.signal });
-    window.addEventListener("blur", dismiss, { signal: controller.signal });
+    window.addEventListener("resize", dismiss, { signal: ac.signal });
+    window.addEventListener("blur", dismiss, { signal: ac.signal });
     return () => {
-      controller.abort();
-      clearPending();
-      clearExit();
-      setDescribedBy(null);
+      ac.abort();
+      clearTimers();
+      describe(null);
     };
   });
 
   return (
-    <Show when={active()}>
-      {(tip) => (
-        <Portal>
-          <div
+    <Tooltip open={Boolean(active())} onOpenChange={(open) => !open && hide(false)}>
+      <Show when={active()}>
+        {(tip) => (
+          <TooltipContent
             id={tooltipId}
-            ref={tooltipEl}
-            class="kabiro-smart-tooltip pointer-events-none fixed z-[calc(var(--layer-modal)+40)] inline-flex max-w-[min(280px,calc(100vw-var(--space-4)))] select-none items-center gap-1.5 whitespace-nowrap rounded-sm border border-glass-border-strong bg-[var(--material-tooltip)] [background-image:var(--glass-sheen)] px-2 py-1 font-sans text-xs font-medium leading-[1.3] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] data-[instant=false]:animate-[glass-materialize_130ms_var(--ease-enter)] data-[side=bottom]:origin-top data-[side=top]:origin-bottom motion-reduce:animate-none"
-            role="tooltip"
-            data-side={tip().side}
+            anchor={tip().anchor}
+            side={tip().pointer ? "top" : "bottom"}
+            sideOffset={tip().pointer ? 14 : 8}
+            collisionPadding={8}
             data-instant={tip().instant ? "true" : "false"}
-            style={{ left: `${tip().left}px`, top: `${tip().top}px` }}
+            class="kabiro-smart-tooltip pointer-events-none z-[calc(var(--layer-modal)+40)] inline-flex max-w-[min(280px,calc(100vw-var(--space-4)))] select-none items-center gap-1.5 whitespace-nowrap rounded-sm border border-glass-border-strong bg-[var(--material-tooltip)] [background-image:var(--glass-sheen)] px-2 py-1 font-sans text-xs font-medium leading-[1.3] text-ink shadow-float [backdrop-filter:var(--backdrop-popover)] data-[instant=false]:animate-[glass-materialize_130ms_var(--ease-enter)] data-[side=bottom]:origin-top data-[side=top]:origin-bottom motion-reduce:animate-none"
           >
             <span class="kabiro-smart-tooltip-label overflow-hidden text-ellipsis">
               {tip().text}
@@ -255,9 +225,9 @@ export function SmartTooltipHost() {
                 </For>
               </span>
             </Show>
-          </div>
-        </Portal>
-      )}
-    </Show>
+          </TooltipContent>
+        )}
+      </Show>
+    </Tooltip>
   );
 }

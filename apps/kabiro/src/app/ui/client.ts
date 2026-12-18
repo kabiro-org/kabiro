@@ -16,8 +16,6 @@ export const FLOATING_MENU_ITEM_CLASS =
 
 export type FeedbackState = "idle" | "pending" | "success" | "error";
 export type SaveFeedbackState = "idle" | "dirty" | "saving" | "saved" | "error";
-type TooltipSpeed = "normal" | "quick";
-export type TooltipAnchorMode = "edge" | "pointer";
 
 export const feedbackAcknowledgementMs = 2_400;
 
@@ -120,91 +118,6 @@ export function setCopyButtonState(button: HTMLButtonElement, state: FeedbackSta
   button.setAttribute("aria-busy", String(state === "pending"));
   const label = button.querySelector("[data-copy-label]");
   if (label) label.textContent = t(COPY_STATE_KEYS[state]);
-}
-
-interface TooltipTimingConfig {
-  readonly normalDelayMs: number;
-  readonly quickDelayMs: number;
-  readonly warmupWindowMs: number;
-  readonly exitGraceMs: number;
-}
-export interface TooltipWarmupState {
-  readonly active: boolean;
-  readonly lastHiddenAt: number;
-}
-export const defaultTooltipTiming: TooltipTimingConfig = {
-  normalDelayMs: 520,
-  quickDelayMs: 160,
-  warmupWindowMs: 450,
-  exitGraceMs: 85,
-};
-
-export const resolveTooltipDelay = (
-  state: TooltipWarmupState,
-  speed: TooltipSpeed,
-  now: number,
-  config: TooltipTimingConfig = defaultTooltipTiming,
-): number =>
-  state.active || (state.lastHiddenAt > 0 && now - state.lastHiddenAt <= config.warmupWindowMs)
-    ? 0
-    : speed === "quick"
-      ? config.quickDelayMs
-      : config.normalDelayMs;
-
-export function computeTooltipPlacement(
-  anchor: {
-    readonly left: number;
-    readonly top: number;
-    readonly right: number;
-    readonly bottom: number;
-    readonly width: number;
-    readonly height: number;
-  },
-  tooltip: { width: number; height: number },
-  viewport: { width: number; height: number },
-  gap = 8,
-  edgePad = 8,
-  options?: { anchorMode?: TooltipAnchorMode | undefined; pointerY?: number | undefined },
-): { readonly left: number; readonly top: number; readonly side: "bottom" | "top" } {
-  const left = Math.round(
-    Math.max(
-      edgePad,
-      Math.min(
-        anchor.left + anchor.width / 2 - tooltip.width / 2,
-        viewport.width - tooltip.width - edgePad,
-      ),
-    ),
-  );
-  if (options?.anchorMode === "pointer") {
-    const minTop = Math.max(edgePad, anchor.top + edgePad);
-    const maxTop = Math.max(
-      minTop,
-      Math.min(
-        viewport.height - tooltip.height - edgePad,
-        anchor.bottom - tooltip.height - edgePad,
-      ),
-    );
-    const refY = options.pointerY ?? anchor.top + anchor.height / 2;
-    const aboveTop = refY - 14 - tooltip.height;
-    const side = aboveTop < minTop ? "bottom" : "top";
-    const top = Math.round(
-      Math.max(edgePad, Math.min(side === "bottom" ? refY + 18 : aboveTop, maxTop)),
-    );
-    return { left, top, side };
-  }
-  const side =
-    anchor.bottom + gap + tooltip.height + edgePad > viewport.height &&
-    anchor.top - gap - tooltip.height >= edgePad
-      ? "top"
-      : "bottom";
-  const rawTop = side === "top" ? anchor.top - gap - tooltip.height : anchor.bottom + gap;
-  return {
-    left,
-    top: Math.round(
-      Math.max(edgePad, Math.min(rawTop, viewport.height - tooltip.height - edgePad)),
-    ),
-    side,
-  };
 }
 
 export interface InboxToastCandidate {
