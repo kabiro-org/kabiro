@@ -14,8 +14,8 @@ interface ChoiceSelectOption {
   readonly disabled?: boolean | undefined;
 }
 
-const SELECT_CONTENT_CLASS = `glass-menu grid max-h-[var(--available-height,min(360px,calc(100dvh-24px)))] min-w-[var(--anchor-width,12rem)] gap-0.5 ${FLOATING_SURFACE_CLASS}`;
-const SELECT_ITEM_CLASS = `${FLOATING_MENU_ITEM_CLASS} px-2.5 aria-selected:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] aria-selected:text-river-deep aria-selected:data-[highlighted]:bg-accent-strong pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:px-2.5 pointer-coarse:py-2`;
+const SELECT_CONTENT_CLASS = `glass-menu grid max-h-[var(--available-height,min(360px,calc(100dvh-24px)))] min-w-[var(--anchor-width,12rem)] max-w-[calc(100vw-16px)] gap-0.5 ${FLOATING_SURFACE_CLASS}`;
+const SELECT_ITEM_CLASS = `${FLOATING_MENU_ITEM_CLASS} px-2.5 font-medium aria-selected:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] aria-selected:text-river-deep aria-selected:data-[highlighted]:bg-accent-strong pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:px-2.5 pointer-coarse:py-2`;
 
 export function ChoiceSelect(props: {
   options: readonly ChoiceSelectOption[];

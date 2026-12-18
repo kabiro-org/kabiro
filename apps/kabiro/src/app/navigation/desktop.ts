@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
-import type { KabiroDestination, KabiroLocation } from "./location";
+import { type KabiroDestination, type KabiroLocation, kabiroLocationKey } from "./location";
 import type { KabiroNavigation } from "./router";
 
 export const unavailableLink =
@@ -40,7 +40,7 @@ export function createDesktopNavigation(options: {
     const path = options.navigation?.path();
     const loc = options.navigation?.location();
     return path && loc
-      ? `${path}\0${JSON.stringify(loc)}\0${options.accessKey()}\0${retries()}`
+      ? `${path}\0${kabiroLocationKey(loc)}\0${options.accessKey()}\0${retries()}`
       : undefined;
   });
 

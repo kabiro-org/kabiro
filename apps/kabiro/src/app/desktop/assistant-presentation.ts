@@ -11,11 +11,20 @@ import {
   groupConversationActivities,
 } from "../../agents/conversations/client";
 import type { PersonalCodingMessage } from "../../coding/workspace/contracts";
-import { requirementContent } from "../../planning/projects/contracts";
+import { requirementContent, ticketReference } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
 import { buildAgentNeedsStart, type createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
+
+export const nextReviewTicketID = (
+  item: { target?: string; ticketId?: string | null } | undefined,
+): string | undefined => (item?.target === "review" && item.ticketId ? item.ticketId : undefined);
+
+export const interviewReplyLabel = (ticketID: string | undefined): string =>
+  ticketID
+    ? t("desktop.replyingToTicketQuestion", { ref: ticketReference(ticketID) })
+    : t("desktop.replyingToQuestion");
 
 export function createAssistantPresentation(dependencies: {
   core: Pick<

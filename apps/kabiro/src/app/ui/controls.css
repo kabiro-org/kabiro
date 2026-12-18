@@ -165,7 +165,6 @@
     background-color: var(--material-chrome);
     &:hover:not(:disabled) {
       background-color: var(--material-chrome-hover);
-      border-color: var(--glass-border-strong, var(--line-strong));
     }
   }
   .primary-button {
@@ -174,10 +173,6 @@
     background-color: var(--color-river-deep);
     background-image: var(--material-primary-sheen);
     box-shadow: var(--shadow-primary, var(--shadow-control));
-    &:hover:not(:disabled) {
-      background-color: var(--color-river-deep);
-      background-image: var(--material-primary-sheen-hover);
-    }
   }
   .danger-button {
     border-color: var(--line-danger);

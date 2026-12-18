@@ -25,8 +25,8 @@ export const HEADER_TRIGGER_CHEVRON_CLASS =
 export const MENU_ACTIVE_ITEM_CLASS =
   "data-[selected=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[selected=true]:text-river-deep data-[selected=true]:data-[highlighted]:bg-accent-strong";
 
-const MENU_CONTENT_CLASS = `glass-menu grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] gap-0.5 ${FLOATING_SURFACE_CLASS}`;
-const MENU_ITEM_CLASS = `${FLOATING_MENU_ITEM_CLASS} px-2 focus-visible:bg-accent focus-visible:text-river-deep data-[danger=true]:text-danger data-[danger=true]:data-[highlighted]:bg-danger-surface data-[danger=true]:data-[highlighted]:text-danger data-[danger=true]:focus-visible:bg-danger-surface data-[danger=true]:focus-visible:text-danger pointer-coarse:min-h-11 [&_svg]:size-3.5 [&_svg]:flex-none`;
+const MENU_CONTENT_CLASS = `glass-menu grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] max-w-[calc(100vw-16px)] gap-0.5 ${FLOATING_SURFACE_CLASS}`;
+const MENU_ITEM_CLASS = `${FLOATING_MENU_ITEM_CLASS} px-2 font-medium focus-visible:bg-accent focus-visible:text-river-deep data-[danger=true]:text-danger data-[danger=true]:data-[highlighted]:bg-danger-surface data-[danger=true]:data-[highlighted]:text-danger data-[danger=true]:focus-visible:bg-danger-surface data-[danger=true]:focus-visible:text-danger pointer-coarse:min-h-11 [&_svg]:size-3.5 [&_svg]:flex-none`;
 
 export const MenuContent = (props: ComponentProps<typeof PrimitiveMenuContent>) => (
   <PrimitiveMenuContent

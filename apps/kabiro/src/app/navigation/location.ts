@@ -30,6 +30,25 @@ function parseUuid(value: unknown): string | undefined {
   return parsed.success ? parsed.data : undefined;
 }
 
+export function kabiroLocationKey(loc: KabiroLocation): string {
+  switch (loc.view) {
+    case "home":
+    case "inbox":
+    case "unavailable":
+      return loc.view;
+    case "project":
+    case "agents":
+    case "system":
+      return `${loc.view}:${loc.projectID}`;
+    case "settings":
+      return `${loc.view}:${loc.projectID ?? ""}`;
+    case "ticket":
+      return `${loc.view}:${loc.projectID}:${loc.ticketID}`;
+    case "knowledge":
+      return `${loc.view}:${loc.projectID}:${loc.pageID ?? ""}`;
+  }
+}
+
 export function sameKabiroLocation(a: KabiroLocation, b: KabiroLocation): boolean {
   if (a.view !== b.view) return false;
   switch (a.view) {

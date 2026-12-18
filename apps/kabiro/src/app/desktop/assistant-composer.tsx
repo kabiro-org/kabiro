@@ -11,6 +11,7 @@ import { browserOnline } from "../realtime/reads";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { CopyButton } from "../ui/feedback";
 import { Icon } from "../ui/icon";
+import { interviewReplyLabel, nextReviewTicketID } from "./assistant-presentation";
 import {
   bindComposerRequestSync,
   ChatObjectPicker,
@@ -382,14 +383,11 @@ function OrchestratorComposerBody(props: {
       : undefined;
     const question = entry ? conversationQuestion(entry) : undefined;
     if (!entry || !question) return undefined;
-    const ticketID = signals.assistantTicketID();
     return {
       entryID: entry.id,
       question,
       selectedOptionIds: [],
-      label: ticketID
-        ? t("desktop.replyingToTicketQuestion", { ref: ticketReference(ticketID) })
-        : t("desktop.replyingToQuestion"),
+      label: interviewReplyLabel(signals.assistantTicketID()),
     };
   });
 
@@ -450,10 +448,7 @@ function OrchestratorComposerBody(props: {
     blocked: assistantContextLoading,
   });
 
-  const reviewTicketID = () => {
-    const next = inboxState.nextInboxItem();
-    return next?.target === "review" && next.ticketId ? next.ticketId : undefined;
-  };
+  const reviewTicketID = () => nextReviewTicketID(inboxState.nextInboxItem());
   const buildStatusLine = createMemo(() => {
     if (!isBuild() || !presentation.threadChange()) return undefined;
     if (!presentation.agentViewLoaded()) return t("desktop.loadingImplementation");

@@ -132,19 +132,12 @@ function isUnauthorizedError(cause: unknown): boolean {
   return r.status === 401 || r.code === "unauthenticated";
 }
 
-const [onlineSignal, setOnlineSignal] = createSignal(
-  typeof navigator === "undefined" || navigator.onLine !== false,
-);
-let onlineListening = false;
-export const browserOnline: Accessor<boolean> = () => {
-  if (!onlineListening && typeof window !== "undefined") {
-    onlineListening = true;
-    window.addEventListener("online", () => setOnlineSignal(true));
-    window.addEventListener("offline", () => setOnlineSignal(false));
-  }
-  return onlineSignal();
-};
-const isOffline = () => !browserOnline();
+const readNavigatorOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
+const [onlineSignal, setOnlineSignal] = createSignal(readNavigatorOnline());
+let activeOnlineStreams = 0;
+export const browserOnline: Accessor<boolean> = () =>
+  activeOnlineStreams > 0 ? onlineSignal() : readNavigatorOnline();
+const isOffline = () => !readNavigatorOnline();
 
 function parseJsonObject(raw: unknown): Record<string, unknown> | undefined {
   if (typeof raw !== "string") return undefined;
@@ -297,9 +290,11 @@ function attachInvalidationStream(options: {
     options.resyncAll();
   };
   const onOnline = () => {
+    setOnlineSignal(true);
     if (active() && !document.hidden) reconnectOrResync();
   };
   const onOffline = () => {
+    setOnlineSignal(false);
     if (!active()) return;
     clearTimers();
     options.onConnectionChange({ name: "disconnected", reason: "offline" });
@@ -311,6 +306,8 @@ function attachInvalidationStream(options: {
   };
   const onVisibility = () => (document.hidden ? clearTimers() : wake());
 
+  activeOnlineStreams += 1;
+  setOnlineSignal(readNavigatorOnline());
   connect();
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
@@ -324,7 +321,9 @@ function attachInvalidationStream(options: {
       closeStream();
     },
     dispose() {
+      if (closed) return;
       closed = true;
+      activeOnlineStreams = Math.max(0, activeOnlineStreams - 1);
       clearTimers();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);

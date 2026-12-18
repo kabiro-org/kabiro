@@ -124,8 +124,6 @@ function createProjectAndTicketCommands(
   }
 
   const primaryDraftTabID = (pid: string) => `ticket-draft:${pid}`;
-  const readDraftForTab = (_pid: string, tabID: string): PersonalTicketDraft | undefined =>
-    personalDrafts.get(tabID);
 
   const projectCommands = {
     async saveEpic(input: EpicEdit, current?: Epic) {
@@ -182,7 +180,7 @@ function createProjectAndTicketCommands(
       if (!projectID) return;
       const primaryTabID = primaryDraftTabID(projectID);
       const retained =
-        readDraftForTab(projectID, primaryTabID) ?? readPersonalTicketDraft(personalDraftKey());
+        personalDrafts.get(primaryTabID) ?? readPersonalTicketDraft(personalDraftKey());
       const resolved = resolvePersonalDraftOpen({
         projectID,
         userID,
@@ -211,7 +209,7 @@ function createProjectAndTicketCommands(
       projectID: string,
       draftTabID = primaryDraftTabID(projectID),
     ) {
-      if (!projectID || readDraftForTab(projectID, draftTabID)?.id !== draft.id) return false;
+      if (!projectID || personalDrafts.get(draftTabID)?.id !== draft.id) return false;
       return (
         await mutate(async () => {
           await createBoardTicket(planning.boardQuery, {
@@ -221,7 +219,7 @@ function createProjectAndTicketCommands(
             description: draft.description,
             state,
           });
-          const retained = readDraftForTab(projectID, draftTabID);
+          const retained = personalDrafts.get(draftTabID);
           if (!retained || retained.id !== draft.id) return;
           if (
             (retained.title.trim() !== draft.title || retained.description !== draft.description) &&

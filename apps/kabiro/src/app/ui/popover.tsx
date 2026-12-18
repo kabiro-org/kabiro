@@ -13,7 +13,7 @@ export const Popover = PrimitivePopover;
 export const PopoverTrigger = PrimitivePopoverTrigger;
 export const PopoverClose = PrimitivePopoverClose;
 
-const POPOVER_CONTENT_CLASS = `glass-popover max-h-[var(--available-height,calc(100dvh-16px))] ${FLOATING_SURFACE_CLASS}`;
+const POPOVER_CONTENT_CLASS = `glass-popover max-h-[var(--available-height,calc(100dvh-16px))] max-w-[calc(100vw-16px)] ${FLOATING_SURFACE_CLASS}`;
 
 export function PopoverContent(props: ComponentProps<typeof PrimitivePopoverContent>) {
   return (

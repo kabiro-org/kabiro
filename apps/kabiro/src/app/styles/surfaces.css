@@ -77,6 +77,11 @@
       padding: var(--space-3);
       font: var(--text-xs) / var(--leading-body) var(--font-mono);
     }
+    @media (pointer: coarse) {
+      :is(button.quiet-button, input:not([type="checkbox"])) {
+        min-height: var(--touch-target);
+      }
+    }
   }
 }
 

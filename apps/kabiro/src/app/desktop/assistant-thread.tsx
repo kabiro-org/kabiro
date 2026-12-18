@@ -18,7 +18,12 @@ import { repositoryLink } from "../../planning/knowledge/source-link";
 import { ticketReference } from "../../planning/projects/contracts";
 import { t } from "../i18n/client";
 import { Icon } from "../ui/icon";
-import { resolveWorkerBroadcastState, type WorkerBroadcastGate } from "./assistant-presentation";
+import {
+  interviewReplyLabel,
+  nextReviewTicketID,
+  resolveWorkerBroadcastState,
+  type WorkerBroadcastGate,
+} from "./assistant-presentation";
 import { buildTicketIndex, type TicketIndex } from "./board-projection";
 import { ChatEmptyState, ChatScrollViewport, ChatWorkingBubble } from "./chat-primitives";
 import {
@@ -371,10 +376,7 @@ export function AssistantThread(props: {
           kind: "file" | "diff",
         ) => void runtimeNavigation.openChatActivity(message, kind)
       : undefined;
-  const reviewTicketID = () => {
-    const next = inboxState.nextInboxItem();
-    return next?.target === "review" && next.ticketId ? next.ticketId : undefined;
-  };
+  const reviewTicketID = () => nextReviewTicketID(inboxState.nextInboxItem());
   const chapteredItems = createMemo(() =>
     buildChapteredTimelineItems(
       presentation.visibleConversation(),
@@ -564,16 +566,11 @@ export function AssistantThread(props: {
                               onRequestCustomReply={
                                 props.onRequestCustomReply
                                   ? (question, selectedOptionIds) => {
-                                      const id = signals.assistantTicketID();
                                       props.onRequestCustomReply?.({
                                         entryID: entry().id,
                                         question,
                                         selectedOptionIds,
-                                        label: id
-                                          ? t("desktop.replyingToTicketQuestion", {
-                                              ref: ticketReference(id),
-                                            })
-                                          : t("desktop.replyingToQuestion"),
+                                        label: interviewReplyLabel(signals.assistantTicketID()),
                                       });
                                     }
                                   : undefined
