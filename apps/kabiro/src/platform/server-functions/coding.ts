@@ -21,7 +21,8 @@ import {
   personalCodingShipInput,
   personalCodingViewInput,
 } from "../../coding/workspace/personal-coding";
-import { idArg, twoIdArgs, writeMiddleware, zodArgs } from "./context";
+import { CommandError } from "../../shared/command-error";
+import { idArg, type KabiroFunctionContext, twoIdArgs, writeMiddleware, zodArgs } from "./context";
 
 const codingFilePath = z.string().min(1).max(500);
 const personalViewTuple = z.tuple([z.uuid(), personalCodingViewInput.optional()]);
@@ -146,91 +147,134 @@ export const ensureStaging = createServerFn({ method: "POST" })
 
 // --- Workspaces & Personal Coding ---
 
+const requirePersonalCoding = (
+  personalCoding: KabiroFunctionContext["workspaces"]["personalCoding"],
+) => {
+  if (!personalCoding)
+    throw new CommandError("unavailable", "Personal coding agent is unavailable");
+  return personalCoding;
+};
+
 export const getWorkspaceSource = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [workspaceID], context: { kabiro } }) =>
-    kabiro.workspaces.getSource(kabiro.actorID, workspaceID),
+    kabiro.workspaces.sources.get(workspaceID, kabiro.actorID),
   );
 
 export const ensureWorkspaceSource = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
   .handler(({ data: [workspaceID], context: { kabiro } }) =>
-    kabiro.workspaces.ensureSource(kabiro.actorID, workspaceID),
+    kabiro.workspaces.sources.ensure(workspaceID, kabiro.actorID),
   );
 
 export const ensurePersonalSource = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.workspaces.ensurePersonalSource(kabiro.actorID, projectID),
+    kabiro.workspaces.sources.ensurePersonal(projectID, kabiro.actorID),
   );
 
 export const ensureChangeSource = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
   .handler(({ data: [changeID], context: { kabiro } }) =>
-    kabiro.workspaces.ensureChangeSource(kabiro.actorID, changeID),
+    kabiro.workspaces.sources.ensureChange(changeID, kabiro.actorID),
   );
 
 export const listPersonalCodingSessions = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [workspaceID], context: { kabiro } }) =>
-    kabiro.workspaces.listPersonalCodingSessions(kabiro.actorID, workspaceID),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).listSessions(
+      kabiro.actorID,
+      workspaceID,
+    ),
   );
 
 export const getPersonalCodingView = createServerFn({ method: "POST" })
   .validator(personalViewArgs)
   .handler(({ data: [workspaceID, options], context: { kabiro } }) =>
-    kabiro.workspaces.personalCodingView(kabiro.actorID, workspaceID, options),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).view(
+      kabiro.actorID,
+      workspaceID,
+      options,
+    ),
   );
 
 export const sendPersonalCodingPrompt = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), personalCodingPromptInput))
   .handler(({ data: [workspaceID, input], context: { kabiro } }) =>
-    kabiro.workspaces.sendPersonalCodingPrompt(kabiro.actorID, workspaceID, input),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).prompt(
+      kabiro.actorID,
+      workspaceID,
+      input,
+    ),
   );
 
 export const replyPersonalCodingForm = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), personalCodingFormReplyInput))
   .handler(({ data: [workspaceID, input], context: { kabiro } }) =>
-    kabiro.workspaces.replyPersonalCodingForm(kabiro.actorID, workspaceID, input),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).replyForm(
+      kabiro.actorID,
+      workspaceID,
+      input,
+    ),
   );
 
 export const cancelPersonalCodingForm = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), personalCodingFormCancelInput))
   .handler(({ data: [workspaceID, input], context: { kabiro } }) =>
-    kabiro.workspaces.cancelPersonalCodingForm(kabiro.actorID, workspaceID, input),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).cancelForm(
+      kabiro.actorID,
+      workspaceID,
+      input,
+    ),
   );
 
 export const stopPersonalCoding = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(personalViewArgs)
   .handler(({ data: [workspaceID, options], context: { kabiro } }) =>
-    kabiro.workspaces.stopPersonalCoding(kabiro.actorID, workspaceID, options),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).stop(
+      kabiro.actorID,
+      workspaceID,
+      options,
+    ),
   );
 
 export const resetPersonalCoding = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(personalViewArgs)
   .handler(({ data: [workspaceID, options], context: { kabiro } }) =>
-    kabiro.workspaces.resetPersonalCoding(kabiro.actorID, workspaceID, options),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).reset(
+      kabiro.actorID,
+      workspaceID,
+      options,
+    ),
   );
 
 export const undoPersonalCoding = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(personalViewArgs)
   .handler(({ data: [workspaceID, options], context: { kabiro } }) =>
-    kabiro.workspaces.undoPersonalCoding(kabiro.actorID, workspaceID, options),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).undoLast(
+      kabiro.actorID,
+      workspaceID,
+      options,
+    ),
   );
 
 export const diffPersonalCodingFile = createServerFn({ method: "POST" })
   .validator(zodArgs(z.uuid(), codingFilePath))
   .handler(({ data: [workspaceID, path], context: { kabiro } }) =>
-    kabiro.workspaces.diffPersonalCodingFile(kabiro.actorID, workspaceID, path),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).diffFile(
+      kabiro.actorID,
+      workspaceID,
+      path,
+    ),
   );
 
 export const discardPersonalCoding = createServerFn({ method: "POST" })
@@ -245,7 +289,12 @@ export const discardPersonalCoding = createServerFn({ method: "POST" })
     ) => discardPersonalCodingTuple.parse(args),
   )
   .handler(({ data: [workspaceID, path, options], context: { kabiro } }) =>
-    kabiro.workspaces.discardPersonalCoding(kabiro.actorID, workspaceID, path, options),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).discard(
+      kabiro.actorID,
+      workspaceID,
+      path,
+      options,
+    ),
   );
 
 export const shipPersonalCoding = createServerFn({ method: "POST" })
@@ -254,7 +303,11 @@ export const shipPersonalCoding = createServerFn({ method: "POST" })
     shipPersonalCodingTuple.parse(args),
   )
   .handler(({ data: [workspaceID, input], context: { kabiro } }) =>
-    kabiro.workspaces.shipPersonalCoding(kabiro.actorID, workspaceID, input),
+    requirePersonalCoding(kabiro.workspaces.personalCoding).shipToReview(
+      kabiro.actorID,
+      workspaceID,
+      input,
+    ),
   );
 
 // --- Environments ---

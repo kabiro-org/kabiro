@@ -75,31 +75,29 @@ export async function isAdministratorIn(db: DbExecutor, userId: string) {
   return Boolean(admin);
 }
 
-export const listVisibleSkillsIn = (db: DbExecutor, userId: string, projectId?: string) =>
+const listVisibleLibraryItemsIn = <T extends typeof skill | typeof mcpServer>(
+  db: DbExecutor,
+  table: T,
+  userId: string,
+  projectId?: string,
+) =>
   db
     .select()
-    .from(skill)
+    .from(table)
     .where(
       or(
-        eq(skill.scope, "system"),
-        eq(skill.ownerId, userId),
-        projectId ? eq(skill.projectId, projectId) : undefined,
+        eq(table.scope, "system"),
+        eq(table.ownerId, userId),
+        projectId ? eq(table.projectId, projectId) : undefined,
       ),
     )
-    .orderBy(asc(skill.scope), asc(skill.id));
+    .orderBy(asc(table.scope), asc(table.id));
+
+export const listVisibleSkillsIn = (db: DbExecutor, userId: string, projectId?: string) =>
+  listVisibleLibraryItemsIn(db, skill, userId, projectId);
 
 export const listVisibleMCPServersIn = (db: DbExecutor, userId: string, projectId?: string) =>
-  db
-    .select()
-    .from(mcpServer)
-    .where(
-      or(
-        eq(mcpServer.scope, "system"),
-        eq(mcpServer.ownerId, userId),
-        projectId ? eq(mcpServer.projectId, projectId) : undefined,
-      ),
-    )
-    .orderBy(asc(mcpServer.scope), asc(mcpServer.id));
+  listVisibleLibraryItemsIn(db, mcpServer, userId, projectId);
 
 export async function listVisibleLibraryChoicesIn(
   db: DbExecutor,

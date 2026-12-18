@@ -30,7 +30,6 @@ import { createChangeIntegration } from "../../coding/delivery/integration";
 import { createReviewService } from "../../coding/review/controller";
 import { createRuntimeService } from "../../coding/runtime/api";
 import { createSystemTopologyController } from "../../coding/system-topology/controller";
-import { createWorkspaceService } from "../../coding/workspace/api";
 import { createExternalKabiroMCP } from "../../integrations/mcp/external";
 import { createMCPLibrary } from "../../integrations/mcp/library-service";
 import { inputTicketAssignmentsIn } from "../../integrations/monitoring/authority";
@@ -61,7 +60,7 @@ import { validateRepositoryActorTemplate } from "../setup/configuration";
 import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
-import { createSetupService } from "../setup/service";
+import { scanRepositoryAdoption, validateAdoptionFiles } from "../setup/configuration";
 import { kabiroBuildDirectory } from "./build-directory";
 import type { ServerConfig } from "./config";
 import { reportFailure } from "./failure-log";
@@ -355,13 +354,6 @@ export async function wireProductAndServices({
     agent: agentController,
     planning: projectAgentController,
   });
-  const setupService = createSetupService({
-    database,
-    setup: projectSetup,
-    inspection: setupInspection,
-    readiness: setupReadiness,
-    access: accessController,
-  });
   const planningService = createPlanningService(database, accessController);
 
   const sweepVoiceStreams = async (): Promise<boolean> => {
@@ -433,7 +425,11 @@ export async function wireProductAndServices({
           Boolean(await readRoleConnectionReference(database.db, "build")),
         readInitialPlanning: createInitialPlanningReader(planningService),
       }),
-      setup: setupService,
+      setup: {
+        controller: projectSetup,
+        inspection: setupInspection,
+        readiness: setupReadiness,
+      },
       skills: platform.skillController,
       mcp: mcpConnections,
       monitoring: monitoringController,
@@ -443,11 +439,10 @@ export async function wireProductAndServices({
         dispatchPending: (cid) => agentController.dispatchPending(cid),
       }),
       attachments: runtime.attachmentStore,
-      workspaces: createWorkspaceService({
+      workspaces: {
         sources: runtime.workspaceSources,
-        editors: runtime.developerEditors,
         personalCoding: runtime.personalCoding,
-      }),
+      },
       knowledge: createKnowledgeService({
         controller: knowledgeController,
         access: accessController,
@@ -491,7 +486,9 @@ export async function wireProductAndServices({
       releases: runtime.releaseController,
       tickets: ticketService,
       setup: {
-        ...setupService,
+        readiness: (userID: string, projectID: string) => setupReadiness.status(projectID, userID),
+        scanAdoption: scanRepositoryAdoption,
+        validateFiles: validateAdoptionFiles,
         async listRepoPaths(_userID: string, projectID: string): Promise<string[]> {
           const [row] = await database.db
             .select({ repositoryUrl: projectTable.repositoryUrl })

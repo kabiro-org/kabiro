@@ -60,9 +60,15 @@ export function databaseForURL(databaseURL: string, maxConnections = 1) {
 
 /** Service double rejecting `ensurePersonalSource` for planning/UI-only specs. */
 export function unavailableWorkspaceMocks(message = "Owned browser fixture starts no runtime") {
+  const unavailable = async () => {
+    throw new CommandError("unavailable", message);
+  };
   return {
-    ensurePersonalSource: async () => {
-      throw new CommandError("unavailable", message);
+    sources: {
+      get: unavailable,
+      ensure: unavailable,
+      ensurePersonal: unavailable,
+      ensureChange: unavailable,
     },
   };
 }

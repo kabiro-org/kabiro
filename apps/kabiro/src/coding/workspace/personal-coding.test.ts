@@ -6,7 +6,6 @@ import type { createDatabase } from "#db/client";
 import { requirementContentInput } from "#domain/requirement";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { CommandError } from "../../shared/command-error";
-import { createWorkspaceService } from "./api";
 import {
   createPersonalCoding,
   personalCodingFormCancelInput,
@@ -361,23 +360,19 @@ describe("personal coding controller, forms, steer & ship", () => {
       },
       message: { list: async () => ({ data: [] }) },
     } as unknown as OpenCodeClient;
-    const service = createWorkspaceService({
-      sources: {} as never,
-      editors: {} as never,
-      personalCoding: makeHarness({
-        client,
-        deps: {
-          stream: {
-            stopWatcher: () => {},
-            syncRunningState: async () => "working",
-            startWatcher: () => {
-              watcherStarts++;
-            },
+    const pc = makeHarness({
+      client,
+      deps: {
+        stream: {
+          stopWatcher: () => {},
+          syncRunningState: async () => "working",
+          startWatcher: () => {
+            watcherStarts++;
           },
         },
-      }),
+      },
     });
-    const view = await service.replyPersonalCodingForm(USER_ID, WORKSPACE_ID, {
+    const view = await pc.replyForm(USER_ID, WORKSPACE_ID, {
       space: "agents",
       sessionId: OC_SESSION_ID,
       formID: "form_live",
@@ -387,7 +382,7 @@ describe("personal coding controller, forms, steer & ship", () => {
     expect(watcherStarts).toBe(1);
     expect(view.pendingForm).toBeNull();
 
-    await service.cancelPersonalCodingForm(USER_ID, WORKSPACE_ID, {
+    await pc.cancelForm(USER_ID, WORKSPACE_ID, {
       space: "agents",
       formID: "form_live",
       message: "Skip",

@@ -29,14 +29,22 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
       const projectID = crypto.randomUUID();
       await mockKabiroFunctions(page, {
         setup: {
-          create: async (_actor, input) =>
-            makeSetupResult({
-              name: input.name,
-              slug: input.slug,
-              kind: input.kind,
-              projectID,
-            }),
-          readiness: async () => nativePreparationReadiness(),
+          controller: {
+            create: async (
+              _actor: string,
+              input: { name: string; slug: string; kind: "starter" | "import" },
+            ) =>
+              makeSetupResult({
+                name: input.name,
+                slug: input.slug,
+                kind: input.kind,
+                projectID,
+              }),
+          } as never,
+          readiness: {
+            status: async () => nativePreparationReadiness(),
+            retryTask: async () => nativePreparationReadiness(),
+          },
         },
       });
       await mockUnavailableWorkspaceRuntime(page);
@@ -57,32 +65,42 @@ for (const device of SETUP_VIEWPORT_DEVICES.slice(0, 2)) {
       let checks = 0;
       await mockKabiroFunctions(page, {
         setup: {
-          create: async (_actor, input) =>
-            makeSetupResult({
-              name: input.name,
-              slug: input.slug,
-              kind: "import",
-              projectID,
-            }),
-          inspection: async (): Promise<SetupInspectionView> => ({
-            id: crypto.randomUUID(),
-            projectID,
-            sourceCommit: "a".repeat(40),
-            state: "failed",
-            failure:
-              "Missing required configuration files: .kabiro/system.json. Open Kabiro's Orchestrator to author them.",
-          }),
-          inspect: async (): Promise<SetupInspectionView> => {
-            checks++;
-            return {
+          controller: {
+            create: async (
+              _actor: string,
+              input: { name: string; slug: string; kind: "starter" | "import" },
+            ) =>
+              makeSetupResult({
+                name: input.name,
+                slug: input.slug,
+                kind: "import",
+                projectID,
+              }),
+          } as never,
+          inspection: {
+            view: async (): Promise<SetupInspectionView> => ({
               id: crypto.randomUUID(),
               projectID,
               sourceCommit: "a".repeat(40),
-              state: "complete",
-              failure: null,
-            };
+              state: "failed",
+              failure:
+                "Missing required configuration files: .kabiro/system.json. Open Kabiro's Orchestrator to author them.",
+            }),
+            start: async (): Promise<SetupInspectionView> => {
+              checks++;
+              return {
+                id: crypto.randomUUID(),
+                projectID,
+                sourceCommit: "a".repeat(40),
+                state: "complete",
+                failure: null,
+              };
+            },
+          } as never,
+          readiness: {
+            status: async () => nativePreparationReadiness(),
+            retryTask: async () => nativePreparationReadiness(),
           },
-          readiness: async () => nativePreparationReadiness(),
         },
       });
       await mockUnavailableWorkspaceRuntime(page);

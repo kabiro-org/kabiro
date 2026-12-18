@@ -15,7 +15,8 @@ import type { createReleaseController } from "../../coding/releases/controller";
 import type { createReviewService } from "../../coding/review/controller";
 import type { createRuntimeService } from "../../coding/runtime/api";
 import type { createSystemTopologyController } from "../../coding/system-topology/controller";
-import type { createWorkspaceService } from "../../coding/workspace/api";
+import type { createPersonalCoding } from "../../coding/workspace/personal-coding";
+import type { createWorkspaceSourceController } from "../../coding/workspace/source-controller";
 import type { createWorkspaceSSHGateway } from "../../coding/workspace/ssh-gateway";
 import type { createMCPConnections } from "../../integrations/mcp/connections";
 import type { createMonitoringController } from "../../integrations/monitoring/controller";
@@ -27,7 +28,9 @@ import type { createKnowledgeService } from "../../planning/knowledge/controller
 import type { createProjectService } from "../../planning/projects/service";
 import type { createAccessService } from "../access/service";
 import type { createUserSSHKeys } from "../access/ssh-keys";
-import type { createSetupService } from "../setup/service";
+import type { createProjectSetupController } from "../setup/controller";
+import type { createSetupInspection } from "../setup/inspection";
+import type { createSetupReadiness } from "../setup/readiness";
 import type { createUsagePolicy } from "../usage/policy";
 import type { ServerResult } from "./result";
 
@@ -42,13 +45,23 @@ export type KabiroServices = {
   environments: Pick<ReturnType<typeof createEnvironmentController>, "get" | "save">;
   access: ReturnType<typeof createAccessService>;
   bootstrap: ReturnType<typeof createBootstrapService>;
-  setup: ReturnType<typeof createSetupService>;
+  setup: {
+    controller: ReturnType<typeof createProjectSetupController>;
+    inspection: ReturnType<typeof createSetupInspection>;
+    readiness: Pick<ReturnType<typeof createSetupReadiness>, "status" | "retryTask">;
+  };
   skills: ReturnType<typeof createSkillController>;
   mcp: Pick<ReturnType<typeof createMCPConnections>, "library" | "connect">;
   monitoring: Pick<ReturnType<typeof createMonitoringController>, "view" | "save" | "change">;
   review: ReturnType<typeof createReviewService>;
   attachments: Pick<ReturnType<typeof createAttachmentStore>, "metadata" | "begin">;
-  workspaces: ReturnType<typeof createWorkspaceService>;
+  workspaces: {
+    sources: Pick<
+      ReturnType<typeof createWorkspaceSourceController>,
+      "get" | "ensure" | "ensurePersonal" | "ensureChange"
+    >;
+    personalCoding?: ReturnType<typeof createPersonalCoding>;
+  };
   knowledge: ReturnType<typeof createKnowledgeService>;
   tickets: ReturnType<typeof createTicketService>;
   projects: ReturnType<typeof createProjectService>;

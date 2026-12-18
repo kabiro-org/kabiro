@@ -406,6 +406,19 @@ export function createSetupReadiness(input: {
     await ensureProjectReady(projectID, userID, false);
   }
 
+  async function retryTask(userID: string, projectID: string, task: SetupTask) {
+    await access.requireProject(userID, projectID);
+    const [intent] = await db
+      .select({
+        kind: expression<string | null>`${project.setupState}->'repositoryIntent'->>'kind'`,
+      })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+    await retry(projectID, userID, task, intent?.kind === "starter");
+    return status(projectID, userID);
+  }
+
   async function close() {
     stopping = true;
     await Promise.allSettled([...active.values()]);
@@ -416,6 +429,7 @@ export function createSetupReadiness(input: {
     ensureProjectReady,
     start: ensureProjectReady,
     retry,
+    retryTask,
     markConfigurationReady,
     close,
   };

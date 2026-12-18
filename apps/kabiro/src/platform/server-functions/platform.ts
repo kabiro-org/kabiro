@@ -34,25 +34,27 @@ export const getModelAvailability = createServerFn({ method: "POST" })
 export const createSetupProject = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(projectSetupCreate))
-  .handler(({ data: [input], context: { kabiro } }) => kabiro.setup.create(kabiro.actorID, input));
+  .handler(({ data: [input], context: { kabiro } }) =>
+    kabiro.setup.controller.create(kabiro.actorID, input),
+  );
 
 export const getSetupInspection = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.setup.inspection(kabiro.actorID, projectID),
+    kabiro.setup.inspection.view(projectID, kabiro.actorID),
   );
 
 export const startSetupInspection = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.setup.inspect(kabiro.actorID, projectID),
+    kabiro.setup.inspection.start(projectID, kabiro.actorID),
   );
 
 export const proposeProjectSetup = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.setup.propose(kabiro.actorID, projectID),
+    kabiro.setup.inspection.propose(projectID, kabiro.actorID),
   );
 
 const setupCommitInput = z.strictObject({
@@ -67,20 +69,20 @@ export const commitProjectSetup = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), setupCommitInput))
   .handler(({ data: [projectID, input], context: { kabiro } }) =>
-    kabiro.setup.commitProposal(kabiro.actorID, projectID, input),
+    kabiro.setup.inspection.commitProposal(projectID, kabiro.actorID, input),
   );
 
 export const getSetupReadiness = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(({ data: [projectID], context: { kabiro } }) =>
-    kabiro.setup.readiness(kabiro.actorID, projectID),
+    kabiro.setup.readiness.status(projectID, kabiro.actorID),
   );
 
 export const retrySetupTask = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(zodArgs(z.uuid(), setupTask))
   .handler(({ data: [projectID, task], context: { kabiro } }) =>
-    kabiro.setup.retryTask(kabiro.actorID, projectID, task),
+    kabiro.setup.readiness.retryTask(kabiro.actorID, projectID, task),
   );
 
 // --- Usage ---

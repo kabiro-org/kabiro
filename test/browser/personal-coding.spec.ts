@@ -414,9 +414,12 @@ test("Developer IDE self-heals a dropped kabiro:select-workspace postMessage han
     failure: null,
   };
   await mockReadyStart(page, projectID, workspaceID, {
-    ensurePersonalSource: async (_a, id) => expectReturn(id, projectID, sourceView),
-    ensureSource: async (_a, id) => expectReturn(id, workspaceID, sourceView),
-    getSource: async (_a, id) => expectReturn(id, workspaceID, sourceView),
+    sources: {
+      ensurePersonal: async (id) => expectReturn(id, projectID, sourceView),
+      ensure: async (id) => expectReturn(id, workspaceID, sourceView),
+      get: async (id) => expectReturn(id, workspaceID, sourceView),
+      ensureChange: async (id) => expectReturn(id, workspaceID, sourceView),
+    },
   });
   let accessRequests = 0;
   const mockIDEURL = `${editorOrigin}/editor/${session.userID}/1/mock-ide`;
