@@ -22,6 +22,7 @@ export function defineZodMcpTool<T extends z.ZodType>(
     name: spec.name,
     description: spec.description,
     inputSchema,
+    zodSchema: spec.schema,
     async run(args) {
       scope.signal.throwIfAborted();
       await scope.authorize();

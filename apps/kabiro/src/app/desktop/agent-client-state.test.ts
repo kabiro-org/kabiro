@@ -11,7 +11,6 @@ import {
   buildAgentNeedsStart,
   buildAgentStatus,
   composerKeyDown,
-  createAgentCommandIds,
   createAgentReadFence,
   followConversation,
   retainAgentActivity,
@@ -166,39 +165,6 @@ describe("agent-view-state", () => {
       retainAgentActivity({ changeID: "a", view: loaded }, "b", unavailable, false).view
         .messagesAvailable,
     ).toBe(false);
-  });
-});
-
-describe("agent-command-ids", () => {
-  test("tracks in-memory command IDs by scope/input, supports forget, and evicts oldest without blocking", () => {
-    const commands = createAgentCommandIds();
-    const id = commands.forInput("project:ticket:message", "prompt", "My submitted text");
-    expect(commands.forInput("project:ticket:message", "prompt")).toBe(id);
-    expect(commands.latest("project:ticket:message")?.draft).toBe("My submitted text");
-
-    expect(commands.forInput("another-project:ticket:message", "prompt")).not.toBe(id);
-    expect(commands.forInput("project:another-ticket:message", "prompt")).not.toBe(id);
-    expect(commands.forInput("project:ticket:answer", "prompt")).not.toBe(id);
-
-    const c2 = createAgentCommandIds();
-    const first = c2.forInput("message", "first");
-    const second = c2.forInput("message", "second");
-    expect(c2.forInput("message", "first")).toBe(first);
-    expect(c2.forget("another-message", first)).toBe(false);
-    expect(c2.forInput("message", "first")).toBe(first);
-    expect(c2.forget("message", first)).toBe(true);
-    expect(c2.forInput("message", "second")).toBe(second);
-    expect(c2.forget("message", second)).toBe(true);
-    expect(c2.latest("message")).toBeUndefined();
-    expect(c2.forInput("message", "first")).not.toBe(first);
-
-    const c3 = createAgentCommandIds();
-    const p0 = c3.forInput("message", "prompt-0");
-    for (let i = 1; i < 50; i++) c3.forInput("message", `prompt-${i}`);
-    // Exceeding the cap evicts oldest in-memory entry instead of blocking new requests.
-    const p50 = c3.forInput("message", "prompt-50");
-    expect(p50).toBeString();
-    expect(c3.forInput("message", "prompt-0")).not.toBe(p0);
   });
 });
 

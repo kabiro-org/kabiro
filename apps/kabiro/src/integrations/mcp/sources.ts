@@ -16,14 +16,16 @@ export type MCPSourceTool = {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  zodSchema?: z.ZodType;
   schemaKey?: string;
   run(args: Record<string, unknown>): Promise<{ content: string; isError: boolean }>;
 };
 
 const MAX_COMPILED_SCHEMAS = 512;
-const compiledSchemas = new Map<string, ReturnType<typeof z.fromJSONSchema>>();
+const compiledSchemas = new Map<string, z.ZodType>();
 
-export function compileSourceToolSchema(tool: MCPSourceTool): ReturnType<typeof z.fromJSONSchema> {
+export function compileSourceToolSchema(tool: MCPSourceTool): z.ZodType {
+  if (tool.zodSchema) return tool.zodSchema;
   const key = tool.schemaKey ?? `${tool.name}:${mcpDigest(tool.inputSchema)}`;
   const cached = compiledSchemas.get(key);
   if (cached) {

@@ -375,21 +375,6 @@ export function verificationChangeScope(
   };
 }
 
-export function verificationReviewReasons(value: unknown, commit: string): string[] {
-  const parsed = verificationReceiptInput.safeParse(value);
-  if (!parsed.success || parsed.data.commit !== commit) return ["missing-verification-evidence"];
-  const r = parsed.data;
-  const reasons: string[] = [];
-  if (!r.complete || !r.changes) reasons.push("incomplete-verification-evidence");
-  if (r.status !== "success") reasons.push("verification-not-successful");
-  if (r.jobs.some((j) => j.status === "skipped" || j.steps.some((s) => s.status === "skipped")))
-    reasons.push("skipped-checks");
-  if (r.jobs.some((j) => j.attempt > 1)) reasons.push("retried-checks");
-  if (r.changes?.tests) reasons.push("test-changes");
-  if (r.changes?.ci) reasons.push("ci-changes");
-  return reasons;
-}
-
 export const verificationDiagnosisInput = z.strictObject({
   kind: z.enum([
     "check-failed",

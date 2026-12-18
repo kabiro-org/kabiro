@@ -1,7 +1,6 @@
 import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import {
   type ConversationEntry,
-  type InterviewAnswer,
   type InterviewQuestion,
   interviewAnswerInput,
   interviewQuestionInput,
@@ -35,22 +34,21 @@ export function conversationQuestion(entry: ConversationEntry): InterviewQuestio
 
 function restoreSelectedOptionIds(
   storageKey: string,
-  initialAnswer: InterviewAnswer | undefined,
   customOptionIds: readonly string[],
 ): string[] {
-  let restored = initialAnswer;
   try {
-    restored = interviewAnswerInput.parse(JSON.parse(localStorage.getItem(storageKey) ?? "null"));
+    const restored = interviewAnswerInput.parse(
+      JSON.parse(localStorage.getItem(storageKey) ?? "null"),
+    );
+    return restored.selectedOptionIds.filter((id) => !customOptionIds.includes(id));
   } catch {
-    /* Use admitted pending answer or empty form when localStorage is absent/invalid. */
+    return [];
   }
-  return restored?.selectedOptionIds.filter((id) => !customOptionIds.includes(id)) ?? [];
 }
 
 function InterviewAnswerForm(props: {
   question: InterviewQuestion;
   pending: boolean;
-  initialAnswer: InterviewAnswer | undefined;
   storageKey: string;
   onSubmit(event: SubmitEvent): void;
   onQuickAnswer?:
@@ -59,9 +57,7 @@ function InterviewAnswerForm(props: {
 }) {
   const choices = createMemo(() => interviewOptions(props.question));
   const [selected, setSelected] = createSignal<string[]>(
-    untrack(() =>
-      restoreSelectedOptionIds(props.storageKey, props.initialAnswer, choices().customOptionIds),
-    ),
+    untrack(() => restoreSelectedOptionIds(props.storageKey, choices().customOptionIds)),
   );
 
   function choose(id: string, checked: boolean) {
@@ -204,7 +200,6 @@ export function ConversationQuestionCard(props: {
   answerSummary: string | undefined;
   canAnswer: boolean;
   pending: boolean;
-  initialAnswer: InterviewAnswer | undefined;
   answerStorageKey: string;
   onAnswer(event: SubmitEvent, question: InterviewQuestion): void;
   onQuickAnswer?:
@@ -322,7 +317,6 @@ export function ConversationQuestionCard(props: {
           <InterviewAnswerForm
             question={props.question}
             pending={props.pending}
-            initialAnswer={props.initialAnswer}
             storageKey={props.answerStorageKey}
             onSubmit={(event) => props.onAnswer(event, props.question)}
             onQuickAnswer={

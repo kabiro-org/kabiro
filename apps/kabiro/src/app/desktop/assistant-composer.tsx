@@ -318,12 +318,6 @@ function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean 
       : props.isBuild && presentation.threadChange()
         ? agent().turn
         : conversationState.current()?.turn;
-  const restored = () =>
-    agentState.restoredMessageScope() ===
-    agentState.agentCommandScope(
-      props.isBuild ? "change-prompt" : "project-message",
-      props.isBuild ? presentation.threadChange()?.id : signals.assistantTicketID(),
-    );
   const changeState = () => presentation.threadChange()?.state;
   return (
     <>
@@ -336,15 +330,6 @@ function OrchestratorNotices(props: { desktop: DesktopContext; isBuild: boolean 
           turn={activeTurn()}
         />
       </div>
-      <Show when={restored()}>
-        <p
-          class="agent-activity-notice m-0 py-1.5 px-3 border-b border-line-subtle text-ink-muted text-xs"
-          role="status"
-          aria-label={t("desktop.messageRecoveryAria")}
-        >
-          {t("desktop.previousSendUnconfirmed")}
-        </p>
-      </Show>
       <Show when={props.isBuild && Boolean(agent().lastError)}>
         <p class="inline-error" role="alert">
           {agent().lastError}

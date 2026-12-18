@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import { verificationReceipt } from "../../../test/fixtures/technical-planning";
-import { fixtureValue } from "../../../test/fixtures/value";
 import * as B from "./agent-execution";
 import * as D from "./agent-execution";
 import * as VE from "./agent-execution";
@@ -216,24 +214,6 @@ test("visual review, browser/desktop tools, and verification scope", () => {
   );
 
   const sha = "b".repeat(40);
-  expect(VE.verificationReviewReasons(verificationReceipt(sha), sha)).toEqual([]);
-  for (const r of [null, {}, verificationReceipt("c".repeat(40))])
-    expect(VE.verificationReviewReasons(r, sha)).toEqual(["missing-verification-evidence"]);
-  const rec = verificationReceipt(sha);
-  rec.complete = false;
-  const job = fixtureValue(rec.jobs[0], "job");
-  job.attempt = 2;
-  fixtureValue(job.steps[0], "step").status = "skipped";
-  Object.assign(fixtureValue(rec.changes, "ch"), { tests: true, ci: true });
-  expect(VE.verificationReviewReasons(rec, sha)).toEqual(
-    "incomplete-verification-evidence skipped-checks retried-checks test-changes ci-changes".split(
-      " ",
-    ),
-  );
-  expect(VE.verificationReviewReasons({ ...rec, changes: null }, sha)).toContain(
-    "incomplete-verification-evidence",
-  );
-
   const bf = [
     { path: "test/p.test.ts", sha: "1" },
     { path: "src/u.test.ts", sha: "2" },

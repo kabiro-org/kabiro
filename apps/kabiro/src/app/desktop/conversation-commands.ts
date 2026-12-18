@@ -121,7 +121,7 @@ export interface ConversationCommandsDependencies {
   >;
   agentState: Pick<
     ReturnType<typeof createKabiroAgentState>,
-    "agentCommandIds" | "agentCommandScope" | "acknowledgeCommand" | "rememberInterviewAnswer"
+    "agentCommandScope" | "clearMessageDraft"
   >;
   presentation: Pick<
     ReturnType<typeof createAssistantPresentation>,
@@ -252,7 +252,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
       );
     };
     const clearSubmittedDraft = () => {
-      if (commandId) agentState.acknowledgeCommand(scope, commandId);
+      agentState.clearMessageDraft(scope);
       if (form && contextIsCurrent() && readFormTextarea(form) === text) form.reset();
     };
     const handleStreamEvent = (event: Parameters<Parameters<typeof streamConversation>[2]>[0]) => {
@@ -272,11 +272,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     const result = await mutate(
       async () => {
         if (!contextIsCurrent()) return;
-        commandId = agentState.agentCommandIds.forInput(
-          scope,
-          JSON.stringify({ projectID, ticketID, text, intent }),
-          text,
-        );
+        commandId = crypto.randomUUID();
         if (!intent)
           conversationState.publishProvisionalUserMessage(streamKey, {
             commandId,
@@ -343,7 +339,6 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
       signals.selectedProjectID() === projectID &&
       signals.assistantTicketID() === ticketID &&
       conversationSelection.key() === contextKey;
-    const scope = agentState.agentCommandScope("project-answer", questionEntryID);
     const pendingAnswer = {
       key: contextKey,
       questionID: questionEntryID,
@@ -353,11 +348,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
     try {
       await mutate(
         async () => {
-          const commandId = agentState.agentCommandIds.forInput(
-            scope,
-            JSON.stringify({ projectID, ticketID, questionEntryID, answer }),
-          );
-          agentState.rememberInterviewAnswer?.(scope, answer);
+          const commandId = crypto.randomUUID();
           const value = await answerConversationQuestion({
             data: [
               projectID,
@@ -370,7 +361,6 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
               },
             ],
           });
-          agentState.acknowledgeCommand(scope, commandId);
           if (contextIsCurrent()) await publishConversationAndTicket(value);
         },
         contextIsCurrent,
@@ -508,11 +498,7 @@ export function createCodingCommands(dependencies: {
       if (!isBuildTargetCurrent(change.id, targetKey)) return;
       const scope = agentState.agentCommandScope("change-prompt", change.id);
       const contextId = conversationState.current()?.contextId ?? undefined;
-      const commandId = agentState.agentCommandIds.forInput(
-        scope,
-        JSON.stringify({ changeID: change.id, text }),
-        text,
-      );
+      const commandId = crypto.randomUUID();
       conversationState.publishProvisionalUserMessage(targetKey, {
         commandId,
         text,
@@ -532,7 +518,7 @@ export function createCodingCommands(dependencies: {
         else conversationState.clearProvisionalUserMessage(targetKey, commandId);
         throw cause;
       }
-      agentState.acknowledgeCommand(scope, commandId);
+      agentState.clearMessageDraft(scope);
       conversationState.clearProvisionalUserMessage(targetKey, commandId);
       if (isPromptTargetActive(change.id, targetKey)) {
         agentState.publishAgentView(change.id, value);
@@ -547,25 +533,16 @@ export function createCodingCommands(dependencies: {
     async startAgent() {
       const change = presentation.threadChange();
       if (assistantContextLoading() || !change) return;
-      const scope = agentState.agentCommandScope("change-start", change.id);
       const targetKey = conversationSelection.key();
       await mutate(async () => {
         if (!isBuildTargetCurrent(change.id, targetKey)) return;
-        const codingReasoning = agentState.agent().turn
-          ? undefined
-          : agentState.chosenCodingReasoning();
         const contextId = conversationState.current()?.contextId;
         const input = {
-          ...(codingReasoning ? { codingReasoning } : {}),
           ...(contextId ? { contextId } : {}),
         };
-        const commandId = agentState.agentCommandIds.forInput(
-          scope,
-          codingReasoning ? JSON.stringify({ changeID: change.id, ...input }) : change.id,
-        );
-        agentState.rememberCodingReasoning(scope, codingReasoning);
-        const value = await startCoding({ data: [change.id, { commandId, ...input }] });
-        agentState.acknowledgeCommand(scope, commandId);
+        const value = await startCoding({
+          data: [change.id, { commandId: crypto.randomUUID(), ...input }],
+        });
         publishIfSelected(change.id, value);
         await reads.refreshLifecycleState();
       });

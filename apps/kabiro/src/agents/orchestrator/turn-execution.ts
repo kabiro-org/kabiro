@@ -287,7 +287,6 @@ export async function executeProjectTurn(
   const generateTurnOutput = async () => {
     const streamable =
       command.kind === "project-message" && command.intent !== "requirements-interview";
-    let tools: Awaited<ReturnType<typeof assembleTurnTools>> | undefined;
     try {
       const [assembled, streamRuntime] = await Promise.all([
         assembleTurnTools(
@@ -302,7 +301,6 @@ export async function executeProjectTurn(
         ),
         streamable ? deps.getStreamRuntime() : Promise.resolve(undefined),
       ]);
-      tools = assembled;
       const responseLocale = resolveResponseLocale(command, prepared.request, prepared.history);
       const streamOpts = streamable && streamRuntime ? { runId: owner.id, streamRuntime } : {};
       const answerOpts =
@@ -357,8 +355,6 @@ export async function executeProjectTurn(
       }
       if (classified.status === "stopped") return null;
       throw classified.errorToThrow;
-    } finally {
-      await tools?.close();
     }
   };
 

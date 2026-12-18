@@ -550,7 +550,6 @@ export function AssistantThread(props: {
                                 Boolean(signals.assistantTicketID())
                               }
                               pending={core.assistantPending()}
-                              initialAnswer={agentState.restoredInterviewAnswer(entry().id)}
                               answerStorageKey={`interview-answer:${bootstrap.session.user.id}:${entry().id}`}
                               canAnswer={
                                 presentation.pendingInterview() &&

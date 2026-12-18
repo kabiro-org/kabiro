@@ -177,7 +177,6 @@ export function createDesktopReads(dependencies: {
     lifecycleQuery,
     ticketDetailQuery,
     deliveryQuery,
-    setError,
   } = dependencies.core;
   const { agentState, presentation } = dependencies;
   const liveQuery = <T, Scope = string>(
@@ -198,19 +197,8 @@ export function createDesktopReads(dependencies: {
     return { projectId, ticketId, space, selection: conversationSelection.selected() };
   };
 
-  function publishConversation(value: ConversationView | undefined, ignoreAckError = false) {
-    try {
-      if (value) agentState.acknowledgeConversation(value);
-    } catch (cause) {
-      if (!ignoreAckError)
-        setError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("desktop.errBrowserRecoveryUnavailable"),
-        );
-    }
+  const publishConversation = (value: ConversationView | undefined) =>
     conversationState.publish(value);
-  }
 
   async function refreshTicketDetail(
     ticketID = signals.selectedTicketID(),
@@ -382,7 +370,7 @@ export function createDesktopReads(dependencies: {
               )
                 return;
               conversationQuery.mutate(view);
-              publishConversation(view, true);
+              publishConversation(view);
               if (view.ticketId && view.ticketId === signals.selectedTicketID())
                 void refreshTicketDetail(view.ticketId).catch(() => undefined);
             },

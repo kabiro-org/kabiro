@@ -11,7 +11,7 @@ import {
 import { type attachmentToolCallInput, attachmentURL } from "#domain/conversation";
 import type { technicalPlanningBaseInput } from "#domain/requirement";
 import {
-  connectKabiroMCP,
+  createKabiroTools,
   defineZodMcpTool,
   type MCPSourceTool,
   mcpSourceTools,
@@ -227,107 +227,100 @@ export async function assembleTurnTools(
     return result;
   };
 
-  let kabiroMCP: Awaited<ReturnType<typeof connectKabiroMCP>> | undefined;
-  try {
-    const [mcpClient, canInspectStudio, attachmentContext, mcpTools] = await Promise.all([
-      connectKabiroMCP({
-        database,
-        turn: owner,
-        signal,
-        authorize: authorizeExecution,
-        canDevelop: () => access.canDevelop(command.createdBy, command.projectId),
-        requireDevelopment: () => access.requireDevelopment(command.createdBy, command.projectId),
-        ...(deps.coordinator ? { coordinator: deps.coordinator } : {}),
-        created: (id) => state.projectSources.add(`ticket:${id}`),
-        observedTicket: (id) => state.projectSources.add(`ticket:${id}`),
-        search: ({ query, source }) => observedSearch(query, source),
-        read: ({ source, id, offset, expectedVersion }) =>
-          observedRead(source, id, offset, expectedVersion),
-      }).then((c) => (kabiroMCP = c)),
-      canDevelop !== undefined
-        ? Promise.resolve(canDevelop)
-        : access.canDevelop(command.createdBy, command.projectId),
-      database.db.transaction((tx) => attachmentContextIn(tx, owner.id)),
-      deps.mcp
-        ? mcpSourceTools(
-            deps.mcp,
-            owner.id,
-            command.projectId,
-            command.createdBy,
-            authorizeExecution,
-            signal,
-          )
-        : Promise.resolve([]),
-    ]);
-    const studioTools = canInspectStudio
-      ? projectStudioTools(database, {
-          projectID: command.projectId,
-          authorize: async () => {
-            await authorizeExecution();
-            await access.requireDevelopment(command.createdBy, command.projectId);
-          },
+  const kabiroBaseTools = createKabiroTools({
+    database,
+    turn: owner,
+    signal,
+    authorize: authorizeExecution,
+    canDevelop: () => access.canDevelop(command.createdBy, command.projectId),
+    requireDevelopment: () => access.requireDevelopment(command.createdBy, command.projectId),
+    ...(deps.coordinator ? { coordinator: deps.coordinator } : {}),
+    created: (id) => state.projectSources.add(`ticket:${id}`),
+    observedTicket: (id) => state.projectSources.add(`ticket:${id}`),
+    search: ({ query, source }) => observedSearch(query, source),
+    read: ({ source, id, offset, expectedVersion }) =>
+      observedRead(source, id, offset, expectedVersion),
+  });
+  const [canInspectStudio, attachmentContext, mcpTools] = await Promise.all([
+    canDevelop !== undefined
+      ? Promise.resolve(canDevelop)
+      : access.canDevelop(command.createdBy, command.projectId),
+    database.db.transaction((tx) => attachmentContextIn(tx, owner.id)),
+    deps.mcp
+      ? mcpSourceTools(
+          deps.mcp,
+          owner.id,
+          command.projectId,
+          command.createdBy,
+          authorizeExecution,
           signal,
-        })
-      : [];
-    return {
-      kabiroTools: [...mcpClient.tools, ...studioTools],
-      attachmentContext,
-      attachmentRead: async (call: z.infer<typeof attachmentToolCallInput>) => {
-        const result = await attachmentTools.call(owner.id, call);
-        if (call.name === "attachment_read") {
-          state.projectSources.add(`attachment:${call.arguments.id}`);
-        }
-        return result;
-      },
-      mcpTools,
-      skillsLoaded: async (revisionIDs: string[]) => {
-        const uniqueIDs = [...new Set(revisionIDs)];
-        if (uniqueIDs.length) {
-          await database.db.transaction((tx) =>
-            appendLoadedSkillRevisionIdsIn(tx, owner.id, uniqueIDs),
-          );
-        }
-      },
-      research: {
-        authorize: authorizeExecution,
-        search: observedSearch,
-        read: observedRead,
-        ...(knowledge && canInspectStudio
-          ? {
-              code: {
-                projectID: command.projectId,
-                authorize: () => access.requireDevelopment(command.createdBy, command.projectId),
-                paths: async (query: string) => {
-                  const res = await knowledge.codePaths(
-                    command.projectId,
-                    query,
-                    command.createdBy,
-                    technicalPlanning?.sourceCommit,
-                  );
-                  state.codeRead = true;
-                  return res;
-                },
-                read: async (value: Parameters<typeof knowledge.code>[1]) => {
-                  const parsed = codeReadInput.parse(value);
-                  if (technicalPlanning && parsed.commitSha !== technicalPlanning.sourceCommit) {
-                    throw new CommandError(
-                      "conflict",
-                      "Read the source pinned to this Technical Planning task.",
-                    );
-                  }
-                  const res = await knowledge.code(command.projectId, parsed, command.createdBy);
-                  state.codeRead = true;
-                  state.readCodeSources.add(`${parsed.commitSha}:${parsed.path}`);
-                  return res;
-                },
+        )
+      : Promise.resolve([]),
+  ]);
+  const studioTools = canInspectStudio
+    ? projectStudioTools(database, {
+        projectID: command.projectId,
+        authorize: async () => {
+          await authorizeExecution();
+          await access.requireDevelopment(command.createdBy, command.projectId);
+        },
+        signal,
+      })
+    : [];
+  return {
+    kabiroTools: [...kabiroBaseTools, ...studioTools],
+    attachmentContext,
+    attachmentRead: async (call: z.infer<typeof attachmentToolCallInput>) => {
+      const result = await attachmentTools.call(owner.id, call);
+      if (call.name === "attachment_read") {
+        state.projectSources.add(`attachment:${call.arguments.id}`);
+      }
+      return result;
+    },
+    mcpTools,
+    skillsLoaded: async (revisionIDs: string[]) => {
+      const uniqueIDs = [...new Set(revisionIDs)];
+      if (uniqueIDs.length) {
+        await database.db.transaction((tx) =>
+          appendLoadedSkillRevisionIdsIn(tx, owner.id, uniqueIDs),
+        );
+      }
+    },
+    research: {
+      authorize: authorizeExecution,
+      search: observedSearch,
+      read: observedRead,
+      ...(knowledge && canInspectStudio
+        ? {
+            code: {
+              projectID: command.projectId,
+              authorize: () => access.requireDevelopment(command.createdBy, command.projectId),
+              paths: async (query: string) => {
+                const res = await knowledge.codePaths(
+                  command.projectId,
+                  query,
+                  command.createdBy,
+                  technicalPlanning?.sourceCommit,
+                );
+                state.codeRead = true;
+                return res;
               },
-            }
-          : {}),
-      },
-      close: () => mcpClient.close(),
-    };
-  } catch (cause) {
-    await kabiroMCP?.close();
-    throw cause;
-  }
+              read: async (value: Parameters<typeof knowledge.code>[1]) => {
+                const parsed = codeReadInput.parse(value);
+                if (technicalPlanning && parsed.commitSha !== technicalPlanning.sourceCommit) {
+                  throw new CommandError(
+                    "conflict",
+                    "Read the source pinned to this Technical Planning task.",
+                  );
+                }
+                const res = await knowledge.code(command.projectId, parsed, command.createdBy);
+                state.codeRead = true;
+                state.readCodeSources.add(`${parsed.commitSha}:${parsed.path}`);
+                return res;
+              },
+            },
+          }
+        : {}),
+    },
+  };
 }

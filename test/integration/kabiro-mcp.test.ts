@@ -31,8 +31,8 @@ import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/con
 import { normalizeMCPTools } from "../../apps/kabiro/src/integrations/mcp/controller-library";
 import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
 import {
-  connectKabiroMCP,
   createKabiroTicketCommand,
+  createKabiroTools,
 } from "../../apps/kabiro/src/integrations/mcp/kabiro";
 import { createMCPLibrary } from "../../apps/kabiro/src/integrations/mcp/library-service";
 import {
@@ -71,18 +71,18 @@ import {
   substrateInstallConfig,
 } from "../fixtures/substrate";
 
-type ConnectedMcp = Awaited<ReturnType<typeof connectKabiroMCP>>;
-const toolOf = (mcp: ConnectedMcp, name: string) => {
-  const tool = mcp.tools.find((i) => i.name === name);
+type KabiroToolList = ReturnType<typeof createKabiroTools>;
+const toolOf = (tools: KabiroToolList, name: string) => {
+  const tool = tools.find((i) => i.name === name);
   if (!tool) throw new Error(`Expected ${name}`);
   return tool;
 };
 const runOk = async <T = Record<string, unknown>>(
-  mcp: ConnectedMcp,
+  tools: KabiroToolList,
   name: string,
   args: Record<string, unknown> = {},
 ) => {
-  const res = await toolOf(mcp, name).run(args);
+  const res = await toolOf(tools, name).run(args);
   expect(res.isError).toBe(false);
   return JSON.parse(res.content) as T;
 };
@@ -240,8 +240,8 @@ test(
         if (!owner) throw new Error("Turn missing");
         return owner;
       };
-      const connect = (turn: AgentTurnRecord) =>
-        connectKabiroMCP({
+      const toolsFor = (turn: AgentTurnRecord) =>
+        createKabiroTools({
           database,
           turn,
           signal: AbortSignal.timeout(20_000),
@@ -254,66 +254,61 @@ test(
         });
 
       const turn = await admit();
-      let mcp = await connect(turn);
-      try {
-        expect(mcp.tools.map((t) => t.name).join(",")).toBe(
-          "searchProject,readProject,readWorkerStatus,readProjectReleases,createTicket,createEpic,assignEpic,updateTicket,openView",
-        );
-        await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,published_at,created_by)
+      let mcp = toolsFor(turn);
+      expect(mcp.map((t) => t.name).join(",")).toBe(
+        "searchProject,readProject,readWorkerStatus,readProjectReleases,createTicket,createEpic,assignEpic,updateTicket,openView",
+      );
+      await database.client`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,published_at,created_by)
           VALUES(${uid()},${projectID},${uid()},'1.2.3',${"a".repeat(40)},'R','published','2026-11-19T12:00:00Z'::timestamptz,${userID})`;
-        expect(await runOk(mcp, "readProjectReleases")).toMatchObject({
-          lastPublishedVersion: "1.2.3",
-          suggestions: { patch: "1.2.4", minor: "1.3.0", major: "2.0.0" },
-        });
-        const epic = await runOk<{ id: string }>(mcp, "createEpic", {
-          key: "e1",
-          title: "OAuth",
-          description: "SSO",
-        });
-        const ticket = await runOk<{ id: string }>(mcp, "createTicket", {
-          key: "t1",
-          title: "Callback",
-          description: "OIDC",
-          stage: "ideas",
-        });
-        expect(
-          await runOk(mcp, "assignEpic", { key: "a1", ticketId: ticket.id, epicId: epic.id }),
-        ).toMatchObject({ epicId: epic.id });
-        expect(
-          await runOk(mcp, "updateTicket", {
-            key: "u1",
-            ticketId: ticket.id,
-            title: "OIDC",
-            stage: "requirements",
-          }),
-        ).toMatchObject({ state: "ready" });
-        expect(await runOk(mcp, "openView", { key: "o1", target: "epic", id: epic.id })).toEqual({
-          target: "epic",
-          id: epic.id,
-        });
-        await store.settle(turn.id, "failed", "Ended");
-        await expect(
-          toolOf(mcp, "createTicket").run({ key: "after", title: "No" }),
-        ).rejects.toThrow("Revoked");
-        await mcp.close();
+      expect(await runOk(mcp, "readProjectReleases")).toMatchObject({
+        lastPublishedVersion: "1.2.3",
+        suggestions: { patch: "1.2.4", minor: "1.3.0", major: "2.0.0" },
+      });
+      const epic = await runOk<{ id: string }>(mcp, "createEpic", {
+        key: "e1",
+        title: "OAuth",
+        description: "SSO",
+      });
+      const ticket = await runOk<{ id: string }>(mcp, "createTicket", {
+        key: "t1",
+        title: "Callback",
+        description: "OIDC",
+        stage: "ideas",
+      });
+      expect(
+        await runOk(mcp, "assignEpic", { key: "a1", ticketId: ticket.id, epicId: epic.id }),
+      ).toMatchObject({ epicId: epic.id });
+      expect(
+        await runOk(mcp, "updateTicket", {
+          key: "u1",
+          ticketId: ticket.id,
+          title: "OIDC",
+          stage: "requirements",
+        }),
+      ).toMatchObject({ state: "ready" });
+      expect(await runOk(mcp, "openView", { key: "o1", target: "epic", id: epic.id })).toEqual({
+        target: "epic",
+        id: epic.id,
+      });
+      await store.settle(turn.id, "failed", "Ended");
+      await expect(toolOf(mcp, "createTicket").run({ key: "after", title: "No" })).rejects.toThrow(
+        "Revoked",
+      );
 
-        const scoped = await admit(ticket.id, "requirements-interview");
-        mcp = await connect(scoped);
-        expect(mcp.tools.map((t) => t.name).join(",")).toBe(
-          "searchProject,readProject,readWorkerStatus,readProjectReleases",
-        );
-        await expect(
-          createKabiroTicketCommand(database)(
-            scoped.id,
-            { key: "x", title: "No" },
-            AbortSignal.timeout(5000),
-          ),
-        ).rejects.toThrow("personal Project chat");
-        await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectID} AND user_id=${userID}`;
-        await expect(toolOf(mcp, "readProjectReleases").run({})).rejects.toThrow("Revoked");
-      } finally {
-        await mcp.close();
-      }
+      const scoped = await admit(ticket.id, "requirements-interview");
+      mcp = toolsFor(scoped);
+      expect(mcp.map((t) => t.name).join(",")).toBe(
+        "searchProject,readProject,readWorkerStatus,readProjectReleases",
+      );
+      await expect(
+        createKabiroTicketCommand(database)(
+          scoped.id,
+          { key: "x", title: "No" },
+          AbortSignal.timeout(5000),
+        ),
+      ).rejects.toThrow("personal Project chat");
+      await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${projectID} AND user_id=${userID}`;
+      await expect(toolOf(mcp, "readProjectReleases").run({})).rejects.toThrow("Revoked");
     }),
   60_000,
 );

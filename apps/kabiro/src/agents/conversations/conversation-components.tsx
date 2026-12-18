@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { z } from "zod";
-import type { ConversationEntry, InterviewAnswer, InterviewQuestion } from "#domain/conversation";
+import type { ConversationEntry, InterviewQuestion } from "#domain/conversation";
 import { requirementContentInput } from "#domain/requirement";
 import { formatPlural, t } from "../../app/i18n/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
@@ -245,7 +245,6 @@ export function ConversationEntryCard(props: {
   previousRequirement?: SpecProposalSnapshot | undefined;
   canAnswer: boolean;
   pending: boolean;
-  initialAnswer: InterviewAnswer | undefined;
   answerStorageKey: string;
   onAnswer(event: SubmitEvent, question: InterviewQuestion): void;
   onQuickAnswer?:
@@ -285,7 +284,6 @@ export function ConversationEntryCard(props: {
             answerSummary={props.answerSummary}
             canAnswer={props.canAnswer}
             pending={props.pending}
-            initialAnswer={props.initialAnswer}
             answerStorageKey={props.answerStorageKey}
             onAnswer={props.onAnswer}
             onQuickAnswer={props.onQuickAnswer}

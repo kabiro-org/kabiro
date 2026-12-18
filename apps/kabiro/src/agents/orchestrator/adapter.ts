@@ -259,7 +259,9 @@ function buildProjectTools(
         tool.name,
         {
           description: tool.description,
-          inputSchema: z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]),
+          inputSchema:
+            tool.zodSchema ??
+            z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]),
           execute: (args) =>
             bounded(`${keyFor(tool)}:${tool.name}:${JSON.stringify(args)}`, () =>
               tool.run(args as Record<string, unknown>),
