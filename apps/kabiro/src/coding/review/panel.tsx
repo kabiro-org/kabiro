@@ -145,7 +145,6 @@ export function ReviewPanel(props: {
   };
   const [draft, rawSetDraft] = createSignal<ReviewDraftState>((): ReviewDraftState => {
     viewKey();
-    if (lastDraftDirty) queueMicrotask(() => notifyDraftDirty(Boolean(untrack(draft).body.trim())));
     return { body: "", kind: "thread", replies: {} };
   });
   const setDraft: typeof rawSetDraft = (next) => {

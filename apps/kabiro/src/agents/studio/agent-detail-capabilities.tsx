@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -7,7 +7,6 @@ import { Textarea } from "../../app/ui/input";
 import { formatBytes } from "./agent-detail-helpers";
 import { useAgentDetailContext } from "./agent-detail-workbench-state";
 import { AgentOrb } from "./agent-orb";
-import { CodeSnippetBlock } from "./code-snippet-block";
 
 export function AgentCoreSection() {
   const ctx = useAgentDetailContext();
@@ -222,7 +221,6 @@ type CapabilityPill = {
   label: string;
   detail?: string | undefined;
   path?: string | undefined;
-  sourceCode?: string | undefined;
   docPath?: string | undefined;
   workflowId?: string | undefined;
 };
@@ -248,10 +246,6 @@ export function AgentRepoInventorySection() {
   const ctx = useAgentDetailContext();
   const dp = ctx.detail;
   const wb = ctx.wb;
-  const [expandedPillKey, setExpandedPillKey] = createSignal<string | null>(() => {
-    void dp.agent.slug;
-    return null;
-  });
   let docInputRef: HTMLInputElement | undefined;
 
   const capabilityCards = createMemo<CapabilityCardModel[]>(() => {
@@ -352,14 +346,6 @@ export function AgentRepoInventorySection() {
     ];
   });
 
-  const expandedPill = createMemo(() => {
-    const key = expandedPillKey();
-    return key
-      ? capabilityCards()
-          .flatMap((card) => card.items)
-          .find((item) => item.key === key && item.sourceCode)
-      : undefined;
-  });
   const activeCapabilityCount = createMemo(
     () => capabilityCards().filter((card) => card.items.length > 0).length,
   );
@@ -491,8 +477,7 @@ export function AgentRepoInventorySection() {
                       {(pill) => {
                         const interactive = () =>
                           Boolean(
-                            pill.sourceCode ||
-                              (pill.workflowId && dp.onOpenWorkflow) ||
+                            (pill.workflowId && dp.onOpenWorkflow) ||
                               (pill.path && dp.onOpenIDE && !pill.docPath),
                           );
                         return (
@@ -523,19 +508,16 @@ export function AgentRepoInventorySection() {
                           >
                             <button
                               type="button"
-                              data-active={expandedPillKey() === pill.key ? "true" : "false"}
                               title={pill.detail || pill.path || pill.label}
                               class={CAP_PILL_BTN_CLASS}
                               onClick={() => {
                                 if (pill.workflowId && dp.onOpenWorkflow)
                                   dp.onOpenWorkflow(pill.workflowId);
-                                else if (pill.sourceCode)
-                                  setExpandedPillKey((cur) => (cur === pill.key ? null : pill.key));
                                 else if (pill.path) dp.onOpenIDE?.({ path: pill.path });
                               }}
                             >
                               <span class="truncate">{pill.label}</span>
-                              <Show when={!pill.sourceCode && pill.path}>
+                              <Show when={pill.path}>
                                 <Icon name="ide" />
                               </Show>
                             </button>
@@ -550,43 +532,6 @@ export function AgentRepoInventorySection() {
           }}
         </For>
       </div>
-
-      <Show when={expandedPill()}>
-        {(pill) => (
-          <div class="min-w-0 overflow-hidden rounded-lg border border-line-subtle bg-window/70">
-            <div class="flex items-center justify-between gap-2 border-b border-line-subtle px-3 py-1.5 text-xs">
-              <span class="truncate font-mono font-medium text-ink">
-                {pill().label}
-                <Show when={pill().path}>
-                  <span class="ml-2 font-normal text-ink-faint">{pill().path}</span>
-                </Show>
-              </span>
-              <button
-                type="button"
-                class="cursor-pointer border-0 bg-transparent px-1.5 py-0.5 text-[11px] font-medium text-ink-muted hover:text-ink"
-                onClick={() => setExpandedPillKey(null)}
-              >
-                {t("desktop.agentsToolCodeHide")}
-              </button>
-            </div>
-            <div class="p-3">
-              <CodeSnippetBlock
-                code={pill().sourceCode ?? ""}
-                filePath={pill().path}
-                language="typescript"
-                onOpenIDE={
-                  dp.onOpenIDE && pill().path
-                    ? () => {
-                        const target = pill().path;
-                        if (target) dp.onOpenIDE?.({ path: target });
-                      }
-                    : undefined
-                }
-              />
-            </div>
-          </div>
-        )}
-      </Show>
     </section>
   );
 }

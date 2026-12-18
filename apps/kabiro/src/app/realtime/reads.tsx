@@ -573,13 +573,6 @@ function setCache(key: string, value: unknown, freshUntil?: number): void {
   }
 }
 
-export function getLiveQueryCache<T>(key: string): T | undefined {
-  const entry = CACHE.get(key);
-  if (!entry) return undefined;
-  setCache(key, entry.value, entry.freshUntil);
-  return entry.value as T;
-}
-
 export function seedLiveQueryCache(
   key: string,
   value: unknown,

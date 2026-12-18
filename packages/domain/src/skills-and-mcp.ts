@@ -379,7 +379,7 @@ export const mcpTool = z.strictObject({
   readOnlyHint: z.boolean(),
 });
 
-export const mcpRevision = z.object({
+const mcpRevision = z.object({
   id: z.uuid(),
   revision: posInt,
   content: mcpDefinition,

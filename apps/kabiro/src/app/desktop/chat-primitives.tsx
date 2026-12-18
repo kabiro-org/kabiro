@@ -504,7 +504,6 @@ export function UnifiedChatComposer(props: {
   beforeTextarea?: JSX.Element | undefined;
   afterTextarea?: JSX.Element | undefined;
   showTextarea?: boolean | undefined;
-  textareaKey?: string | undefined;
   textareaClass?: string | undefined;
   textareaRef?: ((el: HTMLTextAreaElement) => void) | undefined;
   value?: string | undefined;
@@ -551,28 +550,24 @@ export function UnifiedChatComposer(props: {
   };
 
   const renderTextarea = () => (
-    <Show when={props.textareaKey ?? "default"} keyed>
-      {(_key) => (
-        <Textarea
-          rows={1}
-          name="message"
-          class={joinClass(COMPOSER_TEXTAREA_CLASS, props.textareaClass)}
-          aria-label={props.ariaLabel}
-          placeholder={props.placeholder}
-          disabled={props.disabled}
-          {...(props.value !== undefined ? { value: props.value } : {})}
-          onKeyDown={(e) => (props.onKeyDown ? props.onKeyDown(e) : composerKeyDown(e))}
-          onValueChange={(value) => {
-            props.onValueChange?.(value);
-            if (textareaEl) resizeComposer(textareaEl);
-          }}
-          ref={(el) => {
-            textareaEl = el;
-            props.textareaRef?.(el);
-          }}
-        />
-      )}
-    </Show>
+    <Textarea
+      rows={1}
+      name="message"
+      class={joinClass(COMPOSER_TEXTAREA_CLASS, props.textareaClass)}
+      aria-label={props.ariaLabel}
+      placeholder={props.placeholder}
+      disabled={props.disabled}
+      {...(props.value !== undefined ? { value: props.value } : {})}
+      onKeyDown={(e) => (props.onKeyDown ? props.onKeyDown(e) : composerKeyDown(e))}
+      onValueChange={(value) => {
+        props.onValueChange?.(value);
+        if (textareaEl) resizeComposer(textareaEl);
+      }}
+      ref={(el) => {
+        textareaEl = el;
+        props.textareaRef?.(el);
+      }}
+    />
   );
 
   const textareaSlot = () => (

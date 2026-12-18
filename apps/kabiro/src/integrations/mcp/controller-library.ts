@@ -10,8 +10,8 @@ import { type MCPProjectGrantRecord, mcpServer } from "#db/schema";
 import {
   canEditLibraryEntry,
   canonicalJSON,
+  type MCPDefinition,
   type MCPTool,
-  mcpRevision,
 } from "#domain/skills-and-mcp";
 import {
   libraryCapabilitiesIn,
@@ -98,12 +98,12 @@ export const parseCurrentMCPRevision = (
   >,
 ) =>
   entry.currentRevisionId && entry.currentContent && entry.currentContentDigest
-    ? mcpRevision.parse({
+    ? {
         id: entry.currentRevisionId,
         revision: entry.latestRevision,
-        content: entry.currentContent,
+        content: entry.currentContent as MCPDefinition,
         digest: entry.currentContentDigest,
-      })
+      }
     : null;
 
 export async function revisionIn(db: DbExecutor, id: string) {

@@ -8,7 +8,6 @@ import {
 import {
   clearLiveQueryCache,
   createInvalidatedRead,
-  getLiveQueryCache,
   matchesSource,
   nextReconnectDelayMs,
   type ReadScope,
@@ -251,12 +250,10 @@ describe("invalidated-read & SSE hub", () => {
     expect(matchesSource(current, payload)).toBe(expected);
   });
 
-  test("stale cache seed, get, and clear helpers", () => {
+  test("stale cache seed and clear helpers", () => {
     clearLiveQueryCache();
     seedLiveQueryCache("k:1", { ok: true }, { freshMs: 5_000 });
-    expect(getLiveQueryCache<{ ok: boolean }>("k:1")).toEqual({ ok: true });
     clearLiveQueryCache();
-    expect(getLiveQueryCache("k:1")).toBeUndefined();
   });
 });
 
