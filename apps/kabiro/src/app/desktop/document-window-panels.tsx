@@ -122,6 +122,7 @@ export function DocumentWindowPanels(props: {
       workspaces,
       board,
       windowState,
+      conversationState,
       studio,
       pending,
       mutate,
@@ -232,6 +233,32 @@ export function DocumentWindowPanels(props: {
             {(current) => {
               const ticket = () => current().ticket;
               const matchesAgent = () => agentMatchesSelectedChange(desktop, ticket().id);
+              const sameTicketChat = () => signals.assistantTicketID() === ticket().id;
+              const chatOpen = () => windowState.hasPane("chat");
+              const interviewDecisions = () => {
+                if (!sameTicketChat()) return undefined;
+                const entries = conversationState.current()?.entries ?? [];
+                const decisions: Array<{ id: string; question: string; answer: string }> = [];
+                for (const entry of entries) {
+                  if (entry.kind !== "question") continue;
+                  const answer = presentation.answerSummary(entry.id)?.trim();
+                  if (answer) decisions.push({ id: entry.id, question: entry.body.trim(), answer });
+                }
+                return decisions.length > 0 ? decisions : undefined;
+              };
+              const interviewActive = () => {
+                if (!sameTicketChat() || !chatOpen()) return false;
+                if (presentation.ticketClarificationAction().question) return true;
+                if (!assistantPending()) return false;
+                const entries = conversationState.current()?.entries ?? [];
+                return entries.some(
+                  (e) =>
+                    e.kind === "question" ||
+                    (e.kind === "user-message" &&
+                      (e.payload?.["intent"] === "requirements-interview" ||
+                        e.payload?.["intent"] === "full-planning")),
+                );
+              };
               const previewTarget = () =>
                 presentation.selectedChange()
                   ? runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
@@ -253,9 +280,11 @@ export function DocumentWindowPanels(props: {
                   onConfirmRequirements={ticketCommands.confirmRequirements}
                   clarificationAction={presentation.ticketClarificationAction()}
                   awaitingAnswer={
-                    presentation.ticketClarificationAction().question &&
-                    signals.assistantTicketID() === ticket().id
+                    presentation.ticketClarificationAction().question && sameTicketChat()
                   }
+                  interviewActive={interviewActive()}
+                  interviewDecisions={interviewDecisions()}
+                  chatSplitOpen={windowState.layout().split && windowState.hasPane("chat")}
                   ticketReference={ticketReference(ticket().id)}
                   change={presentation.selectedChange()}
                   delivery={signals.delivery()}
@@ -270,6 +299,7 @@ export function DocumentWindowPanels(props: {
                       ? latestAgentToolActivity(agentState.agent().messages)
                       : undefined
                   }
+                  buildMessages={matchesAgent() ? agentState.agent().messages : undefined}
                   epics={board.epicList()}
                   dependencies={{
                     prerequisites: board.prerequisitesFor(ticket().id),

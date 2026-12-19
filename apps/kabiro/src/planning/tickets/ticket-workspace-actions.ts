@@ -161,6 +161,9 @@ export function createTicketWorkspaceActions(options: {
       hasRevisionThreads: Boolean(options.reviewActions()?.revision),
     });
 
+  const showIncompleteImplement = () =>
+    requirementsIncomplete() && !(p.interviewActive || p.awaitingAnswer || p.planningBusy);
+
   const buildPlanningActions = (
     tk: TicketView,
     continueTechnical: (() => void) | undefined,
@@ -204,7 +207,7 @@ export function createTicketWorkspaceActions(options: {
         disabled: p.pending || options.saving() || proposal.base.version !== tk.version,
         run: () => void options.onConfirmProposal(),
       },
-      requirementsIncomplete() && {
+      showIncompleteImplement() && {
         id: "implement",
         label: t("tickets.actionImplement"),
         disabled: true,
@@ -240,7 +243,7 @@ export function createTicketWorkspaceActions(options: {
     return [
       p.change &&
         p.onOpenPreview &&
-        !(canShowFeedback() && p.livePreview) && {
+        !canShowFeedback() && {
           id: "preview",
           label: t("tickets.actionOpenLivePreview"),
           persistent: true,
@@ -254,13 +257,6 @@ export function createTicketWorkspaceActions(options: {
           label: t("tickets.actionOpenIDE"),
           persistent: true,
           run: p.onOpenIDE,
-        },
-      canShowFeedback() &&
-        review?.addFeedback && {
-          id: "feedback",
-          label: t("common.addFeedback"),
-          title: t("workspace.reviewFeedbackCtaTip"),
-          run: review.addFeedback,
         },
       canDeliver() && {
         id: "deliver",
@@ -294,13 +290,12 @@ export function createTicketWorkspaceActions(options: {
       tk,
       continueTechnical,
     );
-    const [preview, ide, feedback, deliver, revision, followUp] = buildDeliveryActions(tk);
+    const [preview, ide, deliver, revision, followUp] = buildDeliveryActions(tk);
     const actions = [
       interview,
       epic,
       preview,
       ide,
-      feedback,
       restore,
       confirm,
       deliver,

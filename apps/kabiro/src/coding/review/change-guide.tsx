@@ -141,12 +141,27 @@ export function ChangeGuide(props: {
   const filteredFindings = createMemo(() =>
     filterReviewFindings(props.delivery?.reviewFindings, filter()),
   );
+  const needsAttention = createMemo(() => {
+    const d = props.delivery;
+    if (!d) return false;
+    return Boolean(
+      scope().blockingCount > 0 ||
+        criteria().some((entry) => entry.status === "failed") ||
+        d.verificationState === "failed" ||
+        d.reviewState === "failed" ||
+        d.reviewState === "changes-requested",
+    );
+  });
+  const [manualOpen, setManualOpen] = createSignal<boolean | undefined>(undefined);
+  const open = () => manualOpen() ?? needsAttention();
 
   return (
     <Show when={hasGuideData() && props.delivery}>
       {(delivery) => (
         <Collapsible
-          class="change-guide group box-border w-full min-w-0 mb-3 border border-line-subtle rounded-sm bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default data-[open]:border-line-default"
+          open={open()}
+          onOpenChange={(next) => setManualOpen(next)}
+          class="change-guide group box-border w-full min-w-0 mb-3 border border-line-subtle rounded-md bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default data-[open]:border-line-default"
           aria-label={t("workspace.guideAria")}
         >
           <div class="change-guide-row flex flex-wrap items-center justify-between gap-2 min-h-[36px] px-3 py-1.5 select-none max-[540px]:flex-col max-[540px]:items-start">

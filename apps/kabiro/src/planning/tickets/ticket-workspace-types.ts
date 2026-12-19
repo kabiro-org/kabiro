@@ -2,7 +2,7 @@ import type { JSX } from "@solidjs/web";
 import type { DeliveryBlock, TicketBoardInput } from "#domain/interface";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
 import type { PrerequisiteView } from "#domain/ticket";
-import type { AgentTodoItem } from "../../agents/agent/contracts";
+import type { AgentMessage, AgentTodoItem } from "../../agents/agent/contracts";
 import type {
   Change,
   RequirementProposal,
@@ -19,6 +19,12 @@ export type TicketDependencyPickerProps = {
   candidates: readonly { id: string; title: string }[];
   admitted: boolean;
   onAdd(ticketId: string): Promise<boolean>;
+};
+
+type InterviewDecisionView = {
+  readonly id: string;
+  readonly question: string;
+  readonly answer: string;
 };
 
 export type TicketView = {
@@ -82,6 +88,10 @@ export type TicketWorkspaceProps = {
   buildInProgress?: boolean;
   buildTodos?: readonly AgentTodoItem[] | undefined;
   buildActivity?: string | undefined;
+  buildMessages?: readonly AgentMessage[] | undefined;
+  chatSplitOpen?: boolean | undefined;
+  interviewActive?: boolean | undefined;
+  interviewDecisions?: readonly InterviewDecisionView[] | undefined;
   epics: readonly Epic[];
   dependencies: TicketDependencyPickerProps & {
     prerequisites: readonly PrerequisiteView[];

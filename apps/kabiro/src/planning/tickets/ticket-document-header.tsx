@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch } from "solid-js";
+import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Feedback, SaveFeedback } from "../../app/ui/feedback";
@@ -29,6 +29,7 @@ export function TicketDocumentHeader(props: {
   actions: TicketWorkspaceActionsController;
   reviewActions: ReviewActions | undefined;
   openReviewThreads: number | undefined;
+  hideActionBar?: boolean | undefined;
   technical: TechnicalDesignRevision | undefined;
   technicalDirty: boolean;
   historyAvailable: boolean;
@@ -50,7 +51,7 @@ export function TicketDocumentHeader(props: {
       props.openReviewThreads,
       props.workspace.delivery?.openReviewThreads,
     );
-  const status = () =>
+  const status = createMemo(() =>
     resolveTicketStatusView({
       workspace: props.workspace,
       hasProposal: Boolean(props.draft.proposal()),
@@ -67,7 +68,8 @@ export function TicketDocumentHeader(props: {
       requirementsIncomplete: props.actions.requirementsIncomplete(),
       incompleteReason: props.actions.incompleteReason,
       visibleDisabledReason: props.actions.visibleDisabledReason(),
-    });
+    }),
+  );
   const workflowSteps = () =>
     resolveTicketWorkflowSteps({
       workspace: props.workspace,
@@ -91,7 +93,11 @@ export function TicketDocumentHeader(props: {
     );
 
   return (
-    <header class="ticket-document-heading mb-3 grid gap-2 border-b border-line-subtle pb-4">
+    <header
+      class={`ticket-document-heading grid gap-2 ${
+        props.hideActionBar ? "mb-0 border-b-0 pb-2" : "mb-3 border-b border-line-subtle pb-4"
+      }`}
+    >
       <div class="ticket-status-row flex min-h-[var(--control-height)] min-w-0 flex-col [&>.ticket-document-notice]:mt-2">
         <div class="ticket-eyebrow-bar flex min-h-[var(--control-height)] min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
           <div class="ticket-eyebrow-left flex min-w-0 flex-auto flex-wrap items-center gap-x-2 gap-y-1">
@@ -264,7 +270,11 @@ export function TicketDocumentHeader(props: {
             </div>
           </Show>
         </div>
-        <Show when={props.actions.headerActions().length > 0 || hasFlowStatus()}>
+        <Show
+          when={
+            !props.hideActionBar && (props.actions.headerActions().length > 0 || hasFlowStatus())
+          }
+        >
           <div class="ticket-flow-bar flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2.5 [&>.ticket-header-actions]:w-auto [&>.ticket-header-actions]:flex-[0_1_auto] [&>.ticket-header-actions]:justify-start [&>.ticket-header-actions]:gap-2 [&>.ticket-header-actions]:p-0">
             <Show when={props.actions.headerActions().length > 0}>
               <TicketActionBar
@@ -305,6 +315,7 @@ export function TicketDocumentHeader(props: {
           {(bs) => (
             <TicketBuildStatusCard
               status={bs()}
+              chatSplitOpen={props.workspace.chatSplitOpen}
               pending={props.workspace.pending}
               onStop={props.workspace.onStopImplementation}
             />

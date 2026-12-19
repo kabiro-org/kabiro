@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { resolvedLocale, t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
 import {
   type CameraEvaluation,
   type CameraTransform,
@@ -195,16 +194,11 @@ function CameraSpaceOverlays(props: {
 
 function RecordingSurfaceOverlays(props: {
   view: VisualReview;
-  readOnly: boolean;
-  videoReady: boolean;
-  locked: boolean;
   markingVideo: boolean;
   cameraTransform: CameraTransform;
   keyLabel: string | undefined;
   activeHold: PlaybackHold | undefined;
-  commentButtonRef: (el: HTMLButtonElement) => void;
   onCancelMarkingOnEscape(event: KeyboardEvent): void;
-  onToggleComment(): void;
   onSelectPoint(x: number, y: number, rect: DOMRect, viewX: number, viewY: number): void;
 }) {
   const isComplete = () => props.view.recording?.state === "complete";
@@ -245,24 +239,10 @@ function RecordingSurfaceOverlays(props: {
           );
         }}
       </Show>
-      <Show when={isComplete() && !props.readOnly}>
-        <button
-          ref={props.commentButtonRef}
-          type="button"
-          class="review-comment-fab quiet-button absolute end-3 bottom-3 z-[3] bg-popover shadow-float"
-          disabled={!props.videoReady || props.locked}
-          aria-pressed={props.markingVideo ? "true" : "false"}
-          onKeyDown={props.onCancelMarkingOnEscape}
-          onClick={props.onToggleComment}
-        >
-          <Icon name="comment" />
-          {t(props.markingVideo ? "common.cancel" : "workspace.recordingComment")}
-        </button>
-      </Show>
       <Show when={props.markingVideo}>
         <button
           type="button"
-          class="review-video-selection absolute inset-0 z-[2] bg-transparent border-0 rounded-sm shadow-none cursor-crosshair w-full"
+          class="review-video-selection absolute inset-0 z-[2] bg-transparent border-0 rounded-none shadow-none cursor-crosshair w-full"
           aria-label={t("workspace.recordingChoosePointAria")}
           onKeyDown={props.onCancelMarkingOnEscape}
           onClick={(event) => {
@@ -275,7 +255,7 @@ function RecordingSurfaceOverlays(props: {
             props.onSelectPoint(full.x, full.y, rect, viewX, viewY);
           }}
         >
-          <span class="absolute top-3 start-3 max-w-[calc(100%-var(--space-6))] bg-popover text-ink px-3 py-2 rounded-xs">
+          <span class="absolute top-3 start-3 max-w-[calc(100%-var(--space-6))] bg-popover text-ink px-3 py-1.5 rounded-sm border border-line-subtle shadow-float text-xs font-medium">
             {t("workspace.recordingClickToPin")}
           </span>
         </button>
@@ -677,7 +657,7 @@ export function RecordingStage(props: {
         style={{ "--review-video-ratio": String(media().ratio) }}
       >
         <div
-          class={`review-recording-surface relative overflow-hidden border border-line-subtle rounded-md bg-card shadow-card group-[:fullscreen]/player:w-[min(100%,calc((100dvh-12.5rem)*var(--review-video-ratio,1.77778)))] group-[:fullscreen]/player:mx-auto group-[.is-fullscreen]/stage:w-[min(100%,calc((100dvh-15.5rem)*var(--review-video-ratio,1.77778)))] group-[.is-fullscreen]/stage:mx-auto ${props.markingVideo ? "is-marking" : ""}`}
+          class={`review-recording-surface relative overflow-hidden bg-card group-[:fullscreen]/player:w-[min(100%,calc((100dvh-12.5rem)*var(--review-video-ratio,1.77778)))] group-[:fullscreen]/player:mx-auto group-[.is-fullscreen]/stage:w-[min(100%,calc((100dvh-15.5rem)*var(--review-video-ratio,1.77778)))] group-[.is-fullscreen]/stage:mx-auto ${props.markingVideo ? "is-marking" : ""}`}
         >
           <Show
             when={isComplete()}
@@ -821,81 +801,86 @@ export function RecordingStage(props: {
           </Show>
           <RecordingSurfaceOverlays
             view={props.view}
-            readOnly={props.readOnly}
-            videoReady={videoReady()}
-            locked={props.locked}
             markingVideo={props.markingVideo}
             cameraTransform={camera().transform}
             keyLabel={camera().keyLabel}
             activeHold={activeHold()}
-            commentButtonRef={(el) => {
-              commentButton = el;
-            }}
             onCancelMarkingOnEscape={cancelMarkingOnEscape}
-            onToggleComment={() => {
-              cancelHoldAndSyncPause();
-              if (props.markingVideo) props.onCancelMarking();
-              else
-                void captureRecordingFrame({
-                  video,
-                  player,
-                  recording: props.view.recording,
-                  currentRecordingID: () => props.view.recording?.id,
-                  hasDraftBody: props.hasDraftBody,
-                  onOpenComposer: props.onOpenComposer,
-                  onCapturedFrame: props.onCapturedFrame,
-                  onError: props.onError,
-                });
-            }}
             onSelectPoint={props.onSelectFramePoint}
           />
         </div>
-        <Show when={isComplete() && prefs().captions}>
-          <RecordingStatusBar
-            scenarios={props.view.scenarios}
-            selectedScenario={props.selectedScenario}
-            activeCue={camera().activeCue}
-          />
+        <Show when={isComplete() || props.showRecordingComposer || props.view.scenarios.length > 0}>
+          <div class="review-stage-footer grid gap-1.5 rounded-b-md border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] px-2.5 py-2">
+            <Show when={isComplete() && prefs().captions}>
+              <RecordingStatusBar
+                scenarios={props.view.scenarios}
+                selectedScenario={props.selectedScenario}
+                activeCue={camera().activeCue}
+              />
+            </Show>
+            <Show when={isComplete()}>
+              <ReviewPlayerControls
+                time={playhead()}
+                duration={duration()}
+                paused={paused() && !activeHold()}
+                ready={duration() > 0 && !videoFailed()}
+                fullscreen={fullscreen()}
+                hideFullscreen={Boolean(props.onRequestStageFullscreen)}
+                hasCues={hasFocusFeatures()}
+                focusMode={prefs().focusMode}
+                captionsEnabled={prefs().captions}
+                speed={prefs().speed}
+                scenarios={props.view.scenarios}
+                feedback={props.view.feedback}
+                recordingID={props.view.recording?.id ?? ""}
+                canComment={!props.readOnly}
+                commentDisabled={!videoReady() || props.locked}
+                markingVideo={props.markingVideo}
+                commentButtonRef={(el) => {
+                  commentButton = el;
+                }}
+                onCommentKeyDown={cancelMarkingOnEscape}
+                onToggleComment={() => {
+                  cancelHoldAndSyncPause();
+                  if (props.markingVideo) props.onCancelMarking();
+                  else
+                    void captureRecordingFrame({
+                      video,
+                      player,
+                      recording: props.view.recording,
+                      currentRecordingID: () => props.view.recording?.id,
+                      hasDraftBody: props.hasDraftBody,
+                      onOpenComposer: props.onOpenComposer,
+                      onCapturedFrame: props.onCapturedFrame,
+                      onError: props.onError,
+                    });
+                }}
+                onPlay={togglePlayback}
+                onSeek={seek}
+                onFeedback={props.onFocusFeedback}
+                onToggleFocus={toggleFocusMode}
+                onToggleCaptions={toggleCaptions}
+                onCycleSpeed={cycleSpeed}
+                onFullscreen={() => {
+                  if (props.onRequestStageFullscreen) props.onRequestStageFullscreen();
+                  else void toggleFullscreen();
+                }}
+              />
+            </Show>
+            <Show when={props.showRecordingComposer}>{props.composer}</Show>
+            <RecordingScenarioSummary
+              view={props.view}
+              selectedScenario={props.selectedScenario}
+              onSelectScenario={(scenario) => {
+                const untimed =
+                  scenario.observationKind === "source" || scenario.hasRecordingPosition === false;
+                if (untimed) video?.pause();
+                props.onSelectedScenario(scenario.id);
+                if (video && isComplete() && !untimed) seek(scenario.startedMs / 1000, scenario.id);
+              }}
+            />
+          </div>
         </Show>
-        <Show when={isComplete()}>
-          <ReviewPlayerControls
-            time={playhead()}
-            duration={duration()}
-            paused={paused() && !activeHold()}
-            ready={duration() > 0 && !videoFailed()}
-            fullscreen={fullscreen()}
-            hideFullscreen={Boolean(props.onRequestStageFullscreen)}
-            hasCues={hasFocusFeatures()}
-            focusMode={prefs().focusMode}
-            captionsEnabled={prefs().captions}
-            speed={prefs().speed}
-            scenarios={props.view.scenarios}
-            feedback={props.view.feedback}
-            recordingID={props.view.recording?.id ?? ""}
-            onPlay={togglePlayback}
-            onSeek={seek}
-            onFeedback={props.onFocusFeedback}
-            onToggleFocus={toggleFocusMode}
-            onToggleCaptions={toggleCaptions}
-            onCycleSpeed={cycleSpeed}
-            onFullscreen={() => {
-              if (props.onRequestStageFullscreen) props.onRequestStageFullscreen();
-              else void toggleFullscreen();
-            }}
-          />
-        </Show>
-        <Show when={props.showRecordingComposer}>{props.composer}</Show>
-        <RecordingScenarioSummary
-          view={props.view}
-          selectedScenario={props.selectedScenario}
-          onSelectScenario={(scenario) => {
-            const untimed =
-              scenario.observationKind === "source" || scenario.hasRecordingPosition === false;
-            if (untimed) video?.pause();
-            props.onSelectedScenario(scenario.id);
-            if (video && isComplete() && !untimed) seek(scenario.startedMs / 1000, scenario.id);
-          }}
-        />
       </div>
       <Show when={videoFailed()}>
         <p role="alert" class="review-error text-danger">

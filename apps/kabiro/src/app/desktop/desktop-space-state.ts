@@ -274,16 +274,25 @@ export function closePane(
   };
 }
 
+const chatSplitRatio = (
+  secondary: SplitPaneSlot,
+  space: DesktopSpaceKind,
+  sparseInterview: boolean,
+): number => (secondary === "board" ? 32 : space === "ticket" ? (sparseInterview ? 58 : 36) : 34);
+
 function defaultSplitRatio(
   primary: SplitPaneSlot,
   secondary: SplitPaneSlot | null,
   space: DesktopSpaceKind,
+  sparseInterview = false,
 ): number {
   if (!secondary) {
     if (primary === "chat") return 50;
     return space === "ticket" ? 58 : space === "my-ide" || space === "live-app" ? 54 : 50;
   }
-  if (primary === "chat") return secondary === "board" ? 32 : space === "ticket" ? 36 : 34;
+  if (primary === "chat") return chatSplitRatio(secondary, space, sparseInterview);
+  if (secondary === "chat" && primary === "document" && space === "ticket" && sparseInterview)
+    return 42;
   const pair = new Set<SplitPaneSlot>([primary, secondary]);
   if (pair.has("ide") && pair.has("preview")) {
     const ideLeft = space === "ticket" ? 52 : 54;
@@ -297,6 +306,7 @@ export function resolvePaneLayout(
   state: DesktopLayoutState,
   space: DesktopSpaceKind,
   ticketLabel?: string,
+  sparseInterview = false,
 ): SplitLayout {
   const stageSlot = defaultStageSlot(space);
   const canShowDoc = space !== "board" && space !== "my-ide" && space !== "live-app";
@@ -311,7 +321,7 @@ export function resolvePaneLayout(
     secondary,
     primaryLabel: paneLabel(primary, space, ticketLabel),
     secondaryLabel: secondary ? paneLabel(secondary, space, ticketLabel) : "",
-    defaultRatio: defaultSplitRatio(primary, secondary, space),
+    defaultRatio: defaultSplitRatio(primary, secondary, space, sparseInterview),
   };
 }
 

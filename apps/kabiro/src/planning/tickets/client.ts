@@ -1,1 +1,1 @@
-export { isActiveTurnState } from "./ticket-section-state";
+export { isActiveTurnState, isSparseInterviewMode } from "./ticket-section-state";

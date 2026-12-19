@@ -78,6 +78,12 @@ export function ReviewPlayerControls(props: {
   scenarios: VisualReview["scenarios"];
   feedback: ReviewFeedback[];
   recordingID: string;
+  canComment?: boolean | undefined;
+  commentDisabled?: boolean | undefined;
+  markingVideo?: boolean | undefined;
+  commentButtonRef?: ((el: HTMLButtonElement) => void) | undefined;
+  onCommentKeyDown?: ((event: KeyboardEvent) => void) | undefined;
+  onToggleComment?: (() => void) | undefined;
   onPlay(): void;
   onSeek(seconds: number): void;
   onFeedback(item: ReviewFeedback): void;
@@ -106,7 +112,7 @@ export function ReviewPlayerControls(props: {
     t(props.fullscreen ? "workspace.playerExitFullScreen" : "workspace.playerFullScreen");
 
   return (
-    <fieldset class="review-player-controls border-0 m-0 pt-2 px-0 pb-0 min-w-0">
+    <fieldset class="review-player-controls border-0 m-0 pt-0.5 px-0 pb-0 min-w-0">
       <legend class="sr-only">{t("workspace.playerControlsLegend")}</legend>
       <div class="review-transport flex items-center gap-1 min-w-0 @max-[30rem]/review-recording:flex-wrap @max-[30rem]/review-recording:gap-y-1 @max-[30rem]/review-recording:gap-x-1">
         <TransportButton
@@ -250,6 +256,20 @@ export function ReviewPlayerControls(props: {
         >
           {props.speed}×
         </button>
+        <Show when={props.canComment && props.onToggleComment}>
+          <button
+            ref={props.commentButtonRef}
+            type="button"
+            class={`review-comment-fab ms-1 gap-1 ${TRANSPORT_PILL_CLASS} border-line-default text-ink hover:border-line-accent hover:bg-accent hover:text-river-deep aria-pressed:bg-river-deep aria-pressed:border-river-deep aria-pressed:text-ink-inverse [&>svg]:size-3`}
+            disabled={props.commentDisabled}
+            aria-pressed={props.markingVideo ? "true" : "false"}
+            onKeyDown={props.onCommentKeyDown}
+            onClick={() => props.onToggleComment?.()}
+          >
+            <Icon name="comment" />
+            <span>{t(props.markingVideo ? "common.cancel" : "workspace.recordingComment")}</span>
+          </button>
+        </Show>
         <Show when={!props.hideFullscreen}>
           <TransportButton
             class="review-fullscreen ms-1 @max-[30rem]/review-recording:ms-auto"
@@ -341,7 +361,7 @@ export function RecordingStatusBar(props: {
   return (
     <Show when={hasContent()}>
       <div
-        class="review-status-bar flex items-center gap-2 min-h-7 px-2.5 py-1 mt-1.5 rounded-xs border border-line-subtle bg-panel text-ink-soft font-sans text-xs leading-tight min-w-0 group-[:fullscreen]/player:mx-auto group-[:fullscreen]/player:w-full group-[:fullscreen]/player:max-w-[48rem] group-[.is-fullscreen]/stage:mx-auto group-[.is-fullscreen]/stage:w-full group-[.is-fullscreen]/stage:max-w-[48rem]"
+        class="review-status-bar flex items-center gap-2 min-h-6 px-2 py-0.5 rounded-xs bg-metadata/75 text-ink-soft font-sans text-xs leading-tight min-w-0 group-[:fullscreen]/player:mx-auto group-[:fullscreen]/player:w-full group-[:fullscreen]/player:max-w-[48rem] group-[.is-fullscreen]/stage:mx-auto group-[.is-fullscreen]/stage:w-full group-[.is-fullscreen]/stage:max-w-[48rem]"
         role="status"
         aria-label={t("workspace.recordingStatusBarAria")}
       >
@@ -429,10 +449,10 @@ export function RecordingScenarioSummary(props: {
 
   return (
     <Show when={props.view.scenarios.length > 0}>
-      <div class="review-chapter-strip-wrap flex flex-col gap-1.5 mt-2">
+      <div class="review-chapter-strip-wrap flex flex-col gap-1.5 mt-0.5">
         <fieldset
           ref={stripEl}
-          class="review-chapter-strip flex flex-wrap items-center gap-1.5 m-0 px-0 py-0.5 border-0"
+          class="review-chapter-strip flex flex-nowrap items-center gap-1.5 m-0 px-0 py-0.5 border-0 overflow-x-auto [scrollbar-width:thin]"
           aria-label={t("workspace.recordingChaptersAria")}
         >
           <legend class="sr-only">{t("workspace.recordingChaptersAria")}</legend>

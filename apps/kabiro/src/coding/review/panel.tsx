@@ -46,7 +46,6 @@ export type ReviewRevisionAction = {
 
 export type ReviewActions = {
   revision: ReviewRevisionAction | undefined;
-  addFeedback: (() => void) | undefined;
   reload(): void;
 };
 
@@ -107,6 +106,7 @@ export function ReviewPanel(props: {
   viewID?: string;
   feedbackID?: string | undefined;
   active?: boolean | undefined;
+  stageVisible?: boolean | undefined;
   projectID?: string | undefined;
   onFeedback?(feedback: ReviewFeedback[], readOnly: boolean): void;
   onDraftChange?(dirty: boolean): void;
@@ -153,10 +153,6 @@ export function ReviewPanel(props: {
     void props.capture;
     void props.feedbackID;
     return sameKey && prev ? { error: prev.error, notice: "" } : { error: "", notice: "" };
-  });
-  const [resolvedOpen, setResolvedOpen] = createSignal(() => {
-    viewKey();
-    return false;
   });
   const [selectedScenario, setSelectedScenario] = createSignal(() => {
     viewKey();
@@ -210,6 +206,16 @@ export function ReviewPanel(props: {
   const frameURL = createObjectURL(() => composerPhase().capture?.frame);
   const visibleFeedback = () =>
     view()?.feedback.filter((item) => !props.compact || item.id === props.feedbackID) ?? [];
+  const resolvedFeedbackTarget = createMemo(() =>
+    props.feedbackID &&
+    visibleFeedback().some((item) => item.id === props.feedbackID && item.state === "resolved")
+      ? props.feedbackID
+      : undefined,
+  );
+  const [resolvedOpen, setResolvedOpen] = createSignal(() => {
+    viewKey();
+    return Boolean(resolvedFeedbackTarget());
+  });
   const setError = (error: string) => setBanner((prev) => ({ ...prev, error }));
 
   const refresh = async (): Promise<void> => {
@@ -390,10 +396,12 @@ export function ReviewPanel(props: {
       ? undefined
       : {
           revision: revisionAction(),
-          addFeedback: canAddFeedback() ? addFeedback : undefined,
           reload: () => void reloadReview(),
         },
   );
+  onSettled(() => {
+    if (props.stageVisible === false) currentStage()?.pause();
+  });
   onSettled(() => {
     const publish = untrack(() => props.onActions);
     publish?.(actions);
@@ -525,7 +533,7 @@ export function ReviewPanel(props: {
   return (
     <section
       ref={surface}
-      class={`visual-review relative min-w-0 text-ink font-sans text-sm font-normal leading-[1.5] [.ticket-document.has-review>&]:mt-2 [.ticket-document.has-review>&]:mb-0 [&_p]:my-2 [&_p]:[overflow-wrap:anywhere] [&_p]:max-w-[70ch] [&_small]:text-ink-muted [&_textarea]:w-full [&_textarea]:block [&_textarea]:my-2 [&_select]:w-full pointer-coarse:[&_textarea]:text-lg pointer-coarse:[&_select]:text-lg pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:flex-none [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2 [&_button:not(.primary-button,.review-video-selection,.review-text-action,.review-composer-send,.review-stage-tab,.review-chapter-pill):hover:not(:disabled)]:bg-chrome-hover ${
+      class={`visual-review relative min-w-0 text-ink font-sans text-sm font-normal leading-[1.5] [.ticket-document.has-review>&]:mt-2 [.ticket-document.has-review>&]:mb-0 [&_p]:my-2 [&_p]:[overflow-wrap:anywhere] [&_p]:max-w-[70ch] [&_small]:text-ink-muted [&_textarea]:w-full [&_textarea]:block [&_textarea]:my-2 [&_select]:w-full pointer-coarse:[&_textarea]:text-lg pointer-coarse:[&_select]:text-lg pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:flex-none [&_summary:focus-visible]:outline-2 [&_summary:focus-visible]:outline-focus [&_summary:focus-visible]:outline-offset-[3px] [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2 [&_button:not(.primary-button,.review-video-selection,.review-text-action,.review-composer-send,.review-stage-tab,.review-chapter-pill,.review-comment-fab):hover:not(:disabled)]:bg-chrome-hover ${
         props.compact ? "compact m-0 p-0 bg-popover rounded-md [&>p]:px-3" : "mt-0 mb-3"
       }${!props.compact && loadState().kind === "loading" ? " is-loading min-h-96" : ""}`}
       aria-label={t("workspace.reviewSectionAria")}

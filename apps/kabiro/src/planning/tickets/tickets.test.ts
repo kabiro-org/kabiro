@@ -352,3 +352,196 @@ test("ticket actions, status, recovery, markdown, workflow steps, and drafts", (
       )?.id,
     ).toBe(currentId);
 });
+
+test.each([
+  [
+    "empty ticket interviewing",
+    { hasRevision: false, hasProposal: false, hasChange: false, interviewActive: true, body: "" },
+    true,
+  ],
+  [
+    "short seed interviewing",
+    {
+      hasRevision: false,
+      hasProposal: false,
+      hasChange: false,
+      interviewActive: true,
+      body: "Add dark mode toggle",
+    },
+    true,
+  ],
+  [
+    "long body interviewing",
+    {
+      hasRevision: false,
+      hasProposal: false,
+      hasChange: false,
+      interviewActive: true,
+      body: "A".repeat(120),
+    },
+    false,
+  ],
+  [
+    "list body interviewing",
+    {
+      hasRevision: false,
+      hasProposal: false,
+      hasChange: false,
+      interviewActive: true,
+      body: "- Item one\n- Item two",
+    },
+    false,
+  ],
+  [
+    "structured spec interviewing",
+    {
+      hasRevision: false,
+      hasProposal: false,
+      hasChange: false,
+      interviewActive: true,
+      body: "Intro\n\n## Acceptance criteria\n- Works",
+    },
+    false,
+  ],
+  [
+    "proposal ready",
+    { hasRevision: false, hasProposal: true, hasChange: false, interviewActive: true, body: "" },
+    false,
+  ],
+  [
+    "change active",
+    { hasRevision: false, hasProposal: false, hasChange: true, interviewActive: true, body: "" },
+    false,
+  ],
+  [
+    "saved revision exists",
+    { hasRevision: true, hasProposal: false, hasChange: false, interviewActive: true, body: "" },
+    false,
+  ],
+  [
+    "not interviewing",
+    { hasRevision: false, hasProposal: false, hasChange: false, interviewActive: false, body: "" },
+    false,
+  ],
+] as const)("sparse interview mode: %s", (_label, input, expected) => {
+  expect(state.isSparseInterviewMode(input)).toBe(expected);
+});
+
+test("extractBuildLog filters noise, moves re-edited files to end, and summarizes milestones", () => {
+  const log = state.extractBuildLog([
+    {
+      id: "m1",
+      role: "tool",
+      text: "Read src/app.ts",
+      at: 1,
+      activity: { name: "read", status: "completed", navigation: { path: "src/app.ts" } },
+    },
+    {
+      id: "m2",
+      role: "tool",
+      text: "Grep foo",
+      at: 2,
+      activity: { name: "grep", status: "completed" },
+    },
+    {
+      id: "m3",
+      role: "tool",
+      text: "Edit src/planning/tickets/ticket-workspace.tsx",
+      at: 3,
+      activity: {
+        name: "edit",
+        status: "completed",
+        navigation: { path: "apps/kabiro/src/planning/tickets/ticket-workspace.tsx" },
+      },
+    },
+    ...Array.from({ length: 8 }, (_, i) => ({
+      id: `cmd-${i}`,
+      role: "tool" as const,
+      text: `bun test suite-${i}`,
+      at: 10 + i,
+      activity: { name: "bash", status: "completed" as const },
+    })),
+    {
+      id: "m4",
+      role: "tool",
+      text: "Edit src/planning/tickets/ticket-workspace.tsx",
+      at: 20,
+      activity: {
+        name: "edit",
+        status: "running",
+        navigation: { path: "apps/kabiro/src/planning/tickets/ticket-workspace.tsx" },
+      },
+    },
+    {
+      id: "m4b",
+      role: "tool",
+      text: "Write README.md",
+      at: 21,
+      activity: { name: "write", status: "completed" },
+    },
+    {
+      id: "m5",
+      role: "tool",
+      text: "bun test",
+      at: 22,
+      activity: { name: "bash", status: "error" },
+    },
+    {
+      id: "m6",
+      role: "assistant",
+      text: "Updated the workspace layout. Next checking tests.",
+      at: 23,
+    },
+  ]);
+
+  expect(log.editedFilesCount).toBe(2);
+  expect(log.entries).toHaveLength(8);
+  expect(log.entries.slice(-4)).toEqual([
+    {
+      id: "m4",
+      kind: "edit",
+      label: "ticket-workspace.tsx",
+      detail: "planning/tickets",
+      status: "running",
+    },
+    { id: "m4b", kind: "edit", label: "Write README.md", status: "done" },
+    { id: "m5", kind: "command", label: "bun test", status: "error" },
+    { id: "m6", kind: "milestone", label: "Updated the workspace layout.", status: "done" },
+  ]);
+});
+
+test("suppresses premature disabled Build action and incomplete banner while actively interviewing", () => {
+  expect(
+    statusOf({
+      workspace: makeWs({ latestRevision: undefined, interviewActive: true }),
+      requirementsIncomplete: true,
+    }).banner,
+  ).toBeUndefined();
+  expect(
+    statusOf({
+      workspace: makeWs({
+        change: ch({ implementationState: "committed" }),
+        delivery: {
+          verificationState: "running",
+          actionRunUrl: "https://git.example/runs/42",
+        },
+      }),
+    }).buildStatus?.actionRunUrl,
+  ).toBeTruthy();
+  createRoot((dispose) => {
+    const actions = createTicketWorkspaceActions({
+      props: makeWs({ latestRevision: undefined, interviewActive: true }),
+      proposal: undef,
+      currentDocument: undef,
+      hasChanges: falsy,
+      saving: falsy,
+      technical: undef,
+      technicalDirty: falsy,
+      openReviewThreads: undef,
+      reviewActions: undef,
+      onConfirmProposal: async () => {},
+    });
+    expect(actions.headerActions().some((a) => a.id === "implement")).toBe(false);
+    dispose();
+  });
+});

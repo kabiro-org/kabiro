@@ -297,6 +297,18 @@ describe("desktop-space-state and layout transitions", () => {
     expect(resolved.primary).toBe("board");
     expect(resolved.secondary).toBeNull();
     expect(resolved.split).toBe(false);
+
+    const normalTicketSplit = resolvePaneLayout(stageWithChat, "ticket", "KAB-1", false);
+    const sparseTicketSplit = resolvePaneLayout(stageWithChat, "ticket", "KAB-1", true);
+    const swappedSparseSplit = resolvePaneLayout(
+      { workspaceVisible: true, primary: "document", secondary: "chat", narrowPane: "primary" },
+      "ticket",
+      "KAB-1",
+      true,
+    );
+    expect(normalTicketSplit.defaultRatio).toBe(36);
+    expect(sparseTicketSplit.defaultRatio).toBe(58);
+    expect(swappedSparseSplit.defaultRatio).toBe(42);
   });
 
   test("planSplitDrop, clampSplitRatio, and resolveBesideCompanion", () => {

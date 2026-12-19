@@ -1,10 +1,15 @@
+import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
-import type { ReviewActions } from "../../coding/review/panel";
+import { TicketActionBar, type TicketHeaderAction } from "../../app/ui/ticket-action-bar";
+import { type ReviewActions, ReviewThreadStatus } from "../../coding/review/panel";
 import { TicketDocumentHeader } from "./ticket-document-header";
 import { TechnicalDesignSections } from "./ticket-planning";
-import { documentChangedSinceImplementation } from "./ticket-section-state";
+import {
+  documentChangedSinceImplementation,
+  effectiveOpenReviewThreads,
+} from "./ticket-section-state";
 import { canShowReviewFeedback, createTicketWorkspaceActions } from "./ticket-workspace-actions";
 import { createTicketDraft } from "./ticket-workspace-draft";
 import {
@@ -15,6 +20,106 @@ import {
 } from "./ticket-workspace-sections";
 import { canEditTicketSpecification, type TicketWorkspaceProps } from "./ticket-workspace-types";
 import { VersionHistory } from "./version-history";
+
+type ReviewTabID = "review" | "spec" | "technical";
+
+function TicketReviewTabPanel(props: {
+  id: ReviewTabID;
+  tabbed: boolean;
+  hidden?: boolean | undefined;
+  children: JSX.Element;
+}) {
+  return (
+    <Show when={props.tabbed} fallback={props.children}>
+      <div
+        id={`ticket-panel-${props.id}`}
+        role="tabpanel"
+        aria-labelledby={`ticket-tab-${props.id}`}
+        hidden={props.hidden}
+      >
+        {props.children}
+      </div>
+    </Show>
+  );
+}
+
+function TicketReviewStickyBar(props: {
+  tabs: readonly { id: ReviewTabID; label: string; count: number }[];
+  activeTab: ReviewTabID;
+  openThreads: number;
+  actions: readonly TicketHeaderAction[];
+  collapsible: boolean;
+  onSelect(id: ReviewTabID): void;
+}) {
+  let tablistRef: HTMLDivElement | undefined;
+  const onKeyDown = (event: KeyboardEvent) => {
+    const index = props.tabs.findIndex((tab) => tab.id === props.activeTab);
+    if (index < 0) return;
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % props.tabs.length;
+    else if (event.key === "ArrowLeft")
+      nextIndex = (index - 1 + props.tabs.length) % props.tabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = props.tabs.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    const next = props.tabs[nextIndex];
+    if (!next) return;
+    props.onSelect(next.id);
+    queueMicrotask(() => {
+      tablistRef?.querySelector<HTMLButtonElement>(`#ticket-tab-${next.id}`)?.focus();
+    });
+  };
+
+  return (
+    <div class="ticket-review-sticky-bar sticky top-0 z-20 mb-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_72%,transparent)] pt-1 backdrop-blur-md">
+      <div
+        ref={tablistRef}
+        class="flex min-w-0 items-center gap-1"
+        role="tablist"
+        aria-label={t("tickets.reviewTabsAria")}
+        onKeyDown={onKeyDown}
+      >
+        <For each={props.tabs} keyed={(tab) => tab.id}>
+          {(tab) => {
+            const selected = () => props.activeTab === tab().id;
+            return (
+              <button
+                id={`ticket-tab-${tab().id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected() ? "true" : "false"}
+                aria-controls={`ticket-panel-${tab().id}`}
+                tabindex={selected() ? 0 : -1}
+                class={`relative -mb-px inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-none border-0 border-b-2 bg-transparent px-2.5 py-1.5 font-sans text-xs font-medium shadow-none transition-colors duration-[var(--duration-fast)] focus-visible:outline-2 focus-visible:outline-focus ${
+                  selected()
+                    ? "border-b-river-deep text-ink"
+                    : "border-b-transparent text-ink-muted hover:text-ink"
+                }`}
+                onClick={() => props.onSelect(tab().id)}
+              >
+                <span>{tab().label}</span>
+                <Show when={tab().count > 0}>
+                  <span class="inline-flex min-w-4 items-center justify-center rounded-pill bg-accent px-1.5 py-0 font-mono text-[10.5px] font-medium leading-[1.4] tabular-nums text-river-deep">
+                    {tab().count}
+                  </span>
+                </Show>
+              </button>
+            );
+          }}
+        </For>
+      </div>
+      <div class="flex min-w-0 flex-wrap items-center gap-2 pb-1.5 [&>.ticket-header-actions]:w-auto [&>.ticket-header-actions]:flex-[0_1_auto] [&>.ticket-header-actions]:justify-end [&>.ticket-header-actions]:gap-2 [&>.ticket-header-actions]:p-0">
+        <Show when={props.openThreads > 0}>
+          <ReviewThreadStatus count={props.openThreads} />
+        </Show>
+        <Show when={props.actions.length > 0}>
+          <TicketActionBar actions={props.actions} collapsible={props.collapsible} />
+        </Show>
+      </div>
+    </div>
+  );
+}
 
 export function TicketWorkspace(props: TicketWorkspaceProps) {
   return (
@@ -60,6 +165,27 @@ function TicketDocument(props: TicketWorkspaceProps) {
 
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [technicalOpen, setTechnicalOpen] = createSignal(false);
+  const [reviewTab, setReviewTab] = createSignal<"review" | "spec" | "technical">(() => {
+    props.current.ticket.id;
+    props.change?.id;
+    props.feedbackID;
+    return "review" as const;
+  });
+  const activeReviewTab = () =>
+    reviewTab() === "technical" && !showTechnical() ? "review" : reviewTab();
+  const effectiveOpenThreads = () =>
+    effectiveOpenReviewThreads(openReviewThreads(), props.delivery?.openReviewThreads);
+  const reviewTabs = createMemo(() => [
+    {
+      id: "review" as const,
+      label: t("common.review"),
+      count: effectiveOpenThreads() ?? 0,
+    },
+    { id: "spec" as const, label: t("tickets.chapterProduct"), count: 0 },
+    ...(showTechnical()
+      ? [{ id: "technical" as const, label: t("tickets.chapterTechnicalDesign"), count: 0 }]
+      : []),
+  ]);
   const [historyRevisionID, setHistoryRevisionID] = createSignal<string>();
   const [dismissedDocumentID, setDismissedDocumentID] = createSignal<string | undefined>(
     (() => {
@@ -154,12 +280,18 @@ function TicketDocument(props: TicketWorkspaceProps) {
     </>
   );
 
+  const hasSecondaryMenu = () =>
+    Boolean(!props.current.ticket.convertedToEpicId || versions().length > 1 || props.people);
+  const showTechnicalDrawer = () => !hasReviewView() && technicalOpen() && Boolean(technical());
+
   return (
     <div
-      class={`ticket-layout col-span-full grid min-h-0 min-w-0 ${historyOpen() || technicalOpen() ? "has-inspector grid-cols-[minmax(0,1fr)_var(--history-panel-width)] max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(0,1fr)_minmax(0,var(--history-narrow-height))] max-[760px]:[&>.version-history]:max-h-none" : "grid-cols-[minmax(0,1fr)]"}`}
+      class={`ticket-layout col-span-full grid min-h-0 min-w-0 ${historyOpen() || showTechnicalDrawer() ? "has-inspector grid-cols-[minmax(0,1fr)_var(--history-panel-width)] max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(0,1fr)_minmax(0,var(--history-narrow-height))] max-[760px]:[&>.version-history]:max-h-none" : "grid-cols-[minmax(0,1fr)]"}`}
     >
       <div class="ticket-editor-frame relative flex min-h-0 min-w-0 flex-col overflow-visible bg-transparent">
-        <div class="ticket-workspace flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
+        <div
+          class={`ticket-workspace flex min-h-0 min-w-0 flex-1 flex-col overflow-auto${hasReviewView() ? " scroll-pt-16" : ""}`}
+        >
           <TicketHistoricalDocument
             revision={historicalRevision()}
             fallbackTitle={props.current.ticket.title}
@@ -195,11 +327,12 @@ function TicketDocument(props: TicketWorkspaceProps) {
               actions={actions}
               reviewActions={reviewActions()}
               openReviewThreads={openReviewThreads()}
+              hideActionBar={hasReviewView()}
               technical={technical()}
               technicalDirty={technicalDirty()}
               historyAvailable={versions().length > 1}
               historyOpen={historyOpen()}
-              technicalOpen={technicalOpen()}
+              technicalOpen={hasReviewView() ? activeReviewTab() === "technical" : technicalOpen()}
               documentNotice={documentNotice()}
               implementationRevision={implementationRevision()}
               onEditTitle={(value) => handleFieldEdit(draft.setTitle, value)}
@@ -216,6 +349,11 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 }
               }}
               onToggleTechnical={() => {
+                if (hasReviewView()) {
+                  setTechnicalOpen(false);
+                  setReviewTab((cur) => (cur === "technical" ? "review" : "technical"));
+                  return;
+                }
                 if (technicalOpen()) setTechnicalOpen(false);
                 else {
                   closeHistory();
@@ -236,31 +374,59 @@ function TicketDocument(props: TicketWorkspaceProps) {
               }}
             />
 
+            <Show when={hasReviewView()}>
+              <TicketReviewStickyBar
+                tabs={reviewTabs()}
+                activeTab={activeReviewTab()}
+                openThreads={effectiveOpenThreads() ?? 0}
+                actions={actions.headerActions()}
+                collapsible={hasSecondaryMenu()}
+                onSelect={setReviewTab}
+              />
+            </Show>
+
             <TicketSaveErrorBanner draft={draft} />
 
             <div class="ticket-reading-layout mt-3 min-w-0">
               <div class="ticket-chapter-body min-w-0">
-                <TicketSpecificationSection
-                  workspace={props}
-                  draft={draft}
-                  canEditSpecification={canEditSpecification()}
-                  showChapterHeading={
-                    !hasReviewView() && Boolean(showTechnical() || props.change || props.delivery)
-                  }
-                  clampedUnderReview={hasReviewView()}
-                  onRegisterBody={(el) => {
-                    bodyEditorElement = el;
-                  }}
-                  onEditBody={(value) => handleFieldEdit(draft.updateBody, value)}
-                  onEditorKeyDown={handleEditorKeyDown}
-                />
-                <TicketReviewSection
-                  workspace={props}
-                  show={hasReviewView()}
-                  onThreadCount={setOpenReviewThreads}
-                  onActions={(read) => setReviewActionSource(() => read)}
-                />
-                <Show when={!hasReviewView() && showTechnical()}>{renderTechnical()}</Show>
+                <Show when={!hasReviewView() || activeReviewTab() === "spec"}>
+                  <TicketReviewTabPanel id="spec" tabbed={hasReviewView()}>
+                    <TicketSpecificationSection
+                      workspace={props}
+                      draft={draft}
+                      canEditSpecification={canEditSpecification()}
+                      showChapterHeading={
+                        !hasReviewView() &&
+                        Boolean(showTechnical() || props.change || props.delivery)
+                      }
+                      onRegisterBody={(el) => {
+                        bodyEditorElement = el;
+                      }}
+                      onEditBody={(value) => handleFieldEdit(draft.updateBody, value)}
+                      onEditorKeyDown={handleEditorKeyDown}
+                    />
+                  </TicketReviewTabPanel>
+                </Show>
+                <TicketReviewTabPanel
+                  id="review"
+                  tabbed={hasReviewView()}
+                  hidden={hasReviewView() && activeReviewTab() !== "review"}
+                >
+                  <TicketReviewSection
+                    workspace={props}
+                    show={hasReviewView()}
+                    stageVisible={activeReviewTab() === "review"}
+                    onThreadCount={setOpenReviewThreads}
+                    onActions={(read) => setReviewActionSource(() => read)}
+                  />
+                </TicketReviewTabPanel>
+                <Show
+                  when={showTechnical() && (!hasReviewView() || activeReviewTab() === "technical")}
+                >
+                  <TicketReviewTabPanel id="technical" tabbed={hasReviewView()}>
+                    {renderTechnical()}
+                  </TicketReviewTabPanel>
+                </Show>
               </div>
             </div>
           </article>
@@ -298,7 +464,7 @@ function TicketDocument(props: TicketWorkspaceProps) {
           onClose={closeHistory}
         />
       </Show>
-      <Show when={technicalOpen() && technical()}>
+      <Show when={showTechnicalDrawer()}>
         <aside
           class="ticket-technical-drawer flex min-h-0 min-w-0 flex-col border-l border-line-subtle bg-panel"
           aria-label={t("tickets.chapterTechnicalDesign")}

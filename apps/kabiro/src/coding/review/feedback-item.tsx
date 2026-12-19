@@ -148,9 +148,9 @@ export function ReviewComposer(props: {
 
   return (
     <form
-      class={`review-composer flex flex-col gap-1.5 px-2 py-1.5 border border-line-subtle rounded-md ${
+      class={`review-composer flex flex-col gap-1.5 px-2.5 py-2 border border-line-subtle rounded-md transition-[border-color,box-shadow] duration-[var(--duration-fast)] focus-within:border-line-accent ${
         props.inlineBar
-          ? "is-inline-bar mb-2 bg-card shadow-none"
+          ? "is-inline-bar mb-1 bg-card shadow-none"
           : "is-popover bg-popover shadow-float"
       }`}
       aria-label={t("workspace.reviewComposerAria")}
@@ -335,7 +335,11 @@ export function FeedbackItem(props: {
         />
         <Show when={props.item.kind === "thread" && status()}>
           <span
-            class={`review-thread-state is-${props.item.state} ms-[calc(var(--space-6)+var(--space-2))] text-xs ${props.item.state === "implemented" ? "text-river-deep" : "text-ink-muted"}`}
+            class={`review-thread-state is-${props.item.state} ms-auto inline-flex items-center rounded-pill px-2 py-0.5 text-[11px] font-medium leading-[1.3] ${
+              props.item.state === "implemented"
+                ? "bg-accent text-river-deep"
+                : "bg-metadata text-ink-muted"
+            }`}
           >
             {status()}
           </span>
@@ -347,7 +351,7 @@ export function FeedbackItem(props: {
             <Show when={props.canSeek}>
               <button
                 type="button"
-                class={`${TEXT_ACTION} review-seek text-xs [&>svg]:size-3`}
+                class="review-text-action review-seek inline-flex items-center gap-1 min-h-6 px-1.5 py-0.5 border-0 rounded-xs bg-metadata font-mono text-[11px] font-medium text-river-deep cursor-pointer hover:bg-accent [&>svg]:size-2.5"
                 onClick={() => {
                   setContextOpen(false);
                   props.onSeek();

@@ -1,14 +1,9 @@
-import { For, Match, Show, Switch } from "solid-js";
-import { t } from "../../app/i18n/client";
+import { createSignal, createUniqueId, For, Match, Show, Switch } from "solid-js";
+import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
-import type { BuildStatusView, TicketRecoveryAction } from "./ticket-section-state";
+import type { BuildLogEntry, BuildStatusView, TicketRecoveryAction } from "./ticket-section-state";
 
-const PHASE_LABEL_CLASS = {
-  active: "font-semibold text-river-deep",
-  done: "font-medium text-ink-muted",
-  upcoming: "font-normal text-ink-faint",
-} as const;
 const TODO_ICON_CLASS: Record<string, string> = {
   completed: "text-success",
   in_progress: "text-river-deep",
@@ -20,23 +15,47 @@ const TODO_TEXT_CLASS: Record<string, string> = {
 };
 const RETRY_KINDS = new Set(["retry-promotion", "resume-checks", "retry-review"]);
 
+function logEntryIcon(kind: BuildLogEntry["kind"]) {
+  if (kind === "edit") return "file" as const;
+  if (kind === "command") return "code" as const;
+  return "agent" as const;
+}
+
 export function TicketBuildStatusCard(props: {
   status: BuildStatusView;
+  chatSplitOpen?: boolean | undefined;
   pending: boolean;
   onStop: () => void;
 }) {
+  const logPanelID = createUniqueId();
+  const [logOpen, setLogOpen] = createSignal(false);
+  const [todosExpanded, setTodosExpanded] = createSignal(false);
+
+  const todos = () => props.status.todos ?? [];
+  const doneCount = () => todos().filter((item) => item.status === "completed").length;
+  const activeTodo = () =>
+    todos().find((item) => item.status === "in_progress") ??
+    todos().find((item) => item.status === "pending");
+  const compactTodos = () => Boolean(props.chatSplitOpen && todos().length > 3 && !todosExpanded());
+  const visibleTodos = () => {
+    if (!compactTodos()) return todos();
+    const active = activeTodo();
+    return active ? [active] : todos().slice(-1);
+  };
+  const hasLog = () => props.status.logEntries.length > 0;
+
   return (
     <section
-      class="ticket-build-status mt-3 grid gap-2.5 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_84%,transparent)] px-3.5 py-3 shadow-xs backdrop-blur-sm"
+      class="ticket-build-status mt-3 grid gap-2 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_72%,transparent)] px-3 py-2.5"
       aria-label={t("tickets.buildStatusAria")}
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex min-w-0 flex-1 items-start gap-2">
+        <div class="flex min-w-0 flex-1 items-center gap-2">
           <span
-            class="mt-1 size-2 flex-none rounded-full bg-river-deep [box-shadow:0_0_0_2px_var(--color-river-soft)] animate-[activity-pulse_1.8s_ease-in-out_infinite] motion-reduce:animate-none"
+            class="size-2 flex-none rounded-full bg-river-deep [box-shadow:0_0_0_2px_var(--color-river-soft)] animate-[activity-pulse_1.8s_ease-in-out_infinite] motion-reduce:animate-none"
             aria-hidden="true"
           />
-          <div class="grid min-w-0 flex-1 gap-0.5">
+          <div class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <p
               class="m-0 min-w-0 text-xs font-medium leading-[1.4] text-ink [overflow-wrap:anywhere]"
               aria-live="polite"
@@ -45,110 +64,123 @@ export function TicketBuildStatusCard(props: {
             </p>
             <Show when={props.status.buildActivity}>
               {(activity) => (
-                <p
-                  class="m-0 truncate font-mono text-[11px] leading-[1.35] text-ink-muted"
+                <span
+                  class="min-w-0 max-w-full truncate font-mono text-[11px] leading-[1.35] text-ink-muted"
                   title={activity()}
                 >
-                  {activity()}
-                </p>
+                  · {activity()}
+                </span>
               )}
             </Show>
           </div>
         </div>
-        <Button variant="danger" size="xs" disabled={props.pending} onClick={props.onStop}>
-          <Icon name="stop" />
-          <span>{t("tickets.stopImplementation")}</span>
-        </Button>
+        <div class="flex flex-none flex-wrap items-center gap-1.5">
+          <Show when={props.status.editedFilesCount > 0}>
+            <span class="inline-flex items-center rounded-pill bg-metadata px-2 py-0.5 font-mono text-[11px] leading-[1.3] text-ink-muted tabular-nums">
+              {formatPlural(props.status.editedFilesCount, {
+                one: "tickets.buildFilesEditedOne",
+                other: "tickets.buildFilesEditedOther",
+              })}
+            </span>
+          </Show>
+          <Show when={props.status.actionRunUrl}>
+            {(url) => (
+              <a
+                class="inline-flex min-h-6 items-center gap-1 rounded-xs px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-muted no-underline hover:bg-accent hover:text-river-deep"
+                href={url()}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>{t("common.viewCiLogs")}</span>
+                <span aria-hidden="true">↗</span>
+              </a>
+            )}
+          </Show>
+          <Show when={hasLog()}>
+            <button
+              type="button"
+              class="group/log inline-flex h-6 cursor-pointer items-center gap-1 rounded-xs border border-line-subtle bg-card/70 px-2 font-sans text-[11px] font-medium text-ink-muted transition-colors hover:border-line-default hover:text-ink"
+              aria-expanded={logOpen() ? "true" : "false"}
+              aria-controls={logPanelID}
+              data-open={logOpen() ? "" : undefined}
+              onClick={() => setLogOpen((open) => !open)}
+            >
+              <span>{t("tickets.buildLogToggle")}</span>
+              <span
+                class="inline-flex size-3 items-center justify-center transition-transform duration-[var(--duration-fast)] group-data-[open]/log:rotate-180 [&>svg]:size-3"
+                aria-hidden="true"
+              >
+                <Icon name="chevron" />
+              </span>
+            </button>
+          </Show>
+          <Button
+            variant="quiet"
+            size="xs"
+            class="text-ink-muted hover:border-line-danger hover:bg-danger-surface hover:text-danger"
+            disabled={props.pending}
+            onClick={props.onStop}
+          >
+            <Icon name="stop" />
+            <span>{t("tickets.stopImplementation")}</span>
+          </Button>
+        </div>
       </div>
 
-      <ol class="m-0 grid list-none grid-cols-2 gap-2 p-0 min-[420px]:grid-cols-4">
-        <For each={props.status.phases} keyed={(phase) => phase.id}>
-          {(phase) => (
-            <li
-              class="grid min-w-0 gap-1"
-              data-phase={phase().id}
-              data-state={phase().state}
-              aria-current={phase().state === "active" ? "step" : undefined}
-            >
-              <span
-                class={`h-1 w-full rounded-pill transition-[background-color,opacity] duration-[var(--duration-fast)] ease-standard ${phase().state === "upcoming" ? "bg-line-subtle" : "bg-river-deep"}`}
-                aria-hidden="true"
-              />
-              <span
-                class={`inline-flex min-w-0 items-center gap-1 text-xs leading-[var(--leading-label)] ${PHASE_LABEL_CLASS[phase().state]}`}
-              >
-                <Show
-                  when={phase().state === "done"}
-                  fallback={
-                    <span
-                      class={`inline-block size-1.5 flex-none rounded-full ${phase().state === "active" ? "bg-river-deep" : "bg-line-strong"}`}
-                      aria-hidden="true"
-                    />
-                  }
-                >
-                  <span
-                    class="inline-flex size-3.5 flex-none items-center justify-center text-river-deep [&_svg]:size-3"
-                    aria-hidden="true"
-                  >
-                    <Icon name="check" />
-                  </span>
-                </Show>
-                <span class="truncate">{t(phase().labelKey)}</span>
-              </span>
-            </li>
-          )}
-        </For>
-      </ol>
-
-      <Show when={props.status.todos?.length || props.status.verificationSummary}>
-        <div class="grid gap-1.5 border-t border-line-subtle pt-2">
-          <Show when={props.status.todos?.length ? props.status.todos : undefined}>
-            {(todos) => (
-              <div class="grid gap-1">
-                <span class="text-xs font-medium text-ink-muted">
-                  {t("tickets.buildPlanProgress", {
-                    done: todos().filter((item) => item.status === "completed").length,
-                    total: todos().length,
-                  })}
+      <Show when={todos().length > 0 || props.status.verificationSummary}>
+        <div class="grid gap-1.5 border-t border-line-subtle/80 pt-2">
+          <Show when={todos().length > 0}>
+            <div class="grid gap-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono text-[11px] font-medium text-ink-muted tabular-nums">
+                  {t("tickets.buildPlanProgress", { done: doneCount(), total: todos().length })}
                 </span>
-                <ul class="m-0 grid list-none gap-1 p-0">
-                  <For each={todos()} keyed={(item) => item.id}>
-                    {(item) => (
-                      <li
-                        class="flex min-w-0 items-start gap-1.5 text-xs leading-[1.4]"
-                        data-todo-status={item().status}
-                      >
-                        <span
-                          class={`mt-0.5 inline-flex size-3.5 flex-none items-center justify-center [&_svg]:size-3 ${TODO_ICON_CLASS[item().status] ?? "text-ink-faint"}`}
-                          aria-hidden="true"
-                        >
-                          <Switch
-                            fallback={
-                              <span class="inline-block size-1.5 rounded-full bg-current" />
-                            }
-                          >
-                            <Match when={item().status === "completed"}>
-                              <Icon name="check" />
-                            </Match>
-                            <Match when={item().status === "in_progress"}>
-                              <span class="inline-block size-1.5 rounded-full bg-river-deep [box-shadow:0_0_0_2px_var(--color-river-soft)]" />
-                            </Match>
-                            <Match when={item().status === "cancelled"}>
-                              <Icon name="minus-circle" />
-                            </Match>
-                          </Switch>
-                        </span>
-                        <span
-                          class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${TODO_TEXT_CLASS[item().status] ?? "text-ink-muted"}`}
-                        >
-                          {item().content}
-                        </span>
-                      </li>
-                    )}
-                  </For>
-                </ul>
+                <Show when={props.chatSplitOpen && todos().length > 3}>
+                  <button
+                    type="button"
+                    class="cursor-pointer border-0 bg-transparent p-0 font-sans text-[11px] font-medium text-ink-muted hover:text-ink"
+                    aria-expanded={todosExpanded() ? "true" : "false"}
+                    onClick={() => setTodosExpanded((open) => !open)}
+                  >
+                    {t(todosExpanded() ? "tickets.buildPlanCollapse" : "tickets.buildPlanShowAll")}
+                  </button>
+                </Show>
               </div>
-            )}
+              <ul class="m-0 grid list-none gap-1 p-0">
+                <For each={visibleTodos()} keyed={(item) => item.id}>
+                  {(item) => (
+                    <li
+                      class="flex min-w-0 items-start gap-1.5 text-xs leading-[1.4]"
+                      data-todo-status={item().status}
+                    >
+                      <span
+                        class={`mt-0.5 inline-flex size-3.5 flex-none items-center justify-center [&_svg]:size-3 ${TODO_ICON_CLASS[item().status] ?? "text-ink-faint"}`}
+                        aria-hidden="true"
+                      >
+                        <Switch
+                          fallback={<span class="inline-block size-1.5 rounded-full bg-current" />}
+                        >
+                          <Match when={item().status === "completed"}>
+                            <Icon name="check" />
+                          </Match>
+                          <Match when={item().status === "in_progress"}>
+                            <span class="inline-block size-1.5 rounded-full bg-river-deep [box-shadow:0_0_0_2px_var(--color-river-soft)]" />
+                          </Match>
+                          <Match when={item().status === "cancelled"}>
+                            <Icon name="minus-circle" />
+                          </Match>
+                        </Switch>
+                      </span>
+                      <span
+                        class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${TODO_TEXT_CLASS[item().status] ?? "text-ink-muted"}`}
+                      >
+                        {item().content}
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </div>
           </Show>
           <Show when={props.status.verificationSummary}>
             {(summary) => (
@@ -157,6 +189,50 @@ export function TicketBuildStatusCard(props: {
               </p>
             )}
           </Show>
+        </div>
+      </Show>
+
+      <Show when={hasLog() && logOpen()}>
+        <div id={logPanelID} class="border-t border-line-subtle/80 pt-2">
+          <ul class="m-0 grid list-none gap-1 p-0" aria-label={t("tickets.buildLogAria")}>
+            <For each={props.status.logEntries} keyed={(entry) => entry.id}>
+              {(entry) => (
+                <li class="flex min-w-0 items-center gap-2 text-xs leading-[1.35]">
+                  <span
+                    class="inline-flex size-3.5 flex-none items-center justify-center text-ink-faint [&_svg]:size-3"
+                    aria-hidden="true"
+                  >
+                    <Icon name={logEntryIcon(entry().kind)} />
+                  </span>
+                  <span
+                    class={`min-w-0 truncate ${entry().kind === "milestone" ? "text-ink-soft" : "font-mono text-[11px] text-ink"}`}
+                    title={entry().detail ? `${entry().detail}/${entry().label}` : entry().label}
+                  >
+                    {entry().label}
+                  </span>
+                  <Show when={entry().detail}>
+                    {(detail) => (
+                      <span class="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink-faint">
+                        {detail()}
+                      </span>
+                    )}
+                  </Show>
+                  <span
+                    class={`ms-auto flex-none text-[11px] ${
+                      entry().status === "error"
+                        ? "text-danger"
+                        : entry().status === "running"
+                          ? "text-river-deep"
+                          : "text-success"
+                    }`}
+                    aria-hidden="true"
+                  >
+                    {entry().status === "error" ? "!" : entry().status === "running" ? "●" : "✓"}
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
         </div>
       </Show>
     </section>

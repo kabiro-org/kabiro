@@ -1,5 +1,6 @@
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { ticketReference } from "../../planning/projects/contracts";
+import { isSparseInterviewMode } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
@@ -51,7 +52,7 @@ export function DesktopStage() {
     userProfile,
     onProfileSaved,
     refreshModelAvailability,
-    core: { signals, permissions, windowState, workspaces },
+    core: { signals, permissions, windowState, workspaces, conversationState, assistantPending },
     presentation,
     controllers: { workspaceActions },
     commands: { runtimeNavigation, spaceActions, openWikiSpace },
@@ -101,8 +102,38 @@ export function DesktopStage() {
     const id = signals.detail()?.ticket.id ?? windowState.activeWorkspaceTab()?.ticketID;
     return id ? ticketReference(id) : t("desktop.ticket");
   };
+  const sparseInterviewMode = createMemo(() => {
+    const detail = signals.detail();
+    const layoutState = windowState.layoutState();
+    const chatVisible = layoutState.primary === "chat" || layoutState.secondary === "chat";
+    if (space() !== "ticket" || !detail || !chatVisible) return false;
+    const sameTicketChat = signals.assistantTicketID() === detail.ticket.id;
+    if (!sameTicketChat) return false;
+    const clarification = presentation.ticketClarificationAction();
+    const entries = conversationState.current()?.entries ?? [];
+    const hasInterviewTrace = entries.some(
+      (e) =>
+        e.kind === "question" ||
+        (e.kind === "user-message" &&
+          (e.payload?.["intent"] === "requirements-interview" ||
+            e.payload?.["intent"] === "full-planning")),
+    );
+    const interviewActive = Boolean(
+      clarification.question || (assistantPending() && hasInterviewTrace),
+    );
+    const activeProposal =
+      detail.proposal?.base.version === detail.ticket.version ? detail.proposal : undefined;
+    const retainedDraft = signals.ticketDrafts.get(detail.ticket.id);
+    return isSparseInterviewMode({
+      hasRevision: Boolean(presentation.latestRevision()),
+      hasProposal: Boolean(activeProposal),
+      hasChange: Boolean(presentation.selectedChange()),
+      interviewActive,
+      body: retainedDraft?.description ?? detail.ticket.description,
+    });
+  });
   const layout = createMemo(() =>
-    resolvePaneLayout(windowState.layoutState(), space(), ticketRef()),
+    resolvePaneLayout(windowState.layoutState(), space(), ticketRef(), sparseInterviewMode()),
   );
   const slotFor = (pane: SplitPaneSlot): "primary" | "secondary" | undefined =>
     layout().primary === pane ? "primary" : layout().secondary === pane ? "secondary" : undefined;
@@ -342,7 +373,7 @@ export function DesktopStage() {
         secondaryLabel={layout().secondaryLabel}
         activeNarrowPane={windowState.narrowSplitPane()}
         onNarrowPaneChange={windowState.setNarrowSplitPane}
-        ratioKey={`${space()}:${layout().primary}:${layout().secondary ?? ""}`}
+        ratioKey={`${space()}:${layout().primary}:${layout().secondary ?? ""}${sparseInterviewMode() ? ":interview" : ""}`}
       >
         <div
           class={
