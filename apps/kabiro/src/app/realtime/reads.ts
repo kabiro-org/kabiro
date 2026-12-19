@@ -1,10 +1,14 @@
 import {
   type Accessor,
+  affects,
   createContext,
   createMemo,
+  createProjection,
   createSignal,
   onCleanup,
   onSettled,
+  reconcile,
+  refresh,
   untrack,
   useContext,
 } from "solid-js";
@@ -651,6 +655,43 @@ function sameScope<Scope>(a: Scope, b: Scope): boolean {
   const aKeys = Object.keys(aObj);
   if (aKeys.length !== Object.keys(bObj).length) return false;
   return aKeys.every((key) => Object.hasOwn(bObj, key) && sameScope(aObj[key], bObj[key]));
+}
+
+export function createKeyedListProjection<T extends { readonly id: string }>(
+  source: Accessor<readonly T[]>,
+): readonly T[] {
+  return createProjection<T[]>((draft) => {
+    reconcile(source(), "id")(draft);
+  }, []);
+}
+
+export function createAsyncRead<T>(options: {
+  readSource?: Accessor<ReadSource>;
+  fetch: (signal: AbortSignal) => Promise<T>;
+}) {
+  const owner = useKabiroReadStatus();
+  const value = createMemo(() => {
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    return options.fetch(controller.signal);
+  });
+  if (options.readSource) {
+    owner?.observe(
+      options.readSource,
+      async () => {
+        refresh(value);
+      },
+      undefined,
+      false,
+    );
+  }
+  return {
+    value,
+    reload: () => {
+      affects(value);
+      refresh(value);
+    },
+  };
 }
 
 export function createLiveQuery<T, Scope = string>(

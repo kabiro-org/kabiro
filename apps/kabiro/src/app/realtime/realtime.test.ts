@@ -256,7 +256,9 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         optimisticSetProjectBackground,
       } from ${JSON.stringify(planningQueriesPath)};
       import {
+        createAsyncRead,
         createKabiroReadsContext,
+        createKeyedListProjection,
         createLiveQuery,
         createLiveQueryCache,
         KabiroReads,
@@ -485,6 +487,41 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
       } finally {
         dispose2();
         cache2.clear();
+      }
+
+      // 4. Solid 2.0 createKeyedListProjection preserves item identity and createAsyncRead refreshes.
+      let asyncCalls = 0;
+      let projected, setRows, asyncRead;
+      const dispose3 = mountWithProvider(() => {
+        const [rows, updateRows] = createSignal([
+          { id: "r1", title: "Alpha" },
+          { id: "r2", title: "Beta" },
+        ]);
+        setRows = updateRows;
+        projected = createKeyedListProjection(rows);
+        asyncRead = createAsyncRead({
+          fetch: async () => ({ n: ++asyncCalls }),
+        });
+      }, createLiveQueryCache());
+      flush();
+      try {
+        const ref0 = untrack(() => projected[0]);
+        const ref1 = untrack(() => projected[1]);
+        setRows([
+          { id: "r1", title: "Alpha" },
+          { id: "r2", title: "Beta updated" },
+        ]);
+        flush();
+        assert.equal(untrack(() => projected[0]), ref0);
+        assert.equal(untrack(() => projected[1]), ref1);
+        assert.equal(untrack(() => projected[1].title), "Beta updated");
+        await Bun.sleep(10); flush();
+        assert.deepEqual(untrack(asyncRead.value), { n: 1 });
+        asyncRead.reload();
+        await Bun.sleep(10); flush();
+        assert.deepEqual(untrack(asyncRead.value), { n: 2 });
+      } finally {
+        dispose3();
       }
     `);
   });

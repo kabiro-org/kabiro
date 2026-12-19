@@ -7,6 +7,7 @@ import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import { t } from "../i18n/client";
+import { createKeyedListProjection } from "../realtime/reads";
 import type { TicketDetail } from "./kabiro-workspace-state";
 
 export interface TicketIndex {
@@ -45,18 +46,20 @@ export function createBoardProjection(dependencies: {
   epics: ReturnType<typeof createProjectPlanning>["epics"];
   boardHistoryOpen: Accessor<boolean>;
 }) {
-  const activeTickets = createMemo(
+  const activeTicketsStore = createKeyedListProjection<Ticket>(
     () =>
       (dependencies.tickets.data() as Ticket[] | undefined)?.slice(0, dependencies.ticketLimit()) ??
       [],
   );
-  const retainedTickets = createMemo(
+  const retainedTicketsStore = createKeyedListProjection<Ticket>(
     () =>
       (dependencies.history.data() as Ticket[] | undefined)?.slice(
         0,
         dependencies.historyLimit(),
       ) ?? [],
   );
+  const activeTickets = () => activeTicketsStore;
+  const retainedTickets = () => retainedTicketsStore;
   const ticketList = createMemo(() => {
     const selected = dependencies.detail()?.ticket;
     return [

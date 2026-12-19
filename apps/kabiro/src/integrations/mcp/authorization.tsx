@@ -1,6 +1,8 @@
-import { createMemo, createSignal, Errored, Loading, Show } from "solid-js";
+import { useServerFn } from "@tanstack/solid-start";
+import { createSignal, Errored, Loading, Show } from "solid-js";
 import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { t, tRich } from "../../app/i18n/client";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { getMCPAuthorization } from "../../platform/server-functions/platform";
 import { kabiroIdentityClient } from "../../shared/auth-client";
@@ -15,7 +17,11 @@ export function mcpAuthorizationQuery(url: string) {
 }
 
 export function MCPAuthorization(props: { query: string; userName: string }) {
-  const details = createMemo(() => getMCPAuthorization({ data: { query: props.query } }));
+  const fetchAuthorization = useServerFn(getMCPAuthorization);
+  const detailsRead = createAsyncRead({
+    fetch: (signal) => fetchAuthorization({ signal, data: { query: props.query } }),
+  });
+  const details = detailsRead.value;
   const [work, setWork] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -82,7 +88,14 @@ export function MCPAuthorization(props: { query: string; userName: string }) {
                   {plainErrorFor(cause())}
                 </p>
                 <div class="control-actions">
-                  <button type="button" class="quiet-button" onClick={() => reset()}>
+                  <button
+                    type="button"
+                    class="quiet-button"
+                    onClick={() => {
+                      detailsRead.reload();
+                      reset();
+                    }}
+                  >
                     {t("common.retry")}
                   </button>
                 </div>
