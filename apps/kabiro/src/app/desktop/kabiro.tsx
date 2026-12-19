@@ -22,7 +22,8 @@ import {
   optimisticSetProjectBackground,
   seedBootstrapPlanningCache,
 } from "../realtime/planning-queries";
-import { createLiveQuery, KabiroReadProvider, toPlanningResult } from "../realtime/reads";
+import { KabiroReadProvider } from "../realtime/read-provider";
+import { createLiveQuery, createLiveQueryCache, toPlanningResult } from "../realtime/reads";
 import { notify } from "../ui/toast";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
@@ -545,13 +546,15 @@ function buildDesktopContext(
 export type DesktopContext = ReturnType<typeof buildDesktopContext>;
 
 export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
+  const cache = createLiveQueryCache();
   seedBootstrapPlanningCache(
+    cache,
     untrack(() => props.session.user.id),
     untrack(() => props.initialProjects),
     untrack(() => props.initialBoard),
   );
   return (
-    <KabiroReadProvider userId={props.session.user.id}>
+    <KabiroReadProvider userId={props.session.user.id} cache={cache}>
       <KabiroWorkspace
         session={props.session}
         modelRelayConfigured={props.modelRelayConfigured}

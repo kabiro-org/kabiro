@@ -9,21 +9,30 @@ export type LocalConnectRequest = {
   label?: string | undefined;
 };
 
-const [connectState, setConnectState] = createSignal<{
+type ConnectState = {
   open: boolean;
   target: LocalConnectRequest | undefined;
-}>({ open: false, target: undefined });
+};
 
-export function localConnectState() {
-  return connectState();
+const CLOSED_CONNECT_STATE: ConnectState = { open: false, target: undefined };
+let connectSignal: ReturnType<typeof createSignal<ConnectState>> | undefined;
+
+function getConnectSignal() {
+  connectSignal ??= createSignal<ConnectState>(CLOSED_CONNECT_STATE);
+  return connectSignal;
+}
+
+export function localConnectState(): ConnectState {
+  if (typeof window === "undefined" && !connectSignal) return CLOSED_CONNECT_STATE;
+  return getConnectSignal()[0]();
 }
 
 export function openLocalConnect(target: LocalConnectRequest): void {
-  setConnectState({ open: true, target });
+  getConnectSignal()[1]({ open: true, target });
 }
 
 export function closeLocalConnect(): void {
-  setConnectState((current) => ({ ...current, open: false }));
+  getConnectSignal()[1]((current) => ({ ...current, open: false }));
 }
 
 /**

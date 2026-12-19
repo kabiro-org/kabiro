@@ -13,10 +13,10 @@ import {
 import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorFor } from "../../shared/command-error";
-import { t } from "../i18n/client";
+import { attachSystemLocaleListener, t } from "../i18n/client";
 import { Button } from "../ui/button";
 import { definePanel } from "../ui/feedback";
-import { resolvedTheme } from "../ui/theme";
+import { attachSystemThemeListener } from "../ui/theme";
 import { projectIDFromPathname, readCachedDesktopBackground } from "./artworks";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
@@ -211,11 +211,16 @@ export function Kabiro() {
   });
 
   onSettled(() => {
-    if (typeof window !== "undefined") resolvedTheme();
+    const stopTheme = attachSystemThemeListener();
+    const stopLocale = attachSystemLocaleListener();
     if (authenticated() && !preloadedDesktop && !authorizationHref()) {
       preloadedDesktop = true;
       void loadAuthenticatedKabiro();
     }
+    return () => {
+      stopTheme();
+      stopLocale();
+    };
   });
 
   return (

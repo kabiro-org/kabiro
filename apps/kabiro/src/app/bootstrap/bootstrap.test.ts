@@ -136,7 +136,7 @@ test.each([
 
 test("seedBootstrapPlanningCache hydrates planning queries synchronously without mount double-fetch", async () => {
   const planningQueriesPath = new URL("../realtime/planning-queries.ts", import.meta.url).pathname;
-  const readsPath = new URL("../realtime/reads.tsx", import.meta.url).pathname;
+  const readsPath = new URL("../realtime/reads.ts", import.meta.url).pathname;
   const child = Bun.spawn(
     [
       process.execPath,
@@ -147,7 +147,14 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
         import assert from "node:assert/strict";
         import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
         import { seedBootstrapPlanningCache } from ${JSON.stringify(planningQueriesPath)};
-        import { createLiveQuery, KabiroReadProvider, SYSTEM_SCOPE_PROJECT_ID, toPlanningResult } from ${JSON.stringify(readsPath)};
+        import {
+          createKabiroReadsContext,
+          createLiveQuery,
+          createLiveQueryCache,
+          KabiroReads,
+          SYSTEM_SCOPE_PROJECT_ID,
+          toPlanningResult,
+        } from ${JSON.stringify(readsPath)};
 
         globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
         globalThis.window = { addEventListener() {}, removeEventListener() {} };
@@ -186,13 +193,14 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
 
         let projectFetches = 0;
         let boardFetches = 0;
-        seedBootstrapPlanningCache(USER, initialProjects, initialBoard);
+        const cache = createLiveQueryCache();
+        seedBootstrapPlanningCache(cache, USER, initialProjects, initialBoard);
 
         let ctx;
         const dispose = createRoot((end) => {
           const [projectId, setProjectId] = createSignal(undefined);
-          const provided = KabiroReadProvider({
-            userId: USER,
+          const provided = KabiroReads({
+            value: createKabiroReadsContext({ userId: () => USER, cache }),
             get children() {
               const pq = createLiveQuery({
                 scope: () => SYSTEM_SCOPE_PROJECT_ID,

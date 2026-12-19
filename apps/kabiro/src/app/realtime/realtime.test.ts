@@ -239,7 +239,7 @@ describe("invalidated-read & SSE hub", () => {
   });
 });
 
-const readsPath = new URL("./reads.tsx", import.meta.url).pathname;
+const readsPath = new URL("./reads.ts", import.meta.url).pathname;
 const planningQueriesPath = new URL("./planning-queries.ts", import.meta.url).pathname;
 const commandErrorPath = new URL("../../shared/command-error.ts", import.meta.url).pathname;
 
@@ -256,11 +256,10 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         optimisticSetProjectBackground,
       } from ${JSON.stringify(planningQueriesPath)};
       import {
-        KabiroReadProvider,
-        clearLiveQueryCache,
+        createKabiroReadsContext,
         createLiveQuery,
-        deleteLiveQueryCache,
-        seedLiveQueryCache,
+        createLiveQueryCache,
+        KabiroReads,
       } from ${JSON.stringify(readsPath)};
 
       globalThis.document = { hidden: false, addEventListener() {}, removeEventListener() {} };
@@ -367,16 +366,19 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
       );
       assert.equal(outlineCell.data()?.pages.find((p) => p.id === P2)?.sortOrder, 1);
 
-      const mountWithProvider = (build) =>
+      const mountWithProvider = (build, cache) =>
         createRoot((end) => {
-          const provided = KabiroReadProvider({ userId: "u1", get children() { build(); return null; } });
+          const provided = KabiroReads({
+            value: createKabiroReadsContext({ userId: () => "u1", cache }),
+            get children() { build(); return null; },
+          });
           createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
           return end;
         });
 
       // 2. createLiveQuery lifecycle: cache warm, scope abort, reload, error, mutate, 401 clear.
-      clearLiveQueryCache();
-      seedLiveQueryCache("k:a", { id: "a", cached: true });
+      const cache1 = createLiveQueryCache();
+      cache1.seed("k:a", { id: "a", cached: true });
       const gates = new Map();
       const signals = [];
       let calls = 0, mode = "gate", query, setScope;
@@ -400,7 +402,7 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
           },
           fallbackError: "Fallback.",
         });
-      });
+      }, cache1);
       flush();
       try {
         assert.deepEqual(untrack(query.data), { id: "a", cached: true });
@@ -429,10 +431,11 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         assert.equal(untrack(query.data), undefined);
       } finally {
         dispose1();
-        clearLiveQueryCache();
+        cache1.clear();
       }
 
       // 3. Overlapping reads deduplicate and caller scope switch doesn't abort sibling.
+      const cache2 = createLiveQueryCache();
       const gates2 = new Map();
       const started = [];
       let q1, q2, setScope1;
@@ -457,7 +460,7 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
           });
         q1 = mkQ(scope1);
         q2 = mkQ(scope2);
-      });
+      }, cache2);
       flush();
       try {
         assert.equal(started.length, 1);
@@ -472,7 +475,7 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         await Bun.sleep(15); flush();
         assert.deepEqual(untrack(q1.data), { id: "t2" });
         assert.deepEqual(untrack(q2.data), { id: "t1" });
-        deleteLiveQueryCache("shared:t1");
+        cache2.delete("shared:t1");
         const reloading = q2.reload();
         await Bun.sleep(5);
         assert.equal(started.length, 3);
@@ -481,7 +484,7 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         assert.deepEqual(untrack(q2.data), { id: "t1", fresh: true });
       } finally {
         dispose2();
-        clearLiveQueryCache();
+        cache2.clear();
       }
     `);
   });

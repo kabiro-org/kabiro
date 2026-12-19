@@ -5,7 +5,6 @@ import {
   createSignal,
   onCleanup,
   onSettled,
-  type ParentProps,
   untrack,
   useContext,
 } from "solid-js";
@@ -87,7 +86,116 @@ type ReadSource = ReadScope | "inbox" | null;
 type InvalidationPayload = { projectId: string; scope: string; resourceId: string };
 type Observer = { matches(p: InvalidationPayload): boolean; invalidate(): void; resync(): void };
 
-const KabiroReads = createContext<{
+type CacheEntry = { value: unknown; freshUntil?: number | undefined };
+type InFlightEntry = { promise: Promise<unknown>; controller: AbortController; waiters: number };
+
+const abortReason = (signal: AbortSignal) =>
+  signal.reason ?? new DOMException("Aborted", "AbortError");
+
+export interface LiveQueryCache {
+  get(key: string): CacheEntry | undefined;
+  set(key: string, value: unknown, freshUntil?: number): void;
+  seed(key: string, value: unknown, opts?: { readonly freshMs?: number }): void;
+  delete(key: string): void;
+  clear(): void;
+  clearInFlight(): void;
+  consumeFresh<T>(key: string | undefined, allowFresh: boolean): T | undefined;
+  dedupedFetch<T>(
+    key: string | undefined,
+    allowFresh: boolean,
+    signal: AbortSignal,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T>;
+}
+
+export function createLiveQueryCache(): LiveQueryCache {
+  const entries = new Map<string, CacheEntry>();
+  const inFlight = new Map<string, InFlightEntry>();
+
+  function set(key: string, value: unknown, freshUntil?: number): void {
+    entries.delete(key);
+    entries.set(key, freshUntil !== undefined ? { value, freshUntil } : { value });
+    if (entries.size > 48) {
+      const oldest = entries.keys().next().value;
+      if (oldest !== undefined) entries.delete(oldest);
+    }
+  }
+
+  return {
+    get: (key) => entries.get(key),
+    set,
+    seed(key, value, opts) {
+      set(key, value, opts?.freshMs && opts.freshMs > 0 ? Date.now() + opts.freshMs : undefined);
+    },
+    delete(key) {
+      entries.delete(key);
+      inFlight.delete(key);
+    },
+    clear() {
+      entries.clear();
+      inFlight.clear();
+    },
+    clearInFlight() {
+      inFlight.clear();
+    },
+    consumeFresh<T>(key: string | undefined, allowFresh: boolean): T | undefined {
+      const entry = key ? entries.get(key) : undefined;
+      if (!entry || entry.freshUntil === undefined) return undefined;
+      const until = entry.freshUntil;
+      entry.freshUntil = undefined;
+      return allowFresh && Date.now() <= until ? (entry.value as T) : undefined;
+    },
+    dedupedFetch<T>(
+      key: string | undefined,
+      allowFresh: boolean,
+      signal: AbortSignal,
+      run: (signal: AbortSignal) => Promise<T>,
+    ): Promise<T> {
+      if (signal.aborted) return Promise.reject(abortReason(signal));
+      if (!key || !allowFresh) {
+        if (key) inFlight.delete(key);
+        return run(signal);
+      }
+      let entry = inFlight.get(key);
+      if (!entry) {
+        const controller = new AbortController();
+        const created: InFlightEntry = {
+          controller,
+          waiters: 0,
+          promise: run(controller.signal).finally(() => {
+            if (inFlight.get(key) === created) inFlight.delete(key);
+          }),
+        };
+        inFlight.set(key, created);
+        entry = created;
+      }
+      const active = entry;
+      active.waiters += 1;
+      return new Promise<T>((resolve, reject) => {
+        const onAbort = () => {
+          if (--active.waiters <= 0) {
+            if (inFlight.get(key) === active) inFlight.delete(key);
+            active.controller.abort();
+          }
+          reject(abortReason(signal));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        (active.promise as Promise<T>).then(
+          (value) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(value);
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    },
+  };
+}
+
+export type KabiroReadsContextValue = {
   observe(
     source: Accessor<ReadSource>,
     read: (signal: AbortSignal) => Promise<void>,
@@ -97,9 +205,13 @@ const KabiroReads = createContext<{
   errors: Accessor<readonly string[]>;
   retry(): void;
   connection: Accessor<ReadConnectionState>;
+  online: Accessor<boolean>;
+  cache: LiveQueryCache;
   markNeedsAuth(): void;
   reconnectNow(): void;
-} | null>(null);
+};
+
+export const KabiroReads = createContext<KabiroReadsContextValue | null>(null);
 
 export function nextReconnectDelayMs(currentMs: number, random: () => number = Math.random) {
   const clamped = Math.max(RECONNECT_MIN_MS, Math.min(currentMs, RECONNECT_MAX_MS));
@@ -132,13 +244,10 @@ function isUnauthorizedError(cause: unknown): boolean {
 }
 
 const readNavigatorOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
-const [onlineSignal, setOnlineSignal] = createSignal(readNavigatorOnline());
-let activeOnlineStreams = 0;
-export const browserOnline: Accessor<boolean> = () => {
-  const tracked = onlineSignal();
-  return activeOnlineStreams > 0 ? tracked : readNavigatorOnline();
-};
 const isOffline = () => !readNavigatorOnline();
+
+export const browserOnline: Accessor<boolean> = () =>
+  useContext(KabiroReads)?.online() ?? readNavigatorOnline();
 
 function parseJsonObject(raw: unknown): Record<string, unknown> | undefined {
   if (typeof raw !== "string") return undefined;
@@ -172,7 +281,9 @@ async function probeSessionAuth(
 
 function attachInvalidationStream(options: {
   observers: ReadonlySet<Observer>;
+  cache: LiveQueryCache;
   resyncAll(): void;
+  onOnlineChange(online: boolean): void;
   onConnectionChange(state: ReadConnectionState): void;
   isNeedsAuth(): boolean;
   onNeedsAuth(): void;
@@ -271,7 +382,7 @@ function attachInvalidationStream(options: {
         if (!obs.matches(payload)) continue;
         if (!matched) {
           matched = true;
-          IN_FLIGHT.clear();
+          options.cache.clearInFlight();
         }
         obs.invalidate();
       }
@@ -291,11 +402,11 @@ function attachInvalidationStream(options: {
     options.resyncAll();
   };
   const onOnline = () => {
-    setOnlineSignal(true);
+    options.onOnlineChange(true);
     if (active() && !document.hidden) reconnectOrResync();
   };
   const onOffline = () => {
-    setOnlineSignal(false);
+    options.onOnlineChange(false);
     if (!active()) return;
     clearTimers();
     options.onConnectionChange({ name: "disconnected", reason: "offline" });
@@ -307,8 +418,7 @@ function attachInvalidationStream(options: {
   };
   const onVisibility = () => (document.hidden ? clearTimers() : wake());
 
-  activeOnlineStreams += 1;
-  setOnlineSignal(readNavigatorOnline());
+  options.onOnlineChange(readNavigatorOnline());
   connect();
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
@@ -324,7 +434,6 @@ function attachInvalidationStream(options: {
     dispose() {
       if (closed) return;
       closed = true;
-      activeOnlineStreams = Math.max(0, activeOnlineStreams - 1);
       clearTimers();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
@@ -335,34 +444,38 @@ function attachInvalidationStream(options: {
   };
 }
 
-let activeAuthIdentity: string | undefined;
-
-export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
+export function createKabiroReadsContext(options: {
+  userId?: Accessor<string | undefined>;
+  cache?: LiveQueryCache;
+}): KabiroReadsContextValue {
+  const cache = options.cache ?? createLiveQueryCache();
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [connection, setConnection] = createSignal<ReadConnectionState>({ name: "connecting" });
+  const [online, setOnline] = createSignal(readNavigatorOnline());
   const observers = new Set<Observer>();
+  let activeAuthIdentity: string | undefined;
   let needsAuth = false;
   let controls: ReturnType<typeof attachInvalidationStream> | undefined;
 
   const resyncAll = () => {
     if (needsAuth) return;
-    IN_FLIGHT.clear();
+    cache.clearInFlight();
     for (const obs of observers) obs.resync();
   };
   const syncAuthIdentity = (userId: string | undefined) => {
     if (!userId) return;
     if (activeAuthIdentity !== undefined && activeAuthIdentity !== userId) {
-      clearLiveQueryCache();
+      cache.clear();
       resyncAll();
     }
     activeAuthIdentity = userId;
   };
-  createChangeEffect(() => props.userId, syncAuthIdentity);
+  if (options.userId) createChangeEffect(options.userId, syncAuthIdentity);
 
   const markNeedsAuth = () => {
     needsAuth = true;
     activeAuthIdentity = undefined;
-    clearLiveQueryCache();
+    cache.clear();
     controls?.stopForNeedsAuth();
     setConnection({ name: "needs-auth" });
   };
@@ -376,7 +489,9 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
     if (typeof window === "undefined" || typeof document === "undefined") return;
     const next = attachInvalidationStream({
       observers,
+      cache,
       resyncAll,
+      onOnlineChange: setOnline,
       onConnectionChange: setConnection,
       isNeedsAuth: () => needsAuth,
       onNeedsAuth: markNeedsAuth,
@@ -389,12 +504,7 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
     };
   });
 
-  const observe = (
-    source: Accessor<ReadSource>,
-    read: (signal: AbortSignal) => Promise<void>,
-    onError?: (cause: unknown) => void,
-    initial = true,
-  ) => {
+  const observe: KabiroReadsContextValue["observe"] = (source, read, onError, initial = true) => {
     const key = `${crypto.randomUUID()}:read`;
     const clearError = () =>
       setErrors((prev) => {
@@ -438,25 +548,20 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
     return clearError;
   };
 
-  // Call the context provider directly without JSX so Bun unit tests can import
-  // reads.tsx without Vite's Solid JSX compiler.
-  return KabiroReads({
-    value: {
-      observe,
-      errors: () => Object.values(errors()),
-      retry: () => {
-        if (needsAuth) return;
-        IN_FLIGHT.clear();
-        for (const obs of observers) obs.invalidate();
-      },
-      connection,
-      markNeedsAuth,
-      reconnectNow,
+  return {
+    observe,
+    errors: () => Object.values(errors()),
+    retry: () => {
+      if (needsAuth) return;
+      cache.clearInFlight();
+      for (const obs of observers) obs.invalidate();
     },
-    get children() {
-      return props.children;
-    },
-  });
+    connection,
+    online,
+    cache,
+    markNeedsAuth,
+    reconnectNow,
+  };
 }
 
 export function observeKabiroRead(
@@ -470,6 +575,7 @@ export function observeKabiroRead(
 }
 
 export const useKabiroReadStatus = () => useContext(KabiroReads);
+export const useLiveQueryCache = () => useContext(KabiroReads)?.cache;
 
 export type PlanningQueryError = { readonly message: string; readonly retry?: () => void };
 export interface PlanningQueryResult<T> {
@@ -547,103 +653,14 @@ function sameScope<Scope>(a: Scope, b: Scope): boolean {
   return aKeys.every((key) => Object.hasOwn(bObj, key) && sameScope(aObj[key], bObj[key]));
 }
 
-type CacheEntry = { value: unknown; freshUntil?: number | undefined };
-type InFlightEntry = { promise: Promise<unknown>; controller: AbortController; waiters: number };
-
-const CACHE = new Map<string, CacheEntry>();
-const IN_FLIGHT = new Map<string, InFlightEntry>();
-
-function setCache(key: string, value: unknown, freshUntil?: number): void {
-  CACHE.delete(key);
-  CACHE.set(key, freshUntil !== undefined ? { value, freshUntil } : { value });
-  if (CACHE.size > 48) {
-    const oldest = CACHE.keys().next().value;
-    if (oldest !== undefined) CACHE.delete(oldest);
-  }
-}
-
-export function seedLiveQueryCache(
-  key: string,
-  value: unknown,
-  opts?: { readonly freshMs?: number },
-): void {
-  setCache(key, value, opts?.freshMs && opts.freshMs > 0 ? Date.now() + opts.freshMs : undefined);
-}
-export const deleteLiveQueryCache = (key: string): void => {
-  CACHE.delete(key);
-  IN_FLIGHT.delete(key);
-};
-export const clearLiveQueryCache = (): void => {
-  CACHE.clear();
-  IN_FLIGHT.clear();
-};
-
-function consumeFreshCache<T>(key: string | undefined, allowFresh: boolean): T | undefined {
-  const entry = key ? CACHE.get(key) : undefined;
-  if (!entry || entry.freshUntil === undefined) return undefined;
-  const until = entry.freshUntil;
-  entry.freshUntil = undefined;
-  return allowFresh && Date.now() <= until ? (entry.value as T) : undefined;
-}
-
-const abortReason = (signal: AbortSignal) =>
-  signal.reason ?? new DOMException("Aborted", "AbortError");
-
-function dedupedFetch<T>(
-  key: string | undefined,
-  allowFresh: boolean,
-  signal: AbortSignal,
-  run: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  if (signal.aborted) return Promise.reject(abortReason(signal));
-  if (!key || !allowFresh) {
-    if (key) IN_FLIGHT.delete(key);
-    return run(signal);
-  }
-  let entry = IN_FLIGHT.get(key);
-  if (!entry) {
-    const controller = new AbortController();
-    const created: InFlightEntry = {
-      controller,
-      waiters: 0,
-      promise: run(controller.signal).finally(() => {
-        if (IN_FLIGHT.get(key) === created) IN_FLIGHT.delete(key);
-      }),
-    };
-    IN_FLIGHT.set(key, created);
-    entry = created;
-  }
-  const active = entry;
-  active.waiters += 1;
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      if (--active.waiters <= 0) {
-        if (IN_FLIGHT.get(key) === active) IN_FLIGHT.delete(key);
-        active.controller.abort();
-      }
-      reject(abortReason(signal));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    (active.promise as Promise<T>).then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (err) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(err);
-      },
-    );
-  });
-}
-
 export function createLiveQuery<T, Scope = string>(
   options: LiveQueryOptions<T, Scope>,
 ): LiveQuery<T, Scope> {
   const owner = useKabiroReadStatus();
+  const cache = owner?.cache ?? createLiveQueryCache();
   const cachedEntry = (scope: Scope | undefined) => {
     const key = scope !== undefined ? options.staleCacheKey?.(scope) : undefined;
-    const hit = key ? CACHE.get(key) : undefined;
+    const hit = key ? cache.get(key) : undefined;
     return scope !== undefined && hit
       ? { scope, value: hit.value as T, stale: true as const }
       : undefined;
@@ -688,7 +705,7 @@ export function createLiveQuery<T, Scope = string>(
     for (const sub of subscribers) sub.onValue(value, scope);
   };
   const commitSuccess = (target: Scope, value: T, cacheKey?: string) => {
-    if (cacheKey) setCache(cacheKey, value);
+    if (cacheKey) cache.set(cacheKey, value);
     setEntry({ scope: target, value });
     setError("");
     setLoading(false);
@@ -719,7 +736,7 @@ export function createLiveQuery<T, Scope = string>(
     controller = undefined;
     const reqGen = ++gen;
     const cacheKey = options.staleCacheKey?.(target);
-    const fresh = consumeFreshCache<T>(cacheKey, allowFresh);
+    const fresh = cache.consumeFresh<T>(cacheKey, allowFresh);
     if (fresh !== undefined) {
       commitSuccess(target, fresh);
       notifySuccess(fresh, target);
@@ -739,7 +756,7 @@ export function createLiveQuery<T, Scope = string>(
     const promise = (async (): Promise<T | undefined> => {
       let fetched: { value: T } | undefined;
       try {
-        const value = await dedupedFetch(cacheKey, allowFresh, local.signal, (sig) =>
+        const value = await cache.dedupedFetch(cacheKey, allowFresh, local.signal, (sig) =>
           options.fetch(target, sig),
         );
         if (!isCurrent()) return undefined;
@@ -825,10 +842,10 @@ export function createLiveQuery<T, Scope = string>(
       reset();
       const cur = untrack(options.scope);
       const cacheKey = cur !== undefined ? options.staleCacheKey?.(cur) : undefined;
-      if (cacheKey) deleteLiveQueryCache(cacheKey);
+      if (cacheKey) cache.delete(cacheKey);
       if (next === undefined) setEntry(undefined);
       else if (cur !== undefined) {
-        if (cacheKey) setCache(cacheKey, next);
+        if (cacheKey) cache.set(cacheKey, next);
         setEntry({ scope: cur, value: next });
       }
     },

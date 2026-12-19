@@ -1,6 +1,6 @@
 import { resolveRichTemplate, resolveTemplate, translator } from "@solid-primitives/i18n";
 import type { JSX } from "@solidjs/web";
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import en from "./locales/en.json";
 
 export type SupportedLocale = "en" | "de";
@@ -85,65 +85,70 @@ function applyLocaleToDocument(resolved: SupportedLocale, preference: LocalePref
   document.documentElement.dataset["localePreference"] = preference;
 }
 
-const initialPreference = readStoredLocalePreference();
-const initialSystemLocale = readSystemLocale();
-const initialResolved = resolveLocalePreference(initialPreference, initialSystemLocale);
+type LocaleSignals = {
+  readonly preference: ReturnType<typeof createSignal<LocalePreference>>;
+  readonly system: ReturnType<typeof createSignal<SupportedLocale>>;
+  readonly dictionary: ReturnType<typeof createSignal<FlatStringDict>>;
+};
 
-const [localePreferenceSignal, setLocalePreferenceSignal] =
-  createSignal<LocalePreference>(initialPreference);
-const [systemLocaleSignal, setSystemLocaleSignal] =
-  createSignal<SupportedLocale>(initialSystemLocale);
-const [activeDictionarySignal, setActiveDictionarySignal] = createSignal<FlatStringDict>(enFlat);
+let localeSignals: LocaleSignals | undefined;
 
-let languageListenerBound = false;
+function getLocaleSignals(): LocaleSignals {
+  localeSignals ??= {
+    preference: createSignal<LocalePreference>(readStoredLocalePreference()),
+    system: createSignal<SupportedLocale>(readSystemLocale()),
+    dictionary: createSignal<FlatStringDict>(enFlat),
+  };
+  return localeSignals;
+}
 
 function syncDictionaryFor(resolved: SupportedLocale): Promise<void> {
+  const signals = getLocaleSignals();
   if (resolved === "en") {
-    setActiveDictionarySignal(enFlat);
+    signals.dictionary[1](enFlat);
     return Promise.resolve();
   }
   if (deFlat) {
-    setActiveDictionarySignal(deFlat);
+    signals.dictionary[1](deFlat);
     return Promise.resolve();
   }
   return loadLocaleDictionary("de").then((dict) => {
-    if (resolvedLocale() === "de") setActiveDictionarySignal(dict);
+    if (untrack(resolvedLocale) === "de") signals.dictionary[1](dict);
   });
 }
 
-function ensureSystemLocaleListener() {
-  if (languageListenerBound || typeof window === "undefined") return;
-  languageListenerBound = true;
+export function attachSystemLocaleListener(): () => void {
+  if (typeof window === "undefined") return () => {};
+  const signals = getLocaleSignals();
   const syncSystem = () => {
     const nextSystem = readSystemLocale();
-    setSystemLocaleSignal(nextSystem);
-    const pref = localePreferenceSignal();
+    signals.system[1](nextSystem);
+    const pref = untrack(signals.preference[0]);
     const nextResolved = resolveLocalePreference(pref, nextSystem);
     applyLocaleToDocument(nextResolved, pref);
     void syncDictionaryFor(nextResolved).catch(() => {});
   };
   syncSystem();
   window.addEventListener("languagechange", syncSystem);
+  return () => window.removeEventListener("languagechange", syncSystem);
 }
 
-if (typeof window !== "undefined") ensureSystemLocaleListener();
-else if (initialResolved !== "en") void syncDictionaryFor(initialResolved).catch(() => {});
-
 export function localePreference(): LocalePreference {
-  ensureSystemLocaleListener();
-  return localePreferenceSignal();
+  if (typeof window === "undefined" && !localeSignals) return "system";
+  return getLocaleSignals().preference[0]();
 }
 
 export function resolvedLocale(): SupportedLocale {
-  ensureSystemLocaleListener();
-  return resolveLocalePreference(localePreferenceSignal(), systemLocaleSignal());
+  if (typeof window === "undefined" && !localeSignals) return "en";
+  const signals = getLocaleSignals();
+  return resolveLocalePreference(signals.preference[0](), signals.system[0]());
 }
 
 export function setLocalePreference(preference: LocalePreference): Promise<void> {
-  ensureSystemLocaleListener();
-  setLocalePreferenceSignal(preference);
+  const signals = getLocaleSignals();
+  signals.preference[1](preference);
   writeStoredLocalePreference(preference);
-  const nextResolved = resolveLocalePreference(preference, systemLocaleSignal());
+  const nextResolved = resolveLocalePreference(preference, untrack(signals.system[0]));
   applyLocaleToDocument(nextResolved, preference);
   return syncDictionaryFor(nextResolved);
 }
@@ -152,7 +157,8 @@ function createFallbackTranslator<
   TResolver extends typeof resolveTemplate | typeof resolveRichTemplate,
 >(resolve: TResolver) {
   return translator(
-    () => activeDictionarySignal(),
+    () =>
+      typeof window === "undefined" && !localeSignals ? enFlat : getLocaleSignals().dictionary[0](),
     resolve,
     (path, ...args) => {
       const fallback = enFlat[path];

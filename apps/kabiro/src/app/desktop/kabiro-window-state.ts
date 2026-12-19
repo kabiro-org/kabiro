@@ -13,7 +13,7 @@ import {
 } from "../../shared/workspace-tabs";
 import { type TranslationKey, t } from "../i18n/client";
 import type { KabiroLocation } from "../navigation/location";
-import { deleteLiveQueryCache } from "../realtime/reads";
+import { useLiveQueryCache } from "../realtime/reads";
 import {
   projectIDFromPathname,
   readCachedDesktopBackground,
@@ -486,6 +486,7 @@ export function createKabiroWorkspaceActions(dependencies: {
 }) {
   const { workspaces, windowState, signals, board, conversationState, projectSetup, setupVisible } =
     dependencies.core;
+  const readCache = useLiveQueryCache();
   const setSyncFailure = (key: TranslationKey) => (cause: unknown) =>
     signals.setSyncError(cause instanceof Error ? plainErrorMessage(cause.message) : t(key));
   const clearSelectedTicket = (ticketID: string) => {
@@ -581,7 +582,7 @@ export function createKabiroWorkspaceActions(dependencies: {
     },
     discardUnavailableTicket(ticketID: string) {
       const projectID = signals.selectedProjectID();
-      if (projectID) deleteLiveQueryCache(`ticket-detail:${projectID}:${ticketID}`);
+      if (projectID) readCache?.delete(`ticket-detail:${projectID}:${ticketID}`);
       const wasActive = Boolean(
         windowState.workspaceVisible() &&
           windowState.activeWorkspaceTab()?.id === `ticket:${ticketID}`,

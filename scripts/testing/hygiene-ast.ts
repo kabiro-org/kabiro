@@ -444,6 +444,24 @@ export const findRawServerCallReadInEffectViolations = astRule(
 
 const SOLID_1X_NS = new Set(["use", "on", "attr", "bool"]);
 
+export const findSolidModuleLevelSignalViolations = astRule(
+  (_, s) => s.includes("createSignal") || s.includes("createStore"),
+  ({ syntax, push }) => {
+    for (const stmt of syntax.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      for (const d of stmt.declarationList.declarations) {
+        if (!d.initializer) continue;
+        const init = unwrap(d.initializer);
+        if (isCall(init, "createSignal") || isCall(init, "createStore"))
+          push(
+            `module-level ${calleeName(init)}() leaks across SSR requests (scope reactive state inside a component, provider, or lazy client initializer)`,
+            d,
+          );
+      }
+    }
+  },
+);
+
 export const findSolidContextUndefinedDefaultViolations = astNodeRule(
   (_, s) => s.includes("createContext"),
   (n, { push }) => {

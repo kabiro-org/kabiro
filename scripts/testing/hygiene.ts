@@ -48,6 +48,7 @@ function runSolidStartAstRules(
     ast.findOneShotSolidEffectViolations,
     ast.findUnmemoizedSolidEffectViolations,
     ast.findSolidLegacyApiViolations,
+    ast.findSolidModuleLevelSignalViolations,
     ast.findSolidContextUndefinedDefaultViolations,
     ast.findSolidNonReactiveDomHandlerViolations,
     ast.findSolidCleanupOnlyOnSettledViolations,

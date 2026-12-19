@@ -445,9 +445,24 @@ export const resolveTimelineItemChapter = (
       ? "Review & revisions"
       : "Planning";
 
-export const [activeIDEFile, setActiveIDEFile] = createSignal<
-  { readonly workspaceID: string; readonly path: string } | undefined
->(undefined);
+type ActiveIDEFile = { readonly workspaceID: string; readonly path: string } | undefined;
+let activeIDEFileSignal: ReturnType<typeof createSignal<ActiveIDEFile>> | undefined;
+
+function getActiveIDEFileSignal() {
+  activeIDEFileSignal ??= createSignal<ActiveIDEFile>(undefined);
+  return activeIDEFileSignal;
+}
+
+export function activeIDEFile(): ActiveIDEFile {
+  if (typeof window === "undefined" && !activeIDEFileSignal) return undefined;
+  return getActiveIDEFileSignal()[0]();
+}
+
+export function setActiveIDEFile(
+  next: ActiveIDEFile | ((prev: ActiveIDEFile) => ActiveIDEFile),
+): void {
+  getActiveIDEFileSignal()[1](next as never);
+}
 
 export function resolvePickerSelection(
   sections: readonly RuntimePickerSection[],

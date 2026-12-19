@@ -80,44 +80,58 @@ function applyThemeToDocument(
   }
 }
 
-const [themePreferenceSignal, setThemePreferenceSignal] = createSignal<ThemePreference>(
-  readStoredThemePreference(),
-);
-const [systemDarkSignal, setSystemDarkSignal] = createSignal<boolean>(readSystemPrefersDark());
-let mediaQueryBound = false;
+type ThemeSignals = {
+  readonly preference: ReturnType<typeof createSignal<ThemePreference>>;
+  readonly systemDark: ReturnType<typeof createSignal<boolean>>;
+};
 
-function ensureSystemThemeListener() {
-  if (mediaQueryBound || typeof window === "undefined" || typeof window.matchMedia !== "function")
-    return;
-  mediaQueryBound = true;
+let themeSignals: ThemeSignals | undefined;
+
+function getThemeSignals(): ThemeSignals {
+  themeSignals ??= {
+    preference: createSignal<ThemePreference>(readStoredThemePreference()),
+    systemDark: createSignal<boolean>(readSystemPrefersDark()),
+  };
+  return themeSignals;
+}
+
+export function attachSystemThemeListener(): () => void {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return () => {};
+  const signals = getThemeSignals();
   const query = window.matchMedia("(prefers-color-scheme: dark)");
-  setSystemDarkSignal(query.matches);
+  signals.systemDark[1](query.matches);
   const sync = (matches: boolean) => {
-    const pref = untrack(themePreferenceSignal);
+    const pref = untrack(signals.preference[0]);
     applyThemeToDocument(resolveThemePreference(pref, matches), pref);
   };
-  query.addEventListener("change", (e) => {
-    setSystemDarkSignal(e.matches);
+  const onChange = (e: MediaQueryListEvent) => {
+    signals.systemDark[1](e.matches);
     sync(e.matches);
-  });
+  };
+  query.addEventListener("change", onChange);
   sync(query.matches);
+  return () => query.removeEventListener("change", onChange);
 }
 
 export function themePreference(): ThemePreference {
-  ensureSystemThemeListener();
-  return themePreferenceSignal();
+  if (typeof window === "undefined" && !themeSignals) return "system";
+  return getThemeSignals().preference[0]();
 }
 
 export function resolvedTheme(): ResolvedTheme {
-  ensureSystemThemeListener();
-  return resolveThemePreference(themePreferenceSignal(), systemDarkSignal());
+  if (typeof window === "undefined" && !themeSignals) return "light";
+  const signals = getThemeSignals();
+  return resolveThemePreference(signals.preference[0](), signals.systemDark[0]());
 }
 
 export function setThemePreference(preference: ThemePreference): void {
-  ensureSystemThemeListener();
-  setThemePreferenceSignal(preference);
+  const signals = getThemeSignals();
+  signals.preference[1](preference);
   writeStoredThemePreference(preference);
-  applyThemeToDocument(resolveThemePreference(preference, systemDarkSignal()), preference);
+  applyThemeToDocument(
+    resolveThemePreference(preference, untrack(signals.systemDark[0])),
+    preference,
+  );
 }
 
 export const PREPAINT_THEME_SCRIPT = `(function(){try{var p=localStorage.getItem(${JSON.stringify(THEME_STORAGE_KEY)});if(p!=="light"&&p!=="dark")p="system";var d=p==="dark"||(p==="system"&&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);var r=d?"dark":"light";document.documentElement.dataset.theme=r;document.documentElement.dataset.themePreference=p;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?${JSON.stringify(DARK_THEME_COLOR)}:${JSON.stringify(LIGHT_THEME_COLOR)};}catch(e){}})();`;

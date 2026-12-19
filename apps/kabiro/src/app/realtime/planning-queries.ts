@@ -31,7 +31,7 @@ import {
   updatePlanningEpic,
 } from "../../platform/server-functions/planning";
 import type { BootstrapInitialBoard } from "../bootstrap/contracts";
-import { seedLiveQueryCache } from "./reads";
+import type { LiveQueryCache } from "./reads";
 
 const FRESH_MS = 10_000;
 type QueryCell<T> = {
@@ -65,13 +65,14 @@ async function runOptimistic<TState, TResult>(
 }
 
 export function seedBootstrapPlanningCache(
+  cache: LiveQueryCache,
   userId: string,
   projects?: PlanningProjectsSnapshot,
   board?: BootstrapInitialBoard,
 ): void {
-  if (projects) seedLiveQueryCache(`planning:projects:${userId}`, projects, { freshMs: FRESH_MS });
+  if (projects) cache.seed(`planning:projects:${userId}`, projects, { freshMs: FRESH_MS });
   if (board)
-    seedLiveQueryCache(`planning:board:${userId}:${board.projectId}`, board.board, {
+    cache.seed(`planning:board:${userId}:${board.projectId}`, board.board, {
       freshMs: FRESH_MS,
     });
 }
