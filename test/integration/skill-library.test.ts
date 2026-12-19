@@ -11,7 +11,6 @@ import { createProjectAgentController } from "../../apps/kabiro/src/agents/orche
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
-import type { ServerResult } from "../../apps/kabiro/src/platform/server-functions/result";
 import {
   fixture as buildFixture,
   buildModelID,
@@ -270,7 +269,7 @@ async function createSkillFixture(live = false) {
     const devCookie = await signInWithAdminPassword(db.client, proc.base, u, devEmail, admin);
     const cmd = async (name: string, args: unknown[], actor: "system" | "developer" = "system") =>
       must(
-        await decodeResponse<ServerResult<unknown>>(
+        await decodeResponse<unknown>(
           await fetch(
             await kabiroFunctionRequest(proc.base, name, args, {
               cookie: actor === "system" ? sysCookie : devCookie,

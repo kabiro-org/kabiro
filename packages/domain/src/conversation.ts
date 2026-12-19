@@ -4,6 +4,7 @@ import { requirementContentInput, technicalDesignContentInput } from "./requirem
 import {
   buildToolCatalogue,
   gitCommitSha,
+  type JsonObject,
   nonEmpty,
   nonNegInt,
   posInt,
@@ -460,7 +461,7 @@ export type ConversationEntry = {
   actor: "user" | "project-agent" | "change-agent" | "system";
   mode: ConversationMode;
   body: string;
-  payload: Record<string, unknown>;
+  payload: JsonObject;
   citations: SourceCitation[];
   inReplyToEntryId?: string | undefined;
   requirementRevisionId?: string | undefined;

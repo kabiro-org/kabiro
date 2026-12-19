@@ -92,9 +92,9 @@ test("compiled server functions enforce auth, maintenance, Zod validation, and a
 
   // Unauthenticated session rejected (401)
   authenticated = false;
-  expect(
-    (await endpoint(await kabiroFunctionRequest(origin, "getPlanningProjects", []))).status,
-  ).toBe(401);
+  const res = await endpoint(await kabiroFunctionRequest(origin, "getPlanningProjects", []));
+  const unauth = await decodeResponse(res);
+  expect(unauth).toMatchObject({ ok: false, status: 401 });
 });
 
 test("compiled endpoint rejects cross-origin CSRF POSTs and maps CommandError statuses", async () => {

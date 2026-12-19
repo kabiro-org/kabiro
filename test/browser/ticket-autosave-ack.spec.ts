@@ -1,9 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import { notifyInvalidation } from "#db/invalidation";
-import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { test } from "../fixtures/browser-test";
-import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
+import { serverCall, browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
 import { fixtureValue } from "../fixtures/value";
 import {
   createBrowserSession,

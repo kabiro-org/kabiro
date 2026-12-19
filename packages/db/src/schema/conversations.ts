@@ -1,3 +1,4 @@
+import type { JsonObject } from "#domain/schema-primitives";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -100,7 +101,7 @@ export const conversationEntry = kabiroSchema.table(
     mode: text("mode").$type<ConversationMode>().notNull(),
     body: text("body").notNull(),
     visibility: text("visibility").$type<"all" | "developer">().default("all").notNull(),
-    payload: jsonb("payload").$type<Record<string, unknown>>().default({}).notNull(),
+    payload: jsonb("payload").$type<JsonObject>().default({}).notNull(),
     citations: jsonb("citations").$type<SourceCitation[]>().default([]).notNull(),
     inReplyToEntryId: uuid("in_reply_to_entry_id"),
     requirementRevisionId: uuid("requirement_revision_id").references(() => ticketRevision.id, {

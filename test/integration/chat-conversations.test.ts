@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { JsonObject } from "#domain/schema-primitives";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
 import {
@@ -34,7 +35,7 @@ const userEntry = (
   body: string,
   createdBy: string,
   mode: "plan" | "build",
-  extra: { payload?: Record<string, unknown>; contextId?: string } = {},
+  extra: { payload?: JsonObject; contextId?: string } = {},
 ) => ({
   kind: "user-message" as const,
   actor: "user" as const,

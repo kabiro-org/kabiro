@@ -1,8 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { z } from "zod";
-import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { test } from "../fixtures/browser-test";
-import { browserFunction } from "../fixtures/server-functions";
+import { browserFunction, serverCall } from "../fixtures/server-functions";
 import { buildOtlpTracesPayload, createBrowserSession, signInAs } from "./support/browser-seed";
 
 test.use({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });

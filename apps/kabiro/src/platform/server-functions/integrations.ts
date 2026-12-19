@@ -14,14 +14,23 @@ import {
   mcpReviewInput,
   mcpSaveInput,
 } from "#domain/skills-and-mcp";
-import { idAnd, idArg, noArgs, twoIdsAnd, withActor, writeMiddleware, zodArgs } from "./context";
+import {
+  authMiddleware,
+  idAnd,
+  idArg,
+  noArgs,
+  twoIdsAnd,
+  withActor,
+  writeMiddleware,
+  zodArgs,
+} from "./context";
 
 // --- MCP ---
 
 const mcpLibraryArgs = z.union([z.tuple([]), z.tuple([z.uuid()])]);
 
-// Tool inputSchema uses `catchall(z.unknown())` for arbitrary JSON Schema fields.
-export const getMCPLibrary = createServerFn({ method: "POST", strict: { output: false } })
+export const getMCPLibrary = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((args: never[] | [string]): [] | [string] => mcpLibraryArgs.parse(args))
   .handler(withActor((kabiro, actor, args) => kabiro.mcp.library.view(actor, ...args)));
 
@@ -69,6 +78,7 @@ export const disconnectMCP = createServerFn({ method: "POST" })
 // --- Monitoring ---
 
 export const getProjectMonitoring = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.monitoring.view(...args, actor)));
 
@@ -102,10 +112,12 @@ export const rotateProjectMonitoring = createServerFn({ method: "POST" })
 // --- Repository Mirrors ---
 
 export const getRepositoryMirrorProjects = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(noArgs)
   .handler(withActor((kabiro, actor) => kabiro.repositoryMirrors.projects(actor)));
 
 export const getRepositoryMirrors = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.repositoryMirrors.get(actor, ...args)));
 

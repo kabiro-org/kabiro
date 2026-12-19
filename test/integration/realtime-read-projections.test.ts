@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { JsonObject } from "#domain/schema-primitives";
 import { sql as expression } from "drizzle-orm";
 import {
   mcpSourceInvalidationEvents,
@@ -87,7 +88,7 @@ test(
         const clear = () => {
           userEvents.length = colleagueEvents.length = contributorEvents.length = 0;
         };
-        const addMsg = (convId: string, body: string, payload: Record<string, unknown>) =>
+        const addMsg = (convId: string, body: string, payload: JsonObject) =>
           db.db.transaction((tx) =>
             appendConversationEntry(tx, convId, {
               kind: "user-message",

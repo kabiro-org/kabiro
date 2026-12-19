@@ -1,8 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
-import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { test as browserTest } from "../fixtures/browser-test";
 import {
+  serverCall,
   browserBootstrap,
   browserFunction,
   mockKabiroFunctions,

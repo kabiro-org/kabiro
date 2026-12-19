@@ -3,8 +3,8 @@ import { z } from "zod";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { CommandError } from "../../shared/command-error";
 import type { KabiroFunctionContext, KabiroServices } from "./context";
-import { createServerFunctionEndpoint } from "./endpoint";
-import { serverCall } from "./result";
+import { createServerFunctionEndpoint, toSafeServerError } from "./endpoint";
+import { normalizeServerError } from "./result";
 
 const origin = "https://kabiro.test";
 const usage = {} as KabiroFunctionContext["usage"];
@@ -42,7 +42,6 @@ describe("server function endpoint", () => {
     expect(await pair[1]?.json()).toEqual({ actorID: "two" });
     expect(pair.every((v) => v.headers.get("cache-control") === "no-store")).toBe(true);
     expect(pair.every((v) => v.headers.get("x-accel-buffering") === "no")).toBe(true);
-    expect((await ep(req("", origin))).status).toBe(401);
     expect((await ep(req("one", "https://foreign.invalid"))).status).toBe(403);
     expect((await ep(req("one", origin, "GET"))).status).toBe(405);
     expect(handled).toBe(2);
@@ -55,43 +54,42 @@ describe("server function endpoint", () => {
       session: async () => ({ user: { id: "actor" } }),
       maintenance: async () => maintenance,
       async handle(_r, { context: { kabiro } }) {
-        return Response.json(
-          await kabiro.run(async () => {
-            await kabiro.beforeWrite();
-            effects++;
-            throw new CommandError("conflict", "Original command changed input");
-          }),
-        );
+        try {
+          await kabiro.beforeWrite();
+          effects++;
+          throw new CommandError("conflict", "Original command changed input");
+        } catch (cause) {
+          const safe = kabiro.toSafeError(cause);
+          return Response.json({ status: safe.status, message: safe.message });
+        }
       },
     });
     maintenance = true;
-    expect(await (await writeEp(req())).json()).toMatchObject({ ok: false, status: 503 });
+    expect(await (await writeEp(req())).json()).toMatchObject({ status: 503 });
     expect(effects).toBe(0);
     maintenance = false;
     expect(await (await writeEp(req())).json()).toEqual({
-      ok: false,
       status: 409,
-      message: "Original command changed input",
+      message: "This request no longer matches what was saved. Reload and try again.",
     });
     expect(effects).toBe(1);
 
-    const schemaEp = createServerFunctionEndpoint({
-      origin,
-      services,
-      session: async () => ({ user: { id: "actor" } }),
-      maintenance: async () => false,
-      handle: async (_r, { context }) =>
-        Response.json(await context.kabiro.run(async () => z.uuid().parse("bad"))),
-    });
-    expect(await (await schemaEp(req())).json()).toEqual({
-      ok: false,
+    const schemaErr = toSafeServerError(
+      (() => {
+        try {
+          z.uuid().parse("bad");
+        } catch (e) {
+          return e;
+        }
+      })(),
+    );
+    expect(schemaErr).toMatchObject({
       status: 400,
       message: "Invalid command. Check the entered values.",
     });
 
     let actor: string | null = "one";
     let assertSession: (() => Promise<void>) | undefined;
-    let classify: KabiroFunctionContext["run"] | undefined;
     const sessEp = createServerFunctionEndpoint({
       origin,
       services,
@@ -99,56 +97,45 @@ describe("server function endpoint", () => {
       maintenance: async () => false,
       async handle(_r, { context }) {
         assertSession = context.kabiro.assertSession;
-        classify = context.kabiro.run;
         return Response.json({ actor: context.kabiro.actorID });
       },
     });
     await sessEp(req("one"));
-    if (!assertSession || !classify) throw new Error("Missing observation context");
-    expect(await classify(assertSession)).toMatchObject({ ok: true });
+    if (!assertSession) throw new Error("Missing observation context");
+    await expect(assertSession()).resolves.toBeUndefined();
     actor = "two";
-    expect(await classify(assertSession)).toMatchObject({ ok: false, status: 403 });
+    await expect(assertSession()).rejects.toMatchObject({ status: 403 });
     actor = null;
-    expect(await classify(assertSession)).toMatchObject({ ok: false, status: 403 });
+    await expect(assertSession()).rejects.toMatchObject({ status: 403 });
 
-    let anonCalls = 0;
     const anonEp = createServerFunctionEndpoint({
       origin,
       services,
-      publicFunctionIDs: new Set(["getBootstrap-fixture"]),
       session: async () => null,
       maintenance: async () => false,
       async handle(input, { context: { kabiro } }) {
-        anonCalls++;
-        return Response.json(
-          await kabiro.run(async () => {
-            if (input.headers.get("x-owned-probe") === "write") await kabiro.beforeWrite();
-            return kabiro.actorID;
-          }),
-        );
+        try {
+          if (input.headers.get("x-owned-probe") === "write") await kabiro.beforeWrite();
+          else if (input.headers.get("x-owned-probe") === "auth") kabiro.requireAuth();
+          else void kabiro.actorID;
+          return Response.json({ ok: true });
+        } catch (cause) {
+          const safe = kabiro.toSafeError(cause);
+          return Response.json({ status: safe.status, message: safe.message });
+        }
       },
     });
-    for (const probe of ["actor", "write"])
+    for (const probe of ["actor", "auth", "write"])
       expect(
         await (
           await anonEp(
-            new Request(`${origin}/_server/data/getBootstrap-fixture`, {
+            new Request(`${origin}/_server/data/getAccounts-fixture`, {
               method: "POST",
               headers: { origin, "x-owned-probe": probe },
             }),
           )
         ).json(),
-      ).toMatchObject({ ok: false, status: 403 });
-    for (const path of [
-      "/_server/data/getBootstrap-fixture-suffix",
-      "/_server/data/getAccounts-fixture",
-      "/_server/getBootstrap-fixture",
-    ])
-      expect(
-        (await anonEp(new Request(`${origin}${path}`, { method: "POST", headers: { origin } })))
-          .status,
-      ).toBe(401);
-    expect(anonCalls).toBe(2);
+      ).toMatchObject({ status: 401 });
   });
 
   test("active authenticated HTTP handlers outlast socket idleTimeout", async () => {
@@ -198,58 +185,46 @@ describe("server function endpoint", () => {
 });
 
 describe("result normalization", () => {
-  test("serverCall normalizes errors without replay", async () => {
-    await expect(
-      serverCall(Promise.resolve({ ok: false, status: 409, message: "Name is already used." })),
-    ).rejects.toMatchObject({ status: 409, message: "Name is already used." });
-    await expect(
-      serverCall(
-        Promise.resolve({
-          ok: false,
-          status: 409,
-          message: "The implementation command identity was reused with different input",
-        }),
+  test("normalizeServerError maps wire errors cleanly without replay", () => {
+    expect(
+      normalizeServerError(Object.assign(new Error("Name is already used."), { status: 409 })),
+    ).toMatchObject({ status: 409, message: "Name is already used." });
+    expect(
+      normalizeServerError(
+        Object.assign(
+          new Error("The implementation command identity was reused with different input"),
+          {
+            status: 409,
+          },
+        ),
       ),
-    ).rejects.toMatchObject({
+    ).toMatchObject({
       status: 409,
       message: "This request no longer matches what was saved. Reload and try again.",
     });
-    let calls = 0;
-    await expect(
-      serverCall(
-        (() => {
-          calls++;
-          return Promise.reject(new Error("transport lost"));
-        })(),
-      ),
-    ).rejects.toThrow("transport lost");
-    expect(calls).toBe(1);
-    await expect(
-      serverCall(
-        Promise.reject(Object.assign(new Error("removed function"), { unknownFunction: true })),
-      ),
-    ).rejects.toMatchObject({
+    expect(normalizeServerError(new Error("transport lost"))).toMatchObject({
+      message: "transport lost",
+    });
+    expect(
+      normalizeServerError(Object.assign(new Error("removed function"), { unknownFunction: true })),
+    ).toMatchObject({
       status: 409,
       message:
         "Kabiro was updated. Reload before continuing. An unconfirmed command is not repeated.",
     });
-    await expect(
-      serverCall(
-        Promise.reject(
-          Object.assign(new Error("Server function call failed with status 401"), { status: 401 }),
-        ),
+    expect(
+      normalizeServerError(
+        Object.assign(new Error("Server function call failed with status 401"), { status: 401 }),
       ),
-    ).rejects.toMatchObject({
+    ).toMatchObject({
       status: 401,
       message: "Your session expired. Reload to sign in again—your drafts are saved.",
     });
-    await expect(
-      serverCall(
-        Promise.reject(
-          Object.assign(new Error("Server function call failed with status 500"), { status: 500 }),
-        ),
+    expect(
+      normalizeServerError(
+        Object.assign(new Error("Server function call failed with status 500"), { status: 500 }),
       ),
-    ).rejects.toMatchObject({
+    ).toMatchObject({
       message: "Kabiro could not complete that action. Try again.",
     });
   });

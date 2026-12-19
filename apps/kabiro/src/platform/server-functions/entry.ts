@@ -18,9 +18,6 @@ const authoredFunctions = {
 export const kabiroFunctions = Object.fromEntries(
   Object.entries(authoredFunctions).filter(([, value]) => typeof value === "function"),
 ) as typeof authoredFunctions;
-export const publicFunctionIDs: ReadonlySet<string> = new Set([
-  compiledFunctionID(platform.getBootstrap),
-]);
 export const functionIDs: ReadonlySet<string> = new Set(
   Object.values(kabiroFunctions).map(compiledFunctionID),
 );

@@ -1,6 +1,7 @@
 import type { z } from "zod";
 
-export type CommandErrorCode = "invalid" | "conflict" | "not-found" | "unavailable" | "forbidden";
+export type CommandErrorCode =
+  "invalid" | "conflict" | "not-found" | "unavailable" | "forbidden" | "unauthenticated";
 
 export type CommandErrorReason =
   | "rate-limited"
@@ -35,9 +36,14 @@ export class CommandError extends Error {
   }
 
   get status() {
-    return { invalid: 400, conflict: 409, "not-found": 404, unavailable: 503, forbidden: 403 }[
-      this.code
-    ];
+    return {
+      invalid: 400,
+      unauthenticated: 401,
+      forbidden: 403,
+      "not-found": 404,
+      conflict: 409,
+      unavailable: 503,
+    }[this.code];
   }
 }
 

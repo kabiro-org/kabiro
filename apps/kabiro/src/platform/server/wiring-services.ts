@@ -464,7 +464,6 @@ export async function wireProductAndServices({
       origin: kabiroOrigin,
       ...contextDeps,
       handle: async (req, opts) => serverFunctions.default.fetch(req, opts),
-      publicFunctionIDs: serverFunctions.publicFunctionIDs,
       functionIDs: serverFunctions.functionIDs,
     }),
     staticAssets: createStaticAssets(

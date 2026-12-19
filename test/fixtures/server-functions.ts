@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { APIRequestContext, APIResponse, Page, Route } from "@playwright/test";
 import {
+  configureServerFunctionsClient,
   decodeResponse as decodeNativeResponse,
   serializeString,
 } from "@solidjs/web/server-functions/client";
@@ -12,11 +13,60 @@ import type {
   KabiroFunctionContext,
   KabiroServices,
 } from "../../apps/kabiro/src/platform/server-functions/context";
+import { APIRequestError } from "../../apps/kabiro/src/shared/api-client";
 import { createServerFunctionEndpoint } from "../../apps/kabiro/src/platform/server-functions/endpoint";
-import {
-  type ServerResult,
-  serverCall,
-} from "../../apps/kabiro/src/platform/server-functions/result";
+import { normalizeServerError } from "../../apps/kabiro/src/platform/server-functions/result";
+
+configureServerFunctionsClient({
+  codec: {
+    plugins: [
+      {
+        tag: "$TSR/t/kabiro/APIRequestError",
+        test: (v: unknown) => v instanceof APIRequestError,
+        parse: {
+          sync: (v: APIRequestError, ctx: { parse(x: unknown): unknown }) => ({
+            v: ctx.parse({ status: v.status, message: v.message }),
+          }),
+          async: (v: APIRequestError, ctx: { parse(x: unknown): unknown }) => ({
+            v: ctx.parse({ status: v.status, message: v.message }),
+          }),
+          stream: (v: APIRequestError, ctx: { parse(x: unknown): unknown }) => ({
+            v: ctx.parse({ status: v.status, message: v.message }),
+          }),
+        },
+        serialize: () => "",
+        deserialize: (node: { v: unknown }, ctx: { deserialize(x: unknown): unknown }) => {
+          const data = ctx.deserialize(node.v) as { status: number; message: string };
+          return new APIRequestError(data.status, data.message);
+        },
+      },
+      {
+        tag: "$TSR/Error",
+        test: (v: unknown) => v instanceof Error,
+        parse: {
+          sync: (v: Error, ctx: { parse(x: unknown): unknown }) =>
+            ctx.parse({ message: v.message }),
+          async: (v: Error, ctx: { parse(x: unknown): unknown }) =>
+            ctx.parse({ message: v.message }),
+          stream: (v: Error, ctx: { parse(x: unknown): unknown }) =>
+            ctx.parse({ message: v.message }),
+        },
+        serialize: () => "",
+        deserialize: (node: { message: unknown }, ctx: { deserialize(x: unknown): unknown }) =>
+          new Error(String(ctx.deserialize(node.message))),
+      },
+    ] as never,
+  },
+});
+
+export type TestServerResult<T> =
+  { ok: true; value: T } | { ok: false; status: number; message: string };
+
+export async function serverCall<T>(call: Promise<TestServerResult<T>>): Promise<T> {
+  const result = await call;
+  if (!result.ok) throw new APIRequestError(result.status, result.message);
+  return result.value;
+}
 
 type ServerEntry = typeof import("../../apps/kabiro/src/start-server");
 type ServiceDoubles = { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
@@ -29,7 +79,7 @@ type BufferedFunctionName = Exclude<
   FunctionName,
   "getAgentActivity" | "sendConversationMessage" | "observeConversationTurn"
 >;
-type FunctionResult<N extends FunctionName> = ServerResult<Awaited<ReturnType<Functions[N]>>>;
+type FunctionResult<N extends FunctionName> = TestServerResult<Awaited<ReturnType<Functions[N]>>>;
 
 const STREAMING_FUNCTIONS = new Set([
   "getAgentActivity",
@@ -181,7 +231,7 @@ function resolveCompiledId(manifest: Manifest, name: string) {
 }
 
 export async function compiledKabiroEndpoint(
-  options: Omit<Parameters<typeof createServerFunctionEndpoint>[0], "handle" | "publicFunctionIDs">,
+  options: Omit<Parameters<typeof createServerFunctionEndpoint>[0], "handle">,
   entrypoint = defaultEntryPath(),
 ) {
   const { entry, manifest } = await loadCompiledEntry(entrypoint);
@@ -191,7 +241,6 @@ export async function compiledKabiroEndpoint(
   const endpoint = createServerFunctionEndpoint({
     ...options,
     handle: async (request, opts) => entry.default.fetch(request, opts),
-    publicFunctionIDs: entry.publicFunctionIDs,
     functionIDs: entry.functionIDs,
   });
   return (request: Request) => {
@@ -308,7 +357,6 @@ export async function mockKabiroFunctions(
     const endpoint = createServerFunctionEndpoint({
       ...baseEndpointOpts(target.origin),
       handle: async (request, opts) => entry.default.fetch(request, opts),
-      publicFunctionIDs: entry.publicFunctionIDs,
     });
     const body = input.postDataBuffer();
     target.pathname = `/_server/data/${compiledId}`;
@@ -342,7 +390,7 @@ export const mockUsageFunctions = (
 ) => mockKabiroFunctions(page, { usage }, dropResponse);
 
 const requireBootstrapSession = async <T extends { session: unknown }>(
-  result: Promise<ServerResult<T>>,
+  result: Promise<TestServerResult<T>>,
   label: string,
 ) => {
   const value = await serverCall(result);
@@ -384,14 +432,14 @@ export async function callKabiroFunction<N extends FunctionName>(
   headers: HeadersInit = {},
   signal?: AbortSignal,
 ): Promise<FunctionResult<N>> {
-  const result = await decodeKabiroResponse<FunctionResult<N>>(
+  const result = await decodeKabiroResponse<Awaited<ReturnType<Functions[N]>>>(
     await fetch(
       await kabiroFunctionRequest(base, name, args, headers, signal),
       name === "stopRuntimeAttempt" ? { timeout: false } : undefined,
     ),
   );
   if (result === undefined) throw new Error(`Kabiro function returned no result: ${name}`);
-  return result as FunctionResult<N>;
+  return result;
 }
 
 export function browserFunction<N extends BufferedFunctionName>(
@@ -418,7 +466,7 @@ async function requestFunction<N extends BufferedFunctionName>(
     .catch(() => {
       throw new Error(`Kabiro function response is unconfirmed: ${name}`);
     });
-  const result = await decodeKabiroResponse<FunctionResult<N>>(
+  const result = await decodeKabiroResponse<Awaited<ReturnType<Functions[N]>>>(
     new Response(new Uint8Array(await response.body()).buffer, {
       status: response.status(),
       headers: response.headers(),
@@ -428,10 +476,45 @@ async function requestFunction<N extends BufferedFunctionName>(
   return result;
 }
 
-export async function decodeKabiroResponse<T>(response: Response): Promise<T | undefined> {
-  const value = await decodeNativeResponse<{ result?: T; error?: unknown }>(response);
-  if (value?.error) throw value.error;
-  return value?.result;
+export async function decodeKabiroResponse<T>(
+  response: Response,
+): Promise<TestServerResult<T> | undefined> {
+  if (
+    response.status === 401 ||
+    response.status === 403 ||
+    response.status === 404 ||
+    response.status === 405
+  ) {
+    const body = (await response.json().catch(() => undefined)) as { error?: string } | undefined;
+    return {
+      ok: false,
+      status: response.status,
+      message: body?.error ?? `HTTP ${response.status}`,
+    };
+  }
+  try {
+    const value = await decodeNativeResponse<{ result?: T; error?: unknown }>(response);
+    if (value && "error" in value && value.error !== undefined) {
+      const normalized = normalizeServerError(value.error);
+      const status =
+        normalized &&
+        typeof normalized === "object" &&
+        "status" in normalized &&
+        typeof normalized.status === "number"
+          ? normalized.status
+          : 500;
+      const message =
+        normalized instanceof Error ? normalized.message : String(normalized ?? "Request failed");
+      return { ok: false, status, message };
+    }
+    if (value !== undefined) return { ok: true, value: value.result as T };
+    return undefined;
+  } catch (cause) {
+    const normalized = normalizeServerError(cause);
+    if (normalized instanceof APIRequestError)
+      return { ok: false, status: normalized.status, message: normalized.message };
+    throw normalized;
+  }
 }
 
 export async function kabiroFunctionMatcher(name: string) {
@@ -441,7 +524,7 @@ export async function kabiroFunctionMatcher(name: string) {
 }
 
 export async function createCompiledCaller(
-  options: Omit<Parameters<typeof createServerFunctionEndpoint>[0], "handle" | "publicFunctionIDs">,
+  options: Omit<Parameters<typeof createServerFunctionEndpoint>[0], "handle">,
   entrypoint?: string,
 ) {
   const endpoint = await compiledKabiroEndpoint(options, entrypoint);

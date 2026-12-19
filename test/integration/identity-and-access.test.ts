@@ -14,7 +14,6 @@ import {
   createAccessService,
   createMembershipCommands,
 } from "../../apps/kabiro/src/platform/access/service";
-import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { oidcProviderFixture } from "../fixtures/auth-providers";
 import {
   seedDeveloper,
@@ -25,7 +24,11 @@ import {
   withOwnedResource,
 } from "../fixtures/integration-helpers";
 import { eventually, kabiroProcess } from "../fixtures/kabiro-process";
-import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
+import {
+  serverCall,
+  authenticatedBootstrap,
+  callKabiroFunction,
+} from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
 const extractCookies = (response: Response) =>

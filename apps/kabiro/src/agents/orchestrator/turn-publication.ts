@@ -4,6 +4,7 @@ import type { DbExecutor } from "#db/client";
 import { conversationEntry, ticket } from "#db/schema";
 import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
+import type { JsonObject } from "#domain/schema-primitives";
 import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { CommandError } from "../../shared/command-error";
 import type { AgentTurnRecord } from "#domain/agent-execution";
@@ -27,7 +28,7 @@ function standardEntryFor(
   output: Exclude<ProjectAgentOutput, { kind: "technical-design" | "epic" | "round" }>,
   ticketId: string | null,
   proposedTicket: Extract<ProjectAgentOutput, { kind: "requirement" }>["ticket"] | null,
-  inputPayload: Record<string, unknown> | undefined,
+  inputPayload: JsonObject | undefined,
   visibility: Record<string, string>,
   fullPlanningSource?: string,
 ) {
@@ -74,7 +75,7 @@ async function resolveProposedTicket(
   output: ProjectAgentOutput,
   ticketId: string | null,
   projectId: string,
-  inputPayload: Record<string, unknown> | undefined,
+  inputPayload: JsonObject | undefined,
 ) {
   if (output.kind !== "requirement") return null;
   if (!ticketId) return output.ticket;
@@ -126,7 +127,7 @@ export async function persistProjectOutput(
   const appendAgentEntry = (
     kind: "agent-message" | "question" | "requirement",
     body: string,
-    payload: Record<string, unknown>,
+    payload: JsonObject,
     mode: "plan" | "build" = current.mode,
   ) =>
     appendConversationEntry(db, current.id, {

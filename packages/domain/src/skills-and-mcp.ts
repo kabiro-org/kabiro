@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   gitCommitSha,
+  jsonValueSchema,
   nonEmpty,
   nonNegInt,
   posInt,
@@ -374,7 +375,7 @@ export const mcpDefinition = z.strictObject({
 export const mcpTool = z.strictObject({
   name: nonEmpty(128).regex(/^[a-zA-Z0-9_.-]+$/),
   description: z.string().max(8000),
-  inputSchema: z.object({ type: z.literal("object") }).catchall(z.unknown()),
+  inputSchema: z.object({ type: z.literal("object") }).catchall(jsonValueSchema),
   digest: sha256Hex,
   readOnlyHint: z.boolean(),
 });

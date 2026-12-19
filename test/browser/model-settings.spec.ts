@@ -1,10 +1,9 @@
 import { mkdir } from "node:fs/promises";
 import { expect, type Page } from "@playwright/test";
 import type { ModelConnectionView, ModelSettingsView } from "#domain/models";
-import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { CommandError } from "../../apps/kabiro/src/shared/command-error";
 import { chooseSettingsPage, test } from "../fixtures/browser-test";
-import { browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
+import { serverCall, browserFunction, mockKabiroFunctions } from "../fixtures/server-functions";
 import { signIn } from "../fixtures/kabiro-fixture";
 import {
   expectNoHorizontalOverflow,

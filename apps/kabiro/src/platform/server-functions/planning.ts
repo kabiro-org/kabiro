@@ -23,13 +23,23 @@ import {
   updateEpicInput,
 } from "../../planning/board/contracts";
 import { inboxStateInput, responsibilityInput } from "../../planning/inbox/contracts";
-import { idAnd, idArg, noArgs, twoIdArgs, withActor, writeMiddleware, zodArgs } from "./context";
+import {
+  authMiddleware,
+  idAnd,
+  idArg,
+  noArgs,
+  twoIdArgs,
+  withActor,
+  writeMiddleware,
+  zodArgs,
+} from "./context";
 
 const expectedVersion = z.number().int().positive();
 
 // Projects
 
 export const getPlanningProjects = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(noArgs)
   .handler(withActor((kabiro, actor) => kabiro.planning.listProjects(actor)));
 
@@ -43,6 +53,7 @@ export const setProjectBackground = createServerFn({ method: "POST" })
 // Attachments
 
 export const getAttachmentMetadata = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.attachments.metadata(actor, ...args)));
 
@@ -54,14 +65,17 @@ export const beginAttachment = createServerFn({ method: "POST" })
 // Inbox & attention
 
 export const getInbox = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(noArgs)
   .handler(withActor((kabiro, actor) => kabiro.inbox.list(actor)));
 
 export const getAttentionPeople = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.inbox.people(actor, ...args)));
 
 export const getTicketAttention = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.inbox.ticket(actor, ...args)));
 
@@ -83,12 +97,14 @@ export const markInboxItem = createServerFn({ method: "POST" })
 // Knowledge & repository documents
 
 export const getPlanningKnowledgeOutline = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(
     withActor((kabiro, actor, args) => kabiro.planning.listKnowledgeOutline(actor, ...args)),
   );
 
 export const getPlanningKnowledgePage = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(twoIdArgs)
   .handler(withActor((kabiro, actor, args) => kabiro.planning.getKnowledgePage(actor, ...args)));
 
@@ -105,6 +121,7 @@ export const setPlanningKnowledgePageIcon = createServerFn({ method: "POST" })
   );
 
 export const getKnowledgeGeneration = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.knowledge.generation(...args, actor)));
 
@@ -128,24 +145,29 @@ export const archiveKnowledgePage = createServerFn({ method: "POST" })
   );
 
 export const getKnowledgeSources = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.knowledge.sources(...args, actor)));
 
 export const searchKnowledge = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idAnd(z.string()))
   .handler(withActor((kabiro, actor, args) => kabiro.knowledge.searchForUser(actor, ...args)));
 
 export const getRepositoryDocuments = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.knowledge.documentsForUser(actor, ...args)));
 
 export const getRepositoryDocument = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idAnd(z.string().min(1)))
   .handler(withActor((kabiro, actor, args) => kabiro.knowledge.documentForUser(actor, ...args)));
 
 // Tickets & board
 
 export const getPlanningBoard = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(zodArgs(planningBoardQueryInput))
   .handler(
     withActor((kabiro, actor, [input]) =>
@@ -157,6 +179,7 @@ export const getPlanningBoard = createServerFn({ method: "POST" })
   );
 
 export const getPlanningTrash = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(zodArgs(planningTrashQueryInput))
   .handler(
     withActor((kabiro, actor, [input]) =>
@@ -165,6 +188,7 @@ export const getPlanningTrash = createServerFn({ method: "POST" })
   );
 
 export const findPlanningTickets = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(zodArgs(planningFindTicketsQueryInput))
   .handler(
     withActor((kabiro, actor, [input]) =>
@@ -215,6 +239,7 @@ export const saveTicketTechnicalDesign = createServerFn({ method: "POST" })
   .handler(withActor((kabiro, actor, args) => kabiro.tickets.saveTechnicalDesign(actor, ...args)));
 
 export const getTicketDetail = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.tickets.detail(actor, ...args)));
 

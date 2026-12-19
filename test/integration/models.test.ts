@@ -14,10 +14,6 @@ import { createModelSettingsController } from "../../apps/kabiro/src/agents/mode
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
-import {
-  type ServerResult,
-  serverCall,
-} from "../../apps/kabiro/src/platform/server-functions/result";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
   claimAndDispatchTurn,
@@ -30,6 +26,7 @@ import {
   withTestDb,
 } from "../fixtures/integration-helpers";
 import {
+  serverCall,
   authenticatedBootstrap,
   callKabiroFunction,
   decodeKabiroResponse as decodeResponse,
@@ -196,7 +193,7 @@ test("scoped model commands enforce hierarchy, CAS, locks, and idempotent Build 
             callFn("getProjectModels", [owned.projectID]),
           ) as Promise<InheritedModelSettingsView>;
         const write = async (scope: "project" | "personal", body: unknown) => {
-          const res = await decodeResponse<ServerResult<unknown>>(
+          const res = await decodeResponse<unknown>(
             await fetch(
               await kabiroFunctionRequest(
                 proc.base,

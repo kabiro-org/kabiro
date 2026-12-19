@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { monitoringDigest } from "#domain/digests";
 import { monitoringDiagnosis } from "#domain/monitoring";
+import type { JsonValue } from "#domain/schema-primitives";
 import type { MCPAssignment, SkillRevision } from "#domain/skills-and-mcp";
 import {
   type createMCPConnections,
@@ -100,7 +101,7 @@ export async function clarifyProjectInput(input: {
     actor: "system" as const,
     mode: "plan" as const,
     body: prompt,
-    payload: { projectContext: input.skillAssignment.projectContext },
+    payload: { projectContext: input.skillAssignment.projectContext as JsonValue },
     citations: [],
     inReplyToEntryId: null,
     requirementRevisionId: null,

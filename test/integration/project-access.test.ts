@@ -6,7 +6,6 @@ import { searchResearch } from "../../apps/kabiro/src/agents/orchestrator/resear
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createAccessController } from "../../apps/kabiro/src/platform/access/controller";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
-import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { fixture } from "../fixtures/change-agent-turns";
 import {
   seedMember,
@@ -17,7 +16,11 @@ import {
   uid,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { authenticatedBootstrap, callKabiroFunction } from "../fixtures/server-functions";
+import {
+  serverCall,
+  authenticatedBootstrap,
+  callKabiroFunction,
+} from "../fixtures/server-functions";
 import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
 const administrator = "01994a7d-0000-7000-8000-000000000001";

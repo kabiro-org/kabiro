@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
 import { requirePublishedRuntimeArtifacts } from "../../scripts/kabiro/artifacts";
 import { withOwnedResource, withTempDir } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
+  serverCall,
   callKabiroFunction,
   decodeKabiroResponse,
   kabiroFunctionRequest,

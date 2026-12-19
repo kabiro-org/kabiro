@@ -23,6 +23,7 @@ import {
 } from "../../coding/workspace/personal-coding";
 import { CommandError } from "../../shared/command-error";
 import {
+  authMiddleware,
   idAnd,
   idArg,
   type KabiroFunctionContext,
@@ -49,6 +50,7 @@ const personalViewArgs = (
 // --- Delivery ---
 
 export const getDelivery = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.delivery.view(actor, ...args)));
 
@@ -108,6 +110,7 @@ export const resumeVerification = createServerFn({ method: "POST" })
 // --- Review ---
 
 export const getVisualReview = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.review.get(...args, actor)));
 
@@ -153,6 +156,7 @@ export const cancelChange = createServerFn({ method: "POST" })
   .handler(withActor((kabiro, actor, args) => kabiro.runtime.cancelChange(actor, ...args)));
 
 export const getProjectLifecycle = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.runtime.projectLifecycle(actor, ...args)));
 
@@ -172,6 +176,7 @@ const requirePersonalCoding = (
 };
 
 export const getWorkspaceSource = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.workspaces.sources.get(...args, actor)));
 
@@ -195,6 +200,7 @@ export const ensureChangeSource = createServerFn({ method: "POST" })
   );
 
 export const listPersonalCodingSessions = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(
     withActor((kabiro, actor, args) =>
@@ -203,6 +209,7 @@ export const listPersonalCodingSessions = createServerFn({ method: "POST" })
   );
 
 export const getPersonalCodingView = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(personalViewArgs)
   .handler(
     withActor((kabiro, actor, args) =>
@@ -265,6 +272,7 @@ export const undoPersonalCoding = createServerFn({ method: "POST" })
   );
 
 export const diffPersonalCodingFile = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idAnd(codingFilePath))
   .handler(
     withActor((kabiro, actor, args) =>
@@ -303,6 +311,7 @@ export const shipPersonalCoding = createServerFn({ method: "POST" })
 // --- Environments ---
 
 export const getEnvironment = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idAnd(projectEnvironment))
   .handler(
     withActor((kabiro, actor, [projectID, environment]) =>
@@ -327,6 +336,7 @@ export const saveEnvironment = createServerFn({ method: "POST" })
 // --- Releases ---
 
 export const getProjectReleases = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.releases.view(actor, ...args)));
 
@@ -368,6 +378,7 @@ const systemTopologyArgs = z.tuple([
 ]);
 
 export const getProjectSystemTopology = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
   .validator((args: [projectID: string, options?: { includeRepo?: boolean }]) =>
     systemTopologyArgs.parse(args),
   )

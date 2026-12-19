@@ -17,6 +17,7 @@ import type {
   NonTicketConversationSpace,
   sourceCitationInput,
 } from "#domain/conversation";
+import type { JsonObject } from "#domain/schema-primitives";
 import { mentionedPeople } from "#domain/ticket";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -42,7 +43,7 @@ export type ConversationEntry = {
   actor: "user" | "project-agent" | "change-agent" | "system";
   mode: ConversationMode;
   body: string;
-  payload: Record<string, unknown>;
+  payload: JsonObject;
   citations: Citation[];
   inReplyToEntryId: string | null;
   requirementRevisionId: string | null;

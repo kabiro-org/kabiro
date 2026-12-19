@@ -30,7 +30,6 @@ import type { createProjectSetupController } from "../setup/controller";
 import type { createSetupInspection } from "../setup/inspection";
 import type { createSetupReadiness } from "../setup/readiness";
 import type { createUsagePolicy } from "../usage/policy";
-import type { ServerResult } from "./result";
 
 export type KabiroServices = {
   repositoryMirrors: ReturnType<typeof createRepositoryMirrorController>;
@@ -82,10 +81,11 @@ export type KabiroFunctionContext = KabiroServices & {
   sessionID: string;
   systemManager?: boolean;
   signal: AbortSignal;
+  requireAuth(): void;
   assertSession(): Promise<void>;
   readBootstrap(route?: BootstrapRouteContext): Promise<Bootstrap>;
   beforeWrite(): Promise<void>;
-  run<T>(execute: () => Promise<T>): Promise<ServerResult<T>>;
+  toSafeError(cause: unknown): Error & { status: number };
 };
 
 export function zodArgs<T extends [z.ZodType, ...z.ZodType[]]>(
@@ -115,10 +115,18 @@ function requireKabiroContext(context: unknown): KabiroFunctionContext {
   return kabiro;
 }
 
-export const writeMiddleware = createMiddleware({ type: "function" }).server(
+export const authMiddleware = createMiddleware({ type: "function" }).server(
   async ({ context, next }) => {
     const kabiro = requireKabiroContext(context);
-    await kabiro.beforeWrite();
+    kabiro.requireAuth();
     return next({ context: { kabiro } });
   },
 );
+
+export const writeMiddleware = createMiddleware({ type: "function" })
+  .middleware([authMiddleware])
+  .server(async ({ context, next }) => {
+    const kabiro = requireKabiroContext(context);
+    await kabiro.beforeWrite();
+    return next({ context: { kabiro } });
+  });

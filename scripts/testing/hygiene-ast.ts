@@ -564,7 +564,7 @@ export const findSolidPropsDestructuringViolations = astNodeRule(
 
 export const findServerFunctionValidatorViolations = astRule(
   (_, s) => s.includes("createServerFn"),
-  ({ syntax, push }) => {
+  ({ file, syntax, push }) => {
     const factories = new Set([
       "createServerFn",
       ...collectImports(syntax, "@tanstack/solid-start", (n) => n === "createServerFn").named,
@@ -572,7 +572,7 @@ export const findServerFunctionValidatorViolations = astRule(
     for (const d of topLevelDecls(syntax, true)) {
       if (!d.initializer) continue;
       let cur = unwrap(d.initializer);
-      let [isServerFn, hasVal] = [false, false];
+      let [isServerFn, hasVal, hasAuth] = [false, false, false];
       const vArgs: ts.Expression[] = [];
       while (ts.isCallExpression(cur)) {
         if (isId(cur.expression) && factories.has(cur.expression.text)) {
@@ -580,6 +580,17 @@ export const findServerFunctionValidatorViolations = astRule(
           break;
         }
         if (!isProp(cur.expression)) break;
+        if (cur.expression.name.text === "middleware") {
+          const mArg = cur.arguments[0] ? unwrap(cur.arguments[0]) : undefined;
+          if (
+            mArg &&
+            ts.isArrayLiteralExpression(mArg) &&
+            mArg.elements.some(
+              (el) => isId(unwrap(el), "authMiddleware") || isId(unwrap(el), "writeMiddleware"),
+            )
+          )
+            hasAuth = true;
+        }
         if (
           cur.expression.name.text === "validator" ||
           cur.expression.name.text === "inputValidator"
@@ -589,7 +600,37 @@ export const findServerFunctionValidatorViolations = astRule(
         }
         cur = unwrap(cur.expression.expression);
       }
-      if (!isServerFn) continue;
+      if (!isServerFn || !ts.isCallExpression(cur)) continue;
+      if (
+        file.startsWith("apps/kabiro/src/platform/server-functions/") &&
+        d.name.text !== "getBootstrap" &&
+        !hasAuth
+      )
+        push(
+          `exported server function ${d.name.text} must attach authMiddleware or writeMiddleware (only getBootstrap is public)`,
+          d,
+        );
+      const arg0 = cur.arguments[0] ? unwrap(cur.arguments[0]) : undefined;
+      if (arg0 && ts.isObjectLiteralExpression(arg0)) {
+        for (const p of arg0.properties) {
+          if (ts.isPropertyAssignment(p) && isId(p.name, "strict")) {
+            const val = unwrap(p.initializer);
+            const disables =
+              val.kind === ts.SyntaxKind.FalseKeyword ||
+              (ts.isObjectLiteralExpression(val) &&
+                val.properties.some(
+                  (sp) =>
+                    ts.isPropertyAssignment(sp) &&
+                    unwrap(sp.initializer).kind === ts.SyntaxKind.FalseKeyword,
+                ));
+            if (disables)
+              push(
+                `exported server function ${d.name.text} must not disable strict serialization checks (use JsonObject/JsonValue instead of unknown)`,
+                p,
+              );
+          }
+        }
+      }
       if (!hasVal) {
         push(
           `exported server function ${d.name.text} must declare .validator(...) to validate boundary input`,

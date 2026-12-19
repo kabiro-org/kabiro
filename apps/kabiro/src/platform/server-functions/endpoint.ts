@@ -1,23 +1,25 @@
-import { CommandError } from "../../shared/command-error";
+import { markSafeError } from "@solidjs/web";
+import { APIRequestError } from "../../shared/api-client";
+import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import { logFailure } from "../server/failure-log";
 import { classifyCommandFailure, json } from "../server/http";
 import type { KabiroFunctionContext, KabiroServices } from "./context";
-import type { ServerResult } from "./result";
 
-async function run<T>(execute: () => Promise<T>): Promise<ServerResult<T>> {
-  try {
-    return { ok: true, value: await execute() };
-  } catch (cause) {
-    const classified = classifyCommandFailure(cause);
-    if (classified) return { ok: false, status: classified.status, message: classified.message };
-    logFailure("Kabiro server function failed", cause, { component: "server-functions" });
-    return {
-      ok: false,
-      status: 500,
-      message:
-        "Kabiro could not finish that action. Reload to see whether it was saved, then try again.",
-    };
+export function toSafeServerError(cause: unknown): APIRequestError {
+  if (cause instanceof APIRequestError) return markSafeError(cause);
+  const classified = classifyCommandFailure(cause);
+  if (classified) {
+    return markSafeError(
+      new APIRequestError(classified.status, plainErrorMessage(classified.message)),
+    );
   }
+  logFailure("Kabiro server function failed", cause, { component: "server-functions" });
+  return markSafeError(
+    new APIRequestError(
+      500,
+      "Kabiro could not finish that action. Reload to see whether it was saved, then try again.",
+    ),
+  );
 }
 
 type FunctionHandler = (
@@ -50,24 +52,27 @@ export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDep
     return {
       ...dependencies.services,
       get actorID() {
-        if (!session) throw new CommandError("forbidden", "Authentication required");
+        if (!session) throw new CommandError("unauthenticated", "Authentication required");
         return session.user.id;
       },
       get sessionID() {
-        if (!session?.session) throw new CommandError("forbidden", "Authentication required");
+        if (!session?.session) throw new CommandError("unauthenticated", "Authentication required");
         return session.session.id;
       },
       ...(session?.systemManager !== undefined ? { systemManager: session.systemManager } : {}),
       readBootstrap: (route) => dependencies.services.bootstrap.get(session, route),
       signal: request.signal,
+      requireAuth() {
+        if (!session) throw new CommandError("unauthenticated", "Authentication required");
+      },
       async assertSession() {
         const current = await dependencies.session(request);
         if (!session || !current || current.user.id !== session.user.id)
           throw new CommandError("forbidden", "Session access ended");
       },
-      run,
+      toSafeError: toSafeServerError,
       async beforeWrite() {
-        if (!session) throw new CommandError("forbidden", "Authentication required");
+        if (!session) throw new CommandError("unauthenticated", "Authentication required");
         if (await dependencies.maintenance())
           throw new CommandError(
             "unavailable",
@@ -81,7 +86,6 @@ export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDep
 export function createServerFunctionEndpoint(
   dependencies: KabiroContextBuilderDependencies & {
     origin: string;
-    publicFunctionIDs?: ReadonlySet<string>;
     functionIDs?: ReadonlySet<string>;
     handle: FunctionHandler;
   },
@@ -97,15 +101,12 @@ export function createServerFunctionEndpoint(
       return json({ error: "Kabiro command origin is invalid" }, 403, NO_STORE);
     const target = new URL(request.url);
     const id = target.pathname.split("/").at(-1) ?? "";
-    const publicRead =
-      target.pathname === `/_server/data/${id}` && Boolean(dependencies.publicFunctionIDs?.has(id));
-    const session = await dependencies.session(request);
-    if (!session && !publicRead) return json({ error: "Authentication required" }, 401, NO_STORE);
     if (dependencies.functionIDs && !dependencies.functionIDs.has(id))
       return json({ error: "Kabiro was updated. Reload before continuing." }, 404, {
         ...NO_STORE,
         "x-server-function-unknown": "true",
       });
+    const session = await dependencies.session(request);
     const kabiro = await buildKabiroContext(request, { session });
     const canonicalRequest = new Request(
       new URL(`${target.pathname}${target.search}`, dependencies.origin),

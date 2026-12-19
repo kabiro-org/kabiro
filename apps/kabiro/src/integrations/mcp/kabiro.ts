@@ -7,6 +7,7 @@ import { createPlanningTicketIn } from "#db/ticket-authoring";
 import type { AgentTurnRecord } from "#domain/agent-execution";
 import { projectReadInput, projectSearchInput } from "#domain/conversation";
 import { versionSuggestions } from "#domain/project";
+import type { JsonValue } from "#domain/schema-primitives";
 import { appendConversationEntry, ensureConversationIn } from "../../agents/conversations/api";
 import type {
   projectReadInput as orchestratorReadInput,
@@ -105,7 +106,12 @@ const appendActionNotice = (
     mode: "plan",
     body: entry.body,
     payload: {
-      kabiroAction: { kind: entry.kind, turnId: turn.id, key: entry.key, result: entry.result },
+      kabiroAction: {
+        kind: entry.kind,
+        turnId: turn.id,
+        key: entry.key,
+        result: entry.result as JsonValue,
+      },
     },
     citations: entry.citations,
     inReplyToEntryId: null,

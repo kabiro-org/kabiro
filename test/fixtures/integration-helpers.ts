@@ -10,7 +10,6 @@ import type {
   createReadInvalidationHub,
   ReadInvalidationEvent,
 } from "../../apps/kabiro/src/platform/server/invalidation-hub";
-import type { ServerResult } from "../../apps/kabiro/src/platform/server-functions/result";
 import type { kabiroProcess } from "./kabiro-process";
 import type { createCompiledCaller } from "./server-functions";
 import { fixtureValue } from "./value";
@@ -745,15 +744,14 @@ export async function createNativeServerCaller(
   defaultActor?: string,
   resultLabel = "Server function result",
 ) {
-  const [{ createCompiledCaller: makeCaller }, { serverCall }] = await Promise.all([
-    import("./server-functions"),
-    import("../../apps/kabiro/src/platform/server-functions/result"),
-  ]);
+  const { createCompiledCaller: makeCaller, serverCall: unwrap } = await import(
+    "./server-functions"
+  );
   const invoke = await makeCaller(options);
   return async (name: string, args: unknown[], actor = defaultActor) => {
     const hdr = actor !== undefined ? { "x-owned-actor": actor } : undefined;
-    const res = fixtureValue(await invoke<ServerResult<unknown>>(name, args, hdr), resultLabel);
-    return serverCall(Promise.resolve(res));
+    const res = fixtureValue(await invoke<unknown>(name, args, hdr), resultLabel);
+    return unwrap(Promise.resolve(res));
   };
 }
 
