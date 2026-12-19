@@ -644,7 +644,7 @@ describe("internal and health protocols", () => {
     expect((await protocol(req())).status).toBe(404);
     expect(transactions).toBe(1);
     expect(grants).toHaveLength(1);
-    expect(grants[0]?.text).toContain("provision_intent");
+    expect(grants[0]?.text).toContain("a.spec IS NOT NULL");
     expect(grants[0]?.text).toMatch(/kabiro"?\."?runtime_attempt/);
     expect(grants[0]?.text).toMatch(/kabiro"?\."?project/);
     expect(grants[0]?.parameters).toContain(attemptID);

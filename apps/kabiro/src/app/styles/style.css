@@ -338,7 +338,6 @@
       outline-offset: -2px;
     }
   }
-  .agents-workspace,
   .runtime-workspace,
   .inbox-workspace {
     grid-column: 1 / -1;

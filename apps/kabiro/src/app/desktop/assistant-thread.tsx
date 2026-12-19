@@ -23,7 +23,6 @@ import {
 } from "../../platform/server-functions/coding";
 import { type TranslationKey, t } from "../i18n/client";
 import { Icon } from "../ui/icon";
-import type { PersonalCodingController } from "./personal-coding-state";
 import {
   buildPersonalThreadItems,
   nextReviewTicketID,
@@ -49,6 +48,7 @@ import {
   useDesktopWorkspace,
 } from "./desktop-space-state";
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
+import type { PersonalCodingController } from "./personal-coding-state";
 import { writeDockDragPayload } from "./top-dock";
 
 const TICKET_REF_RE = /\bTCK-([A-Z0-9]{4,10})\b/gi;

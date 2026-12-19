@@ -65,7 +65,7 @@ describe("i18n runtime", () => {
     expect(t("common.cancel")).toBe("Abbrechen");
     expect(t("voice.transcribing")).toBe("Transkribiert…");
     expect(formatNumber(1234.5)).toBe("1.234,5");
-    expect(translateErrorCode("voice.stream_busy")).toBe(t("voice.errStreamBusy"));
+    expect(translateErrorCode("voice.queue_full")).toBe(t("voice.errQueueFull"));
     expect(formatPlural(1, { one: "common.close", other: "common.projects" })).toBe("Schließen");
     expect(formatPlural(2, { one: "common.close", other: "common.projects" })).toBe("Projekte");
 

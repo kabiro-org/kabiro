@@ -300,23 +300,15 @@ describe("chat conversation contexts", () => {
     });
   }, 30_000);
 
-  test("conversation_space isolates project, system, and agents studio conversations per user", async () => {
+  test("conversation_space isolates project and system conversations per user", async () => {
     await withOwned(async (owned) => {
-      const ensure = (space: "project" | "system" | "agents") =>
+      const ensure = (space: "project" | "system") =>
         owned.database.db.transaction((tx) =>
           ensureConversationIn(tx, owned.projectID, undefined, owned.userID, space),
         );
-      const [projectConv, systemConv, agentsConv] = await Promise.all([
-        ensure("project"),
-        ensure("system"),
-        ensure("agents"),
-      ]);
-      expect(new Set([projectConv.id, systemConv.id, agentsConv.id]).size).toBe(3);
-      expect([projectConv.space, systemConv.space, agentsConv.space]).toEqual([
-        "project",
-        "system",
-        "agents",
-      ]);
+      const [projectConv, systemConv] = await Promise.all([ensure("project"), ensure("system")]);
+      expect(new Set([projectConv.id, systemConv.id]).size).toBe(2);
+      expect([projectConv.space, systemConv.space]).toEqual(["project", "system"]);
 
       await owned.database.db.transaction(async (tx) => {
         await appendConversationEntry(
@@ -340,7 +332,7 @@ describe("chat conversation contexts", () => {
         );
       });
       const controller = createProjectAgentController(owned.database);
-      const getSpace = (space: "project" | "system" | "agents") =>
+      const getSpace = (space: "project" | "system") =>
         controller.get(owned.projectID, undefined, owned.userID, undefined, space);
       expect((await getSpace("project"))?.entries.map((e) => e.body)).toEqual([
         "Main project message",
@@ -351,7 +343,6 @@ describe("chat conversation contexts", () => {
         studio: "system",
         label: "orders-api",
       });
-      expect((await getSpace("agents"))?.entries).toEqual([]);
     });
   }, 30_000);
 });

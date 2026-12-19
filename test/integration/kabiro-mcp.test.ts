@@ -9,11 +9,11 @@ import { z } from "zod";
 import { kabiroMCPResource } from "#auth/mcp-registration";
 import { emergencyAdministratorID } from "#auth/policy";
 import { createKabiroAuth } from "#auth/server";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { workspaceSSHUsername } from "#domain/workspace";
 import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
-import type { AgentTurnRecord } from "#domain/agent-execution";
 import {
   projectResearchTools,
   readResearch,
@@ -21,7 +21,7 @@ import {
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
 import { normalizeMCPTools } from "../../apps/kabiro/src/integrations/mcp/controller-library";
@@ -728,7 +728,7 @@ test(
                         generation: 1,
                         agentSessionID: f.sessionID,
                         ownerID: f.userID,
-                        state: "intended" as const,
+                        state: "active" as const,
                       },
                     }
                   : null,

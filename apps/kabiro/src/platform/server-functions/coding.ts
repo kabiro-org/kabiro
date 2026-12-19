@@ -52,6 +52,10 @@ export const getDelivery = createServerFn({ method: "POST" })
   .validator(idArg)
   .handler(withActor((kabiro, actor, args) => kabiro.delivery.view(actor, ...args)));
 
+export const getChangeDiff = createServerFn({ method: "POST" })
+  .validator(idArg)
+  .handler(withActor((kabiro, actor, args) => kabiro.delivery.diff(actor, ...args)));
+
 export const approveDelivery = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idArg)

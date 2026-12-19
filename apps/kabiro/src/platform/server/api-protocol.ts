@@ -31,7 +31,6 @@ type ApiServices = Pick<
 > & {
   helmRelease?: KabiroApplication["helmRelease"];
   voiceRoutes?: KabiroApplication["voiceRoutes"];
-  projectAgentRoutes?: KabiroApplication["projectAgentRoutes"];
   readInvalidationRoutes?: KabiroApplication["readInvalidationRoutes"];
 };
 
@@ -135,7 +134,6 @@ async function dispatchAuthenticated(
   > = [
     ["/api/workspaces/", services.sourceProtocol],
     ["/api/changes/", services.reviewMediaRoutes],
-    ["/api/project-agents/", services.projectAgentRoutes],
     ["/api/voice/", services.voiceRoutes],
     ["/api/admin/forge/", services.forgeIdentityRoutes],
   ];

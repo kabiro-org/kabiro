@@ -56,7 +56,7 @@ export function registerWorkspaceControlTools(
   const db = () => database.db;
   const latestAttempt = (workspaceID: string) =>
     db()
-      .select({ id: runtimeAttempt.id, meta: runtimeAttempt.meta })
+      .select({ id: runtimeAttempt.id })
       .from(runtimeAttempt)
       .where(eq(runtimeAttempt.workspaceId, workspaceID))
       .orderBy(desc(runtimeAttempt.generation))

@@ -16,7 +16,6 @@ export const READ_INVALIDATION_SCOPES = [
   "review",
   "inbox",
   "knowledge",
-  "agents",
   "system",
   "releases",
   "inputs",
@@ -226,7 +225,7 @@ export async function notifyRuntimeAttemptById(
   );
 }
 
-const MEMBERSHIP_SCOPES = ["inbox", "agents", "system", "releases", "inputs", "sources"] as const;
+const MEMBERSHIP_SCOPES = ["inbox", "system", "releases", "inputs", "sources"] as const;
 
 export function membershipInvalidationEvents(
   projectId: string,

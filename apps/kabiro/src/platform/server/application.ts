@@ -1,6 +1,6 @@
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { createDatabase } from "#db/client";
-import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-workspaces";
+import { configuredSubstrateInstallation } from "../../coding/runtime/substrate-config";
 import { readServerConfig } from "./config";
 import { createReadInvalidationHub } from "./invalidation-hub";
 import { createWiringRefs, wirePlatform, wireRuntime } from "./wiring-runtime";

@@ -4,7 +4,6 @@ export type KabiroLocation =
   | { view: "home" }
   | { view: "project"; projectID: string }
   | { view: "ticket"; projectID: string; ticketID: string }
-  | { view: "agents"; projectID: string }
   | { view: "system"; projectID: string }
   | { view: "knowledge"; projectID: string; pageID?: string }
   | { view: "inbox" }
@@ -37,7 +36,6 @@ export function kabiroLocationKey(loc: KabiroLocation): string {
     case "unavailable":
       return loc.view;
     case "project":
-    case "agents":
     case "system":
       return `${loc.view}:${loc.projectID}`;
     case "settings":
@@ -57,7 +55,6 @@ export function sameKabiroLocation(a: KabiroLocation, b: KabiroLocation): boolea
     case "unavailable":
       return true;
     case "project":
-    case "agents":
     case "system":
       return a.projectID === (b as typeof a).projectID;
     case "settings":
@@ -74,7 +71,7 @@ export function sameKabiroLocation(a: KabiroLocation, b: KabiroLocation): boolea
 }
 
 function resolveProjectLocation(
-  view: "project" | "agents" | "system" | "ticket" | "knowledge" | "settings",
+  view: "project" | "system" | "ticket" | "knowledge" | "settings",
   params: Record<string, unknown>,
 ): KabiroLocation {
   if (view === "settings" && !("projectId" in params)) return { view: "settings" };
@@ -124,11 +121,6 @@ export function kabiroRouteTarget(destination: KabiroDestination) {
       return {
         to: "/projects/$projectId/tickets/$ticketId" as const,
         params: { projectId: destination.projectID, ticketId: destination.ticketID },
-      };
-    case "agents":
-      return {
-        to: "/projects/$projectId/agents" as const,
-        params: { projectId: destination.projectID },
       };
     case "system":
       return {

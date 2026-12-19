@@ -80,7 +80,7 @@ export function createInternalProtocol(services: InternalServices) {
         const [, id, cap] = m as [string, string, string];
         if (!validRuntimeSourceCapability(id, cap)) return notFound();
         const repoUrl = await database.db
-          .transaction((tx) => authorizeRuntimeSourceIn(database, tx, id))
+          .transaction((tx) => authorizeRuntimeSourceIn(tx, id))
           .catch(() => null);
         return repoUrl
           ? serveRuntimeRepository(

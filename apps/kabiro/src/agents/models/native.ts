@@ -22,13 +22,6 @@ const openaiResponsesOptions = new Map<string, { store: false; reasoningEffort?:
   ["gpt-6.1-sol-2026-09-29", { store: false }],
 ]);
 
-const LEGACY_OR_DATED_MODEL_RE =
-  /^(?:gpt-3\.5|gpt-4$|gpt-4-turbo|o1(?:-|$))|-\d{4}-\d{2}-\d{2}$|-202\d{5}$/;
-
-export function isModernCatalogueModel(id: string): boolean {
-  return !LEGACY_OR_DATED_MODEL_RE.test(id);
-}
-
 const PROVIDER_CATALOGUE: ReadonlyArray<{
   provider: ModelProvider;
   label: string;

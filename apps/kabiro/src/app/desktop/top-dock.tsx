@@ -25,7 +25,7 @@ import {
 import type { KabiroDesktopProps } from "./kabiro-workspace-state";
 
 export type DockDragPayload =
-  | { kind: "orchestrator" | "agents" | "system" | "wiki" | "ide" | "preview" }
+  | { kind: "orchestrator" | "system" | "wiki" | "ide" | "preview" }
   | { kind: "ticket"; ticketID: string }
   | { kind: "draft"; tabID: string }
   | { kind: "pane"; slot: SplitPaneSlot };
@@ -84,22 +84,24 @@ function userAvatarUrl(user: KabiroDesktopProps["session"]["user"]): string | un
 }
 
 const DockControlledPopover = (props: {
-  desktop: DesktopContext;
   menu: "project-menu" | "profile-menu";
   children: JSX.Element;
-}) => (
-  <Popover
-    open={props.desktop.core.windowState.activeMenu() === props.menu}
-    onOpenChange={(next) => {
-      const ws = props.desktop.core.windowState;
-      if (next) {
-        if (ws.activeMenu() !== props.menu) ws.toggleMenu(props.menu);
-      } else if (ws.activeMenu() === props.menu) ws.closeMenus();
-    }}
-  >
-    {props.children}
-  </Popover>
-);
+}) => {
+  const desktop = useDesktopWorkspace();
+  return (
+    <Popover
+      open={desktop.core.windowState.activeMenu() === props.menu}
+      onOpenChange={(next) => {
+        const ws = desktop.core.windowState;
+        if (next) {
+          if (ws.activeMenu() !== props.menu) ws.toggleMenu(props.menu);
+        } else if (ws.activeMenu() === props.menu) ws.closeMenus();
+      }}
+    >
+      {props.children}
+    </Popover>
+  );
+};
 
 const DockAccountLink = (props: {
   icon: IconName;
@@ -108,7 +110,7 @@ const DockAccountLink = (props: {
   badge?: number;
   onClick: () => void;
 }) => (
-  <button type="button" class={ACCOUNT_ITEM_CLASS} onClick={props.onClick}>
+  <button type="button" class={ACCOUNT_ITEM_CLASS} onClick={() => props.onClick()}>
     <Icon name={props.icon} />
     <span class="dock-account-label flex-1">{props.label}</span>
     <Show
@@ -124,18 +126,19 @@ const DockAccountLink = (props: {
   </button>
 );
 
-function DockProjectMenu(props: { desktop: DesktopContext }) {
+function DockProjectMenu() {
   let projectSearchInput: HTMLInputElement | undefined;
-  const { bootstrap, derived } = props.desktop;
-  const { windowState, signals, board, planning, projectSetup, setError } = props.desktop.core;
-  const { workspaceActions } = props.desktop.controllers;
+  const desktop = useDesktopWorkspace();
+  const { bootstrap, derived } = desktop;
+  const { windowState, signals, board, planning, projectSetup, setError } = desktop.core;
+  const { workspaceActions } = desktop.controllers;
   const otherWaiting = () => derived.otherProjectsNeedsYouItems().length;
   const waitingFor = (id: string) =>
     derived.allNeedsYouItems().filter((i) => i.projectId === id).length;
 
   return (
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
-      <DockControlledPopover desktop={props.desktop} menu="project-menu">
+      <DockControlledPopover menu="project-menu">
         <PopoverTrigger
           class="dock-project-trigger group inline-flex h-9 min-h-0 max-w-[min(210px,100%)] items-center gap-1.5 rounded-pill border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-sm font-semibold text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] max-[1024px]:max-w-[164px] max-[820px]:max-w-[136px] max-[640px]:h-8 max-[640px]:max-w-[min(104px,28vw)] max-[640px]:gap-1 max-[640px]:px-2 max-[640px]:text-xs [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-muted [&_svg]:transition-transform [&_svg]:duration-150 [&_svg]:ease-spring aria-expanded:[&_svg]:rotate-180"
           aria-label={t("desktop.openProjectMenu", {
@@ -265,8 +268,8 @@ function DockProjectMenu(props: { desktop: DesktopContext }) {
   );
 }
 
-function DockWallpaperSection(props: { desktop: DesktopContext }) {
-  const { windowState, signals, board, permissions } = props.desktop.core;
+function DockWallpaperSection() {
+  const { windowState, signals, board, permissions } = useDesktopWorkspace().core;
   const [hovered, setHovered] = createSignal<DesktopBackgroundKey>();
   const activeBg = () => {
     const key = hovered() ?? windowState.desktopBackgroundKey() ?? desktopBackgrounds[0]?.key;
@@ -358,13 +361,11 @@ function DockWallpaperSection(props: { desktop: DesktopContext }) {
   );
 }
 
-function DockProfileMenu(props: {
-  desktop: DesktopContext;
-  onOpenShortcuts?: (() => void) | undefined;
-}) {
-  const { bootstrap, userProfile, derived } = props.desktop;
-  const { windowState, setError } = props.desktop.core;
-  const { workspaceActions } = props.desktop.controllers;
+function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) {
+  const desktop = useDesktopWorkspace();
+  const { bootstrap, userProfile, derived } = desktop;
+  const { windowState, setError } = desktop.core;
+  const { workspaceActions } = desktop.controllers;
   const [signingOut, setSigningOut] = createSignal(false);
   const mcpCopy = createClipboardFeedback(() => "dock-mcp-url");
   const currentUser = () => userProfile() ?? bootstrap.session.user;
@@ -395,7 +396,7 @@ function DockProfileMenu(props: {
 
   return (
     <div class="dock-profile-control relative inline-flex items-center">
-      <DockControlledPopover desktop={props.desktop} menu="profile-menu">
+      <DockControlledPopover menu="profile-menu">
         <PopoverTrigger
           class="dock-avatar-trigger relative inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-sm font-medium text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]"
           aria-label={
@@ -525,7 +526,7 @@ function DockProfileMenu(props: {
               </For>
             </ToggleGroup>
           </div>
-          <DockWallpaperSection desktop={props.desktop} />
+          <DockWallpaperSection />
           <button
             type="button"
             class="dock-signout-button min-h-[34px] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1.5 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"
@@ -586,11 +587,11 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
       <span
         class="dock-divider relative z-10 mx-1 h-5 w-px flex-none bg-line-default"
         aria-hidden="true"
-        onPointerEnter={props.onPointerEnter}
+        onPointerEnter={() => props.onPointerEnter()}
       />
       <div
         class="dock-ticket-pills relative z-10 inline-flex flex-none items-center gap-1"
-        onPointerEnter={props.onPointerEnter}
+        onPointerEnter={() => props.onPointerEnter()}
       >
         <For each={visible()} keyed={(p) => p.id}>
           {(pill) => {
@@ -808,8 +809,8 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
         </div>
       </nav>
       <div class="top-dock-right relative flex min-w-0 items-center justify-self-end gap-1.5 max-[640px]:gap-1">
-        <DockProjectMenu desktop={desktop} />
-        <DockProfileMenu desktop={desktop} onOpenShortcuts={props.onOpenShortcuts} />
+        <DockProjectMenu />
+        <DockProfileMenu onOpenShortcuts={props.onOpenShortcuts} />
       </div>
     </header>
   );

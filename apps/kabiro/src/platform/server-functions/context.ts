@@ -5,7 +5,6 @@ import type { createLearningService } from "../../agents/learning/service";
 import type { createModelService } from "../../agents/models/api";
 import type { createConversationService } from "../../agents/orchestrator/service";
 import type { createSkillController } from "../../agents/skills/api";
-import type { createProjectAgentsController } from "../../agents/studio/controller";
 import type { Bootstrap, BootstrapRouteContext } from "../../app/bootstrap/contracts";
 import type { createBootstrapService } from "../../app/bootstrap/service";
 import type { createTicketService } from "../../coding/change/service";
@@ -73,7 +72,6 @@ export type KabiroServices = {
   runtime: ReturnType<typeof createRuntimeService>;
   agent: ReturnType<typeof createAgentService>;
   conversations: ReturnType<typeof createConversationService>;
-  projectAgents: ReturnType<typeof createProjectAgentsController>;
   systemTopology: ReturnType<typeof createSystemTopologyController>;
   sshKeys?: ReturnType<typeof createUserSSHKeys>;
   sshGateway?: ReturnType<typeof createWorkspaceSSHGateway>;

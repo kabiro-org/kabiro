@@ -11,11 +11,6 @@ import {
 } from "#db/schema";
 import { implementationInput } from "#domain/change";
 import { publishRelease } from "#domain/project";
-import {
-  studioAgentSlugInput,
-  studioSaveInstructionsInput,
-  studioScaffoldAgentInput,
-} from "#domain/project-agents";
 import { createPlanningService } from "../../planning/board/service";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -180,7 +175,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
 
   tool(
     "projects",
-    "List accessible Kabiro Projects or get a 1-call Project overview (Tickets, Wiki index, Workspaces, Agents, Releases, open Incidents) without starting compute or inference.",
+    "List accessible Kabiro Projects or get a 1-call Project overview (Tickets, Wiki index, Workspaces, Releases, open Incidents) without starting compute or inference.",
     z.strictObject({
       action: z.enum(["list", "overview"]).default("list"),
       projectID: z.uuid().optional(),
@@ -191,51 +186,34 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         return { projects: (await planning.listProjects(call.userID)).projects };
       const projectID = requireArg(input.projectID, "projectID is required for overview");
       const authority = await requireMember(call.userID, projectID);
-      const [listed, tickets, wikiPages, workspaces, studioSnap, relView, openIncidents] =
-        await Promise.all([
-          planning.listProjects(call.userID),
-          listProjectTickets(call.userID, projectID, 20),
-          listWikiOutline(call.userID, projectID, 30),
-          authority.develop
-            ? db()
-                .select({
-                  workspaceID: developmentWorkspace.id,
-                  kind: developmentWorkspace.kind,
-                  changeID: developmentWorkspace.changeId,
-                })
-                .from(developmentWorkspace)
-                .where(
-                  and(
-                    eq(developmentWorkspace.projectId, projectID),
-                    or(
-                      ne(developmentWorkspace.kind, "personal"),
-                      eq(developmentWorkspace.ownerUserId, call.userID),
-                    ),
+      const [listed, tickets, wikiPages, workspaces, relView, openIncidents] = await Promise.all([
+        planning.listProjects(call.userID),
+        listProjectTickets(call.userID, projectID, 20),
+        listWikiOutline(call.userID, projectID, 30),
+        authority.develop
+          ? db()
+              .select({
+                workspaceID: developmentWorkspace.id,
+                kind: developmentWorkspace.kind,
+                changeID: developmentWorkspace.changeId,
+              })
+              .from(developmentWorkspace)
+              .where(
+                and(
+                  eq(developmentWorkspace.projectId, projectID),
+                  or(
+                    ne(developmentWorkspace.kind, "personal"),
+                    eq(developmentWorkspace.ownerUserId, call.userID),
                   ),
-                )
-                .limit(20)
-            : [],
-          services.studio
-            ?.snapshot(call.userID, projectID, { includeRepo: false, includeRuns: true })
-            .catch(() => null),
-          services.releases?.view(call.userID, projectID).catch(() => null),
-          listIncidents(call.userID, projectID, 10),
-        ]);
+                ),
+              )
+              .limit(20)
+          : [],
+        services.releases?.view(call.userID, projectID).catch(() => null),
+        listIncidents(call.userID, projectID, 10),
+      ]);
       const proj = listed.projects.find((p) => p.id === projectID);
       if (!proj) throw new CommandError("not-found", "Project not found");
-      const seenAgents = new Map<string, { slug: string; name: string; modelId: string | null }>();
-      for (const run of studioSnap?.runs ?? []) {
-        if (run.kind === "workflow" || seenAgents.has(run.agentSlug)) continue;
-        seenAgents.set(run.agentSlug, {
-          slug: run.agentSlug,
-          name:
-            run.kind === "eval"
-              ? run.entityName.split(" · ")[0]?.trim() || run.agentSlug
-              : run.entityName,
-          modelId: run.modelId,
-        });
-        if (seenAgents.size >= 20) break;
-      }
       return {
         project: {
           id: proj.id,
@@ -253,7 +231,6 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         })),
         wikiPages: wikiPages.map((r) => ({ pageID: r.id, slug: r.slug, title: r.title })),
         workspaces,
-        agents: [...seenAgents.values()],
         releases: (relView?.releases ?? []).slice(0, 5).map((r) => ({
           id: r.id,
           version: r.version,
@@ -445,40 +422,6 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
   );
 
   tool(
-    "agents",
-    "Inspect or manage Project Agents Studio (list repo agents/workflows/runs/evals, scaffold a new agent, update instructions, or run evals).",
-    z.strictObject({
-      action: z.enum(["list", "scaffoldAgent", "saveInstructions", "runEvals"]),
-      projectID: z.uuid(),
-      agentSlug: studioAgentSlugInput.optional(),
-      scaffold: studioScaffoldAgentInput.optional(),
-      instructions: studioSaveInstructionsInput.optional(),
-      evalKey: z.string().trim().max(120).optional(),
-    }),
-    { readOnlyHint: false },
-    async (input, call) => {
-      const studio = requireService(services.studio, "Agents Studio");
-      if (input.action === "list") return studio.snapshot(call.userID, input.projectID);
-      call.requireWorkScope();
-      if (input.action === "scaffoldAgent")
-        return studio.scaffoldAgent(
-          call.userID,
-          input.projectID,
-          requireArg(input.scaffold, "scaffold payload is required"),
-        );
-      const slug = requireArg(input.agentSlug, `agentSlug is required for ${input.action}`);
-      return input.action === "saveInstructions"
-        ? studio.saveInstructions(
-            call.userID,
-            input.projectID,
-            slug,
-            requireArg(input.instructions, "instructions payload is required").instructions,
-          )
-        : studio.runEvals(call.userID, input.projectID, slug, input.evalKey);
-    },
-  );
-
-  tool(
     "system",
     "Inspect live System Studio topology (services, OTLP edges, releases, targets) or open production incidents.",
     z.strictObject({
@@ -596,7 +539,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
 
   tool(
     "setup",
-    "Adopt an existing repository onto Kabiro Factory: scan repository paths for runtimes/CI/IaC/Agents/env, validate .kabiro/* & verification files against live schemas, or inspect Project setup readiness.",
+    "Adopt an existing repository onto Kabiro Factory: scan repository paths for runtimes/CI/IaC/env, validate .kabiro/* & verification files against live schemas, or inspect Project setup readiness.",
     z.strictObject({
       action: z.enum(["scan", "validate", "readiness"]),
       projectID: z.uuid().optional(),

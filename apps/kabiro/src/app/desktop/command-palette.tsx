@@ -43,7 +43,7 @@ export type CommandPaletteEntry = {
   run: () => void;
 };
 export interface CommandPaletteProps {
-  open: () => boolean;
+  open: boolean;
   onClose: () => void;
   onOpenLocalConnect?: (() => void) | undefined;
   onCopyAgentPrompt?: (() => void) | undefined;
@@ -282,15 +282,15 @@ function buildPaletteEntries(
 
 export function CommandPalette(props: CommandPaletteProps) {
   const desktop = useDesktopWorkspace();
-  const [query, setQuery] = createSignal<string>((prev) => (props.open() ? "" : (prev ?? "")));
+  const [query, setQuery] = createSignal<string>((prev) => (props.open ? "" : (prev ?? "")));
   const quickJumpShortcut = () => formatShortcut("mod+k");
   const assistantShortcut = () => formatShortcut("mod+j");
   const allEntries = createMemo(() =>
-    props.open() ? buildPaletteEntries(props, desktop, assistantShortcut()) : [],
+    props.open ? buildPaletteEntries(props, desktop, assistantShortcut()) : [],
   );
 
   const filtered = createMemo(() => {
-    if (!props.open()) return [];
+    if (!props.open) return [];
     const terms = query().trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const entries = allEntries();
     if (!terms.length)
@@ -317,7 +317,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const entryById = createMemo(() => new Map(filtered().map((e) => [e.id, e])));
 
   return (
-    <Dialog open={props.open()} onOpenChange={(next) => !next && props.onClose()}>
+    <Dialog open={props.open} onOpenChange={(next) => !next && props.onClose()}>
       <DialogBackdrop class="bg-[color-mix(in_srgb,var(--color-ink)_22%,transparent)] [backdrop-filter:blur(2px)]" />
       <DialogContent
         class="command-palette mx-auto mt-[var(--palette-top-offset)] mb-auto max-h-[min(520px,calc(100dvh-120px))] w-[min(560px,calc(100vw-24px))] overflow-hidden p-0"

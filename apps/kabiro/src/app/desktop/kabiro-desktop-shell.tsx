@@ -354,7 +354,7 @@ export function KabiroDesktopShell(props: {
           <Show when={commandPaletteOpen()}>
             <Loading fallback={null}>
               <CommandPalette
-                open={commandPaletteOpen}
+                open={commandPaletteOpen()}
                 onClose={() => setCommandPaletteOpen(false)}
                 onOpenLocalConnect={handleOpenLocalConnect}
                 onCopyAgentPrompt={handleCopyAgentPrompt}
@@ -385,6 +385,11 @@ export function KabiroDesktopShell(props: {
                     onProject={(projectID) => {
                       closeSetup();
                       workspaceActions.selectProject(projectID);
+                    }}
+                    onOpenSystem={(projectID) => {
+                      closeSetup();
+                      workspaceActions.selectProject(projectID);
+                      derived.openSystemSpace();
                     }}
                   />
                 </SettingsDialog>

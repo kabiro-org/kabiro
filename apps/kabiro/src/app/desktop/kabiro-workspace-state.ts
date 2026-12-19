@@ -236,7 +236,7 @@ const inboxSourceSelector = (item: InboxItem): string =>
         ? `#conversation-entry-${item.targetId}`
         : ".agent-panel";
 
-const URL_BACKED_VIEWS = new Set(["ticket", "agents", "system", "knowledge", "settings", "inbox"]);
+const URL_BACKED_VIEWS = new Set(["ticket", "system", "knowledge", "settings", "inbox"]);
 
 export function createKabiroWorkspaceControllers(
   core: DesktopCore,
@@ -300,8 +300,7 @@ export function createKabiroWorkspaceControllers(
       };
     if (pid && tab?.view === "ticket" && tab.ticketID)
       return { view: "ticket", projectID: pid, ticketID: tab.ticketID };
-    if (pid && (tab?.view === "agents" || tab?.view === "system"))
-      return { view: tab.view, projectID: pid };
+    if (pid && tab?.view === "system") return { view: "system", projectID: pid };
     if (pid && tab?.view === "knowledge") {
       const pageID = knowledge.selectedPageID();
       return { view: "knowledge", projectID: pid, ...(pageID ? { pageID } : {}) };
@@ -524,8 +523,7 @@ export function createKabiroWorkspaceControllers(
 
   const isDestinationActive = (tab: WorkspaceTab | undefined, dest: KabiroDestination): boolean => {
     if (!tab) return false;
-    if (dest.view === "agents" || dest.view === "system" || dest.view === "inbox")
-      return tab.view === dest.view;
+    if (dest.view === "system" || dest.view === "inbox") return tab.view === dest.view;
     if (dest.view === "settings")
       return tab.view === "settings" && tab.settingsProject?.id === dest.projectID;
     if (dest.view === "knowledge")
@@ -554,12 +552,12 @@ export function createKabiroWorkspaceControllers(
     const activeTab = windowState.activeWorkspaceTab();
     if (dest.view === "ticket") return applyTicketDestination(dest, current);
     if (isDestinationActive(activeTab, dest)) return;
-    if (dest.view === "agents" || dest.view === "system")
+    if (dest.view === "system")
       return workspaceActions.openWorkspaceTab(
         {
-          id: `${dest.view}:${dest.projectID}`,
-          view: dest.view,
-          label: t(dest.view === "agents" ? "desktop.agents" : "common.system"),
+          id: `system:${dest.projectID}`,
+          view: "system",
+          label: t("common.system"),
         },
         false,
       );

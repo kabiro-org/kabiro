@@ -140,7 +140,6 @@ const LOCALIZED_TAB_TITLES: Partial<Record<WorkspaceView, TranslationKey>> = {
   settings: "common.settings",
   inbox: "common.inbox",
   knowledge: "common.wiki",
-  agents: "desktop.agents",
   system: "common.system",
   trash: "common.trash",
 };

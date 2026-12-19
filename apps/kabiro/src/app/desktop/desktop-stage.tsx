@@ -31,7 +31,6 @@ const SPLIT_HYSTERESIS_PX = 32;
 const DRAG_LEAVE_GRACE_MS = 90;
 const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
   ticket: "ticket",
-  agents: "agents",
   system: "system",
   wiki: "knowledge",
   settings: "settings",
@@ -285,10 +284,6 @@ export function DesktopStage() {
         return drop("ide", true, (c, l) => spaceActions.openPersonalIDE(true, c, l));
       case "preview":
         return drop("preview", true, (c, l) => spaceActions.openLiveApp(true, c, l));
-      case "agents":
-        return drop("document", space() === "agents", (c, l) =>
-          derived.openAgentsSpace(true, c, undefined, l),
-        );
       case "system":
         return drop("document", space() === "system", (c, l) =>
           derived.openSystemSpace(true, c, undefined, l),
@@ -415,7 +410,8 @@ export function DesktopStage() {
         >
           <Show
             when={
-              windowState.workspaceView() !== "agents" && windowState.workspaceView() !== "system"
+              windowState.workspaceView() !== "system" &&
+              !(windowState.workspaceView() === "ticket" && signals.detail())
             }
           >
             <WindowHeader

@@ -225,7 +225,7 @@ describe("conversation-state and selection", () => {
         const systemView = makeConversationView({ space: "system" });
         state.publish(systemView);
         expect(state.current()?.space).toBe("system");
-        setSpace("agents");
+        setSpace("project");
         flush();
         expect(state.current()).toBeUndefined();
       },
@@ -242,7 +242,6 @@ describe("desktop-space-state and layout transitions", () => {
     [true, { id: "p:1", view: "preview", label: "Preview" }, "live-app", "preview"],
     [true, { id: "k:1", view: "knowledge", label: "Wiki" }, "wiki", "document"],
     [true, { id: "s:1", view: "system", label: "System" }, "system", "document"],
-    [true, { id: "a:1", view: "agents", label: "Agents" }, "agents", "document"],
   ] as const)("resolves space and default stage slot for %s / %o", (visible, tab, space, slot) => {
     expect(resolveDesktopSpace(visible, tab as WorkspaceTab | undefined)).toBe(space);
     expect(defaultStageSlot(space)).toBe(slot);

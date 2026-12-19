@@ -143,15 +143,12 @@ function createDesktopDerived(input: {
     return ideTab?.workspaceID ?? studio.studioWorkspaceID();
   });
 
-  const [agentsInitialTarget, setAgentsInitialTarget] = createSignal<
-    { kind: "agent" | "workflow"; id: string; nonce?: number } | undefined
-  >(undefined);
   const [systemInitialTab, setSystemInitialTab] = createSignal<
-    "topology" | "releases" | "signals" | undefined
+    { tab: "topology" | "releases" | "signals"; nonce: number } | undefined
   >(undefined);
 
   const openProjectSpace = (
-    view: "agents" | "system",
+    view: "system",
     label: string,
     beside: boolean,
     companion?: SplitPaneSlot | null,
@@ -212,24 +209,14 @@ function createDesktopDerived(input: {
       );
     },
     hasBackgroundStudioWork: () => Boolean(studio.activeStudioFocus()),
-    agentsInitialTarget,
     systemInitialTab,
-    openAgentsSpace(
-      beside = false,
-      companion?: SplitPaneSlot | null,
-      target?: { kind: "agent" | "workflow"; id: string },
-      leftSlot?: SplitPaneSlot,
-    ) {
-      if (target) setAgentsInitialTarget({ ...target, nonce: Date.now() });
-      openProjectSpace("agents", t("desktop.agents"), beside, companion, leftSlot);
-    },
     openSystemSpace(
       beside = false,
       companion?: SplitPaneSlot | null,
       initialTab?: "topology" | "releases" | "signals",
       leftSlot?: SplitPaneSlot,
     ) {
-      if (initialTab) setSystemInitialTab(initialTab);
+      if (initialTab) setSystemInitialTab({ tab: initialTab, nonce: Date.now() });
       openProjectSpace("system", t("common.system"), beside, companion, leftSlot);
     },
     openTicketBeside,
@@ -269,6 +256,15 @@ function createDesktopDerived(input: {
         return void studio.setActiveStudioFocus(undefined);
       }
       composerRequests.requestComposer({ ...(trimmed ? { text: trimmed } : {}), focus: true });
+    },
+    async openStudioCoding(prompt: string) {
+      if (!signals.selectedProjectID() || !permissions.canDevelopProject()) return;
+      const trimmed = prompt.trim();
+      await spaceActions.selectChatTarget({ kind: "coding" }, { openDock: true });
+      composerRequests.requestComposer({
+        ...(trimmed ? { text: trimmed, replace: true } : {}),
+        focus: true,
+      });
     },
     async askFromHome(message: string) {
       if (!signals.selectedProjectID() || !message.trim()) return;

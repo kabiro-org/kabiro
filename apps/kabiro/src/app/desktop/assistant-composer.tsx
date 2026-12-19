@@ -12,7 +12,6 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { CopyButton } from "../ui/feedback";
 import { Icon } from "../ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
-import type { PersonalCodingController } from "./personal-coding-state";
 import {
   interviewReplyLabel,
   nextReviewTicketID,
@@ -42,6 +41,7 @@ import {
 } from "./desktop-space-state";
 import { buildAgentStatus } from "./kabiro-agent-state";
 import { RunningTasksFooter } from "./orchestrator-chrome";
+import type { PersonalCodingController } from "./personal-coding-state";
 import { isCodingModeShortcut, toggleCodingMode } from "./window-header";
 
 const SHELL_EXTRA =
@@ -214,19 +214,19 @@ function CodingModeMenu(props: { c: PersonalCodingController }) {
 }
 
 function ComposerStatusHeaders(props: {
-  desktop: DesktopContext;
   coding: PersonalCodingController | undefined;
   isBuild: boolean;
   activeReply: InterviewReplyTarget | undefined;
   dismissedCtx: string;
   onDismissCtx: (key: string) => void;
 }) {
-  const { signals, windowState, conversationState } = props.desktop.core;
-  const { agentState, presentation } = props.desktop;
+  const desktop = useDesktopWorkspace();
+  const { signals, windowState, conversationState } = desktop.core;
+  const { agentState, presentation } = desktop;
   const agent = () => agentState.agent();
   const stageCtx = createMemo(() => {
     if (props.coding || props.activeReply || windowState.chatExpanded()) return undefined;
-    const ctx = resolveStageContext(props.desktop);
+    const ctx = resolveStageContext(desktop);
     return ctx && ctx.key !== props.dismissedCtx ? ctx : undefined;
   });
   const buildStatus = createMemo(() => {
@@ -320,7 +320,7 @@ function ComposerStatusHeaders(props: {
             projectID={signals.selectedProjectID()}
             mode={presentation.conversationMode()}
             settingsOpen={windowState.workspaceView() === "settings"}
-            onSettings={() => props.desktop.controllers.workspaceActions.openSettings()}
+            onSettings={() => desktop.controllers.workspaceActions.openSettings()}
             turn={
               props.isBuild && presentation.threadChange()
                 ? agent().turn
@@ -586,7 +586,6 @@ export function AssistantComposer(props: {
         }
       >
         <ComposerStatusHeaders
-          desktop={desktop}
           coding={coding()}
           isBuild={isBuild()}
           activeReply={activeReply()}

@@ -14,7 +14,6 @@ import { Route as SplatRouteImport } from './routes/$'
 import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects.$projectId'
-import { Route as ProjectsProjectIdAgentsRouteImport } from './routes/projects.$projectId.agents'
 import { Route as ProjectsProjectIdSettingsRouteImport } from './routes/projects.$projectId.settings'
 import { Route as ProjectsProjectIdSystemRouteImport } from './routes/projects.$projectId.system'
 import { Route as ProjectsProjectIdWikiRouteImport } from './routes/projects.$projectId.wiki'
@@ -45,11 +44,6 @@ const ProjectsProjectIdRoute = ProjectsProjectIdRouteImport.update({
   id: '/projects/$projectId',
   path: '/projects/$projectId',
   getParentRoute: () => rootRouteImport,
-} as any)
-const ProjectsProjectIdAgentsRoute = ProjectsProjectIdAgentsRouteImport.update({
-  id: '/agents',
-  path: '/agents',
-  getParentRoute: () => ProjectsProjectIdRoute,
 } as any)
 const ProjectsProjectIdSettingsRoute =
   ProjectsProjectIdSettingsRouteImport.update({
@@ -86,7 +80,6 @@ export interface FileRoutesByFullPath {
   '/inbox': typeof InboxRoute
   '/settings': typeof SettingsRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
-  '/projects/$projectId/agents': typeof ProjectsProjectIdAgentsRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
   '/projects/$projectId/wiki': typeof ProjectsProjectIdWikiRouteWithChildren
@@ -99,7 +92,6 @@ export interface FileRoutesByTo {
   '/inbox': typeof InboxRoute
   '/settings': typeof SettingsRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
-  '/projects/$projectId/agents': typeof ProjectsProjectIdAgentsRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
   '/projects/$projectId/wiki': typeof ProjectsProjectIdWikiRouteWithChildren
@@ -113,7 +105,6 @@ export interface FileRoutesById {
   '/inbox': typeof InboxRoute
   '/settings': typeof SettingsRoute
   '/projects/$projectId': typeof ProjectsProjectIdRouteWithChildren
-  '/projects/$projectId/agents': typeof ProjectsProjectIdAgentsRoute
   '/projects/$projectId/settings': typeof ProjectsProjectIdSettingsRoute
   '/projects/$projectId/system': typeof ProjectsProjectIdSystemRoute
   '/projects/$projectId/wiki': typeof ProjectsProjectIdWikiRouteWithChildren
@@ -128,7 +119,6 @@ export interface FileRouteTypes {
     | '/inbox'
     | '/settings'
     | '/projects/$projectId'
-    | '/projects/$projectId/agents'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
     | '/projects/$projectId/wiki'
@@ -141,7 +131,6 @@ export interface FileRouteTypes {
     | '/inbox'
     | '/settings'
     | '/projects/$projectId'
-    | '/projects/$projectId/agents'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
     | '/projects/$projectId/wiki'
@@ -154,7 +143,6 @@ export interface FileRouteTypes {
     | '/inbox'
     | '/settings'
     | '/projects/$projectId'
-    | '/projects/$projectId/agents'
     | '/projects/$projectId/settings'
     | '/projects/$projectId/system'
     | '/projects/$projectId/wiki'
@@ -206,13 +194,6 @@ declare module '@tanstack/solid-router' {
       fullPath: '/projects/$projectId'
       preLoaderRoute: typeof ProjectsProjectIdRouteImport
       parentRoute: typeof rootRouteImport
-    }
-    '/projects/$projectId/agents': {
-      id: '/projects/$projectId/agents'
-      path: '/agents'
-      fullPath: '/projects/$projectId/agents'
-      preLoaderRoute: typeof ProjectsProjectIdAgentsRouteImport
-      parentRoute: typeof ProjectsProjectIdRoute
     }
     '/projects/$projectId/settings': {
       id: '/projects/$projectId/settings'
@@ -266,7 +247,6 @@ const ProjectsProjectIdWikiRouteWithChildren =
   )
 
 interface ProjectsProjectIdRouteChildren {
-  ProjectsProjectIdAgentsRoute: typeof ProjectsProjectIdAgentsRoute
   ProjectsProjectIdSettingsRoute: typeof ProjectsProjectIdSettingsRoute
   ProjectsProjectIdSystemRoute: typeof ProjectsProjectIdSystemRoute
   ProjectsProjectIdWikiRoute: typeof ProjectsProjectIdWikiRouteWithChildren
@@ -274,7 +254,6 @@ interface ProjectsProjectIdRouteChildren {
 }
 
 const ProjectsProjectIdRouteChildren: ProjectsProjectIdRouteChildren = {
-  ProjectsProjectIdAgentsRoute: ProjectsProjectIdAgentsRoute,
   ProjectsProjectIdSettingsRoute: ProjectsProjectIdSettingsRoute,
   ProjectsProjectIdSystemRoute: ProjectsProjectIdSystemRoute,
   ProjectsProjectIdWikiRoute: ProjectsProjectIdWikiRouteWithChildren,

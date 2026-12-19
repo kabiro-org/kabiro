@@ -22,8 +22,12 @@ import {
   resolvePendingMCPSave,
   syncMCPDetailAfterLoad,
 } from "./library-state";
-import { createMCPOAuthCallback } from "./oauth-provider";
-import { createRemoteMCP, publicMCPAddress, secureMCPFetch } from "./oauth-provider";
+import {
+  createMCPOAuthCallback,
+  createRemoteMCP,
+  publicMCPAddress,
+  secureMCPFetch,
+} from "./oauth-provider";
 import { compileSourceToolSchema, evictCompiledMCPSchemas, mcpSourceAlias } from "./sources";
 
 const mcpChatReply = (
@@ -382,7 +386,6 @@ describe("consolidated external Kabiro MCP surface", () => {
       expect(client.getInstructions()).toContain("projects({ action: 'overview', projectID })");
       const toolNames = (await client.listTools()).tools.map((t) => t.name).sort();
       expect(toolNames).toEqual([
-        "agents",
         "conversations",
         "delivery",
         "projects",

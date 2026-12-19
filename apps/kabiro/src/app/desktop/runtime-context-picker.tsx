@@ -13,10 +13,10 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import {
-  resolvePickerSelection,
   type RuntimeContextStatusTone,
   type RuntimePickerItem,
   type RuntimePickerSection,
+  resolvePickerSelection,
 } from "./desktop-space-state";
 
 export interface RuntimeContextPickerProps {

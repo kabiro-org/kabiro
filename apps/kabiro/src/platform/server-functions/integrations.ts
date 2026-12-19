@@ -18,13 +18,11 @@ import { idAnd, idArg, noArgs, twoIdsAnd, withActor, writeMiddleware, zodArgs } 
 
 // --- MCP ---
 
-const mcpLibraryArgs = z.tuple([z.uuid().optional()]);
+const mcpLibraryArgs = z.union([z.tuple([]), z.tuple([z.uuid()])]);
 
-export const getMCPLibrary = createServerFn({
-  method: "POST",
-  strict: { input: false, output: false },
-})
-  .validator((args: [projectID?: string | undefined]) => mcpLibraryArgs.parse(args ?? []))
+// Tool inputSchema uses `catchall(z.unknown())` for arbitrary JSON Schema fields.
+export const getMCPLibrary = createServerFn({ method: "POST", strict: { output: false } })
+  .validator((args: never[] | [string]): [] | [string] => mcpLibraryArgs.parse(args))
   .handler(withActor((kabiro, actor, args) => kabiro.mcp.library.view(actor, ...args)));
 
 export const saveMCPDefinition = createServerFn({ method: "POST" })

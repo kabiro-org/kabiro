@@ -276,9 +276,6 @@ const VOICE_ERROR_CODE_TO_KEY: Readonly<Record<string, TranslationKey>> = {
   "voice.queue_timeout": "voice.errQueueTimeout",
   "voice.queue_full": "voice.errQueueFull",
   "voice.service_unreachable": "voice.errServiceUnreachable",
-  "voice.stream_busy": "voice.errStreamBusy",
-  "voice.stream_timeout": "voice.errStreamTimeout",
-  "voice.stream_disconnected": "voice.errStreamDisconnected",
 };
 
 export const translateErrorCode = (code: string | undefined, fallbackMessage?: string): string => {

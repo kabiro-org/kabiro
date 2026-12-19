@@ -789,7 +789,7 @@ describe("skill planning", () => {
   );
 
   test.skipIf(process.env["KABIRO_LIVE_SKILL_PLAN"] !== "1")(
-    "genuine configured Mastra model receives the approved planning Skill and records its actual loaded identity",
+    "genuine configured planning model receives the approved planning Skill and records its actual loaded identity",
     () =>
       withSkillFixture(async (o) => {
         const revID = uid();

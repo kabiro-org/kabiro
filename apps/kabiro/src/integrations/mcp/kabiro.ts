@@ -4,9 +4,9 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import { agentTurn, change, epic, ticket } from "#db/schema";
 import { createPlanningTicketIn } from "#db/ticket-authoring";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import { projectReadInput, projectSearchInput } from "#domain/conversation";
 import { versionSuggestions } from "#domain/project";
-import type { AgentTurnRecord } from "#domain/agent-execution";
 import { appendConversationEntry, ensureConversationIn } from "../../agents/conversations/api";
 import type {
   projectReadInput as orchestratorReadInput,

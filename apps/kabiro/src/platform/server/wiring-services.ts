@@ -14,8 +14,6 @@ import { readRoleConnectionReference } from "../../agents/models/api";
 import { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
 import { createConversationService } from "../../agents/orchestrator/service";
-import { createProjectAgentsController } from "../../agents/studio/controller";
-import { createProjectAgentRoutes } from "../../agents/studio/routes";
 import {
   configureDefaultTurnMcpBinding,
   type TurnMcpBinding,
@@ -36,9 +34,7 @@ import { createMonitoringController } from "../../integrations/monitoring/contro
 import { createMonitoringRoutes } from "../../integrations/monitoring/routes";
 import { createMonitoringWorker } from "../../integrations/monitoring/worker";
 import { createRepositoryMirrorController } from "../../integrations/repository-mirrors/controller";
-import { createAgentVoiceLiveHandler } from "../../integrations/voice/api";
 import { createVoiceRoutes } from "../../integrations/voice/routes";
-import { convertAttachment } from "../../planning/attachments/conversion";
 import { createPlanningService } from "../../planning/board/service";
 import { createInboxService } from "../../planning/inbox/service";
 import { createKnowledgeController } from "../../planning/knowledge/controller";
@@ -196,6 +192,14 @@ export async function wireProductAndServices({
   });
   await monitoringWorker.recover();
 
+  const systemTopologyController = createSystemTopologyController({
+    database,
+    forge: forgeClient,
+    forgeOwner: owner,
+    mcpConnections,
+    runtimeHub: runtime.runtimeHub,
+  });
+
   const orchestratorTriggers = createOrchestratorTriggerRouter({
     database,
     forgeOwner: owner,
@@ -308,29 +312,6 @@ export async function wireProductAndServices({
     },
   });
 
-  const projectAgentsController = createProjectAgentsController({
-    database,
-    forge: forgeClient,
-    forgeOwner: owner,
-    modelSettings: platform.modelSettingsController,
-    modelConnections: platform.modelConnections,
-    convertDocument: convertAttachment,
-    workspaceCommands: runtime.workspaceCommands,
-    runtimeHub: runtime.runtimeHub,
-    environmentSecrets: platform.environmentSecrets,
-  });
-  const agentVoiceLiveHandler = createAgentVoiceLiveHandler({
-    runtimeHub: runtime.runtimeHub,
-    resolveVoiceTarget: (uid, pid, slug) =>
-      projectAgentsController.resolveVoiceTarget(uid, pid, slug),
-  });
-  const systemTopologyController = createSystemTopologyController({
-    database,
-    forge: forgeClient,
-    forgeOwner: owner,
-    mcpConnections,
-    runtimeHub: runtime.runtimeHub,
-  });
   const ticketService = createTicketService({
     database,
     access: accessController,
@@ -341,20 +322,6 @@ export async function wireProductAndServices({
     planning: projectAgentController,
   });
   const planningService = createPlanningService(database, accessController);
-
-  const sweepVoiceStreams = async (): Promise<boolean> => {
-    let checked = 0;
-    await agentVoiceLiveHandler.sweep(async (d) => {
-      checked++;
-      if (!(await runtime.isActiveSessionAuthorized(d.userID, d.sessionID))) return false;
-      return d.projectID && d.agentID
-        ? (await agentVoiceLiveHandler.authorizeUpgrade(d.userID, d.projectID, d.agentID)).ok
-        : true;
-    });
-    return checked > 0;
-  };
-  refs.bindVoiceRevocation((uid) => agentVoiceLiveHandler.revokeUser(uid));
-  refs.onSessionInvalidation(async () => void (await sweepVoiceStreams()));
 
   const buildDir = kabiroBuildDirectory();
   const serverFunctions: typeof import("../../start-server") = await import(
@@ -393,7 +360,6 @@ export async function wireProductAndServices({
         access: accessController,
         controller: projectAgentController,
       }),
-      projectAgents: projectAgentsController,
       systemTopology: systemTopologyController,
       tickets: ticketService,
       usage: platform.usageService,
@@ -473,7 +439,6 @@ export async function wireProductAndServices({
       workspaceSubmission: runtime.workspaceSubmission,
       runtimeHub: runtime.runtimeHub,
       planning: planningService,
-      studio: projectAgentsController,
       topology: systemTopologyController,
       monitoring: monitoringController,
       releases: runtime.releaseController,
@@ -495,8 +460,6 @@ export async function wireProductAndServices({
         },
       },
     }),
-    projectAgentRoutes: createProjectAgentRoutes(projectAgentsController),
-    agentVoiceLiveHandler,
     serverFunctionEndpoint: createServerFunctionEndpoint({
       origin: kabiroOrigin,
       ...contextDeps,
@@ -511,6 +474,5 @@ export async function wireProductAndServices({
       { kabiroOrigin, pageHint: createPageHint(clientDir) },
     ),
     voiceRoutes: createVoiceRoutes({ config: config.voiceTranscription }),
-    sweepVoiceStreams,
   };
 }

@@ -16,7 +16,6 @@ export type { ComposerRequest, DesktopContext };
 
 export type DesktopSpaceKind =
   | "board"
-  | "agents"
   | "system"
   | "wiki"
   | "live-app"
@@ -93,7 +92,6 @@ const SPLIT_DIVIDER_PX = 10;
 
 const STATIC_SPACE_LABELS = {
   board: "desktop.home",
-  agents: "desktop.agents",
   system: "common.system",
   wiki: "common.wiki",
   "my-ide": "desktop.ide",
@@ -129,7 +127,6 @@ export const isSplitSwappable = (layout: Pick<SplitLayout, "primary" | "secondar
   layout.secondary !== null && layout.primary !== "chat" && layout.secondary !== "chat";
 
 const TAB_VIEW_TO_SPACE: Record<WorkspaceTab["view"], DesktopSpaceKind> = {
-  agents: "agents",
   system: "system",
   knowledge: "wiki",
   ide: "my-ide",
@@ -557,7 +554,7 @@ export function selectOpenTicketPills(params: {
 }
 
 export type DesktopSpaceDescriptor = {
-  readonly id: "home" | "agents" | "system" | "wiki" | "ide" | "preview";
+  readonly id: "home" | "system" | "wiki" | "ide" | "preview";
   readonly paletteId: string;
   readonly label: TranslationKey;
   readonly tooltip: TranslationKey;
@@ -588,21 +585,6 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     isActive: (d) => d.core.windowState.desktopSpace() === "board",
     isAvailable: () => true,
     open: (d) => d.commands.spaceActions.openHome(),
-  },
-  {
-    id: "agents",
-    paletteId: "space:agents",
-    label: "desktop.agents",
-    tooltip: "desktop.dockAgentsTooltip",
-    shortcutLabel: "desktop.shortcutGoAgents",
-    keywords: "desktop.paletteKeywordsAgents",
-    chordKey: "a",
-    kbd: "G,A",
-    icon: "agents",
-    drag: { kind: "agents" },
-    isActive: (d) => d.core.windowState.desktopSpace() === "agents",
-    isAvailable: hasProject,
-    open: (d, b) => d.derived.openAgentsSpace(b),
   },
   {
     id: "system",

@@ -4,7 +4,6 @@ import type { KabiroAuth } from "#auth/server";
 import type { createDatabase } from "#db/client";
 import type { implementationInput } from "#domain/change";
 import type { publishRelease, ReleaseSettingsView } from "#domain/project";
-import type { ProjectAgentsStudioSnapshot, StudioScaffoldAgent } from "#domain/project-agents";
 import type { TicketDocumentInput } from "#domain/requirement";
 import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
 import {
@@ -15,8 +14,8 @@ import {
 } from "../../coding/workspace/api";
 import type { createPlanningService } from "../../planning/board/service";
 import { json } from "../../platform/server/http";
-import { CommandError } from "../../shared/command-error";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
+import { CommandError } from "../../shared/command-error";
 import { registerFactoryTools } from "./external-factory";
 import { registerWorkspaceControlTools } from "./external-workspaces";
 
@@ -30,26 +29,6 @@ export type ExternalMCPServices = {
   runtimeController: ReturnType<typeof createRuntimeController>;
   runtimeHub: RuntimeHub;
   planning?: ReturnType<typeof createPlanningService>;
-  studio?: {
-    snapshot(
-      userID: string,
-      projectID: string,
-      options?: { includeRepo?: boolean; includeRuns?: boolean },
-    ): Promise<ProjectAgentsStudioSnapshot>;
-    scaffoldAgent(userID: string, projectID: string, input: StudioScaffoldAgent): Promise<unknown>;
-    saveInstructions(
-      userID: string,
-      projectID: string,
-      agentSlug: string,
-      instructions: string,
-    ): Promise<unknown>;
-    runEvals(
-      userID: string,
-      projectID: string,
-      agentSlug: string,
-      evalKey?: string,
-    ): Promise<unknown>;
-  };
   topology?: { snapshot(userID: string, projectID: string): Promise<unknown> };
   monitoring?: {
     view(
@@ -111,10 +90,10 @@ export type ExternalToolContext = {
 };
 
 const KABIRO_MCP_INSTRUCTIONS = [
-  "Kabiro is a Software Factory owning Projects, Tickets & Requirements, Wiki, Substrate Workspaces, Agents Studio, System Topology, Verification, Review, and immutable Releases.",
-  "Start with projects({ action: 'overview', projectID }) for a 1-call snapshot of active Tickets, Wiki, Workspaces, Agents, Releases, and Incidents.",
+  "Kabiro is a Software Factory owning Projects, Tickets & Requirements, Wiki, Substrate Workspaces, System Topology, Verification, Review, and immutable Releases.",
+  "Start with projects({ action: 'overview', projectID }) for a 1-call snapshot of active Tickets, Wiki, Workspaces, Releases, and Incidents.",
   "For coding and interactive shells inside a Workspace, use native OpenSSH via workspace({ action: 'ssh', workspaceID }) — or workspace({ action: 'exec' | 'execRead' | 'execCancel' }) for headless commands.",
-  "To adopt an existing repository onto Kabiro (ActorTemplate, Verification, GitOps IaC/CI, Agents Studio), use setup({ action: 'scan', projectID }) and setup({ action: 'validate', files }).",
+  "To adopt an existing repository onto Kabiro (ActorTemplate, Verification, GitOps IaC/CI), use setup({ action: 'scan', projectID }) and setup({ action: 'validate', files }).",
   "Respect Kabiro authority: never invent credentials, author production IaC and CI/CD workflows cleanly in Git (GitOps handover), and keep requirement drafts explicit.",
 ].join(" ");
 

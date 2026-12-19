@@ -105,20 +105,6 @@ Need loopback port-forwards for a `development=true` Helm release without the bu
 </picture>
 </details>
 
-<details>
-<summary><strong>5. Agents Studio</strong> — author framework-agnostic agents via <code>.kabiro/agents.json</code>, run eval suites, and replay production OTel traces</summary>
-<br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-workflow-dark.jpg">
-  <img alt="Kabiro Agents Studio horizontal workflow canvas with live execution and approval gate" src="assets/screens/agents-workflow-light.jpg" width="100%">
-</picture>
-<br><br>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/screens/agents-studio-dark.jpg">
-  <img alt="Kabiro Agents Studio two-column agent document editor and live test chat" src="assets/screens/agents-studio-light.jpg" width="100%">
-</picture>
-</details>
-
 ## Local agents & IDEs via MCP and SSH
 
 Use your own local IDE (VS Code, Cursor, Zed, Neovim) or coding agent (`t3code`, OpenCode, Claude Code, Codex) directly against Kabiro's Requirements, Wiki, Verification, Review, and isolated Substrate compute. Kabiro authenticates clients via user OAuth with PKCE or your registered SSH public keys and never copies source files, browser sessions, or secrets to your laptop.

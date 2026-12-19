@@ -1,7 +1,6 @@
 import * as auth from "./schema/auth";
 
 export * from "./schema/access";
-export * from "./schema/agents";
 export * from "./schema/attachments";
 export * from "./schema/auth";
 export * from "./schema/coding";

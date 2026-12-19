@@ -73,7 +73,6 @@ export type ReadScope = {
     | "conversation"
     | "review"
     | "knowledge"
-    | "agents"
     | "system"
     | "releases"
     | "inputs"
@@ -439,6 +438,8 @@ export function KabiroReadProvider(props: ParentProps & { userId?: string }) {
     return clearError;
   };
 
+  // Call the context provider directly without JSX so Bun unit tests can import
+  // reads.tsx without Vite's Solid JSX compiler.
   return KabiroReads({
     value: {
       observe,

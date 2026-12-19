@@ -19,17 +19,7 @@ These instructions apply to Kabiro-admitted OpenCode tasks in `/workspace/projec
 - Follow the completion instructions frozen with the admitted task. Do not invent an additional
   JSON completion form. Describe the result, actual checks and any genuine blocker. Preserve source
   when blocked and distinguish unverified work from completed work.
-- For System Studio & GitOps / CI IaC authoring: author clean, reviewable infrastructure as code
-  (Terraform/OpenTofu, Pulumi, or Helm) and CI/CD workflows (GitHub Actions, GitLab CI, or Forgejo
-  Actions) directly in the repository. Authenticate to cloud providers via cloud-native OIDC
-  (never static long-lived cloud keys in repo or Kabiro), deploy immutable container image digests
-  from Releases, wire OpenTelemetry OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`, `service.name`,
-  `service.version`, `deployment.environment.name`) so live health and versions appear in System
-  Studio, and validate IaC/CI definitions with the repository's checks before finishing.
+- For System Studio (`.kabiro/system.json`) & GitOps / CI IaC authoring:
+  - Keep `.kabiro/system.json` (`apps` and optional `architecture` with `summary`, `components[]`, `connections[]`) as the repository's live source of truth whenever you map a repository or add/remove apps, services, datastores, external APIs, or delivery pipelines. Ground every `paths[]` entry in real files in the checkout.
+  - Author clean, reviewable production packaging and CI/CD workflows matched to the project's actual stack (e.g. static/edge builds for Astro/frontend sites; Docker/Helm/Terraform/Pulumi + cloud-native OIDC and immutable Release digests for server apps), wire OpenTelemetry OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`, `service.name`, `service.version`, `deployment.environment.name`) where applicable, and validate with the repository's checks before finishing.
 - For Substrate `.kabiro/actor-template.json` and App startup: use immutable `@sha256:` image digests and non-root `USER`s. Pre-bake dependencies/toolchains in the `work` image (or mount shared read-only OCI `image` volumes via `volumes[].image.reference`) so cold Actor starts do not download packages over egress; keep build/dev caches (Vite, npm, etc.) in `/tmp` instead of `durableDir` so Suspend/Restore snapshots stay small; and serve `/health` without pre-booting unused dev servers.
-- For Agents Studio (`.kabiro/agents.json`): register agents and workflows in `.kabiro/agents.json`
-  with clean framework-agnostic HTTP or CLI runtime adapters, instructions, knowledge, and evals.
-  When a real product choice is needed (such as guardrails, storage, or channel), ask at most one
-  concise `question` form with sensible recommended defaults. Then implement directly, wire any
-  needed datastore (such as Postgres in `.kabiro/actor-template.json`), run typecheck and tests,
-  and automatically fix any compile or test errors before finishing.

@@ -12,8 +12,8 @@ import {
   seedTicket,
   withEnvSync,
 } from "../../fixtures/integration-helpers";
-import { browserBootstrap, mockKabiroFunctions } from "../../fixtures/server-functions";
 import { deleteKabiroProject, signIn } from "../../fixtures/kabiro-fixture";
+import { browserBootstrap, mockKabiroFunctions } from "../../fixtures/server-functions";
 
 type BrowserProjectSeed = {
   id?: string;
@@ -221,51 +221,43 @@ function toOtlpAttrs(entries: Record<string, string | number>) {
 
 const OTLP_SPANS = [
   {
-    traceId: "polish-v1-a",
+    traceId: "otlp-http-1",
     spanId: "s1",
+    name: "GET /api/orders",
     startTimeUnixNano: "1764900000000000000",
-    endTimeUnixNano: "1764900001820000000",
-    status: { code: 2, message: "Escalation policy missed for >500 EUR" },
+    endTimeUnixNano: "1764900000042000000",
+    status: { code: 1 },
     attrs: {
-      "gen_ai.prompt.version": "prompt-v1",
-      "gen_ai.usage.input_tokens": 210,
-      "gen_ai.usage.output_tokens": 95,
-      "feedback.score": 0.35,
-      "gen_ai.prompt": "Refund 780 EUR for max@example.com.",
-      "gen_ai.completion": "Sure, refunding 780 EUR right away.",
+      "http.route": "/api/orders",
     },
   },
   {
-    traceId: "polish-v2-a",
+    traceId: "otlp-http-1",
     spanId: "s2",
-    startTimeUnixNano: "1764900100000000000",
-    endTimeUnixNano: "1764900100790000000",
+    parentSpanId: "s1",
+    name: "SELECT orders",
+    startTimeUnixNano: "1764900000005000000",
+    endTimeUnixNano: "1764900000014000000",
+    status: { code: 1 },
     attrs: {
-      "gen_ai.prompt.version": "prompt-v2",
-      "gen_ai.usage.input_tokens": 155,
-      "gen_ai.usage.output_tokens": 62,
-      "feedback.score": 0.96,
-      "gen_ai.prompt": "I need a 780 EUR refund.",
-      "gen_ai.completion": "Refunds over 500 EUR are escalated to our Billing Team.",
+      "db.system": "postgresql",
     },
   },
 ];
 
 export function buildOtlpTracesPayload(options?: {
   serviceName?: string;
-  agentSlug?: string;
+  version?: string;
   environment?: string;
 }) {
-  const agent = options?.agentSlug ?? "customer-support-agent";
-  const shared = { "gen_ai.agent.name": agent, "gen_ai.request.model": "gpt-6.1-sol" };
   const spans = OTLP_SPANS.map(({ attrs, ...meta }) => ({
     ...meta,
-    name: `agent.${agent}`,
-    attributes: toOtlpAttrs({ ...shared, ...attrs }),
+    attributes: toOtlpAttrs(attrs),
   }));
   const resource = {
     attributes: toOtlpAttrs({
       "service.name": options?.serviceName ?? "support-api",
+      "service.version": options?.version ?? "1.2.0",
       "deployment.environment.name": options?.environment ?? "production",
     }),
   };

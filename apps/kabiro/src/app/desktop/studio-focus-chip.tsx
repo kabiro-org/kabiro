@@ -6,21 +6,11 @@ import { Icon, type IconName } from "../ui/icon";
 const SYSTEM_FOCUS_ICONS: Partial<Record<StudioFocus["kind"], IconName>> = {
   datastore: "knowledge",
   release: "release",
-  target: "cloud",
   incident: "signal",
   service: "ide",
-  branch: "ide",
-  blueprint: "ide",
 };
 
-const focusIcon = (focus: StudioFocus): IconName =>
-  focus.studio === "agents"
-    ? focus.kind === "workflow" || focus.kind === "step"
-      ? "epic"
-      : focus.kind === "tool"
-        ? "link"
-        : "agent"
-    : (SYSTEM_FOCUS_ICONS[focus.kind] ?? "system");
+const focusIcon = (focus: StudioFocus): IconName => SYSTEM_FOCUS_ICONS[focus.kind] ?? "system";
 
 export const StudioFocusChip = (props: {
   focus: StudioFocus;

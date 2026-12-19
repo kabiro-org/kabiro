@@ -1,14 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import {
-  createMemo,
-  createSignal,
-  For,
-  onCleanup,
-  onSettled,
-  Show,
-  untrack,
-  useContext,
-} from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, untrack, useContext } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
 import { ticketBoardStatus } from "#domain/interface";
 import type { Change, Ticket } from "../../coding/change/contracts";
@@ -108,12 +99,7 @@ export const changeStatusLabel = (
   );
 
 export const ComposerShell = (props: { class?: string | undefined; children: JSX.Element }) => (
-  <div
-    class={joinClass(
-      `${COMPOSER_INPUT_SHELL_BASE_CLASS} overflow-hidden mt-0 mx-2.5 mb-2.5`,
-      props.class,
-    )}
-  >
+  <div class={[COMPOSER_INPUT_SHELL_BASE_CLASS, "overflow-hidden mt-0 mx-2.5 mb-2.5", props.class]}>
     {props.children}
   </div>
 );
@@ -188,7 +174,7 @@ export function ChatScrollViewport(props: {
     return untrack(() => props.itemCount);
   });
   let scroller: ReturnType<typeof followConversation> | undefined;
-  onSettled(() => () => {
+  onCleanup(() => {
     scroller?.dispose();
     scroller = undefined;
   });
@@ -197,10 +183,10 @@ export function ChatScrollViewport(props: {
       <Show when={props.resetKey || "default"} keyed>
         {(_k) => (
           <div
-            class={joinClass(
+            class={[
               "agent-messages conversation-history flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto overflow-x-hidden overscroll-y-contain pt-2.5 px-2.5 pb-3.5 [scrollbar-gutter:stable] [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]",
               props.class,
-            )}
+            ]}
             aria-live={props.ariaLive}
             ref={(el) => {
               scroller?.dispose();
@@ -711,15 +697,15 @@ export function UnifiedChatComposer(props: {
     <form
       class={
         stacked()
-          ? joinClass("flex flex-col", props.formClass)
-          : `agent-composer ${props.formClass ?? ""} ${COMPOSER_FORM_CLASS}`
+          ? ["flex flex-col", props.formClass]
+          : ["agent-composer", props.formClass, COMPOSER_FORM_CLASS]
       }
       data-drop-target={props.desktop && dropTarget() ? "true" : undefined}
       onDragEnter={(e) => activateDrop(e)}
       onDragOver={(e) => activateDrop(e, true)}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
-      onSubmit={props.onSubmit}
+      onSubmit={(event) => props.onSubmit(event)}
       onReset={() => {
         const input = textareaEl;
         queueMicrotask(() => input && resizeComposer(input));

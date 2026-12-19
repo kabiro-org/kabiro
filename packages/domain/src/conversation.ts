@@ -14,30 +14,15 @@ import {
 } from "./schema-primitives";
 import type { TurnUsage } from "./usage";
 
-export const nonTicketConversationSpaceInput = z.enum(["project", "system", "agents"]);
+export const nonTicketConversationSpaceInput = z.enum(["project", "system"]);
 export type NonTicketConversationSpace = z.infer<typeof nonTicketConversationSpaceInput>;
 
 export const responseLocaleInput = z.enum(["en", "de"]);
 export type ResponseLocale = z.infer<typeof responseLocaleInput>;
 
 export const studioFocusInput = z.strictObject({
-  studio: z.enum(["system", "agents"]),
-  kind: z.enum([
-    "topology",
-    "service",
-    "datastore",
-    "release",
-    "target",
-    "incident",
-    "branch",
-    "blueprint",
-    "studio",
-    "agent",
-    "workflow",
-    "step",
-    "tool",
-    "trace",
-  ]),
+  studio: z.literal("system"),
+  kind: z.enum(["topology", "service", "datastore", "release", "incident"]),
   id: trimmed(160),
   label: trimmed(120),
   subtitle: trimmedOpt(160).optional(),

@@ -1,5 +1,5 @@
-import { getRequestEvent } from "@solidjs/web";
 import { createServerFn } from "@tanstack/solid-start";
+import { getRequest } from "@tanstack/solid-start/server";
 import { z } from "zod";
 import { projectSetupCreate, setupTask } from "#domain/project";
 import { executionPolicyCommand, type UsageSettingsView, usageMonth } from "#domain/usage";
@@ -102,7 +102,7 @@ export const saveUsage = createServerFn({ method: "POST" })
 export const getMCPAuthorization = createServerFn({ method: "POST" })
   .validator(zodArgs(z.string().max(16384)))
   .handler(({ data: [query], context: { kabiro } }) => {
-    const request = getRequestEvent()?.request;
+    const request = getRequest();
     if (!request) throw new Error("MCP authorization requires its authenticated request");
     return kabiro.access.mcpAuthorization(request, query);
   });

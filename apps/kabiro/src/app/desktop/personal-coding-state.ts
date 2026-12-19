@@ -67,9 +67,19 @@ export function createPersonalCodingController(desktop: DesktopContext, active: 
   const [freshKey, setFreshKey] = createSignal<string | null>(null);
   const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
 
-  const draftKey = () => wsID() ?? "none";
-  const draft = () => drafts()[draftKey()] ?? "";
-  const setDraft = (v: string) => setDrafts((prev) => ({ ...prev, [draftKey()]: v }));
+  const projectDraftKey = () => (projectID() ? `project:${projectID()}` : "none");
+  const draft = () => {
+    const map = drafts();
+    const ws = wsID();
+    if (ws && ws in map) return map[ws] ?? "";
+    return map[projectDraftKey()] ?? "";
+  };
+  const setDraft = (v: string) =>
+    setDrafts((prev) => {
+      const ws = wsID();
+      const pKey = projectDraftKey();
+      return ws ? { ...prev, [ws]: v, [pKey]: v } : { ...prev, [pKey]: v };
+    });
   const isConfirmed = createMemo(() => {
     const ws = wsID();
     return Boolean(ws && active() && freshKey() === ws);

@@ -14,7 +14,6 @@ import type { PersonalCodingMessage } from "../../coding/workspace/contracts";
 import { requirementContent, ticketReference } from "../../planning/projects/contracts";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
-import type { PersonalCodingController } from "./personal-coding-state";
 import type { ComposerStopConfig, ComposerSubmitConfig } from "./chat-primitives";
 import type { DesktopContext, InterviewReplyTarget } from "./desktop-space-state";
 import {
@@ -23,6 +22,7 @@ import {
   type createKabiroAgentState,
 } from "./kabiro-agent-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
+import type { PersonalCodingController } from "./personal-coding-state";
 
 export const nextReviewTicketID = (
   item: { target?: string; ticketId?: string | null } | undefined,

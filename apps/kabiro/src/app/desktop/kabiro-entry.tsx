@@ -30,10 +30,11 @@ const MCPAuthorization = lazy(async () => {
     "../../integrations/mcp/authorization"
   );
   return {
-    default: (props: { href: string; userName: string }) => {
-      const query = mcpAuthorizationQuery(props.href);
-      return query ? <Component query={query} userName={props.userName} /> : null;
-    },
+    default: (props: { href: string; userName: string }) => (
+      <Show when={mcpAuthorizationQuery(props.href)}>
+        {(query) => <Component query={query()} userName={props.userName} />}
+      </Show>
+    ),
   };
 });
 
@@ -85,7 +86,7 @@ function BootRetryScheduler(props: {
 }
 
 export function OpeningFallback(props: {
-  cause?: () => unknown;
+  cause?: unknown;
   retry?: () => void;
   nextDelayMS?: () => number | undefined;
 }) {
@@ -99,7 +100,7 @@ export function OpeningFallback(props: {
     if (typeof window === "undefined") return;
     const stored = readCachedDesktopBackground(projectIDFromPathname(window.location.pathname));
     if (stored) setCachedBackground(stored);
-    if (props.cause) return;
+    if (props.cause !== undefined) return;
     const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
     return () => clearTimeout(slowTimer);
   });
@@ -111,7 +112,7 @@ export function OpeningFallback(props: {
     return 1_500;
   };
   const message = () => {
-    const err = props.cause?.();
+    const err = props.cause;
     return err instanceof Error ? plainErrorFor(err) : t("common.kabiroOpenError");
   };
 
@@ -132,7 +133,11 @@ export function OpeningFallback(props: {
       data-background={cachedBackground()}
     >
       <Show
-        when={props.cause && props.retry ? { err: props.cause(), retry: props.retry } : undefined}
+        when={
+          props.cause !== undefined && props.retry
+            ? { err: props.cause, retry: props.retry }
+            : undefined
+        }
         keyed
       >
         {(item) => (
@@ -146,7 +151,7 @@ export function OpeningFallback(props: {
       </Show>
       <h1 class="sr-only">{t("common.brandName")}</h1>
       <Show
-        when={Boolean(props.cause)}
+        when={props.cause !== undefined}
         fallback={
           <>
             <span class="sr-only" role="status">
@@ -217,7 +222,7 @@ export function Kabiro() {
     <Errored
       fallback={(cause, retry) => (
         <OpeningFallback
-          cause={cause}
+          cause={cause()}
           retry={() => {
             retry();
             void router.invalidate();

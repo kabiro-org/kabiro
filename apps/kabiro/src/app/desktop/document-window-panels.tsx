@@ -39,9 +39,6 @@ const PANELS = {
   knowledge: definePanel(
     async () => (await import("../../planning/knowledge/knowledge-workspace")).KnowledgeWorkspace,
   ),
-  agents: definePanel(
-    async () => (await import("../../agents/studio/agents-workspace")).AgentsWorkspace,
-  ),
   system: definePanel(
     async () =>
       (await import("../../coding/system-topology/system-studio-workspace")).SystemStudioWorkspace,
@@ -151,9 +148,9 @@ export function DocumentWindowPanels(props: {
     const target = agentState.ideTargets().find((e) => !e.changeId);
     if (target) void runtimeNavigation.openIDETarget(target);
   };
-  const sharedStudioProps = (kind: "system" | "agents") => ({
+  const sharedStudioProps = () => ({
     projectID: signals.selectedProjectID() ?? "",
-    active: windowState.workspaceVisible() && windowState.workspaceView() === kind,
+    active: windowState.workspaceVisible() && windowState.workspaceView() === "system",
     orchestratorOpen: windowState.agentOpen(),
     windowChrome: props.studioWindowChrome,
     onOpenStudioOrchestrator: (input: Parameters<typeof derived.openStudioOrchestrator>[0]) =>
@@ -265,6 +262,7 @@ export function DocumentWindowPanels(props: {
                   : undefined;
               return (
                 <PANELS.ticket
+                  windowChrome={props.studioWindowChrome}
                   projectID={ticket().projectId}
                   people={
                     <Show when={!ticket().trashedAt && !ticket().convertedToEpicId}>
@@ -446,12 +444,28 @@ export function DocumentWindowPanels(props: {
         class="system-tab-panel"
       >
         <PANELS.system
-          {...sharedStudioProps("system")}
+          {...sharedStudioProps()}
           projectName={board.selectedProject()?.name ?? t("common.project")}
           projectSlug={board.selectedProject()?.slug}
+          canDevelop={permissions.canDevelopProject()}
           initialTab={derived.systemInitialTab()}
           onFocusForOrchestrator={(focus) => studio.setActiveStudioFocus(focus)}
-          onOpenAgents={(target) => derived.openAgentsSpace(false, undefined, target)}
+          onOpenCoding={(prompt) => void derived.openStudioCoding(prompt)}
+          onCreateTicketDraft={(input) =>
+            projectCommands.openTicketDraft({
+              id: crypto.randomUUID(),
+              title: input.title.trim().slice(0, 140),
+              description: input.body.trim().slice(0, 10_000),
+            })
+          }
+          onOpenIDE={
+            permissions.canDevelopProject()
+              ? (file) =>
+                  file?.path
+                    ? void runtimeNavigation.openIDEFile(file.path, file.line)
+                    : openPersonalIDE()
+              : undefined
+          }
           onOpenTicket={(ticketID) => derived.openTicketBeside(ticketID)}
           onOpenSettings={(category) =>
             workspaceActions.openSettings(
@@ -528,39 +542,6 @@ export function DocumentWindowPanels(props: {
           onRefresh={() => void inboxState.inbox.refresh()}
           onOpen={(item, queue) => void inboxState.startInboxItem(item, queue)}
           onMark={(item, action) => inboxState.inbox.mark(item, action)}
-        />
-      </KeptPanel>
-      <KeptPanel
-        active={Boolean(signals.selectedProjectID()) && windowState.workspaceView() === "agents"}
-        resetKey={signals.selectedProjectID()}
-        class="agents-tab-panel"
-      >
-        <PANELS.agents
-          {...sharedStudioProps("agents")}
-          personalWorkspaceID={derived.personalWorkspaceID()}
-          onBuildWithOrchestrator={(input) =>
-            void derived.openStudioOrchestrator({
-              focus: { studio: "agents", kind: "agent", id: input.title, label: input.title },
-              message: input.prompt,
-              autoSend: false,
-            })
-          }
-          initialTarget={derived.agentsInitialTarget()}
-          onCreateTicketDraft={(input) =>
-            createTicketFromWikiSelection(desktop, input.body, input.title)
-          }
-          onOpenSettings={(cat) =>
-            workspaceActions.openSettings(
-              cat === "environment" ? { scope: "project", category: "environment" } : undefined,
-            )
-          }
-          onOpenSystem={() => derived.openSystemSpace(false, undefined, "topology")}
-          onOpenSystemSignals={() => derived.openSystemSpace(false, undefined, "signals")}
-          onOpenIDE={(file) =>
-            file?.path
-              ? void runtimeNavigation.openIDEFile(file.path, file.line)
-              : openPersonalIDE()
-          }
         />
       </KeptPanel>
     </>

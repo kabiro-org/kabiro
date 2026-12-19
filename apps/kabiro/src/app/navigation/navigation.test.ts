@@ -10,7 +10,6 @@ test("TanStack Router routes round-trip, reject malformed paths, and browser nav
     { view: "settings" },
     { view: "settings", projectID },
     { view: "project", projectID },
-    { view: "agents", projectID },
     { view: "system", projectID },
     { view: "ticket", projectID, ticketID: resourceID },
     { view: "knowledge", projectID },
@@ -57,7 +56,6 @@ test("TanStack Router routes round-trip, reject malformed paths, and browser nav
       const splatRoute = createRoute({ getParentRoute: () => rootRoute, path: "/$", staticData: { view: "unavailable" } });
       const projectRoute = createRoute({ getParentRoute: () => rootRoute, path: "/projects/$projectId", staticData: { view: "project" } });
       const projectSettingsRoute = createRoute({ getParentRoute: () => projectRoute, path: "/settings", staticData: { view: "settings" } });
-      const projectAgentsRoute = createRoute({ getParentRoute: () => projectRoute, path: "/agents", staticData: { view: "agents" } });
       const projectSystemRoute = createRoute({ getParentRoute: () => projectRoute, path: "/system", staticData: { view: "system" } });
       const projectWikiRoute = createRoute({ getParentRoute: () => projectRoute, path: "/wiki", staticData: { view: "knowledge" } });
       const projectWikiPageRoute = createRoute({ getParentRoute: () => projectWikiRoute, path: "/$pageId", staticData: { view: "knowledge" } });
@@ -69,7 +67,6 @@ test("TanStack Router routes round-trip, reject malformed paths, and browser nav
         splatRoute,
         projectRoute.addChildren([
           projectSettingsRoute,
-          projectAgentsRoute,
           projectSystemRoute,
           projectWikiRoute.addChildren([projectWikiPageRoute]),
           projectTicketRoute,

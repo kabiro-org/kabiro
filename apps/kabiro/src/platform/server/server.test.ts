@@ -53,7 +53,6 @@ function makeLifecycleApp(overrides: Record<string, unknown> = {}, recordWork = 
     reconcileCleanup: work,
     shutdown: idle,
     renew: work,
-    pruneRetention: idle,
   };
   return {
     calls,
@@ -264,7 +263,6 @@ describe("startKabiroLifecycle scheduling, backoff, gating, and drain", () => {
             return true;
           },
           close: async () => {},
-          pruneRetention: async () => false,
         },
         releaseController: {
           recover: async () => {

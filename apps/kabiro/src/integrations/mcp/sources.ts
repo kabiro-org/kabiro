@@ -7,8 +7,8 @@ import type { projectResearchTools } from "../../agents/orchestrator/research-se
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import { createAttachmentTools } from "../../planning/attachments/api";
 import { json } from "../../platform/server/http";
-import { CommandError } from "../../shared/command-error";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
+import { CommandError } from "../../shared/command-error";
 import type { createMCPConnections } from "./connections";
 import { mcpDigest } from "./controller-library";
 
