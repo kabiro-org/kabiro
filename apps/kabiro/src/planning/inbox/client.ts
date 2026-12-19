@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createKeyedListProjection, createLiveQuery } from "../../app/realtime/reads";
 import { getInbox, markInboxItem } from "../../platform/server-functions/planning";
 import { APIRequestError } from "../../shared/api-client";
 import { genericFailure } from "../../shared/command-error";
@@ -43,7 +43,7 @@ export function createInboxClient() {
     onError: () => setActionError(""),
   });
 
-  const view = createMemo<InboxView | undefined>(() => {
+  const rawView = createMemo<InboxView | undefined>(() => {
     const base = inbox.data();
     const pending = pendingActions();
     if (!base || !Object.keys(pending).length) return base;
@@ -51,6 +51,13 @@ export function createInboxClient() {
       const override = pending[item.id];
       return override?.eventId === item.eventId ? applyAction(item, override.action) : item;
     });
+  });
+
+  const projectedItems = createKeyedListProjection<InboxItem>(() => rawView()?.items ?? []);
+  const view = createMemo<InboxView | undefined>(() => {
+    const base = rawView();
+    if (!base) return undefined;
+    return { ...base, items: projectedItems };
   });
 
   const busy = () => Object.keys(pendingActions()).length > 0;

@@ -126,9 +126,12 @@ export function createBoardProjection(dependencies: {
   const boardPageLoading = () =>
     (dependencies.boardHistoryOpen() ? dependencies.history : dependencies.tickets).loading();
 
+  const projectsStore = createKeyedListProjection(() => dependencies.projects.data() ?? []);
+  const epicsStore = createKeyedListProjection(() => dependencies.epics.data() ?? []);
+
   return {
     selectedProject: createMemo(() =>
-      dependencies.projects.data()?.find((p) => p.id === dependencies.selectedProjectID()),
+      projectsStore.find((p) => p.id === dependencies.selectedProjectID()),
     ),
     ticketList,
     ticketIndex,
@@ -143,7 +146,7 @@ export function createBoardProjection(dependencies: {
             a.currentStaging === true &&
             !["stopped", "failed"].includes(a.state),
         ),
-    epicList: createMemo(() => dependencies.epics.data() ?? []),
+    epicList: () => epicsStore,
     prerequisitesFor,
     dependencyCandidates(ticketID: string) {
       const dependents = new Map<string, string[]>();
@@ -188,9 +191,10 @@ export function createBoardProjection(dependencies: {
     scopedTickets,
     lane,
     filteredProjects: createMemo(() => {
-      const list = dependencies.projects.data() ?? [];
       const q = dependencies.projectSearchQuery().trim().toLocaleLowerCase();
-      return q ? list.filter((p) => `${p.name} ${p.slug}`.toLocaleLowerCase().includes(q)) : list;
+      return q
+        ? projectsStore.filter((p) => `${p.name} ${p.slug}`.toLocaleLowerCase().includes(q))
+        : projectsStore;
     }),
   };
 }

@@ -659,7 +659,7 @@ function sameScope<Scope>(a: Scope, b: Scope): boolean {
 
 export function createKeyedListProjection<T extends { readonly id: string }>(
   source: Accessor<readonly T[]>,
-): readonly T[] {
+): T[] {
   return createProjection<T[]>((draft) => {
     reconcile(source(), "id")(draft);
   }, []);

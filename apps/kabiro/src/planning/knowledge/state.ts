@@ -1,5 +1,9 @@
 import { type Accessor, createMemo, createSignal } from "solid-js";
-import { createLiveQuery, toPlanningResult } from "../../app/realtime/reads";
+import {
+  createKeyedListProjection,
+  createLiveQuery,
+  toPlanningResult,
+} from "../../app/realtime/reads";
 import {
   archiveKnowledgePage,
   generateKnowledge,
@@ -58,11 +62,16 @@ export function createKnowledgeState(options: {
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
-  const pages = toPlanningResult(
+  const projectedOutlinePages = createKeyedListProjection(() => outlineQuery.data()?.pages ?? []);
+  const rawPages = toPlanningResult(
     outlineQuery,
     () => outlineProjectId() !== undefined,
     (s) => s.pages,
   );
+  const pages = {
+    ...rawPages,
+    data: () => (outlineQuery.data() !== undefined ? projectedOutlinePages : undefined),
+  };
 
   // Solid 2.0 derived selection: auto-pick root page when no explicit page or Git doc is open.
   const selectedPageID = createMemo(() => {
