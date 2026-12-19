@@ -13,6 +13,7 @@ import {
 import { alias } from "drizzle-orm/pg-core";
 import { notifyChangeById } from "#db/invalidation";
 import { agentTurn, candidateReview, change as changeTable, runtimeAttempt } from "#db/schema";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import { candidateReviewPermissions } from "#domain/review";
 import { nativeLifecycleWindowMS } from "#domain/runtime";
 import { type RuntimeHub, readWorkspaceGitStatus } from "../../coding/runtime/api";
@@ -32,8 +33,8 @@ import {
   type MonitorTurn,
   markSessionFailedIn,
   type RuntimeController,
-  readableError,
   readAgentRow,
+  readableError,
   readCurrentChange,
   recordNativeSkillLoads,
 } from "./controller-types";
@@ -51,7 +52,6 @@ import {
   classifyAgentTurn,
   prepareOpenCodeTurnSession,
 } from "./turn-lifecycle";
-import type { AgentTurnRecord } from "#domain/agent-execution";
 
 export type AgentDispatchDeps = {
   database: Database;
@@ -152,15 +152,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     const [row] = await database.db
       .select({
         state: runtimeAttempt.state,
-        reason: expression<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'`,
+        reason: runtimeAttempt.computeWaitReason,
       })
       .from(runtimeAttempt)
-      .where(
-        and(
-          eq(runtimeAttempt.id, attemptID),
-          expression`(${runtimeAttempt.meta}->>'computeWaitReason') IS NOT NULL`,
-        ),
-      );
+      .where(and(eq(runtimeAttempt.id, attemptID), isNotNull(runtimeAttempt.computeWaitReason)));
     return row ?? null;
   }
 

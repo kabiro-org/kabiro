@@ -54,7 +54,7 @@ export type AgentViewsDeps = {
 
 type TurnObservation = Awaited<ReturnType<typeof readTurnObservation>>;
 type SessionRow = NonNullable<Awaited<ReturnType<typeof readAgentRow>>>;
-type ComputeWaitReason = "compute-capacity" | "accounting-incomplete" | null;
+type ComputeWaitReason = "compute-capacity" | null;
 type TurnIntentRow = {
   turnID: string;
   commandID: string;
@@ -393,7 +393,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
     const [[waiting], turn, intents] = await Promise.all([
       database.db
         .select({
-          reason: expression<ComputeWaitReason>`${runtimeAttempt.meta}->>'computeWaitReason'`,
+          reason: runtimeAttempt.computeWaitReason,
         })
         .from(runtimeAttempt)
         .innerJoin(changeTable, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))

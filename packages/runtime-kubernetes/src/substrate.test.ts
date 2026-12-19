@@ -3,6 +3,7 @@ import example from "../../../test/fixtures/native-project/actor-template.json";
 import {
   closePersistentSubstrateBridges,
   createPersistentSubstrateControl,
+  createSubstrateControl,
   SubstrateRPCError,
 } from "./substrate-control";
 import { nativeRuntimeArchitecture } from "./substrate-profile";
@@ -12,9 +13,10 @@ import {
 } from "./substrate-project-template";
 
 describe("Substrate control, project template, and architecture", () => {
-  test("persistent bridge enforces minimal env and multiplexes RPCs", async () => {
+  test("persistent bridge enforces minimal env, multiplexes RPCs, cancels via AbortSignal, and isolates ID-less errors", async () => {
     let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
     let exitRes: ((code: number) => void) | undefined;
+    const written: Array<Record<string, unknown>> = [];
     const spy = spyOn(Bun, "spawn").mockImplementation((...args: unknown[]) => {
       expect(args[0]).toEqual(["/owned/persistent-bridge"]);
       expect(Object.keys((args[1] as { env?: Record<string, string> }).env ?? {})).toEqual([
@@ -23,11 +25,47 @@ describe("Substrate control, project template, and architecture", () => {
       return {
         stdin: {
           write(chunk: string) {
-            const { id, method } = JSON.parse(chunk.trim()) as { id: string; method: string };
+            const frame = JSON.parse(chunk.trim()) as {
+              id: string;
+              method?: string;
+              cancel?: boolean;
+              timeoutMs?: number;
+            };
+            written.push(frame);
+            if (frame.cancel) return;
+            if (frame.method === "HangUntilCancel") return;
+            if (frame.method === "EmitStrayError") {
+              ctrl?.enqueue(
+                new TextEncoder().encode(
+                  `${JSON.stringify({ id: "", error: { code: "InvalidArgument", message: "bad" } })}\n`,
+                ),
+              );
+              ctrl?.enqueue(
+                new TextEncoder().encode(
+                  `${JSON.stringify({ id: frame.id, result: { ok: true } })}\n`,
+                ),
+              );
+              return;
+            }
             const reply =
-              method === "FailMe"
-                ? { id, error: { code: "NotFound", message: "missing" } }
-                : { id, result: { method } };
+              frame.method === "FailMe" ||
+              (frame.method === "GetAtespace" &&
+                (frame as { request?: { atespace?: { name?: string } } }).request?.atespace
+                  ?.name === "missing-space")
+                ? { id: frame.id, error: { code: "NotFound", message: "missing" } }
+                : frame.method === "GetAtespace"
+                  ? {
+                      id: frame.id,
+                      result: {
+                        metadata: {
+                          name: "ok-space",
+                          uid: "u1",
+                          version: "1",
+                          createTime: "2026-01-01T00:00:00Z",
+                        },
+                      },
+                    }
+                  : { id: frame.id, result: { method: frame.method, timeoutMs: frame.timeoutMs } };
             ctrl?.enqueue(new TextEncoder().encode(`${JSON.stringify(reply)}\n`));
           },
           flush() {},
@@ -47,16 +85,36 @@ describe("Substrate control, project template, and architecture", () => {
       const call = createPersistentSubstrateControl({
         bridge: "/owned/persistent-bridge",
         endpoint: "127.0.0.1:1",
-        serverName: "api.ate-system.svc",
         caFile: "/owned/ca",
         tokenFile: "/owned/token",
       });
-      expect(await Promise.all([call("GetActor", {}), call("GetAtespace", {})])).toEqual([
-        { method: "GetActor" },
-        { method: "GetAtespace" },
+      expect(
+        await Promise.all([
+          call("GetActor", {}),
+          call("ResumeActor", {}, { timeoutMs: 25_000 }),
+          call("EmitStrayError", {}),
+        ]),
+      ).toEqual([
+        { method: "GetActor", timeoutMs: 180_000 },
+        { method: "ResumeActor", timeoutMs: 25_000 },
+        { ok: true },
       ]);
       expect(spy.mock.calls.length).toBe(1);
       await expect(call("FailMe", {})).rejects.toBeInstanceOf(SubstrateRPCError);
+
+      const ac = new AbortController();
+      const pending = call("HangUntilCancel", {}, { signal: ac.signal });
+      ac.abort(new Error("caller cancelled"));
+      await expect(pending).rejects.toThrow("caller cancelled");
+      const sentReq = written.find((f) => f["method"] === "HangUntilCancel");
+      expect(sentReq?.["id"]).toBeTruthy();
+      expect(written).toContainEqual({ id: sentReq?.["id"], cancel: true });
+
+      const control = createSubstrateControl(call);
+      expect(await control.getAtespace("missing-space")).toBeNull();
+      expect(await control.getAtespace("ok-space")).toMatchObject({
+        metadata: { name: "ok-space", uid: "u1" },
+      });
     } finally {
       closePersistentSubstrateBridges();
       spy.mockRestore();

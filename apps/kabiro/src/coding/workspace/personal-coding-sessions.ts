@@ -472,14 +472,7 @@ export function createPersonalCodingStream(
         "personal-coding",
       );
     const notifyStudio = (projectId: string) =>
-      safeInvalidate(
-        database,
-        [
-          { projectId, scope: "agents" },
-          { projectId, scope: "system" },
-        ],
-        "studio",
-      );
+      safeInvalidate(database, [{ projectId, scope: "system" }], "studio");
     const throttle = async (
       slot: "progress" | "studio",
       intervalMs: number,

@@ -7,8 +7,8 @@ import { z } from "zod";
 import { hashConnectorToken } from "#domain/runtime";
 import {
   createPersistentSubstrateControl,
-  nativeRuntime,
   type NativeSnapshot,
+  nativeRuntime,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../apps/kabiro/src/coding/environments/runtime";
@@ -105,7 +105,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
 
 async function runNativeAdapterProof(
   live: z.output<typeof liveSchema>,
-  repository: string,
+  _repository: string,
   projectTemplateContent: string,
   f: Awaited<ReturnType<typeof substrateFixture>>,
 ) {
@@ -144,15 +144,15 @@ async function runNativeAdapterProof(
       projectTemplateContent,
     });
     const templateSHA256 = substrateTemplateSHA256(template);
-    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,provision_intent)
-      VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},1,${live.sourceRevision},'starting',${f.userID},${JSON.stringify(
+    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_name,template_name,spec)
+      VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},1,${live.sourceRevision},'starting',${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'runtime',${JSON.stringify(
         {
-          revision: live.sourceRevision,
-          repositoryURL: repository,
+          connectorURL,
+          egressHosts: [],
+          workerSelector: labels,
           branch: f.branch,
-          actorTemplatePath: projectTemplate.path,
+          environment: { environment: "development", version: 0, secretKey: null },
           projectTemplate,
-          templateSHA256,
         },
       )}::text::jsonb)`;
     const runtimeEnvironmentByActorEndpoint = createRuntimeEnvironmentByActorEndpoint(
@@ -261,7 +261,6 @@ async function runNativeAdapterProof(
       connection: {
         bridge: live.bridge,
         endpoint: live.endpoint,
-        serverName: "api.ate-system.svc",
         caFile: live.caFile,
         tokenFile: live.tokenFile,
       },
@@ -379,18 +378,26 @@ async function runNativeAdapterProof(
     expect(await exec.get()).toMatchObject({
       state: "ACTOR_STATE_SUSPENDED",
     });
-    const [checkpoint] =
-      await sql`SELECT NULLIF(meta->'checkpoint', 'null'::jsonb) AS checkpoint FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-    const snapshot = checkpoint?.["checkpoint"] as NativeSnapshot & {
-      actorUID: string;
-      templateUID: string;
+    type ObservedActor = {
+      metadata: { uid: string };
+      status: {
+        state: string;
+        assignedNode?: string;
+        lastAssignedGeneration?: number;
+        snapshots: Array<NativeSnapshot & { locality?: string }>;
+      };
     };
+    const suspendedActor = (await rpc("GetActor", { actor: actorRef })) as ObservedActor;
+    expect(suspendedActor.metadata.uid).toBe(originalUID);
+    const snapshot = suspendedActor.status.snapshots.find(
+      (s) => s.generation === suspendedActor.status.lastAssignedGeneration,
+    );
     expect(snapshot).toMatchObject({
-      actorUID: originalUID,
-      templateUID: actualTemplate.metadata.uid,
+      actorTemplateUid: actualTemplate.metadata.uid,
       fidelity: "SNAPSHOT_FIDELITY_ROOTFS",
       durableSnapshot: { state: "SNAPSHOT_STORAGE_STATE_COMPLETED" },
     });
+    if (!snapshot) throw new Error("Pause snapshot missing");
     await writeFile(
       `${live.directory}/rootfs-durable-snapshot.json`,
       JSON.stringify(snapshot, null, 2),
@@ -398,14 +405,6 @@ async function runNativeAdapterProof(
         mode: 0o600,
       },
     );
-    type ObservedActor = {
-      metadata: { uid: string };
-      status: {
-        state: string;
-        assignedNode?: string;
-        snapshots: Array<NativeSnapshot & { locality?: string }>;
-      };
-    };
     const actorUID = originalUID;
     const detached = await pollUntil(
       async () => {
@@ -459,7 +458,7 @@ async function runNativeAdapterProof(
           parentWorkflowReady: false,
           attemptID: f.attemptID,
           originalUID,
-          checkpoint: checkpoint?.["checkpoint"],
+          checkpoint: snapshot,
           roles: [...roles],
           fullKabiroE2E: false,
           toolchainQualified: false,

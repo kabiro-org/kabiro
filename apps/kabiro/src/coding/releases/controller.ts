@@ -173,11 +173,11 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   async function candidate(projectID: string) {
     const [row] = await database.client<{ sha: string }[]>`
-      SELECT p.staging_preview->>'revision' AS sha FROM kabiro.project p
-      JOIN kabiro.runtime_attempt a ON a.id=(p.staging_preview->>'runtimeAttemptId')::uuid AND a.state='ready'
-      WHERE p.id=${projectID} AND p.staging_preview IS NOT NULL
+      SELECT a.revision AS sha FROM kabiro.project p
+      JOIN kabiro.runtime_attempt a ON a.id=p.staging_attempt_id AND a.state='ready'
+      WHERE p.id=${projectID}
         AND EXISTS(SELECT 1 FROM kabiro.change c WHERE c.project_id=${projectID}
-          AND c.staging_promotion->>'commitSha'=p.staging_preview->>'revision' AND c.staging_promotion->>'state'='succeeded')`;
+          AND c.staging_promotion->>'commitSha'=a.revision AND c.staging_promotion->>'state'='succeeded')`;
     return row?.sha ?? null;
   }
 

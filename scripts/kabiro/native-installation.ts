@@ -4,31 +4,32 @@ import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile
 import {
   applyActorEdgeConfiguration,
   substrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+} from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 import type { RuntimeArtifacts } from "./artifacts";
 
 /** Validate the concrete native installation before changing installation resources. */
 export function requireNativeInstallation(
   environment: Record<string, string | undefined> = process.env,
-  expected?: { database?: string; editorPrincipal?: string },
+  expected?: { editorPrincipal?: string; workloadImage?: string },
 ) {
   const file = environment["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
   if (!file) throw new Error("Kabiro startup requires KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION");
   const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-  const configuration = substrateInstallationConfiguration(
-    applyActorEdgeConfiguration(raw, environment),
+  const enriched = applyActorEdgeConfiguration(
+    {
+      ...(expected?.workloadImage && raw["workloadImage"] === undefined
+        ? { workloadImage: expected.workloadImage }
+        : {}),
+      ...(expected?.editorPrincipal && raw["editorPrincipal"] === undefined
+        ? { editorPrincipal: expected.editorPrincipal }
+        : {}),
+      ...raw,
+    },
+    environment,
   );
-  if (configuration.deployment !== "fresh-workspaces")
-    throw new Error("Kabiro installation requires the normal fresh-workspaces Substrate path");
+  const configuration = substrateInstallationConfiguration(enriched);
   nativeRuntimeArchitecture(configuration.runtime);
-  const database =
-    expected?.database ??
-    (environment["DATABASE_URL"]
-      ? new URL(environment["DATABASE_URL"]).pathname.slice(1)
-      : undefined);
-  if (database && configuration.database !== database)
-    throw new Error("Substrate installation configuration names a different Kabiro database");
   if (expected?.editorPrincipal && configuration.editorPrincipal !== expected.editorPrincipal)
     throw new Error("Substrate Editor identity differs from this Kabiro ServiceAccount");
   return configuration;

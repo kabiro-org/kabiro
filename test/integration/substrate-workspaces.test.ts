@@ -10,9 +10,11 @@ import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
-import { baseTagName } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
+import {
+  baseTagName,
+  type SubstrateInstallationConfiguration,
+} from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { substrateBootstrapCA } from "../../apps/kabiro/src/coding/runtime/substrate-template";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
 import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
@@ -27,8 +29,8 @@ import { nativeRuntimeFixture } from "../fixtures/native-runtime";
 import {
   createMockSubstrateStore,
   substrateInstallConfig as installConfig,
-  makeRuntimeSocket,
   makeSubstrateRuntime as makeRuntime,
+  makeRuntimeSocket,
   markHubReady,
   type SubstrateFixtureHandle as SubFixture,
   substrateFixture,

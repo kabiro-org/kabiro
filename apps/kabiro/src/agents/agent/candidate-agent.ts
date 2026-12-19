@@ -61,7 +61,7 @@ export function createAgentCandidates(
         mergeParentSHA: query<string | null>`${change.meta}->>'integrationConflictBaseSha'`,
         ticketTitle: ticket.title,
         repositoryURL: project.repositoryUrl,
-        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
+        nativeIntent: runtimeAttempt.spec,
       })
       .from(agentTurn)
       .innerJoin(change, eq(change.id, agentTurn.changeId))
@@ -74,7 +74,6 @@ export function createAgentCandidates(
           eq(agentTurn.state, "completed"),
           eq(change.sessionActiveTurnId, turnID),
           eq(change.sessionState, "waiting"),
-          isNotNull(runtimeAttempt.atespace),
         ),
       );
     if (!row) return;

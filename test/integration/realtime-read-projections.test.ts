@@ -10,7 +10,6 @@ import {
   ticketInvalidationEvents,
 } from "#db/invalidation";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
-import { recordAgentRun } from "../../apps/kabiro/src/agents/studio/controller-views";
 import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
@@ -327,7 +326,7 @@ test(
 );
 
 test(
-  "SSE invalidations cover inputs, agents, sources, personal-coding and membership changes without leaking secrets",
+  "SSE invalidations cover inputs, sources, personal-coding and membership changes without leaking secrets",
   () =>
     withOwnedResource(monitoringFixture, async (fixture) => {
       const { database, projectId } = fixture;
@@ -382,27 +381,6 @@ test(
         expect(outsiderEvents).toEqual([]);
         clear();
 
-        // Agent studio run vs production run
-        await recordAgentRun(database.db, {
-          projectId,
-          agentSlug: "triage",
-          threadId: null,
-          kind: "chat",
-          entityName: "triage",
-          status: "ok",
-          inputText: "studio prompt",
-          outputText: "studio output",
-          errorMessage: null,
-          modelId: "test-model",
-          durationMs: 10,
-          inputTokens: 1,
-          outputTokens: 1,
-          steps: [],
-          createdBy: fixture.userId,
-        });
-        expect(await waitScope(memberEvents, projectId, "agents")).toBeDefined();
-        clear();
-
         // Personal/project/system MCP sources & cover save
         const personalSource = await fixture.addSource("personal");
         expect(
@@ -441,8 +419,8 @@ test(
         expect(
           await waitScope(memberEvents, projectId, "personal-coding", workspaceId),
         ).toBeDefined();
-        await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,meta)
-          VALUES(${attemptId},${projectId},${workspaceId},1,${sha("a")},'starting',${fixture.userId},'{}'::jsonb)`;
+        await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,atespace,actor_name)
+          VALUES(${attemptId},${projectId},${workspaceId},1,${sha("a")},'starting',${fixture.userId},${`proj-${projectId.replaceAll("-", "")}`},${`runtime-${attemptId.replaceAll("-", "")}`})`;
         await notifyRuntimeAttemptById(database.db, attemptId);
         expect(await waitScope(memberEvents, projectId, "lifecycle")).toBeDefined();
         await Bun.sleep(80);
@@ -464,7 +442,7 @@ test(
           actorID: fixture.userId,
           target: { email: mgrEmail, role: "product-contributor", manageProject: false },
         });
-        for (const scope of ["inbox", "agents", "system", "releases", "inputs", "sources"] as const)
+        for (const scope of ["inbox", "system", "releases", "inputs", "sources"] as const)
           expect(await waitScope(memberEvents, projectId, scope)).toBeDefined();
         expect(
           rawPayloads.some((line) => {

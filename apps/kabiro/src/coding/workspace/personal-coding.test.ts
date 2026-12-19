@@ -306,7 +306,7 @@ describe("personal coding sessions, forms & stream", () => {
       expect(payloads.filter((p) => p.some((e) => e["scope"] === "personal-coding"))).toHaveLength(
         expectedPersonal,
       );
-      expect(payloads.filter((p) => p.some((e) => e["scope"] === "agents"))).toHaveLength(
+      expect(payloads.filter((p) => p.some((e) => e["scope"] === "system"))).toHaveLength(
         expectedStudio,
       );
     },

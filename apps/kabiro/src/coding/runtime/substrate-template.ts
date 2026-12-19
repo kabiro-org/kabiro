@@ -1,9 +1,8 @@
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import type { DbExecutor } from "#db/client";
+import { runtimeProjectEntryTokenV2, runtimeProjectParentBootstrapToken } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
-import type { NativeRuntime, SubstrateConnection } from "#runtime-kubernetes/substrate-control";
 import {
   parseSubstrateProjectTemplate,
   pathsOverlap,
@@ -15,18 +14,12 @@ import {
 import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import { runtimeSourceCapability } from "./git-http";
-import { substrateResourceReservation, substrateResources } from "./substrate-resources";
-
-export const OOM_CRASH_PATTERN =
-  /oom|out of memory|cannot allocate memory|memory limit|exit code 137|sigkill|gvisor sandbox exited|actor_state_crashed|crashed/i;
-
-export const isOomOrMemoryCrash = (cause: unknown, actorState?: string): boolean => {
-  const msg = cause instanceof Error ? cause.message : String(cause ?? "");
-  return (
-    !/resourceexhausted|no worker has room/i.test(msg) &&
-    (actorState === "ACTOR_STATE_CRASHED" || OOM_CRASH_PATTERN.test(msg))
-  );
-};
+import {
+  projectAtespaceName,
+  substrateBrowserResources,
+  substrateResourceReservation,
+  substrateResources,
+} from "./substrate-config";
 
 const canonicalJSON = (v: unknown): unknown =>
   Array.isArray(v)
@@ -165,8 +158,6 @@ export function renderSubstrateTemplate(
         { name: "KABIRO_NATIVE_PROJECT", value: JSON.stringify(nativeProject) },
         ...structuredClone(TRANSPORT_ENV),
       ],
-      // Allow SETUID/SETGID (plus CHOWN on non-work data services) so native-project PID1 can
-      // chown durable data mounts and drop one-way to non-root before clearing capabilities.
       securityContext: capDropAll(work ? ["SETUID", "SETGID"] : ["CHOWN", "SETUID", "SETGID"]),
       volumeMounts: [
         ...(volumeMounts ?? []),
@@ -253,8 +244,36 @@ export function renderSubstrateTemplate(
   };
 }
 
-export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;
-export const substratePreviewDesktopResources = { cpuMilli: 1000, memoryMiB: 1024 } as const;
+export const renderBoundSubstrateTemplate = (options: {
+  projectID: string;
+  config: {
+    workloadImage: string;
+    workerSelector: Record<string, string>;
+    connectorURL: string;
+    kabiroCAFile?: string | undefined;
+    resources?: { cpuMilli: number; memoryMiB: number } | undefined;
+  };
+  secret: string;
+  nativeProject: SubstrateProjectTemplate;
+}) =>
+  renderSubstrateTemplate(
+    projectAtespaceName(options.projectID),
+    options.config,
+    {
+      version: 2,
+      projectId: options.projectID,
+      controlUrl: options.config.connectorURL,
+      bootstrapToken: runtimeProjectParentBootstrapToken(options.secret, options.projectID),
+      kabiroCA: substrateBootstrapCA(options.config.kabiroCAFile),
+      entryTokens: Object.fromEntries(
+        options.nativeProject.containers.map(({ name }) => [
+          name,
+          runtimeProjectEntryTokenV2(options.secret, options.projectID, name),
+        ]),
+      ),
+    },
+    options.nativeProject,
+  );
 
 const browserInput = z.strictObject({
   atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
@@ -421,7 +440,7 @@ export function runtimeAppOrigins(
 
 export function buildDeclaredAppAssignment(
   contract: SystemContract,
-  config: { publicOrigin?: string | undefined; connectorURL: string },
+  config: { publicOrigin?: string | null | undefined; connectorURL: string },
   attemptID: string,
 ) {
   const originURL = new URL(config.publicOrigin ?? `https://${new URL(config.connectorURL).host}`);
@@ -462,68 +481,6 @@ export function parseVerifiedProjectTemplate(
   }
 }
 
-export async function nativeProjectConfiguration(
-  retained: FrozenProjectTemplate | undefined,
-  read: ProjectConfigurationReader | undefined,
-  repository: string,
-  revision: string,
-  path: string,
-) {
-  if (!retained && !read)
-    throw new Error("Native execution requires the normal exact-revision Project reader");
-  const frozen = retained ?? (await read?.(repository, revision, path))?.actorTemplate;
-  if (!frozen) throw new Error(`Saved ${path} is required for native execution`);
-  return { frozen, template: parseVerifiedProjectTemplate(frozen, path, false) };
-}
-
-export type PreauthorizedSubstrateGrant = {
-  projectID: string;
-  changeID: string | null;
-  ownerID?: string | null;
-  revision?: string;
-};
-type BaseSubstrateExecutionConfig = {
-  deployment?: string | undefined;
-  database?: string | undefined;
-  projectID: string;
-  generation: number;
-  connection: SubstrateConnection;
-  connectorURL: string;
-  atespace?: string | undefined;
-  templateName?: string | undefined;
-  sourceTag?: { atespace: string; name: string } | undefined;
-  templateSHA256?: string | undefined;
-  profile: string;
-  runtime: NativeRuntime;
-  resources?: { cpuMilli: number; memoryMiB: number } | undefined;
-  workerSelector?: Record<string, string> | undefined;
-  egressHosts?: string[] | undefined;
-  openRegistryEgress?: boolean | undefined;
-  environment?: { version: number; secretKey: string | null } | undefined;
-  declaredApps?: string[] | undefined;
-};
-export type SubstrateConfiguration = BaseSubstrateExecutionConfig & { workspaceID: string };
-export type SubstrateVerificationConfiguration = BaseSubstrateExecutionConfig & {
-  verificationID: string;
-};
-export type SubstrateIsolatedConfiguration = Omit<BaseSubstrateExecutionConfig, "environment"> & {
-  isolatedID: string;
-  isolatedKind: "staging" | "publication";
-  promotionID: string | null;
-  environment: {
-    environment: "development" | "main-preview";
-    version: number;
-    secretKey: string | null;
-  };
-};
-export type SubstrateExecutionConfig =
-  SubstrateConfiguration | SubstrateVerificationConfiguration | SubstrateIsolatedConfiguration;
-export type StartAttemptHooks = {
-  provisionIntent?: unknown;
-  beforeInsertInTx?: (tx: DbExecutor) => Promise<void>;
-  afterInsertInTx?: (tx: DbExecutor) => Promise<void>;
-  beforeCreate?: () => Promise<void>;
-};
 export const substrateActorSelector = (secret: string, attemptID: string) => ({
   "kabiro.dev/binding": createHmac("sha256", secret)
     .update(`substrate-create:${attemptID}`)

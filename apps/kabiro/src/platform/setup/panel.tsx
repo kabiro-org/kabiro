@@ -71,6 +71,7 @@ export function ProjectSetupPanel(props: {
   setup: ReturnType<typeof createProjectSetupInteraction>;
   onSettings(): void;
   onProject(projectID: string): void;
+  onOpenSystem?: ((projectID: string) => void) | undefined;
 }) {
   const [fields, setFields] = createSignal<ProjectSetupFields>(emptyFields());
   let tokenInput: HTMLInputElement | undefined;
@@ -228,42 +229,65 @@ export function ProjectSetupPanel(props: {
           </form>
         }
       >
-        {(created) => (
-          <div
-            class="setup-progress grid gap-3 py-3 [&_p]:text-ink-muted [&_p]:text-sm [&_p]:leading-[var(--leading-body)]"
-            aria-live="polite"
-          >
-            <Show when={created().kind === "import"}>
-              <SetupConfigurationStatus projectID={created().projectID} />
-            </Show>
-            <SetupReadiness projectID={created().projectID} />
-            <button
-              class="quiet-button"
-              type="button"
-              disabled={props.setup.pending()}
-              onClick={handleStartAnother}
+        {(created) => {
+          const renderProgressFooter = (setupReady: () => boolean) => (
+            <>
+              <SetupReadiness projectID={created().projectID} />
+              <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  class="quiet-button"
+                  type="button"
+                  disabled={props.setup.pending()}
+                  onClick={handleStartAnother}
+                >
+                  {t("settingsCore.setupStartAnotherButton")}
+                </button>
+                <button
+                  class={setupReady() && !props.onOpenSystem ? "primary-button" : "quiet-button"}
+                  type="button"
+                  onClick={() => {
+                    const projectID = created().projectID;
+                    handleStartAnother();
+                    props.onProject(projectID);
+                  }}
+                >
+                  {t("settingsCore.setupOpenProject")}
+                </button>
+                <Show when={props.onOpenSystem && setupReady()}>
+                  <button
+                    class="primary-button"
+                    type="button"
+                    onClick={() => {
+                      const projectID = created().projectID;
+                      handleStartAnother();
+                      props.onOpenSystem?.(projectID);
+                    }}
+                  >
+                    {t("settingsCore.setupOpenSystem")}
+                  </button>
+                </Show>
+              </div>
+            </>
+          );
+          return (
+            <div
+              class="setup-progress grid gap-3 py-3 [&_p]:text-ink-muted [&_p]:text-sm [&_p]:leading-[var(--leading-body)]"
+              aria-live="polite"
             >
-              {t("settingsCore.setupStartAnotherButton")}
-            </button>
-            <button
-              class="primary-button"
-              type="button"
-              onClick={() => {
-                const projectID = created().projectID;
-                handleStartAnother();
-                props.onProject(projectID);
-              }}
-            >
-              {t("settingsCore.setupOpenProject")}
-            </button>
-          </div>
-        )}
+              <Show when={created().kind === "import"} fallback={renderProgressFooter(() => true)}>
+                <SetupConfigurationStatus projectID={created().projectID} expectInspection>
+                  {(configState) => renderProgressFooter(() => configState() === "ready")}
+                </SetupConfigurationStatus>
+              </Show>
+            </div>
+          );
+        }}
       </Show>
       <div class="setup-footer mt-5 pt-4 border-t border-line-subtle flex items-center justify-end">
         <button
           class="quiet-button inline-flex items-center gap-1.5"
           type="button"
-          onClick={props.onSettings}
+          onClick={() => props.onSettings()}
         >
           <Icon name="settings" />
           {t("settingsCore.setupModelsAndProtectedSettings")}

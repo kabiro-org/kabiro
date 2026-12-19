@@ -37,7 +37,7 @@ Kabiro connects to the in-cluster Substrate Router (`wss://atenet-router.ate-sys
 - Every Project defines its direct containers and commands in `.kabiro/actor-template.json` (no nested Docker or Dev Containers).
 - Starter projects use digest-pinned `starter-work` and `starter-postgres` images (`templates/starter-app/.kabiro/images/`).
 - Imported projects supply their own immutable `@sha256` image references in `.kabiro/actor-template.json`. Private registries require operator-configured worker image-pull credentials; missing trust or auth fails closed without public fallback.
-- Default Actor resource reservation is `1500m` CPU / `3072 MiB` RAM (overridable in installation config, frozen per Actor at creation).
+- Default Actor resource reservation is `1000m` CPU / `1536 MiB` RAM (Small Workspace tier, overridable in installation config, frozen per Actor at creation). Pod-owned Substrate bridge, projected CA/token, service-account principal, database, and `runtime-host` artifact defaults are derived automatically when omitted from `configuration.json`.
 
 ## Multi-node topology and performance tuning
 

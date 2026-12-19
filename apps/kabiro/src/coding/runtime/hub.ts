@@ -26,10 +26,12 @@ export {
 } from "./hub-frames";
 
 type RuntimeConnectivityEvent = "connected" | "ready" | "source-ready" | "disconnected";
+type AttemptPhase = "connecting" | "source-ready" | "ready" | "pausing";
 type Role = "parent" | "child";
 type WS = ServerWebSocket<RuntimeSocketData>;
 type OpMeta = { attemptID: string; connector: WS; action: string };
 type AttemptRecord = {
+  phase: AttemptPhase;
   parent?: WS;
   child?: WS;
   childReady: boolean;
@@ -48,7 +50,6 @@ type AttemptRecord = {
     terminalObservedAt: number;
     revision: number;
   };
-  idleClaimed: boolean;
   updateWaiters: Set<() => void>;
 };
 
@@ -81,7 +82,7 @@ export class RuntimeHub {
       connector: (id, role) => this.#attempts.get(id)?.[role],
       authority: (id) => this.#attempts.get(id)?.authority,
       appTarget: (id, ch) => this.#attempts.get(id)?.appTargets.get(ch),
-      isIdleClaimed: (id) => this.#attempts.get(id)?.idleClaimed === true,
+      isIdleClaimed: (id) => this.#attempts.get(id)?.phase === "pausing",
       sourceConnected: (id) => this.sourceConnected(id),
       touch: (id) => this.#touch(id),
       requireBrowserAppChannel: (id, ch) => this.#requireBrowserAppChannel(id, ch),
@@ -94,6 +95,7 @@ export class RuntimeHub {
     let r = this.#attempts.get(id);
     if (!r) {
       r = {
+        phase: "connecting",
         childReady: false,
         sourceParent: false,
         disconnectTimers: {},
@@ -101,12 +103,22 @@ export class RuntimeHub {
         processes: new Map(),
         appChannels: new Set(),
         appTargets: new Map(),
-        idleClaimed: false,
         updateWaiters: new Set(),
       };
       this.#attempts.set(id, r);
     }
     return r;
+  }
+
+  #syncPhase(r: AttemptRecord): AttemptPhase {
+    if (r.phase === "pausing") return r.phase;
+    const parentLive = Boolean(r.parent && !this.#terminal.has(r.parent));
+    const childLive = Boolean(r.child && r.childReady && !this.#terminal.has(r.child));
+    if (parentLive && childLive) r.phase = "ready";
+    else if (r.parent && r.sourceParent && (parentLive || this.#failedSource.has(r.parent)))
+      r.phase = "source-ready";
+    else r.phase = "connecting";
+    return r.phase;
   }
 
   #prune(id: string) {
@@ -119,7 +131,7 @@ export class RuntimeHub {
       !r.disconnectTimers.parent &&
       !r.disconnectTimers.child &&
       !r.updateWaiters.size &&
-      !r.idleClaimed
+      r.phase !== "pausing"
     )
       this.#attempts.delete(id);
   }
@@ -156,16 +168,7 @@ export class RuntimeHub {
         (!this.#terminal.has(r.parent) || this.#failedSource.has(r.parent)),
     );
   };
-  ready = (id: string) => {
-    const r = this.#attempts.get(id);
-    return Boolean(
-      r?.parent &&
-        r.child &&
-        r.childReady &&
-        !this.#terminal.has(r.parent) &&
-        !this.#terminal.has(r.child),
-    );
-  };
+  ready = (id: string) => this.#attempts.get(id)?.phase === "ready";
   attended = (id: string) => this.#streams.attended(id);
   processes = (id: string): RuntimeProcessSnapshot[] =>
     [...(this.#attempts.get(id)?.processes.values() ?? [])].map((p) => ({ ...p }));
@@ -291,12 +294,13 @@ export class RuntimeHub {
     const r = this.#attempt(id);
     const wasConnected = this.connected(id);
     const existing = r[role];
-    r.idleClaimed = false;
+    r.phase = "connecting";
     if (role === "parent") {
       r.sourceParent = false;
       this.#failedSource.delete(socket);
     } else r.childReady = false;
     r[role] = socket;
+    this.#syncPhase(r);
     if (existing && existing !== socket) {
       if (role === "parent") this.#failedSource.delete(existing);
       this.#failAttempt(id, "Runtime channel superseded", existing);
@@ -347,6 +351,7 @@ export class RuntimeHub {
       r.sourceParent = false;
       if (r.processes.delete("setup")) this.processEvents.changed(id);
     } else r.childReady = false;
+    this.#syncPhase(r);
     this.#failAttempt(id, "Runtime channel disconnected", socket);
     if (wasConnected && !this.connected(id)) this.#emitConnectivity(id, "disconnected");
     if (this.#terminal.has(socket)) return this.#prune(id);
@@ -393,6 +398,7 @@ export class RuntimeHub {
     const r = this.#attempt(id);
     const alreadyReady = r.childReady;
     r.childReady = true;
+    this.#syncPhase(r);
     if (!alreadyReady) {
       if (r.activity)
         Object.assign(r.activity, { terminals: null, busyTerminals: null, revision: -1 });
@@ -484,6 +490,7 @@ export class RuntimeHub {
         if (role === "parent" && msg.phase === "failed" && r?.parent === socket && r.sourceParent)
           this.#failedSource.add(socket);
         else this.#failedSource.delete(socket);
+        if (r) this.#syncPhase(r);
       }
       if (role === "parent") this.#clearDisconnect(id, "parent");
       this.#observeStatus(socket, msg.phase, msg.error);
@@ -494,6 +501,7 @@ export class RuntimeHub {
     if (role !== "parent" || msg.type !== "hello" || msg.role !== "parent") return false;
     const r = this.#attempt(id);
     r.sourceParent = Boolean(msg.channels?.some((c) => c.name === "source" && c.kind === "source"));
+    this.#syncPhase(r);
     this.#clearDisconnect(id, "parent");
     if (!this.#emitReadyIfReady(socket, id) && r.sourceParent) {
       this.#observeStatus(socket, "source-ready");
@@ -543,7 +551,7 @@ export class RuntimeHub {
   ): Promise<T> {
     const isParent = role === "parent";
     const connector = this.#attempts.get(attemptID)?.[role];
-    if (this.#attempts.get(attemptID)?.idleClaimed)
+    if (this.#attempts.get(attemptID)?.phase === "pausing")
       return Promise.reject(new Error("Runtime is stopping"));
     if (!connector) return Promise.reject(new Error(`Runtime ${role} is not ready`));
     if (isParent && this.#terminal.has(connector))
@@ -687,7 +695,7 @@ export class RuntimeHub {
   }
 
   use(id: string) {
-    if (!this.connected(id) || this.#attempts.get(id)?.idleClaimed) return false;
+    if (!this.connected(id) || this.#attempts.get(id)?.phase === "pausing") return false;
     this.#touch(id);
     return true;
   }
@@ -703,7 +711,7 @@ export class RuntimeHub {
       this.#now() - a.terminalObservedAt > 15_000 ||
       this.#now() - a.lastUse < (this.attended(id) ? idleMS : Math.min(quietMS, idleMS)) ||
       !this.connected(id) ||
-      r.idleClaimed ||
+      r.phase === "pausing" ||
       this.#streams.hasAwakeHTTP(id) ||
       [this.#pendingParent, this.#pendingChild].some((m) =>
         [...m.values()].some((op) => op.meta.attemptID === id),
@@ -714,14 +722,15 @@ export class RuntimeHub {
   claimIdle(id: string, idleMS: number, quietMS = idleMS) {
     const r = this.#attempts.get(id);
     if (!r || !this.isIdleCandidate(id, idleMS, quietMS)) return false;
-    r.idleClaimed = true;
+    r.phase = "pausing";
     return true;
   }
 
   releaseIdle(id: string) {
     const r = this.#attempts.get(id);
     if (!r) return;
-    r.idleClaimed = false;
+    r.phase = "connecting";
+    this.#syncPhase(r);
     this.#touch(id);
     this.#prune(id);
   }

@@ -33,6 +33,8 @@ type testControl struct {
 	ate.UnimplementedControlServer
 	suspendMode   ate.DurabilityMode
 	deleteOptions *ate.DeleteOptions
+	blockResume   chan struct{}
+	resumeEntered chan struct{}
 }
 
 func (s *testControl) GetActor(ctx context.Context, r *ate.GetActorRequest) (*ate.Actor, error) {
@@ -53,7 +55,20 @@ func (s *testControl) DeleteActor(_ context.Context, r *ate.DeleteActorRequest) 
 func (s *testControl) CreateActor(_ context.Context, r *ate.CreateActorRequest) (*ate.Actor, error) {
 	return r.GetActor(), nil
 }
-func (s *testControl) ResumeActor(_ context.Context, r *ate.ResumeActorRequest) (*ate.ResumeActorResponse, error) {
+func (s *testControl) ResumeActor(ctx context.Context, r *ate.ResumeActorRequest) (*ate.ResumeActorResponse, error) {
+	if s.resumeEntered != nil {
+		select {
+		case s.resumeEntered <- struct{}{}:
+		default:
+		}
+	}
+	if s.blockResume != nil {
+		select {
+		case <-s.blockResume:
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+	}
 	return &ate.ResumeActorResponse{Actor: &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.GetActor().GetName(), Atespace: r.GetActor().GetAtespace()}}}, nil
 }
 func (s *testControl) CreateTag(_ context.Context, r *ate.CreateTagRequest) (*ate.Tag, error) {
@@ -104,10 +119,9 @@ func startTestControlServer(t *testing.T, ctrl *testControl) (command, []byte) {
 	t.Cleanup(server.Stop)
 	dir := t.TempDir()
 	c := command{
-		Endpoint:   listener.Addr().String(),
-		ServerName: "api.ate-system.svc",
-		CAFile:     filepath.Join(dir, "ca"),
-		TokenFile:  filepath.Join(dir, "token"),
+		Endpoint:  listener.Addr().String(),
+		CAFile:    filepath.Join(dir, "ca"),
+		TokenFile: filepath.Join(dir, "token"),
 	}
 	for path, content := range map[string][]byte{
 		c.CAFile: ca, c.TokenFile: []byte("rotated-api-audience-token"),
@@ -121,25 +135,26 @@ func startTestControlServer(t *testing.T, ctrl *testControl) (command, []byte) {
 
 func TestCommandContextBudgetsAndCancellation(t *testing.T) {
 	for _, tc := range []struct {
-		method string
-		want   time.Duration
+		name      string
+		timeoutMs int
+		want      time.Duration
 	}{
-		{"GetActor", defaultRPCTimeout},
-		{"CreateActor", defaultRPCTimeout},
-		{"ResumeActor", lifecycleRPCTimeout},
-		{"SuspendActor", lifecycleRPCTimeout},
-		{"CreateTag", lifecycleRPCTimeout},
+		{"default timeout", 0, defaultRPCTimeout},
+		{"explicit timeout", 30_000, 30 * time.Second},
+		{"lifecycle timeout", int(lifecycleRPCTimeout.Milliseconds()), lifecycleRPCTimeout},
+		{"clamped min", 50, minRPCTimeout},
+		{"clamped max", int((20 * time.Minute).Milliseconds()), lifecycleRPCTimeout},
 	} {
-		t.Run(tc.method, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			parent, stop := context.WithCancel(context.Background())
-			ctx, cancel := commandContext(parent, tc.method)
+			ctx, cancel := commandContext(parent, tc.timeoutMs)
 			defer cancel()
 			deadline, ok := ctx.Deadline()
 			if !ok {
 				t.Fatal("missing bounded deadline")
 			}
 			if rem := time.Until(deadline); rem <= tc.want-5*time.Second || rem > tc.want {
-				t.Fatalf("unexpected deadline for %s: %v want %v", tc.method, rem, tc.want)
+				t.Fatalf("unexpected deadline for %s: %v want %v", tc.name, rem, tc.want)
 			}
 			stop()
 			select {
@@ -189,12 +204,6 @@ func TestTrustDispatchAndMethodAllowlist(t *testing.T) {
 	if _, err := callWithCache(ctx, c, cache); err != nil {
 		t.Fatalf("CA restore failed: %v", err)
 	}
-
-	c.ServerName = "wrong.invalid"
-	if _, err := callWithCache(ctx, c, cache); status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("unverified serving name accepted: %v", err)
-	}
-	c.ServerName = "api.ate-system.svc"
 
 	c.Method = "SuspendActor"
 	c.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"},"options":{"mode":"DURABILITY_MODE_SYNCHRONOUS"}}`)
@@ -310,6 +319,66 @@ func TestServeModeMultiplexingRotationAndCancel(t *testing.T) {
 	}
 }
 
+func TestServeModePerRequestCancel(t *testing.T) {
+	ctrl := &testControl{
+		blockResume:   make(chan struct{}),
+		resumeEntered: make(chan struct{}, 1),
+	}
+	base, _ := startTestControlServer(t, ctrl)
+	base.Method = "ResumeActor"
+	base.Request = json.RawMessage(`{"actor":{"atespace":"owned","name":"original"}}`)
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, inR, outW)
+		_ = outW.Close()
+	}()
+
+	writeLine := func(v any) {
+		t.Helper()
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inW.Write(append(b, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := base
+	req.ID = "req-cancel"
+	writeLine(req)
+
+	select {
+	case <-ctrl.resumeEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ResumeActor never started")
+	}
+
+	writeLine(command{ID: "req-cancel", Cancel: true})
+
+	reader := bufio.NewScanner(outR)
+	if !reader.Scan() {
+		t.Fatalf("expected canceled response, got EOF: %v", reader.Err())
+	}
+	var resp serveResponse
+	if err := json.Unmarshal(reader.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.ID != "req-cancel" || resp.Error == nil || resp.Error.Code != codes.Canceled.String() {
+		t.Fatalf("expected Canceled response, got %+v", resp)
+	}
+
+	close(ctrl.blockResume)
+	_ = inW.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("serve exited with error: %v", err)
+	}
+}
+
 func TestServeModeExitsPromptlyOnContextCancel(t *testing.T) {
 	inR, inW := io.Pipe()
 	defer func() { _ = inW.Close() }()
@@ -335,34 +404,36 @@ func TestConnCacheReusesRotatesAndCloses(t *testing.T) {
 	cache := &connCache{}
 	defer cache.close()
 
-	conn1A, err := cache.get(c1.Endpoint, c1.ServerName, c1.CAFile)
+	conn1A, rel1A, err := cache.acquire(c1.Endpoint, c1.CAFile)
 	if err != nil {
-		t.Fatalf("get c1 first: %v", err)
+		t.Fatalf("acquire c1 first: %v", err)
 	}
-	conn1B, err := cache.get(c1.Endpoint, c1.ServerName, c1.CAFile)
+	conn1B, rel1B, err := cache.acquire(c1.Endpoint, c1.CAFile)
 	if err != nil {
-		t.Fatalf("get c1 second: %v", err)
+		t.Fatalf("acquire c1 second: %v", err)
 	}
 	if conn1B != conn1A {
 		t.Fatal("expected cached connection reuse before CA rotation")
 	}
+	rel1B()
 
-	conn2, err := cache.get(c2.Endpoint, c2.ServerName, c2.CAFile)
+	conn2, rel2, err := cache.acquire(c2.Endpoint, c2.CAFile)
 	if err != nil {
-		t.Fatalf("get c2: %v", err)
+		t.Fatalf("acquire c2: %v", err)
 	}
 	if conn2 == conn1A {
 		t.Fatal("distinct endpoints unexpectedly shared a gRPC connection")
 	}
+	rel2()
 
 	_, extraCA := testCertificate(t, "extra.invalid")
 	rotatedCA := append(append([]byte(nil), ca1...), extraCA...)
 	if err := os.WriteFile(c1.CAFile, rotatedCA, 0600); err != nil {
 		t.Fatal(err)
 	}
-	conn1Rotated, err := cache.get(c1.Endpoint, c1.ServerName, c1.CAFile)
+	conn1Rotated, relRot, err := cache.acquire(c1.Endpoint, c1.CAFile)
 	if err != nil {
-		t.Fatalf("get c1 after rotation: %v", err)
+		t.Fatalf("acquire c1 after rotation: %v", err)
 	}
 	if conn1Rotated == conn1A {
 		t.Fatal("expected new connection after CA rotation")
@@ -370,6 +441,25 @@ func TestConnCacheReusesRotatesAndCloses(t *testing.T) {
 	if conn1A.GetState() == connectivity.Shutdown {
 		t.Fatal("previous connection closed prematurely while RPCs could still be in flight")
 	}
+	// Releasing the last in-flight RPC on the retired CA connection reaps it cleanly.
+	rel1A()
+	if conn1A.GetState() != connectivity.Shutdown {
+		t.Fatalf("expected retired connection Shutdown after last release, got %v", conn1A.GetState())
+	}
+	relRot()
+
+	// Rotating again when the previous connection is idle closes it immediately.
+	if err := os.WriteFile(c1.CAFile, ca1, 0600); err != nil {
+		t.Fatal(err)
+	}
+	conn1Restored, relRestored, err := cache.acquire(c1.Endpoint, c1.CAFile)
+	if err != nil {
+		t.Fatalf("acquire c1 restored: %v", err)
+	}
+	if conn1Rotated.GetState() != connectivity.Shutdown {
+		t.Fatalf("expected idle rotated connection Shutdown immediately, got %v", conn1Rotated.GetState())
+	}
+	relRestored()
 
 	tok1, err := readToken(c1.TokenFile)
 	if err != nil || tok1 != "rotated-api-audience-token" {
@@ -390,7 +480,7 @@ func TestConnCacheReusesRotatesAndCloses(t *testing.T) {
 	}
 
 	cache.close()
-	for name, conn := range map[string]*grpc.ClientConn{"c1": conn1A, "c1-rotated": conn1Rotated, "c2": conn2} {
+	for name, conn := range map[string]*grpc.ClientConn{"c1-restored": conn1Restored, "c2": conn2} {
 		if conn.GetState() != connectivity.Shutdown {
 			t.Fatalf("expected %s Shutdown after cache.close, got %v", name, conn.GetState())
 		}

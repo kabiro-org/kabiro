@@ -49,7 +49,7 @@ describe("native declared Apps and bootstrap", () => {
               }[]
             >`
               SELECT attempt.id,attempt.state,attempt.revision,attempt.declared_apps AS apps,
-                attempt.meta->>'actorName' AS "actorName",attempt.actor_uid AS "actorUID"
+                attempt.actor_name AS "actorName",attempt.actor_uid AS "actorUID"
               FROM kabiro.runtime_attempt attempt WHERE attempt.project_id=${f.projectID} AND attempt.atespace IS NOT NULL`;
             expect(saved).toMatchObject({
               state: "starting",
@@ -83,7 +83,7 @@ describe("native declared Apps and bootstrap", () => {
           );
           expect(
             await f.database
-              .client`SELECT id FROM kabiro.project WHERE id=${f.projectID} AND staging_preview IS NOT NULL`,
+              .client`SELECT id FROM kabiro.project WHERE id=${f.projectID} AND staging_attempt_id IS NOT NULL`,
           ).toHaveLength(0);
           expect(f.calls.filter((call) => call.method.startsWith("Create"))).toHaveLength(0);
         },
@@ -128,9 +128,9 @@ describe("native declared Apps and bootstrap", () => {
         expect(attemptID).toBe(runtimeIdentity(f.workspaceID, 1).attemptID);
         const [saved] = await f.database.client`
           SELECT attempt.state,attempt.atespace,attempt.actor_uid,
-            (attempt.meta#>>'{environmentIntent,version}')::float8 AS version
+            (attempt.spec#>>'{environment,version}')::float8 AS version
           FROM kabiro.runtime_attempt attempt
-          WHERE attempt.id=${attemptID} AND attempt.atespace IS NOT NULL AND NULLIF(attempt.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL`;
+          WHERE attempt.id=${attemptID} AND NULLIF(attempt.spec->'environment', 'null'::jsonb) IS NOT NULL`;
         expect(saved).toMatchObject({
           state: "ready",
           atespace: `proj-${f.projectID.replaceAll("-", "")}`,

@@ -1,11 +1,7 @@
-import type { createDatabase } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
-import type { SubstrateCall } from "#runtime-kubernetes/substrate-control";
-import {
-  createChangeAgentStop,
-  createCodingRuntimeShutdown,
-  requireStoppedAgentInputsIn,
-} from "../../agents/agent/api";
+import type { SubstrateCall, SubstrateControl } from "#runtime-kubernetes/substrate-control";
+import { createChangeAgentStop, createCodingRuntimeShutdown } from "../../agents/agent/api";
 import { createAccessController, type createProjectAppPreviews } from "../../platform/access/api";
 import { projectAuthorityIn, requireSetupReady } from "../../platform/access/authority";
 import { hasActiveCodingTurnIn } from "../../platform/access/workspace";
@@ -27,37 +23,20 @@ import {
 } from "./controller-views";
 import type { RuntimeHub } from "./hub";
 import { type IdlePreemptHandler, preemptIdleAttemptForCapacity } from "./idle";
-import { createSubstrateIsolated, createSubstrateVerification } from "./substrate-isolated";
+import { createSubstrateLifecycle } from "./substrate";
 import {
   configuredSubstrateInstallation,
-  createSubstrateWorkspaces,
   type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
-  substrateWorkspaceConfiguration,
-} from "./substrate-workspaces";
+} from "./substrate-config";
+import { createSubstrateProvisioner } from "./substrate-provision";
 
 type Database = ReturnType<typeof createDatabase>;
-type IsolatedRuntimeKind = "staging" | "verification" | "publication" | null;
-type ProjectOwners = {
-  workspaces: ReturnType<typeof createSubstrateWorkspaces>;
-  verification: ReturnType<typeof createSubstrateVerification>;
-  isolated: ReturnType<typeof createSubstrateIsolated>;
-};
-
-export const selectRuntimeOwner = <I, V, W>(
-  owners: { isolated: I; verification: V; workspaces: W },
-  isolatedKind: IsolatedRuntimeKind,
-): I | V | W =>
-  isolatedKind === "staging" || isolatedKind === "publication"
-    ? owners.isolated
-    : isolatedKind === "verification"
-      ? owners.verification
-      : owners.workspaces;
 
 type RuntimeControllerOptions = {
   configuration?: SubstrateInstallationConfiguration;
-  call?: SubstrateCall;
-  provisionerCall?: SubstrateCall;
+  call?: SubstrateCall | SubstrateControl;
+  provisionerCall?: SubstrateCall | SubstrateControl;
   stopCoding?: (changeID: string) => Promise<unknown>;
   onAttemptDeactivated?: (attemptID: string) => void | Promise<void>;
   forge: ReturnType<typeof createForgejoClient>;
@@ -73,7 +52,9 @@ export function createRuntimeController(
 ) {
   const selected = options.configuration ?? configuredSubstrateInstallation();
   if (!selected) throw new Error("Kabiro requires its Substrate installation configuration");
-  const installation = substrateInstallationConfiguration(selected);
+  const installation = options.configuration
+    ? substrateInstallationConfiguration(selected)
+    : selected;
   const forgeAPIURL = options.forgeConfig?.apiURL ?? process.env["KABIRO_FORGEJO_API_URL"];
   const forgePublicURL = options.forgeConfig?.publicURL ?? process.env["KABIRO_FORGEJO_PUBLIC_URL"];
   const forgeOwner = options.forgeConfig?.owner ?? process.env["KABIRO_FORGEJO_OWNER"];
@@ -82,111 +63,67 @@ export function createRuntimeController(
   const access = options.access ?? createAccessController(database);
   const repository = createProjectRepositoryReader(options.forge, forgeOwner);
   const shutdownCoding = createCodingRuntimeShutdown(database, hub);
-  const projects = new Map<string, ProjectOwners>();
   const preemptIdle: IdlePreemptHandler = (excludeAttemptID) =>
     preemptIdleAttemptForCapacity(database, controller, excludeAttemptID, { hub });
 
-  function project(projectID: string): ProjectOwners {
-    let owners = projects.get(projectID);
-    if (!owners) {
-      const cfg = substrateWorkspaceConfiguration({ ...installation, projectID });
-      const { call, provisionerCall: pCall } = options;
-      const readCfg = repository.readWorkspaceConfiguration;
-      const base = [database, hub, connectorSecret, cfg] as const;
-      owners = {
-        workspaces: createSubstrateWorkspaces(
-          ...base,
-          call,
-          pCall,
-          readCfg,
-          shutdownCoding,
-          preemptIdle,
-        ),
-        verification: createSubstrateVerification(
-          ...base,
-          call,
-          pCall,
-          shutdownCoding,
-          readCfg,
-          preemptIdle,
-        ),
-        isolated: createSubstrateIsolated(
-          ...base,
-          repository.readContract,
-          call,
-          pCall,
-          shutdownCoding,
-          readCfg,
-          preemptIdle,
-        ),
-      };
-      projects.set(projectID, owners);
-    }
-    return owners;
-  }
+  const lifecycle = createSubstrateLifecycle({
+    database,
+    hub,
+    secret: connectorSecret,
+    installation,
+    editor: options.call,
+    owner: options.provisionerCall,
+    shutdownCoding,
+    preemptIdle,
+  });
+  const provisioner = createSubstrateProvisioner({
+    database,
+    secret: connectorSecret,
+    installation,
+    lifecycle,
+    readConfiguration: repository.readWorkspaceConfiguration,
+    readContract: repository.readContract,
+  });
 
-  async function execution(attemptID: string) {
-    const [attempt] = await database.client<
-      { projectID: string; isolatedKind: IsolatedRuntimeKind }[]
-    >`SELECT project_id AS "projectID", isolated_kind AS "isolatedKind"
-      FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
-    if (!attempt) throw new CommandError("not-found", "Runtime Attempt not found");
-    const runtime = await selectRuntimeOwner(
-      project(attempt.projectID),
-      attempt.isolatedKind,
-    ).forAttempt(attemptID);
-    if (!runtime) throw new Error("Runtime Attempt requires its persisted Substrate owner binding");
-    return runtime;
-  }
-
-  const resumeAttempt = async (attemptID: string, userID: string, sourceOnly = false) => {
-    const observed = await (await execution(attemptID)).resume(userID, sourceOnly);
-    return getRuntimeAttempt(database, async () => observed, attemptID);
-  };
   const recordedAttempt = (attemptID: string) =>
-    getRecordedRuntimeAttempt(database, attemptID, async (id) => (await execution(id)).get());
+    getRecordedRuntimeAttempt(database, attemptID, (id) => lifecycle.get(id));
+
   const startInProject = async (
     rows: Promise<{ projectID: string }[]>,
     label: string,
-    run: (owners: ProjectOwners) => Promise<string>,
+    run: (projectID: string) => Promise<string>,
   ) => {
     const projectID = (await rows)[0]?.projectID;
     if (!projectID) throw new CommandError("not-found", `${label} not found`);
-    return recordedAttempt(await run(project(projectID)));
+    return recordedAttempt(await run(projectID));
   };
 
   const controller = {
-    recoverAttempt: async (attemptID: string) =>
-      void (await (await execution(attemptID)).recover()),
+    recoverAttempt: (attemptID: string) => lifecycle.recoverAttempt(attemptID),
     async recover() {
-      const ids = await database.client<{ projectID: string }[]>`
-        SELECT DISTINCT project_id AS "projectID" FROM kabiro.runtime_attempt
-        WHERE state <> 'stopped' AND deleted_at IS NULL`;
       let observing = false;
       return () => {
         if (observing) return;
         observing = true;
-        for (const { projectID } of ids) {
-          const { workspaces, verification, isolated } = project(projectID);
-          for (const owner of [workspaces, verification, isolated])
-            void owner.recover().catch(reportFailure("Native runtime observation is unavailable"));
-        }
+        void provisioner
+          .recoverAll()
+          .catch(reportFailure("Native runtime observation is unavailable"));
       };
     },
     async start(
       projectID: string,
       userID: string,
       selectedWorkspaceID?: string,
-      recordStart?: Parameters<ProjectOwners["workspaces"]["start"]>[3],
+      recordStart?: (tx: DbExecutor, workspaceID: string) => Promise<void>,
     ) {
       await access.requireDevelopment(userID, projectID);
       return recordedAttempt(
-        await project(projectID).workspaces.start(
+        await provisioner.startWorkspace({
+          projectID,
           userID,
-          undefined,
           selectedWorkspaceID,
           recordStart,
-        ),
+        }),
       );
     },
     startPersisted: (changeID: string, userID: string, startOptions?: { sourceOnly?: boolean }) =>
@@ -194,11 +131,17 @@ export function createRuntimeController(
         database.client<{ projectID: string }[]>`
           SELECT project_id AS "projectID" FROM kabiro.change WHERE id=${changeID}`,
         "Change",
-        (p) => p.workspaces.start(userID, changeID, undefined, undefined, startOptions?.sourceOnly),
+        (projectID) =>
+          provisioner.startWorkspace({
+            projectID,
+            userID,
+            changeID,
+            sourceOnly: startOptions?.sourceOnly,
+          }),
       ),
     async ensureStaging(projectID: string, userID: string) {
       await requireSetupReady(database.db, projectID);
-      return recordedAttempt(await project(projectID).isolated.stage(userID));
+      return recordedAttempt(await provisioner.startStaging(projectID, userID));
     },
     async startVerification(verificationID: string, userID: string) {
       const [row] = await database.client<{ projectID: string }[]>`
@@ -207,7 +150,7 @@ export function createRuntimeController(
       await database.db.transaction((tx) => projectAuthorityIn(tx, userID, row.projectID));
       await resolveVerificationJobHandle(database, options.forge, forgeBinding, verificationID);
       return recordedAttempt(
-        await project(row.projectID).verification.start(verificationID, userID),
+        await provisioner.startVerification(row.projectID, verificationID, userID),
       );
     },
     startPublication: (publicationID: string, userID: string) =>
@@ -216,23 +159,27 @@ export function createRuntimeController(
           SELECT project_id AS "projectID" FROM kabiro.project_release
           WHERE attempt_id IS NOT NULL AND (id=${publicationID} OR attempt_id=${publicationID})`,
         "Publication",
-        (p) => p.isolated.publish(publicationID, userID),
+        (projectID) => provisioner.startPublication(projectID, publicationID, userID),
       ),
     startStagingReplacement: (promotionID: string, userID: string) =>
       startInProject(
         database.client<{ projectID: string }[]>`
           SELECT project_id AS "projectID" FROM kabiro.change WHERE staging_promotion->>'id'=${promotionID} LIMIT 1`,
         "Promotion",
-        (p) => p.isolated.stage(userID, promotionID),
+        (projectID) => provisioner.startStaging(projectID, userID, promotionID),
       ),
     async resumeForApp(attemptID: string, userID: string) {
       await access.requireRuntime(userID, attemptID, "app");
-      return resumeAttempt(attemptID, userID);
+      const observed = await lifecycle.resume(attemptID);
+      return getRuntimeAttempt(database, async () => observed, attemptID);
     },
-    resumeForSource: (attemptID: string, userID: string) => resumeAttempt(attemptID, userID, true),
-    async pause(attemptID: string) {
+    async resumeForSource(attemptID: string, userID: string) {
+      const observed = await provisioner.resumeForSource(attemptID, userID);
+      return getRuntimeAttempt(database, async () => observed, attemptID);
+    },
+    async pause(attemptID: string, pauseOptions?: { fast?: boolean }) {
       await options.onAttemptDeactivated?.(attemptID);
-      await (await execution(attemptID)).suspend();
+      await lifecycle.suspend(attemptID, pauseOptions);
       return recordedAttempt(attemptID);
     },
     async stop(attemptID: string) {
@@ -251,13 +198,11 @@ export function createRuntimeController(
           await codingStop.confirm(coding.changeID);
         }
       }
-      await requireStoppedAgentInputsIn(database.db, attemptID);
-      await (await execution(attemptID)).stop();
+      await lifecycle.stop(attemptID);
       if (coding && codingStop) await codingStop.confirm(coding.changeID);
       return recordedAttempt(attemptID);
     },
-    get: (attemptID: string) =>
-      getRuntimeAttempt(database, async (id) => (await execution(id)).get(), attemptID),
+    get: (attemptID: string) => getRuntimeAttempt(database, (id) => lifecycle.get(id), attemptID),
     list: (projectID: string | undefined, userID: string) =>
       listRuntimeAttempts(database, projectID, userID),
     processOutput: (attemptID: string) => readProcessOutput(database, hub, attemptID),
@@ -269,7 +214,7 @@ export function createRuntimeController(
     ) => runProcessAction(database, hub, attemptID, process, action, actionOptions),
     closeTerminal: (attemptID: string, terminalID: string) =>
       closeWorkspaceTerminal(database, hub, attemptID, terminalID),
-    status: createStatusObserver(database, hub, execution),
+    status: createStatusObserver(database, hub, (id) => lifecycle.recoverAttempt(id)),
   };
   return controller;
 }

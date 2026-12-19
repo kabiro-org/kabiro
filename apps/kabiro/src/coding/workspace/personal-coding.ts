@@ -1,6 +1,7 @@
 import { eq, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { workspaceCodingSession } from "#db/schema";
 import { createAttemptOpenCodeClient, readOpenCodeWorkspace } from "../../agents/agent/api";
 import { createModelSettingsController } from "../../agents/models/api";
@@ -659,6 +660,7 @@ export function createPersonalCoding(
         .update(workspaceCodingSession)
         .set({ lastCheckpointTree: null, updatedAt: query`now()` })
         .where(eq(workspaceCodingSession.id, session.id));
+      await notifyInvalidation(database.db, [{ projectId: target.projectID, scope: "system" }]);
       return notifyAndRead(userID, workspaceID, target.projectID, session.id, true);
     },
 
@@ -698,6 +700,7 @@ export function createPersonalCoding(
           skipEnrich: true,
           ...(status?.head ? { expectedHead: status.head } : {}),
         });
+      await notifyInvalidation(database.db, [{ projectId: target.projectID, scope: "system" }]);
       return notifyAndRead(userID, workspaceID, target.projectID, options.sessionId);
     },
 

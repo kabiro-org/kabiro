@@ -12,12 +12,12 @@ import {
 import { createDeliveryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion";
 import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/retry";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
-import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
   authorizeRuntimeSourceIn,
   substrateStagingOwner,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
   initGitRepo,
   seedDeveloper,
@@ -183,9 +183,9 @@ const withIsolated = <T>(fn: (owned: IsolatedFixture) => Promise<T>) =>
   withOwnedResource(isolatedFixture, fn);
 
 const previewAttemptID = async (o: IsolatedFixture) =>
-  (
-    await o.sql`SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id=${o.f.projectID}`
-  )[0]?.["id"];
+  (await o.sql`SELECT staging_attempt_id AS id FROM kabiro.project WHERE id=${o.f.projectID}`)[0]?.[
+    "id"
+  ];
 
 async function seedStagingPromotion(
   owned: IsolatedFixture,
@@ -318,11 +318,9 @@ test(
         state: "starting",
         runtimeKind: "staging",
       });
-      expect(
-        await f.database.db.transaction((tx) =>
-          authorizeRuntimeSourceIn(f.database, tx, attemptID),
-        ),
-      ).toBe(owned.repositoryURL);
+      expect(await f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, attemptID))).toBe(
+        owned.repositoryURL,
+      );
       owned.config.workloadImage = `registry.test/native@sha256:${"b".repeat(64)}`;
       owned.config.connectorURL = "wss://rotated.kabiro.test/internal/runtime-connect";
       expect((await owned.controller().get(attemptID))?.native?.actorUID).toBe(
@@ -341,7 +339,7 @@ test(
       expect((await runtime.resumeForApp(attemptID, otherMemberID))?.state).toBe("starting");
       expect((await runtime.stop(attemptID))?.state).toBe("stopped");
       await expect(
-        f.database.db.transaction((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
+        f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, attemptID)),
       ).rejects.toThrow();
       expect((await owned.controller().ensureStaging(f.projectID, f.userID))?.id).toBe(
         runtimeIdentity(substrateStagingOwner(f.projectID), 2).attemptID,
@@ -381,16 +379,16 @@ test(
           });
           expect(
             (
-              await sql`SELECT meta#>>'{environmentIntent,environment}' AS environment,(meta#>>'{environmentIntent,version}')::float8 AS version,meta#>>'{environmentIntent,secretKey}' AS "secretKey" FROM kabiro.runtime_attempt WHERE id=${attemptID}`
+              await sql`SELECT spec#>>'{environment,environment}' AS environment,(spec#>>'{environment,version}')::float8 AS version,spec#>>'{environment,secretKey}' AS "secretKey" FROM kabiro.runtime_attempt WHERE id=${attemptID}`
             )[0],
           ).toEqual({ environment: "development", version: 0, secretKey: null });
           const [provision] =
-            await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+            await sql`SELECT spec FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
           expect(JSON.stringify(provision)).not.toContain("secret-pub-token");
           expect(JSON.stringify(provision)).not.toContain("parentToken");
           expect((await runtime.stop(attemptID))?.state).toBe("stopped");
           await expect(
-            f.database.db.transaction((tx) => authorizeRuntimeSourceIn(f.database, tx, attemptID)),
+            f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, attemptID)),
           ).rejects.toThrow();
         },
       );

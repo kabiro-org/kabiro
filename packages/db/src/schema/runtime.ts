@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   check,
   foreignKey,
   index,
@@ -22,45 +23,23 @@ import { developmentWorkspace } from "./workspace";
 
 type IsolatedRuntimeKind = "staging" | "verification" | "publication";
 type RuntimeAttemptState = "starting" | "ready" | "paused" | "stopped" | "failed";
-type RuntimeComputeWaitReason = "compute-capacity" | "accounting-incomplete";
+export type RuntimeComputeWaitReason = "compute-capacity";
 
-export type RuntimeActorObservation = {
-  state: string;
-  version: string;
-  hasWorkerAssignment: boolean;
-  crashMessage?: string | null;
-  lastAssignedGeneration?: number;
-  pauseSnapshot?: {
-    uuid: string;
-    generation: number;
-    state: "SNAPSHOT_STORAGE_STATE_PENDING" | "SNAPSHOT_STORAGE_STATE_COMPLETED";
-    snapshotUri: string;
+export type RuntimeAttemptSpec = {
+  connectorURL: string;
+  publicOrigin?: string | null;
+  egressHosts: string[];
+  openRegistryEgress?: boolean;
+  workerSelector: Record<string, string>;
+  branch?: string | null;
+  promotionID?: string | null;
+  environment?: {
+    environment: "development" | "main-preview";
+    version: number;
+    secretKey: string | null;
   } | null;
-};
-
-export type BuildBrowserNativeState = {
-  state: "intended" | "active" | "closed";
-  atespace: string;
-  actorName: string;
-  cpuMilli: number;
-  memoryMiB: number;
-  reservedCpuMilli?: number;
-  reservedMemoryMiB?: number;
-  intent: Record<string, unknown>;
-  templateUid: string | null;
-  actorUid: string | null;
-  resumeConfirmedAt: string | null;
-  actorDeletedAt: string | null;
-  templateDeletedAt: string | null;
-  oomCrashed?: boolean;
-  completedAt?: string | null;
-};
-
-type RuntimeAttemptMeta = {
-  actorName?: string | null;
-  checkpoint?: Record<string, unknown> | null;
-  environmentIntent?: Record<string, unknown> | null;
-  computeWaitReason?: RuntimeComputeWaitReason | null;
+  projectTemplate?: { path: string; content: string; sha256: string } | null;
+  systemContract?: Record<string, unknown> | null;
 };
 
 export const runtimeAttempt = kabiroSchema.table(
@@ -76,6 +55,8 @@ export const runtimeAttempt = kabiroSchema.table(
     revision: text("revision").notNull(),
     state: text("state").$type<RuntimeAttemptState>().notNull(),
     failure: text("failure"),
+    oomCrashed: boolean("oom_crashed").default(false).notNull(),
+    computeWaitReason: text("compute_wait_reason").$type<RuntimeComputeWaitReason>(),
     declaredApps: jsonb("declared_apps").default([]).notNull(),
     createdBy: uuid("created_by")
       .notNull()
@@ -87,15 +68,14 @@ export const runtimeAttempt = kabiroSchema.table(
     verificationId: uuid("verification_id"),
     readyAt: timestamp("ready_at", { withTimezone: true }),
     appReadyAt: jsonb("app_ready_at").default({}).notNull(),
-    atespace: text("atespace"),
+    atespace: text("atespace").notNull(),
+    actorName: text("actor_name").notNull(),
     actorUid: uuid("actor_uid"),
-    cpuMilli: integer("cpu_milli").default(1500).notNull(),
-    memoryMiB: integer("memory_mib").default(1024).notNull(),
-    deletedAt: timestamp("deleted_at", { withTimezone: true }),
-    observation: jsonb("observation").$type<RuntimeActorObservation | null>(),
-    meta: jsonb("meta").$type<RuntimeAttemptMeta>().default({}).notNull(),
-    provisionIntent: jsonb("provision_intent"),
-    previewDesktop: jsonb("preview_desktop").$type<Record<string, unknown> | null>(),
+    templateName: text("template_name").default("runtime").notNull(),
+    sourceTagName: text("source_tag_name"),
+    cpuMilli: integer("cpu_milli").default(1000).notNull(),
+    memoryMiB: integer("memory_mib").default(1536).notNull(),
+    spec: jsonb("spec").$type<RuntimeAttemptSpec | null>(),
   },
   (t): PgTableExtraConfigValue[] => [
     index("runtime_attempt_active_isolated_idx")
@@ -130,14 +110,7 @@ export const runtimeAttempt = kabiroSchema.table(
     index("runtime_attempt_project_state_created_at_idx").on(t.projectId, t.state, t.createdAt),
     index("runtime_attempt_active_alloc_idx")
       .on(t.projectId)
-      .where(
-        sql`${t.atespace} IS NOT NULL AND ${t.deletedAt} IS NULL AND ${t.state} <> 'paused'::text`,
-      ),
-    index("runtime_attempt_preview_desktop_open_idx")
-      .on(t.projectId)
-      .where(
-        sql`${t.previewDesktop} IS NOT NULL AND ((${t.previewDesktop}->>'actorDeletedAt') IS NULL OR (${t.previewDesktop}->>'templateDeletedAt') IS NULL)`,
-      ),
+      .where(sql`${t.state} <> ALL (ARRAY['paused'::text, 'stopped'::text, 'failed'::text])`),
     foreignKey({
       columns: [t.changeId],
       foreignColumns: [change.id],
@@ -177,33 +150,47 @@ export const browserSession = kabiroSchema.table(
     projectId: uuid("project_id")
       .notNull()
       .references(() => project.id),
-    turnId: uuid("turn_id")
-      .notNull()
-      .references(() => agentTurn.id),
-    changeId: uuid("change_id")
-      .notNull()
-      .references(() => change.id),
+    kind: text("kind").$type<"build" | "preview">().default("build").notNull(),
+    turnId: uuid("turn_id").references(() => agentTurn.id),
+    changeId: uuid("change_id").references(() => change.id),
     generation: bigint("generation", { mode: "number" }).notNull(),
     agentSessionId: text("agent_session_id").notNull(),
     ownerId: text("owner_id").notNull(),
-    ordinal: integer("ordinal").notNull(),
-    state: text("state").$type<"intended" | "active" | "closing" | "closed">().notNull(),
+    ordinal: integer("ordinal").default(1).notNull(),
+    state: text("state").$type<"active" | "closed">().notNull(),
     outcomeSummary: text("outcome_summary"),
-    native: jsonb("native").$type<BuildBrowserNativeState | null>(),
+    atespace: text("atespace"),
+    actorName: text("actor_name"),
+    cpuMilli: integer("cpu_milli"),
+    memoryMiB: integer("memory_mib"),
+    reservedCpuMilli: integer("reserved_cpu_milli"),
+    reservedMemoryMiB: integer("reserved_memory_mib"),
+    oomCrashed: boolean("oom_crashed").default(false).notNull(),
+    connected: boolean("connected").default(false).notNull(),
+    cleanedAt: timestamp("cleaned_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    unique("browser_session_turn_ordinal_key").on(t.turnId, t.ordinal),
+    uniqueIndex("browser_session_turn_ordinal_uidx")
+      .on(t.turnId, t.ordinal)
+      .where(sql`${t.turnId} IS NOT NULL`),
     uniqueIndex("browser_session_one_open_per_turn_uidx")
       .on(t.turnId)
-      .where(sql`${t.state} <> 'closed'::text`),
+      .where(sql`${t.turnId} IS NOT NULL AND ${t.state} <> 'closed'::text`),
+    uniqueIndex("browser_session_one_open_preview_per_attempt_uidx")
+      .on(t.runtimeAttemptId)
+      .where(sql`${t.kind} = 'preview'::text AND ${t.state} <> 'closed'::text`),
     index("browser_session_attempt_state_idx").on(t.runtimeAttemptId, t.state),
     index("browser_session_change_open_idx")
       .on(t.changeId)
-      .where(sql`${t.state} <> 'closed'::text`),
+      .where(sql`${t.changeId} IS NOT NULL AND ${t.state} <> 'closed'::text`),
     index("browser_session_open_native_idx")
       .on(t.projectId)
-      .where(sql`${t.native} IS NOT NULL AND (${t.native}->>'actorDeletedAt') IS NULL`),
+      .where(sql`${t.actorName} IS NOT NULL AND ${t.cleanedAt} IS NULL`),
+    check(
+      "browser_session_kind_check",
+      sql`((${t.kind} = 'build'::text AND ${t.turnId} IS NOT NULL AND ${t.changeId} IS NOT NULL) OR (${t.kind} = 'preview'::text AND ${t.turnId} IS NULL AND ${t.changeId} IS NULL))`,
+    ),
   ],
 );

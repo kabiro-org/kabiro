@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import type { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 import template from "./native-project/actor-template.json";
 
@@ -43,13 +43,10 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
   const connection: SubstrateInstallationConfiguration["connection"] = {
     bridge: "/usr/local/bin/kabiro-substrate-control",
     endpoint: "api.ate-system.svc:443",
-    serverName: "api.ate-system.svc",
     caFile: "/run/kabiro/substrate-control/ca.pem",
     tokenFile: "/run/kabiro/substrate-control/token",
   };
   return {
-    deployment: "fresh-workspaces",
-    database: "kabiro",
     connection,
     provisioner: { ...connection, tokenFile: "/run/kabiro/substrate-provisioner/token" },
     editorPrincipal: "user:system:serviceaccount:kabiro:kabiro",

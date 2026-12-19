@@ -93,22 +93,13 @@ export async function computeScopedAllocationsIn(
         attempt.cpu_milli AS cpu,
         attempt.memory_mib AS memory
       FROM kabiro.runtime_attempt attempt
-      WHERE attempt.atespace IS NOT NULL AND attempt.deleted_at IS NULL
-        AND attempt.state <> 'paused'
-        AND NOT COALESCE((attempt.state='failed' AND attempt.observation->>'state'='ACTOR_STATE_CRASHED'
-          AND NOT COALESCE((attempt.observation->>'hasWorkerAssignment')::boolean, false)),false)
+      WHERE attempt.state NOT IN ('paused', 'stopped', 'failed')
       UNION ALL
       SELECT session.project_id,
-        coalesce((session.native->>'reservedCpuMilli')::int,(session.native->>'cpuMilli')::int) AS cpu,
-        coalesce((session.native->>'reservedMemoryMiB')::int,(session.native->>'memoryMiB')::int) AS memory
+        coalesce(session.reserved_cpu_milli, session.cpu_milli) AS cpu,
+        coalesce(session.reserved_memory_mib, session.memory_mib) AS memory
       FROM kabiro.browser_session session
-      WHERE session.native IS NOT NULL AND (session.native->>'actorDeletedAt') IS NULL
-      UNION ALL
-      SELECT attempt.project_id,
-        coalesce((attempt.preview_desktop->>'reservedCpuMilli')::int,(attempt.preview_desktop->>'cpuMilli')::int) AS cpu,
-        coalesce((attempt.preview_desktop->>'reservedMemoryMiB')::int,(attempt.preview_desktop->>'memoryMiB')::int) AS memory
-      FROM kabiro.runtime_attempt attempt
-      WHERE attempt.preview_desktop IS NOT NULL AND (attempt.preview_desktop->>'actorDeletedAt') IS NULL
+      WHERE session.actor_name IS NOT NULL AND session.cleaned_at IS NULL
     )
     SELECT
       count(*)::int AS "kabiroSandboxes",

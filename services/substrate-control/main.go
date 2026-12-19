@@ -26,7 +26,9 @@ import (
 )
 
 const (
+	substrateServerName = "api.ate-system.svc"
 	maxServeConcurrency = 64
+	minRPCTimeout       = time.Second
 	defaultRPCTimeout   = 180 * time.Second
 	lifecycleRPCTimeout = 10 * time.Minute
 )
@@ -38,13 +40,14 @@ var grpcKeepalive = grpc.WithKeepaliveParams(keepalive.ClientParameters{
 })
 
 type command struct {
-	ID         string          `json:"id,omitempty"`
-	Endpoint   string          `json:"endpoint"`
-	ServerName string          `json:"serverName"`
-	CAFile     string          `json:"caFile"`
-	TokenFile  string          `json:"tokenFile"`
-	Method     string          `json:"method"`
-	Request    json.RawMessage `json:"request"`
+	ID        string          `json:"id,omitempty"`
+	Cancel    bool            `json:"cancel,omitempty"`
+	TimeoutMs int             `json:"timeoutMs,omitempty"`
+	Endpoint  string          `json:"endpoint"`
+	CAFile    string          `json:"caFile"`
+	TokenFile string          `json:"tokenFile"`
+	Method    string          `json:"method"`
+	Request   json.RawMessage `json:"request"`
 }
 
 type serveResponse struct {
@@ -62,25 +65,27 @@ func invalidArg(message string) error {
 	return status.Error(codes.InvalidArgument, message)
 }
 
-func commandContext(parent context.Context, method string) (context.Context, context.CancelFunc) {
-	if method == "SuspendActor" || method == "ResumeActor" || method == "CreateTag" {
-		return context.WithTimeout(parent, lifecycleRPCTimeout)
+func commandContext(parent context.Context, timeoutMs int) (context.Context, context.CancelFunc) {
+	budget := defaultRPCTimeout
+	if timeoutMs > 0 {
+		budget = min(max(time.Duration(timeoutMs)*time.Millisecond, minRPCTimeout), lifecycleRPCTimeout)
 	}
-	return context.WithTimeout(parent, defaultRPCTimeout)
+	return context.WithTimeout(parent, budget)
 }
 
 func callWithCache(ctx context.Context, c command, cache *connCache) (proto.Message, error) {
-	if c.Endpoint == "" || c.ServerName != "api.ate-system.svc" || c.CAFile == "" || c.TokenFile == "" {
-		return nil, invalidArg("explicit endpoint, serving name api.ate-system.svc and projected CA/token files required")
+	if c.Endpoint == "" || c.CAFile == "" || c.TokenFile == "" {
+		return nil, invalidArg("explicit endpoint and projected CA/token files required")
 	}
 	trimmedToken, err := readToken(c.TokenFile)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := cache.get(c.Endpoint, c.ServerName, c.CAFile)
+	conn, release, err := cache.acquire(c.Endpoint, c.CAFile)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+trimmedToken)
 	return dispatchRPC(ctx, ate.NewControlClient(conn), c)
 }
@@ -185,6 +190,17 @@ func serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		writeMu.Unlock()
 	}
 
+	var inFlightMu sync.Mutex
+	inFlight := make(map[string]context.CancelFunc)
+	cancelInFlight := func(id string) {
+		inFlightMu.Lock()
+		cancel := inFlight[id]
+		inFlightMu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
+
 	lines := readLines(serveCtx, in)
 	sem := make(chan struct{}, maxServeConcurrency)
 	var wg sync.WaitGroup
@@ -218,17 +234,30 @@ loop:
 				})
 				continue
 			}
+			if c.Cancel {
+				cancelInFlight(c.ID)
+				continue
+			}
 			select {
 			case sem <- struct{}{}:
 			case <-serveCtx.Done():
 				break loop
 			}
+			reqCtx, cancel := commandContext(serveCtx, c.TimeoutMs)
+			inFlightMu.Lock()
+			inFlight[c.ID] = cancel
+			inFlightMu.Unlock()
 			wg.Add(1)
-			go func(req command) {
-				defer func() { <-sem; wg.Done() }()
-				reqCtx, cancel := commandContext(serveCtx, req.Method)
-				defer cancel()
-				result, err := callWithCache(reqCtx, req, cache)
+			go func(req command, rpcCtx context.Context, rpcCancel context.CancelFunc) {
+				defer func() {
+					inFlightMu.Lock()
+					delete(inFlight, req.ID)
+					inFlightMu.Unlock()
+					rpcCancel()
+					<-sem
+					wg.Done()
+				}()
+				result, err := callWithCache(rpcCtx, req, cache)
 				if err != nil {
 					writeResponse(serveResponse{
 						ID:    req.ID,
@@ -245,7 +274,7 @@ loop:
 					return
 				}
 				writeResponse(serveResponse{ID: req.ID, Result: json.RawMessage(b)})
-			}(c)
+			}(c, reqCtx, cancel)
 		}
 	}
 	wg.Wait()

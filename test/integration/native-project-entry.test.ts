@@ -127,19 +127,21 @@ async function entryFixture(
     const actorUID = crypto.randomUUID();
     const tokens = runtimeConnectorTokens(secret, attemptID, generation);
     await f.database.client.begin(async (sql) => {
-      const provisionIntent =
+      const spec =
         options.provision !== false && generation === 1
           ? JSON.stringify({
-              configuration: { connectorURL },
+              connectorURL,
+              egressHosts: [],
+              workerSelector: {},
               projectTemplate:
                 "projectTemplate" in options ? options.projectTemplate : nativeProjectTemplate,
             })
           : null;
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
+      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_name,actor_uid,spec)
         VALUES(${attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},
-          ${generation},${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object('actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
-          ${provisionIntent}::text::jsonb)`;
+          ${generation},${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},
+          ${`runtime-${attemptID.replaceAll("-", "")}`},${actorUID},
+          ${spec}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (f.kind === "ticket")
         await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID} WHERE id=${f.changeID}`;
@@ -212,42 +214,29 @@ async function isolatedEntryFixture(
       if (kind === "verification")
         await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
           VALUES(${ownerID},${f.changeID},${"a".repeat(40)},1,1,${f.userID},${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: "owned-entry-job" })}::text::jsonb)`;
-      else if (kind === "staging")
-        await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: "a".repeat(40), runtimeAttemptId: null })}::text::jsonb WHERE id=${f.projectID}`;
-      else {
+      else if (kind === "publication") {
         await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,run_id,attempt_id,attempt_state,runner_uuid,runner_token,job_handle,attempt_updated_at,created_by)
           VALUES(${releaseID},${f.projectID},${crypto.randomUUID()},'1.0.0',${"a".repeat(40)},'Owned publication','running',1,${ownerID},'running',${runnerUUID},'owned-runner-token','owned-entry-job',now(),${f.userID})`;
       }
-      const intent = {
-        configuration: { projectID: f.projectID, database: scope.database, connectorURL },
-        revision: "a".repeat(40),
-        repository: repositoryURL,
-        actorTemplatePath: nativeProjectTemplate.path,
+      const spec = {
+        connectorURL,
+        egressHosts: [new URL(connectorURL).hostname],
+        workerSelector: {},
         projectTemplate,
-        templateSHA256: "d".repeat(64),
-        createdBy: f.userID,
         environment,
-        promotionID: null,
-        declaration:
-          kind === "staging"
-            ? { actorTemplatePath: nativeProjectTemplate.path, channels: [], processes: [] }
-            : null,
-        runnerUUID,
-        jobHandle: kind === "publication" || kind === "verification" ? "owned-entry-job" : null,
-        version: "1.0.0",
       };
-      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,state,created_by,atespace,actor_uid,meta,provision_intent)
+      await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,isolated_kind,isolated_owner_id,verification_id,generation,revision,state,created_by,atespace,actor_name,actor_uid,spec)
         VALUES(${attemptID},${f.projectID},${kind},${kind === "verification" ? null : ownerID},${kind === "verification" ? ownerID : null},1,
-          ${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${actorUID},
-          jsonb_build_object('actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
-          ${JSON.stringify(intent)}::text::jsonb)`;
+          ${"a".repeat(40)},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},
+          ${`runtime-${attemptID.replaceAll("-", "")}`},${actorUID},
+          ${JSON.stringify(spec)}::text::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       if (kind === "verification")
         await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${ownerID}`;
       else if (kind === "publication")
         await sql`UPDATE kabiro.project_release SET runtime_attempt_id=${attemptID} WHERE attempt_id=${ownerID}`;
       else
-        await sql`UPDATE kabiro.project SET staging_preview=jsonb_set(jsonb_set(staging_preview,'{state}','"attached"'::jsonb),'{runtimeAttemptId}',to_jsonb(${attemptID}::text)),updated_at=now() WHERE id=${f.projectID}`;
+        await sql`UPDATE kabiro.project SET staging_attempt_id=${attemptID},updated_at=now() WHERE id=${f.projectID}`;
     });
     return {
       ...f,
@@ -489,7 +478,7 @@ test.each(["stopped", "failed", "paused", "deleted", "newer-failed-attempt"] as 
       if (["stopped", "failed", "paused"].includes(scenario))
         await sql`UPDATE kabiro.runtime_attempt SET state=${scenario} WHERE id=${f.attemptID}`;
       else if (scenario === "deleted")
-        await sql`UPDATE kabiro.runtime_attempt SET state='stopped',deleted_at=now() WHERE id=${f.attemptID}`;
+        await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
       else {
         await sql`UPDATE kabiro.runtime_attempt SET state='failed' WHERE id=${f.attemptID}`;
         await recordUncreatedWorkspaceAttempt(f.database, {

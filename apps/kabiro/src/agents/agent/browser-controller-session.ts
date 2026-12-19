@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
 import { agentTurn, browserSession, change, runtimeAttempt } from "#db/schema";
@@ -109,8 +109,8 @@ export const toBrowserSession = (
 ): BrowserSession => ({
   id: r.id,
   ordinal: r.ordinal,
-  turnID: r.turnId,
-  changeID: r.changeId,
+  turnID: r.turnId ?? "",
+  changeID: r.changeId ?? "",
   attemptID: r.runtimeAttemptId,
   generation: Number(r.generation),
   agentSessionID: r.agentSessionId,
@@ -144,8 +144,7 @@ export async function prepareBrowserSession(
         id: runtimeAttempt.id,
         projectId: runtimeAttempt.projectId,
         generation: runtimeAttempt.generation,
-        atespace: runtimeAttempt.atespace,
-        runtimeConfig: query<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
+        runtimeConfig: runtimeAttempt.spec,
       })
       .from(runtimeAttempt)
       .where(eq(runtimeAttempt.id, turn.attemptID));
@@ -164,7 +163,6 @@ export async function prepareBrowserSession(
         ordinal: 1,
         state: "active",
         outcomeSummary: null,
-        native: null,
       })
       .onConflictDoNothing()
       .returning(browserSessionColumns);
@@ -179,7 +177,7 @@ export async function prepareBrowserSession(
       )[0];
     if (inserted) await notifyRuntimeAttemptById(tx, attempt.id);
     session = row ? toBrowserSession(row) : undefined;
-    if (attempt.atespace !== null) runtimeConfig = attempt.runtimeConfig;
+    runtimeConfig = attempt.runtimeConfig;
   });
   if (!allowed || session?.state !== "active") {
     throw new CommandError("conflict", "Browser requires the current admitted Build execution");

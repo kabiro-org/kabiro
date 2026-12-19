@@ -1,4 +1,4 @@
-import { desc, eq, sql as query } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
@@ -69,7 +69,7 @@ function latestWorkspaceAttempt(database: ReturnType<typeof createDatabase>, wor
     .select({
       id: runtimeAttempt.id,
       state: runtimeAttempt.state,
-      computeWait: query<string | null>`${runtimeAttempt.meta}->>'computeWaitReason'`,
+      computeWait: runtimeAttempt.computeWaitReason,
     })
     .from(runtimeAttempt)
     .where(eq(runtimeAttempt.workspaceId, workspaceID))

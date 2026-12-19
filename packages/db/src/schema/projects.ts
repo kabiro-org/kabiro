@@ -52,12 +52,6 @@ type ProjectEnvironmentsMap = Partial<
   Record<"development" | "main-preview", ProjectEnvironmentRecord>
 >;
 
-type ProjectStagingPreview = {
-  state: "pending" | "attached";
-  revision: string;
-  runtimeAttemptId: string | null;
-};
-
 export type ProjectSetupReadinessEntry = {
   id: string;
   state: "pending" | "running" | "ready" | "failed";
@@ -90,7 +84,7 @@ export const project = kabiroSchema.table(
       .notNull(),
     otelTopology: jsonb("otel_topology").$type<Record<string, unknown>>(),
     deliveryQueueChangeId: uuid("delivery_queue_change_id"),
-    stagingPreview: jsonb("staging_preview").$type<ProjectStagingPreview | null>(),
+    stagingAttemptId: uuid("staging_attempt_id"),
     setupReadiness: jsonb("setup_readiness")
       .$type<Record<string, ProjectSetupReadinessEntry>>()
       .default({})

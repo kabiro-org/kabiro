@@ -43,7 +43,7 @@ describe("native Actor & Browser template rendering", () => {
     expect(t1.containers[1]?.volumeMounts.some((m) => m.name === "kabiro-skills")).toBe(true);
     expect(t1.containers[2]?.volumeMounts.some((m) => m.name === "kabiro-skills")).toBe(false);
     expect(t1.resources).toEqual({
-      limits: { cpuMillicores: "1500", memoryBytes: String(1024 * 1024 ** 2) },
+      limits: { cpuMillicores: "1000", memoryBytes: String(1536 * 1024 ** 2) },
     });
   });
 

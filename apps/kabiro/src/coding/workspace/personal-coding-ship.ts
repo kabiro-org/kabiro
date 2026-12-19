@@ -130,6 +130,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
         ticketId: r.ticketId,
       }),
       { projectId: r.projectID, scope: "review", resourceId: r.ticketId },
+      { projectId: r.projectID, scope: "system" },
     ]);
   });
 }

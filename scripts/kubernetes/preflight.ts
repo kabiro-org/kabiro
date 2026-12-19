@@ -9,7 +9,7 @@ import {
   nativeArchitecture,
   nativeRuntimeArchitecture,
 } from "#runtime-kubernetes/substrate-profile";
-import { substrateResourceReservation } from "../../apps/kabiro/src/coding/runtime/substrate-resources";
+import { substrateResourceReservation } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { requireNativeForgeOrigin, requireNativeInstallation } from "../kabiro/native-installation";
 import { runCommand, runEnvironmentCommand } from "./command";
 import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";

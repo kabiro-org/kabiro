@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SUBSTRATE_CONTROL_DEFAULTS } from "#runtime-kubernetes/substrate-control";
 import {
   localBaseURL as baseURL,
   elapsedSeconds,
@@ -27,11 +28,11 @@ try {
   console.log("[local-reset] Cleaning up owned Substrate Actors before uninstall…");
   const [actorRows, browserRows] = await Promise.all([
     kubectlPsql(
-      "SELECT atespace || '|' || (meta->>'actorName') FROM kabiro.runtime_attempt WHERE atespace IS NOT NULL AND (meta->>'actorName') IS NOT NULL AND deleted_at IS NULL;",
+      "SELECT atespace || '|' || actor_name FROM kabiro.runtime_attempt WHERE state <> 'stopped';",
       { allowFailure: true },
     ),
     kubectlPsql(
-      "SELECT (native->>'atespace') || '|' || (native->>'actorName') FROM kabiro.browser_session WHERE state <> 'closed' AND native IS NOT NULL AND (native->>'actorDeletedAt') IS NULL AND (native->>'atespace') IS NOT NULL AND (native->>'actorName') IS NOT NULL;",
+      "SELECT atespace || '|' || actor_name FROM kabiro.browser_session WHERE actor_name IS NOT NULL AND cleaned_at IS NULL AND atespace IS NOT NULL;",
       { allowFailure: true },
     ),
   ]);
@@ -45,10 +46,9 @@ try {
   const controlReq = (method: string, request: Record<string, unknown>) =>
     `${JSON.stringify({
       id: crypto.randomUUID(),
-      endpoint: "api.ate-system.svc:443",
-      serverName: "api.ate-system.svc",
-      caFile: "/run/kabiro/substrate-control/ca.pem",
-      tokenFile: "/run/kabiro/substrate-control/token",
+      endpoint: SUBSTRATE_CONTROL_DEFAULTS.endpoint,
+      caFile: SUBSTRATE_CONTROL_DEFAULTS.caFile,
+      tokenFile: SUBSTRATE_CONTROL_DEFAULTS.tokenFile,
       method,
       request,
     })}\n`;
@@ -59,7 +59,7 @@ try {
     "-c",
     "kabiro",
     "--",
-    "/usr/local/bin/kabiro-substrate-control",
+    SUBSTRATE_CONTROL_DEFAULTS.bridge,
   ];
   await Promise.allSettled(
     actorTargets.map(async (line) => {

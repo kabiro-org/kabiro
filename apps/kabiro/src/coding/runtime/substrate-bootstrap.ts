@@ -1,6 +1,7 @@
 import { sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
+import type { RuntimeAttemptSpec } from "#db/schema";
 import type { ModelProvider } from "#domain/models";
 import {
   runtimeBuildBrowserToken,
@@ -36,7 +37,6 @@ import {
 } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
-type ProvisionConfig = { connectorURL: string; publicOrigin?: string; egressHosts?: string[] };
 type AttemptRecord = {
   id: string;
   projectID: string;
@@ -47,16 +47,11 @@ type AttemptRecord = {
   isolatedOwnerID: string | null;
   generation: number;
   revision: string;
-  state: string;
   repository: string;
-  provisionIntent: Record<string, unknown>;
-  environmentPayload: Record<string, unknown> | null;
+  spec: RuntimeAttemptSpec;
 };
+type ParsedTemplate = { frozen: FrozenProjectTemplate; template: SubstrateProjectTemplate };
 type WorkloadResult = {
-  actorTemplatePath: string;
-  config: ProvisionConfig;
-  environmentVersion: number;
-  projectTemplate: { frozen: FrozenProjectTemplate; template: SubstrateProjectTemplate };
   channels: SubstrateAssignmentChannel[];
   processes: SubstrateAssignmentProcess[];
   sourceWorkspaceID: string;
@@ -101,85 +96,41 @@ export function parseActorAuthHeaders(
   }
 }
 
-const cleanProcesses = (processes: readonly SubstrateAssignmentProcess[]) =>
-  processes.map((proc) => {
-    const cleanEnv = proc.env
-      ? Object.fromEntries(
-          Object.entries(proc.env).filter((e): e is [string, string] => typeof e[1] === "string"),
-        )
-      : undefined;
-    return {
-      name: proc.name,
-      ...(proc.label !== undefined ? { label: proc.label } : {}),
-      command: [...proc.command],
-      ...(cleanEnv && Object.keys(cleanEnv).length > 0 ? { env: cleanEnv } : {}),
-      ...(proc.autoStart === false ? { autoStart: false } : {}),
-    };
-  });
-
 async function loadLiveAttemptByActorIn(
   tx: DbExecutor,
   projectID: string,
   actorUID: string,
-  requireEnvironmentIntent: boolean,
+  requireEnvironment: boolean,
 ): Promise<AttemptRecord | undefined> {
   const [row] = await tx.execute<AttemptRecord>(expression`
     SELECT a.id, a.project_id AS "projectID", a.workspace_id AS "workspaceID", a.change_id AS "changeID",
       a.verification_id AS "verificationID", a.isolated_kind AS "isolatedKind", a.isolated_owner_id AS "isolatedOwnerID",
-      a.generation::int AS generation, a.revision, a.state, p.repository_url AS repository,
-      a.provision_intent AS "provisionIntent", NULLIF(a.meta->'environmentIntent', 'null'::jsonb) AS "environmentPayload"
+      a.generation::int AS generation, a.revision, p.repository_url AS repository, a.spec
     FROM kabiro.runtime_attempt a JOIN kabiro.project p ON p.id=a.project_id
-    WHERE a.project_id=${projectID} AND a.actor_uid=${actorUID} AND a.deleted_at IS NULL
-      AND a.state IN ('starting','ready') AND a.provision_intent IS NOT NULL
-      AND (${!requireEnvironmentIntent} OR NULLIF(a.meta->'environmentIntent', 'null'::jsonb) IS NOT NULL)
+    WHERE a.project_id=${projectID} AND a.actor_uid=${actorUID}
+      AND a.state IN ('starting','ready') AND a.spec IS NOT NULL
+      AND (${!requireEnvironment} OR NULLIF(a.spec->'environment', 'null'::jsonb) IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=a.workspace_id AND n.generation>a.generation)
     LIMIT 1`);
-  return row?.provisionIntent ? row : undefined;
+  return row?.spec ? row : undefined;
 }
 
-const buildAssignment = (
-  row: Pick<AttemptRecord, "id" | "projectID" | "generation" | "revision">,
-  workload: WorkloadResult,
-  repositoryURL: string,
-  paths?: { workspaceFolder: string; connectorStateDir: string },
-) => ({
-  version: 1 as const,
-  runtimeAttemptId: row.id,
-  generation: row.generation,
-  controlUrl: workload.config.connectorURL,
-  environmentVersion: workload.environmentVersion,
-  ...(paths
-    ? {
-        workspaceFolder: paths.workspaceFolder,
-        repositoryUrl: repositoryURL,
-        repositoryIdentity: row.projectID,
-        revision: row.revision,
-        actorTemplatePath: workload.actorTemplatePath,
-        connectorStateDir: paths.connectorStateDir,
-        channels: workload.channels,
-        processes: cleanProcesses(workload.processes),
-      }
-    : {}),
-});
-
-function parseFrozenTemplate(raw: unknown) {
-  const t = raw as Partial<FrozenProjectTemplate> | null;
-  if (typeof t?.path !== "string" || typeof t.content !== "string" || typeof t.sha256 !== "string")
+function parseFrozenTemplate(raw: RuntimeAttemptSpec["projectTemplate"]): ParsedTemplate | null {
+  if (
+    !raw ||
+    typeof raw.path !== "string" ||
+    typeof raw.content !== "string" ||
+    typeof raw.sha256 !== "string"
+  )
     return null;
   try {
-    const frozen = { path: t.path, content: t.content, sha256: t.sha256 };
-    return { frozen, template: parseVerifiedProjectTemplate(frozen) };
+    return { frozen: raw, template: parseVerifiedProjectTemplate(raw) };
   } catch {
     return null;
   }
 }
 
-async function workspaceAgentConfigIn(
-  tx: DbExecutor,
-  row: AttemptRecord,
-  secret: string,
-  config: ProvisionConfig,
-) {
+async function workspaceAgentConfigIn(tx: DbExecutor, row: AttemptRecord, secret: string) {
   const [admitted] = row.changeID
     ? await tx.execute<{
         modelID: string | null;
@@ -206,9 +157,9 @@ async function workspaceAgentConfigIn(
     (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
   const reasoningEffort = admitted?.reasoningEffort ?? personal?.reasoningEffort;
   return runtimeAgentProcess({
-    modelBaseURL: substrateKabiroURL(`/internal/model/${row.id}/v1`, config),
+    modelBaseURL: substrateKabiroURL(`/internal/model/${row.id}/v1`, row.spec),
     modelToken: runtimeModelToken(secret, row.id, row.generation),
-    browserURL: substrateKabiroURL(`/internal/build-browser/${row.id}`, config),
+    browserURL: substrateKabiroURL(`/internal/build-browser/${row.id}`, row.spec),
     browserToken: runtimeBuildBrowserToken(secret, row.id, row.generation),
     modelID,
     modelIDs: admitted || personal?.modelID ? [modelID] : modelEnvironment().models,
@@ -221,9 +172,8 @@ async function buildRunnerWorkloadIn(
   tx: DbExecutor,
   secret: string,
   row: AttemptRecord,
-  base: Omit<WorkloadResult, "channels" | "processes" | "sourceWorkspaceID" | "branch">,
 ): Promise<WorkloadResult> {
-  const forgeURL = new URL(substrateRepositoryCloneURL(row.repository, base.config)).origin;
+  const forgeURL = new URL(substrateRepositoryCloneURL(row.repository, row.spec)).origin;
   const isVerification = row.isolatedKind === "verification" && row.verificationID;
   const isPublication = row.isolatedKind === "publication" && row.isolatedOwnerID;
   if (!isVerification && !isPublication)
@@ -255,7 +205,6 @@ async function buildRunnerWorkloadIn(
         : "Native publication runner credentials are unavailable",
     );
   return {
-    ...base,
     channels: VERIFICATION_CHANNEL,
     processes: [
       runtimeVerificationProcess({
@@ -271,7 +220,7 @@ async function buildRunnerWorkloadIn(
                 version: creds.version,
                 credentialURL: substrateKabiroURL(
                   `/internal/releases/${row.isolatedOwnerID}/credentials`,
-                  base.config,
+                  row.spec,
                 ),
                 credentialToken: runtimePublicationToken(secret, row.isolatedOwnerID),
                 registryURL: forgeURL,
@@ -290,33 +239,13 @@ async function buildWorkloadIn(
   secret: string,
   row: AttemptRecord,
 ): Promise<WorkloadResult> {
-  const intent = row.provisionIntent;
-  const config = intent["configuration"] as ProvisionConfig | undefined;
-  if (!config?.connectorURL)
-    throw new CommandError("forbidden", "Native runtime configuration is missing");
-  const projectTemplate = parseFrozenTemplate(intent["projectTemplate"]);
-  if (!projectTemplate)
-    throw new CommandError("forbidden", "Native Project ActorTemplate is invalid");
-  const actorTemplatePath =
-    typeof intent["actorTemplatePath"] === "string"
-      ? intent["actorTemplatePath"]
-      : projectTemplate.frozen.path;
-  const envVersion = Number(
-    row.environmentPayload?.["version"] ??
-      (intent["environment"] as { version?: unknown } | undefined)?.version ??
-      0,
-  );
-  if (!Number.isInteger(envVersion) || envVersion < 0)
-    throw new CommandError("forbidden", "Runtime environment version is invalid");
-  const base = { actorTemplatePath, config, environmentVersion: envVersion, projectTemplate };
-
+  const { spec } = row;
   if (row.workspaceID) {
-    const parsedContract = systemContract.safeParse(intent["systemContract"]);
+    const parsedContract = systemContract.safeParse(spec.systemContract);
     const appAssignment = parsedContract.success
-      ? buildDeclaredAppAssignment(parsedContract.data, config, row.id)
+      ? buildDeclaredAppAssignment(parsedContract.data, spec, row.id)
       : undefined;
     return {
-      ...base,
       channels: [
         { name: "ide", kind: "ide", target: "", healthPath: "" },
         ...(appAssignment?.channels ?? []),
@@ -324,29 +253,61 @@ async function buildWorkloadIn(
       ],
       processes: [
         ...(appAssignment?.processes ?? []),
-        // Personal workspaces keep OpenCode lazy (autoStart: false) so IDE/Source/Preview
-        // never spend idle RAM/CPU; Ticket Build actors boot OpenCode immediately in parallel.
         {
-          ...(await workspaceAgentConfigIn(tx, row, secret, config)),
+          ...(await workspaceAgentConfigIn(tx, row, secret)),
           ...(!row.changeID ? { autoStart: false } : {}),
         },
       ],
       sourceWorkspaceID: row.workspaceID,
-      branch: typeof intent["branch"] === "string" ? intent["branch"] : undefined,
+      branch: spec.branch ?? undefined,
     };
   }
   if (row.isolatedKind === "staging" && row.isolatedOwnerID) {
-    const parsedContract = systemContract.safeParse(intent["systemContract"]);
+    const parsedContract = systemContract.safeParse(spec.systemContract);
     const appSpec = parsedContract.success
-      ? buildDeclaredAppAssignment(parsedContract.data, config, row.id)
+      ? buildDeclaredAppAssignment(parsedContract.data, spec, row.id)
       : { channels: VERIFICATION_CHANNEL, processes: [] };
-    return { ...base, ...appSpec, sourceWorkspaceID: row.id, branch: undefined };
+    return { ...appSpec, sourceWorkspaceID: row.id, branch: undefined };
   }
-  return buildRunnerWorkloadIn(tx, secret, row, base);
+  return buildRunnerWorkloadIn(tx, secret, row);
 }
 
+const fullAssignment = (
+  row: AttemptRecord,
+  actorTemplatePath: string,
+  workload: WorkloadResult,
+  repositoryURL: string,
+  paths: { workspaceFolder: string; connectorStateDir: string },
+) => ({
+  version: 1 as const,
+  runtimeAttemptId: row.id,
+  generation: row.generation,
+  controlUrl: row.spec.connectorURL,
+  environmentVersion: Number(row.spec.environment?.version ?? 0),
+  workspaceFolder: paths.workspaceFolder,
+  repositoryUrl: repositoryURL,
+  repositoryIdentity: row.projectID,
+  revision: row.revision,
+  actorTemplatePath,
+  connectorStateDir: paths.connectorStateDir,
+  channels: workload.channels,
+  processes: workload.processes.map((p) => {
+    const env = p.env
+      ? Object.fromEntries(
+          Object.entries(p.env).filter((e): e is [string, string] => typeof e[1] === "string"),
+        )
+      : undefined;
+    return {
+      name: p.name,
+      ...(p.label !== undefined ? { label: p.label } : {}),
+      command: [...p.command],
+      ...(env && Object.keys(env).length > 0 ? { env } : {}),
+      ...(p.autoStart === false ? { autoStart: false } : {}),
+    };
+  }),
+});
+
 export async function resolveActorEnvironmentEntryIn(
-  _database: Database,
   tx: DbExecutor,
   secret: string,
   projectID: string,
@@ -354,30 +315,49 @@ export async function resolveActorEnvironmentEntryIn(
   container: string,
 ) {
   const row = await loadLiveAttemptByActorIn(tx, projectID, actorUID, true);
-  if (!row?.environmentPayload) return { ok: false as const, status: 404 as const };
-  const workload = await buildWorkloadIn(tx, secret, row);
-  if (!workload.projectTemplate.template.containers.some((e) => e.name === container))
+  if (!row?.spec.environment) return { ok: false as const, status: 404 as const };
+  if (!row.spec.connectorURL)
+    throw new CommandError("forbidden", "Native runtime configuration is missing");
+  const projectTemplate = parseFrozenTemplate(row.spec.projectTemplate);
+  if (!projectTemplate)
+    throw new CommandError("forbidden", "Native Project ActorTemplate is invalid");
+  if (!projectTemplate.template.containers.some((e) => e.name === container))
     return { ok: false as const, status: 403 as const };
   const isWork = container === "work";
-  return {
+  const base = {
     ok: true as const,
     attemptID: row.id,
     projectID: row.projectID,
     generation: row.generation,
     verification: row.isolatedKind === "verification",
-    environmentPayload: row.environmentPayload,
-    assignment: buildAssignment(
+    environmentPayload: row.spec.environment,
+  };
+  if (!isWork) {
+    return {
+      ...base,
+      assignment: {
+        version: 1 as const,
+        runtimeAttemptId: row.id,
+        generation: row.generation,
+        controlUrl: row.spec.connectorURL,
+        environmentVersion: Number(row.spec.environment.version),
+      },
+    };
+  }
+  const workload = await buildWorkloadIn(tx, secret, row);
+  return {
+    ...base,
+    assignment: fullAssignment(
       row,
+      projectTemplate.frozen.path,
       workload,
-      buildRuntimeSourceURL(workload.config.connectorURL, row.id),
-      isWork
-        ? {
-            workspaceFolder: `${substrateProjectSource(workload.projectTemplate.template)}/project`,
-            connectorStateDir: "/tmp/kabiro-connector",
-          }
-        : undefined,
+      buildRuntimeSourceURL(row.spec.connectorURL, row.id),
+      {
+        workspaceFolder: `${substrateProjectSource(projectTemplate.template)}/project`,
+        connectorStateDir: "/tmp/kabiro-connector",
+      },
     ),
-    ...(isWork ? { childToken: runtimeConnectorTokens(secret, row.id, row.generation).child } : {}),
+    childToken: runtimeConnectorTokens(secret, row.id, row.generation).child,
   };
 }
 
@@ -391,14 +371,19 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
       .transaction(async (tx) => {
         const row = await loadLiveAttemptByActorIn(tx, auth.projectID, auth.actorUID, false);
         if (!row) return noStoreText("Not found", 404);
+        if (!row.spec.connectorURL)
+          throw new CommandError("forbidden", "Native runtime configuration is missing");
+        const projectTemplate = parseFrozenTemplate(row.spec.projectTemplate);
+        if (!projectTemplate)
+          throw new CommandError("forbidden", "Native Project ActorTemplate is invalid");
         const workload = await buildWorkloadIn(tx, secret, row);
-        const repositoryURL = buildRuntimeSourceURL(workload.config.connectorURL, row.id);
+        const repositoryURL = buildRuntimeSourceURL(row.spec.connectorURL, row.id);
         return json(
           {
             attemptId: row.id,
             generation: row.generation,
             parentToken: runtimeConnectorTokens(secret, row.id, row.generation).parent,
-            assignment: buildAssignment(row, workload, repositoryURL, {
+            assignment: fullAssignment(row, projectTemplate.frozen.path, workload, repositoryURL, {
               workspaceFolder: "/var/lib/kabiro/source/project",
               connectorStateDir: "/var/lib/kabiro/control",
             }),
@@ -414,8 +399,8 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
                 : {}),
             },
             projectTemplate: {
-              path: workload.projectTemplate.frozen.path,
-              sha256: workload.projectTemplate.frozen.sha256,
+              path: projectTemplate.frozen.path,
+              sha256: projectTemplate.frozen.sha256,
             },
           },
           200,

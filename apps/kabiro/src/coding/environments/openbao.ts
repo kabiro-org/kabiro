@@ -23,7 +23,7 @@ export function createOpenBaoEnvironmentSecrets(input?: OpenBaoOptions): Environ
   }, input);
   // Environment secret keys are immutable (written once with cas: 0 under a fresh
   // commandID UUID), so caching confirmed reads eliminates 3x redundant OpenBao
-  // HTTPS round-trips on multi-container Actor boot and every Agents Studio turn.
+  // HTTPS round-trips on multi-container Actor boot.
   const cache = new Map<string, StoredEnvironment>();
   const inflight = new Map<string, Promise<StoredEnvironment | undefined>>();
   const remember = (key: string, value: StoredEnvironment) => {

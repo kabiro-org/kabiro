@@ -21,17 +21,14 @@ import {
 type Db = TestDb;
 type Owned = Awaited<ReturnType<typeof fixture>>;
 
-const attemptMeta = (id: string) =>
-  JSON.stringify({
-    actorName: `runtime-${id.replaceAll("-", "")}`,
-  });
+const attemptActorName = (id: string) => `runtime-${id.replaceAll("-", "")}`;
 
 async function seedStagingAttempt(db: Db, owned: Owned, ageSeconds = 300) {
   const id = crypto.randomUUID();
   await db.client`INSERT INTO kabiro.runtime_attempt(
-    id,project_id,isolated_owner_id,isolated_kind,generation,revision,state,created_by,updated_at,atespace,meta)
+    id,project_id,isolated_owner_id,isolated_kind,generation,revision,state,created_by,updated_at,atespace,actor_name)
     VALUES(${id},${owned.projectID},${crypto.randomUUID()},'staging',1,${"a".repeat(40)},'ready',${owned.userID},
-      now() - make_interval(secs => ${ageSeconds}),${`fa-${id.replaceAll("-", "")}`},${attemptMeta(id)}::text::jsonb)`;
+      now() - make_interval(secs => ${ageSeconds}),${`fa-${id.replaceAll("-", "")}`},${attemptActorName(id)})`;
   return id;
 }
 
@@ -116,10 +113,10 @@ test(
         CASE WHEN users.name='fairness-65' THEN now() ELSE now()-interval '1 minute' END AS updated_at
       FROM workspaces JOIN users ON users.id=workspaces.owner_user_id
     )
-    INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,updated_at,atespace,meta)
+    INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,updated_at,atespace,actor_name)
       SELECT id,${owned.projectID},workspace_id,1,${"a".repeat(40)},'ready',${owned.userID},
         updated_at,'fa-' || replace(id::text,'-',''),
-        jsonb_build_object('actorName','runtime-' || replace(id::text,'-',''))
+        'runtime-' || replace(id::text,'-','')
       FROM prepared`;
       await idle.close();
       const checked = new Set<string>();
@@ -225,12 +222,11 @@ test.each([
         const attemptID = runtimeIdentity(verificationID, 1).attemptID;
         await database.client.begin(async (sql) => {
           await sql`INSERT INTO kabiro.runtime_attempt(
-            id,project_id,generation,revision,state,created_by,isolated_kind,verification_id,atespace,meta,provision_intent)
+            id,project_id,generation,revision,state,created_by,isolated_kind,verification_id,atespace,actor_name,compute_wait_reason)
             VALUES(${attemptID},${owned.projectID},1,${"a".repeat(40)},'starting',
               ${owned.userID},'verification',${verificationID},${`fa-${attemptID.replaceAll("-", "")}`},
-              jsonb_build_object('actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text,
-                'computeWaitReason',${kind === "capacity-wait" ? "compute-capacity" : "accounting-incomplete"}::text),
-              jsonb_build_object('configuration',jsonb_build_object('projectID',${owned.projectID}::text,'database',current_database()),'revision',${"a".repeat(40)}::text,'runnerUUID',${runnerUUID}::text,'jobHandle',${jobHandle}::text,'templateSHA256',${"d".repeat(64)}::text))`;
+              ${attemptActorName(attemptID)},
+              ${kind === "capacity-wait" ? "compute-capacity" : null})`;
           await sql`UPDATE kabiro.verification SET runtime_attempt_id=${attemptID} WHERE id=${verificationID}`;
         });
       }
@@ -287,8 +283,8 @@ test(
       const personalUserID = await seedUser(database.client, { name: "preempt-personal" });
       await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by)
       VALUES(${personalWorkspaceID},${owned.projectID},'personal',${personalUserID},'main',${"a".repeat(40)},${personalUserID})`;
-      await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,updated_at,atespace,meta)
-      VALUES(${personalAttemptID},${owned.projectID},${personalWorkspaceID},1,${"a".repeat(40)},'ready',${personalUserID},now(),${`fa-${personalAttemptID.replaceAll("-", "")}`},${attemptMeta(personalAttemptID)}::text::jsonb)`;
+      await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,updated_at,atespace,actor_name)
+      VALUES(${personalAttemptID},${owned.projectID},${personalWorkspaceID},1,${"a".repeat(40)},'ready',${personalUserID},now(),${`fa-${personalAttemptID.replaceAll("-", "")}`},${attemptActorName(personalAttemptID)})`;
       const stagingAttemptID = await seedStagingAttempt(database, owned);
       await database.client`UPDATE kabiro.runtime_attempt SET updated_at=now() - interval '10 minutes' WHERE id=${owned.attemptID}`;
 

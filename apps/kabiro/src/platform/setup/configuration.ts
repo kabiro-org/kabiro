@@ -144,7 +144,6 @@ export type RepositoryAdoptionReport = {
     compose: string[];
     platformConfig: string[];
   };
-  agents: { frameworks: string[]; files: string[]; mcpConfigs: string[] };
   envTemplates: string[];
   recommendations: string[];
 };
@@ -172,7 +171,6 @@ function adoptionRecommendations(input: {
   missing: string[];
   ciFiles: string[];
   iac: RepositoryAdoptionReport["iac"];
-  agents: RepositoryAdoptionReport["agents"];
   envTemplates: string[];
 }): string[] {
   const list: string[] = [];
@@ -191,10 +189,6 @@ function adoptionRecommendations(input: {
     list.push(
       "Existing infrastructure/hosting config detected. Author production IaC and CI/CD delivery workflows through Kabiro's Orchestrator for GitOps handover from immutable Releases.",
     );
-  if (input.agents.files.length || input.agents.mcpConfigs.length)
-    list.push(
-      'Existing AI agent/workflow files detected. Register or sync them into Agents Studio via agents({ action: "syncRepo" }) or agents({ action: "upsertAgent" }).',
-    );
   if (input.envTemplates.length)
     list.push(
       `Environment template detected (${input.envTemplates.slice(0, 3).join(", ")}). Configure secrets in Kabiro Project Environments instead of committing credentials.`,
@@ -206,11 +200,8 @@ function classifyPath(
   path: string,
   acc: {
     runtimes: Set<string>;
-    frameworks: Set<string>;
     ciFiles: string[];
     envTemplates: string[];
-    agentFiles: string[];
-    mcpConfigs: string[];
     iac: RepositoryAdoptionReport["iac"];
   },
 ) {
@@ -229,14 +220,6 @@ function classifyPath(
     acc.iac.kubernetes.push(path);
   else if (/^(?:docker-)?compose\.ya?ml$/.test(base)) acc.iac.compose.push(path);
   else if (PLATFORM_CONFIGS.has(base)) acc.iac.platformConfig.push(path);
-  if (/^\.?mcp\.json$/.test(base)) acc.mcpConfigs.push(path);
-  if (base === "langgraph.json") {
-    acc.frameworks.add("langgraph");
-    acc.agentFiles.push(path);
-  } else if (/(?:^|\/)mastra\//.test(lower)) {
-    acc.frameworks.add("mastra");
-    acc.agentFiles.push(path);
-  } else if (/(?:^|\/)(?:agents|workflows|prompts|evals)\//.test(lower)) acc.agentFiles.push(path);
   if (/^\.env\.(?:example|sample|template)$/.test(base)) acc.envTemplates.push(path);
 }
 
@@ -257,11 +240,8 @@ export function scanRepositoryAdoption(rawPaths: readonly string[]): RepositoryA
   const missing = requiredConfiguration.filter((req) => !paths.includes(req));
   const acc = {
     runtimes: new Set<string>(),
-    frameworks: new Set<string>(),
     ciFiles: [] as string[],
     envTemplates: [] as string[],
-    agentFiles: [] as string[],
-    mcpConfigs: [] as string[],
     iac: {
       pulumi: [] as string[],
       terraform: [] as string[],
@@ -278,24 +258,17 @@ export function scanRepositoryAdoption(rawPaths: readonly string[]): RepositoryA
     compose: acc.iac.compose.slice(0, 10),
     platformConfig: acc.iac.platformConfig.slice(0, 10),
   };
-  const agents = {
-    frameworks: [...acc.frameworks].sort(),
-    files: acc.agentFiles.slice(0, 25),
-    mcpConfigs: acc.mcpConfigs.slice(0, 10),
-  };
   return {
     ready: missing.length === 0,
     factoryFiles: { present, missing },
     runtimes: [...acc.runtimes].sort(),
     ciFiles: acc.ciFiles.slice(0, 20),
     iac: boundedIac,
-    agents,
     envTemplates: acc.envTemplates.slice(0, 10),
     recommendations: adoptionRecommendations({
       missing,
       ciFiles: acc.ciFiles,
       iac: boundedIac,
-      agents,
       envTemplates: acc.envTemplates,
     }),
   };

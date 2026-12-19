@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+import { createKabiroAuth } from "#auth/server";
 import { hasActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
 import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
@@ -13,10 +14,10 @@ import { createCandidateReviewController } from "../../agents/agent/candidate-re
 import { createAttemptOpenCodeClient } from "../../agents/agent/opencode-adapter";
 import { createVerificationTools } from "../../agents/agent/verification-tools";
 import { createLearningService } from "../../agents/learning/service";
+import { createOpenBaoModelSecrets } from "../../agents/models/api";
 import { createModelConnections, createModelService } from "../../agents/models/connections";
 import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
-import { createOpenBaoModelSecrets } from "../../agents/models/api";
 import { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createSkillController } from "../../agents/skills/controller";
 import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
@@ -37,7 +38,7 @@ import { createRuntimeController } from "../../coding/runtime/controller";
 import { createRuntimeDemand } from "../../coding/runtime/demand";
 import { RuntimeHub } from "../../coding/runtime/hub";
 import { createIdleCompute } from "../../coding/runtime/idle";
-import type { SubstrateInstallationConfiguration } from "../../coding/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../coding/runtime/substrate-config";
 import { createWorkspaceCommands } from "../../coding/workspace/commands";
 import { createWorkspaceComputeAccess } from "../../coding/workspace/compute-access";
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
@@ -59,7 +60,6 @@ import { createAttachmentTools } from "../../planning/attachments/tools";
 import { CommandError } from "../../shared/command-error";
 import { createAccessController } from "../access/controller";
 import { createForgeAccessReconciliation, createForgeIdentityRoutes } from "../access/forge";
-import { createKabiroAuth } from "#auth/server";
 import { createAccessRevocation, createAccountRevocation } from "../access/revocation";
 import { createProjectAppPreviews, createRuntimeAccess } from "../access/runtime";
 import { createAccessService } from "../access/service";
@@ -81,17 +81,11 @@ export type AgentCycleHandlers = {
 
 export function createWiringRefs() {
   let agent: AgentCycleHandlers | undefined;
-  let revokeVoice: ((userID: string) => void) | undefined;
   const sessionInvalidators: Array<() => Promise<void>> = [];
   return {
     bindAgent(handlers: AgentCycleHandlers) {
       if (agent) throw new Error('Kabiro wiring hook "agent" is already registered');
       agent = handlers;
-    },
-    bindVoiceRevocation(fn: (userID: string) => void) {
-      if (revokeVoice)
-        throw new Error('Kabiro wiring hook "revokeVoiceUser" is already registered');
-      revokeVoice = fn;
     },
     onSessionInvalidation: (fn: () => Promise<void>) => void sessionInvalidators.push(fn),
     onRuntimeActivity: () => agent?.onRuntimeActivity(),
@@ -103,7 +97,6 @@ export function createWiringRefs() {
       }
       return agent.stopCoding(changeID);
     },
-    revokeVoiceUser: (userID: string) => revokeVoice?.(userID),
     onSessionsInvalidated: async () =>
       void (await Promise.allSettled(sessionInvalidators.map((fn) => fn()))),
   };
@@ -357,7 +350,6 @@ export async function wireRuntime({
     reconcileSources: (userID) => workspaceSources.reconcileUserAccess(userID),
     revokeRealtime: (userID) => {
       desktopVncHandler.revokeUser(userID);
-      refs.revokeVoiceUser(userID);
     },
     stopRuntime: async (attemptID) => {
       await cleanupAttemptDesktop(attemptID);
@@ -485,7 +477,6 @@ export async function wireRuntime({
         await runtimeAccess.revokeMember(projectID, userID);
         await workspaceSources.revokeMember(projectID, userID);
         await developerIDEEdge.revokeUser(userID);
-        refs.revokeVoiceUser(userID);
         await sweepDesktopVnc();
       },
       revokeAccount: revokeAccountAccess,

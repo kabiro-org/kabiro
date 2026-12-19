@@ -67,7 +67,7 @@ function idleAttemptSQL(opts: { mode: "preemption" | "periodic"; reviewMS?: numb
   const capacityBlockedVerification = expression`EXISTS(
     SELECT 1 FROM kabiro.verification v JOIN kabiro.runtime_attempt vr ON vr.id=v.runtime_attempt_id
     WHERE v.change_id=a.change_id AND v.state IN ('pending','runner-starting')
-      AND vr.state='starting' AND vr.meta->>'computeWaitReason'='compute-capacity')`;
+      AND vr.state='starting' AND vr.compute_wait_reason='compute-capacity')`;
   const ticketReviewBusy =
     opts.mode === "preemption"
       ? expression`AND (NOT EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.change_id=a.change_id AND v.state IN ('pending','runner-starting','running'))
@@ -131,7 +131,7 @@ async function claimAndPauseAttempt(
         const [idle] = preemption
           ? await tx.execute<{ id: string }>(expression`
               SELECT a.id FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-              WHERE a.id=${attemptID} AND a.state='ready' AND a.deleted_at IS NULL
+              WHERE a.id=${attemptID} AND a.state='ready'
                 AND ${idleAttemptSQL({ mode: "preemption" })}`)
           : await tx.execute<{ id: string }>(expression`
               SELECT a.id FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w ON w.id=a.workspace_id
@@ -193,7 +193,9 @@ export async function resumeWithIdlePreemption<T>(
   }
 }
 
-export type CapacityPreemptionController = { pause(attemptID: string): Promise<unknown> };
+export type CapacityPreemptionController = {
+  pause(attemptID: string, options?: { fast?: boolean }): Promise<unknown>;
+};
 export type CapacityPreemptionOptions = {
   hub?: IdleHub | undefined;
   personalIdleMS?: number | undefined;
@@ -222,7 +224,7 @@ export async function preemptIdleAttemptForCapacity(
       a.change_id AS "changeID", a.isolated_kind AS "isolatedKind", w.kind AS "workspaceKind",
       COALESCE(a.updated_at, a.ready_at, a.created_at) AS "lastActivityAt"
     FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-    WHERE a.state='ready' AND a.id<>${excludeAttemptID} AND a.deleted_at IS NULL
+    WHERE a.state='ready' AND a.id<>${excludeAttemptID}
       AND ${idleAttemptSQL({ mode: "preemption" })}
     LIMIT 32`);
   const candidates = rankIdlePreemptionCandidates(
@@ -256,7 +258,7 @@ export async function preemptIdleAttemptForCapacity(
           idleMS,
           quietMS,
           hub: options?.hub,
-          pause: (id) => controller.pause(id),
+          pause: (id) => controller.pause(id, { fast: true }),
         })
       )
         return true;

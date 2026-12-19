@@ -249,7 +249,7 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
     await controlled.recover();
     expect([
       (
-        await database.client`SELECT deleted_at IS NOT NULL AS confirmed FROM kabiro.runtime_attempt WHERE id=${identity.attemptID}`
+        await database.client`SELECT state = 'stopped' AS confirmed FROM kabiro.runtime_attempt WHERE id=${identity.attemptID}`
       )[0],
       execution.calls.filter((c) => c.method === "DeleteActor").length,
     ]).toEqual([{ confirmed: true }, 1]);
@@ -268,9 +268,8 @@ async function runReleaseContractSuite(database: ReleaseOpts["database"]) {
       await sql`INSERT INTO kabiro.ticket_revision(id,ticket_id,kind,ordinal,canonical_content,content_digest,created_by) VALUES(${revID},${tkID},'requirement',1,${canonical},${createHash("sha256").update(canonical).digest("hex")},${userID})`;
       await sql`UPDATE kabiro.ticket SET approved_requirement_revision_id=${revID},requirement_approved_by=${userID},requirement_approved_at=now() WHERE id=${tkID}`;
       await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by) VALUES(${chID},${projectID},${tkID},${revID},${`kabiro/change-${chID.replaceAll("-", "").slice(0, 12)}`},${sha2},'active',${userID})`;
-      await sql`UPDATE kabiro.project SET staging_preview=${JSON.stringify({ state: "pending", revision: sha2, runtimeAttemptId: null })}::text::jsonb WHERE id=${projectID}`;
     });
-    const staging = await execution.startStaging(userID);
+    const staging = await execution.startStaging(userID, undefined, sha2);
     await database.client`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${staging}`;
     const adm = makeCtl({
       forge: {

@@ -140,12 +140,12 @@ run(
       "CreateActorTemplate",
       "CreateActor",
     ]);
-    const [binding] = await f.sql<{ actor_uid: string; template_uid: string }[]>`
-    SELECT native->>'actorUid' AS actor_uid, native->>'templateUid' AS template_uid
+    const [binding] = await f.sql<{ actor_name: string; connected: boolean }[]>`
+    SELECT actor_name, connected
     FROM kabiro.browser_session
     WHERE runtime_attempt_id=${f.attemptID} AND id=${f.grant.sessionID}`;
-    expect(binding?.actor_uid).toBe(f.actor()?.metadata.uid);
-    expect(binding?.template_uid).toBe(f.template()?.metadata.uid);
+    expect(binding?.actor_name).toBe(f.actor()?.metadata.name);
+    expect(binding?.connected).toBe(true);
     expect(await computeAllocationIn(f.database.db, f.projectID)).toEqual({
       sandboxes: before.sandboxes + 1,
       cpuMilli: before.cpuMilli + 1000,
@@ -254,9 +254,11 @@ run(
     );
     expect(f.count("DeleteActor")).toBe(1);
     expect(f.count("DeleteActorTemplate")).toBe(1);
-    const [row] = await f.sql<{ preview: Record<string, unknown> }[]>`
-      SELECT preview_desktop AS preview FROM kabiro.runtime_attempt WHERE id=${f.attemptID}`;
-    expect(row?.preview?.["orphans"]).toBeUndefined();
+    const [row] = await f.sql<{ state: string; actor_name: string; connected: boolean }[]>`
+      SELECT state, actor_name, connected FROM kabiro.browser_session WHERE id=${secondSessionId ?? ""}`;
+    expect(row?.state).toBe("active");
+    expect(row?.connected).toBe(true);
+    expect(row?.actor_name).toBe(`preview-browser-${String(secondSessionId).replaceAll("-", "")}`);
     expect(await alloc()).toEqual({
       sandboxes: baseline.sandboxes + 1,
       cpuMilli: baseline.cpuMilli + 667,
@@ -278,25 +280,17 @@ run(
     expect(f.count("DeleteActorTemplate")).toBe(3);
     expect(await alloc()).toEqual(baseline);
 
-    // A stale attempt with null actorUid must not cross-delete a live successor Preview Desktop for the same workspace.
+    // A stale attempt sharing an actor name must not cross-delete a live Preview Desktop.
     delete f.tweaks.before;
-    expect(await f.native.ensurePreviewDesktop(f.attemptID, f.userID)).toBeTruthy();
+    const livePreviewId = await f.native.ensurePreviewDesktop(f.attemptID, f.userID);
+    expect(livePreviewId).toBeTruthy();
+    const liveActorName = `preview-browser-${String(livePreviewId).replaceAll("-", "")}`;
     const liveUid = f.actor()?.metadata.uid;
     const staleAttemptID = uid();
-    await f.sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, preview_desktop)
-      VALUES(${staleAttemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 99, ${"a".repeat(40)}, 'stopped', ${f.userID}, ${f.atespace}, ${JSON.stringify(
-        {
-          sessionId: uid(),
-          state: "intended",
-          atespace: f.atespace,
-          actorName: expectedActorName,
-          templateName: expectedActorName,
-          actorUid: null,
-          templateUid: null,
-          actorDeletedAt: null,
-          templateDeletedAt: null,
-        },
-      )}::text::jsonb)`;
+    await f.sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, actor_name)
+      VALUES(${staleAttemptID}, ${f.projectID}, ${f.changeID}, ${f.workspaceID}, 99, ${"a".repeat(40)}, 'stopped', ${f.userID}, ${f.atespace}, ${`runtime-${staleAttemptID.replaceAll("-", "")}`})`;
+    await f.sql`INSERT INTO kabiro.browser_session(id, runtime_attempt_id, project_id, kind, generation, agent_session_id, owner_id, ordinal, state, atespace, actor_name, cpu_milli, memory_mib)
+      VALUES(${uid()}, ${staleAttemptID}, ${f.projectID}, 'preview', 99, 'ses_preview_stale', ${"0".repeat(64)}, 1, 'closed', ${f.atespace}, ${liveActorName}, 1000, 1024)`;
     const deletesBefore = f.count("DeleteActor");
     await f.native.reconcilePreviewDesktops();
     expect(f.count("DeleteActor")).toBe(deletesBefore);

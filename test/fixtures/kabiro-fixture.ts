@@ -42,7 +42,7 @@ export async function deleteKabiroProject(
         );
       const [external] = await tx`
         SELECT id FROM kabiro.runtime_attempt
-        WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR provision_intent IS NOT NULL)
+        WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR spec IS NOT NULL)
         LIMIT 1`;
       if (external)
         throw Error(

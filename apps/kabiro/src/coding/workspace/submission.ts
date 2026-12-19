@@ -82,7 +82,7 @@ export function createWorkspaceSubmission(
         changeID: change.id,
         attemptID: runtimeAttempt.id,
         repositoryURL: project.repositoryUrl,
-        nativeIntent: query<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
+        nativeIntent: runtimeAttempt.spec,
         branch: change.branchName,
         authorName: authUser.name,
         authorEmail: authUser.email,
@@ -105,7 +105,6 @@ export function createWorkspaceSubmission(
           inArray(change.state, ["active", "starting", "failed"]),
           isNull(change.cancelRequestedAt),
           eq(runtimeAttempt.state, "ready"),
-          isNotNull(runtimeAttempt.atespace),
         ),
       );
     if (!row || !hub.connected(row.attemptID))

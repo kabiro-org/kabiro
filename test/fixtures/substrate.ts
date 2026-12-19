@@ -13,9 +13,11 @@ import {
 } from "#domain/runtime";
 import {
   type NativeActor,
+  type NativeRuntime,
   type NativeSnapshot,
   type NativeTag,
   type SubstrateCall,
+  type SubstrateConnection,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
@@ -24,16 +26,16 @@ import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authorit
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
-  createSubstrateExecution,
-  type SubstrateConfiguration,
+  createSubstrateLifecycle,
   substrateActorSelector,
   substrateTemplateSHA256,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
-import { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import {
   type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
-} from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+} from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import { createSubstrateProvisioner } from "../../apps/kabiro/src/coding/runtime/substrate-provision";
+import { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { envForgejoClient } from "./forge";
 import {
   applyEnv,
@@ -52,7 +54,7 @@ import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 
 export { withEnv };
 
-export const fixtureRuntime: SubstrateConfiguration["runtime"] = {
+export const fixtureRuntime: NativeRuntime = {
   sandboxClass: "gvisor",
   version: {
     schemaVersion: "v1",
@@ -66,7 +68,6 @@ export const fixtureRuntime: SubstrateConfiguration["runtime"] = {
 const DEFAULT_CONN = {
   bridge: "/unused-injected-bridge",
   endpoint: "127.0.0.1:1",
-  serverName: "api.ate-system.svc" as const,
   caFile: "/unused/ca",
   tokenFile: "/unused/token",
 };
@@ -106,8 +107,23 @@ const rpcErr = (code: ConstructorParameters<typeof SubstrateRPCError>[0], msg: s
   throw new SubstrateRPCError(code, msg);
 };
 
+type FixtureConfig = {
+  projectID: string;
+  workspaceID: string;
+  generation: number;
+  connection: SubstrateConnection;
+  connectorURL: string;
+  templateSHA256: string;
+  profile: string;
+  runtime: NativeRuntime;
+  workerSelector?: Record<string, string>;
+  egressHosts?: string[];
+  resources?: { cpuMilli: number; memoryMiB: number };
+  environment?: { version: number; secretKey: string | null };
+};
+
 const buildInstallConfig = (
-  cfg: SubstrateConfiguration,
+  cfg: FixtureConfig,
   {
     tokenFile,
     ...rest
@@ -116,8 +132,6 @@ const buildInstallConfig = (
     workerSelector: Record<string, string>;
   },
 ): SubstrateInstallationConfiguration => ({
-  deployment: cfg.deployment,
-  database: cfg.database,
   connection: cfg.connection,
   provisioner: { ...cfg.connection, tokenFile },
   editorPrincipal: EDITOR_PRINCIPAL,
@@ -216,9 +230,7 @@ export async function substrateFixture(
     metadata: mkMeta("runtime", uid(), atespace),
     snapshotConfig: structuredClone(SNAPSHOT_CFG),
   };
-  const config: SubstrateConfiguration = {
-    deployment: "owned-test",
-    database: new URL(target.url).pathname.slice(1),
+  const config: FixtureConfig = {
     projectID,
     workspaceID,
     generation: 1,
@@ -264,15 +276,43 @@ export async function substrateFixture(
     actor,
     createdActor,
     hub,
-    execution: (call?: SubstrateCall) =>
-      createSubstrateExecution(
+    execution: (call?: SubstrateCall) => {
+      const installation = buildInstallConfig(config, {
+        tokenFile: "/unused/owner-token",
+        workerSelector: config.workerSelector ?? substrateActorSelector(SECRET, attemptID),
+      });
+      const lifecycle = createSubstrateLifecycle({
         database,
         hub,
-        SECRET,
-        config,
-        createCodingRuntimeShutdown(database, hub),
-        call,
-      ),
+        secret: SECRET,
+        installation,
+        editor: call,
+        owner: call,
+        shutdownCoding: createCodingRuntimeShutdown(database, hub),
+      });
+      const provisioner = createSubstrateProvisioner({
+        database,
+        secret: SECRET,
+        installation,
+        lifecycle,
+      });
+      return {
+        start: async (userID: string) => {
+          const existing = await lifecycle.findAttempt(database.db, attemptID);
+          if (existing) return lifecycle.ensureRunning(database.db, existing);
+          return provisioner.startWorkspace({
+            projectID,
+            userID,
+            changeID: kind === "ticket" ? changeID : undefined,
+          });
+        },
+        get: () => lifecycle.get(attemptID),
+        resume: (_userID?: string) => lifecycle.resume(attemptID),
+        suspend: () => lifecycle.suspend(attemptID),
+        stop: () => lifecycle.stop(attemptID),
+        recover: () => lifecycle.recoverAttempt(attemptID),
+      };
+    },
     async controller(call: SubstrateCall): Promise<ReturnType<typeof createRuntimeController>> {
       const workerSelector = {
         ...substrateActorSelector(SECRET, attemptID),
@@ -288,16 +328,17 @@ export async function substrateFixture(
         metadata: mkMeta("default", uid()),
         bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }],
       };
-      const intent = {
-        configuration: { ...installation, projectID },
-        revision: sourceRevision,
-        repositoryURL: "https://example.invalid/fixture.git",
+      const spec = {
+        connectorURL: installation.connectorURL,
+        egressHosts: installation.egressHosts,
+        workerSelector,
         branch,
-        actorTemplatePath: ".kabiro/actor-template.json",
+        environment: {
+          environment: "development" as const,
+          version: config.environment?.version ?? 0,
+          secretKey: config.environment?.secretKey ?? null,
+        },
         projectTemplate: nativeProjectTemplate,
-        templateName: "runtime",
-        templateSHA256: config.templateSHA256,
-        environment: config.environment ?? { version: 0, secretKey: null },
         systemContract: {
           version: 1,
           primaryApp: "web",
@@ -312,8 +353,8 @@ export async function substrateFixture(
           ],
         },
       };
-      await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,provision_intent)
-        VALUES(${attemptID},${projectID},${workspaceID},${kind === "ticket" ? changeID : null},1,${sourceRevision},'starting',${userID},${JSON.stringify(intent)}::text::jsonb)`;
+      await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_name,template_name,spec)
+        VALUES(${attemptID},${projectID},${workspaceID},${kind === "ticket" ? changeID : null},1,${sourceRevision},'starting',${userID},${atespace},${name},'runtime',${JSON.stringify(spec)}::text::jsonb)`;
       const overrides: Record<string, () => unknown> = {
         CreateAtespace: () => structuredClone(space),
         GetAtespaceAccessPolicy: () => structuredClone(policy),
@@ -459,7 +500,7 @@ export async function recordRuntimeEnvironmentIntent(
       publication: boolean;
       env: ProjectEnvironment;
     }[]
-  >`SELECT NULLIF(meta->'environmentIntent','null'::jsonb) AS p, project_id AS "projectID", state, (isolated_kind='publication') AS publication, (CASE WHEN isolated_kind='staging' THEN 'main-preview' ELSE 'development' END) AS env FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+  >`SELECT NULLIF(spec->'environment','null'::jsonb) AS p, project_id AS "projectID", state, (isolated_kind='publication') AS publication, (CASE WHEN isolated_kind='staging' THEN 'main-preview' ELSE 'development' END) AS env FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (row?.p) return row.p;
   if (row?.state !== "starting")
     throw new Error("Runtime Environment selection requires active create intent");
@@ -474,7 +515,7 @@ export async function recordRuntimeEnvironmentIntent(
     version: cur ? Number(cur.version) : 0,
     secretKey: cur?.secretKey ?? null,
   };
-  await sql`UPDATE kabiro.runtime_attempt SET meta = meta || jsonb_build_object('environmentIntent', ${JSON.stringify(next)}::text::jsonb), updated_at=now() WHERE id=${attemptID} AND NULLIF(meta->'environmentIntent','null'::jsonb) IS NULL`;
+  await sql`UPDATE kabiro.runtime_attempt SET spec = COALESCE(spec, '{}'::jsonb) || jsonb_build_object('environment', ${JSON.stringify(next)}::text::jsonb), updated_at=now() WHERE id=${attemptID} AND NULLIF(spec->'environment','null'::jsonb) IS NULL`;
   return next;
 }
 
@@ -508,13 +549,15 @@ export async function recordUncreatedWorkspaceAttempt(
     >`SELECT current_database() AS database,project_id AS "projectID",change_id AS "changeID",source_revision AS revision FROM kabiro.development_workspace WHERE id=${value.workspaceID}`;
     if (!scope || !/^owned_[a-f0-9]{32}$/.test(scope.database))
       throw Error("Uncreated native fixture admission requires an owned database and Workspace");
-    const provision = JSON.stringify({
-      configuration: { connectorURL: value.connectorURL, egressHosts: [] },
+    const spec = JSON.stringify({
+      connectorURL: value.connectorURL,
+      egressHosts: [],
+      workerSelector: {},
     });
-    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,meta,provision_intent)
+    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,actor_name,spec)
       VALUES(${attemptID},${scope.projectID},${scope.changeID},${value.workspaceID},${value.generation},${value.revision ?? scope.revision},'starting',${value.createdBy},${`proj-${scope.projectID.replaceAll("-", "")}`},
-        jsonb_build_object('actorName',${`runtime-${attemptID.replaceAll("-", "")}`}::text),
-        ${provision}::text::jsonb)`;
+        ${`runtime-${attemptID.replaceAll("-", "")}`},
+        ${spec}::text::jsonb)`;
     if (value.recordEnvironment !== false) await recordRuntimeEnvironmentIntent(sql, attemptID);
     if (state !== "starting")
       await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
@@ -543,7 +586,7 @@ type MockStoreOptions = {
 };
 
 export function createMockSubstrateStore(
-  runtime: SubstrateConfiguration["runtime"] = fixtureRuntime,
+  runtime: NativeRuntime = fixtureRuntime,
   opts: MockStoreOptions = {},
 ) {
   const spaces = new Map<string, Map<string, Record<string, unknown>>>();
@@ -777,11 +820,12 @@ export async function prepareSubstrateBrowserRuntime(
 ) {
   const sql = f.database.client;
   await f.controller(rpc);
-  const [provision] = await sql<{ cfg: Record<string, unknown> }[]>`
-    SELECT provision_intent->'configuration' AS cfg FROM kabiro.runtime_attempt WHERE workspace_id=${f.workspaceID} AND provision_intent IS NOT NULL`;
-  if (!provision) throw new Error("Workspace provision missing");
-  const { projectID: _project, ...configuration } = provision.cfg;
-  const installation = substrateInstallationConfiguration(configuration);
+  const installation = substrateInstallationConfiguration(
+    buildInstallConfig(f.config, {
+      tokenFile: "/unused/owner-token",
+      workerSelector: f.config.workerSelector ?? substrateActorSelector(SECRET, f.attemptID),
+    }),
+  );
   const store = createAgentTurnStore(f.database);
   const [approval] = await sql<{ revision: string }[]>`
     SELECT t.approved_requirement_revision_id AS revision FROM kabiro.change c
@@ -850,10 +894,9 @@ export async function prepareSubstrateBrowserRuntime(
 export const substrateInstallConfig = (
   f: SubstrateFixtureHandle,
   kabiroCAFile: string,
-  deployment: SubstrateInstallationConfiguration["deployment"] = "fresh-workspaces",
+  _deployment = "fresh-workspaces",
 ): SubstrateInstallationConfiguration =>
   buildInstallConfig(f.config, {
-    deployment,
     kabiroCAFile,
     tokenFile: "/owner-token",
     workerSelector: {
@@ -895,7 +938,7 @@ export const makeRuntimeSocket = (
 
 export function createControlledSubstrateRpc(
   database: ReturnType<typeof createDatabase>,
-  runtime: SubstrateConfiguration["runtime"],
+  runtime: NativeRuntime,
   opts: {
     requireScopedAtespace?: boolean;
     allowOverwrite?: boolean;

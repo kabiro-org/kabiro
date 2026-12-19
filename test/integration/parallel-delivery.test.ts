@@ -275,8 +275,8 @@ describe("Parallel delivery coordination and integration", () => {
           forge,
           runtime: {
             startStagingReplacement: async (promoID) => {
-              await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,generation,revision,isolated_kind,isolated_owner_id,state,created_by)
-                VALUES(${replacementID},${f.projectID},1,${f.commit},'staging',${promoID},'ready',${f.userID})`;
+              await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,generation,revision,isolated_kind,isolated_owner_id,state,created_by,atespace,actor_name)
+                VALUES(${replacementID},${f.projectID},1,${f.commit},'staging',${promoID},'ready',${f.userID},${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${replacementID.replaceAll("-", "")}`})`;
               await sql`UPDATE kabiro.change SET staging_promotion=staging_promotion || jsonb_build_object('replacementRuntimeAttemptId',${replacementID}::text)
                 WHERE id=${f.changeID} AND staging_promotion->>'id'=${promoID}`;
               return { id: replacementID, state: "ready" } as Awaited<
@@ -346,8 +346,8 @@ describe("Delivery recovery, verification bootstrap and promotion retry", () => 
 
           const promoID = uid();
           const failedReplacementID = uid();
-          await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,generation,revision,isolated_kind,isolated_owner_id,state,created_by)
-            VALUES(${failedReplacementID},${f.projectID},1,${commitSha},'staging',${promoID},'stopped',${f.userID})`;
+          await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,generation,revision,isolated_kind,isolated_owner_id,state,created_by,atespace,actor_name)
+            VALUES(${failedReplacementID},${f.projectID},1,${commitSha},'staging',${promoID},'stopped',${f.userID},${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${failedReplacementID.replaceAll("-", "")}`})`;
           const promoJson = JSON.stringify({
             ...JSON.parse(
               promotionRow({

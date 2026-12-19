@@ -1,4 +1,16 @@
-import { and, desc, eq, exists, sql as expression, gt, inArray, isNull, ne, or } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  sql as expression,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+} from "drizzle-orm";
 import { z } from "zod";
 import { emergencyAdministratorID } from "#auth/policy";
 import { activeSessionPolicyWhere } from "#auth/session-access";
@@ -427,23 +439,17 @@ export function createProjectAppPreviews(
         .select({
           repositoryURL: project.repositoryUrl,
           defaultBranch: project.defaultBranch,
-          revision: expression<string | null>`${project.stagingPreview}->>'revision'`,
+          revision: runtimeAttempt.revision,
           attemptID: runtimeAttempt.id,
           state: runtimeAttempt.state,
         })
         .from(project)
-        .leftJoin(
-          runtimeAttempt,
-          eq(
-            runtimeAttempt.id,
-            expression<string>`(${project.stagingPreview}->>'runtimeAttemptId')::uuid`,
-          ),
-        )
+        .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, project.stagingAttemptId))
         .where(
           and(
             eq(project.id, projectID),
             or(
-              expression<boolean>`(${project.stagingPreview}->>'runtimeAttemptId') IS NOT NULL`,
+              isNotNull(project.stagingAttemptId),
               expression<boolean>`${project.setupReadiness}->'configuration'->>'state' = 'ready'`,
             ),
           ),

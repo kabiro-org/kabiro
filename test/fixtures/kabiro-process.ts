@@ -96,7 +96,6 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       const connection = {
         bridge: resolve(directory, "unavailable-native-control"),
         endpoint: "127.0.0.1:1",
-        serverName: "api.ate-system.svc",
         caFile,
         tokenFile: resolve(directory, "unavailable-native-token"),
       };
@@ -105,8 +104,6 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       await writeFile(
         nativeConfiguration,
         JSON.stringify({
-          deployment: "owned-test",
-          database: new URL(databaseURL).pathname.slice(1),
           connection,
           provisioner: connection,
           editorPrincipal: "user:system:serviceaccount:owned:kabiro-control",

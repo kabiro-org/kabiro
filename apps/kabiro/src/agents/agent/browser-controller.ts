@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { and, desc, eq, inArray, isNotNull, ne, or, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { notifyChangeById, notifyRuntimeAttemptById } from "#db/invalidation";
 import { browserSession, candidateReview, reviewMedia } from "#db/schema";
@@ -49,12 +49,17 @@ function parseRecordingCues(raw: unknown) {
 const MAX_RECORDING_CHUNK_BYTES = 524_288;
 const recordingChunkInput = z.object({ offset: z.number().int(), data: z.string().max(720_000) });
 const CLOSED_NEEDS_NATIVE_CLEANUP = and(
+  eq(browserSession.kind, "build"),
   eq(browserSession.state, "closed"),
-  query`(${browserSession.native} IS NOT NULL AND (${browserSession.native}->>'state') IS DISTINCT FROM 'closed')`,
+  isNotNull(browserSession.actorName),
+  isNull(browserSession.cleanedAt),
 );
-const NEEDS_CLEANUP = or(
-  ne(browserSession.state, "closed"),
-  query`(${browserSession.native} IS NOT NULL AND (${browserSession.native}->>'state') IS DISTINCT FROM 'closed')`,
+const NEEDS_CLEANUP = and(
+  eq(browserSession.kind, "build"),
+  or(
+    ne(browserSession.state, "closed"),
+    and(isNotNull(browserSession.actorName), isNull(browserSession.cleanedAt)),
+  ),
 );
 
 export function createBuildBrowserController(

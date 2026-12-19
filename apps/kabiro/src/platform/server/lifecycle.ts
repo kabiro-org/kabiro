@@ -1,5 +1,5 @@
 import { closePersistentSubstrateBridges } from "#runtime-kubernetes/substrate-control";
-import { drainNativeOperations } from "../../coding/runtime/substrate-resources";
+import { drainNativeOperations } from "../../coding/runtime/substrate-config";
 import { createUsageJournal } from "../usage/journal";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
@@ -35,7 +35,6 @@ type LifecycleServices = Pick<
       | "workspaceSSHGateway"
       | "readInvalidationHub"
       | "sweepDesktopVnc"
-      | "sweepVoiceStreams"
     >
   >;
 
@@ -204,11 +203,6 @@ export function startKabiroLifecycle(app: LifecycleServices) {
           async () => (await app.sweepDesktopVnc?.()) ?? false,
           MINUTE,
         ],
-        [
-          "Voice stream access refresh failed",
-          async () => (await app.sweepVoiceStreams?.()) ?? false,
-          MINUTE,
-        ],
         ["Review media retention is unavailable", () => app.reviewMedia.sweep(), MINUTE],
         ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), MINUTE],
       ],
@@ -221,11 +215,6 @@ export function startKabiroLifecycle(app: LifecycleServices) {
         [
           "Environment secret store renewal failed",
           async () => app.environmentSecrets.renew?.(),
-          HOUR,
-        ],
-        [
-          "Production trace retention cleanup failed",
-          async () => (await app.monitoringWorker.pruneRetention?.()) ?? false,
           HOUR,
         ],
         [

@@ -5,7 +5,7 @@ import { createDatabase } from "#db/client";
 import { runMigrations } from "#db/migrate";
 import {
   createPersistentSubstrateControl,
-  SubstrateRPCError,
+  createSubstrateControl,
 } from "#runtime-kubernetes/substrate-control";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { finishInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";
@@ -150,6 +150,7 @@ async function startKubernetesInstallation() {
   const artifacts = runtimeArtifactsSchema.parse(JSON.parse(artifactsRaw));
   const nativeConfiguration = requireNativeInstallation(process.env, {
     editorPrincipal: `user:system:serviceaccount:${required("KABIRO_NAMESPACE")}:${required("KABIRO_SERVICE_ACCOUNT")}`,
+    workloadImage: artifacts["runtime-host"],
   });
   requireNativeForgeOrigin(process.env, nativeConfiguration);
   requireNativeRuntimeArtifact(nativeConfiguration, artifacts);
@@ -272,31 +273,15 @@ async function startKubernetesInstallation() {
   const atespaceTask = (async () => {
     if (!nativeConfiguration.atespace) return;
     const atespace = nativeConfiguration.atespace;
-    const editor = createPersistentSubstrateControl(nativeConfiguration.connection);
-    const exists = await editor("GetAtespace", { atespace: { name: atespace } })
-      .then(() => true)
-      .catch((cause: unknown) => {
-        if (cause instanceof SubstrateRPCError && cause.code === "NotFound") return false;
-        throw cause;
-      });
-    if (!exists) {
-      console.log(`Bootstrapping installation Substrate Atespace "${atespace}"`);
-      const owner = createPersistentSubstrateControl(nativeConfiguration.provisioner);
-      await owner("CreateAtespace", { atespace: { metadata: { name: atespace } } }).catch(
-        (cause: unknown) => {
-          if (!(cause instanceof SubstrateRPCError && cause.code === "AlreadyExists")) throw cause;
-        },
-      );
-      await owner("CreateAtespaceAccessPolicy", {
-        atespace: { name: atespace },
-        accessPolicy: {
-          metadata: { name: "default" },
-          bindings: [{ role: "editor", members: [nativeConfiguration.editorPrincipal] }],
-        },
-      }).catch((cause: unknown) => {
-        if (!(cause instanceof SubstrateRPCError && cause.code === "AlreadyExists")) throw cause;
-      });
-    }
+    const editor = createSubstrateControl(
+      createPersistentSubstrateControl(nativeConfiguration.connection),
+    );
+    if (await editor.getAtespace(atespace)) return;
+    console.log(`Bootstrapping installation Substrate Atespace "${atespace}"`);
+    const owner = createSubstrateControl(
+      createPersistentSubstrateControl(nativeConfiguration.provisioner),
+    );
+    await owner.ensureAtespace(atespace, nativeConfiguration.editorPrincipal);
   })();
 
   let persistChain = Promise.resolve();

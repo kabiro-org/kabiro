@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { proposeRepositorySetup } from "./bootstrap-proposal";
 import type { createDatabase } from "#db/client";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import { proposeRepositorySetup } from "./bootstrap-proposal";
 import {
   configurationPath,
   requiredConfiguration,
@@ -149,13 +149,12 @@ describe("deterministic setup configuration validation", () => {
     expect(invalid.errors.map((e) => e.path)).toEqual([templatePath, ".kabiro/system.json"]);
   });
 
-  test("scanRepositoryAdoption detects runtimes, CI, IaC, agents, and Orchestrator handover", () => {
+  test("scanRepositoryAdoption detects runtimes, CI, IaC, and Orchestrator handover", () => {
     const report = scanRepositoryAdoption([
       "./package.json",
       "bun.lock",
       ".github/workflows/ci.yml",
       "infra/main.tf",
-      "mastra/agent.ts",
       ".env.example",
     ]);
     expect(report.ready).toBe(false);
@@ -163,7 +162,6 @@ describe("deterministic setup configuration validation", () => {
     expect(report.runtimes).toEqual(["bun", "node"]);
     expect(report.ciFiles).toEqual([".github/workflows/ci.yml"]);
     expect(report.iac.terraform).toEqual(["infra/main.tf"]);
-    expect(report.agents.frameworks).toEqual(["mastra"]);
     expect(report.envTemplates).toEqual([".env.example"]);
     expect(report.recommendations.some((r) => r.includes("Orchestrator"))).toBe(true);
 
@@ -286,10 +284,58 @@ describe("deterministic setup configuration validation", () => {
     expect(proposal.workImage).toContain("node:24-trixie-slim@sha256:");
     expect(proposal.apps.map((a) => `${a.id}:${a.port}`)).toEqual([
       "web:4321",
-      "forms-api:3001",
       "assistant-api:7071",
       "forms-admin:3002",
+      "forms-api:3001",
     ]);
+    const sysJson = JSON.parse(
+      proposal.files.find((f) => f.path === ".kabiro/system.json")?.content ?? "{}",
+    ) as { primaryApp?: string; architecture?: unknown };
+    expect(sysJson.primaryApp).toBe("web");
+    expect(sysJson.architecture).toBeUndefined();
+    const monorepo = proposeRepositorySetup({
+      filePaths: [
+        "package.json",
+        "pnpm-lock.yaml",
+        "apps/web/package.json",
+        "apps/api/package.json",
+        "apps/agent/package.json",
+        "docker-compose.yml",
+      ],
+      existingFiles: {
+        "package.json": JSON.stringify({
+          name: "workspace-root",
+          private: true,
+          packageManager: "pnpm@11.8.0",
+        }),
+        "apps/web/package.json": JSON.stringify({
+          name: "@acme/web",
+          scripts: { dev: "astro dev --port 4321" },
+          dependencies: { astro: "^7.0.0" },
+        }),
+        "apps/api/package.json": JSON.stringify({
+          name: "@acme/api",
+          scripts: { dev: "tsx watch src/index.ts" },
+        }),
+        "apps/agent/package.json": JSON.stringify({
+          name: "@acme/agent",
+          scripts: { start: "node dist/index.js" },
+        }),
+        "docker-compose.yml": "services:\n  db:\n    image: postgres:17-alpine\n",
+      },
+    });
+    expect(monorepo.apps.map((a) => a.id)).toEqual(["web", "agent-app", "api"]);
+    const monoSystem = JSON.parse(
+      monorepo.files.find((f) => f.path === ".kabiro/system.json")?.content ?? "{}",
+    ) as {
+      primaryApp: string;
+      apps: Array<{ id: string; autoStart?: boolean }>;
+      architecture?: unknown;
+    };
+    expect(monoSystem.primaryApp).toBe("web");
+    expect(monoSystem.apps.find((a) => a.id === "web")?.autoStart).toBeUndefined();
+    expect(monoSystem.apps.find((a) => a.id === "api")?.autoStart).toBe(false);
+    expect(monoSystem.architecture).toBeUndefined();
     const tpl = proposal.files.find((f) => f.path === ".kabiro/actor-template.json")?.content ?? "";
     expect(tpl).toContain("[ -d node_modules ] ||");
     expect(tpl).toContain("--store-dir /tmp/pnpm-store");

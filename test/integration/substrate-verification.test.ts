@@ -7,14 +7,11 @@ import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
 import { createTicketTrashController } from "../../apps/kabiro/src/coding/change/trash";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
-import { readRepositoryFileAtRevision } from "../fixtures/file-git";
-import {
-  authorizeRuntimeSourceIn,
-  substrateVerificationAuthorityIn,
-} from "../../apps/kabiro/src/coding/runtime/substrate";
+import { authorizeRuntimeSourceIn } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { fixture } from "../fixtures/change-agent-turns";
+import { readRepositoryFileAtRevision } from "../fixtures/file-git";
 import {
   type SqlExecutor,
   sha,
@@ -181,9 +178,7 @@ test(
                     });
 
                     const readSource = (id = attemptID) =>
-                      f.database.db.transaction((tx) =>
-                        authorizeRuntimeSourceIn(f.database, tx, id),
-                      );
+                      f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, id));
                     expect(await readSource()).toBe(repository);
                     for (const kind of [
                       "Atespace",
@@ -195,7 +190,7 @@ test(
 
                     const projectSpace = store.bucket(`proj-${f.projectID.replaceAll("-", "")}`);
                     const [gen1Row] = await sql<{ actorUID: string; templateName: string }[]>`
-                  SELECT actor_uid AS "actorUID", provision_intent->>'templateName' AS "templateName"
+                  SELECT actor_uid AS "actorUID", template_name AS "templateName"
                   FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
                     const template = projectSpace.get(`ActorTemplate:${gen1Row?.templateName}`) as {
                       containers: { env: { value: string }[] }[];
@@ -226,7 +221,7 @@ test(
                       "owned-exact-job",
                     );
                     const [persisted] =
-                      await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE verification_id=${verificationID} AND isolated_kind='verification'`;
+                      await sql`SELECT spec FROM kabiro.runtime_attempt WHERE verification_id=${verificationID} AND isolated_kind='verification'`;
                     expect(JSON.stringify(persisted)).not.toContain("owned-private-runner-token");
 
                     f.hub.ready = () => true;
@@ -262,7 +257,7 @@ test(
                       },
                     );
                     const [gen2Row] = await sql<{ templateName: string }[]>`
-                  SELECT provision_intent->>'templateName' AS "templateName"
+                  SELECT template_name AS "templateName"
                   FROM kabiro.runtime_attempt WHERE id=${successorID}`;
                     const successorTemplate = projectSpace.get(
                       `ActorTemplate:${gen2Row?.templateName}`,
@@ -291,19 +286,9 @@ test(
                       provisioningAttemptID,
                     );
                     const [distinctProvision] =
-                      await sql`SELECT provision_intent AS intent FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
-                    expect(distinctProvision?.["intent"].projectTemplate).toEqual(distinctTemplate);
-                    expect(distinctProvision?.["intent"].sourceTag).toBeUndefined();
-
-                    await f.database.db.transaction((tx) =>
-                      substrateVerificationAuthorityIn(
-                        tx,
-                        f.projectID,
-                        verificationID,
-                        f.userID,
-                        provisioningAttemptID,
-                      ),
-                    );
+                      await sql`SELECT spec, source_tag_name AS "sourceTagName" FROM kabiro.runtime_attempt WHERE id=${provisioningAttemptID}`;
+                    expect(distinctProvision?.["spec"].projectTemplate).toEqual(distinctTemplate);
+                    expect(distinctProvision?.["sourceTagName"]).toBeNull();
                     expect((await runtime.stop(provisioningAttemptID))?.state).toBe("stopped");
                   },
                 ),
@@ -509,7 +494,7 @@ test.each([
             expect(stopped).not.toContain(id);
           }
           const [preview] = await sql<{ id: string }[]>`
-            SELECT (staging_preview->>'runtimeAttemptId')::uuid AS id FROM kabiro.project WHERE id=${owned.projectID}`;
+            SELECT staging_attempt_id AS id FROM kabiro.project WHERE id=${owned.projectID}`;
           expect(preview?.id).toBe(staging.id);
           if (boundary === "workflow") expect(verifications).toHaveLength(0);
         } finally {
@@ -558,10 +543,6 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
         await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
           VALUES(${verificationID},${owned.changeID},${"d".repeat(40)},1,1,${owned.userID},
             ${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-token", runnerJobHandle: "owned-exact-job" })}::text::jsonb)`;
-        const authorized = await database.db.transaction((tx) =>
-          substrateVerificationAuthorityIn(tx, owned.projectID, verificationID, owned.userID),
-        );
-        expect(authorized.revision).toBe("d".repeat(40));
         if (cancelled === "verification")
           await sql`UPDATE kabiro.verification SET state='cancelled',completed_at=now() WHERE id=${verificationID}`;
         else if (cancelled === "change")

@@ -7,10 +7,11 @@ import type { createForgejoClient } from "#forge/forge";
 import { boundForgeRepositoryFromURL, forgeRepositoryFromURL } from "#forge/repository";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
+import type { RuntimeAttemptView } from "./contracts";
 import { waitForRuntimeCondition } from "./demand";
 import type { RuntimeHub } from "./hub";
-import type { SubstrateActorObservation } from "./substrate-configuration";
-import type { RuntimeAttemptView } from "./contracts";
+import type { SubstrateActorObservation } from "./substrate-config";
+import { declaredAppName } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;
@@ -99,19 +100,16 @@ export async function resolveVerificationJobHandle(
   return saved.handle;
 }
 
-const PHASE_STATE: Record<string, "ready" | "failed" | "starting"> = {
+const PHASE_STATE: Record<string, "ready" | "failed"> = {
   ready: "ready",
   failed: "failed",
   stopped: "failed",
-  disconnected: "starting",
-  reconnecting: "starting",
 };
-const RECONNECT_MSG = "Waiting for runtime connectors";
 
 export function createStatusObserver(
   database: Database,
   hub: RuntimeHub,
-  execution: (attemptID: string) => Promise<{ recover(): Promise<void> }>,
+  recoverAttempt: (attemptID: string) => Promise<void>,
 ) {
   const sql = database.client;
   hub.onAppRunning((attemptID, app) => {
@@ -122,19 +120,11 @@ export function createStatusObserver(
       .catch(reportFailure("App readiness timestamp is unavailable"));
   });
 
-  const statusFailure = (state: "failed" | "starting", phase: string, error?: string) =>
-    state === "starting"
-      ? phase === "disconnected"
-        ? RECONNECT_MSG
-        : (error ?? RECONNECT_MSG)
-      : (error ?? `Connector ${phase}`);
-
   return async function status(attemptID: string, phase: string, error?: string) {
-    if (phase === "source-ready") return (await execution(attemptID)).recover();
+    if (phase === "source-ready") return recoverAttempt(attemptID);
     const state = PHASE_STATE[phase];
     if (!state) return;
-    if (state === "ready" ? !hub.ready(attemptID) : state === "starting" && hub.ready(attemptID))
-      return;
+    if (state === "ready" && !hub.ready(attemptID)) return;
     const [changed] =
       state === "ready"
         ? await sql<{ id: string }[]>`
@@ -154,7 +144,7 @@ export function createStatusObserver(
             WHERE id=${attemptID} AND state IN ('starting','ready') RETURNING id`
         : await sql<{ id: string }[]>`
             UPDATE kabiro.runtime_attempt
-            SET state=${state}, failure=${statusFailure(state, phase, error)}, updated_at=now()
+            SET state='failed', failure=${error ?? `Connector ${phase}`}, updated_at=now()
             WHERE id=${attemptID} AND state IN ('starting','ready') RETURNING id`;
     if (!changed) return;
     await notifyRuntimeAttemptById(database.db, attemptID);
@@ -170,7 +160,7 @@ const INVENTORY_SELECT = (sql: Database["client"], extra = sql``) => sql`
   SELECT a.id, a.project_id AS "projectId", a.change_id AS "changeId", a.workspace_id AS "workspaceId",
     w.kind AS "workspaceKind", w.owner_user_id AS "ownerUserId", a.generation::text AS generation,
     a.revision, COALESCE(a.isolated_kind::text, w.kind::text) AS "runtimeKind",
-    COALESCE((p.staging_preview->>'runtimeAttemptId')::uuid = a.id, false) AS "currentStaging",
+    COALESCE(p.staging_attempt_id = a.id, false) AS "currentStaging",
     a.state, a.failure, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
     a.ready_at AS "readyAt", a.app_ready_at AS "appReadyAt" ${extra}
   FROM kabiro.runtime_attempt a
@@ -197,34 +187,18 @@ export async function getRuntimeAttempt<Native extends { state: string }>(
 export async function getRecordedRuntimeAttempt(
   database: Database,
   attemptID: string,
-  fallbackObserve?: (attemptID: string) => Promise<SubstrateActorObservation>,
+  observeNative?: (attemptID: string) => Promise<SubstrateActorObservation>,
 ): Promise<(Omit<RuntimeAttemptView, "native"> & { native: SubstrateActorObservation }) | null> {
   const sql = database.client;
-  const [row] = await sql<
-    (Omit<RuntimeAttemptView, "native"> & {
-      actorUid: string | null;
-      deletedAt: Date | string | null;
-      observation: { state?: string; version?: string } | null;
-    })[]
-  >`${INVENTORY_SELECT(sql, sql`, a.actor_uid AS "actorUid", a.deleted_at AS "deletedAt", a.observation`)} WHERE a.id=${attemptID}`;
-  if (!row) return null;
-  const { actorUid, deletedAt, observation, ...attempt } = row;
-  if (deletedAt) return { ...attempt, native: { engine: "substrate", state: "deleted" } };
-  if (actorUid && typeof observation?.state === "string") {
-    return {
-      ...attempt,
-      native: {
-        engine: "substrate",
-        actorUID: actorUid,
-        state: observation.state,
-        ...(typeof observation.version === "string" ? { version: observation.version } : {}),
-      },
-    };
-  }
+  const [attempt] = await sql<Omit<RuntimeAttemptView, "native">[]>`
+    ${INVENTORY_SELECT(sql)} WHERE a.id=${attemptID}`;
+  if (!attempt) return null;
+  if (attempt.state === "stopped")
+    return { ...attempt, native: { engine: "substrate", state: "deleted" } };
   return {
     ...attempt,
-    native: fallbackObserve
-      ? await fallbackObserve(attempt.id)
+    native: observeNative
+      ? await observeNative(attempt.id)
       : { engine: "substrate", state: "pending" },
   };
 }
@@ -245,7 +219,7 @@ export async function listRuntimeAttempts(
         ${
           projectID === undefined
             ? sql``
-            : sql`AND (a.state NOT IN ('stopped','failed') OR (p.staging_preview->>'runtimeAttemptId')::uuid=a.id
+            : sql`AND (a.state NOT IN ('stopped','failed') OR p.staging_attempt_id=a.id
                 OR a.id IN (SELECT DISTINCT ON (COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text))) h.id
                   FROM kabiro.runtime_attempt h WHERE h.project_id=${projectID}
                   ORDER BY COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text)), h.generation DESC, h.created_at DESC))`
@@ -271,7 +245,7 @@ export async function readProcessOutput(database: Database, hub: RuntimeHub, att
 async function requireReadyWorkspaceAttempt(database: Database, attemptID: string) {
   const [attempt] = await database.client<
     { ready: boolean; development: boolean; contract: unknown }[]
-  >`SELECT state='ready' AS ready, workspace_id IS NOT NULL AS development, provision_intent->'systemContract' AS contract
+  >`SELECT state='ready' AS ready, workspace_id IS NOT NULL AS development, spec->'systemContract' AS contract
     FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (!attempt?.ready || !attempt.development)
     throw new Error("Development Workspace is not ready");
@@ -293,7 +267,7 @@ export async function runProcessAction(
   if (options?.waitForReady && action !== "stop") {
     const contract = parseSystemContract(JSON.stringify(attempt.contract));
     const matched = contract.apps.find(
-      (i) => (i.id === contract.primaryApp ? "app" : `app-${i.id}`) === process,
+      (i) => declaredAppName(i.id, contract.primaryApp) === process,
     );
     if (!matched) throw new Error("Declared App readiness is unavailable");
     healthPath = matched.healthPath;

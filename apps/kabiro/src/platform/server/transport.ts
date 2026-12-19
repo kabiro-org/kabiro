@@ -7,7 +7,6 @@ import {
   type RuntimeSocketData,
 } from "../../coding/runtime/hub";
 import type { DeveloperEditorSocketData } from "../../coding/workspace/developer-ide-edge";
-import type { AgentVoiceLiveSocketData } from "../../integrations/voice/api";
 import { CommandError } from "../../shared/command-error";
 import { installationInMaintenance } from "../installation/maintenance";
 import type { KabiroApplication } from "./application";
@@ -24,8 +23,6 @@ import { createKabiroProtocols, type KabiroProtocolServices } from "./protocols"
 import { RUNTIME_ROUTE_RE } from "./runtime-protocol";
 
 const IPV6_UNAVAILABLE = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "EPROTONOSUPPORT"]);
-const AGENT_VOICE_LIVE_RE =
-  /^\/api\/project-agents\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/agents\/([a-z0-9][a-z0-9-]{0,79})\/voice\/live$/;
 const BUILD_BROWSER_RE = /^\/internal\/build-browser\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
 const PREVIEW_VNC_RE = /^\/runtime\/([0-9a-f-]+)\/desktop\/vnc$/;
 const MCP_RESOURCE_PATHS = new Set([
@@ -115,15 +112,13 @@ export async function stopKabiroServers(
   }
 }
 
-type KabiroSocketData =
-  RuntimeSocketData | DeveloperEditorSocketData | AgentVoiceLiveSocketData | DesktopVncSocketData;
+type KabiroSocketData = RuntimeSocketData | DeveloperEditorSocketData | DesktopVncSocketData;
 
 type KabiroTransportServices = KabiroProtocolServices &
   Pick<KabiroApplication, "kabiroHost" | "staticAssets" | "serverFunctionEndpoint"> & {
     readInvalidationHub?: KabiroApplication["readInvalidationHub"];
     kabiroPort?: KabiroApplication["kabiroPort"];
     helmRelease?: KabiroApplication["helmRelease"];
-    agentVoiceLiveHandler?: KabiroApplication["agentVoiceLiveHandler"];
     desktopVncHandler?: KabiroApplication["desktopVncHandler"];
     workspaceSSHGateway?: KabiroApplication["workspaceSSHGateway"];
   };
@@ -158,7 +153,6 @@ function createWebSocketUpgradeDispatcher(
     runtimeAccess,
     runtimeHub,
     runtimeReady,
-    agentVoiceLiveHandler,
     workspaceSSHGateway,
   } = app;
 
@@ -197,24 +191,6 @@ function createWebSocketUpgradeDispatcher(
       return json({ error: "Workspace SSH upgrade failed" }, 500);
     }
     return true;
-  }
-
-  async function upgradeVoiceLive(req: UpgradeReq, projectID?: string, agentID?: string) {
-    const auth = await authWS({
-      request: req.request,
-      originError: "Kabiro command origin is invalid",
-      checkMaintenance: true,
-    });
-    if (auth instanceof Response) return auth;
-    if (!agentVoiceLiveHandler || !projectID || !agentID)
-      return json({ error: "Agent live voice is unavailable." }, 503);
-    const allowed = await agentVoiceLiveHandler.authorizeUpgrade(auth.userID, projectID, agentID);
-    if (!allowed.ok) return json({ error: allowed.error }, allowed.status);
-    return finishUpgrade(
-      req,
-      { data: { kind: "agent-voice-live", ...auth, projectID, agentID } },
-      json({ error: "Live voice upgrade failed" }, 500),
-    );
   }
 
   async function upgradeVnc(req: UpgradeReq, attemptID?: string) {
@@ -302,8 +278,6 @@ function createWebSocketUpgradeDispatcher(
     }
     if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket") return undefined;
     if (pathname === "/internal/ssh-gateway/stream") return upgradeSSH(req);
-    const voiceLive = pathname.match(AGENT_VOICE_LIVE_RE);
-    if (voiceLive) return upgradeVoiceLive(req, voiceLive[1], voiceLive[2]);
     const vnc = pathname.match(PREVIEW_VNC_RE);
     if (vnc) return upgradeVnc(req, vnc[1]);
     if (developerIDEEdge.matches(pathname)) return upgradeEditor(req);
@@ -316,14 +290,13 @@ function createWebSocketHandlers(
   app: KabiroTransportServices,
   counters: { activeWebSockets: number },
 ) {
-  type SpecKind = "agent-voice-live" | "desktop-vnc" | "developer-editor";
+  type SpecKind = "desktop-vnc" | "developer-editor";
   type SpecHandler = {
     open(s: ServerWebSocket<never>): void;
     message(s: ServerWebSocket<never>, m: string | Buffer<ArrayBuffer>): void;
     close(s: ServerWebSocket<never>): void;
   };
   const spec: Record<SpecKind, SpecHandler | undefined> = {
-    "agent-voice-live": app.agentVoiceLiveHandler,
     "desktop-vnc": app.desktopVncHandler,
     "developer-editor": app.developerIDEEdge,
   };

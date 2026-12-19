@@ -5,6 +5,15 @@ import { validateAdoptionFiles } from "./configuration";
 
 type DetectedStack = "node-pnpm" | "node-bun" | "node-npm" | "python" | "go" | "dotnet";
 
+type PackageManifest = {
+  name?: string;
+  packageManager?: string;
+  engines?: { node?: string };
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+};
+
 type SetupProposalFile = {
   path: string;
   content: string;
@@ -30,15 +39,6 @@ export type SetupProposal = {
   missingFiles: string[];
 };
 
-type PackageManifest = {
-  name?: string;
-  packageManager?: string;
-  engines?: { node?: string };
-  scripts?: Record<string, string>;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-};
-
 const PINS = imagePins as Record<string, string>;
 function requirePin(name: string): string {
   const value = PINS[name];
@@ -54,6 +54,183 @@ function parsePackageJson(raw: string | undefined): PackageManifest | null {
   } catch {
     return null;
   }
+}
+
+function hasDependency(pkg: PackageManifest | null, name: string): boolean {
+  return Boolean(pkg?.dependencies?.[name] || pkg?.devDependencies?.[name]);
+}
+
+function extractPortHint(script: string | undefined, fallback: number): number {
+  if (!script) return fallback;
+  const match = script.match(/(?:--port(?:=|\s+)|-p\s+|PORT=)(\d{4,5})\b/);
+  const parsed = match?.[1] ? Number(match[1]) : NaN;
+  return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65_535 ? parsed : fallback;
+}
+
+const RESERVED_APP_IDS = new Set(["agent", "ide", "terminal", "verification"]);
+
+function buildNodeSubApp(
+  runner: "pnpm" | "bun" | "npm",
+  filePath: string,
+  raw: string | undefined,
+  existingIds: ReadonlySet<string>,
+  usedPorts: Set<number>,
+  nextPort: () => number,
+  autoStart: boolean | undefined,
+): SystemContract["apps"][number] | null {
+  const m = filePath.match(/^apps\/([a-z][a-z0-9-]{0,30})\/package\.json$/);
+  if (!m?.[1]) return null;
+  const rawDir = m[1];
+  const baseId = RESERVED_APP_IDS.has(rawDir) ? `${rawDir}-app` : rawDir;
+  const subId = baseId.slice(0, 27).replace(/-+$/, "");
+  if (!subId || existingIds.has(subId)) return null;
+  const subPkg = parsePackageJson(raw);
+  const scriptName = subPkg?.scripts?.["dev"] ? "dev" : subPkg?.scripts?.["start"] ? "start" : null;
+  if (!scriptName) return null;
+  const fallback = nextPort();
+  const hinted = extractPortHint(subPkg?.scripts?.[scriptName], fallback);
+  const port = usedPorts.has(hinted) ? fallback : hinted;
+  usedPorts.add(port);
+  const pkgFilter = subPkg?.name || rawDir;
+  const command =
+    runner === "pnpm"
+      ? ["pnpm", "--filter", pkgFilter, scriptName]
+      : runner === "bun"
+        ? ["bun", "run", "--cwd", `apps/${rawDir}`, scriptName]
+        : [runner, "run", "--workspace", `apps/${rawDir}`, scriptName];
+  return {
+    id: subId,
+    label: rawDir
+      .split("-")
+      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+      .join(" "),
+    command,
+    port,
+    healthPath: rawDir.includes("api") ? "/health" : "/",
+    // Keep secondary monorepo apps lazy on cold boot so multi-app repos don't
+    // spawn 4+ dev servers simultaneously and exhaust sandbox memory.
+    ...(autoStart === false ? { autoStart: false } : {}),
+  };
+}
+
+function buildRootNodeApp(
+  runner: "pnpm" | "bun" | "npm",
+  rootPkg: PackageManifest | null,
+): SystemContract["apps"][number] {
+  if (hasDependency(rootPkg, "astro")) {
+    const execCmd = runner === "pnpm" ? ["pnpm", "exec"] : runner === "bun" ? ["bunx"] : ["npx"];
+    return {
+      id: "web",
+      label: "Website",
+      command: [...execCmd, "astro", "dev", "--host", "127.0.0.1", "--port", "4321"],
+      port: 4321,
+      healthPath: "/",
+    };
+  }
+  const devScript =
+    rootPkg?.scripts && !rootPkg.scripts["dev"] && rootPkg.scripts["start"] ? "start" : "dev";
+  const defaultPort = hasDependency(rootPkg, "vite") ? 5173 : 3000;
+  const port = extractPortHint(rootPkg?.scripts?.[devScript], defaultPort);
+  return {
+    id: "web",
+    label: "Web app",
+    command: [runner, "run", devScript],
+    port,
+    healthPath: "/",
+  };
+}
+
+function buildNodeApps(
+  stack: DetectedStack,
+  rootPkg: PackageManifest | null,
+  existingFiles: Readonly<Record<string, string | undefined>>,
+): SystemContract["apps"] {
+  const runner = stack === "node-pnpm" ? "pnpm" : stack === "node-bun" ? "bun" : "npm";
+  const apps: SystemContract["apps"] = [];
+  const rootRunnable =
+    hasDependency(rootPkg, "astro") ||
+    Boolean(rootPkg?.scripts?.["dev"] || rootPkg?.scripts?.["start"]);
+
+  const subAppPaths = Object.keys(existingFiles)
+    .filter((p) => /^apps\/[a-z][a-z0-9-]{0,30}\/package\.json$/.test(p))
+    .sort((a, b) => {
+      if (a === "apps/web/package.json") return -1;
+      if (b === "apps/web/package.json") return 1;
+      return a.localeCompare(b);
+    });
+
+  if (rootRunnable || subAppPaths.length === 0) {
+    apps.push(buildRootNodeApp(runner, rootPkg));
+  }
+
+  let nextFallbackPort = apps.length === 0 ? 3000 : 3001;
+  const usedPorts = new Set(apps.map((a) => a.port));
+  const existingIds = new Set(apps.map((a) => a.id));
+  const nextPort = () => {
+    while (usedPorts.has(nextFallbackPort)) nextFallbackPort++;
+    return nextFallbackPort;
+  };
+  for (const filePath of subAppPaths) {
+    if (apps.length >= 8) break;
+    const app = buildNodeSubApp(
+      runner,
+      filePath,
+      existingFiles[filePath],
+      existingIds,
+      usedPorts,
+      nextPort,
+      apps.length === 0 ? undefined : false,
+    );
+    if (app) {
+      apps.push(app);
+      existingIds.add(app.id);
+    }
+  }
+
+  return apps;
+}
+
+function buildDefaultSystemContract(
+  stack: DetectedStack,
+  rootPkg: PackageManifest | null,
+  existingFiles: Readonly<Record<string, string | undefined>>,
+): SystemContract {
+  const apps: SystemContract["apps"] = stack.startsWith("node-")
+    ? buildNodeApps(stack, rootPkg, existingFiles)
+    : stack === "go"
+      ? [
+          {
+            id: "app",
+            label: "Go service",
+            command: ["go", "run", "."],
+            port: 8080,
+            healthPath: "/",
+          },
+        ]
+      : stack === "dotnet"
+        ? [
+            {
+              id: "app",
+              label: ".NET app",
+              command: ["dotnet", "run"],
+              port: 5000,
+              healthPath: "/",
+            },
+          ]
+        : [
+            {
+              id: "app",
+              label: "Python app",
+              command: ["python3", "-m", "http.server", "8000"],
+              port: 8000,
+              healthPath: "/",
+            },
+          ];
+  return {
+    version: 1,
+    primaryApp: apps[0]?.id ?? "web",
+    apps,
+  };
 }
 
 function detectNodeImage(
@@ -366,167 +543,6 @@ function parseEnvVars(
   return [...byName.values()];
 }
 
-function hasDependency(pkg: PackageManifest | null, name: string): boolean {
-  return Boolean(pkg?.dependencies?.[name] || pkg?.devDependencies?.[name]);
-}
-
-function extractPortHint(script: string | undefined, fallback: number): number {
-  if (!script) return fallback;
-  const match = script.match(/(?:--port(?:=|\s+)|-p\s+|PORT=)(\d{4,5})\b/);
-  const parsed = match?.[1] ? Number(match[1]) : NaN;
-  return Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65_535 ? parsed : fallback;
-}
-
-const RESERVED_APP_IDS = new Set(["agent", "ide", "terminal", "verification"]);
-
-function buildNodeSubApp(
-  runner: "pnpm" | "bun" | "npm",
-  filePath: string,
-  raw: string | undefined,
-  existingIds: ReadonlySet<string>,
-  usedPorts: Set<number>,
-  nextPort: () => number,
-): SystemContract["apps"][number] | null {
-  const m = filePath.match(/^apps\/([a-z][a-z0-9-]{0,30})\/package\.json$/);
-  if (!m?.[1]) return null;
-  const rawDir = m[1];
-  const baseId = RESERVED_APP_IDS.has(rawDir) ? `${rawDir}-app` : rawDir;
-  const subId = baseId.slice(0, 27).replace(/-+$/, "");
-  if (!subId || existingIds.has(subId)) return null;
-  const subPkg = parsePackageJson(raw);
-  const scriptName = subPkg?.scripts?.["dev"] ? "dev" : subPkg?.scripts?.["start"] ? "start" : null;
-  if (!scriptName) return null;
-  const fallback = nextPort();
-  const hinted = extractPortHint(subPkg?.scripts?.[scriptName], fallback);
-  const port = usedPorts.has(hinted) ? fallback : hinted;
-  usedPorts.add(port);
-  const pkgFilter = subPkg?.name || rawDir;
-  const command =
-    runner === "pnpm"
-      ? ["pnpm", "--filter", pkgFilter, scriptName]
-      : runner === "bun"
-        ? ["bun", "run", "--cwd", `apps/${rawDir}`, scriptName]
-        : [runner, "run", "--workspace", `apps/${rawDir}`, scriptName];
-  return {
-    id: subId,
-    label: rawDir
-      .split("-")
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(" "),
-    command,
-    port,
-    healthPath: rawDir.includes("api") ? "/health" : "/",
-    // Keep secondary monorepo apps lazy on cold boot so multi-app repos don't
-    // spawn 4+ dev servers simultaneously and exhaust sandbox memory.
-    autoStart: false,
-  };
-}
-
-function buildNodeApps(
-  stack: DetectedStack,
-  rootPkg: PackageManifest | null,
-  existingFiles: Readonly<Record<string, string | undefined>>,
-): SystemContract["apps"] {
-  const runner = stack === "node-pnpm" ? "pnpm" : stack === "node-bun" ? "bun" : "npm";
-  const apps: SystemContract["apps"] = [];
-
-  if (hasDependency(rootPkg, "astro")) {
-    apps.push({
-      id: "web",
-      label: "Website",
-      command:
-        runner === "pnpm"
-          ? ["pnpm", "exec", "astro", "dev", "--host", "127.0.0.1", "--port", "4321"]
-          : runner === "bun"
-            ? ["bunx", "astro", "dev", "--host", "127.0.0.1", "--port", "4321"]
-            : ["npx", "astro", "dev", "--host", "127.0.0.1", "--port", "4321"],
-      port: 4321,
-      healthPath: "/",
-    });
-  } else {
-    const devScript =
-      rootPkg?.scripts && !rootPkg.scripts["dev"] && rootPkg.scripts["start"] ? "start" : "dev";
-    const defaultPort = hasDependency(rootPkg, "vite") ? 5173 : 3000;
-    const port = extractPortHint(rootPkg?.scripts?.[devScript], defaultPort);
-    apps.push({
-      id: "web",
-      label: "Web app",
-      command: [runner, "run", devScript],
-      port,
-      healthPath: "/",
-    });
-  }
-
-  let nextFallbackPort = 3001;
-  const usedPorts = new Set(apps.map((a) => a.port));
-  const existingIds = new Set(apps.map((a) => a.id));
-  const nextPort = () => {
-    while (usedPorts.has(nextFallbackPort)) nextFallbackPort++;
-    return nextFallbackPort;
-  };
-  for (const [filePath, raw] of Object.entries(existingFiles)) {
-    if (apps.length >= 8) break;
-    const app = buildNodeSubApp(runner, filePath, raw, existingIds, usedPorts, nextPort);
-    if (app) {
-      apps.push(app);
-      existingIds.add(app.id);
-    }
-  }
-
-  return apps;
-}
-
-function buildDefaultSystemContract(
-  stack: DetectedStack,
-  rootPkg: PackageManifest | null,
-  existingFiles: Readonly<Record<string, string | undefined>>,
-): SystemContract {
-  if (stack.startsWith("node-")) {
-    return {
-      version: 1,
-      primaryApp: "web",
-      apps: buildNodeApps(stack, rootPkg, existingFiles),
-    };
-  }
-  if (stack === "go") {
-    return {
-      version: 1,
-      primaryApp: "app",
-      apps: [
-        {
-          id: "app",
-          label: "Go service",
-          command: ["go", "run", "."],
-          port: 8080,
-          healthPath: "/",
-        },
-      ],
-    };
-  }
-  if (stack === "dotnet") {
-    return {
-      version: 1,
-      primaryApp: "app",
-      apps: [
-        { id: "app", label: ".NET app", command: ["dotnet", "run"], port: 5000, healthPath: "/" },
-      ],
-    };
-  }
-  return {
-    version: 1,
-    primaryApp: "app",
-    apps: [
-      {
-        id: "app",
-        label: "Python app",
-        command: ["python3", "-m", "http.server", "8000"],
-        port: 8000,
-        healthPath: "/",
-      },
-    ],
-  };
-}
-
 function buildWorkDockerfile(
   stack: DetectedStack,
   baseImage: string,
@@ -608,6 +624,15 @@ jobs:
 `;
 }
 
+function parseExistingSystemContract(raw: string | undefined): SystemContract | null {
+  if (!raw) return null;
+  try {
+    return parseSystemContract(raw);
+  } catch {
+    return null;
+  }
+}
+
 export function proposeRepositorySetup(input: {
   filePaths: readonly string[];
   existingFiles: Readonly<Record<string, string | undefined>>;
@@ -624,15 +649,8 @@ export function proposeRepositorySetup(input: {
     input.existingFiles["compose.yml"];
   const detectedServices = detectComposeServices(composeText);
 
-  let parsedSystem: SystemContract | null = null;
   const existingSystemRaw = input.existingFiles[".kabiro/system.json"];
-  if (existingSystemRaw) {
-    try {
-      parsedSystem = parseSystemContract(existingSystemRaw);
-    } catch {
-      parsedSystem = null;
-    }
-  }
+  const parsedSystem = parseExistingSystemContract(existingSystemRaw);
   const systemObj =
     parsedSystem ?? buildDefaultSystemContract(detected.stack, rootPkg, input.existingFiles);
   const systemContent =

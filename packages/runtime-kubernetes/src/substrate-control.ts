@@ -3,15 +3,32 @@ import { createPendingRpcMap } from "./frame-transport";
 
 // Concrete process boundary to the official generated gRPC client. Vendor
 // protobuf types stay here, never in the Workspace/Attempt domain.
+export const SUBSTRATE_CONTROL_DEFAULTS = {
+  bridge: "/usr/local/bin/kabiro-substrate-control",
+  endpoint: "api.ate-system.svc:443",
+  caFile: "/run/kabiro/substrate-control/ca.pem",
+  tokenFile: "/run/kabiro/substrate-control/token",
+  provisionerTokenFile: "/run/kabiro/substrate-provisioner/token",
+  routerURL: "wss://atenet-router.ate-system.svc",
+  routerCredentialFile: "/run/kabiro/substrate-control/credential-bundle.pem",
+} as const;
+
+export const routerURLSchema = z.url().refine((v) => {
+  const u = new URL(v);
+  return (
+    u.protocol === "wss:" && u.pathname === "/" && !(u.username || u.password || u.search || u.hash)
+  );
+});
+
 export const substrateConnection = z.strictObject({
   bridge: z.string().startsWith("/"),
   endpoint: z.string().min(1),
-  serverName: z.literal("api.ate-system.svc"),
   caFile: z.string().startsWith("/"),
   tokenFile: z.string().startsWith("/"),
 });
 export type SubstrateConnection = z.infer<typeof substrateConnection>;
 export type NativeRuntime = z.infer<typeof nativeRuntime>;
+
 export class SubstrateRPCError extends Error {
   constructor(
     readonly code: string,
@@ -20,7 +37,45 @@ export class SubstrateRPCError extends Error {
     super(message);
   }
 }
-export type SubstrateCall = (method: string, request: unknown) => Promise<unknown>;
+
+export const isSubstrateRPCError = (error: unknown, code?: string): error is SubstrateRPCError =>
+  error instanceof SubstrateRPCError && (code === undefined || error.code === code);
+
+type SubstrateCallOptions = {
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
+};
+
+export type SubstrateCall = (
+  method: string,
+  request: unknown,
+  options?: SubstrateCallOptions,
+) => Promise<unknown>;
+
+const DEFAULT_RPC_TIMEOUT_MS = 180_000;
+const LIFECYCLE_RPC_TIMEOUT_MS = 10 * 60_000;
+const MIN_RPC_TIMEOUT_MS = 1_000;
+const BRIDGE_TIMEOUT_HEADROOM_MS = 5_000;
+
+function substrateMethodTimeoutMs(method: string): number {
+  return method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
+    ? LIFECYCLE_RPC_TIMEOUT_MS
+    : DEFAULT_RPC_TIMEOUT_MS;
+}
+
+function clampTimeoutMs(method: string, requested?: number): number {
+  if (requested === undefined || !Number.isFinite(requested) || requested <= 0)
+    return substrateMethodTimeoutMs(method);
+  return Math.max(MIN_RPC_TIMEOUT_MS, Math.min(Math.round(requested), LIFECYCLE_RPC_TIMEOUT_MS));
+}
+
+function abortError(signal: AbortSignal, method: string): Error {
+  const reason = signal.reason;
+  if (reason instanceof Error) return reason;
+  return new Error(
+    typeof reason === "string" && reason ? reason : `Native control RPC ${method} was aborted`,
+  );
+}
 
 async function readTextStream(stream: unknown, onChunk: (chunk: string) => boolean) {
   if (!stream || typeof stream === "number") return;
@@ -108,13 +163,18 @@ class PersistentSubstrateBridge {
     if (
       !frame ||
       typeof frame !== "object" ||
-      typeof frame.id !== "string" ||
-      !frame.id ||
       (frame.error !== undefined &&
         (!frame.error ||
           typeof frame.error.code !== "string" ||
           typeof frame.error.message !== "string"))
     ) {
+      this.#pending.failAll(new Error("Native control bridge emitted an unexpected frame"));
+      this.close();
+      return;
+    }
+    if (typeof frame.id !== "string" || !frame.id) {
+      // An ID-less error frame (e.g. a decode error) must not kill unrelated in-flight RPCs.
+      if (frame.error) return;
       this.#pending.failAll(new Error("Native control bridge emitted an unexpected frame"));
       this.close();
       return;
@@ -130,29 +190,53 @@ class PersistentSubstrateBridge {
     entry.resolve(frame.result);
   }
 
+  #sendCancel(id: string) {
+    const stdin = this.#child?.stdin;
+    if (this.#closed || !stdin || typeof stdin === "number") return;
+    try {
+      stdin.write(`${JSON.stringify({ id, cancel: true })}\n`);
+      void stdin.flush();
+    } catch {
+      // Ignore cancel write failures when bridge is already tearing down.
+    }
+  }
+
   call(
     connection: Omit<SubstrateConnection, "bridge">,
     method: string,
     request: unknown,
+    options?: SubstrateCallOptions,
   ): Promise<unknown> {
     if (this.#closed) return Promise.reject(new Error("Native control bridge is closed"));
+    const signal = options?.signal;
+    if (signal?.aborted) return Promise.reject(abortError(signal, method));
     const child = this.#ensureStarted();
     const stdin = child.stdin;
     if (!stdin || typeof stdin === "number")
       return Promise.reject(new Error("Native control bridge stdin is unavailable"));
     const id = crypto.randomUUID();
-    const timeoutMs =
-      method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
-        ? 10 * 60_000 + 30_000
-        : 185_000;
+    const timeoutMs = clampTimeoutMs(method, options?.timeoutMs);
     const entry = this.#pending.add(
       id,
       undefined,
-      timeoutMs,
+      timeoutMs + BRIDGE_TIMEOUT_HEADROOM_MS,
       `Native control RPC ${method} timed out`,
     );
+    const onAbort = signal
+      ? () => {
+          this.#sendCancel(id);
+          this.#pending.cancel(id, abortError(signal, method), entry);
+        }
+      : undefined;
+    if (signal && onAbort) {
+      signal.addEventListener("abort", onAbort, { once: true });
+      void entry.promise.then(
+        () => signal.removeEventListener("abort", onAbort),
+        () => signal.removeEventListener("abort", onAbort),
+      );
+    }
     try {
-      stdin.write(`${JSON.stringify({ id, ...connection, method, request })}\n`);
+      stdin.write(`${JSON.stringify({ id, timeoutMs, ...connection, method, request })}\n`);
       void stdin.flush();
     } catch (cause) {
       this.#pending.cancel(id, cause instanceof Error ? cause : new Error(String(cause)), entry);
@@ -217,7 +301,8 @@ export function createPersistentSubstrateControl(
   configuration: SubstrateConnection,
 ): SubstrateCall {
   const { bridge, ...connection } = substrateConnection.parse(configuration);
-  return (method, request) => persistentBridgeFor(bridge).call(connection, method, request);
+  return (method, request, options) =>
+    persistentBridgeFor(bridge).call(connection, method, request, options);
 }
 
 export const nativeRuntime = z.object({
@@ -228,12 +313,26 @@ export const nativeRuntime = z.object({
   }),
 });
 
+type NativeResourceRef = {
+  atespace: string;
+  name: string;
+};
+
 type NativeMetadata = {
   name: string;
   atespace?: string | undefined;
   uid: string;
   version: string;
   createTime: string;
+};
+
+type NativeAtespace = {
+  metadata: NativeMetadata;
+};
+
+type NativeActorTemplate = {
+  metadata: NativeMetadata;
+  [key: string]: unknown;
 };
 
 export type NativeSnapshot = {
@@ -251,7 +350,7 @@ export type NativeSnapshot = {
 
 export type NativeActor = {
   metadata: NativeMetadata;
-  actorTemplate: { atespace: string; name: string };
+  actorTemplate: NativeResourceRef;
   workerSelector?: { matchLabels: Record<string, string> } | undefined;
   sourceTag?: unknown;
   status: {
@@ -266,10 +365,7 @@ export type NativeActor = {
   };
 };
 
-export type NativeTagRef = {
-  atespace: string;
-  name: string;
-};
+export type NativeTagRef = NativeResourceRef;
 
 export type NativeTag = {
   metadata: NativeMetadata;
@@ -290,6 +386,22 @@ export type NativeTag = {
   [key: string]: unknown;
 };
 
+type NativeEgressRule = {
+  tlsPassthrough: {
+    hostnames: string[];
+    ports: { numbers: number[] };
+  };
+};
+
+type NativeSuspendMode = "DURABILITY_MODE_ASYNCHRONOUS" | "DURABILITY_MODE_SYNCHRONOUS";
+
+type CreateActorInput = {
+  metadata: NativeResourceRef;
+  actorTemplate: NativeResourceRef;
+  workerSelector?: { matchLabels: Record<string, string> } | undefined;
+  sourceTag?: NativeTagRef | undefined;
+};
+
 type CreateTagRequest = {
   tag: {
     metadata: NativeTagRef;
@@ -298,16 +410,218 @@ type CreateTagRequest = {
   };
 };
 
-export type SubstrateControl = {
-  call: SubstrateCall;
-  createTag(request: CreateTagRequest): Promise<NativeTag>;
-  getTag(tag: NativeTagRef): Promise<NativeTag>;
+type DeleteResourceOptions = SubstrateCallOptions & {
+  uid?: string | undefined;
+  version?: string | undefined;
+  throwOnError?: boolean | undefined;
 };
+
+type DeleteActorOptions = DeleteResourceOptions & {
+  onObserved?: ((actor: NativeActor) => Promise<void>) | undefined;
+};
+
+export const isNativeActor = (value: unknown): value is NativeActor =>
+  typeof value === "object" &&
+  value !== null &&
+  typeof (value as NativeActor).metadata?.uid === "string" &&
+  typeof (value as NativeActor).status?.state === "string";
+
+function unwrapNativeActor(response: unknown): NativeActor | null {
+  const raw =
+    response && typeof response === "object" && "actor" in response
+      ? (response as { actor?: unknown }).actor
+      : response;
+  return isNativeActor(raw) ? raw : null;
+}
+
+export type SubstrateControl = {
+  readonly call: SubstrateCall;
+  getAtespace(name: string, options?: SubstrateCallOptions): Promise<NativeAtespace | null>;
+  ensureAtespace(
+    name: string,
+    editorPrincipal: string,
+    options?: SubstrateCallOptions,
+  ): Promise<void>;
+  ensureActorTemplateExists(
+    actorTemplate: Record<string, unknown>,
+    options?: SubstrateCallOptions,
+  ): Promise<void>;
+  ensureActorTemplate(
+    ref: NativeResourceRef,
+    actorTemplate: Record<string, unknown>,
+    options?: SubstrateCallOptions,
+  ): Promise<NativeActorTemplate>;
+  deleteActorTemplate(ref: NativeResourceRef, options?: DeleteResourceOptions): Promise<boolean>;
+  getActor(ref: NativeResourceRef, options?: SubstrateCallOptions): Promise<NativeActor | null>;
+  ensureActor(
+    ref: NativeResourceRef,
+    actor: CreateActorInput,
+    options?: SubstrateCallOptions,
+  ): Promise<NativeActor>;
+  resumeActor(ref: NativeResourceRef, options?: SubstrateCallOptions): Promise<NativeActor | null>;
+  suspendActor(
+    ref: NativeResourceRef,
+    mode?: NativeSuspendMode,
+    options?: SubstrateCallOptions,
+  ): Promise<NativeActor | null>;
+  deleteActor(ref: NativeResourceRef, options?: DeleteActorOptions): Promise<boolean>;
+  ensureActorEgressPolicy(
+    ref: NativeResourceRef,
+    rules: NativeEgressRule[],
+    options?: SubstrateCallOptions,
+  ): Promise<void>;
+  createTag(request: CreateTagRequest, options?: SubstrateCallOptions): Promise<NativeTag>;
+  getTag(tag: NativeTagRef, options?: SubstrateCallOptions): Promise<NativeTag | null>;
+};
+
+async function optionalRPC<T>(
+  call: SubstrateCall,
+  method: string,
+  request: unknown,
+  options?: SubstrateCallOptions,
+): Promise<T | null> {
+  try {
+    return (await call(method, request, options)) as T;
+  } catch (error) {
+    if (isSubstrateRPCError(error, "NotFound")) return null;
+    throw error;
+  }
+}
+
+async function idempotentCreate(
+  call: SubstrateCall,
+  method: string,
+  request: unknown,
+  options?: SubstrateCallOptions,
+): Promise<void> {
+  try {
+    await call(method, request, options);
+  } catch (error) {
+    if (isSubstrateRPCError(error, "AlreadyExists")) return;
+    throw error;
+  }
+}
+
+async function createOrGet<T>(
+  call: SubstrateCall,
+  createMethod: string,
+  createRequest: unknown,
+  getMethod: string,
+  getRequest: unknown,
+  options?: SubstrateCallOptions,
+): Promise<T> {
+  options?.signal?.throwIfAborted();
+  try {
+    return (await call(createMethod, createRequest, options)) as T;
+  } catch (error) {
+    if (isSubstrateRPCError(error, "AlreadyExists")) {
+      const existing = await optionalRPC<T>(call, getMethod, getRequest, options);
+      if (existing) return existing;
+    }
+    throw error;
+  }
+}
+
+async function optimisticDelete<T extends { metadata?: { uid?: unknown; version?: unknown } }>(
+  call: SubstrateCall,
+  getMethod: string,
+  deleteMethod: string,
+  req: Record<string, unknown>,
+  options?: DeleteResourceOptions & { onObserved?: ((existing: T) => Promise<void>) | undefined },
+): Promise<boolean> {
+  const rpcOpts =
+    options?.signal || options?.timeoutMs !== undefined
+      ? { signal: options.signal, timeoutMs: options.timeoutMs }
+      : undefined;
+  const del = (uid: string, version: string) =>
+    call(deleteMethod, { ...req, options: { uid, version } }, rpcOpts);
+  try {
+    if (options?.uid && options.version) {
+      try {
+        await del(options.uid, options.version);
+        return true;
+      } catch (cause) {
+        if (isSubstrateRPCError(cause, "NotFound")) return true;
+        if (!isSubstrateRPCError(cause, "FailedPrecondition")) throw cause;
+      }
+    }
+    const existing = await optionalRPC<T>(call, getMethod, req, rpcOpts);
+    if (!existing) return true;
+    await options?.onObserved?.(existing);
+    const meta = existing.metadata;
+    if (typeof meta?.uid !== "string" || typeof meta?.version !== "string") return false;
+    if (options?.uid && !options.onObserved && meta.uid !== options.uid) return true;
+    await del(meta.uid, meta.version);
+    return true;
+  } catch (cause) {
+    if (isSubstrateRPCError(cause, "NotFound")) return true;
+    if (options?.throwOnError) throw cause;
+    return false;
+  }
+}
 
 export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
   return {
     call,
-    createTag: (request) => call("CreateTag", request) as Promise<NativeTag>,
-    getTag: (tag) => call("GetTag", { tag }) as Promise<NativeTag>,
+    getAtespace: (name, options) =>
+      optionalRPC<NativeAtespace>(call, "GetAtespace", { atespace: { name } }, options),
+    async ensureAtespace(name, editorPrincipal, options) {
+      await idempotentCreate(call, "CreateAtespace", { atespace: { metadata: { name } } }, options);
+      await idempotentCreate(
+        call,
+        "CreateAtespaceAccessPolicy",
+        {
+          atespace: { name },
+          accessPolicy: {
+            metadata: { name: "default" },
+            bindings: [{ role: "editor", members: [editorPrincipal] }],
+          },
+        },
+        options,
+      );
+    },
+    ensureActorTemplateExists: (actorTemplate, options) =>
+      idempotentCreate(call, "CreateActorTemplate", { actorTemplate }, options),
+    ensureActorTemplate: (ref, actorTemplate, options) =>
+      createOrGet<NativeActorTemplate>(
+        call,
+        "CreateActorTemplate",
+        { actorTemplate },
+        "GetActorTemplate",
+        { actorTemplate: ref },
+        options,
+      ),
+    deleteActorTemplate: (ref, options) =>
+      optimisticDelete<NativeActorTemplate>(
+        call,
+        "GetActorTemplate",
+        "DeleteActorTemplate",
+        { actorTemplate: ref },
+        options,
+      ),
+    getActor: (ref, options) => optionalRPC<NativeActor>(call, "GetActor", { actor: ref }, options),
+    ensureActor: (ref, actor, options) =>
+      createOrGet<NativeActor>(call, "CreateActor", { actor }, "GetActor", { actor: ref }, options),
+    resumeActor: async (ref, options) =>
+      unwrapNativeActor(await call("ResumeActor", { actor: ref }, options)),
+    suspendActor: async (ref, mode = "DURABILITY_MODE_ASYNCHRONOUS", options) =>
+      unwrapNativeActor(await call("SuspendActor", { actor: ref, options: { mode } }, options)),
+    deleteActor: (ref, options) =>
+      optimisticDelete<NativeActor>(call, "GetActor", "DeleteActor", { actor: ref }, options),
+    ensureActorEgressPolicy: (ref, rules, options) =>
+      idempotentCreate(
+        call,
+        "CreateActorEgressPolicy",
+        {
+          actor: ref,
+          egressPolicy: { metadata: { atespace: ref.atespace, name: "default" }, rules },
+        },
+        options,
+      ),
+    createTag: (request, options) => call("CreateTag", request, options) as Promise<NativeTag>,
+    getTag: (tag, options) => optionalRPC<NativeTag>(call, "GetTag", { tag }, options),
   };
 }
+
+export const asSubstrateControl = (control: SubstrateCall | SubstrateControl): SubstrateControl =>
+  typeof control === "function" ? createSubstrateControl(control) : control;

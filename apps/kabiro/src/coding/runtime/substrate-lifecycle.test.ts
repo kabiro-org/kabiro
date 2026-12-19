@@ -6,7 +6,6 @@ import {
   nativeProjectDefinition,
 } from "../../../../../test/fixtures/native-project";
 import { createMockSubstrateStore, fixtureRuntime } from "../../../../../test/fixtures/substrate";
-import { selectRuntimeOwner } from "./controller";
 import { createRuntimeDemand } from "./demand";
 import {
   executionIdleMS,
@@ -15,26 +14,20 @@ import {
   type IdlePreemptionCandidate,
   rankIdlePreemptionCandidates,
 } from "./idle";
-import { drainNativeOperations, trackNativeOperation } from "./substrate-resources";
 import {
-  absentBoundNativeResource,
+  applyActorEdgeConfiguration,
   applyProjectExecutionPolicy,
   baseTagName,
-  deleteNativeResource,
-  ensureActorEgressPolicy,
+  drainNativeOperations,
   ensureProjectBaseTag,
   ensureSubstrateResources,
-  extractPauseCheckpoint,
   resolveProjectBaseTag,
-  retainedSubstrateConfiguration,
-  type SubstrateWorkspaceConfiguration,
-} from "./substrate-configuration";
-import { substrateResourceReservation } from "./substrate-resources";
-import { renderSubstrateTemplate } from "./substrate-template";
-import {
+  type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
-  substrateWorkspaceConfiguration,
-} from "./substrate-workspaces";
+  substrateResourceReservation,
+  trackNativeOperation,
+} from "./substrate-config";
+import { renderSubstrateTemplate } from "./substrate-template";
 
 const EDITOR_PRINCIPAL = "user:system:serviceaccount:owned:kabiro-control";
 const WORKLOAD_IMAGE = `registry.test/native@sha256:${"a".repeat(64)}`;
@@ -81,27 +74,56 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
       "owner:CreateAtespaceAccessPolicy",
       "editor:CreateActorTemplate",
     ]);
-    expect(
-      await absentBoundNativeResource(
-        async () => {
-          throw new SubstrateRPCError("NotFound", "absent");
+    const missing = createSubstrateControl(async () => {
+      throw new SubstrateRPCError("NotFound", "absent");
+    });
+    expect(await missing.getAtespace(atespace)).toBeNull();
+  });
+
+  test("applyActorEdgeConfiguration derives Pod-owned defaults for minimal configuration.json", () => {
+    const derived = substrateInstallationConfiguration(
+      applyActorEdgeConfiguration(
+        {
+          profile: "microvm-default",
+          runtime: fixtureRuntime,
+          workerSelector: { pool: "default" },
+          egressHosts: [],
         },
-        "GetAtespace",
-        {},
+        {
+          KABIRO_NAMESPACE: "kabiro",
+          KABIRO_SERVICE_ACCOUNT: "kabiro",
+          KABIRO_ACTOR_CONNECTOR_URL: "wss://kabiro.example/internal/runtime-connect",
+          KABIRO_RUNTIME_ARTIFACTS: JSON.stringify({ "runtime-host": WORKLOAD_IMAGE }),
+        },
       ),
-    ).toBeNull();
+    );
+    expect(derived).toMatchObject({
+      editorPrincipal: "user:system:serviceaccount:kabiro:kabiro",
+      workloadImage: WORKLOAD_IMAGE,
+      connection: {
+        bridge: "/usr/local/bin/kabiro-substrate-control",
+        endpoint: "api.ate-system.svc:443",
+        caFile: "/run/kabiro/substrate-control/ca.pem",
+        tokenFile: "/run/kabiro/substrate-control/token",
+      },
+      provisioner: {
+        bridge: "/usr/local/bin/kabiro-substrate-control",
+        endpoint: "api.ate-system.svc:443",
+        caFile: "/run/kabiro/substrate-control/ca.pem",
+        tokenFile: "/run/kabiro/substrate-provisioner/token",
+      },
+      egressHosts: ["kabiro.example"],
+    });
   });
 
   test("configuration, OOM step-up clamping, egress policy, and direct delete", async () => {
     const conn = {
       bridge: "/b",
       endpoint: "127.0.0.1:1",
-      serverName: "api.ate-system.svc" as const,
       caFile: "/c",
       tokenFile: "/t",
     };
-    const base: SubstrateWorkspaceConfiguration = substrateWorkspaceConfiguration({
-      projectID: crypto.randomUUID(),
+    const base: SubstrateInstallationConfiguration = substrateInstallationConfiguration({
       connection: conn,
       provisioner: conn,
       editorPrincipal: EDITOR_PRINCIPAL,
@@ -112,13 +134,8 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
       workerSelector: { k: "v" },
       egressHosts: ["kabiro.test"],
     });
-    const { projectID: _p, ...instInput } = base;
-    expect(substrateInstallationConfiguration(instInput).resources).toEqual({
-      cpuMilli: 1000,
-      memoryMiB: 1536,
-    });
-    expect(substrateResourceReservation({})).toEqual({ cpuMilli: 1500, memoryMiB: 1024 });
-    expect(retainedSubstrateConfiguration(base, base).projectID).toBe(base.projectID);
+    expect(base.resources).toEqual({ cpuMilli: 1000, memoryMiB: 1536 });
+    expect(substrateResourceReservation({})).toEqual({ cpuMilli: 1000, memoryMiB: 1536 });
     const stepped = applyProjectExecutionPolicy(
       base,
       { computeTier: "small", egressHosts: ["extra.test"], cpuMilli: 4000, memoryMiB: 2048 },
@@ -141,25 +158,20 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
         );
       return { metadata: { atespace, name: "default", uid: crypto.randomUUID(), version: "1" } };
     };
+    const control = createSubstrateControl(rpc);
     const rules = [{ tlsPassthrough: { hostnames: ["kabiro.test"], ports: { numbers: [443] } } }];
-    await ensureActorEgressPolicy(rpc, { atespace, name: "a1" }, rules);
-    await ensureActorEgressPolicy(rpc, { atespace, name: "a1" }, rules);
+    await control.ensureActorEgressPolicy({ atespace, name: "a1" }, rules);
+    await control.ensureActorEgressPolicy({ atespace, name: "a1" }, rules);
     expect(
-      await deleteNativeResource(
-        rpc,
-        "template",
+      await control.deleteActorTemplate(
         { atespace, name: "tpl-1" },
-        crypto.randomUUID(),
-        "1",
+        { uid: crypto.randomUUID(), version: "1" },
       ),
     ).toBe(true);
     expect(
-      await deleteNativeResource(
-        rpc,
-        "template",
+      await control.deleteActorTemplate(
         { atespace, name: "tpl-1" },
-        crypto.randomUUID(),
-        "1",
+        { uid: crypto.randomUUID(), version: "1" },
       ),
     ).toBe(true);
     expect(calls).toEqual([
@@ -170,7 +182,7 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     ]);
   });
 
-  test("base tags, checkpoint extraction, native lock, and owner dispatch", async () => {
+  test("base tags, observation extraction, and native operation drain", async () => {
     const projectID = crypto.randomUUID();
     const projSpace = `proj-${projectID.replaceAll("-", "")}`;
     const tpl = renderTestTemplate(projSpace);
@@ -182,16 +194,18 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
 
     const store = createMockSubstrateStore(fixtureRuntime);
     const control = createSubstrateControl(store.call);
-    await store.call("CreateAtespace", { atespace: { metadata: { name: projSpace } } });
-    const createdTpl = (await store.call("CreateActorTemplate", { actorTemplate: tpl })) as {
-      metadata: { uid: string };
-    };
-    const createdActor = (await store.call("CreateActor", {
-      actor: {
+    await control.ensureAtespace(projSpace, EDITOR_PRINCIPAL);
+    const createdTpl = await control.ensureActorTemplate(
+      { atespace: projSpace, name: tpl.metadata.name },
+      tpl,
+    );
+    const createdActor = await control.ensureActor(
+      { atespace: projSpace, name: "a1" },
+      {
         metadata: { atespace: projSpace, name: "a1" },
         actorTemplate: { atespace: projSpace, name: tpl.metadata.name },
       },
-    })) as { metadata: { uid: string } };
+    );
     const expectedTag = baseTagName(tpl.metadata.name, 0);
     expect(expectedTag).toBeTruthy();
     expect(
@@ -217,28 +231,8 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     expect(
       await resolveProjectBaseTag(control, projSpace, tpl.metadata.name, 0, crypto.randomUUID()),
     ).toBeUndefined();
-    expect(
-      extractPauseCheckpoint({
-        metadata: {
-          uid: createdActor.metadata.uid,
-          name: "a1",
-          version: "1",
-          createTime: new Date().toISOString(),
-        },
-        actorTemplate: { atespace: projSpace, name: "r" },
-        status: { state: "ACTOR_STATE_SUSPENDED", lastAssignedGeneration: 2 },
-      }),
-    ).toEqual({
-      actorUID: createdActor.metadata.uid,
-      generation: 2,
-    });
+    expect(createdActor.metadata.uid).toBeTruthy();
 
-    const owners = { isolated: "I", verification: "V", workspaces: "W" };
-    expect([
-      selectRuntimeOwner(owners, "staging"),
-      selectRuntimeOwner(owners, "verification"),
-      selectRuntimeOwner(owners, null),
-    ]).toEqual(["I", "V", "W"]);
     const gate = Promise.withResolvers<void>();
     const p = trackNativeOperation(gate.promise);
     gate.resolve();

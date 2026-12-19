@@ -1,8 +1,7 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { developmentWorkspace, runtimeAttempt } from "#db/schema";
-import { isSafeRepoRelativePath } from "#domain/agents-contract";
 import { substrateKabiroURL } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import {
@@ -96,7 +95,6 @@ export async function personalGitRepository(
         eq(developmentWorkspace.id, active.workspaceID),
         eq(developmentWorkspace.kind, "personal"),
         eq(runtimeAttempt.state, "ready"),
-        isNull(runtimeAttempt.deletedAt),
       ),
     );
   if (!record) return null;
@@ -288,7 +286,7 @@ export function createPersonalGit(
   };
 }
 
-export async function findConnectedPersonalWorkspace(
+async function findConnectedPersonalWorkspace(
   database: Database,
   hub: Pick<RuntimeHub, "connected">,
   userID: string,
@@ -334,6 +332,18 @@ function callWorkspaceSource(
   );
 }
 
+const RESERVED_OVERLAY_TOP = new Set([".git", ".forgejo"]);
+const SAFE_OVERLAY_SEGMENT = /^[a-zA-Z0-9._-]+$/;
+
+function isSafeWorkspaceRelPath(raw: string): boolean {
+  if (!raw || raw.length > 240 || raw.includes("\0") || raw.includes("\\") || raw.startsWith("/"))
+    return false;
+  const segments = raw.split("/");
+  if (segments.length > 16 || RESERVED_OVERLAY_TOP.has((segments[0] ?? "").toLowerCase()))
+    return false;
+  return segments.every((s) => Boolean(s) && !/^\.{1,}$/.test(s) && SAFE_OVERLAY_SEGMENT.test(s));
+}
+
 async function readWorkspaceFileBatch(
   hub: Pick<RuntimeHub, "request">,
   ws: { workspaceID: string; attemptID: string },
@@ -341,7 +351,7 @@ async function readWorkspaceFileBatch(
 ): Promise<Array<{ path: string; content: string }>> {
   const files: Array<{ path: string; content: string }> = [];
   await runBounded(paths, 8, async (relPath) => {
-    if (!isSafeRepoRelativePath(relPath)) return;
+    if (!isSafeWorkspaceRelPath(relPath)) return;
     try {
       const res = await callWorkspaceSource(hub, ws, "read", { path: relPath });
       if (!res.ok) return;
@@ -365,10 +375,6 @@ export async function readPersonalWorkspaceOverlay(
   userID: string,
   projectID: string,
   shouldInclude: (path: string) => boolean,
-  expandPaths?: (
-    loaded: ReadonlyMap<string, string>,
-    dirtyPaths: readonly string[],
-  ) => readonly string[],
 ) {
   const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID);
   if (!ws) return null;
@@ -379,13 +385,6 @@ export async function readPersonalWorkspaceOverlay(
     const liveStatusPaths = statusFiles.filter((c) => !c.status.includes("D")).map((c) => c.path);
     const firstPaths = [...new Set(liveStatusPaths.filter(shouldInclude))].slice(0, 40);
     const files = await readWorkspaceFileBatch(hub, ws, firstPaths);
-    if (expandPaths) {
-      const loadedMap = new Map(files.map((f) => [f.path, f.content]));
-      const extra = expandPaths(loadedMap, liveStatusPaths)
-        .filter((p) => !loadedMap.has(p) && isSafeRepoRelativePath(p))
-        .slice(0, 40);
-      if (extra.length > 0) files.push(...(await readWorkspaceFileBatch(hub, ws, extra)));
-    }
     return {
       workspaceID: ws.workspaceID,
       dirtyPaths: statusFiles.map((c) => c.path),
@@ -395,76 +394,4 @@ export async function readPersonalWorkspaceOverlay(
   } catch {
     return null;
   }
-}
-
-/** Writes files directly into an already-connected Personal Workspace (never wakes paused compute). */
-export async function writePersonalWorkspaceFiles(
-  database: Database,
-  hub: Pick<RuntimeHub, "connected" | "request">,
-  userID: string,
-  projectID: string,
-  files: ReadonlyArray<{ path: string; content: string }>,
-): Promise<{ written: true; workspaceID: string } | { written: false }> {
-  const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID, {
-    write: true,
-    throwOnForbidden: true,
-  });
-  if (!ws) return { written: false };
-  for (const file of files) {
-    if (!isSafeRepoRelativePath(file.path))
-      throw new CommandError("invalid", `Invalid workspace file path: ${file.path}`);
-  }
-  const createdDirs = new Set<string>();
-  for (const file of files) {
-    const cleanRel = file.path.replace(/^\/+/, "");
-    const parts = cleanRel.split("/");
-    let cur = "";
-    for (let i = 0; i < parts.length - 1; i += 1) {
-      cur = cur ? `${cur}/${parts[i]}` : (parts[i] ?? "");
-      if (!cur || createdDirs.has(cur)) continue;
-      createdDirs.add(cur);
-      await callWorkspaceSource(hub, ws, "mkdir", { path: cur }).catch(() => undefined);
-    }
-    const existingVersion = await callWorkspaceSource(hub, ws, "read", { path: cleanRel })
-      .then(async (r) =>
-        r.ok ? ((await r.json()) as { version?: string } | null)?.version || undefined : undefined,
-      )
-      .catch(() => undefined);
-    const res = await callWorkspaceSource(hub, ws, "write", {
-      path: cleanRel,
-      content: Buffer.from(file.content, "utf8").toString("base64"),
-      ...(existingVersion ? { version: existingVersion } : {}),
-    });
-    if (!res.ok)
-      throw new CommandError(
-        res.status === 409 ? "conflict" : "unavailable",
-        `Workspace write failed for ${cleanRel} (${res.status})`,
-      );
-  }
-  return { written: true, workspaceID: ws.workspaceID };
-}
-
-/** Deletes a single file from an already-connected Personal Workspace (never wakes paused compute). */
-export async function deletePersonalWorkspaceFile(
-  database: Database,
-  hub: Pick<RuntimeHub, "connected" | "request">,
-  userID: string,
-  projectID: string,
-  relPath: string,
-): Promise<{ deleted: true; workspaceID: string } | { deleted: false }> {
-  const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID, {
-    write: true,
-    throwOnForbidden: true,
-  });
-  if (!ws) return { deleted: false };
-  if (!isSafeRepoRelativePath(relPath))
-    throw new CommandError("invalid", `Invalid workspace file path: ${relPath}`);
-  const cleanRel = relPath.replace(/^\/+/, "");
-  const res = await callWorkspaceSource(hub, ws, "delete", { path: cleanRel, recursive: false });
-  if (!res.ok && res.status !== 404)
-    throw new CommandError(
-      "unavailable",
-      `Workspace delete failed for ${cleanRel} (${res.status})`,
-    );
-  return { deleted: true, workspaceID: ws.workspaceID };
 }

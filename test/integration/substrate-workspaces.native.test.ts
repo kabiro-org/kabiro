@@ -12,13 +12,13 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
-import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { createKabiroApplication } from "../../apps/kabiro/src/platform/server/application";
 import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/lifecycle";
 import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/transport";
 import { serverCall } from "../../apps/kabiro/src/platform/server-functions/result";
-import { signInCookie, uid, withMockHttpServer } from "../fixtures/integration-helpers";
 import { startLocalForgeGitServer } from "../fixtures/file-git";
+import { signInCookie, uid, withMockHttpServer } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 import {
   configuredRuntimeProjectFiles,
@@ -74,15 +74,12 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
   const connBase = {
     bridge: live.bridge,
     endpoint: live.endpoint,
-    serverName: "api.ate-system.svc" as const,
     caFile: live.caFile,
   };
   const editor = createPersistentSubstrateControl({ ...connBase, tokenFile: live.tokenFile });
   const atespace = `proj-${projectID.replaceAll("-", "")}`;
   const cfgFile = `${live.directory}/workspaces-config-${projectID}.json`;
   const installation: SubstrateInstallationConfiguration = {
-    deployment: live.owner,
-    database: new URL(target.url).pathname.slice(1),
     connection: { ...connBase, tokenFile: live.tokenFile },
     provisioner: { ...connBase, tokenFile: live.provisionerTokenFile },
     editorPrincipal: `user:system:serviceaccount:${live.owner}:kabiro-control`,

@@ -1,4 +1,4 @@
-import { and, desc, eq, sql as expression, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
   agentTurn,
@@ -41,7 +41,7 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   attemptBinding: unknown;
 };
 
-const liveNativeActorSql = expression`(${runtimeAttempt.actorUid} IS NOT NULL AND ${runtimeAttempt.state} <> 'stopped' AND ${runtimeAttempt.deletedAt} IS NULL)`;
+const liveNativeActorSql = expression`(${runtimeAttempt.actorUid} IS NOT NULL AND ${runtimeAttempt.state} <> 'stopped')`;
 
 function attemptJoinCondition(mode: "none" | "latest" | "ready" | "active-change") {
   if (mode === "none") return expression`false`;
@@ -54,7 +54,6 @@ function attemptJoinCondition(mode: "none" | "latest" | "ready" | "active-change
     return and(
       eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
       eq(runtimeAttempt.state, "ready"),
-      isNull(runtimeAttempt.deletedAt),
     );
   return and(
     eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
@@ -120,7 +119,7 @@ export async function resolveAuthorizedWorkspaceIn(
       attemptGeneration: expression<string | null>`${runtimeAttempt.generation}::text`,
       attemptReady: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorSql})`,
       attemptReadable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorSql})`,
-      attemptBinding: expression<unknown>`NULLIF(${runtimeAttempt.provisionIntent}->'configuration', 'null'::jsonb)`,
+      attemptBinding: runtimeAttempt.spec,
     })
     .from(developmentWorkspace)
     .innerJoin(project, eq(project.id, developmentWorkspace.projectId))

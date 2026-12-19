@@ -92,7 +92,10 @@ export function createSetupInspection(input: {
         setupState: expression`${projectTable.setupState} || jsonb_build_object('inspection', ${JSON.stringify(record)}::text::jsonb)`,
       })
       .where(eq(projectTable.id, projectID));
-    await notifyInvalidation(db, { projectId: projectID, scope: "lifecycle" });
+    await notifyInvalidation(db, [
+      { projectId: projectID, scope: "lifecycle" },
+      ...(record.state === "complete" ? [{ projectId: projectID, scope: "system" as const }] : []),
+    ]);
   }
 
   async function view(projectID: string, userID: string) {

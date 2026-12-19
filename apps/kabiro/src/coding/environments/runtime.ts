@@ -172,7 +172,7 @@ export function createRuntimeEnvironmentByActorEndpoint(
 
     try {
       const entry = await database.db.transaction((tx) =>
-        resolveActorEnvironmentEntryIn(database, tx, secret, projectID, actorUID, container),
+        resolveActorEnvironmentEntryIn(tx, secret, projectID, actorUID, container),
       );
       if (!entry.ok)
         return textResp(entry.status === 404 ? "Not found" : "Forbidden", entry.status);

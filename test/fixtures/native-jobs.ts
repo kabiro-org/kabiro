@@ -6,12 +6,10 @@ import type { createDatabase } from "#db/client";
 import { runtimeConnectorTokens } from "#domain/runtime";
 import { type SystemContract, systemContract } from "#domain/system-contract";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
-import type { ProjectConfigurationReader } from "../../apps/kabiro/src/coding/runtime/substrate-configuration";
-import {
-  createSubstrateIsolated,
-  createSubstrateVerification,
-} from "../../apps/kabiro/src/coding/runtime/substrate-isolated";
-import type { SubstrateWorkspaceConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-workspaces";
+import { createSubstrateLifecycle } from "../../apps/kabiro/src/coding/runtime/substrate";
+import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
+import { createSubstrateProvisioner } from "../../apps/kabiro/src/coding/runtime/substrate-provision";
+import type { ProjectConfigurationReader } from "../../apps/kabiro/src/coding/runtime/substrate-template";
 import { writeFixtureCa } from "./integration-helpers";
 import { nativeInstallationFixture, nativeProjectTemplate } from "./native-project";
 import { createControlledSubstrateRpc } from "./substrate";
@@ -53,11 +51,8 @@ export async function nativeJobsFixture(
     caFile: ca,
     tokenFile: join(directory, tokenFile),
   });
-  const configuration: SubstrateWorkspaceConfiguration = {
+  const configuration: SubstrateInstallationConfiguration = {
     ...base,
-    deployment: "owned-test",
-    database: scope.database,
-    projectID,
     connection: conn("unavailable-editor-token"),
     provisioner: conn("unavailable-owner-token"),
     connectorURL: `wss://${forge.host}/internal/runtime-connect`,
@@ -96,41 +91,35 @@ export async function nativeJobsFixture(
     attempts.add(attemptID);
     return attemptID;
   };
-  const verification = createSubstrateVerification(
+  const lifecycle = createSubstrateLifecycle({
     database,
     hub,
     secret,
-    configuration,
-    call,
-    call,
-    undefined,
-    readConfiguration,
-  );
-  const isolated = createSubstrateIsolated(
+    installation: configuration,
+    editor: call,
+    owner: call,
+  });
+  const provisioner = createSubstrateProvisioner({
     database,
-    hub,
     secret,
-    configuration,
-    async () => structuredClone(declaration),
-    call,
-    call,
-    undefined,
+    installation: configuration,
+    lifecycle,
     readConfiguration,
-  );
+    readContract: async () => structuredClone(declaration),
+  });
   return {
     calls,
     projectReads,
     resources,
     configuration,
-    startVerification: (id: string, userID: string) => track(verification.start(id, userID)),
-    startStaging: (userID: string, promotionID?: string) =>
-      track(isolated.stage(userID, promotionID)),
-    startPublication: (id: string, userID: string) => track(isolated.publish(id, userID)),
+    startVerification: (id: string, userID: string) =>
+      track(provisioner.startVerification(projectID, id, userID)),
+    startStaging: (userID: string, promotionID?: string, revision?: string) =>
+      track(provisioner.startStaging(projectID, userID, promotionID, revision)),
+    startPublication: (id: string, userID: string) =>
+      track(provisioner.startPublication(projectID, id, userID)),
     async stop(attemptID: string) {
-      const execution =
-        (await verification.forAttempt(attemptID)) ?? (await isolated.forAttempt(attemptID));
-      if (!execution) throw Error("Controlled native jobs cannot stop another runtime owner");
-      await execution.stop();
+      await lifecycle.stop(attemptID);
     },
     tokens: (attemptID: string, generation: number) =>
       runtimeConnectorTokens(secret, attemptID, generation),
