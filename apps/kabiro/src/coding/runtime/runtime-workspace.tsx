@@ -108,9 +108,14 @@ function RuntimeWorkspaceTabItem(props: {
 
   return (
     <div
-      class={`runtime-workspace-tab flex min-w-0 min-h-0 col-span-full [&[hidden]]:hidden [&>.runtime-workspace]:relative [&>.runtime-workspace]:flex-1 ${
-        prewarmingHidden() ? "pointer-events-none invisible absolute inset-0 -z-10 opacity-0" : ""
-      }`}
+      class={[
+        "runtime-workspace-tab flex min-w-0 min-h-0 col-span-full [&[hidden]]:hidden [&>.runtime-workspace]:relative [&>.runtime-workspace]:flex-1",
+        {
+          "pointer-events-none invisible absolute inset-0 -z-10 opacity-0": Boolean(
+            prewarmingHidden(),
+          ),
+        },
+      ]}
       aria-hidden={!active() ? "true" : undefined}
       hidden={!active() && !prewarmingHidden()}
       inert={!active()}

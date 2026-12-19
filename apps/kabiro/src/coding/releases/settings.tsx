@@ -502,7 +502,7 @@ export function ReleaseSettings(props: {
       aria-busy={state.busy() ? "true" : "false"}
     >
       <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <p class={`${RELEASE_NOTE} text-xs`}>{t("settingsOps.releaseIntro")}</p>
+        <p class={[RELEASE_NOTE, "text-xs"]}>{t("settingsOps.releaseIntro")}</p>
       </div>
       <Show when={state.loadError()}>
         <p role="alert" class={RELEASE_ERR}>

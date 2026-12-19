@@ -141,7 +141,12 @@ function ModelRoleSettingsCard(props: {
           )}
         </p>
         <small
-          class={`text-xs ${!props.checking && active()?.check?.result?.status === "ready" ? "font-medium text-success" : "text-ink-muted"}`}
+          class={[
+            "text-xs",
+            !props.checking && active()?.check?.result?.status === "ready"
+              ? "font-medium text-success"
+              : "text-ink-muted",
+          ]}
         >
           {describeRoleAccessStatus({
             checking: props.checking,
@@ -153,7 +158,11 @@ function ModelRoleSettingsCard(props: {
       </header>
       <form class="grid gap-3" onSubmit={(e) => void save(e)}>
         <div
-          class={`grid min-w-0 gap-3 ${supportsReasoning() ? "grid-cols-[1fr_1fr_0.6fr]" : "grid-cols-2"} max-[720px]:grid-cols-1`}
+          class={[
+            "grid min-w-0 gap-3",
+            supportsReasoning() ? "grid-cols-[1fr_1fr_0.6fr]" : "grid-cols-2",
+            "max-[720px]:grid-cols-1",
+          ]}
         >
           <SettingsField
             for={`${props.role}-connection`}

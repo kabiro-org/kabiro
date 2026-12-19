@@ -211,7 +211,15 @@ export function AttachmentPicker(props: {
 
   return (
     <div
-      class={`attachment-insert flex flex-wrap items-center gap-2 text-ink min-w-0 font-sans text-sm font-normal leading-[var(--leading-label)] normal-case tracking-normal [&_small]:text-sm [&_small]:font-normal [&_small]:normal-case [&_small]:tracking-normal [&_small]:leading-[var(--leading-label)] ${horiz() ? "attachment-insert-strip p-0" : "py-2"}${props.compact ? " attachment-insert-compact has-[>input:only-child]:p-0 [&:has(>.attachment-toolbar:empty):not(:has(.attachment-files,.inline-error,.attachment-transfer-list,.attachment-drop-hint))]:p-0" : ""}${dragging() ? " attachment-insert-drop" : ""}`}
+      class={[
+        "attachment-insert flex flex-wrap items-center gap-2 text-ink min-w-0 font-sans text-sm font-normal leading-[var(--leading-label)] normal-case tracking-normal [&_small]:text-sm [&_small]:font-normal [&_small]:normal-case [&_small]:tracking-normal [&_small]:leading-[var(--leading-label)]",
+        horiz() ? "attachment-insert-strip p-0" : "py-2",
+        {
+          "attachment-insert-compact has-[>input:only-child]:p-0 [&:has(>.attachment-toolbar:empty):not(:has(.attachment-files,.inline-error,.attachment-transfer-list,.attachment-drop-hint))]:p-0":
+            Boolean(props.compact),
+        },
+        { "attachment-insert-drop": Boolean(dragging()) },
+      ]}
       ref={(element) => {
         queueMicrotask(() => {
           if (disposed) return;
@@ -260,11 +268,19 @@ export function AttachmentPicker(props: {
       />
       <Show when={prepared().length}>
         <div
-          class={`attachment-files min-w-0 w-full basis-full ${horiz() ? "attachment-strip flex items-center" : "block"}`}
+          class={[
+            "attachment-files min-w-0 w-full basis-full",
+            horiz() ? "attachment-strip flex items-center" : "block",
+          ]}
         >
           <ul
             ref={listEl}
-            class={`attachment-pending-list gap-2 m-0 list-none ${horiz() ? "flex flex-1 flex-nowrap min-w-0 overflow-x-auto overscroll-x-contain p-1 scroll-px-1 [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent] focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[2px]" : "grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] basis-full p-0"}`}
+            class={[
+              "attachment-pending-list gap-2 m-0 list-none",
+              horiz()
+                ? "flex flex-1 flex-nowrap min-w-0 overflow-x-auto overscroll-x-contain p-1 scroll-px-1 [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent] focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[2px]"
+                : "grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] basis-full p-0",
+            ]}
             aria-label={t("common.attachmentPreparedListAria")}
             tabindex={horiz() ? 0 : undefined}
           >
@@ -274,10 +290,19 @@ export function AttachmentPicker(props: {
                 const img = () => file().mediaType.startsWith("image/");
                 return (
                   <li
-                    class={`attachment-file grid items-center gap-x-2 gap-y-1 min-w-0 border border-line-default rounded-control bg-input ${horiz() ? `flex-none ${queued() ? "basis-[17rem] grid-cols-[minmax(0,1fr)_auto_auto]" : "basis-[13rem] grid-cols-[minmax(0,1fr)_auto]"} p-1` : "grid-cols-[minmax(0,1fr)_auto] p-2"}`}
+                    class={[
+                      "attachment-file grid items-center gap-x-2 gap-y-1 min-w-0 border border-line-default rounded-control bg-input",
+                      horiz()
+                        ? `flex-none ${queued() ? "basis-[17rem] grid-cols-[minmax(0,1fr)_auto_auto]" : "basis-[13rem] grid-cols-[minmax(0,1fr)_auto]"} p-1`
+                        : "grid-cols-[minmax(0,1fr)_auto] p-2",
+                    ]}
                   >
                     <a
-                      class={`attachment-file-open group/file-open flex items-center ${horiz() ? "gap-2" : "gap-3"} min-w-0 text-ink no-underline rounded-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-1`}
+                      class={[
+                        "attachment-file-open group/file-open flex items-center",
+                        horiz() ? "gap-2" : "gap-3",
+                        "min-w-0 text-ink no-underline rounded-xs focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-1",
+                      ]}
                       href={attachmentURL(file().id)}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -289,20 +314,31 @@ export function AttachmentPicker(props: {
                       title={file().name}
                     >
                       <span
-                        class={`attachment-file-preview grid place-items-center flex-none ${horiz() ? "basis-8 size-8" : "basis-12 size-12"} rounded-xs overflow-hidden text-river-deep bg-accent [&>img]:size-full [&>img]:object-cover [&>svg]:size-6`}
+                        class={[
+                          "attachment-file-preview grid place-items-center flex-none",
+                          horiz() ? "basis-8 size-8" : "basis-12 size-12",
+                          "rounded-xs overflow-hidden text-river-deep bg-accent [&>img]:size-full [&>img]:object-cover [&>svg]:size-6",
+                        ]}
                       >
                         <Show when={img()} fallback={<Icon name="file" />}>
                           <img src={attachmentURL(file().id, 0)} alt="" width={48} height={48} />
                         </Show>
                       </span>
                       <span
-                        class={`attachment-file-details grid grid-cols-[minmax(0,1fr)] ${horiz() ? "gap-0.5" : "gap-1"} min-w-0`}
+                        class={[
+                          "attachment-file-details grid grid-cols-[minmax(0,1fr)]",
+                          horiz() ? "gap-0.5" : "gap-1",
+                          "min-w-0",
+                        ]}
                       >
                         <span class="attachment-file-name overflow-hidden text-ellipsis whitespace-nowrap font-medium group-hover/file-open:underline group-hover/file-open:underline-offset-[0.16em]">
                           {file().name}
                         </span>
                         <small
-                          class={`flex min-w-0 items-center gap-2 text-ink-muted${horiz() ? " whitespace-nowrap" : ""}`}
+                          class={[
+                            "flex min-w-0 items-center gap-2 text-ink-muted",
+                            { "whitespace-nowrap": Boolean(horiz()) },
+                          ]}
                         >
                           <span class="attachment-file-meta min-w-0 overflow-hidden text-ellipsis whitespace-nowrap">
                             {formatFileSize(file().bytes)} ·{" "}
@@ -325,7 +361,10 @@ export function AttachmentPicker(props: {
                     <Show when={queued()}>
                       <button
                         type="button"
-                        class={`quiet-button attachment-file-attach ${horiz() ? "row-start-1" : "row-start-2"}`}
+                        class={[
+                          "quiet-button attachment-file-attach",
+                          horiz() ? "row-start-1" : "row-start-2",
+                        ]}
                         disabled={blocked()}
                         aria-label={t("common.attachmentAttachPreparedAria", { name: file().name })}
                         onClick={() => {
@@ -368,7 +407,10 @@ export function AttachmentPicker(props: {
         <Show when={showBtn()}>
           <button
             type="button"
-            class={`quiet-button attachment-add inline-flex items-center gap-2 [&>svg]:size-4 max-[480px]:min-w-11 max-[480px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11${horiz() ? " justify-center min-w-[var(--control-height)] px-2" : ""}`}
+            class={[
+              "quiet-button attachment-add inline-flex items-center gap-2 [&>svg]:size-4 max-[480px]:min-w-11 max-[480px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11",
+              { "justify-center min-w-[var(--control-height)] px-2": Boolean(horiz()) },
+            ]}
             onClick={() => choose()}
             disabled={blocked()}
             aria-label={t("common.attachmentAddAria")}
@@ -444,7 +486,12 @@ export function AttachmentPicker(props: {
       </Show>
       <Show when={activeTransfers().length > 0}>
         <ul
-          class={`attachment-transfer-list basis-full gap-2 m-0 p-0 list-none ${horiz() ? "flex flex-nowrap min-w-0 overflow-x-auto [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]" : "grid"}`}
+          class={[
+            "attachment-transfer-list basis-full gap-2 m-0 p-0 list-none",
+            horiz()
+              ? "flex flex-nowrap min-w-0 overflow-x-auto [scrollbar-width:thin] [scrollbar-color:var(--line-strong)_transparent]"
+              : "grid",
+          ]}
           aria-label={t("common.attachmentUploadsAria")}
         >
           <For each={activeTransfers()} keyed={(f) => f.key}>
@@ -456,10 +503,20 @@ export function AttachmentPicker(props: {
               };
               return (
                 <li
-                  class={`grid items-center gap-x-3 gap-y-1 max-w-[32rem] ${horiz() ? "flex-none basis-[13rem] grid-cols-[minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)_auto] max-[480px]:grid-cols-[minmax(0,1fr)]"}`}
+                  class={[
+                    "grid items-center gap-x-3 gap-y-1 max-w-[32rem]",
+                    horiz()
+                      ? "flex-none basis-[13rem] grid-cols-[minmax(0,1fr)]"
+                      : "grid-cols-[minmax(0,1fr)_auto] max-[480px]:grid-cols-[minmax(0,1fr)]",
+                  ]}
                 >
                   <span
-                    class={`attachment-transfer-name min-w-0 ${horiz() ? "overflow-hidden text-ellipsis whitespace-nowrap" : "[overflow-wrap:anywhere]"}`}
+                    class={[
+                      "attachment-transfer-name min-w-0",
+                      horiz()
+                        ? "overflow-hidden text-ellipsis whitespace-nowrap"
+                        : "[overflow-wrap:anywhere]",
+                    ]}
                   >
                     {file().name}
                   </span>

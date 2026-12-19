@@ -177,7 +177,7 @@ function InboxListRow(props: {
           <Show when={!props.item.archived}>
             <button
               type="button"
-              class={`${ITEM_ACTION_CLASS} inbox-read`}
+              class={[ITEM_ACTION_CLASS, "inbox-read"]}
               disabled={props.pending || !props.canMark}
               data-tip={t(
                 props.item.unread ? "knowledge.inboxMarkAsRead" : "knowledge.inboxMarkAsUnread",
@@ -197,7 +197,7 @@ function InboxListRow(props: {
           </Show>
           <button
             type="button"
-            class={`${ITEM_ACTION_CLASS} inbox-archive`}
+            class={[ITEM_ACTION_CLASS, "inbox-archive"]}
             disabled={props.pending || !props.canMark}
             data-tip={t(
               props.item.archived ? "knowledge.inboxMoveToActivity" : "knowledge.inboxArchive",
@@ -485,7 +485,12 @@ export function InboxWorkspace(props: {
           {(id) => (
             <button
               type="button"
-              class={`${SECTION_BTN_BASE} ${section() === id ? "is-current bg-accent text-ink font-semibold" : "bg-transparent text-ink-muted font-normal hover:bg-chrome-hover"}`}
+              class={[
+                SECTION_BTN_BASE,
+                section() === id
+                  ? "is-current bg-accent text-ink font-semibold"
+                  : "bg-transparent text-ink-muted font-normal hover:bg-chrome-hover",
+              ]}
               aria-current={section() === id ? "page" : "false"}
               onClick={() => resetPosition({ section: id })}
             >

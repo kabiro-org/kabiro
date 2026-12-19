@@ -402,7 +402,10 @@ export function QueuedMessagesStrip(props: {
           </Show>
         </div>
         <ul
-          class={`chat-queued-list m-0 p-0 list-none ${props.pills ? "flex flex-wrap gap-1" : "grid gap-0.5"}`}
+          class={[
+            "chat-queued-list m-0 p-0 list-none",
+            props.pills ? "flex flex-wrap gap-1" : "grid gap-0.5",
+          ]}
         >
           <For each={props.messages} keyed={(item) => item.id}>
             {(item) => (
@@ -415,7 +418,10 @@ export function QueuedMessagesStrip(props: {
                 title={props.pills ? item().text : undefined}
               >
                 <span
-                  class={`chat-queued-text min-w-0 truncate ${props.pills ? "max-w-[200px]" : ""}`}
+                  class={[
+                    "chat-queued-text min-w-0 truncate",
+                    { "max-w-[200px]": Boolean(props.pills) },
+                  ]}
                 >
                   {formatLabel(item())}
                 </span>
@@ -646,7 +652,10 @@ export function UnifiedChatComposer(props: {
   );
   const actionsSlot = () => (
     <div
-      class={`composer-actions flex flex-none items-center gap-1.5${stacked() ? "" : " [grid-area:send] m-0 justify-self-end self-center"}`}
+      class={[
+        "composer-actions flex flex-none items-center gap-1.5",
+        { "[grid-area:send] m-0 justify-self-end self-center": !stacked() },
+      ]}
     >
       <Show when={(props.showVoice ?? true) && props.onTranscript}>
         <VoiceInputButton
@@ -659,7 +668,7 @@ export function UnifiedChatComposer(props: {
         {(stop) => (
           <button
             type="button"
-            class={`${STOP_BTN_CLASS} ${stop().class ?? "h-7 px-2 rounded-pill bg-card-hover/80"}`}
+            class={[STOP_BTN_CLASS, stop().class ?? "h-7 px-2 rounded-pill bg-card-hover/80"]}
             aria-label={stop().ariaLabel ?? t("common.stop")}
             data-tip={stop().ariaLabel ?? t("common.stop")}
             disabled={stop().disabled}

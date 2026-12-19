@@ -261,7 +261,12 @@ function WorkerBroadcastBubble(props: {
     <button
       type="button"
       id={`conversation-entry-${props.entry.id}`}
-      class={`agent-message assistant orchestrator-broadcast-bubble ${status().tone}${status().resolved ? " is-resolved opacity-[0.74]" : ""} relative min-w-0 shrink-0 grid gap-1.5 box-border w-fit max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] text-ink text-left cursor-pointer transition-colors hover:border-line-accent hover:bg-chrome-hover/85 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none`}
+      class={[
+        "agent-message assistant orchestrator-broadcast-bubble",
+        status().tone,
+        { "is-resolved opacity-[0.74]": Boolean(status().resolved) },
+        "relative min-w-0 shrink-0 grid gap-1.5 box-border w-fit max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] text-ink text-left cursor-pointer transition-colors hover:border-line-accent hover:bg-chrome-hover/85 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none",
+      ]}
       title={clock() || undefined}
       onClick={() => status().onClick()}
     >
@@ -270,7 +275,16 @@ function WorkerBroadcastBubble(props: {
           when={status().resolved}
           fallback={
             <span
-              class={`chat-thread-dot ${status().dot} flex-none size-1.5 rounded-full ${status().dot === "is-amber" ? "bg-warning" : status().dot === "is-ready" ? "bg-success" : "bg-ink-faint"}`}
+              class={[
+                "chat-thread-dot",
+                status().dot,
+                "flex-none size-1.5 rounded-full",
+                status().dot === "is-amber"
+                  ? "bg-warning"
+                  : status().dot === "is-ready"
+                    ? "bg-success"
+                    : "bg-ink-faint",
+              ]}
               aria-hidden="true"
             />
           }
@@ -596,7 +610,7 @@ export function AssistantThread(props: {
               <>
                 <Show when={!milestone() ? entryItem().divider : undefined}>
                   {(label) => (
-                    <div class={`chat-chapter-divider ${STREAM_PILL}`} role="note">
+                    <div class={["chat-chapter-divider", STREAM_PILL]} role="note">
                       {t(CHAPTER_KEYS[label()])}
                     </div>
                   )}
@@ -653,7 +667,7 @@ export function AssistantThread(props: {
                       <Show
                         when={!milestone()}
                         fallback={
-                          <div class={`chat-milestone-pill ${STREAM_PILL}`} role="note">
+                          <div class={["chat-milestone-pill", STREAM_PILL]} role="note">
                             {milestone()}
                           </div>
                         }
@@ -726,11 +740,12 @@ export function AssistantThread(props: {
                                       return (
                                         <button
                                           type="button"
-                                          class={`orchestrator-ticket-card orchestrator-ticket-chip is-compact relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-colors hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2 ${
+                                          class={[
+                                            "orchestrator-ticket-card orchestrator-ticket-chip is-compact relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-colors hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2",
                                             signals.selectedTicketID() === ticket().id
                                               ? "is-selected border-line-accent bg-chrome-hover"
-                                              : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)]"
-                                          }`}
+                                              : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)]",
+                                          ]}
                                           data-stage={stage().stage}
                                           draggable="true"
                                           title={t("desktop.ticketCardTitleTip", {
@@ -799,7 +814,10 @@ export function AssistantThread(props: {
               ariaBusy={msg().state === "sending" ? "true" : undefined}
               footer={
                 <span
-                  class={`mt-0.5 block text-end font-sans text-[10.5px] font-medium leading-[1.2] ${msg().state === "failed" ? "text-danger" : "text-ink-faint"}`}
+                  class={[
+                    "mt-0.5 block text-end font-sans text-[10.5px] font-medium leading-[1.2]",
+                    msg().state === "failed" ? "text-danger" : "text-ink-faint",
+                  ]}
                   role="status"
                 >
                   {t(

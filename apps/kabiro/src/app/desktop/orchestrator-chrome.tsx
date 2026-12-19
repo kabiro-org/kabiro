@@ -137,7 +137,12 @@ export function RunningTasksFooter(props: {
   return (
     <Show when={tasks().length > 0}>
       <div
-        class={`running-tasks-footer group/tasks relative flex items-center ${isHome() ? "is-home justify-center mt-1.5 p-0 border-t-0" : "pt-1 px-2 pb-1.5 border-t border-[color-mix(in_srgb,var(--line-subtle)_65%,transparent)]"}`}
+        class={[
+          "running-tasks-footer group/tasks relative flex items-center",
+          isHome()
+            ? "is-home justify-center mt-1.5 p-0 border-t-0"
+            : "pt-1 px-2 pb-1.5 border-t border-[color-mix(in_srgb,var(--line-subtle)_65%,transparent)]",
+        ]}
         data-open={expanded() ? "true" : "false"}
       >
         <Popover
@@ -324,13 +329,17 @@ function ChatThreadRow(props: { item: ThreadRow }) {
         when={props.item.icon}
         fallback={
           <span class="inline-grid size-4 flex-none place-items-center" aria-hidden="true">
-            <span class={`chat-thread-dot size-[7px] rounded-full ${props.item.dotClass ?? ""}`} />
+            <span class={["chat-thread-dot size-[7px] rounded-full", props.item.dotClass ?? ""]} />
           </span>
         }
       >
         {(icon) => (
           <span
-            class={`chat-thread-icon inline-grid size-4 place-items-center flex-none ${props.item.iconClass ?? ""} [&_svg]:size-[14px]`}
+            class={[
+              "chat-thread-icon inline-grid size-4 place-items-center flex-none",
+              props.item.iconClass ?? "",
+              "[&_svg]:size-[14px]",
+            ]}
             aria-hidden="true"
           >
             <Icon name={icon()} />

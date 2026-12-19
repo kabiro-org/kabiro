@@ -484,16 +484,21 @@ export function AttachedRuntimeFrame(props: {
                 {(logs) => (
                   <button
                     type="button"
-                    class={`${TOOLBAR_PILL} gap-1.5 hover:opacity-90 ${
+                    class={[
+                      TOOLBAR_PILL,
+                      "gap-1.5 hover:opacity-90",
                       startingProcess()
                         ? "bg-chrome text-ink-muted hover:text-ink"
-                        : "border-line-danger bg-danger-soft text-danger"
-                    }`}
+                        : "border-line-danger bg-danger-soft text-danger",
+                    ]}
                     onClick={() => logs()()}
                     title={t("workspace.runtimeOpenIdeLogsTitle")}
                   >
                     <span
-                      class={`size-1.5 rounded-pill ${startingProcess() ? "bg-ink-faint" : "bg-danger"}`}
+                      class={[
+                        "size-1.5 rounded-pill",
+                        startingProcess() ? "bg-ink-faint" : "bg-danger",
+                      ]}
                       aria-hidden="true"
                     />
                     <span>
@@ -514,11 +519,12 @@ export function AttachedRuntimeFrame(props: {
                   {(option) => (
                     <button
                       type="button"
-                      class={`inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors [&_svg]:size-3.5 ${
+                      class={[
+                        "inline-grid size-[22px] min-h-0 place-items-center rounded-pill border-0 p-0 transition-colors [&_svg]:size-3.5",
                         viewport() === option.id
                           ? "bg-segment-active text-ink shadow-segment-active"
-                          : "bg-transparent text-ink-muted hover:text-ink"
-                      }`}
+                          : "bg-transparent text-ink-muted hover:text-ink",
+                      ]}
                       aria-label={t(option.aria)}
                       aria-pressed={viewport() === option.id ? "true" : "false"}
                       title={t(option.title)}
@@ -532,7 +538,10 @@ export function AttachedRuntimeFrame(props: {
               <Show when={props.attemptID}>
                 <button
                   type="button"
-                  class={`${TOOLBAR_PILL} bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)] text-ink-muted hover:text-ink`}
+                  class={[
+                    TOOLBAR_PILL,
+                    "bg-[color-mix(in_srgb,var(--material-chrome)_40%,transparent)] text-ink-muted hover:text-ink",
+                  ]}
                   title={t("workspace.runtimeRemoteDesktopTitle")}
                   onClick={() => switchSurface("desktop")}
                 >
@@ -544,7 +553,7 @@ export function AttachedRuntimeFrame(props: {
         >
           <button
             type="button"
-            class={`${TOOLBAR_PILL} bg-card text-ink hover:border-line-strong`}
+            class={[TOOLBAR_PILL, "bg-card text-ink hover:border-line-strong"]}
             title={t("workspace.runtimeRemoteDesktopTitle")}
             onClick={() => switchSurface("browser")}
           >
@@ -552,7 +561,7 @@ export function AttachedRuntimeFrame(props: {
           </button>
           <div class="flex min-w-0 flex-1 items-center gap-2 px-1 text-xs text-ink-muted">
             <span
-              class={`inline-block size-2 rounded-full flex-none ${VNC_STATUS[vncStatus()].dot}`}
+              class={["inline-block size-2 rounded-full flex-none", VNC_STATUS[vncStatus()].dot]}
               aria-hidden="true"
             />
             <span class="truncate">{t(VNC_STATUS[vncStatus()].label)}</span>
@@ -561,7 +570,10 @@ export function AttachedRuntimeFrame(props: {
             <Show when={props.review}>
               <button
                 type="button"
-                class={`${TOOLBAR_PILL} bg-transparent text-ink-muted hover:text-ink disabled:opacity-40 [&>svg]:size-3`}
+                class={[
+                  TOOLBAR_PILL,
+                  "bg-transparent text-ink-muted hover:text-ink disabled:opacity-40 [&>svg]:size-3",
+                ]}
                 disabled={vncStatus() !== "connected"}
                 onClick={() => void captureVncFrame?.()}
               >
@@ -572,7 +584,7 @@ export function AttachedRuntimeFrame(props: {
             <Show when={vncStatus() === "disconnected" || vncStatus() === "failed"}>
               <button
                 type="button"
-                class={`${TOOLBAR_PILL} bg-transparent text-ink-muted hover:text-ink`}
+                class={[TOOLBAR_PILL, "bg-transparent text-ink-muted hover:text-ink"]}
                 onClick={() => setVncAttempt((n) => n + 1)}
               >
                 {t("workspace.vncReconnect")}
@@ -583,11 +595,14 @@ export function AttachedRuntimeFrame(props: {
       </div>
 
       <div
-        class={`runtime-frame relative flex flex-1 min-w-0 min-h-0 justify-center overflow-auto ${
-          surface() === "browser" && viewport() !== "desktop"
-            ? "p-3 bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]"
-            : ""
-        }`}
+        class={[
+          "runtime-frame relative flex flex-1 min-w-0 min-h-0 justify-center overflow-auto",
+          {
+            "p-3 bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]": Boolean(
+              surface() === "browser" && viewport() !== "desktop",
+            ),
+          },
+        ]}
         aria-busy={isBrowserLoading() ? "true" : "false"}
       >
         <Show when={isBrowserLoading()}>
@@ -668,7 +683,10 @@ export function AttachedRuntimeFrame(props: {
             frame = el;
           }}
           hidden={surface() !== "browser"}
-          class={`min-w-0 h-full min-h-0 border-0 bg-[var(--terminal-background)] [&[inert]]:invisible ${VIEWPORT_FRAME_CLASS[viewport()]}`}
+          class={[
+            "min-w-0 h-full min-h-0 border-0 bg-[var(--terminal-background)] [&[inert]]:invisible",
+            VIEWPORT_FRAME_CLASS[viewport()],
+          ]}
           title={t("workspace.runtimeKabiroPreview")}
           data-runtime-attempt-id={props.attemptID}
           src={props.url}

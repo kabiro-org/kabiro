@@ -70,7 +70,10 @@ const buildQueueStorage = createPersistedQueueStorage<StoredQueuedItem>(
 
 const ContextStrip = (props: { class: string; children: JSX.Element; trailing?: JSX.Element }) => (
   <div
-    class={`chat-composer-context-strip flex items-center justify-between gap-2 py-1.5 px-3 border-b border-line-subtle text-xs ${props.class}`}
+    class={[
+      "chat-composer-context-strip flex items-center justify-between gap-2 py-1.5 px-3 border-b border-line-subtle text-xs",
+      props.class,
+    ]}
     role="status"
   >
     <span class="chat-composer-context-label min-w-0 truncate">{props.children}</span>

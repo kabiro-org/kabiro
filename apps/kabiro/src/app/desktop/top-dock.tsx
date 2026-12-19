@@ -665,7 +665,10 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
                         />
                       </Show>
                       <span
-                        class={`font-mono font-medium ${pill().kind === "draft" ? "text-warning" : "text-river-deep"}`}
+                        class={[
+                          "font-mono font-medium",
+                          pill().kind === "draft" ? "text-warning" : "text-river-deep",
+                        ]}
                       >
                         {pill().ref || ticketReference(pill().ticketID)}
                       </span>

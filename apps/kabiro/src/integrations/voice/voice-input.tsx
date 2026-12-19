@@ -71,7 +71,10 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
       }
     >
       <div
-        class={`voice-input-control relative inline-flex flex-none items-center${props.compact ? " is-compact" : ""}`}
+        class={[
+          "voice-input-control relative inline-flex flex-none items-center",
+          { "is-compact": Boolean(props.compact) },
+        ]}
         data-phase={voice.phase()}
       >
         <Show when={voice.phase() === "idle" && !props.hideTrigger}>
@@ -134,7 +137,10 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
         <Show when={!props.onInterim && voice.localInterim()}>
           {(preview) => (
             <span
-              class={`voice-interim-pill pointer-events-none max-w-[min(320px,80vw)] truncate border-line-subtle px-2.5 py-1 italic text-ink-muted ${POPOVER_BASE}`}
+              class={[
+                "voice-interim-pill pointer-events-none max-w-[min(320px,80vw)] truncate border-line-subtle px-2.5 py-1 italic text-ink-muted",
+                POPOVER_BASE,
+              ]}
               role="status"
               aria-live="polite"
               aria-label={t("voice.ariaLiveTranscript")}
@@ -147,7 +153,10 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
         <Show when={voice.notice()}>
           {(message) => (
             <span
-              class={`voice-error-toast max-w-[min(280px,78vw)] whitespace-normal border-line-danger px-2.5 py-1.5 font-medium text-danger ${POPOVER_BASE}`}
+              class={[
+                "voice-error-toast max-w-[min(280px,78vw)] whitespace-normal border-line-danger px-2.5 py-1.5 font-medium text-danger",
+                POPOVER_BASE,
+              ]}
               role="status"
               aria-live="polite"
             >

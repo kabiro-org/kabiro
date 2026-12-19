@@ -269,9 +269,13 @@ export function PersonalCodingFormCard(props: {
                           const selected = () => isSelected(option.value);
                           return (
                             <label
-                              class={`flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus ${
-                                isSubmitting() ? "cursor-not-allowed opacity-50" : ""
-                              } ${selected() ? "bg-river-soft/65 text-ink" : "bg-transparent text-ink hover:bg-river-soft/35"}`}
+                              class={[
+                                "flex items-start gap-2 w-full px-3 py-2 text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard has-[input:focus-visible]:outline-2 has-[input:focus-visible]:-outline-offset-2 has-[input:focus-visible]:outline-focus",
+                                { "cursor-not-allowed opacity-50": Boolean(isSubmitting()) },
+                                selected()
+                                  ? "bg-river-soft/65 text-ink"
+                                  : "bg-transparent text-ink hover:bg-river-soft/35",
+                              ]}
                             >
                               <Show
                                 when={m() === "single"}
@@ -296,11 +300,12 @@ export function PersonalCodingFormCard(props: {
                                   onChange={() => selectOption(option.value, true)}
                                 />
                                 <span
-                                  class={`mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors ${
+                                  class={[
+                                    "mt-0.5 inline-grid size-3.5 flex-none place-items-center rounded-full border transition-colors",
                                     selected()
                                       ? "border-river-deep bg-river-deep"
-                                      : "border-line-default bg-transparent"
-                                  }`}
+                                      : "border-line-default bg-transparent",
+                                  ]}
                                   aria-hidden="true"
                                 >
                                   <Show when={selected()}>
@@ -477,7 +482,7 @@ export function PersonalCodingChangeReceipt(props: {
             <button
               type="button"
               disabled={props.actionBusy}
-              class={`${DANGER_LINK} font-medium`}
+              class={[DANGER_LINK, "font-medium"]}
               onClick={() => props.onDiscard()}
             >
               {t("desktop.workspaceDiscardAll")}
@@ -504,7 +509,7 @@ export function PersonalCodingChangeReceipt(props: {
                   <button
                     type="button"
                     disabled={props.actionBusy}
-                    class={`flex-none ${DANGER_LINK}`}
+                    class={["flex-none", DANGER_LINK]}
                     onClick={() => props.onDiscard(file().path)}
                   >
                     {t("common.discard")}
@@ -526,7 +531,7 @@ export function PersonalCodingChangeReceipt(props: {
                     >
                       <For each={(props.activeDiff?.diff ?? "").split("\n")}>
                         {(line) => (
-                          <div class={`whitespace-pre px-2.5 ${diffLineClass(line)}`}>
+                          <div class={["whitespace-pre px-2.5", diffLineClass(line)]}>
                             {line || " "}
                           </div>
                         )}

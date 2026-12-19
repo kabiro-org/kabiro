@@ -51,7 +51,10 @@ export function TicketBoardCard(props: {
   const attentionItem = () => props.ctx.needsYou().get(props.ticket.id);
   return (
     <article
-      class={`${TICKET_CARD_BASE_CLASS}${props.ctx.selectedTicketID() === props.ticket.id ? TICKET_CARD_SELECTED_CLASS : ""}`}
+      class={[
+        TICKET_CARD_BASE_CLASS,
+        props.ctx.selectedTicketID() === props.ticket.id ? TICKET_CARD_SELECTED_CLASS : "",
+      ]}
       data-ticket-id={props.ticket.id}
       data-needs-you={attentionItem() ? "true" : undefined}
       data-dragging={props.ctx.draggingTicketID() === props.ticket.id ? "true" : undefined}
@@ -287,7 +290,14 @@ export function EpicFolderDialog(props: {
                   <div class="epic-folder-title min-w-0 max-w-full flex-[0_1_auto] text-left">
                     <h2
                       id="epic-folder-title"
-                      class={`m-0 mb-0.5 text-xl font-semibold leading-[1.25] [overflow-wrap:anywhere]${editingTitle() ? " epic-folder-title-editing min-w-[min(360px,100%)]" : ""}`}
+                      class={[
+                        "m-0 mb-0.5 text-xl font-semibold leading-[1.25] [overflow-wrap:anywhere]",
+                        {
+                          "epic-folder-title-editing min-w-[min(360px,100%)]": Boolean(
+                            editingTitle(),
+                          ),
+                        },
+                      ]}
                     >
                       <Show
                         when={editingTitle()}

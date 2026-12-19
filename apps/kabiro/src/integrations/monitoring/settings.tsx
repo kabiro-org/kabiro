@@ -261,7 +261,7 @@ export function MonitoringSettings(props: {
     <Show when={state.view()?.canManage}>
       <button
         type="button"
-        class={`primary-button text-xs ${cls}`}
+        class={["primary-button text-xs", cls]}
         disabled={state.blocked()}
         onClick={() => state.edit()}
       >
@@ -272,7 +272,10 @@ export function MonitoringSettings(props: {
 
   return (
     <section
-      class={`input-settings model-settings-body text-sm leading-[var(--leading-body)] [&_svg]:size-4! [&_svg]:shrink-0 ${props.embedded ? EMBEDDED_CLASSES : ""}`}
+      class={[
+        "input-settings model-settings-body text-sm leading-[var(--leading-body)] [&_svg]:size-4! [&_svg]:shrink-0",
+        props.embedded ? EMBEDDED_CLASSES : "",
+      ]}
       aria-label={t("settingsOps.monitoringSectionAria")}
       aria-busy={state.loading() || state.running() ? "true" : "false"}
     >

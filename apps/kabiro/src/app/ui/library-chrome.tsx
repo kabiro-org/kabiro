@@ -112,7 +112,12 @@ const LibraryCoverImg = (props: {
   detail?: boolean;
 }) => (
   <img
-    class={`${props.variant === "mcp" ? `mcp-cover aspect-[3/2] rounded-sm${props.detail ? " @max-[540px]/skill-library:w-[min(100%,240px)]" : ""}` : "skill-cover aspect-[3/4] rounded-xs"} block h-auto w-full object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]`}
+    class={[
+      props.variant === "mcp"
+        ? `mcp-cover aspect-[3/2] rounded-sm${props.detail ? " @max-[540px]/skill-library:w-[min(100%,240px)]" : ""}`
+        : "skill-cover aspect-[3/4] rounded-xs",
+      "block h-auto w-full object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]",
+    ]}
     src={props.src}
     width={props.variant === "mcp" ? "768" : "384"}
     height="512"
@@ -354,7 +359,10 @@ export function LibraryCoverCard(props: {
 }) {
   return (
     <article
-      class={`skill-gallery-card min-w-0${props.variant === "mcp" ? " mcp-gallery-card" : ""}`}
+      class={[
+        "skill-gallery-card min-w-0",
+        { "mcp-gallery-card": Boolean(props.variant === "mcp") },
+      ]}
       aria-label={props.title}
     >
       <button

@@ -226,7 +226,11 @@ export function PreviewReview(props: {
 
   return (
     <div
-      class={`preview-review ${commenting() ? "is-commenting" : ""} absolute inset-0 z-10 pointer-events-none pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:flex-none [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2`}
+      class={[
+        "preview-review",
+        { "is-commenting": Boolean(commenting()) },
+        "absolute inset-0 z-10 pointer-events-none pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:flex-none [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2",
+      ]}
     >
       <div class="preview-review-toolbar flex items-center flex-wrap gap-2 absolute end-4 bottom-4 pointer-events-auto">
         <Show when={props.onOpenTicket}>

@@ -404,7 +404,11 @@ export function DocumentSelectionToolbar(props: {
   return (
     <div
       ref={props.ref}
-      class={`${SELECTION_TOOLBAR_CLASS}${props.linkEditing ? " is-link-editing w-[var(--editor-link-width)] p-3" : ""}${props.voiceActive ? " is-voice-active" : ""}`}
+      class={[
+        SELECTION_TOOLBAR_CLASS,
+        { "is-link-editing w-[var(--editor-link-width)] p-3": Boolean(props.linkEditing) },
+        { "is-voice-active": Boolean(props.voiceActive) },
+      ]}
       role="toolbar"
       aria-label={props.ariaLabel}
       onMouseDown={(e) => !props.linkEditing && e.preventDefault()}
@@ -507,7 +511,10 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
               <Show when={sectionKey()}>
                 {(key) => (
                   <div
-                    class={`slash-menu-group-label px-2 pt-1.5 pb-1 font-mono text-[10px] font-medium tracking-[0.06em] uppercase text-ink-faint${index() > 0 ? " mt-1 border-t border-line-subtle pt-2" : ""}`}
+                    class={[
+                      "slash-menu-group-label px-2 pt-1.5 pb-1 font-mono text-[10px] font-medium tracking-[0.06em] uppercase text-ink-faint",
+                      { "mt-1 border-t border-line-subtle pt-2": Boolean(index() > 0) },
+                    ]}
                     role="presentation"
                   >
                     {t(key())}
@@ -522,7 +529,14 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
                 onClick={() => props.onSelect(item())}
               >
                 <span
-                  class={`slash-menu-icon inline-grid size-[26px] flex-none place-items-center rounded-xs border border-line-subtle bg-metadata text-ink-muted [&>svg]:size-3.5 ${props.activeIndex === index() ? "border-line-accent bg-document text-river-deep" : ""}`}
+                  class={[
+                    "slash-menu-icon inline-grid size-[26px] flex-none place-items-center rounded-xs border border-line-subtle bg-metadata text-ink-muted [&>svg]:size-3.5",
+                    {
+                      "border-line-accent bg-document text-river-deep": Boolean(
+                        props.activeIndex === index(),
+                      ),
+                    },
+                  ]}
                   aria-hidden="true"
                 >
                   <SlashBlockGlyph id={item().id} />

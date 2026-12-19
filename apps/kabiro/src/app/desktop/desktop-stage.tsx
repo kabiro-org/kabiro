@@ -478,7 +478,10 @@ export function DesktopStage() {
         />
 
         <section
-          class={`tiled-split-pane stage-pane-chat${!layout().split ? " is-full-chat" : " is-ticket-chat"}`}
+          class={[
+            "tiled-split-pane stage-pane-chat",
+            !layout().split ? "is-full-chat" : "is-ticket-chat",
+          ]}
           data-slot={slotFor("chat")}
           hidden={!paneVisible("chat")}
           inert={!paneVisible("chat")}

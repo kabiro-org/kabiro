@@ -139,7 +139,10 @@ export function SystemReleasesPanel(props: {
                 <For each={envGroups()} keyed={(g) => g.environment}>
                   {(group) => (
                     <div
-                      class={`flex flex-wrap items-center justify-between gap-4 px-6 py-3 text-xs ${ROW_HOVER_CLASS}`}
+                      class={[
+                        "flex flex-wrap items-center justify-between gap-4 px-6 py-3 text-xs",
+                        ROW_HOVER_CLASS,
+                      ]}
                     >
                       <div class="flex min-w-0 flex-wrap items-center gap-2.5">
                         <span class="rounded-pill bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-river-deep">
@@ -152,11 +155,12 @@ export function SystemReleasesPanel(props: {
                           {(svc) => (
                             <span class="inline-flex items-center gap-1.5 rounded-md border border-line-subtle bg-card px-2 py-0.5 font-mono text-[11px] text-ink">
                               <span
-                                class={`size-1.5 rounded-full ${
+                                class={[
+                                  "size-1.5 rounded-full",
                                   svc().errors > 0
                                     ? "bg-[var(--color-warning)]"
-                                    : "bg-[var(--color-success)]"
-                                }`}
+                                    : "bg-[var(--color-success)]",
+                                ]}
                               />
                               <span>{svc().name}</span>
                               <Show when={svc().version}>

@@ -57,7 +57,7 @@ export function EnvironmentHeader(props: {
           <button
             ref={props.importButtonRef}
             type="button"
-            class={`workspace-action ${MOBILE_ACTION_BTN}`}
+            class={["workspace-action", MOBILE_ACTION_BTN]}
             aria-controls={props.importID}
             aria-expanded={props.importOpen ? "true" : "false"}
             disabled={!props.canEditDraft}
@@ -120,7 +120,7 @@ export function EnvironmentFilterToolbar(props: {
       </label>
       <button
         type="button"
-        class={`workspace-action ${MOBILE_ACTION_BTN}`}
+        class={["workspace-action", MOBILE_ACTION_BTN]}
         aria-controls={props.filtersID}
         aria-expanded={props.filters.open ? "true" : "false"}
         onClick={() => props.onFiltersChange((f) => ({ ...f, open: !f.open }))}
@@ -245,14 +245,14 @@ export function EnvironmentImportPanel(props: {
           <div class="control-actions environment-inline-actions flex flex-wrap justify-end gap-2 pt-2 border-t border-line-subtle">
             <button
               type="button"
-              class={`quiet-button ${MOBILE_ACTION_BTN}`}
+              class={["quiet-button", MOBILE_ACTION_BTN]}
               onClick={() => props.onClose()}
             >
               {t("settingsCore.envImportCancel")}
             </button>
             <button
               type="button"
-              class={`quiet-button ${MOBILE_ACTION_BTN}`}
+              class={["quiet-button", MOBILE_ACTION_BTN]}
               disabled={!current().text.trim()}
               onClick={() => props.onPreview()}
             >
@@ -261,7 +261,7 @@ export function EnvironmentImportPanel(props: {
             <Show when={previewEntries().length > 0}>
               <button
                 type="button"
-                class={`primary-button ${MOBILE_ACTION_BTN}`}
+                class={["primary-button", MOBILE_ACTION_BTN]}
                 onClick={() => props.onApply(previewEntries())}
               >
                 {t("settingsCore.applyToDraft")}

@@ -117,7 +117,7 @@ function TechnicalDesignReadView(props: { revision: TechnicalDesignRevision }) {
         keyed={(group) => group.key}
       >
         {(group) => (
-          <div class={`${DESIGN_CARD_CLASS} ticket-design-list`}>
+          <div class={[DESIGN_CARD_CLASS, "ticket-design-list"]}>
             <div class="specification-block-heading flex items-center justify-between gap-2">
               <h3>{group().label}</h3>
               <span

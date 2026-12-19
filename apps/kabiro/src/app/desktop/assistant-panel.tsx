@@ -108,16 +108,26 @@ function PinnedLiveStatusBar(props: { codingControls: PersonalCodingController |
     <Show when={statusMeta()}>
       {(meta) => (
         <div
-          class={`pinned-live-status-bar flex flex-none flex-col border-b border-line-subtle px-3 py-1.5 text-xs ${meta().failed ? "bg-danger-surface/75 text-danger" : "bg-[color-mix(in_srgb,var(--material-chrome)_44%,transparent)] text-ink"}`}
+          class={[
+            "pinned-live-status-bar flex flex-none flex-col border-b border-line-subtle px-3 py-1.5 text-xs",
+            meta().failed
+              ? "bg-danger-surface/75 text-danger"
+              : "bg-[color-mix(in_srgb,var(--material-chrome)_44%,transparent)] text-ink",
+          ]}
           role="status"
         >
           <div class="flex min-w-0 items-center justify-between gap-2">
             <div class="flex min-w-0 flex-1 items-center gap-1.5">
               <span
-                class={`size-1.5 flex-none rounded-full ${meta().failed ? "bg-danger" : "bg-river-deep animate-pulse shadow-[0_0_0_2px_var(--color-river-soft)]"}`}
+                class={[
+                  "size-1.5 flex-none rounded-full",
+                  meta().failed
+                    ? "bg-danger"
+                    : "bg-river-deep animate-pulse shadow-[0_0_0_2px_var(--color-river-soft)]",
+                ]}
                 aria-hidden="true"
               />
-              <span class={`flex-none font-medium ${meta().running ? "text-shimmer" : ""}`}>
+              <span class={["flex-none font-medium", { "text-shimmer": Boolean(meta().running) }]}>
                 {meta().text}
               </span>
               <Show when={todos().length > 0}>
@@ -146,7 +156,10 @@ function PinnedLiveStatusBar(props: { codingControls: PersonalCodingController |
                 >
                   <span>{t("desktop.pinnedPlanToggle")}</span>
                   <span
-                    class={`text-[9px] transition-transform ${planOpen() ? "rotate-180" : ""}`}
+                    class={[
+                      "text-[9px] transition-transform",
+                      { "rotate-180": Boolean(planOpen()) },
+                    ]}
                     aria-hidden="true"
                   >
                     ▾
@@ -173,7 +186,14 @@ function PinnedLiveStatusBar(props: { codingControls: PersonalCodingController |
                 {(item) => (
                   <li class="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-[1.35]">
                     <span
-                      class={`mt-0.5 inline-flex size-3 flex-none items-center justify-center [&_svg]:size-3 ${item().status === "completed" ? "text-success" : item().status === "in_progress" ? "text-river-deep" : "text-ink-faint"}`}
+                      class={[
+                        "mt-0.5 inline-flex size-3 flex-none items-center justify-center [&_svg]:size-3",
+                        item().status === "completed"
+                          ? "text-success"
+                          : item().status === "in_progress"
+                            ? "text-river-deep"
+                            : "text-ink-faint",
+                      ]}
                       aria-hidden="true"
                     >
                       <Switch fallback={<span class="size-1.5 rounded-full bg-current" />}>
@@ -186,7 +206,14 @@ function PinnedLiveStatusBar(props: { codingControls: PersonalCodingController |
                       </Switch>
                     </span>
                     <span
-                      class={`min-w-0 flex-1 [overflow-wrap:anywhere] ${item().status === "completed" || item().status === "cancelled" ? "text-ink-faint line-through" : item().status === "in_progress" ? "font-medium text-ink" : "text-ink-muted"}`}
+                      class={[
+                        "min-w-0 flex-1 [overflow-wrap:anywhere]",
+                        item().status === "completed" || item().status === "cancelled"
+                          ? "text-ink-faint line-through"
+                          : item().status === "in_progress"
+                            ? "font-medium text-ink"
+                            : "text-ink-muted",
+                      ]}
                     >
                       {item().content}
                     </span>
@@ -338,7 +365,10 @@ function ChatPanelHeader(props: {
                   ·
                 </span>
                 <span
-                  class={`min-w-0 max-w-[120px] shrink truncate font-normal text-ink-muted ${id.subtitleMono ? "font-mono text-[11px]" : "text-xs"}`}
+                  class={[
+                    "min-w-0 max-w-[120px] shrink truncate font-normal text-ink-muted",
+                    id.subtitleMono ? "font-mono text-[11px]" : "text-xs",
+                  ]}
                 >
                   {sub()}
                 </span>
@@ -349,7 +379,7 @@ function ChatPanelHeader(props: {
         <Show when={statusDot()}>
           {(dot) => (
             <span
-              class={`chat-thread-dot flex-none size-[7px] rounded-full ${dot().cls}`}
+              class={["chat-thread-dot flex-none size-[7px] rounded-full", dot().cls]}
               title={dot().label}
               aria-hidden="true"
             />
@@ -447,7 +477,7 @@ function ChatPanelHeader(props: {
                     title={t("desktop.unreadAttentionCount", { count: otherAttention() })}
                   />
                   <span
-                    class={`chat-header-chevron ${HEADER_TRIGGER_CHEVRON_CLASS}`}
+                    class={["chat-header-chevron", HEADER_TRIGGER_CHEVRON_CLASS]}
                     aria-hidden="true"
                   >
                     <Icon name="chevron" />
@@ -608,7 +638,11 @@ export function AssistantPanel(props: {
 
   return (
     <section
-      class={`agent-panel chat-surface ${threadTicketID() ? "chat-surface-ticket" : "chat-surface-full"} @container relative z-auto inset-auto flex size-full min-w-0 min-h-0 m-0 flex-col p-0 border-0 rounded-none text-ink bg-transparent shadow-none [backdrop-filter:none] transform-none animate-none selection:text-ink selection:bg-accent-strong`}
+      class={[
+        "agent-panel chat-surface",
+        threadTicketID() ? "chat-surface-ticket" : "chat-surface-full",
+        "@container relative z-auto inset-auto flex size-full min-w-0 min-h-0 m-0 flex-col p-0 border-0 rounded-none text-ink bg-transparent shadow-none [backdrop-filter:none] transform-none animate-none selection:text-ink selection:bg-accent-strong",
+      ]}
       aria-label={
         threadTicketID()
           ? t("desktop.ticketThreadAria", { ref: ticketReference(threadTicketID() ?? "") })
@@ -639,7 +673,10 @@ export function AssistantPanel(props: {
         <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <PinnedLiveStatusBar codingControls={activeCoding()} />
           <div
-            class={`chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0 ${!props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0"}`}
+            class={[
+              "chat-reading-frame flex flex-1 flex-col min-w-0 min-h-0",
+              !props.split ? "w-full max-w-[52rem] mx-auto px-3 py-0 @max-[520px]:p-0" : "p-0",
+            ]}
           >
             <AssistantThread codingController={activeCoding()} />
             <AssistantComposer

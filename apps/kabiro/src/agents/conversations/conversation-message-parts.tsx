@@ -39,7 +39,7 @@ export const InlineCodeText = (props: { text: string }) => (
 );
 
 export const MessageCopy = (props: { text: string; scope: string; user?: boolean }) => (
-  <div class={`${MESSAGE_ACTIONS_CLASS} ${props.user ? "justify-end" : "justify-start"}`}>
+  <div class={[MESSAGE_ACTIONS_CLASS, props.user ? "justify-end" : "justify-start"]}>
     <CopyButton
       class="quiet-button"
       value={props.text}
@@ -209,7 +209,7 @@ export function ChatMessageBubble(props: {
           </>
         }
       >
-        <div class={`${USER_BUBBLE_SURFACE}${props.surfaceClass ? ` ${props.surfaceClass}` : ""}`}>
+        <div class={[USER_BUBBLE_SURFACE, props.surfaceClass ? ` ${props.surfaceClass}` : ""]}>
           <Show when={props.focus}>{(focus) => <StudioFocusChip focus={focus()} inline />}</Show>
           <div class={MARKDOWN_BODY_CLASS} innerHTML={rendered()} />
           <Show when={props.truncated}>

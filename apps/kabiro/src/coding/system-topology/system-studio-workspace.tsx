@@ -105,9 +105,10 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
       <span class="hidden h-3.5 w-px flex-none bg-line-subtle sm:inline-block" aria-hidden="true" />
       <nav
         aria-label={t("desktop.systemNavAria")}
-        class={`flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] ${
-          props.orchestratorOpen ? "gap-3.5" : "gap-4"
-        }`}
+        class={[
+          "flex h-[42px] min-w-0 items-stretch overflow-x-auto [scrollbar-width:none]",
+          props.orchestratorOpen ? "gap-3.5" : "gap-4",
+        ]}
       >
         <For each={TABS}>
           {(tab) => {
@@ -126,9 +127,10 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
                 <Show when={badge()}>
                   {(b) => (
                     <span
-                      class={`font-mono text-[10.5px] tabular-nums ${
-                        b().danger ? "font-semibold text-danger" : "text-ink-faint"
-                      }`}
+                      class={[
+                        "font-mono text-[10.5px] tabular-nums",
+                        b().danger ? "font-semibold text-danger" : "text-ink-faint",
+                      ]}
                     >
                       {b().count}
                     </span>

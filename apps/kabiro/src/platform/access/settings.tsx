@@ -429,7 +429,7 @@ export function AccessSettings(props: {
             </div>
             <Show when={ui().kind === "add-member"}>
               <form
-                class={`access-add-member ${FORM_PANEL_CLASS}`}
+                class={["access-add-member", FORM_PANEL_CLASS]}
                 onSubmit={(event) => {
                   event.preventDefault();
                   const form = event.currentTarget;

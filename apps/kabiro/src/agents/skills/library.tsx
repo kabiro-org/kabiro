@@ -128,7 +128,7 @@ function SkillDetail(props: {
             )}
           >
             {(role) => (
-              <p class={`mt-3! text-xs! ${SKILL_STATE_CLASS}`} data-state="required">
+              <p class={["mt-3! text-xs!", SKILL_STATE_CLASS]} data-state="required">
                 {t("settingsOps.skillsRequiredRoleStatus", {
                   role: localizedLibraryRole(role),
                   status: localizedAvailabilityLabel(

@@ -82,7 +82,7 @@ export function DocumentTitle(props: {
       when={isEditable()}
       fallback={
         <h2
-          class={`${TITLE_STATIC_CLASS}${props.class ? ` ${props.class}` : ""}`}
+          class={[TITLE_STATIC_CLASS, props.class ? ` ${props.class}` : ""]}
           aria-label={props.label}
         >
           {props.value || props.placeholder}
@@ -299,7 +299,15 @@ export function DocumentEditor(props: DocumentEditorProps) {
 
   return (
     <div
-      class={`markdown-editor group/editor relative flex min-h-0 flex-1 flex-col${props.showInlineVoice ? " has-[.editor-voice-anchor_.voice-input-control]:[&_.visual-editor]:pe-12!" : ""}${props.class ? ` ${props.class}` : ""}`}
+      class={[
+        "markdown-editor group/editor relative flex min-h-0 flex-1 flex-col",
+        {
+          "has-[.editor-voice-anchor_.voice-input-control]:[&_.visual-editor]:pe-12!": Boolean(
+            props.showInlineVoice,
+          ),
+        },
+        props.class ? ` ${props.class}` : "",
+      ]}
       ref={root}
       onScroll={() => !toolbarVoiceActive() && setMenu(undefined)}
     >
@@ -329,7 +337,13 @@ export function DocumentEditor(props: DocumentEditorProps) {
           }
         >
           <div
-            class={`editor-voice-anchor pointer-events-none absolute top-1.5 right-1.5 z-4 inline-flex items-center rounded-pill opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard motion-reduce:transition-none not-has-[.voice-input-control]:hidden group-hover/editor:pointer-events-auto group-hover/editor:opacity-100 group-focus-within/editor:pointer-events-auto group-focus-within/editor:opacity-100 [&_.voice-error-toast]:top-[calc(100%+var(--space-1-5))] [&_.voice-error-toast]:bottom-auto${editorVoiceActive() ? " is-active pointer-events-auto bg-document-popover opacity-100 shadow-control" : ""}`}
+            class={[
+              "editor-voice-anchor pointer-events-none absolute top-1.5 right-1.5 z-4 inline-flex items-center rounded-pill opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard motion-reduce:transition-none not-has-[.voice-input-control]:hidden group-hover/editor:pointer-events-auto group-hover/editor:opacity-100 group-focus-within/editor:pointer-events-auto group-focus-within/editor:opacity-100 [&_.voice-error-toast]:top-[calc(100%+var(--space-1-5))] [&_.voice-error-toast]:bottom-auto",
+              {
+                "is-active pointer-events-auto bg-document-popover opacity-100 shadow-control":
+                  Boolean(editorVoiceActive()),
+              },
+            ]}
             role="toolbar"
             aria-label={t("voice.ariaInput")}
             onMouseDown={(e) => e.preventDefault()}

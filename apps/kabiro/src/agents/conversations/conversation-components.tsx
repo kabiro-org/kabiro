@@ -108,7 +108,10 @@ export function ChangeAgentMessage(props: {
               </span>
               <span class="activity-status inline-flex items-center gap-1 text-ink-faint font-sans text-[11px] leading-[1.2] whitespace-nowrap">
                 <span
-                  class={`activity-indicator size-[6px] flex-none rounded-full ${activityIndicatorClass(status())}`}
+                  class={[
+                    "activity-indicator size-[6px] flex-none rounded-full",
+                    activityIndicatorClass(status()),
+                  ]}
                   aria-hidden="true"
                 />
                 {activityStatusLabel(status(), activity().status)}
@@ -140,12 +143,12 @@ export function ChangeAgentMessage(props: {
                   </Show>
                 </div>
               </Show>
-              <pre class={`activity-command-full m-0 ${ACTIVITY_PRE_CLASS}`}>
+              <pre class={["activity-command-full m-0", ACTIVITY_PRE_CLASS]}>
                 {props.message.text}
               </pre>
               <Show when={activity().detail}>
                 {(detail) => (
-                  <pre class={`activity-output mt-1.5 mb-0 mx-0 ${ACTIVITY_PRE_CLASS}`}>
+                  <pre class={["activity-output mt-1.5 mb-0 mx-0", ACTIVITY_PRE_CLASS]}>
                     {detail()}
                   </pre>
                 )}
@@ -355,10 +358,8 @@ const DiffChangeBlock = (props: {
   change: { readonly before: string; readonly after: string };
 }) => (
   <div class="spec-diff-block grid gap-1 m-0 p-0 list-none">
-    <p class={`${DIFF_LINE_BASE_CLASS} is-removed ${DIFF_REMOVED_CLASS}`}>
-      − {props.change.before}
-    </p>
-    <p class={`${DIFF_LINE_BASE_CLASS} is-added ${DIFF_ADDED_CLASS}`}>+ {props.change.after}</p>
+    <p class={[DIFF_LINE_BASE_CLASS, "is-removed", DIFF_REMOVED_CLASS]}>− {props.change.before}</p>
+    <p class={[DIFF_LINE_BASE_CLASS, "is-added", DIFF_ADDED_CLASS]}>+ {props.change.after}</p>
   </div>
 );
 
@@ -405,16 +406,20 @@ function ConversationProposalCard(props: {
     <>
       <Show when={preview()?.showBodyNote}>
         <article
-          class={`${ASSISTANT_BUBBLE_BASE}${props.grouped ? " is-grouped mt-0.5" : " mt-2.5"}`}
+          class={[ASSISTANT_BUBBLE_BASE, props.grouped ? "is-grouped mt-0.5" : "mt-2.5"]}
           tabindex="-1"
           title={clock() || undefined}
         >
-          <div class={`spec-proposal-commentary ${MARKDOWN_BODY_CLASS}`} innerHTML={bodyHTML()} />
+          <div class={["spec-proposal-commentary", MARKDOWN_BODY_CLASS]} innerHTML={bodyHTML()} />
         </article>
       </Show>
 
       <article
-        class={`agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none${isEpic() ? " is-epic" : ""}${props.grouped || preview()?.showBodyNote ? " is-grouped mt-1" : " mt-2.5"}`}
+        class={[
+          "agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none",
+          { "is-epic": Boolean(isEpic()) },
+          props.grouped || preview()?.showBodyNote ? "is-grouped mt-1" : "mt-2.5",
+        ]}
         id={`conversation-entry-${entry().id}`}
         tabindex="-1"
         title={clock() || undefined}

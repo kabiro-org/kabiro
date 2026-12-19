@@ -83,7 +83,11 @@ export function LibraryCoverPicker(props: {
                 {(cover) => (
                   <label class="library-cover-option group grid gap-2! cursor-pointer font-normal! has-[input:disabled]:cursor-default">
                     <img
-                      class={`block w-full h-auto object-cover rounded-xs ${props.kind === "mcp" ? "aspect-[3/2]" : "aspect-[3/4]"} group-hover:outline-1 group-hover:outline-ink-muted group-hover:outline-offset-2 group-has-[input:checked]:outline-2 group-has-[input:checked]:outline-river-deep group-has-[input:checked]:outline-offset-2 group-has-[input:focus-visible]:outline-2 group-has-[input:focus-visible]:outline-focus group-has-[input:focus-visible]:outline-offset-2`}
+                      class={[
+                        "block w-full h-auto object-cover rounded-xs",
+                        props.kind === "mcp" ? "aspect-[3/2]" : "aspect-[3/4]",
+                        "group-hover:outline-1 group-hover:outline-ink-muted group-hover:outline-offset-2 group-has-[input:checked]:outline-2 group-has-[input:checked]:outline-river-deep group-has-[input:checked]:outline-offset-2 group-has-[input:focus-visible]:outline-2 group-has-[input:focus-visible]:outline-focus group-has-[input:focus-visible]:outline-offset-2",
+                      ]}
                       src={libraryCoverURL(cover.key, props.kind)}
                       width={props.kind === "skill" ? 384 : 768}
                       height="512"

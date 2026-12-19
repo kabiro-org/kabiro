@@ -49,11 +49,11 @@ function itemTriggerTitle(i: RuntimePickerItem): string {
 const StatusDot = (props: { tone: RuntimeContextStatusTone | undefined; slot?: boolean }) => (
   <Show when={props.tone || props.slot}>
     <span
-      class={`inline-grid flex-none place-items-center${props.slot ? " size-4" : ""}`}
+      class={["inline-grid flex-none place-items-center", { "size-4": Boolean(props.slot) }]}
       aria-hidden="true"
     >
       <span
-        class={`size-[7px] rounded-full ${props.tone ? STATUS_DOT[props.tone] : "bg-ink-faint/45"}`}
+        class={["size-[7px] rounded-full", props.tone ? STATUS_DOT[props.tone] : "bg-ink-faint/45"]}
       />
     </span>
   </Show>
@@ -113,7 +113,7 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
             )}
           </Show>
           <span
-            class={`runtime-context-trigger-chevron ${HEADER_TRIGGER_CHEVRON_CLASS}`}
+            class={["runtime-context-trigger-chevron", HEADER_TRIGGER_CHEVRON_CLASS]}
             aria-hidden="true"
           >
             <Icon name="chevron" />
@@ -167,7 +167,10 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
                                 )}
                               </Show>
                               <span
-                                class={`runtime-context-option-title min-w-0 truncate text-sm ${selected() ? "font-semibold" : "font-medium"}`}
+                                class={[
+                                  "runtime-context-option-title min-w-0 truncate text-sm",
+                                  selected() ? "font-semibold" : "font-medium",
+                                ]}
                               >
                                 {item().label}
                               </span>

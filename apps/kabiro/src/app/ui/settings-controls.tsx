@@ -195,7 +195,7 @@ export function SettingsCard(props: {
         {props.children}
       </div>
       <Show when={props.footer || props.footerHint}>
-        <footer class={`settings-card-footer ${CARD_FOOTER_CLASS}`}>
+        <footer class={["settings-card-footer", CARD_FOOTER_CLASS]}>
           <div class="settings-card-footer-hint min-w-0 flex-[1_1_14rem] text-xs leading-[var(--leading-body)] text-ink-muted">
             {props.footerHint}
           </div>
@@ -212,7 +212,7 @@ export function SettingsCard(props: {
 
 const SkeletonBar = (props: { class: string; width?: string; minWidth?: string }) => (
   <span
-    class={`settings-skeleton-bar ${props.class}`}
+    class={["settings-skeleton-bar", props.class]}
     style={props.width ? { width: props.width, "min-width": props.minWidth } : undefined}
     aria-hidden="true"
   />

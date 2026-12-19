@@ -92,7 +92,7 @@ export function AgentBlockers(props: {
           role={blocked() ? "status" : "alert"}
         >
           <p
-            class={`m-0 leading-[var(--leading-body)] ${error() ? "text-danger" : "text-ink-soft"}`}
+            class={["m-0 leading-[var(--leading-body)]", error() ? "text-danger" : "text-ink-soft"]}
           >
             {blocked() ?? error()}
           </p>
@@ -120,11 +120,12 @@ export function AgentBlockers(props: {
       <Show when={turnFailure()}>
         {(notice) => (
           <div
-            class={`agent-configuration-note flex w-full items-start justify-between gap-2 rounded-[8px] border px-3.5 py-2 text-xs leading-[var(--leading-body)] ${
+            class={[
+              "agent-configuration-note flex w-full items-start justify-between gap-2 rounded-[8px] border px-3.5 py-2 text-xs leading-[var(--leading-body)]",
               notice().tone === "danger"
                 ? "border-line-danger bg-danger-surface text-danger"
-                : "border-line-subtle bg-card/90 text-ink-muted"
-            }`}
+                : "border-line-subtle bg-card/90 text-ink-muted",
+            ]}
             role={notice().tone === "danger" ? "alert" : "status"}
           >
             <p class="m-0 min-w-0 flex-1">{notice().message}</p>

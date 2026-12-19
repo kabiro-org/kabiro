@@ -19,11 +19,12 @@ export const StudioFocusChip = (props: {
 }) => (
   <span
     data-studio-focus={props.focus.id}
-    class={`inline-flex max-w-full items-center gap-1.5 rounded-pill border border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] font-medium text-ink [&_svg]:shrink-0 [&_svg]:text-river-deep ${
+    class={[
+      "inline-flex max-w-full items-center gap-1.5 rounded-pill border border-line-accent/55 bg-[color-mix(in_srgb,var(--color-river-deep)_10%,transparent)] font-medium text-ink [&_svg]:shrink-0 [&_svg]:text-river-deep",
       props.inline
         ? "mb-1.5 py-0.5 px-2 text-[11px] [&_svg]:size-3"
-        : "py-0.5 pl-2.5 pr-1.5 text-xs [&_svg]:size-3.5"
-    }`}
+        : "py-0.5 pl-2.5 pr-1.5 text-xs [&_svg]:size-3.5",
+    ]}
   >
     <Icon name={focusIcon(props.focus)} />
     <span class="truncate">{props.focus.label}</span>

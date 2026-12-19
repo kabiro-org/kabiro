@@ -76,7 +76,10 @@ export function MonitoringHookList(props: {
                   <div class="min-w-0 flex-1 grid gap-1">
                     <div class="input-row-title flex flex-wrap items-center gap-2">
                       <span
-                        class={`size-2 flex-none rounded-full ${hook().enabled ? "bg-[var(--color-success)]" : "bg-ink-faint"}`}
+                        class={[
+                          "size-2 flex-none rounded-full",
+                          hook().enabled ? "bg-[var(--color-success)]" : "bg-ink-faint",
+                        ]}
                         title={hook().enabled ? t("common.enabled") : t("common.disabled")}
                       />
                       <h3 class="m-0 wrap-anywhere text-sm font-semibold text-ink">

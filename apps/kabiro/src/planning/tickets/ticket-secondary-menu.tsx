@@ -78,7 +78,7 @@ const MenuBtn = (props: {
     <button
       type="button"
       role="menuitem"
-      class={`${props.danger ? dangerItemClass : menuItemClass}${props.class ? ` ${props.class}` : ""}`}
+      class={[props.danger ? dangerItemClass : menuItemClass, props.class ? ` ${props.class}` : ""]}
       aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
       disabled={props.disabled}
       onClick={() => props.onClick()}

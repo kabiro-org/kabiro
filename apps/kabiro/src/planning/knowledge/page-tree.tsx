@@ -231,7 +231,12 @@ export function KnowledgeTree(props: {
             <div class="wiki-branch">
               <section
                 aria-label={t("knowledge.wikiMovePageNamed", { title: page().title })}
-                class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedPageID === page().id ? " selected bg-accent text-ink" : ""}${rejected() === page().id ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}${dropTarget() === page().id ? ` ${DROP_POSITION_CLASSES[dropPosition()]}` : ""}`}
+                class={[
+                  "wiki-tree-row relative flex min-w-0 items-center rounded-xs",
+                  { "selected bg-accent text-ink": Boolean(props.selectedPageID === page().id) },
+                  rejected() === page().id ? ` ${MOVEMENT_REJECTED_CLASS}` : "",
+                  dropTarget() === page().id ? ` ${DROP_POSITION_CLASSES[dropPosition()]}` : "",
+                ]}
                 data-drop-position={dropTarget() === page().id ? dropPosition() : undefined}
                 style={{
                   "--tree-depth": branch.depth,
@@ -283,7 +288,12 @@ export function KnowledgeTree(props: {
                 >
                   <button
                     type="button"
-                    class={`tree-toggle ${TREE_BUTTON_COMMON} ${TREE_EXPAND_SVG} h-[var(--window-control-size)] min-h-0 w-6 flex-none justify-center p-0 text-ink-muted pointer-coarse:min-w-11`}
+                    class={[
+                      "tree-toggle",
+                      TREE_BUTTON_COMMON,
+                      TREE_EXPAND_SVG,
+                      "h-[var(--window-control-size)] min-h-0 w-6 flex-none justify-center p-0 text-ink-muted pointer-coarse:min-w-11",
+                    ]}
                     aria-label={t("knowledge.wikiToggleChildren", { title: page().title })}
                     aria-expanded={isExpanded(page().id) ? "true" : "false"}
                     onClick={() => toggle(page().id)}
@@ -293,7 +303,11 @@ export function KnowledgeTree(props: {
                 </Show>
                 <button
                   type="button"
-                  class={`tree-page ${TREE_BUTTON_COMMON} w-full flex-1 py-1.5 ps-1 pe-2 text-ink-muted`}
+                  class={[
+                    "tree-page",
+                    TREE_BUTTON_COMMON,
+                    "w-full flex-1 py-1.5 ps-1 pe-2 text-ink-muted",
+                  ]}
                   aria-current={props.selectedPageID === page().id ? "page" : undefined}
                   aria-label={page().title}
                   onClick={() => props.onSelectPage(page().id)}
@@ -323,7 +337,12 @@ export function KnowledgeTree(props: {
             <div>
               <button
                 type="button"
-                class={`tree-folder ${TREE_BUTTON_COMMON} ${TREE_EXPAND_SVG} w-full py-1.5 pe-2 text-ink-muted`}
+                class={[
+                  "tree-folder",
+                  TREE_BUTTON_COMMON,
+                  TREE_EXPAND_SVG,
+                  "w-full py-1.5 pe-2 text-ink-muted",
+                ]}
                 style={{
                   "--tree-depth": branch.depth,
                   "padding-inline-start": `calc(var(--space-2) + ${branch.depth} * var(--space-4))`,
@@ -344,7 +363,13 @@ export function KnowledgeTree(props: {
           {(doc) => (
             <section
               aria-label={t("knowledge.wikiSourcePath", { path: doc().path })}
-              class={`wiki-tree-row relative flex min-w-0 items-center rounded-xs${props.selectedDocumentPath === doc().path ? " selected bg-accent text-ink" : ""}${rejected() === doc().path ? ` ${MOVEMENT_REJECTED_CLASS}` : ""}`}
+              class={[
+                "wiki-tree-row relative flex min-w-0 items-center rounded-xs",
+                {
+                  "selected bg-accent text-ink": Boolean(props.selectedDocumentPath === doc().path),
+                },
+                rejected() === doc().path ? ` ${MOVEMENT_REJECTED_CLASS}` : "",
+              ]}
               style={{
                 "--tree-depth": branch.depth,
                 "padding-inline-start": `calc(${branch.depth} * var(--space-4))`,
@@ -363,7 +388,11 @@ export function KnowledgeTree(props: {
               <span class="tree-toggle-placeholder h-[var(--window-control-size)] w-6 flex-none p-0" />
               <button
                 type="button"
-                class={`tree-page ${TREE_BUTTON_COMMON} w-full flex-1 py-1.5 ps-1 pe-2 text-ink-muted`}
+                class={[
+                  "tree-page",
+                  TREE_BUTTON_COMMON,
+                  "w-full flex-1 py-1.5 ps-1 pe-2 text-ink-muted",
+                ]}
                 aria-current={props.selectedDocumentPath === doc().path ? "page" : undefined}
                 aria-label={doc().path}
                 onClick={() => props.onOpenDocument(doc().path)}
@@ -411,7 +440,11 @@ export function KnowledgeTree(props: {
         </button>
         <button
           type="button"
-          class={`tree-search-button ${TREE_BUTTON_COMMON} h-[var(--window-control-size)] min-h-0 w-[var(--window-control-size)] flex-none justify-center px-2 py-1.5 text-ink-muted pointer-coarse:min-w-11`}
+          class={[
+            "tree-search-button",
+            TREE_BUTTON_COMMON,
+            "h-[var(--window-control-size)] min-h-0 w-[var(--window-control-size)] flex-none justify-center px-2 py-1.5 text-ink-muted pointer-coarse:min-w-11",
+          ]}
           aria-label={t("knowledge.wikiSearch")}
           title={t("knowledge.wikiSearch")}
           onClick={() => props.onSearch()}

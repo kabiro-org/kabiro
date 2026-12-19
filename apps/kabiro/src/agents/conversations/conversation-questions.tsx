@@ -181,7 +181,7 @@ const QuestionPromptContent = (props: {
       {(html) => (
         /* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */
         <div
-          class={`${MARKDOWN_BODY_CLASS} text-ink-muted`}
+          class={[MARKDOWN_BODY_CLASS, "text-ink-muted"]}
           innerHTML={html()}
           onClick={(event) => props.onCitationClick(event)}
         />
@@ -251,9 +251,10 @@ export function ConversationQuestionCard(props: {
                     const chosen = () => normalizedAnswer().includes(option().label.toLowerCase());
                     return (
                       <li
-                        class={`interview-poll-frozen-item flex items-baseline gap-1.5 text-xs ${
-                          chosen() ? "is-chosen text-ink font-medium" : "text-ink-faint"
-                        }`}
+                        class={[
+                          "interview-poll-frozen-item flex items-baseline gap-1.5 text-xs",
+                          chosen() ? "is-chosen text-ink font-medium" : "text-ink-faint",
+                        ]}
                       >
                         <span
                           class="interview-poll-check flex-none text-river-deep text-xs"
@@ -276,7 +277,7 @@ export function ConversationQuestionCard(props: {
           <Show when={props.answerSummary}>
             {(summary) => (
               <article
-                class={`${USER_BUBBLE_BASE} is-poll-answer mt-1.5`}
+                class={[USER_BUBBLE_BASE, "is-poll-answer mt-1.5"]}
                 id={`conversation-entry-${props.entry.id}-answer`}
                 tabindex="-1"
               >

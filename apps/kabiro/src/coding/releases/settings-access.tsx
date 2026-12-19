@@ -445,7 +445,7 @@ export function ReleaseAccessPanel(props: {
 
       <Show when={props.active && createOpen()}>
         <form
-          class={`${RELEASE_PANEL} gap-3!`}
+          class={[RELEASE_PANEL, "gap-3!"]}
           onSubmit={(e) => {
             e.preventDefault();
             props.state.submitAccess(() => setCreateOpen(false));
