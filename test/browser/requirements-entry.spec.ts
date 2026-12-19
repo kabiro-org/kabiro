@@ -44,9 +44,7 @@ test.beforeEach(async ({ page, requirementsRole }) => {
     const email = `${slug}@kabiro.local`;
     const password = "owned-requirements-password-not-a-secret";
     const member = await serverCall(
-      browserFunction(page, "createAccount", [
-        { name: "Requirements Contributor", email, password },
-      ]),
+      browserFunction(page, "createAccount", { name: "Requirements Contributor", email, password }),
     );
     memberID = member.id;
     session.trackUser(memberID);

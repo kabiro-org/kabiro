@@ -381,7 +381,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
     if (signingOut()) return;
     setSigningOut(true);
     try {
-      const dest = await getSignOutDestination({ data: [] });
+      const dest = await getSignOutDestination();
       await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
       if (dest.forgeLogoutURL) location.assign(dest.forgeLogoutURL);
       else location.reload();

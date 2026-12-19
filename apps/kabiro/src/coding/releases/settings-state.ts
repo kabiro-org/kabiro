@@ -91,7 +91,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     readSource: (projectId) => ({ projectId, scope: "releases", resourceId: projectId }),
     staleCacheKey: (id) => `releases:project:${id}`,
     fetch: (projectID, signal) =>
-      getProjectReleases({ data: [projectID], ...(signal ? { signal } : {}) }),
+      getProjectReleases({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: REFRESH_ERR,
     formatError: () => REFRESH_ERR,
   });
@@ -173,10 +173,15 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     ) =>
       runAction(async (cur) => {
         await publishProjectRelease({
-          data: [
-            props.projectID,
-            { version: p.version, commitSHA: p.commitSHA, notes: p.notes, commandID: p.commandID },
-          ],
+          data: {
+            id: props.projectID,
+            input: {
+              version: p.version,
+              commitSHA: p.commitSHA,
+              notes: p.notes,
+              commandID: p.commandID,
+            },
+          },
         });
         if (!cur()) return undefined;
         setDialog({ kind: "none" });
@@ -187,12 +192,12 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       }),
     reconcileRelease: (releaseID: string) =>
       runAction(async (cur) => {
-        await reconcileProjectRelease({ data: [props.projectID, releaseID] });
+        await reconcileProjectRelease({ data: { projectId: props.projectID, id: releaseID } });
         return cur() ? "Outcome checked. No new run was started." : undefined;
       }),
     confirmEndAttempt: (releaseID: string) =>
       runAction(async (cur) => {
-        await endProjectPublication({ data: [props.projectID, releaseID] });
+        await endProjectPublication({ data: { projectId: props.projectID, id: releaseID } });
         if (cur()) setDialog({ kind: "none" });
         return undefined;
       }),
@@ -213,7 +218,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
           };
         const { commandID, name: grantName, scope: grantScope } = accessCommand;
         const result = await createReleaseAccess({
-          data: [props.projectID, { commandID, name: grantName, scope: grantScope }],
+          data: { id: props.projectID, input: { commandID, name: grantName, scope: grantScope } },
         });
         if (!cur()) return undefined;
         accessCommand = undefined;
@@ -224,14 +229,16 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
       }),
     confirmRotation: (grantID: string, commandID: string) =>
       runAction(async (cur) => {
-        const result = await rotateReleaseAccess({ data: [props.projectID, grantID, commandID] });
+        const result = await rotateReleaseAccess({
+          data: { projectId: props.projectID, id: grantID, input: commandID },
+        });
         if (!cur()) return undefined;
         showCredential(result);
         return "Old access revoked. Install the replacement credential in the consumer.";
       }),
     confirmRevocation: (grantID: string) =>
       runAction(async (cur) => {
-        await revokeReleaseAccess({ data: [props.projectID, grantID] });
+        await revokeReleaseAccess({ data: { projectId: props.projectID, id: grantID } });
         if (!cur()) return undefined;
         setDialog({ kind: "none" });
         return "Read access revoked. Already downloaded content cannot be recalled.";

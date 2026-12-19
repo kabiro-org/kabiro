@@ -425,12 +425,18 @@ describe("chat skill invocations", () => {
         skills.invocations(owned.projectID, owned.userID, "build", crypto.randomUUID()),
       ).rejects.toThrow("Change not found");
 
-      expect(await callFn("getSkillInvocations", [owned.projectID, "unknown"])).toMatchObject({
+      expect(
+        await callFn("getSkillInvocations", { projectId: owned.projectID, role: "unknown" }),
+      ).toMatchObject({
         ok: false,
         status: 400,
       });
       expect(
-        await callFn("getSkillInvocations", [owned.projectID, "build", owned.changeID]),
+        await callFn("getSkillInvocations", {
+          projectId: owned.projectID,
+          role: "build",
+          changeId: owned.changeID,
+        }),
       ).toEqual({
         ok: true,
         value: planned,

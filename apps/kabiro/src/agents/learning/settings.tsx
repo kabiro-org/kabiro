@@ -15,7 +15,7 @@ export function LearningSettings(props: {
   async function startAudit() {
     const projectId = props.project?.id;
     if (!projectId) return;
-    const result = await action.run(() => runRepositoryAudit({ data: [projectId] }), {
+    const result = await action.run(() => runRepositoryAudit({ data: projectId }), {
       notice: t("knowledge.learningRepoAuditRequestedNotice"),
     });
     if (result.ok) props.onOpenTicket?.(result.value.ticketId, projectId);

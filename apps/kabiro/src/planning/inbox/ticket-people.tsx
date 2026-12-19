@@ -149,7 +149,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
         ? { projectId: props.projectID, scope: "ticket", resourceId: ticketID }
         : null,
     fetch: (ticketID, signal) =>
-      getTicketAttention({ data: [ticketID], ...(signal ? { signal } : {}) }),
+      getTicketAttention({ data: ticketID, ...(signal ? { signal } : {}) }),
     fallbackError: t("knowledge.inboxTicketPeopleLoadFailed"),
     onSuccess: () => setActionError(""),
     onError: () => setActionError(""),
@@ -190,18 +190,18 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
             onAssign={(responsibleId) =>
               change(() =>
                 setTicketResponsibility({
-                  data: [
-                    props.ticketID,
-                    {
+                  data: {
+                    id: props.ticketID,
+                    input: {
                       commandId: crypto.randomUUID(),
                       responsibleId,
                     },
-                  ],
+                  },
                 }),
               )
             }
             onFollow={(following) =>
-              change(() => setTicketFollowing({ data: [props.ticketID, following] }))
+              change(() => setTicketFollowing({ data: { id: props.ticketID, input: following } }))
             }
           />
         )}

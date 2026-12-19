@@ -67,15 +67,15 @@ export function MCPLibraryDetail(props: {
     props.setDetail((prev) => ({ ...prev, authorizationUrl: undefined }));
     void props.mutate(async () => {
       const result = await connectMCP({
-        data: [
-          props.item.id,
-          {
+        data: {
+          id: props.item.id,
+          input: {
             commandId: crypto.randomUUID(),
             revisionId: rev.id,
             expectedVersion: conn()?.version ?? 0,
             ...(rev.content.authentication === "bearer" ? { token: props.detail.token } : {}),
           },
-        ],
+        },
       });
       props.setDetail(() => ({
         token: "",
@@ -91,15 +91,15 @@ export function MCPLibraryDetail(props: {
     void props.mutate(
       () =>
         reviewMCPAccess({
-          data: [
-            props.item.id,
-            {
+          data: {
+            id: props.item.id,
+            input: {
               expectedVersion: current.version,
               tools: current.tools
                 .filter((tool) => props.detail.allowed.includes(tool.name))
                 .map(({ name, digest }) => ({ name, digest })),
             },
-          ],
+          },
         }),
       "Enabled tools updated.",
     );
@@ -112,10 +112,14 @@ export function MCPLibraryDetail(props: {
     void props.mutate(
       () =>
         grantMCPProject({
-          data: [
-            props.item.id,
-            { projectId: pid, expectedVersion: current.version, enabled: !hasProjectGrant() },
-          ],
+          data: {
+            id: props.item.id,
+            input: {
+              projectId: pid,
+              expectedVersion: current.version,
+              enabled: !hasProjectGrant(),
+            },
+          },
         }),
       "Project connection access updated.",
     );
@@ -128,19 +132,15 @@ export function MCPLibraryDetail(props: {
     void props.mutate(
       () =>
         saveMCPChoice({
-          data: [
-            {
-              libraryId: props.item.id,
-              revisionId: latest().id,
-              scope: props.scope,
-              role,
-              state,
-              expectedVersion: current?.version ?? 0,
-              ...(props.scope !== "system" && props.projectId
-                ? { projectId: props.projectId }
-                : {}),
-            },
-          ],
+          data: {
+            libraryId: props.item.id,
+            revisionId: latest().id,
+            scope: props.scope,
+            role,
+            state,
+            expectedVersion: current?.version ?? 0,
+            ...(props.scope !== "system" && props.projectId ? { projectId: props.projectId } : {}),
+          },
         }),
       "MCP choice saved for new work.",
     );
@@ -172,7 +172,7 @@ export function MCPLibraryDetail(props: {
           busy={props.busy}
           onSave={(key) =>
             props.mutate(
-              () => saveMCPCover({ data: [{ libraryId: props.item.id, key }] }),
+              () => saveMCPCover({ data: { libraryId: props.item.id, key } }),
               "Cover updated.",
             )
           }
@@ -214,7 +214,7 @@ export function MCPLibraryDetail(props: {
                 disabled={props.busy || props.setupBlocked}
                 onClick={() =>
                   void props.mutate(
-                    () => disconnectMCP({ data: [props.item.id] }),
+                    () => disconnectMCP({ data: props.item.id }),
                     "Connection disconnected.",
                   )
                 }

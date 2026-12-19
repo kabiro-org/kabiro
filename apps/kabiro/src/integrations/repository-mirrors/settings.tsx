@@ -17,8 +17,7 @@ export function RepositoryMirrorSettings(props: {
     scope: () => (props.active ? (props.projectID ?? null) : undefined),
     readSource: () => null,
     staleCacheKey: (projectID) => `mirrors:projects:${projectID ?? "all"}`,
-    fetch: (_projectID, signal) =>
-      getRepositoryMirrorProjects({ data: [], ...(signal ? { signal } : {}) }),
+    fetch: (_projectID, signal) => getRepositoryMirrorProjects({ ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.mirrorProjectsLoadError"),
     formatError: () => t("settingsOps.mirrorProjectsLoadError"),
   });

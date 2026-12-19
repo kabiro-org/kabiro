@@ -45,16 +45,14 @@ export function createProjectSetupInteraction() {
     async create(fields: ProjectSetupFields, token: string | undefined, commandID: string) {
       const result = await mutation.run(async () => {
         const next = await createSetupProject({
-          data: [
-            {
-              commandID,
-              name: fields.name,
-              slug: fields.slug,
-              kind: fields.kind,
-              ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
-              ...(fields.kind === "import" && token ? { importToken: token } : {}),
-            },
-          ],
+          data: {
+            commandID,
+            name: fields.name,
+            slug: fields.slug,
+            kind: fields.kind,
+            ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
+            ...(fields.kind === "import" && token ? { importToken: token } : {}),
+          },
         });
         if (!mutation.disposed()) setCreated(next);
       });

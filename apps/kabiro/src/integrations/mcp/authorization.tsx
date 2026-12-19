@@ -15,7 +15,7 @@ export function mcpAuthorizationQuery(url: string) {
 }
 
 export function MCPAuthorization(props: { query: string; userName: string }) {
-  const details = createMemo(() => getMCPAuthorization({ data: [props.query] }));
+  const details = createMemo(() => getMCPAuthorization({ data: { query: props.query } }));
   const [work, setWork] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
@@ -24,7 +24,7 @@ export function MCPAuthorization(props: { query: string; userName: string }) {
     setBusy(true);
     setError("");
     try {
-      const result = await kabiroIdentityClient.oauth2.consent({
+      const result = await kabiroIdentityClient().oauth2.consent({
         accept,
         scope: details()
           ?.scopes.filter((scope) => work() || scope !== "kabiro:work")

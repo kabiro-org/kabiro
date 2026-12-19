@@ -85,10 +85,10 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
     await mutate(
       async () => {
         const source = await (target.workspaceId
-          ? ensureWorkspaceSource({ data: [target.workspaceId] })
+          ? ensureWorkspaceSource({ data: target.workspaceId })
           : target.changeId
-            ? ensureChangeSource({ data: [target.changeId] })
-            : ensurePersonalSource({ data: [projectID] })
+            ? ensureChangeSource({ data: target.changeId })
+            : ensurePersonalSource({ data: projectID })
         ).catch((cause: unknown) => {
           const failure =
             cause instanceof Error
@@ -135,7 +135,7 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
     await withPreviewLock(tabID, () =>
       mutate(
         async () => {
-          const attempt = await ensureStaging({ data: [stagingProjectID] });
+          const attempt = await ensureStaging({ data: stagingProjectID });
           workspaces.update({ ...previewTab, attemptID: attempt.id }, projectID);
           await reads.refreshServerState();
         },
@@ -196,7 +196,7 @@ export function createRuntimeNavigation(dependencies: KabiroWorkspaceCommandsDep
       if (tab.view !== "preview" || !retryableMainPreview(original, projectID))
         throw new Error(t("desktop.errMainPreviewNotSettled"));
       await withPreviewLock(tab.id, async () => {
-        const attempt = await ensureStaging({ data: [projectID] });
+        const attempt = await ensureStaging({ data: projectID });
         workspaces.update({ ...tab, attemptID: attempt.id }, projectID);
         await reads.refreshServerState();
       });

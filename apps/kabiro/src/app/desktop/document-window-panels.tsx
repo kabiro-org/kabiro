@@ -503,7 +503,7 @@ export function DocumentWindowPanels(props: {
           onGenerate={() => void mutate(knowledge.generate)}
           onSearch={(q) => knowledge.search(q)}
           onSavePage={knowledge.save}
-          onSources={async (pageID) => (await getKnowledgeSources({ data: [pageID] })).citations}
+          onSources={async (pageID) => (await getKnowledgeSources({ data: pageID })).citations}
           onArchive={() => void urlSync.archiveKnowledgePage()}
           onMove={async (input) => {
             const page = (knowledge.pages.data() ?? []).find((e) => e.id === input.pageId);

@@ -31,10 +31,10 @@ const makeFn =
   (base: string, defaultHeaders: Record<string, string>) =>
   <N extends Parameters<typeof callKabiroFunction>[1]>(
     name: N,
-    args: unknown[],
+    data?: unknown,
     headers = defaultHeaders,
   ) =>
-    callKabiroFunction(base, name, args as never, headers);
+    callKabiroFunction(base, name, data as never, headers);
 
 const makeHttp =
   (base: string) =>
@@ -59,7 +59,7 @@ async function createMember(
   },
 ) {
   const raw = await serverCall(
-    adminFn("createAccount", [{ name: spec.name, email: spec.email, password: spec.password }]),
+    adminFn("createAccount", { name: spec.name, email: spec.email, password: spec.password }),
   );
   const user = z.object({ id: z.uuid() }).parse(raw);
   const memberPayload = {
@@ -67,7 +67,9 @@ async function createMember(
     role: spec.role ?? "developer",
     ...(spec.manageProject !== undefined ? { manageProject: spec.manageProject } : {}),
   };
-  expect(await adminFn("saveProjectMember", [spec.projectID, memberPayload])).toMatchObject({
+  expect(
+    await adminFn("saveProjectMember", { id: spec.projectID, input: memberPayload }),
+  ).toMatchObject({
     ok: true,
   });
   const cookie = await signInCookie(base, spec.email, spec.password);
@@ -168,49 +170,57 @@ test(
       expect(session.session).toMatchObject({ user: { id: user.id }, systemManager: false });
       const list = z
         .object({ projects: z.array(z.object({ id: z.uuid() })) })
-        .parse(await serverCall(mfn("getPlanningProjects", [])));
+        .parse(await serverCall(mfn("getPlanningProjects", undefined)));
       expect(list.projects.map((p) => p.id)).toEqual([projectID]);
 
       for (const [name, args] of [
-        ["getAccounts", []],
-        ["getModelSettings", []],
-        ["saveProjectMember", [projectID, { email, role: "developer", manageProject: true }]],
+        ["getAccounts", undefined],
+        ["getModelSettings", undefined],
+        [
+          "saveProjectMember",
+          { id: projectID, input: { email, role: "developer", manageProject: true } },
+        ],
       ] as const)
-        expect(await mfn(name, [...args])).toMatchObject({ ok: false, status: 403 });
+        expect(await mfn(name, args)).toMatchObject({ ok: false, status: 403 });
 
       expect(
-        await fn("saveProjectMember", [
-          projectID,
-          { email, role: "developer", manageProject: true },
-        ]),
+        await fn("saveProjectMember", {
+          id: projectID,
+          input: { email, role: "developer", manageProject: true },
+        }),
       ).toMatchObject({ ok: true });
-      expect(await mfn("getProjectMembers", [projectID])).toMatchObject({ ok: true });
+      expect(await mfn("getProjectMembers", projectID)).toMatchObject({ ok: true });
       expect(
-        await mfn("saveProjectMember", [
-          projectID,
-          { email, role: "developer", manageProject: false },
-        ]),
+        await mfn("saveProjectMember", {
+          id: projectID,
+          input: { email, role: "developer", manageProject: false },
+        }),
       ).toMatchObject({ ok: false, status: 409 });
-      expect(await mfn("getProjectMembers", [projectID])).toMatchObject({ ok: true });
+      expect(await mfn("getProjectMembers", projectID)).toMatchObject({ ok: true });
 
-      for (const name of [
-        "getRepositoryDocuments",
-        "getConversation",
-        "getProjectLifecycle",
+      for (const [name, data] of [
+        ["getRepositoryDocuments", otherProjectID],
+        ["getConversation", { projectId: otherProjectID }],
+        ["getProjectLifecycle", otherProjectID],
       ] as const)
-        expect(await mfn(name, [otherProjectID])).toMatchObject({ ok: false, status: 404 });
+        expect(await mfn(name, data)).toMatchObject({ ok: false, status: 404 });
 
       await seedMember(database.client, projectID, administrator, {
         role: "developer",
         manageProject: true,
         updatedBy: administrator,
       });
-      expect((await fn("removeProjectMember", [projectID, user.id])).ok).toBe(true);
-      expect(await mfn("getPlanningProjects", [])).toMatchObject({
+      expect((await fn("removeProjectMember", { projectId: projectID, id: user.id })).ok).toBe(
+        true,
+      );
+      expect(await mfn("getPlanningProjects", undefined)).toMatchObject({
         ok: true,
         value: { projects: [] },
       });
-      expect(await mfn("getConversation", [projectID])).toMatchObject({ ok: false, status: 404 });
+      expect(await mfn("getConversation", { projectId: projectID })).toMatchObject({
+        ok: false,
+        status: 404,
+      });
       expect(
         (
           await fetch(`${host.base}/api/auth/sign-up/email`, {
@@ -255,22 +265,22 @@ test(
         });
         const fn = makeFn(host.base, { cookie });
 
-        expect(await fn("getProjectMembers", [first.projectID])).toMatchObject({ ok: true });
-        expect(await fn("getTicketDetail", [second.ticketID.replaceAll("-", "")])).toMatchObject({
+        expect(await fn("getProjectMembers", first.projectID)).toMatchObject({ ok: true });
+        expect(await fn("getTicketDetail", second.ticketID.replaceAll("-", ""))).toMatchObject({
           ok: false,
           status: 400,
         });
         for (const [name, args] of [
-          ["getProjectMembers", [second.projectID]],
-          ["getTicketDetail", [second.ticketID]],
-          ["getDelivery", [second.changeID]],
-          ["approveDelivery", [second.changeID]],
-          ["getAgentView", [second.changeID]],
+          ["getProjectMembers", second.projectID],
+          ["getTicketDetail", second.ticketID],
+          ["getDelivery", second.changeID],
+          ["approveDelivery", second.changeID],
+          ["getAgentView", { changeId: second.changeID }],
           [
             "saveTicketDocument",
-            [
-              second.ticketID,
-              {
+            {
+              id: second.ticketID,
+              input: {
                 commandId: uid(),
                 expectedVersion: 1,
                 expectedDocumentId: null,
@@ -283,17 +293,17 @@ test(
                   nonGoals: [],
                 },
               },
-            ],
+            },
           ],
           [
             "implementTicket",
-            [second.ticketID, { commandId: uid(), revisionId: second.revisionID }],
+            { id: second.ticketID, input: { commandId: uid(), revisionId: second.revisionID } },
           ],
-          ["cancelChange", [second.changeID]],
-          ["startCoding", [second.changeID, { commandId: uid() }]],
-          ["stopRuntimeAttempt", [second.attemptID]],
+          ["cancelChange", second.changeID],
+          ["startCoding", { id: second.changeID, input: { commandId: uid() } }],
+          ["stopRuntimeAttempt", second.attemptID],
         ] as const)
-          expect(await fn(name, [...args])).toMatchObject({ ok: false, status: 404 });
+          expect(await fn(name, args)).toMatchObject({ ok: false, status: 404 });
 
         expect(
           (await req(`/api/runtime-access?path=/runtime/${second.attemptID}/app/`, cookie)).status,
@@ -362,13 +372,15 @@ test(
         ).toBe(404);
         const attempts = z
           .object({ attempts: z.array(z.object({ id: z.string() })) })
-          .parse(await serverCall(fn("getProjectLifecycle", [first.projectID])));
+          .parse(await serverCall(fn("getProjectLifecycle", first.projectID)));
         expect(attempts.attempts.map((a) => a.id)).toContain(first.attemptID);
         expect(attempts.attempts.map((a) => a.id)).not.toContain(personalAttemptID);
 
         await database.client`INSERT INTO kabiro.project_membership(project_id,user_id,role,manage_project,updated_by)
         VALUES(${first.projectID},${administrator},'developer',true,${administrator})`;
-        expect(await adminFn("removeProjectMember", [first.projectID, user.id])).toMatchObject({
+        expect(
+          await adminFn("removeProjectMember", { projectId: first.projectID, id: user.id }),
+        ).toMatchObject({
           ok: true,
         });
         expect(
@@ -467,9 +479,9 @@ test(
         projectID: owned.projectID,
       });
       const setRole = async (role: "developer" | "product-contributor") => {
-        expect((await adminFn("saveProjectMember", [owned.projectID, { email, role }])).ok).toBe(
-          true,
-        );
+        expect(
+          (await adminFn("saveProjectMember", { id: owned.projectID, input: { email, role } })).ok,
+        ).toBe(true);
       };
       const memberHeaders = { ...adminHeaders, cookie: memberCookie };
       const mfn = makeFn(host.base, memberHeaders);
@@ -492,25 +504,25 @@ test(
       await setRole("product-contributor");
 
       for (const [name, args] of [
-        ["getTicketDetail", [owned.ticketID]],
-        ["getConversation", [owned.projectID]],
-        ["getProjectLifecycle", [owned.projectID]],
+        ["getTicketDetail", owned.ticketID],
+        ["getConversation", { projectId: owned.projectID }],
+        ["getProjectLifecycle", owned.projectID],
       ] as const)
-        expect(await mfn(name, [...args])).toMatchObject({ ok: true });
+        expect(await mfn(name, args)).toMatchObject({ ok: true });
 
       for (const [name, args] of [
-        ["approveDelivery", [owned.changeID]],
-        ["startPersonalWorkspace", [owned.projectID]],
-        ["startTicketWorkspace", [owned.changeID]],
-        ["startCoding", [owned.changeID, { commandId: uid() }]],
+        ["approveDelivery", owned.changeID],
+        ["startPersonalWorkspace", owned.projectID],
+        ["startTicketWorkspace", owned.changeID],
+        ["startCoding", { id: owned.changeID, input: { commandId: uid() } }],
         [
           "sendCodingPrompt",
-          [owned.changeID, { commandId: uid(), text: "Denied direct Coding prompt" }],
+          { id: owned.changeID, input: { commandId: uid(), text: "Denied direct Coding prompt" } },
         ],
-        ["cancelChange", [owned.changeID]],
-        ["stopRuntimeAttempt", [owned.attemptID]],
+        ["cancelChange", owned.changeID],
+        ["stopRuntimeAttempt", owned.attemptID],
       ] as const)
-        expect(await mfn(name, [...args])).toMatchObject({ ok: false, status: 403 });
+        expect(await mfn(name, args)).toMatchObject({ ok: false, status: 403 });
 
       expect(
         (
@@ -529,13 +541,13 @@ test(
       await expect(grants.issue({ ...grant, channel: "app" })).resolves.toBeString();
       const correctionID = uid();
       expect(
-        await mfn("requestCodingChanges", [
-          owned.changeID,
-          {
+        await mfn("requestCodingChanges", {
+          id: owned.changeID,
+          input: {
             commandId: correctionID,
             text: "Correct the bounded check within the approved specification",
           },
-        ]),
+        }),
       ).toMatchObject({ ok: true });
       const [admitted] = await database.client<
         Array<{ kind: string; revisionID: string; sessionID: string }>
@@ -546,7 +558,7 @@ test(
       expect(admitted?.kind).toBe("change-prompt");
       expect(admitted?.revisionID).toBe(owned.revisionID);
       expect(admitted?.sessionID).toBe(owned.sessionID);
-      expect(await mfn("stopCoding", [owned.changeID])).toMatchObject({ ok: true });
+      expect(await mfn("stopCoding", owned.changeID)).toMatchObject({ ok: true });
       await setRole("developer");
       await expect(grants.issue({ ...grant, channel: "ide" })).resolves.toBeString();
     }),

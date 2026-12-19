@@ -46,11 +46,11 @@ test("compiled server functions enforce auth, maintenance, Zod validation, and a
     session: async () => (authenticated ? { user: { id: actorID } } : null),
     maintenance: async () => maintenance,
   });
-  const call = async (name: string, args: unknown[]) =>
-    decodeResponse(await endpoint(await kabiroFunctionRequest(origin, name, args)));
+  const call = async (name: string, data?: unknown) =>
+    decodeResponse(await endpoint(await kabiroFunctionRequest(origin, name, data)));
 
   // Read succeeds with authenticated actor
-  expect(await call("getPlanningProjects", [])).toMatchObject({
+  expect(await call("getPlanningProjects", undefined)).toMatchObject({
     ok: true,
     value: { projects: [], memberships: [] },
   });
@@ -63,27 +63,30 @@ test("compiled server functions enforce auth, maintenance, Zod validation, and a
 
   // Maintenance mode blocks writes (503)
   maintenance = true;
-  expect(await call("createAccount", [account])).toMatchObject({ ok: false, status: 503 });
-  expect(await call("trashTicket", [targetID])).toMatchObject({ ok: false, status: 503 });
+  expect(await call("createAccount", account)).toMatchObject({ ok: false, status: 503 });
+  expect(await call("trashTicket", targetID)).toMatchObject({ ok: false, status: 503 });
   expect(effects.filter((e) => e.method !== "list-projects")).toEqual([]);
 
   // Zod validator rejects forged/malformed args (400)
   maintenance = false;
-  for (const [name, args] of [
-    ["createAccount", [{ ...account, actorID: targetID }]],
-    ["removeProjectMember", ["not-a-uuid", targetID]],
-    ["trashTicket", ["not-a-uuid"]],
-  ] as Array<[string, unknown[]]>) {
-    expect(await call(name, args)).toMatchObject({ ok: false, status: 400 });
+  for (const [name, data] of [
+    ["createAccount", { ...account, actorID: targetID }],
+    ["removeProjectMember", { projectId: "not-a-uuid", id: targetID }],
+    ["trashTicket", "not-a-uuid"],
+  ] as Array<[string, unknown]>) {
+    expect(await call(name, data)).toMatchObject({ ok: false, status: 400 });
   }
   expect(effects.filter((e) => e.method !== "list-projects")).toEqual([]);
 
   // Valid writes bind authenticated actor
-  expect(await call("createAccount", [account])).toMatchObject({ ok: true });
+  expect(await call("createAccount", account)).toMatchObject({ ok: true });
   expect(
-    await call("saveProjectMember", [projectID, { email: account.email, role: "developer" }]),
+    await call("saveProjectMember", {
+      id: projectID,
+      input: { email: account.email, role: "developer" },
+    }),
   ).toMatchObject({ ok: true });
-  expect(await call("trashTicket", [targetID])).toMatchObject({ ok: true });
+  expect(await call("trashTicket", targetID)).toMatchObject({ ok: true });
   expect(effects.filter((e) => e.method !== "list-projects").map((e) => e.args[0])).toEqual([
     actorID,
     actorID,
@@ -92,7 +95,7 @@ test("compiled server functions enforce auth, maintenance, Zod validation, and a
 
   // Unauthenticated session rejected (401)
   authenticated = false;
-  const res = await endpoint(await kabiroFunctionRequest(origin, "getPlanningProjects", []));
+  const res = await endpoint(await kabiroFunctionRequest(origin, "getPlanningProjects", undefined));
   const unauth = await decodeResponse(res);
   expect(unauth).toMatchObject({ ok: false, status: 401 });
 });
@@ -113,12 +116,12 @@ test("compiled endpoint rejects cross-origin CSRF POSTs and maps CommandError st
     } as unknown as KabiroServices,
   });
 
-  const forged = await kabiroFunctionRequest(origin, "trashTicket", [uid()]);
+  const forged = await kabiroFunctionRequest(origin, "trashTicket", uid());
   forged.headers.set("origin", "https://evil.example");
   expect((await endpoint(forged)).status).toBe(403);
 
   const missing = await decodeResponse(
-    await endpoint(await kabiroFunctionRequest(origin, "trashTicket", [uid()])),
+    await endpoint(await kabiroFunctionRequest(origin, "trashTicket", uid())),
   );
   expect(missing).toMatchObject({ ok: false, status: 404 });
 });

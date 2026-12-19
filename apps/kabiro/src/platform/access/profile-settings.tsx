@@ -100,7 +100,7 @@ export function ProfileSettings(props: {
         void saveAction.run(
           async () => {
             const updated = await updateOwnProfile({
-              data: [{ name: trimmed, image: form.draft.image }],
+              data: { name: trimmed, image: form.draft.image },
             });
             if (!saveAction.disposed()) {
               form.sync(updated);

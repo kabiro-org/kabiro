@@ -74,7 +74,10 @@ export function MCPLibrary(props: {
       return { projectId: resourceId, scope: "sources", resourceId };
     },
     fetch: (projectId, signal) =>
-      getMCPLibrary({ data: projectId ? [projectId] : [], ...(signal ? { signal } : {}) }),
+      getMCPLibrary({
+        data: projectId ? { projectId } : undefined,
+        ...(signal ? { signal } : {}),
+      }),
     fallbackError: "Could not load connections.",
     staleCacheKey: (projectId) => `mcp:library:${projectId ?? "system"}`,
     shouldRefresh: () => !untrack(() => action.busy() || Boolean(action.error())),
@@ -173,7 +176,7 @@ export function MCPLibrary(props: {
     setDraftState(nextState);
     const saved = await mutate(
       async () => {
-        await saveMCPDefinition({ data: [submitted.input] });
+        await saveMCPDefinition({ data: submitted.input });
         setDraftState(null);
         nav.setEditor(false);
         nav.setSelected(submitted.input.libraryId);

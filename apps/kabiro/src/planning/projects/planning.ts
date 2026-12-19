@@ -21,7 +21,7 @@ export function createProjectPlanning(
       scope: "projects",
       resourceId: SYSTEM_SCOPE_PROJECT_ID,
     }),
-    fetch: (_id, signal) => getPlanningProjects({ ...optSignal(signal), data: [] }),
+    fetch: (_id, signal) => getPlanningProjects({ ...optSignal(signal) }),
     staleCacheKey: () => `planning:projects:${userId()}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
@@ -49,7 +49,7 @@ export function createProjectPlanning(
   >({
     scope: boardParams,
     readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
-    fetch: (t, signal) => getPlanningBoard({ ...optSignal(signal), data: [t] }),
+    fetch: (t, signal) => getPlanningBoard({ ...optSignal(signal), data: t }),
     staleCacheKey: (t) => `planning:board:${userId()}:${t.projectId}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,

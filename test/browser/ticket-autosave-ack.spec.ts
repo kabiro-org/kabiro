@@ -55,7 +55,9 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
       tickets: {
         async save(_actor, id, input) {
           writes.push(input);
-          const value = await serverCall(browserFunction(page, "saveTicketDocument", [id, input]));
+          const value = await serverCall(
+            browserFunction(page, "saveTicketDocument", { id: id, input: input }),
+          );
           if (writes.length === 1) {
             await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
             saved = true;
@@ -65,7 +67,7 @@ test("a newer background read cannot discard the exact autosave acknowledgement"
         },
         async detail(_actor, id) {
           const number = saved && reads < 2 ? ++reads : 0;
-          const value = await serverCall(browserFunction(page, "getTicketDetail", [id]));
+          const value = await serverCall(browserFunction(page, "getTicketDetail", id));
           if (!number) return value;
           if (number === 1) {
             capturedAck.resolve();
@@ -156,7 +158,7 @@ for (const switchProject of [false, true])
           async save(_actor, id, input) {
             writes.push({ ticketID: id, ...input });
             const value = await serverCall(
-              browserFunction(page, "saveTicketDocument", [id, input]),
+              browserFunction(page, "saveTicketDocument", { id: id, input: input }),
             );
             if (writes.length === 1) {
               acknowledgedVersion = value.ticketVersion;

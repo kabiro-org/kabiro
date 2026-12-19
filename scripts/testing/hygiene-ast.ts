@@ -581,8 +581,23 @@ export const findSolidPropsDestructuringViolations = astNodeRule(
 );
 
 export const findServerFunctionValidatorViolations = astRule(
-  (_, s) => s.includes("createServerFn"),
+  (f, s) =>
+    s.includes("createServerFn") ||
+    (f.startsWith("apps/kabiro/src/platform/server-functions/") && s.includes("z.tuple")),
   ({ file, syntax, push }) => {
+    if (file.startsWith("apps/kabiro/src/platform/server-functions/")) {
+      visitAst(syntax, (n) => {
+        if (
+          ts.isCallExpression(n) &&
+          isProp(n.expression, "tuple") &&
+          isId(n.expression.expression, "z")
+        )
+          push(
+            "positional z.tuple() server function inputs are forbidden (use named z.strictObject({...}), idInput, or noInput)",
+            n,
+          );
+      });
+    }
     const factories = new Set([
       "createServerFn",
       ...collectImports(syntax, "@tanstack/solid-start", (n) => n === "createServerFn").named,

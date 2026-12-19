@@ -125,12 +125,10 @@ test("Security settings manage real Ed25519 SSH keys against PostgreSQL with val
   createdFingerprints.push(fingerprint);
 
   // Reject unsupported SSH key cleanly through the real addSSHKey server function.
-  const invalidResult = await browserFunction(page, "addSSHKey", [
-    {
-      title: "Broken Key",
-      publicKey: "ssh-dss AAAAB3NzaC1kc3MAAACBinvalid broken@kabiro.test",
-    },
-  ]);
+  const invalidResult = await browserFunction(page, "addSSHKey", {
+    title: "Broken Key",
+    publicKey: "ssh-dss AAAAB3NzaC1kc3MAAACBinvalid broken@kabiro.test",
+  });
   expect(invalidResult.ok).toBe(false);
   if (!invalidResult.ok) {
     expect(invalidResult.status).toBe(400);
@@ -138,9 +136,10 @@ test("Security settings manage real Ed25519 SSH keys against PostgreSQL with val
   }
 
   // Persist a real Ed25519 key in PostgreSQL and reject duplicate registration.
-  const addedResult = await browserFunction(page, "addSSHKey", [
-    { title: "MacBook Pro SSH", publicKey },
-  ]);
+  const addedResult = await browserFunction(page, "addSSHKey", {
+    title: "MacBook Pro SSH",
+    publicKey,
+  });
   expect(addedResult.ok).toBe(true);
   if (addedResult.ok) {
     expect(addedResult.value).toMatchObject({
@@ -150,16 +149,17 @@ test("Security settings manage real Ed25519 SSH keys against PostgreSQL with val
     });
   }
 
-  const duplicateResult = await browserFunction(page, "addSSHKey", [
-    { title: "Duplicate Laptop", publicKey },
-  ]);
+  const duplicateResult = await browserFunction(page, "addSSHKey", {
+    title: "Duplicate Laptop",
+    publicKey,
+  });
   expect(duplicateResult.ok).toBe(false);
   if (!duplicateResult.ok) {
     expect(duplicateResult.status).toBe(409);
     expect(duplicateResult.message).toMatch(/already added/i);
   }
 
-  const listedBefore = await browserFunction(page, "listSSHKeys", []);
+  const listedBefore = await browserFunction(page, "listSSHKeys", undefined);
   expect(listedBefore.ok).toBe(true);
   if (listedBefore.ok) {
     expect(listedBefore.value.some((item) => item.fingerprint === fingerprint)).toBe(true);
@@ -191,7 +191,7 @@ test("Security settings manage real Ed25519 SSH keys against PostgreSQL with val
   await keyRowContainer.getByRole("button", { name: "Remove", exact: true }).click();
   await expect(securitySection.locator("code").filter({ hasText: fingerprint })).toHaveCount(0);
 
-  const listedAfter = await browserFunction(page, "listSSHKeys", []);
+  const listedAfter = await browserFunction(page, "listSSHKeys", undefined);
   expect(listedAfter.ok).toBe(true);
   if (listedAfter.ok) {
     expect(listedAfter.value.some((item) => item.fingerprint === fingerprint)).toBe(false);

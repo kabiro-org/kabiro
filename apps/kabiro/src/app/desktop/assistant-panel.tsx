@@ -605,7 +605,7 @@ export function AssistantPanel(props: {
       resourceId: workspaceID,
     }),
     fetch: ({ workspaceID }, signal) =>
-      listPersonalCodingSessions({ data: [workspaceID], ...(signal ? { signal } : {}) }),
+      listPersonalCodingSessions({ data: workspaceID, ...(signal ? { signal } : {}) }),
     fallbackError: "",
   });
 

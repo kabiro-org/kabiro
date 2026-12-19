@@ -189,7 +189,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
       return false;
     }
     const refreshed = await getConversation({
-      data: [projectID, conversationScopePayload(ticketID, space, contextID)],
+      data: { projectId: projectID, input: conversationScopePayload(ticketID, space, contextID) },
     }).catch(() => null);
     if (!refreshed || !contextIsCurrent()) {
       settleFailed();
@@ -290,7 +290,8 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
           ...(studioFocus ? { studioFocus } : {}),
         };
         const value = await streamConversation(
-          (signal) => commissionConversationMessage({ signal, data: [projectID, message] }),
+          (signal) =>
+            commissionConversationMessage({ signal, data: { id: projectID, input: message } }),
           { signal: streamController.signal },
           handleStreamEvent,
         ).finally(detachStream);
@@ -349,16 +350,16 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         async () => {
           const commandId = crypto.randomUUID();
           const value = await answerConversationQuestion({
-            data: [
-              projectID,
-              {
+            data: {
+              id: projectID,
+              input: {
                 ...conversationScopePayload(ticketID, currentSpace(ticketID), contextID),
                 questionEntryId: questionEntryID,
                 commandId,
                 answer,
                 locale: resolvedLocale(),
               },
-            ],
+            },
           });
           if (contextIsCurrent()) await publishConversationAndTicket(value);
         },
@@ -396,9 +397,9 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
       const ticketID = signals.assistantTicketID();
       try {
         const value = await stopConversationTurn({
-          data: [
-            projectID,
-            {
+          data: {
+            id: projectID,
+            input: {
               turnId: turnID,
               ...conversationScopePayload(
                 ticketID,
@@ -406,7 +407,7 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
                 conv?.contextId ?? undefined,
               ),
             },
-          ],
+          },
         });
         if (
           !lifecycle.disposed &&
@@ -508,7 +509,7 @@ export function createCodingCommands(dependencies: {
       let value: AgentView;
       try {
         value = await sendCodingPrompt({
-          data: [change.id, { commandId, text, ...(contextId ? { contextId } : {}) }],
+          data: { id: change.id, input: { commandId, text, ...(contextId ? { contextId } : {}) } },
         });
       } catch (cause) {
         if (isPromptTargetActive(change.id, targetKey))
@@ -539,7 +540,7 @@ export function createCodingCommands(dependencies: {
           ...(contextId ? { contextId } : {}),
         };
         const value = await startCoding({
-          data: [change.id, { commandId: crypto.randomUUID(), ...input }],
+          data: { id: change.id, input: { commandId: crypto.randomUUID(), ...input } },
         });
         publishIfSelected(change.id, value);
         await reads.refreshLifecycleState();
@@ -549,7 +550,7 @@ export function createCodingCommands(dependencies: {
       const change = presentation.threadChange();
       if (change)
         await mutate(async () =>
-          publishIfSelected(change.id, await stopCoding({ data: [change.id] })),
+          publishIfSelected(change.id, await stopCoding({ data: change.id })),
         );
     },
     async promptAgent(event: SubmitEvent) {

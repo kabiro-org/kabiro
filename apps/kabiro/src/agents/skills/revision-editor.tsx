@@ -86,16 +86,14 @@ export function SkillRevisionEditor(props: {
     const targetScope = scope();
     await saveAction.run(async () => {
       const saved = await saveSkill({
-        data: [
-          {
-            libraryId: initial.libraryId,
-            revisionId: crypto.randomUUID(),
-            expectedRevision: props.entry?.current.revision ?? 0,
-            scope: targetScope,
-            ...(props.projectId ? { projectId: props.projectId } : {}),
-            content: parsed.data,
-          },
-        ],
+        data: {
+          libraryId: initial.libraryId,
+          revisionId: crypto.randomUUID(),
+          expectedRevision: props.entry?.current.revision ?? 0,
+          scope: targetScope,
+          ...(props.projectId ? { projectId: props.projectId } : {}),
+          content: parsed.data,
+        },
       });
       props.onSaved({ ...saved, scope: targetScope });
     });

@@ -422,28 +422,28 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
               onReply={(answer) =>
                 void props.c.submitForm((ws) =>
                   replyPersonalCodingForm({
-                    data: [
-                      ws,
-                      {
+                    data: {
+                      id: ws,
+                      input: {
                         sessionId: form().sessionId,
                         formID: form().id,
                         answer,
                       },
-                    ],
+                    },
                   }),
                 )
               }
               onCancel={(message) =>
                 void props.c.submitForm((ws) =>
                   cancelPersonalCodingForm({
-                    data: [
-                      ws,
-                      {
+                    data: {
+                      id: ws,
+                      input: {
                         sessionId: form().sessionId,
                         formID: form().id,
                         ...(message ? { message } : {}),
                       },
-                    ],
+                    },
                   }),
                 )
               }

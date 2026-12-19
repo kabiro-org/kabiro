@@ -33,7 +33,7 @@ export function LocalIDEDialog(props: {
     readSource: () => null,
     staleCacheKey: () => "ssh:gateway-info",
     fetch: async (_scope, signal) =>
-      getSSHGatewayInfo({ ...(signal ? { signal } : {}), data: [] }).catch(() => ({
+      getSSHGatewayInfo({ ...(signal ? { signal } : {}) }).catch(() => ({
         enabled: false,
         host: "",
         port: 2222,

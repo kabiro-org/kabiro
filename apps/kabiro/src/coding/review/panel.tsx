@@ -202,7 +202,7 @@ export function ReviewPanel(props: {
         ? { projectId: props.projectID, scope: "review", resourceId: changeID }
         : null,
     fetch: ({ changeID }, signal) =>
-      getVisualReview({ data: [changeID], ...(signal ? { signal } : {}) }),
+      getVisualReview({ data: changeID, ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.reviewLoadFailed"),
     shouldRefresh: () => !isInFlight(),
     onError: () =>
@@ -285,10 +285,17 @@ export function ReviewPanel(props: {
       async () => {
         const changeID = props.changeID;
         if (action === "feedback")
-          await createReviewFeedback({ data: [changeID, feedbackCreateInput.parse(input)] });
+          await createReviewFeedback({
+            data: { id: changeID, input: feedbackCreateInput.parse(input) },
+          });
         else if (action === "update")
-          await updateReviewFeedback({ data: [changeID, feedbackUpdateInput.parse(input)] });
-        else await sendReviewRevision({ data: [changeID, feedbackDispatchInput.parse(input)] });
+          await updateReviewFeedback({
+            data: { id: changeID, input: feedbackUpdateInput.parse(input) },
+          });
+        else
+          await sendReviewRevision({
+            data: { id: changeID, input: feedbackDispatchInput.parse(input) },
+          });
         if (currentScope() !== scope) return false;
         if (action === "feedback") {
           setDraft((prev) => ({ ...prev, body: "", kind: "thread" }));

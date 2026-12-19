@@ -285,7 +285,7 @@ export function ModelConnectionSettings(props: {
   const connectionsQuery = createLiveQuery<Catalogue, "connections">({
     scope: () => "connections",
     readSource: () => null,
-    fetch: (_scope, signal) => getModelConnections({ data: [], ...(signal ? { signal } : {}) }),
+    fetch: (_scope, signal) => getModelConnections({ ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.modelsLoadConnectionsFailed"),
     staleCacheKey: () => "models:connections",
   });
@@ -336,16 +336,14 @@ export function ModelConnectionSettings(props: {
     const res = await action.run(
       async () => {
         await saveModelConnection({
-          data: [
-            {
-              commandID: crypto.randomUUID(),
-              connectionID: cur.target?.connectionID ?? crypto.randomUUID(),
-              version: cur.target?.version ?? 0,
-              provider: cur.provider,
-              endpoint: cur.endpoint.trim() || null,
-              apiKey: cur.apiKey,
-            },
-          ],
+          data: {
+            commandID: crypto.randomUUID(),
+            connectionID: cur.target?.connectionID ?? crypto.randomUUID(),
+            version: cur.target?.version ?? 0,
+            provider: cur.provider,
+            endpoint: cur.endpoint.trim() || null,
+            apiKey: cur.apiKey,
+          },
         });
         if (!action.disposed()) await connectionsQuery.reload();
       },
@@ -368,7 +366,7 @@ export function ModelConnectionSettings(props: {
     if (!dep) throw new Error(t("settingsCore.modelsChooseSavedConnectionError"));
     const adopted = await adoptDeploymentModelConnection({
       signal,
-      data: [{ commandID: crypto.randomUUID(), role: dep.role, version: 0 }],
+      data: { commandID: crypto.randomUUID(), role: dep.role, version: 0 },
     });
     if (!action.disposed())
       connectionsQuery.mutate(upsertCatalogueConnection(untrack(data), adopted));
@@ -385,18 +383,16 @@ export function ModelConnectionSettings(props: {
       const selected = await ensureConnection(selection.connectionID, abort.signal);
       const result = await selectModelRole({
         signal: abort.signal,
-        data: [
-          {
-            commandID: crypto.randomUUID(),
-            settingsVersion: settings.version,
-            connectionID: selected.connectionID,
-            version: selected.version,
-            role,
-            modelId: selection.modelId,
-            confirmInference: true as const,
-            ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-          },
-        ],
+        data: {
+          commandID: crypto.randomUUID(),
+          settingsVersion: settings.version,
+          connectionID: selected.connectionID,
+          version: selected.version,
+          role,
+          modelId: selection.modelId,
+          confirmInference: true as const,
+          ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+        },
       });
       if (!action.disposed()) {
         await Promise.all([connectionsQuery.reload(), props.onChange()]);

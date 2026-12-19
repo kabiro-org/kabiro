@@ -243,7 +243,7 @@ export function CodeReviewPanel(props: {
       props.projectID && props.active !== false
         ? { projectId: props.projectID, scope: "review", resourceId: id }
         : null,
-    fetch: (id, signal) => getChangeDiff({ data: [id], ...(signal ? { signal } : {}) }),
+    fetch: (id, signal) => getChangeDiff({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.codeDiffLoadFailed"),
   });
 
@@ -342,14 +342,14 @@ export function CodeReviewPanel(props: {
   async function handleComment(filename: string, text: string, line?: number): Promise<boolean> {
     const commandId = crypto.randomUUID();
     await createReviewFeedback({
-      data: [
-        props.changeID,
-        {
+      data: {
+        id: props.changeID,
+        input: {
           commandId,
           kind: "thread",
           body: formatCodeCommentBody(filename, text, line),
         },
-      ],
+      },
     });
     setPostedComments((prev) => [...prev, { id: commandId, filename, line, body: text }]);
     props.onFeedbackCreated?.();

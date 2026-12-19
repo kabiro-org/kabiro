@@ -229,7 +229,7 @@ test("model administration is readable and keyboard accessible at desktop and na
   await mkdir(".kabiro/test-results/model-settings", { recursive: true });
   await page.setViewportSize({ width: 1440, height: 960 });
   const settings = await openKabiroModels(page);
-  const connections = await serverCall(browserFunction(page, "getModelConnections", []));
+  const connections = await serverCall(browserFunction(page, "getModelConnections", undefined));
   await expect(settings.locator(".settings-content details")).toHaveCount(0);
   for (const role of connections.roles) {
     const expected =

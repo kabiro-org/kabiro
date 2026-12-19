@@ -53,8 +53,7 @@ export function createKnowledgeState(options: {
   const outlineQuery = createLiveQuery<PlanningKnowledgeOutlineSnapshot, string>({
     scope: outlineProjectId,
     readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
-    fetch: (id, signal) =>
-      getPlanningKnowledgeOutline({ ...(signal ? { signal } : {}), data: [id] }),
+    fetch: (id, signal) => getPlanningKnowledgeOutline({ ...(signal ? { signal } : {}), data: id }),
     staleCacheKey: (id) => `planning:outline:${options.userId()}:${id}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
@@ -86,7 +85,10 @@ export function createKnowledgeState(options: {
     scope: pageScope,
     readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
     fetch: (t, signal) =>
-      getPlanningKnowledgePage({ ...(signal ? { signal } : {}), data: [t.projectId, t.pageId] }),
+      getPlanningKnowledgePage({
+        ...(signal ? { signal } : {}),
+        data: { projectId: t.projectId, id: t.pageId },
+      }),
     staleCacheKey: (t) => `planning:page:${options.userId()}:${t.projectId}:${t.pageId}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
@@ -104,7 +106,7 @@ export function createKnowledgeState(options: {
     },
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
     fetch: async (projectId, signal) =>
-      (await getKnowledgeGeneration({ ...(signal ? { signal } : {}), data: [projectId] })) ??
+      (await getKnowledgeGeneration({ ...(signal ? { signal } : {}), data: projectId })) ??
       undefined,
     fallbackError: "Wiki status could not be loaded.",
     staleCacheKey: (projectId) => `knowledge:generation:${projectId}`,
@@ -133,7 +135,7 @@ export function createKnowledgeState(options: {
     const read = (async () => {
       const source = await getRepositoryDocuments({
         ...(signal ? { signal } : {}),
-        data: [projectId],
+        data: projectId,
       });
       if (accessScope() !== scope || !options.canDevelop()) return;
       setDocuments(source.documents);
@@ -152,7 +154,7 @@ export function createKnowledgeState(options: {
     if (!projectId) return;
     const value = await getKnowledgeGeneration({
       ...(signal ? { signal } : {}),
-      data: [projectId],
+      data: projectId,
     });
     if (options.projectID() !== projectId) return;
     generationQuery.mutate(value ?? undefined);
@@ -213,17 +215,17 @@ export function createKnowledgeState(options: {
     async generate() {
       const projectId = options.projectID();
       if (!projectId) return;
-      const value = await generateKnowledge({ data: [projectId] });
+      const value = await generateKnowledge({ data: projectId });
       if (options.projectID() === projectId) generationQuery.mutate(value ?? undefined);
     },
     save: (pageId: string, expectedVersion: number, title: string, body: string) =>
-      saveKnowledgePage({ data: [pageId, { expectedVersion, title, body }] }),
+      saveKnowledgePage({ data: { id: pageId, input: { expectedVersion, title, body } } }),
     async archive() {
       const current = page.data();
       if (!current) return false;
       let archived = false;
       await options.mutate(async () => {
-        await archiveKnowledgePage({ data: [current.id, current.version] });
+        await archiveKnowledgePage({ data: { id: current.id, input: current.version } });
         archived = true;
         if (explicitPageID() === current.id) setExplicitPageID(undefined);
       });
@@ -234,7 +236,7 @@ export function createKnowledgeState(options: {
       const projectId = options.projectID();
       if (!projectId || !options.canDevelop()) return false;
       try {
-        const value = await getRepositoryDocument({ data: [projectId, path] });
+        const value = await getRepositoryDocument({ data: { id: projectId, input: path } });
         if (
           options.projectID() !== projectId ||
           request !== documentRequest ||
@@ -263,7 +265,7 @@ export function createKnowledgeState(options: {
         return "found";
       }
       try {
-        const body = await searchKnowledge({ data: [projectId, text.trim()] });
+        const body = await searchKnowledge({ data: { id: projectId, input: text.trim() } });
         if (request !== searchRequest || options.projectID() !== projectId) return "superseded";
         setResults(body.results);
         return "found";

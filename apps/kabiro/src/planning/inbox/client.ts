@@ -36,7 +36,7 @@ export function createInboxClient() {
     scope: () => "inbox",
     staleCacheKey: () => "inbox:main",
     readSource: () => "inbox",
-    fetch: (_scope, signal) => getInbox({ data: [], ...(signal ? { signal } : {}) }),
+    fetch: (_scope, signal) => getInbox({ ...(signal ? { signal } : {}) }),
     fallbackError: REFRESH_ERROR,
     formatError: (cause) => failureMessage(cause, REFRESH_ERROR),
     onSuccess: () => setActionError(""),
@@ -61,7 +61,7 @@ export function createInboxClient() {
     inbox.reset();
     let failed = false;
     try {
-      await markInboxItem({ data: [{ itemId: item.id, action }] });
+      await markInboxItem({ data: { itemId: item.id, action } });
       const base = !disposed ? untrack(inbox.data) : undefined;
       if (base)
         inbox.mutate(

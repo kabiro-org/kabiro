@@ -38,7 +38,7 @@ export function AgentBlockers(props: {
     scope: activeProjectID,
     readSource: () => null,
     fetch: (projectID, signal) =>
-      getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) }),
+      getProjectModels({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.agentConfigCheckError"),
     staleCacheKey: (projectID) => `models:project:${projectID}`,
   });
@@ -47,7 +47,7 @@ export function AgentBlockers(props: {
     scope: activeProjectID,
     readSource: () => null,
     fetch: (projectID, signal) =>
-      getSkillLibrary({ data: [projectID], ...(signal ? { signal } : {}) }),
+      getSkillLibrary({ data: { projectId: projectID }, ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.agentConfigCheckError"),
     staleCacheKey: (projectID) => `skills:library:${projectID}`,
   });

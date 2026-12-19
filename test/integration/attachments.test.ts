@@ -138,17 +138,17 @@ fTest(
     );
     const bytes = enc("Native private reference");
     const input = x.mk("native.txt", bytes, "text/plain", { draftId: uid() });
-    expect(await call("beginAttachment", [input])).toMatchObject({
+    expect(await call("beginAttachment", input)).toMatchObject({
       id: input.id,
       state: "uploading",
     });
-    expect(await call("beginAttachment", [input])).toMatchObject({
+    expect(await call("beginAttachment", input)).toMatchObject({
       id: input.id,
       sha256: input.sha256,
     });
     for (const diff of [{ name: "changed.txt" }, { draftId: uid() }, { sha256: "f".repeat(64) }])
-      await rejects(call("beginAttachment", [{ ...input, ...diff }]), 409);
-    await rejects(call("getAttachmentMetadata", [input.id], other), 404);
+      await rejects(call("beginAttachment", { ...input, ...diff }), 409);
+    await rejects(call("getAttachmentMetadata", input.id, other), 404);
     const putRes = await must(
       await createAttachmentRoutes(store)(
         new Request(`${origin}/api/attachments/${input.id}`, { method: "PUT", body: bytes }),
@@ -213,12 +213,12 @@ fTest(
       409,
     );
     await x.bind(attachmentMarkdown(input));
-    expect(await call("getAttachmentMetadata", [input.id], other)).toMatchObject({
+    expect(await call("getAttachmentMetadata", input.id, other)).toMatchObject({
       state: "ready",
     });
     await x.revoke(other);
-    await rejects(call("getAttachmentMetadata", [input.id], other), 404);
-    await rejects(call("beginAttachment", [x.mk("revoked.txt", bytes)], other), 404);
+    await rejects(call("getAttachmentMetadata", input.id, other), 404);
+    await rejects(call("beginAttachment", x.mk("revoked.txt", bytes), other), 404);
   },
 );
 

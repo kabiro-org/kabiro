@@ -130,17 +130,15 @@ async function uploadOne(
   const id = attempts.get(attemptKey) ?? crypto.randomUUID();
   attempts.set(attemptKey, id);
   const initial = await beginAttachment({
-    data: [
-      {
-        id,
-        projectId,
-        name: file.name,
-        mediaType,
-        bytes: file.size,
-        sha256,
-        ...(draftId ? { draftId } : {}),
-      },
-    ],
+    data: {
+      id,
+      projectId,
+      name: file.name,
+      mediaType,
+      bytes: file.size,
+      sha256,
+      ...(draftId ? { draftId } : {}),
+    },
   });
   ctx.setTransfer(idx, { kind: "uploading" });
   ctx.setStatus(`Uploading ${file.name}…`);
@@ -225,7 +223,7 @@ export async function executeAttachmentUpload(input: {
             attachmentIDs(input.content).map(
               (id) =>
                 drafts.get(key).files.find((i) => i.id === id) ??
-                getAttachmentMetadata({ data: [id] }),
+                getAttachmentMetadata({ data: id }),
             ),
           )
         ).reduce((sum, i) => sum + i.bytes, 0)
@@ -352,7 +350,7 @@ export function useMissingAttachmentMetadata(
     },
     staleCacheKey: ({ id }) => `attachment:meta:${id}`,
     readSource: () => null,
-    fetch: ({ id }, signal) => getAttachmentMetadata({ data: [id], ...(signal ? { signal } : {}) }),
+    fetch: ({ id }, signal) => getAttachmentMetadata({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: "unavailable",
     onSuccess: (file, { key, id }) => {
       const cur = drafts.get(key);

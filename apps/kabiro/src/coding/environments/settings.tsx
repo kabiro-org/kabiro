@@ -47,7 +47,10 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     }),
     staleCacheKey: ({ projectID, environment }) => `env:${projectID}:${environment}`,
     fetch: ({ projectID, environment }, signal) =>
-      getEnvironment({ data: [projectID, environment], ...(signal ? { signal } : {}) }),
+      getEnvironment({
+        data: { id: projectID, input: environment },
+        ...(signal ? { signal } : {}),
+      }),
     fallbackError: t("settingsCore.envLoadError"),
     formatError: (cause) =>
       cause instanceof Error ? plainErrorMessage(cause.message) : t("settingsCore.envLoadError"),
@@ -187,7 +190,9 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     };
     await saveAction.run(
       async () => {
-        const saved = await saveEnvironment({ data: [props.projectID, scope, input] });
+        const saved = await saveEnvironment({
+          data: { projectId: props.projectID, environment: scope, input: input },
+        });
         if (isCurrent()) publish(saved);
         return saved;
       },
@@ -195,7 +200,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
         isCurrent,
         notice: t("settingsCore.envSaveNotice"),
         onError: () => {
-          void getEnvironment({ data: [props.projectID, scope] })
+          void getEnvironment({ data: { id: props.projectID, input: scope } })
             .then((latest) => {
               if (isCurrent()) query.mutate(latest);
             })

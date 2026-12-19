@@ -84,7 +84,7 @@ export function createKabiroStudioState(dependencies: {
     staleCacheKey: () => undefined,
     fallbackError: "",
     fetch: async (projectID, signal) =>
-      (await startPersonalWorkspace({ data: [projectID], ...(signal ? { signal } : {}) }))
+      (await startPersonalWorkspace({ data: projectID, ...(signal ? { signal } : {}) }))
         .workspaceId ?? undefined,
   });
 
@@ -402,7 +402,7 @@ function buildDesktopContext(
         scope: "planning",
         resourceId: tr.projectId,
       }),
-      fetch: (tr, signal) => getPlanningTrash({ ...(signal ? { signal } : {}), data: [tr] }),
+      fetch: (tr, signal) => getPlanningTrash({ ...(signal ? { signal } : {}), data: tr }),
       staleCacheKey: () => undefined,
       fallbackError: "Unable to load planning data.",
       formatError: plainErrorFor,
@@ -528,7 +528,7 @@ function buildDesktopContext(
     modelRelayConfigured,
     refreshModelAvailability: async () => {
       const gen = lifecycle.beginModelAvailabilityRead();
-      const value = await getModelAvailability({ data: [] });
+      const value = await getModelAvailability();
       if (lifecycle.isCurrentModelAvailabilityRead(gen))
         setModelRelayConfigured(value.modelRelayConfigured);
     },

@@ -56,7 +56,7 @@ function PasswordChange() {
     if (refusal) return setState({ kind: "error", message: passwordChangeMessage(refusal) });
     setState({ kind: "submitting" });
     try {
-      await changeOwnPassword({ data: [input] });
+      await changeOwnPassword({ data: input });
       form.reset();
       setState({ kind: "done" });
     } catch (cause) {
@@ -174,7 +174,7 @@ function SSHKeysSettings(props: { userKey: string }) {
   const query = createLiveQuery<UserSSHKeyView[], string>({
     scope: () => props.userKey,
     readSource: () => null,
-    fetch: (_scope, signal) => listSSHKeys({ data: [], ...(signal ? { signal } : {}) }),
+    fetch: (_scope, signal) => listSSHKeys({ ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.sshKeysLoadFailed"),
     staleCacheKey: (key) => `security:ssh-keys:${key}`,
   });
@@ -191,7 +191,7 @@ function SSHKeysSettings(props: { userKey: string }) {
     void action.run(
       async () => {
         const saved = await addSSHKey({
-          data: [{ title: draft.title.trim() || undefined, publicKey: rawKey }],
+          data: { title: draft.title.trim() || undefined, publicKey: rawKey },
         });
         query.mutate([saved, ...keys()]);
         patch({ title: "", publicKey: "", adding: false });
@@ -315,7 +315,7 @@ function SSHKeysSettings(props: { userKey: string }) {
                       void action.run(
                         async () => {
                           const id = item().id;
-                          await removeSSHKey({ data: [id] });
+                          await removeSSHKey({ data: id });
                           query.mutate(keys().filter((k) => k.id !== id));
                         },
                         { fallbackError: t("settingsCore.sshKeysRemoveFailed") },
@@ -351,8 +351,8 @@ export function SecuritySettings(props: {
     fetch: async (_scope, signal) => {
       const opts = signal ? { signal } : {};
       const [policy, pw] = await Promise.all([
-        getSecurityPolicy({ data: [], ...opts }),
-        getPasswordChangeState({ data: [], ...opts }),
+        getSecurityPolicy({ ...opts }),
+        getPasswordChangeState({ ...opts }),
       ]);
       return { policy, canChangePassword: pw.available };
     },
@@ -434,7 +434,7 @@ export function SecuritySettings(props: {
                 onClick={() =>
                   void sessionAction.run(
                     async () => {
-                      const destination = await getSignOutDestination({ data: [] });
+                      const destination = await getSignOutDestination();
                       await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", {
                         method: "POST",
                       });
@@ -468,7 +468,7 @@ export function SecuritySettings(props: {
                   onConfirm={() =>
                     void sessionAction.run(
                       async () => {
-                        await endOwnSessions({ data: [] });
+                        await endOwnSessions();
                         location.reload();
                       },
                       { fallbackError: t("settingsCore.securityEndSessionsFailed") },

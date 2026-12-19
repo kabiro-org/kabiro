@@ -47,7 +47,7 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
     readSource: () => null,
     staleCacheKey: (projectID) => `mirrors:project:${projectID}`,
     fetch: (projectID, signal) =>
-      getRepositoryMirrors({ data: [projectID], ...(signal ? { signal } : {}) }),
+      getRepositoryMirrors({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.mirrorStatusUnavailable"),
     formatError: (cause) => readableSettingsError(cause, t("settingsOps.mirrorStatusUnavailable")),
     onSuccess: (current) => {
@@ -107,16 +107,16 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
       "adding",
       () =>
         createRepositoryMirror({
-          data: [
-            props.projectID,
-            {
+          data: {
+            id: props.projectID,
+            input: {
               commandID: crypto.randomUUID(),
               targetURL: current.target,
               username: current.username,
               token: current.token,
               confirmOverwrite: true,
             },
-          ],
+          },
         }),
       t("settingsOps.mirrorConfiguredNotice"),
       () => {
@@ -131,14 +131,14 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
       "removing",
       () =>
         removeRepositoryMirror({
-          data: [
-            props.projectID,
-            {
+          data: {
+            id: props.projectID,
+            input: {
               commandID: crypto.randomUUID(),
               remoteName: mirror.remoteName,
               targetURL: mirror.targetURL,
             },
-          ],
+          },
         }),
       t("settingsOps.mirrorRemovedNotice"),
       undefined,
@@ -185,7 +185,7 @@ export function ProjectMirrors(props: { projectID: string; active: boolean }) {
                 "syncing",
                 () =>
                   syncRepositoryMirrors({
-                    data: [props.projectID, { commandID: crypto.randomUUID() }],
+                    data: { id: props.projectID, input: { commandID: crypto.randomUUID() } },
                   }),
                 t("settingsOps.mirrorSyncedNotice"),
               )

@@ -111,7 +111,7 @@ export function MentionSupport(props: {
     }
     setLoading(true);
     try {
-      const result = await (props.loadPeople ?? ((id) => getAttentionPeople({ data: [id] })))(
+      const result = await (props.loadPeople ?? ((id) => getAttentionPeople({ data: id })))(
         projectID,
       );
       if (read !== generation || props.projectID !== projectID) return false;

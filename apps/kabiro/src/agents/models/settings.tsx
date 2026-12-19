@@ -106,7 +106,7 @@ function SystemModelSettings(props: {
   const query = createLiveQuery<ModelSettingsView, "system">({
     scope: () => "system",
     readSource: () => null,
-    fetch: (_scope, signal) => getModelSettings({ data: [], ...(signal ? { signal } : {}) }),
+    fetch: (_scope, signal) => getModelSettings({ ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.modelsLoadFailed"),
     staleCacheKey: () => "models:system",
   });
@@ -127,14 +127,12 @@ function SystemModelSettings(props: {
     const res = await action.run(
       () =>
         saveModelSettings({
-          data: [
-            {
-              version: current.version,
-              planningModelId: current.planningModelId,
-              buildModelId: current.buildModelId,
-              rules: form.snapshot().rules,
-            },
-          ],
+          data: {
+            version: current.version,
+            planningModelId: current.planningModelId,
+            buildModelId: current.buildModelId,
+            rules: form.snapshot().rules,
+          },
         }),
       { notice: "saved" },
     );
@@ -269,7 +267,7 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
     scope: () => props.projectID,
     readSource: () => null,
     fetch: (projectID, signal) =>
-      getProjectModels({ data: [projectID], ...(signal ? { signal } : {}) }),
+      getProjectModels({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.modelsLoadFailed"),
     staleCacheKey: (projectID) => `models:project:${projectID}`,
   });
@@ -332,8 +330,12 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
     const res = await action.run(
       () =>
         management()
-          ? saveProjectModels({ data: [targetProject, snap.project as ProjectSettings] })
-          : savePersonalModels({ data: [targetProject, snap.personal as PersonalModelSettings] }),
+          ? saveProjectModels({
+              data: { id: targetProject, input: snap.project as ProjectSettings },
+            })
+          : savePersonalModels({
+              data: { id: targetProject, input: snap.personal as PersonalModelSettings },
+            }),
       { notice: "saved", isCurrent: () => targetProject === props.projectID },
     );
     if (res.ok && !action.disposed() && targetProject === props.projectID) {

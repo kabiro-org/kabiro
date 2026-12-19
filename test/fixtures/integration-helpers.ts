@@ -748,9 +748,9 @@ export async function createNativeServerCaller(
     "./server-functions"
   );
   const invoke = await makeCaller(options);
-  return async (name: string, args: unknown[], actor = defaultActor) => {
+  return async (name: string, data?: unknown, actor = defaultActor) => {
     const hdr = actor !== undefined ? { "x-owned-actor": actor } : undefined;
-    const res = fixtureValue(await invoke<unknown>(name, args, hdr), resultLabel);
+    const res = fixtureValue(await invoke<unknown>(name, data, hdr), resultLabel);
     return unwrap(Promise.resolve(res));
   };
 }

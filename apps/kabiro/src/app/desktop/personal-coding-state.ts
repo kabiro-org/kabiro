@@ -107,7 +107,7 @@ export function createPersonalCodingController(desktop: DesktopContext, active: 
     fetch: ({ workspaceID }, signal) => {
       const sessionId = untrack(selectedSessionID);
       return getPersonalCodingView({
-        data: [workspaceID, sessionId ? { sessionId } : {}],
+        data: { workspaceId: workspaceID, options: sessionId ? { sessionId } : {} },
         ...(signal ? { signal } : {}),
       });
     },
@@ -166,15 +166,15 @@ export function createPersonalCodingController(desktop: DesktopContext, active: 
         applyView(
           ws,
           await sendPersonalCodingPrompt({
-            data: [
-              ws,
-              {
+            data: {
+              id: ws,
+              input: {
                 text: item.text,
                 mode: item.mode,
                 ...sessionOpts(),
                 ...(item.delivery ? { delivery: item.delivery } : {}),
               },
-            ],
+            },
           }),
         );
       },
@@ -260,7 +260,7 @@ export function createPersonalCodingController(desktop: DesktopContext, active: 
       runTask(
         async (ws) => {
           patchUi({ shippedResult: null, queueDrainPaused: false });
-          const next = await resetPersonalCoding({ data: [ws, {}] });
+          const next = await resetPersonalCoding({ data: { workspaceId: ws, options: {} } });
           setSelectedSessionID(next.sessionId ?? undefined);
           if (active()) applyView(ws, next);
         },
@@ -268,12 +268,16 @@ export function createPersonalCodingController(desktop: DesktopContext, active: 
       ),
     stop: () =>
       runTask(async (ws) =>
-        viewQuery.mutate(await stopPersonalCoding({ data: [ws, sessionOpts()] })),
+        viewQuery.mutate(
+          await stopPersonalCoding({ data: { workspaceId: ws, options: sessionOpts() } }),
+        ),
       ),
     undoLast: () =>
       runTask(
         async (ws) => {
-          viewQuery.mutate(await undoPersonalCoding({ data: [ws, sessionOpts()] }));
+          viewQuery.mutate(
+            await undoPersonalCoding({ data: { workspaceId: ws, options: sessionOpts() } }),
+          );
           patchUi({ activeDiff: null });
         },
         { busy: "undoing" },
@@ -281,7 +285,9 @@ export function createPersonalCodingController(desktop: DesktopContext, active: 
     discard: (path?: string) =>
       runTask(
         async (ws) => {
-          const next = await discardPersonalCoding({ data: [ws, path ?? null, sessionOpts()] });
+          const next = await discardPersonalCoding({
+            data: { workspaceId: ws, path: path ?? null, options: sessionOpts() },
+          });
           viewQuery.mutate(next);
           patchUi({
             ...(!path || ui.activeDiff?.path === path ? { activeDiff: null } : {}),
@@ -295,7 +301,7 @@ export function createPersonalCodingController(desktop: DesktopContext, active: 
       patchUi({ diffLoading: true });
       try {
         await runTask(async (ws) =>
-          patchUi({ activeDiff: await diffPersonalCodingFile({ data: [ws, path] }) }),
+          patchUi({ activeDiff: await diffPersonalCodingFile({ data: { id: ws, input: path } }) }),
         );
       } finally {
         patchUi({ diffLoading: false });
@@ -308,7 +314,7 @@ export function createPersonalCodingController(desktop: DesktopContext, active: 
             async (ws) => {
               const title = view()?.sessionTitle;
               const res = await shipPersonalCoding({
-                data: [ws, title ? { title } : {}],
+                data: { workspaceId: ws, input: title ? { title } : {} },
               });
               patchUi({
                 shippedResult: { ticketId: res.ticketId, branch: res.branch },

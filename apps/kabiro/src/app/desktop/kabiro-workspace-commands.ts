@@ -300,7 +300,7 @@ function createProjectAndTicketCommands(
       const result = await mutate(
         async () => {
           const saved = await saveTicket({
-            data: [ticketID, { commandId: crypto.randomUUID(), ...payload }],
+            data: { id: ticketID, input: { commandId: crypto.randomUUID(), ...payload } },
           });
           if (signals.selectedTicketID() === ticketID)
             await reads.refreshTicketDetail(ticketID).catch(() => undefined);
@@ -326,7 +326,7 @@ function createProjectAndTicketCommands(
           requirement: draft.requirement,
         };
         const saved = await saveTicket({
-          data: [current.ticket.id, { commandId: crypto.randomUUID(), ...payload }],
+          data: { id: current.ticket.id, input: { commandId: crypto.randomUUID(), ...payload } },
         });
         await reads.refreshTicketDetail(current.ticket.id).catch(() => undefined);
         if (proposal.fullPlanning) {
@@ -345,10 +345,10 @@ function createProjectAndTicketCommands(
       const result = await mutate(async () => {
         try {
           await saveTicketTechnicalDesign({
-            data: [
-              current.ticket.id,
-              { commandId: crypto.randomUUID(), expectedRevisionId: revisionID, content },
-            ],
+            data: {
+              id: current.ticket.id,
+              input: { commandId: crypto.randomUUID(), expectedRevisionId: revisionID, content },
+            },
           });
         } catch (cause) {
           if (cause instanceof Error) failure = cause.message;
@@ -365,7 +365,11 @@ function createProjectAndTicketCommands(
       return (
         await mutate(async () => {
           const value = await confirmEpicProposal({
-            data: [projectID, entryID, { commandId: crypto.randomUUID(), proposal }],
+            data: {
+              projectId: projectID,
+              id: entryID,
+              input: { commandId: crypto.randomUUID(), proposal },
+            },
           });
           if (signals.selectedProjectID() !== projectID) return;
           planning.setSelectedEpicID(value.epicId);
@@ -389,10 +393,10 @@ function createProjectAndTicketCommands(
       };
       await mutate(async () => {
         const res = await createTicketFollowUp({
-          data: [current.ticket.id, { commandId: crypto.randomUUID(), ...input }],
+          data: { id: current.ticket.id, input: { commandId: crypto.randomUUID(), ...input } },
         });
         if (!stillSelected()) return;
-        const next = await getTicketDetail({ data: [res.ticketId] });
+        const next = await getTicketDetail({ data: res.ticketId });
         if (!stillSelected()) return;
         signals.setSelectedTicketID(res.ticketId);
         signals.setDetail(next);
@@ -412,8 +416,8 @@ function createProjectAndTicketCommands(
       if (action === "restore" && !ticket) return;
       await mutate(async () => {
         if (action === "restore" && ticket)
-          await restoreTicket({ data: [ticketID, ticket.version] });
-        else await trashTicket({ data: [ticketID] });
+          await restoreTicket({ data: { id: ticketID, input: ticket.version } });
+        else await trashTicket({ data: ticketID });
         await reads.refreshServerState();
       });
     },
@@ -423,14 +427,14 @@ function createProjectAndTicketCommands(
       await mutate(async () => {
         const technicalID = signals.detail()?.technicalDesigns?.[0]?.id;
         await requestImplementation({
-          data: [
-            ticket.id,
-            {
+          data: {
+            id: ticket.id,
+            input: {
               commandId: crypto.randomUUID(),
               revisionId: revisionID,
               ...(technicalID ? { technicalDesignRevisionId: technicalID } : {}),
             },
-          ],
+          },
         });
         await Promise.all([
           reads.refreshLifecycleState(),
@@ -440,12 +444,14 @@ function createProjectAndTicketCommands(
       });
     },
     approveDelivery: (changeID: string) =>
-      void runDeliveryMutation(changeID, () => requestDeliveryApproval({ data: [changeID] }), true),
+      void runDeliveryMutation(changeID, () => requestDeliveryApproval({ data: changeID }), true),
     async retryReview(changeID: string) {
       const reviewId = deliveryFor(changeID)?.reviewId;
       if (!reviewId) return;
       await runDeliveryMutation(changeID, () =>
-        retryCandidateReview({ data: [changeID, { commandId: crypto.randomUUID(), reviewId }] }),
+        retryCandidateReview({
+          data: { id: changeID, input: { commandId: crypto.randomUUID(), reviewId } },
+        }),
       );
     },
     async retryPromotion(changeID: string) {
@@ -461,9 +467,9 @@ function createProjectAndTicketCommands(
             target.replacementRuntimeAttemptId &&
             ["failed", "stopped"].includes(target.replacementRuntimeState ?? "")
           )
-            await stopRuntimeAttempt({ data: [target.replacementRuntimeAttemptId] });
+            await stopRuntimeAttempt({ data: target.replacementRuntimeAttemptId });
           return retryStagingPromotion({
-            data: [changeID, { commandId: crypto.randomUUID(), promotionId }],
+            data: { id: changeID, input: { commandId: crypto.randomUUID(), promotionId } },
           });
         },
         true,
@@ -479,7 +485,9 @@ function createProjectAndTicketCommands(
           : undefined;
       if (!input) return;
       await runDeliveryMutation(changeID, () =>
-        resumeVerification({ data: [changeID, { commandId: crypto.randomUUID(), ...input }] }),
+        resumeVerification({
+          data: { id: changeID, input: { commandId: crypto.randomUUID(), ...input } },
+        }),
       );
     },
   };

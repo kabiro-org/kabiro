@@ -64,7 +64,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
       shouldRefresh: isActive,
       fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
         const topo = await getProjectSystemTopology({
-          data: [projectID, { includeRepo: true }],
+          data: { projectId: projectID, options: { includeRepo: true } },
           ...(signal ? { signal } : {}),
         }).catch(() => null);
         const previous = untrack(studioQuery.data);

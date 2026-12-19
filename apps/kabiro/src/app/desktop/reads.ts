@@ -81,7 +81,7 @@ export function createPrimaryDesktopQueries(input: {
       scope: () => input.selectedProjectID() || undefined,
       staleCacheKey: (projectId) => `lifecycle:${projectId}`,
       readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-      fetch: (projectId, signal) => getProjectLifecycle(withSignal(signal, [projectId])),
+      fetch: (projectId, signal) => getProjectLifecycle(withSignal(signal, projectId)),
       onSuccess: (data, projectId) => {
         const staging = data.attempts.find(
           (a) =>
@@ -111,7 +111,7 @@ export function createPrimaryDesktopQueries(input: {
         resourceId: ticketId,
       }),
       fetch: async ({ projectId, ticketId }, signal) => {
-        const body = await getTicketDetail(withSignal(signal, [ticketId]));
+        const body = await getTicketDetail(withSignal(signal, ticketId));
         if (body.ticket.id !== ticketId || body.ticket.projectId !== projectId)
           throw new Error(unavailableLink);
         const existing = ticketDetailQuery.data();
@@ -139,7 +139,7 @@ export function createPrimaryDesktopQueries(input: {
     },
     staleCacheKey: ({ projectId, changeId }) => `delivery:${projectId}:${changeId}`,
     readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    fetch: ({ changeId }, signal) => getDelivery(withSignal(signal, [changeId])),
+    fetch: ({ changeId }, signal) => getDelivery(withSignal(signal, changeId)),
   });
 
   return { lifecycleQuery, ticketDetailQuery, deliveryQuery };
@@ -223,7 +223,10 @@ export function createDesktopReads(dependencies: {
     readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     fetch: async ({ agentId }, signal) => {
       const read = agentState.agentReadFence.beginRead();
-      return { view: await getAgentView(withSignal(signal, [agentId, false])), read };
+      return {
+        view: await getAgentView(withSignal(signal, { changeId: agentId, history: false })),
+        read,
+      };
     },
     onSuccess: ({ view, read }, { agentId }) =>
       agentState.publishAgentView(agentId, view, read, false),
@@ -232,10 +235,10 @@ export function createDesktopReads(dependencies: {
   const loadConversation = async (scope: ConversationScope, signal?: AbortSignal) => {
     const before = untrack(conversationState.current);
     const value = await getConversation(
-      withSignal(signal, [
-        scope.projectId,
-        conversationScopePayload(scope.ticketId, scope.space, scope.selection),
-      ]),
+      withSignal(signal, {
+        projectId: scope.projectId,
+        input: conversationScopePayload(scope.ticketId, scope.space, scope.selection),
+      }),
     );
     const latest = untrack(conversationState.current);
     return latest !== before ? latest : (value ?? undefined);
@@ -310,7 +313,7 @@ export function createDesktopReads(dependencies: {
               agentState.agentReadFence.current(read) &&
               agentState.setAgent((v) => ({ ...v, messagesAvailable: false })),
           },
-          (s) => getAgentActivity(withSignal(s, [changeID])),
+          (s) => getAgentActivity(withSignal(s, changeID)),
         );
       });
     },
@@ -371,10 +374,13 @@ export function createDesktopReads(dependencies: {
           },
           (s) =>
             observeConversationTurn(
-              withSignal(s, [
-                projectID,
-                { turnId: turnID, ...conversationScopePayload(ticketID, space, contextID) },
-              ]),
+              withSignal(s, {
+                id: projectID,
+                input: {
+                  turnId: turnID,
+                  ...conversationScopePayload(ticketID, space, contextID),
+                },
+              }),
             ),
         );
       });

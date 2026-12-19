@@ -117,7 +117,7 @@ const bumpTicketVersion = (
 export async function optimisticSetProjectBackground(
   projectsQuery: QueryCell<PlanningProjectsSnapshot>,
   raw: z.input<typeof projectBackgroundInput>,
-  run = (args: z.output<typeof projectBackgroundInput>) => setProjectBackground({ data: [args] }),
+  run = (args: z.output<typeof projectBackgroundInput>) => setProjectBackground({ data: args }),
 ) {
   const args = projectBackgroundInput.parse(raw);
   return runOptimistic(
@@ -139,7 +139,7 @@ export async function optimisticSetProjectBackground(
 export async function optimisticMoveTicket(
   boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
   raw: z.input<typeof moveTicketInput>,
-  run = (args: z.output<typeof moveTicketInput>) => movePlanningTicket({ data: [args] }),
+  run = (args: z.output<typeof moveTicketInput>) => movePlanningTicket({ data: args }),
 ) {
   const args = moveTicketInput.parse(raw);
   return runOptimistic(
@@ -166,7 +166,7 @@ export async function createBoardTicket(
   boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
   raw: z.input<typeof createTicketInput>,
 ) {
-  const created = await createPlanningTicket({ data: [createTicketInput.parse(raw)] });
+  const created = await createPlanningTicket({ data: createTicketInput.parse(raw) });
   patchCell(boardQuery, (b) => upsertBoardTicket(b, created));
   return created;
 }
@@ -175,7 +175,7 @@ export async function assignBoardTicketEpic(
   boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
   raw: z.input<typeof assignTicketEpicInput>,
 ) {
-  const updated = await assignPlanningTicketEpic({ data: [assignTicketEpicInput.parse(raw)] });
+  const updated = await assignPlanningTicketEpic({ data: assignTicketEpicInput.parse(raw) });
   patchCell(boardQuery, (b) => upsertBoardTicket(b, updated));
   return updated;
 }
@@ -187,8 +187,8 @@ export async function saveBoardEpic(
 ) {
   const saved =
     kind === "create"
-      ? await createPlanningEpic({ data: [createEpicInput.parse(raw)] })
-      : await updatePlanningEpic({ data: [updateEpicInput.parse(raw)] });
+      ? await createPlanningEpic({ data: createEpicInput.parse(raw) })
+      : await updatePlanningEpic({ data: updateEpicInput.parse(raw) });
   patchCell(boardQuery, (b) => ({
     ...b,
     epics: [...b.epics.filter((e) => e.id !== saved.id), saved].sort((a, x) =>
@@ -219,9 +219,7 @@ export async function mutateBoardDependency(
     if (edges.some(sameEdge)) throw new Error("This prerequisite is already linked");
     if (dependencyWouldCycle(edges, args.ticketId, args.prerequisiteId))
       throw new Error("Ticket dependencies cannot contain a cycle");
-    const result = await (runners?.add ?? ((a) => addPlanningTicketDependency({ data: [a] })))(
-      args,
-    );
+    const result = await (runners?.add ?? ((a) => addPlanningTicketDependency({ data: a })))(args);
     patchCell(boardQuery, (b) => {
       const known =
         b.activeTickets.find((t) => t.id === args.prerequisiteId) ??
@@ -238,7 +236,7 @@ export async function mutateBoardDependency(
     });
     return result;
   }
-  const result = await (runners?.remove ?? ((a) => removePlanningTicketDependency({ data: [a] })))(
+  const result = await (runners?.remove ?? ((a) => removePlanningTicketDependency({ data: a })))(
     args,
   );
   patchCell(boardQuery, (b) => ({
@@ -266,7 +264,7 @@ export async function optimisticMoveKnowledgePage(
   pageQuery: QueryCell<PlanningKnowledgePage | null>,
   raw: z.input<typeof moveKnowledgePageInput>,
   run = (args: z.output<typeof moveKnowledgePageInput>) =>
-    movePlanningKnowledgePage({ data: [args] }),
+    movePlanningKnowledgePage({ data: args }),
 ) {
   const args = moveKnowledgePageInput.parse(raw);
   const prevOutline = untrack(outlineQuery.data);
@@ -308,7 +306,7 @@ export async function updateKnowledgePageIcon(
   pageQuery: QueryCell<PlanningKnowledgePage | null>,
   raw: z.input<typeof knowledgePageIconInput>,
 ) {
-  const result = await setPlanningKnowledgePageIcon({ data: [knowledgePageIconInput.parse(raw)] });
+  const result = await setPlanningKnowledgePageIcon({ data: knowledgePageIconInput.parse(raw) });
   patchKnowledge(outlineQuery, pageQuery, result.pageId, {
     icon: result.icon,
     version: result.version,

@@ -335,7 +335,10 @@ export function SkillLibrary(props: {
     scope: activeScope,
     readSource: () => null,
     fetch: (projectId, signal) =>
-      getSkillLibrary({ data: projectId ? [projectId] : [], ...(signal ? { signal } : {}) }),
+      getSkillLibrary({
+        data: projectId ? { projectId } : undefined,
+        ...(signal ? { signal } : {}),
+      }),
     fallbackError: t("settingsOps.skillsLoadError"),
     staleCacheKey: (projectId) => `skills:library:${projectId ?? "system"}`,
     onSuccess: (next) => {
@@ -409,15 +412,13 @@ export function SkillLibrary(props: {
     void mutate(
       () =>
         saveSkillChoice({
-          data: [
-            {
-              libraryId: entry.id,
-              scope: target,
-              ...(props.projectId ? { projectId: props.projectId } : {}),
-              role,
-              state: nextState,
-            },
-          ],
+          data: {
+            libraryId: entry.id,
+            scope: target,
+            ...(props.projectId ? { projectId: props.projectId } : {}),
+            role,
+            state: nextState,
+          },
         }),
       target === "personal"
         ? "Choice saved for your new work in this Project"
@@ -649,7 +650,7 @@ export function SkillLibrary(props: {
                     onSaveCover={async (item, key) =>
                       Boolean(
                         await mutate(
-                          () => saveSkillCover({ data: [{ libraryId: item.id, key }] }),
+                          () => saveSkillCover({ data: { libraryId: item.id, key } }),
                           "Cover updated.",
                         ),
                       )
@@ -731,7 +732,7 @@ function SkillImportPanel(props: {
           ...(await decodeUploadedFile(file)),
         });
       }
-      return previewSkillImport({ data: [{ files: encodedFiles }] });
+      return previewSkillImport({ data: { files: encodedFiles } });
     });
   }
 

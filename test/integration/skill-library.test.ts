@@ -267,11 +267,11 @@ async function createSkillFixture(live = false) {
     await db.db.transaction((tx) => disableStarterSkillsIn(tx, u, pid, db));
     const sysCookie = await proc.signIn();
     const devCookie = await signInWithAdminPassword(db.client, proc.base, u, devEmail, admin);
-    const cmd = async (name: string, args: unknown[], actor: "system" | "developer" = "system") =>
+    const cmd = async (name: string, data?: unknown, actor: "system" | "developer" = "system") =>
       must(
         await decodeResponse<unknown>(
           await fetch(
-            await kabiroFunctionRequest(proc.base, name, args, {
+            await kabiroFunctionRequest(proc.base, name, data, {
               cookie: actor === "system" ? sysCookie : devCookie,
             }),
           ),
@@ -491,7 +491,7 @@ describe("skill planning", () => {
           ],
           ["saveSkillChoice", choice, { ok: true }],
         ] as const)
-          expect(await o.cmd(name, [arg])).toMatchObject(expected);
+          expect(await o.cmd(name, arg)).toMatchObject(expected);
         await expect(
           o.skills.library.save({ ...pub, libraryId: uid(), revisionId: uid() }, o.u),
         ).rejects.toMatchObject({ code: "forbidden" });
@@ -633,20 +633,20 @@ describe("skill planning", () => {
         const own = { ...personal, libraryId: opt.libraryId, state: "enable" };
 
         for (const [name, args, actor, expected] of [
-          ["saveSkill", [pub], "system", { ok: true }],
-          ["saveSkillChoice", [choice], "system", { ok: true }],
-          ["saveSkillChoice", [personal], "developer", { ok: false, status: 409 }],
+          ["saveSkill", pub, "system", { ok: true }],
+          ["saveSkillChoice", choice, "system", { ok: true }],
+          ["saveSkillChoice", personal, "developer", { ok: false, status: 409 }],
           [
             "saveSkillChoice",
-            [{ ...personal, state: "invalid" }],
+            { ...personal, state: "invalid" },
             "developer",
             { ok: false, status: 400 },
           ],
-          ["saveSkill", [opt], "system", { ok: true }],
-          ["saveSkillChoice", [own], "developer", { ok: true }],
-          ["saveSkillChoice", [{ ...own, state: "inherit" }], "developer", { ok: true }],
+          ["saveSkill", opt, "system", { ok: true }],
+          ["saveSkillChoice", own, "developer", { ok: true }],
+          ["saveSkillChoice", { ...own, state: "inherit" }, "developer", { ok: true }],
         ] as const)
-          expect(await o.cmd(name, [...args], actor)).toMatchObject(expected);
+          expect(await o.cmd(name, args, actor)).toMatchObject(expected);
 
         expect(
           await o.db.db.transaction((tx) =>
@@ -656,10 +656,10 @@ describe("skill planning", () => {
         const otherPid = uid();
         const expectNotFound = async (projectId: string, choiceArg: object) => {
           for (const [name, args] of [
-            ["getSkillLibrary", [projectId]],
-            ["saveSkillChoice", [choiceArg]],
+            ["getSkillLibrary", { projectId: projectId }],
+            ["saveSkillChoice", choiceArg],
           ] as const)
-            expect(await o.cmd(name, [...args], "developer")).toMatchObject({
+            expect(await o.cmd(name, args, "developer")).toMatchObject({
               ok: false,
               status: 404,
             });

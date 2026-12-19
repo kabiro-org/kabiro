@@ -154,7 +154,10 @@ export function UsageSettings(props: {
       return { projectId: id, scope: "usage" as const, resourceId: id };
     },
     fetch: (target, signal) =>
-      getUsage({ data: [target.projectID, target.month], ...(signal ? { signal } : {}) }),
+      getUsage({
+        data: { projectId: target.projectID, month: target.month },
+        ...(signal ? { signal } : {}),
+      }),
     fallbackError: t("settingsCore.usageUnavailable"),
     staleCacheKey: (target) => `usage:${target.projectID ?? "system"}:${target.month ?? "current"}`,
   });
@@ -205,7 +208,7 @@ export function UsageSettings(props: {
     };
     await saveState.run(
       async () => {
-        const next = await saveUsage({ data: [target, command] });
+        const next = await saveUsage({ data: { projectId: target, input: command } });
         if (generation !== epoch) return;
         form.sync(next, target);
         if (selectedMonth() !== null) void usage.reload();

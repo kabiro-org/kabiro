@@ -126,12 +126,10 @@ export function AccessSettings(props: {
       const opts = signal ? { signal } : {};
       const [m, u, p] = await Promise.all([
         projectID
-          ? getProjectMembers({ data: [projectID], ...opts })
+          ? getProjectMembers({ data: projectID, ...opts })
           : Promise.resolve({ members: [] }),
-        systemManager && !projectID
-          ? getAccounts({ data: [], ...opts })
-          : Promise.resolve({ users: [] }),
-        getSecurityPolicy({ data: [], ...opts }),
+        systemManager && !projectID ? getAccounts({ ...opts }) : Promise.resolve({ users: [] }),
+        getSecurityPolicy({ ...opts }),
       ]);
       return { members: m.members, users: u.users, companySignIn: p.companySignIn };
     },
@@ -163,7 +161,7 @@ export function AccessSettings(props: {
   async function setMember(email: string, role: Member["role"], manageProject = false) {
     const projectID = props.project?.id;
     if (!projectID) return;
-    await saveProjectMember({ data: [projectID, { email, role, manageProject }] });
+    await saveProjectMember({ data: { id: projectID, input: { email, role, manageProject } } });
     await finishAction(t("settingsCore.accessProjectSaved"));
   }
 
@@ -230,13 +228,11 @@ export function AccessSettings(props: {
                   const data = new FormData(form);
                   void act(async () => {
                     await createAccount({
-                      data: [
-                        {
-                          name: String(data.get("name") ?? ""),
-                          email: String(data.get("email") ?? ""),
-                          password: String(data.get("password") ?? ""),
-                        },
-                      ],
+                      data: {
+                        name: String(data.get("name") ?? ""),
+                        email: String(data.get("email") ?? ""),
+                        password: String(data.get("password") ?? ""),
+                      },
                     });
                     if (settingsAction.disposed()) return;
                     form.reset();
@@ -319,8 +315,8 @@ export function AccessSettings(props: {
                     act(async () => {
                       const uid = user().id;
                       await (kind === "access"
-                        ? setAccountAccess({ data: [uid, disabled] })
-                        : endAccountSessions({ data: [uid] }));
+                        ? setAccountAccess({ data: { id: uid, input: disabled } })
+                        : endAccountSessions({ data: uid }));
                       await finishAction(
                         t(
                           kind === "sessions"
@@ -579,7 +575,9 @@ export function AccessSettings(props: {
                             const projectID = props.project?.id;
                             if (!projectID) return;
                             const current = member();
-                            await removeProjectMember({ data: [projectID, current.userId] });
+                            await removeProjectMember({
+                              data: { projectId: projectID, id: current.userId },
+                            });
                             await finishAction(
                               t("settingsCore.accessMemberRemoved", { name: current.name }),
                               true,

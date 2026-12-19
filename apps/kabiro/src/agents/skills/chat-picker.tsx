@@ -54,10 +54,14 @@ export function ChatSkillPicker(props: {
     setError("");
     setView(undefined);
     try {
-      const args: NonNullable<Parameters<typeof getSkillInvocations>[0]>["data"] = props.changeID
-        ? [projectID, props.workType, props.changeID]
-        : [projectID, props.workType];
-      const result = await getSkillInvocations({ signal: current.signal, data: args });
+      const result = await getSkillInvocations({
+        signal: current.signal,
+        data: {
+          projectId: projectID,
+          role: props.workType,
+          ...(props.changeID ? { changeId: props.changeID } : {}),
+        },
+      });
       if (!current.signal.aborted && scopeKey() === capturedScope) setView(result);
     } catch (cause) {
       if (!current.signal.aborted && scopeKey() === capturedScope)

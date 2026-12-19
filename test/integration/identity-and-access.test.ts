@@ -81,7 +81,7 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
       const password = "owned-access-password-not-a-secret";
       const { id } = z
         .object({ id: z.uuid() })
-        .parse(await serverCall(call("createAccount", [{ name, email, password }])));
+        .parse(await serverCall(call("createAccount", { name, email, password })));
       const login = await signInEmail(proc.base, email, password);
       expect(login.status).toBe(200);
       return { id, email, cookie: extractCookies(login) };
@@ -120,17 +120,17 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
       expect((await command(path, cookie, method, body)).status).toBe(404);
 
     expect(
-      await call("saveProjectMember", [
-        projectID,
-        { email: lead.email, role: "product-contributor", manageProject: true },
-      ]),
+      await call("saveProjectMember", {
+        id: projectID,
+        input: { email: lead.email, role: "product-contributor", manageProject: true },
+      }),
     ).toMatchObject({ ok: true });
-    expect(await call("getProjectMembers", [projectID], lead.cookie)).toMatchObject({ ok: true });
+    expect(await call("getProjectMembers", projectID, lead.cookie)).toMatchObject({ ok: true });
 
     expect(
       await call(
         "saveProjectMember",
-        [projectID, { email: lead.email, role: "developer", manageProject: true }],
+        { id: projectID, input: { email: lead.email, role: "developer", manageProject: true } },
         lead.cookie,
       ),
     ).toMatchObject({ ok: false, status: 403 });
@@ -140,30 +140,33 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
     await expect(access.requireDevelopment(lead.id, projectID)).rejects.toThrow(
       "Developer access required",
     );
-    expect(await call("getRepositoryDocuments", [projectID], lead.cookie)).toMatchObject({
+    expect(await call("getRepositoryDocuments", projectID, lead.cookie)).toMatchObject({
       ok: false,
       status: 403,
     });
     expect(
       await call(
         "saveProjectMember",
-        [projectID, { email: developer.email, role: "developer" }],
+        { id: projectID, input: { email: developer.email, role: "developer" } },
         lead.cookie,
       ),
     ).toMatchObject({ ok: true });
     expect(await access.canDevelop(developer.id, projectID)).toBe(true);
-    expect(await call("getProjectMembers", [projectID], developer.cookie)).toMatchObject({
+    expect(await call("getProjectMembers", projectID, developer.cookie)).toMatchObject({
       ok: false,
       status: 403,
     });
-    expect(await call("removeProjectMember", [projectID, lead.id])).toMatchObject({
+    expect(await call("removeProjectMember", { projectId: projectID, id: lead.id })).toMatchObject({
       ok: false,
       status: 409,
     });
     expect(
       await call(
         "saveProjectMember",
-        [projectID, { email: otherLead.email, role: "product-contributor", manageProject: true }],
+        {
+          id: projectID,
+          input: { email: otherLead.email, role: "product-contributor", manageProject: true },
+        },
         lead.cookie,
       ),
     ).toMatchObject({ ok: true });
@@ -187,7 +190,7 @@ test("Product leads manage without code, cannot self-upgrade, and serialize last
     await expect(access.requireDevelopment(developer.id, projectID)).rejects.toThrow(
       "Account access is disabled",
     );
-    expect(await serverCall(call("getBootstrap", [], developer.cookie))).toMatchObject({
+    expect(await serverCall(call("getBootstrap", undefined, developer.cookie))).toMatchObject({
       session: null,
     });
   });
@@ -210,7 +213,7 @@ test("browser session termination leaves admitted work valid; account disablemen
       callKabiroFunction(
         fixture.base,
         "createAccount",
-        [{ name: "Owned session", email, password }],
+        { name: "Owned session", email, password },
         { cookie: adminCookie },
       ),
     );
@@ -243,7 +246,7 @@ test("browser session termination leaves admitted work valid; account disablemen
     expect(await store.beginDispatch(owned.id)).not.toBeNull();
 
     await serverCall(
-      callKabiroFunction(fixture.base, "endAccountSessions", [userID], { cookie: adminCookie }),
+      callKabiroFunction(fixture.base, "endAccountSessions", userID, { cookie: adminCookie }),
     );
     expect(await store.validateExecution(owned.id)).toBe(true);
     expect(
@@ -253,12 +256,19 @@ test("browser session termination leaves admitted work valid; account disablemen
     const another = await signInEmail(fixture.base, email, password);
     expect(another.status).toBe(200);
     await serverCall(
-      callKabiroFunction(fixture.base, "endOwnSessions", [], { cookie: extractCookies(another) }),
+      callKabiroFunction(fixture.base, "endOwnSessions", undefined, {
+        cookie: extractCookies(another),
+      }),
     );
     expect(await store.validateExecution(owned.id)).toBe(true);
 
     await serverCall(
-      callKabiroFunction(fixture.base, "setAccountAccess", [userID, true], { cookie: adminCookie }),
+      callKabiroFunction(
+        fixture.base,
+        "setAccountAccess",
+        { id: userID, input: true },
+        { cookie: adminCookie },
+      ),
     );
     expect(await store.validateExecution(owned.id)).toBe(false);
     expect(await database.client`SELECT id FROM auth.session WHERE user_id=${userID}`).toHaveLength(
@@ -267,15 +277,25 @@ test("browser session termination leaves admitted work valid; account disablemen
     expect((await signInEmail(fixture.base, email, password)).status).toBe(403);
 
     await serverCall(
-      callKabiroFunction(fixture.base, "setAccountAccess", [userID, false], {
-        cookie: adminCookie,
-      }),
+      callKabiroFunction(
+        fixture.base,
+        "setAccountAccess",
+        { id: userID, input: false },
+        {
+          cookie: adminCookie,
+        },
+      ),
     );
     expect((await signInEmail(fixture.base, email, password)).status).toBe(200);
     expect(
-      await callKabiroFunction(fixture.base, "setAccountAccess", [admin, true], {
-        cookie: adminCookie,
-      }),
+      await callKabiroFunction(
+        fixture.base,
+        "setAccountAccess",
+        { id: admin, input: true },
+        {
+          cookie: adminCookie,
+        },
+      ),
     ).toMatchObject({ ok: false, status: 409 });
   });
 }, 60_000);

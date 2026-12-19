@@ -66,7 +66,7 @@ export function SignIn(props: {
             const form = new FormData(event.currentTarget);
             void runSignIn(
               () =>
-                kabiroIdentityClient.signIn.email({
+                kabiroIdentityClient().signIn.email({
                   email: String(form.get("email")),
                   password: String(form.get("password")),
                 }),
@@ -88,7 +88,7 @@ export function SignIn(props: {
               onClick={() =>
                 void runSignIn(
                   () =>
-                    kabiroIdentityClient.signIn.sso({
+                    kabiroIdentityClient().signIn.sso({
                       providerId: "company",
                       callbackURL: location.href,
                     }),

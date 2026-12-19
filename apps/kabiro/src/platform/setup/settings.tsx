@@ -80,16 +80,18 @@ export function SetupConfigurationStatus(props: {
     const entries = [...combined.entries()].map(([name, value]) => ({ name, value }));
     if (entries.length === 0) return;
     for (const targetEnv of ["development", "main-preview"] as const) {
-      const existing = await getEnvironment({ data: [projectID, targetEnv] }).catch(() => null);
+      const existing = await getEnvironment({ data: { id: projectID, input: targetEnv } }).catch(
+        () => null,
+      );
       if (!existing) continue;
       const existingNames = new Set(existing.variables.map((v) => v.name));
       const additions = entries.filter((e) => !existingNames.has(e.name));
       if (additions.length === 0) continue;
       await saveEnvironment({
-        data: [
-          projectID,
-          targetEnv,
-          {
+        data: {
+          projectId: projectID,
+          environment: targetEnv,
+          input: {
             commandID: crypto.randomUUID(),
             version: existing.version,
             variables: [
@@ -106,7 +108,7 @@ export function SetupConfigurationStatus(props: {
               })),
             ],
           },
-        ],
+        },
       }).catch(() => {});
     }
   }
@@ -116,7 +118,7 @@ export function SetupConfigurationStatus(props: {
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     staleCacheKey: (scope) => `setup:inspection:${scope}`,
     fetch: (projectID, signal) =>
-      getSetupInspection({ data: [projectID], ...(signal ? { signal } : {}) }),
+      getSetupInspection({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.setupInspectionUnavailable"),
     formatError: () => t("settingsCore.setupInspectionUnavailable"),
   });
@@ -129,7 +131,7 @@ export function SetupConfigurationStatus(props: {
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     staleCacheKey: (scope) => `setup:proposal:${scope}`,
     fetch: (projectID, signal) =>
-      proposeProjectSetup({ data: [projectID], ...(signal ? { signal } : {}) }),
+      proposeProjectSetup({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.setupInspectionUnavailable"),
     formatError: () => t("settingsCore.setupInspectionUnavailable"),
   });
@@ -137,7 +139,7 @@ export function SetupConfigurationStatus(props: {
   async function recheck() {
     const projectID = props.projectID;
     await check.run(async () => {
-      const next = await startSetupInspection({ data: [projectID] });
+      const next = await startSetupInspection({ data: projectID });
       if (props.projectID === projectID) inspection.mutate(next);
     });
   }
@@ -157,7 +159,7 @@ export function SetupConfigurationStatus(props: {
         .filter((f) => f.action === "create")
         .map(({ path, content }) => ({ path, content }));
       const outcome = await commitProjectSetup({
-        data: [projectID, { mode, ...(files.length > 0 ? { files } : {}) }],
+        data: { id: projectID, input: { mode, ...(files.length > 0 ? { files } : {}) } },
       });
       if (props.projectID !== projectID) return;
       if (outcome.prUrl) setPrState({ projectID, url: outcome.prUrl });
@@ -350,7 +352,7 @@ export function SetupReadiness(props: {
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     staleCacheKey: (scope) => `setup:readiness:${scope}`,
     fetch: (projectID, signal) =>
-      getSetupReadiness({ data: [projectID], ...(signal ? { signal } : {}) }),
+      getSetupReadiness({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.setupReadinessUnavailable"),
     formatError: () => t("settingsCore.setupReadinessUnavailable"),
     onSuccess: () => setRetryError(""),
@@ -364,7 +366,7 @@ export function SetupReadiness(props: {
     setRetrying(task);
     setRetryError("");
     try {
-      const value = await retrySetupTask({ data: [projectID, task] });
+      const value = await retrySetupTask({ data: { id: projectID, input: task } });
       if (props.projectID === projectID) readiness.mutate(value);
     } catch {
       setRetryError(t("settingsCore.setupReadinessRetryFailed"));

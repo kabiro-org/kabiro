@@ -196,7 +196,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
       .object({ id: z.uuid() })
       .parse(
         await serverCall(
-          callKabiroFunction(base, "startPersonalWorkspace", [projectID], authHeaders),
+          callKabiroFunction(base, "startPersonalWorkspace", projectID, authHeaders),
         ),
       );
     expect(started.id).toBe(attemptID);
@@ -221,7 +221,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
       .object({ id: z.uuid() })
       .parse(
         await serverCall(
-          callKabiroFunction(base, "startPersonalWorkspace", [projectID], authHeaders),
+          callKabiroFunction(base, "startPersonalWorkspace", projectID, authHeaders),
         ),
       );
     expect(resumed.id).toBe(attemptID);
@@ -229,7 +229,7 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     const stopped = z
       .object({ state: z.string() })
       .parse(
-        await serverCall(callKabiroFunction(base, "stopRuntimeAttempt", [attemptID], authHeaders)),
+        await serverCall(callKabiroFunction(base, "stopRuntimeAttempt", attemptID, authHeaders)),
       );
     expect(stopped.state).toBe("stopped");
 

@@ -93,15 +93,15 @@ test("Contributor role is fenced from System dock access", async ({ page, browse
 
   const contributorEmail = `contributor-${crypto.randomUUID().slice(0, 8)}@system-fence.test`;
   const contributorPassword = "contributor-fence-password-123";
-  const created = z
-    .object({ id: z.uuid() })
-    .parse(
-      await serverCall(
-        browserFunction(page, "createAccount", [
-          { name: "Product Contributor", email: contributorEmail, password: contributorPassword },
-        ]),
-      ),
-    );
+  const created = z.object({ id: z.uuid() }).parse(
+    await serverCall(
+      browserFunction(page, "createAccount", {
+        name: "Product Contributor",
+        email: contributorEmail,
+        password: contributorPassword,
+      }),
+    ),
+  );
   session.trackUser(created.id);
   await session.addMember(projectID, created.id, "product-contributor", false);
 

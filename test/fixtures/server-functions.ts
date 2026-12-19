@@ -80,6 +80,11 @@ type BufferedFunctionName = Exclude<
   "getAgentActivity" | "sendConversationMessage" | "observeConversationTurn"
 >;
 type FunctionResult<N extends FunctionName> = TestServerResult<Awaited<ReturnType<Functions[N]>>>;
+type FunctionInput<N extends FunctionName> = Parameters<Functions[N]>[0] extends
+  | { data?: infer D }
+  | undefined
+  ? D
+  : undefined;
 
 const STREAMING_FUNCTIONS = new Set([
   "getAgentActivity",
@@ -399,15 +404,15 @@ const requireBootstrapSession = async <T extends { session: unknown }>(
 };
 
 export const browserBootstrap = (page: Page) =>
-  requireBootstrapSession(browserFunction(page, "getBootstrap", []), "browser");
+  requireBootstrapSession(browserFunction(page, "getBootstrap", undefined), "browser");
 
 export const authenticatedBootstrap = (base: string, headers: HeadersInit) =>
-  requireBootstrapSession(callKabiroFunction(base, "getBootstrap", [], headers), "Kabiro");
+  requireBootstrapSession(callKabiroFunction(base, "getBootstrap", undefined, headers), "Kabiro");
 
 export async function kabiroFunctionRequest(
   base: string,
   name: string,
-  args: unknown[],
+  data?: unknown,
   headers: HeadersInit = {},
   signal?: AbortSignal,
 ) {
@@ -420,7 +425,7 @@ export async function kabiroFunctionRequest(
   return new Request(`${base}/_server/data/${id}`, {
     method: "POST",
     headers: requestHeaders,
-    body: await serializeString([{ method: "POST", data: args }]),
+    body: await serializeString([{ method: "POST", ...(data !== undefined ? { data } : {}) }]),
     ...(signal ? { signal } : {}),
   });
 }
@@ -428,13 +433,13 @@ export async function kabiroFunctionRequest(
 export async function callKabiroFunction<N extends FunctionName>(
   base: string,
   name: N,
-  args: NonNullable<Parameters<Functions[N]>[0]>["data"],
+  data?: FunctionInput<N>,
   headers: HeadersInit = {},
   signal?: AbortSignal,
 ): Promise<FunctionResult<N>> {
   const result = await decodeKabiroResponse<Awaited<ReturnType<Functions[N]>>>(
     await fetch(
-      await kabiroFunctionRequest(base, name, args, headers, signal),
+      await kabiroFunctionRequest(base, name, data, headers, signal),
       name === "stopRuntimeAttempt" ? { timeout: false } : undefined,
     ),
   );
@@ -445,18 +450,18 @@ export async function callKabiroFunction<N extends FunctionName>(
 export function browserFunction<N extends BufferedFunctionName>(
   page: Page,
   name: N,
-  args: NonNullable<Parameters<Functions[N]>[0]>["data"],
+  data?: FunctionInput<N>,
 ): Promise<FunctionResult<N>> {
-  return requestFunction(page.request, name, args, new URL(page.url()).origin);
+  return requestFunction(page.request, name, data, new URL(page.url()).origin);
 }
 
 async function requestFunction<N extends BufferedFunctionName>(
   client: APIRequestContext,
   name: N,
-  args: NonNullable<Parameters<Functions[N]>[0]>["data"],
+  data: FunctionInput<N> | undefined,
   base = process.env["KABIRO_BROWSER_BASE_URL"] ?? "http://127.0.0.1:3000",
 ): Promise<FunctionResult<N>> {
-  const request = await kabiroFunctionRequest(base, name, args);
+  const request = await kabiroFunctionRequest(base, name, data);
   const response: Pick<APIResponse, "body" | "status" | "headers"> = await client
     .fetch(request.url, {
       method: request.method,
@@ -530,11 +535,11 @@ export async function createCompiledCaller(
   const endpoint = await compiledKabiroEndpoint(options, entrypoint);
   return async <T = unknown>(
     name: string,
-    args: unknown[],
+    data?: unknown,
     headers?: HeadersInit,
     signal?: AbortSignal,
   ) =>
     decodeKabiroResponse<T>(
-      await endpoint(await kabiroFunctionRequest(options.origin, name, args, headers, signal)),
+      await endpoint(await kabiroFunctionRequest(options.origin, name, data, headers, signal)),
     );
 }

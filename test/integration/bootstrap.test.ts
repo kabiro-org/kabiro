@@ -15,34 +15,42 @@ describe("Bootstrap and native Bun host", () => {
       const database = owned.connect();
       try {
         await owned.start();
-        const signedOut = await serverCall(callKabiroFunction(owned.base, "getBootstrap", []));
+        const signedOut = await serverCall(
+          callKabiroFunction(owned.base, "getBootstrap", undefined),
+        );
         expect(signedOut.session).toBeNull();
         expect(signedOut.identity).toEqual({ companySignIn: false, sessionDays: 7 });
-        expect(await serverCall(callKabiroFunction(owned.base, "getBootstrap", []))).toMatchObject({
+        expect(
+          await serverCall(callKabiroFunction(owned.base, "getBootstrap", undefined)),
+        ).toMatchObject({
           session: null,
         });
         const forged = await fetch(
-          await kabiroFunctionRequest(owned.base, "getBootstrap", [
-            {
+          await kabiroFunctionRequest(owned.base, "getBootstrap", {
+            pathname: {
               user: { id: "forged-admin", name: "Forged", email: "forged@fixture.test" },
               systemManager: true,
             },
-          ]),
+          }),
         );
         expect(await decodeKabiroResponse(forged)).toMatchObject({
           ok: false,
           status: 400,
         });
         expect(
-          (await fetch(await kabiroFunctionRequest(owned.base, "getModelAvailability", []))).status,
-        ).toBe(401);
+          await decodeKabiroResponse(
+            await fetch(await kabiroFunctionRequest(owned.base, "getModelAvailability", undefined)),
+          ),
+        ).toMatchObject({ ok: false, status: 401 });
         expect(
-          (await fetch(await kabiroFunctionRequest(owned.base, "getAccounts", []))).status,
-        ).toBe(401);
+          await decodeKabiroResponse(
+            await fetch(await kabiroFunctionRequest(owned.base, "getAccounts", undefined)),
+          ),
+        ).toMatchObject({ ok: false, status: 401 });
         expect(
           (
             await fetch(
-              await kabiroFunctionRequest(owned.base, "getBootstrap", [], {
+              await kabiroFunctionRequest(owned.base, "getBootstrap", undefined, {
                 origin: "https://foreign.invalid",
               }),
             )
@@ -50,7 +58,7 @@ describe("Bootstrap and native Bun host", () => {
         ).toBe(403);
         const cookie = await owned.signIn();
         const signedIn = await serverCall(
-          callKabiroFunction(owned.base, "getBootstrap", [], { cookie }),
+          callKabiroFunction(owned.base, "getBootstrap", undefined, { cookie }),
         );
         expect(signedIn.session?.systemManager).toBe(true);
         expect(Object.keys(signedIn.session ?? {}).sort()).toEqual(["systemManager", "user"]);

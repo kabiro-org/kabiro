@@ -204,7 +204,7 @@ export function createDesktopSpaceActions(
       const change = presentation.selectedChange();
       let target = runtimeNavigation.ticketPreviewTarget(change?.id);
       if (!target && change?.state === "active" && permissions.canDevelopProject()) {
-        const attempt = await startTicketWorkspace({ data: [change.id] });
+        const attempt = await startTicketWorkspace({ data: change.id });
         await reads.refreshServerState();
         target = runtimeNavigation.ticketPreviewTarget(change.id) ?? {
           id: `ticket:${change.id}:app`,

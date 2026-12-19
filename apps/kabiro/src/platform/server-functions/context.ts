@@ -88,25 +88,26 @@ export type KabiroFunctionContext = KabiroServices & {
   toSafeError(cause: unknown): Error & { status: number };
 };
 
-export function zodArgs<T extends [z.ZodType, ...z.ZodType[]]>(
-  ...schemas: T
-): (args: { [K in keyof T]: z.input<T[K]> }) => { [K in keyof T]: z.output<T[K]> } {
-  const tuple = z.tuple(schemas);
-  return (args) => tuple.parse(args) as { [K in keyof T]: z.output<T[K]> };
-}
+const emptyInput = z.undefined().optional();
+const uuidSchema = z.uuid();
+const twoIdsSchema = z.strictObject({ projectId: z.uuid(), id: z.uuid() });
 
-const emptyTuple = z.tuple([]);
-export const noArgs = (args: never[]): [] => emptyTuple.parse(args) as [];
-export const idArg = zodArgs(z.uuid());
-export const twoIdArgs = zodArgs(z.uuid(), z.uuid());
-export const idAnd = <T extends z.ZodType>(schema: T) => zodArgs(z.uuid(), schema);
-export const twoIdsAnd = <T extends z.ZodType>(schema: T) => zodArgs(z.uuid(), z.uuid(), schema);
+export const schemaInput =
+  <T extends z.ZodType>(schema: T) =>
+  (input: z.input<T>): z.output<T> =>
+    schema.parse(input);
+
+export const noInput = (input: undefined): undefined => emptyInput.parse(input);
+export const idInput = (input: string): string => uuidSchema.parse(input);
+export const twoIdsInput = schemaInput(twoIdsSchema);
+export const idAndInput = <T extends z.ZodType>(schema: T) =>
+  schemaInput(z.strictObject({ id: z.uuid(), input: schema }));
+export const twoIdsAndInput = <T extends z.ZodType>(schema: T) =>
+  schemaInput(z.strictObject({ projectId: z.uuid(), id: z.uuid(), input: schema }));
 
 export const withActor =
-  <TArgs extends unknown[], TResult>(
-    run: (kabiro: KabiroFunctionContext, actor: string, args: TArgs) => TResult,
-  ) =>
-  ({ data, context: { kabiro } }: { data: TArgs; context: { kabiro: KabiroFunctionContext } }) =>
+  <TData, TResult>(run: (kabiro: KabiroFunctionContext, actor: string, data: TData) => TResult) =>
+  ({ data, context: { kabiro } }: { data: TData; context: { kabiro: KabiroFunctionContext } }) =>
     run(kabiro, kabiro.actorID, data);
 
 function requireKabiroContext(context: unknown): KabiroFunctionContext {

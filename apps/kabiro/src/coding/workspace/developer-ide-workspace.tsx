@@ -94,7 +94,7 @@ export function DeveloperIDEWorkspace(props: {
     fetch: async ({ workspaceID }, signal) => {
       const source = await getWorkspaceSource({
         ...(signal ? { signal } : {}),
-        data: [workspaceID],
+        data: workspaceID,
       });
       if (source.workspaceID !== workspaceID)
         throw new Error("File access returned a different Workspace. Nothing was selected.");
@@ -219,7 +219,7 @@ export function DeveloperIDEWorkspace(props: {
   };
 
   const preparation = selectedSourcePreparation(async (projectID) => {
-    await ensurePersonalSource({ signal: AbortSignal.timeout(15_000), data: [projectID] });
+    await ensurePersonalSource({ signal: AbortSignal.timeout(15_000), data: projectID });
   });
 
   async function recoverWorkspaceSource(workspaceID: string) {
@@ -229,7 +229,7 @@ export function DeveloperIDEWorkspace(props: {
     setSourceRecovering(true);
     setSourceActionError("");
     try {
-      const source = await ensureWorkspaceSource({ signal, data: [workspaceID] });
+      const source = await ensureWorkspaceSource({ signal, data: workspaceID });
       signal.throwIfAborted();
       if (props.workspaceID !== workspaceID || !props.allowed) return;
       if (source.workspaceID !== workspaceID)

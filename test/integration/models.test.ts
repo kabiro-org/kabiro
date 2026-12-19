@@ -185,12 +185,12 @@ test("scoped model commands enforce hierarchy, CAS, locks, and idempotent Build 
         const adminHdrs = { ...headers, cookie: adminCookie };
         const callFn = (
           name: Parameters<typeof callKabiroFunction>[1],
-          args: unknown[],
+          data?: unknown,
           h = headers,
-        ) => callKabiroFunction(proc.base, name, args as never, h);
+        ) => callKabiroFunction(proc.base, name, data as never, h);
         const read = () =>
           serverCall(
-            callFn("getProjectModels", [owned.projectID]),
+            callFn("getProjectModels", owned.projectID),
           ) as Promise<InheritedModelSettingsView>;
         const write = async (scope: "project" | "personal", body: unknown) => {
           const res = await decodeResponse<unknown>(
@@ -198,7 +198,7 @@ test("scoped model commands enforce hierarchy, CAS, locks, and idempotent Build 
               await kabiroFunctionRequest(
                 proc.base,
                 scope === "personal" ? "savePersonalModels" : "saveProjectModels",
-                [owned.projectID, body],
+                { id: owned.projectID, input: body },
                 headers,
               ),
             ),
@@ -208,7 +208,10 @@ test("scoped model commands enforce hierarchy, CAS, locks, and idempotent Build 
 
         const init = await read();
         expect(await write("project", init.project)).toBe(403);
-        expect(await callFn("getModelSettings", [])).toMatchObject({ ok: false, status: 403 });
+        expect(await callFn("getModelSettings", undefined)).toMatchObject({
+          ok: false,
+          status: 403,
+        });
 
         await database.client`UPDATE kabiro.project_membership SET manage_project = true WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;
         const rule = {
@@ -268,21 +271,24 @@ test("scoped model commands enforce hierarchy, CAS, locks, and idempotent Build 
         expect(
           (
             await fetch(
-              await kabiroFunctionRequest(proc.base, "saveModelSettings", [lock], {
+              await kabiroFunctionRequest(proc.base, "saveModelSettings", lock, {
                 ...adminHdrs,
                 origin: "https://other.invalid",
               }),
             )
           ).status,
         ).toBe(403);
-        expect((await callFn("saveModelSettings", [lock], adminHdrs)).ok).toBe(true);
+        expect((await callFn("saveModelSettings", lock, adminHdrs)).ok).toBe(true);
         expect((await read()).effective.build).toMatchObject({
           allowOverride: false,
           lockedReason: "Locked by System Manager",
         });
         expect(
-          ((await serverCall(callFn("getModelSettings", [], adminHdrs))) as ModelSettingsView)
-            .buildModelId,
+          (
+            (await serverCall(
+              callFn("getModelSettings", undefined, adminHdrs),
+            )) as ModelSettingsView
+          ).buildModelId,
         ).toBe("system-model");
 
         await database.client`DELETE FROM kabiro.project_membership WHERE project_id = ${owned.projectID} AND user_id = ${owned.userID}`;

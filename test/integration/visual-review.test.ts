@@ -100,37 +100,37 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
       );
       const outcome = z.object({ feedbackId: z.string().nullish(), turnId: z.string().nullish() });
       const created = outcome.parse(
-        await native("createReviewFeedback", [
-          f.changeID,
-          { commandId: uid(), kind: "thread", body: "The empty state loses the form." },
-        ]),
+        await native("createReviewFeedback", {
+          id: f.changeID,
+          input: { commandId: uid(), kind: "thread", body: "The empty state loses the form." },
+        }),
       );
       const feedbackId = fixtureValue(created.feedbackId, "created.feedbackId");
-      const view = (await native("getVisualReview", [f.changeID])) as VisualReview;
+      const view = (await native("getVisualReview", f.changeID)) as VisualReview;
       expect(view.feedback).toHaveLength(1);
 
-      await native("updateReviewFeedback", [
-        f.changeID,
-        {
+      await native("updateReviewFeedback", {
+        id: f.changeID,
+        input: {
           commandId: uid(),
           feedbackId,
           expectedVersion: 1,
           action: "reply",
           body: "Please keep inputs visible.",
         },
-      ]);
+      });
       await expect(
-        native("updateReviewFeedback", [
-          f.changeID,
-          { commandId: uid(), feedbackId, expectedVersion: 1, action: "resolve" },
-        ]),
+        native("updateReviewFeedback", {
+          id: f.changeID,
+          input: { commandId: uid(), feedbackId, expectedVersion: 1, action: "resolve" },
+        }),
       ).rejects.toThrow("Reload");
 
       const sent = outcome.parse(
-        await native("sendReviewRevision", [
-          f.changeID,
-          { commandId: uid(), feedback: [{ id: feedbackId, version: 2 }] },
-        ]),
+        await native("sendReviewRevision", {
+          id: f.changeID,
+          input: { commandId: uid(), feedback: [{ id: feedbackId, version: 2 }] },
+        }),
       );
       const turnId = fixtureValue(sent.turnId, "sent.turnId");
       await claimAndDispatchTurn(f.database, turnId, {
@@ -156,10 +156,10 @@ describe("Visual review feedback, revision dispatch, and media lifecycle", () =>
       const afterImpl = await controller.get(f.changeID, f.userID);
       expect(afterImpl.feedback[0]?.state).toBe("implemented");
 
-      await native("updateReviewFeedback", [
-        f.changeID,
-        { commandId: uid(), feedbackId, expectedVersion: 3, action: "resolve" },
-      ]);
+      await native("updateReviewFeedback", {
+        id: f.changeID,
+        input: { commandId: uid(), feedbackId, expectedVersion: 3, action: "resolve" },
+      });
       expect((await controller.get(f.changeID, f.userID)).feedback[0]?.state).toBe("resolved");
     }));
 

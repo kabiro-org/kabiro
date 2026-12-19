@@ -16,96 +16,98 @@ import {
 } from "#domain/skills-and-mcp";
 import {
   authMiddleware,
-  idAnd,
-  idArg,
-  noArgs,
-  twoIdsAnd,
+  idAndInput,
+  idInput,
+  noInput,
+  schemaInput,
+  twoIdsAndInput,
   withActor,
   writeMiddleware,
-  zodArgs,
 } from "./context";
 
 // --- MCP ---
 
-const mcpLibraryArgs = z.union([z.tuple([]), z.tuple([z.uuid()])]);
+const optionalProjectInput = schemaInput(
+  z.strictObject({ projectId: z.uuid().optional() }).optional(),
+);
 
 export const getMCPLibrary = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator((args: never[] | [string]): [] | [string] => mcpLibraryArgs.parse(args))
-  .handler(withActor((kabiro, actor, args) => kabiro.mcp.library.view(actor, ...args)));
+  .validator(optionalProjectInput)
+  .handler(withActor((kabiro, actor, input) => kabiro.mcp.library.view(actor, input?.projectId)));
 
 export const saveMCPDefinition = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(mcpSaveInput))
-  .handler(withActor((kabiro, actor, args) => kabiro.mcp.library.save(...args, actor)));
+  .validator(schemaInput(mcpSaveInput))
+  .handler(withActor((kabiro, actor, input) => kabiro.mcp.library.save(input, actor)));
 
 export const saveMCPChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(mcpChoiceInput))
-  .handler(withActor((kabiro, actor, args) => kabiro.mcp.library.choose(...args, actor)));
+  .validator(schemaInput(mcpChoiceInput))
+  .handler(withActor((kabiro, actor, input) => kabiro.mcp.library.choose(input, actor)));
 
 export const saveMCPCover = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(zodArgs(libraryCoverInput))
-  .handler(withActor((kabiro, actor, args) => kabiro.mcp.library.saveCover(...args, actor)));
+  .validator(schemaInput(libraryCoverInput))
+  .handler(withActor((kabiro, actor, input) => kabiro.mcp.library.saveCover(input, actor)));
 
 export const connectMCP = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAnd(mcpConnectInput))
-  .handler(withActor((kabiro, actor, [id, input]) => kabiro.mcp.connect(id, actor, input)));
+  .validator(idAndInput(mcpConnectInput))
+  .handler(withActor((kabiro, actor, { id, input }) => kabiro.mcp.connect(id, actor, input)));
 
 export const reviewMCPAccess = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAnd(mcpReviewInput))
+  .validator(idAndInput(mcpReviewInput))
   .handler(
-    withActor((kabiro, actor, [id, input]) => kabiro.mcp.library.review(id, actor, input.tools)),
+    withActor((kabiro, actor, { id, input }) => kabiro.mcp.library.review(id, actor, input.tools)),
   );
 
 export const grantMCPProject = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAnd(mcpGrantInput))
+  .validator(idAndInput(mcpGrantInput))
   .handler(
-    withActor((kabiro, actor, [id, input]) =>
+    withActor((kabiro, actor, { id, input }) =>
       kabiro.mcp.library.grant(id, input.projectId, actor, input.enabled),
     ),
   );
 
 export const disconnectMCP = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idArg)
-  .handler(withActor((kabiro, actor, args) => kabiro.mcp.library.disconnect(...args, actor)));
+  .validator(idInput)
+  .handler(withActor((kabiro, actor, id) => kabiro.mcp.library.disconnect(id, actor)));
 
 // --- Monitoring ---
 
 export const getProjectMonitoring = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(idArg)
-  .handler(withActor((kabiro, actor, args) => kabiro.monitoring.view(...args, actor)));
+  .validator(idInput)
+  .handler(withActor((kabiro, actor, id) => kabiro.monitoring.view(id, actor)));
 
 export const saveProjectMonitoring = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAnd(monitoringSave))
+  .validator(idAndInput(monitoringSave))
   .handler(
-    withActor((kabiro, actor, [projectID, input]) =>
+    withActor((kabiro, actor, { id: projectID, input }) =>
       kabiro.monitoring.save(projectID, actor, input),
     ),
   );
 
 export const disableProjectMonitoring = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(twoIdsAnd(monitoringChange))
+  .validator(twoIdsAndInput(monitoringChange))
   .handler(
-    withActor((kabiro, actor, [projectID, id, input]) =>
-      kabiro.monitoring.change(projectID, id, actor, "disable", input),
+    withActor((kabiro, actor, { projectId, id, input }) =>
+      kabiro.monitoring.change(projectId, id, actor, "disable", input),
     ),
   );
 
 export const rotateProjectMonitoring = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(twoIdsAnd(monitoringChange))
+  .validator(twoIdsAndInput(monitoringChange))
   .handler(
-    withActor((kabiro, actor, [projectID, id, input]) =>
-      kabiro.monitoring.change(projectID, id, actor, "rotate", input),
+    withActor((kabiro, actor, { projectId, id, input }) =>
+      kabiro.monitoring.change(projectId, id, actor, "rotate", input),
     ),
   );
 
@@ -113,29 +115,33 @@ export const rotateProjectMonitoring = createServerFn({ method: "POST" })
 
 export const getRepositoryMirrorProjects = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(noArgs)
+  .validator(noInput)
   .handler(withActor((kabiro, actor) => kabiro.repositoryMirrors.projects(actor)));
 
 export const getRepositoryMirrors = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(idArg)
-  .handler(withActor((kabiro, actor, args) => kabiro.repositoryMirrors.get(actor, ...args)));
+  .validator(idInput)
+  .handler(withActor((kabiro, actor, id) => kabiro.repositoryMirrors.get(actor, id)));
 
 export const createRepositoryMirror = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAnd(repositoryMirrorCreate))
-  .handler(withActor((kabiro, actor, args) => kabiro.repositoryMirrors.create(actor, ...args)));
+  .validator(idAndInput(repositoryMirrorCreate))
+  .handler(
+    withActor((kabiro, actor, { id, input }) => kabiro.repositoryMirrors.create(actor, id, input)),
+  );
 
 export const removeRepositoryMirror = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAnd(repositoryMirrorRemove))
-  .handler(withActor((kabiro, actor, args) => kabiro.repositoryMirrors.remove(actor, ...args)));
+  .validator(idAndInput(repositoryMirrorRemove))
+  .handler(
+    withActor((kabiro, actor, { id, input }) => kabiro.repositoryMirrors.remove(actor, id, input)),
+  );
 
 export const syncRepositoryMirrors = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAnd(repositoryMirrorCommand))
+  .validator(idAndInput(repositoryMirrorCommand))
   .handler(
-    withActor((kabiro, actor, [projectID, input]) =>
+    withActor((kabiro, actor, { id: projectID, input }) =>
       kabiro.repositoryMirrors.sync(actor, projectID, input.commandID),
     ),
   );

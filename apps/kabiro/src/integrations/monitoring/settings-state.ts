@@ -44,14 +44,15 @@ export function createMonitoringSettingsState(props: {
   const inputs = createLiveQuery<MonitoringView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
-    fetch: (id, signal) => getProjectMonitoring({ data: [id], ...(signal ? { signal } : {}) }),
+    fetch: (id, signal) => getProjectMonitoring({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: "Inputs could not load.",
     staleCacheKey: (id) => `monitoring:inputs:${id}`,
   });
   const mcpSources = createLiveQuery<MCPLibraryView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "sources", resourceId: id }),
-    fetch: (id, signal) => getMCPLibrary({ data: [id], ...(signal ? { signal } : {}) }),
+    fetch: (id, signal) =>
+      getMCPLibrary({ data: { projectId: id }, ...(signal ? { signal } : {}) }),
     fallbackError: "Sources could not load.",
     staleCacheKey: (id) => `mcp:library:${id}`,
   });
@@ -217,7 +218,7 @@ export function createMonitoringSettingsState(props: {
         cur.projectId,
         monitoringSaveNotice(cur.input.expectedVersion, existing?.enabled ?? false),
         false,
-        () => saveProjectMonitoring({ data: [cur.projectId, parsed] }),
+        () => saveProjectMonitoring({ data: { id: cur.projectId, input: parsed } }),
       );
     },
     act(hook: MonitoringHook, kind: "disable" | "rotate") {
@@ -235,8 +236,12 @@ export function createMonitoringSettingsState(props: {
         kind === "rotate",
         () =>
           kind === "disable"
-            ? disableProjectMonitoring({ data: [project.id, hook.id, payload] })
-            : rotateProjectMonitoring({ data: [project.id, hook.id, payload] }),
+            ? disableProjectMonitoring({
+                data: { projectId: project.id, id: hook.id, input: payload },
+              })
+            : rotateProjectMonitoring({
+                data: { projectId: project.id, id: hook.id, input: payload },
+              }),
       );
     },
   };
