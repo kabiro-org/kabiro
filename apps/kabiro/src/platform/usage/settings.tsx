@@ -417,7 +417,7 @@ export function UsageSettings(props: {
                       />
                       <button
                         type="button"
-                        class="quiet-button"
+                        class="quiet-button shrink-0 whitespace-nowrap"
                         disabled={disabled()}
                         onClick={addEgressHost}
                       >

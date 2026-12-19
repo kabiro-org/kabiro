@@ -542,7 +542,7 @@ export function InboxWorkspace(props: {
           fallback={
             <div class="inbox-empty empty-workspace flex-1 h-auto min-h-[12rem] p-6">
               <Icon name="inbox" />
-              <h3 class="max-w-[30ch] m-0 text-ink text-lg font-medium">
+              <h3 class="max-w-[48ch] m-0 text-ink text-lg font-medium">
                 {t(
                   props.error
                     ? "knowledge.inboxUnavailable"

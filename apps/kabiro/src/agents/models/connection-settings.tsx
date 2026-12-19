@@ -474,7 +474,7 @@ export function ModelConnectionSettings(props: {
                   keyed={(entry) => entry.connectionID}
                   fallback={
                     <Show when={!state.draft}>
-                      <p class="m-0 text-xs text-ink-muted">
+                      <p class="m-0 px-4 py-3 text-xs text-ink-muted">
                         {t("settingsCore.modelsNoConnections")}
                       </p>
                     </Show>

@@ -282,12 +282,20 @@ export function AccessSettings(props: {
                     disabled={busy()}
                   />
                 </SettingsField>
+                <Show when={error()}>
+                  <p role="alert" class="m-0 text-sm text-danger">
+                    {error()}
+                  </p>
+                </Show>
                 <div class="control-actions">
                   <button
                     type="button"
                     class="quiet-button"
                     disabled={busy()}
-                    onClick={() => setUi({ kind: "idle" })}
+                    onClick={() => {
+                      settingsAction.clearError();
+                      setUi({ kind: "idle" });
+                    }}
                   >
                     {t("common.cancel")}
                   </button>
@@ -465,6 +473,11 @@ export function AccessSettings(props: {
                     />
                   </div>
                 </div>
+                <Show when={error()}>
+                  <p role="alert" class="m-0 text-sm text-danger">
+                    {error()}
+                  </p>
+                </Show>
                 <div class="flex flex-wrap items-center justify-between gap-3">
                   <label class="control-check access-permission items-center whitespace-nowrap">
                     <Checkbox name="manageProject" disabled={busy()} />
@@ -475,7 +488,10 @@ export function AccessSettings(props: {
                       type="button"
                       class="quiet-button"
                       disabled={busy()}
-                      onClick={() => setUi({ kind: "idle" })}
+                      onClick={() => {
+                        settingsAction.clearError();
+                        setUi({ kind: "idle" });
+                      }}
                     >
                       {t("common.cancel")}
                     </button>
