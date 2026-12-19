@@ -106,6 +106,7 @@ if (helmUpgrade) {
       "-n",
       namespace,
       "--reset-then-reuse-values",
+      "--force-conflicts",
       "--set",
       `image=${clusterImage}`,
       ...(rawArtifacts ? ["--set-json", `runtimeArtifacts=${rawArtifacts}`] : []),
