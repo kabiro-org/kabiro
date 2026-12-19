@@ -9,5 +9,53 @@
       "port": 4300,
       "healthPath": "/health"
     }
-  ]
+  ],
+  "architecture": {
+    "summary": "Solid 2 + TanStack Solid Start full-stack web app with Better Auth and Drizzle PostgreSQL",
+    "components": [
+      {
+        "id": "web",
+        "name": "Web app",
+        "kind": "app",
+        "tier": "edge",
+        "role": "Solid 2 + TanStack Solid Start SSR web app, routes, and validated server functions",
+        "tech": "TanStack Solid Start",
+        "appId": "web",
+        "paths": ["src/server.ts", "src/routes/__root.tsx", "src/routes/index.tsx"]
+      },
+      {
+        "id": "auth",
+        "name": "Better Auth",
+        "kind": "service",
+        "tier": "compute",
+        "role": "Session authentication, sign-up/sign-in endpoints, and request middleware",
+        "tech": "Better Auth",
+        "paths": ["src/auth.ts", "src/routes/api/auth/$.ts", "src/server-functions/middleware.ts"]
+      },
+      {
+        "id": "postgres",
+        "name": "PostgreSQL",
+        "kind": "datastore",
+        "tier": "data",
+        "role": "Relational persistence with Drizzle ORM schema, readiness checks, and SQL migrations",
+        "tech": "PostgreSQL + Drizzle",
+        "paths": ["src/db/schema.ts", "src/db/client.ts", "src/db/migrate.ts"]
+      },
+      {
+        "id": "otel",
+        "name": "OTLP telemetry",
+        "kind": "pipeline",
+        "tier": "delivery",
+        "role": "Zero-dependency OTLP/HTTP JSON span exporter wired to OTEL_EXPORTER_OTLP_ENDPOINT",
+        "tech": "OpenTelemetry",
+        "paths": ["src/otel.ts"]
+      }
+    ],
+    "connections": [
+      { "from": "web", "to": "auth", "label": "Session checks", "protocol": "HTTP" },
+      { "from": "web", "to": "postgres", "label": "Application data", "protocol": "Drizzle SQL" },
+      { "from": "auth", "to": "postgres", "label": "Users & sessions", "protocol": "SQL" },
+      { "from": "web", "to": "otel", "label": "Error & trace spans", "protocol": "OTLP/HTTP" }
+    ]
+  }
 }

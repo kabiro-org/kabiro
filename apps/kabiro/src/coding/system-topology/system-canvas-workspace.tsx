@@ -30,9 +30,9 @@ import {
   SystemComponentIcon,
 } from "./system-architecture-stack";
 import {
-  buildGitOpsHandoff,
-  buildOtelInstrumentationHandoff,
-  buildWebPostgresStarterHandoff,
+  buildFindingTicketDraft,
+  buildInspectNodePrompt,
+  buildNodeTicketDraft,
   createSystemCanvasState,
 } from "./system-canvas-state";
 import type { StudioOrchestratorHandoff } from "./system-studio-workspace";
@@ -43,6 +43,7 @@ export type SystemCanvasWorkspaceProps = {
   projectID: string;
   projectName: string;
   projectSlug?: string | undefined;
+  canDevelop?: boolean | undefined;
   headerNav?: JSX.Element | undefined;
   active?: boolean | undefined;
   sharedTopology: SystemTopologySnapshot | null;
@@ -50,10 +51,12 @@ export type SystemCanvasWorkspaceProps = {
   orchestratorOpen?: boolean | undefined;
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
+  onOpenCoding?: ((prompt: string) => void) | undefined;
+  onCreateTicketDraft?: ((input: { title: string; body: string }) => void) | undefined;
+  onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
   onRefresh: () => Promise<void> | void;
   onNavigateTab?: ((tab: SystemStudioTab) => void) | undefined;
   onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
-  onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string) => void) | undefined;
   windowChrome?: StudioWindowChrome | undefined;
 };
@@ -67,6 +70,9 @@ function SystemCanvasToolbar(props: {
   onSelectEnv: (env: string) => void;
   onAddComponent: (entry: SystemComponentCatalogItem) => void;
   onGenerateGitOps: () => void;
+  hasArchitecture: boolean;
+  canDevelop: boolean;
+  onMapSystem: () => void;
   loading: boolean;
   onRefresh: () => void;
 }) {
@@ -109,16 +115,16 @@ function SystemCanvasToolbar(props: {
                 </span>
               </MenuTrigger>
               <MenuContent align="end" class="w-44" aria-label={t("desktop.systemEnvFilter")}>
-                <For each={envOptions()}>
+                <For each={envOptions()} keyed={(o) => o.value}>
                   {(option) => (
                     <MenuItem
-                      value={option.value}
+                      value={option().value}
                       class={MENU_ACTIVE_ITEM_CLASS}
-                      data-selected={props.envFilter === option.value ? "true" : undefined}
-                      onSelect={() => props.onSelectEnv(option.value)}
+                      data-selected={props.envFilter === option().value ? "true" : undefined}
+                      onSelect={() => props.onSelectEnv(option().value)}
                     >
-                      <span class="min-w-0 flex-1 truncate">{option.label}</span>
-                      <Show when={props.envFilter === option.value}>
+                      <span class="min-w-0 flex-1 truncate">{option().label}</span>
+                      <Show when={props.envFilter === option().value}>
                         <span
                           class="ms-auto inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
                           aria-hidden="true"
@@ -132,6 +138,21 @@ function SystemCanvasToolbar(props: {
               </MenuContent>
             </Menu>
           </Show>
+
+          <Button
+            type="button"
+            variant={props.hasArchitecture ? "ghost" : "quiet"}
+            size="xs"
+            class="h-7 min-h-7 px-2.5 py-0 text-xs text-ink-muted hover:text-ink [&_svg]:size-3.5"
+            onClick={() => props.onMapSystem()}
+          >
+            <Icon name={props.canDevelop ? "ide" : "ticket"} />
+            <span>
+              {t(
+                props.hasArchitecture ? "desktop.systemUpdateMap" : "desktop.systemMapArchitecture",
+              )}
+            </span>
+          </Button>
 
           <Menu>
             <MenuTrigger
@@ -186,7 +207,7 @@ function SystemCanvasToolbar(props: {
             data-tip-speed="quick"
             onClick={() => props.onGenerateGitOps()}
           >
-            <Icon name="agent" />
+            <Icon name="release" />
             <span class={props.orchestratorOpen ? "hidden 2xl:inline" : "hidden md:inline"}>
               {t("desktop.systemGenerateGitOps")}
             </span>
@@ -241,8 +262,6 @@ function SystemTopologySkeleton() {
 export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
   const s = createSystemCanvasState(props);
   const canManageNav = () => Boolean(props.onNavigateTab || props.onOpenSettings);
-  const openGitOpsHandoff = () =>
-    s.openSystemChat(buildGitOpsHandoff(props.projectName, s.snapshot()?.deliveryArtifacts ?? []));
 
   return (
     <div class="col-span-full flex h-full min-h-0 w-full flex-col bg-transparent text-ink">
@@ -254,15 +273,20 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
         envFilter={s.envFilter()}
         onSelectEnv={s.setEnvFilter}
         onAddComponent={s.handleAddComponent}
-        onGenerateGitOps={openGitOpsHandoff}
+        onGenerateGitOps={s.handleGitOps}
+        hasArchitecture={Boolean(s.snapshot()?.architecture)}
+        canDevelop={Boolean(props.canDevelop)}
+        onMapSystem={s.handleMapArchitecture}
         loading={s.loading()}
         onRefresh={() => void s.refreshData()}
       />
 
       <div
         class={`grid min-h-0 flex-1 ${
-          s.view.selectedNode() && !props.orchestratorOpen
-            ? "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_336px]"
+          s.view.selectedNode()
+            ? props.orchestratorOpen
+              ? "grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_340px]"
+              : "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_356px]"
             : "grid-cols-1"
         }`}
       >
@@ -271,15 +295,16 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
             <Show
               when={
                 s.view.architecturalTiers().length > 0 ||
-                (s.snapshot()?.deliveryArtifacts.length ?? 0) > 0
+                (s.snapshot()?.deliveryArtifacts.length ?? 0) > 0 ||
+                (s.snapshot()?.runtime.apps.length ?? 0) > 0 ||
+                (s.snapshot()?.runtime.containers.length ?? 0) > 0
               }
               fallback={
                 <SystemCanvasEmptyState
                   canManageNav={canManageNav()}
-                  onApplyWebPostgresStarter={() =>
-                    s.openSystemChat(buildWebPostgresStarterHandoff())
-                  }
-                  onGenerateGitOps={openGitOpsHandoff}
+                  canDevelop={Boolean(props.canDevelop)}
+                  onMapSystem={s.handleMapArchitecture}
+                  onGenerateGitOps={s.handleGitOps}
                   onOpenSignals={() => s.openTabOrSettings("signals", "monitoring")}
                 />
               }
@@ -287,42 +312,62 @@ export function SystemCanvasWorkspace(props: SystemCanvasWorkspaceProps) {
               <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 px-6 py-6">
                 <SystemArchitectureStack
                   projectName={props.projectName}
+                  canDevelop={Boolean(props.canDevelop)}
                   snapshot={s.snapshot()}
                   architecturalTiers={s.view.architecturalTiers()}
-                  filteredNodeCount={s.view.filteredNodes().length}
-                  needsOtelWiring={s.view.needsOtelWiring()}
                   selectedNodeId={s.selectedNodeId()}
                   focusNodeId={s.view.focusNodeId()}
                   connectedNodeIds={s.view.connectedNodeIds()}
                   connectionsByNodeId={s.view.connectionsByNodeId()}
                   onHoverNode={s.setHoveredNodeId}
                   onSelectNode={s.handleSelectNode}
-                  onApplyWebPostgresStarter={() =>
-                    s.openSystemChat(buildWebPostgresStarterHandoff())
-                  }
-                  onGenerateGitOps={openGitOpsHandoff}
-                  onInstrumentOtel={() =>
-                    s.openSystemChat(buildOtelInstrumentationHandoff(props.projectName))
-                  }
+                  onMapSystem={s.handleMapArchitecture}
+                  onCreateTicketDraft={props.onCreateTicketDraft}
+                  onOpenIDE={props.onOpenIDE}
                   onOpenSignals={() => s.openTabOrSettings("signals", "monitoring")}
+                  onOpenEnvironments={() => props.onOpenSettings?.("environment")}
+                  onFixFinding={(finding) => {
+                    const draft = buildFindingTicketDraft(finding);
+                    s.runCodingOrTicket({
+                      prompt: finding.actionPrompt,
+                      ticketTitle: draft.title,
+                      ticketBody: draft.body,
+                      focus: {
+                        studio: "system",
+                        kind: "topology",
+                        id: `finding:${finding.id}`,
+                        label: finding.title,
+                      },
+                    });
+                  }}
                 />
               </div>
             </Show>
           </Show>
         </div>
 
-        <Show when={!props.orchestratorOpen ? s.view.selectedNode() : undefined}>
+        <Show when={s.view.selectedNode()}>
           {(node) => (
             <NodeInspectorDrawer
               projectName={props.projectName}
               node={node()}
               onClose={() => s.setSelectedNodeId(null)}
-              onOpenAgents={props.onOpenAgents}
+              onOpenIDE={props.onOpenIDE}
               onOpenReleases={
                 canManageNav() ? () => s.openTabOrSettings("releases", "releases") : undefined
               }
               onOpenTicket={props.onOpenTicket}
-              onOpenStudioOrchestrator={(handoff) => s.openSystemChat(handoff)}
+              onEditInCoding={
+                props.canDevelop && props.onOpenCoding
+                  ? () => props.onOpenCoding?.(buildInspectNodePrompt(props.projectName, node()))
+                  : undefined
+              }
+              onDraftTicket={
+                props.onCreateTicketDraft
+                  ? () =>
+                      props.onCreateTicketDraft?.(buildNodeTicketDraft(props.projectName, node()))
+                  : undefined
+              }
             />
           )}
         </Show>

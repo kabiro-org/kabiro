@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { parseSystemContract } from "./system-contract";
 import { synthesizeSystemTopology } from "./system-topology";
 import {
   detectRepoDeliveryArtifacts,
+  parseActorTemplateContainers,
+  parseSystemJsonSafe,
   SYSTEM_COMPONENT_CATALOG,
   type SystemDeliveryArtifact,
   type SystemNodeHealth,
@@ -16,7 +21,6 @@ const topo = (o: Partial<TopoIn> = {}) =>
     hasMonitoringHook: false,
     repoPaths: [],
     repoFiles: [],
-    productionRuns: [],
     incidents: [],
     mcps: [],
     latestRelease: null,
@@ -24,204 +28,329 @@ const topo = (o: Partial<TopoIn> = {}) =>
   });
 
 const rf = (path: string, content: string) => ({ path, content });
-
 const nd = (s: ReturnType<typeof topo>, id: string) => s.nodes.find((n) => n.id === id);
 
-const mkRun = (
-  status: string,
-  feedbackScore: number | null,
-  i = 0,
-  agentSlug = "helper",
-  entityName = "helper",
-) => ({
-  id: `r-${i}`,
-  agentSlug,
-  entityName,
-  kind: "agent" as const,
-  status,
-  environment: "production",
-  promptVersion: "v1",
-  durationMs: 250,
-  feedbackScore,
-});
+test("real templates/starter-app/.kabiro/system.json parses, cites real files on disk, and synthesizes Starter topology", () => {
+  const starterRoot = resolve(import.meta.dir, "../../../templates/starter-app");
+  const systemJsonRaw = readFileSync(resolve(starterRoot, ".kabiro/system.json"), "utf8");
+  const contract = parseSystemContract(systemJsonRaw);
+  expect(contract.architecture).toBeDefined();
+  for (const comp of contract.architecture?.components ?? []) {
+    for (const rel of comp.paths) {
+      expect(existsSync(resolve(starterRoot, rel))).toBe(true);
+    }
+  }
 
-test("topology synthesis, OTLP health, delivery artifacts, and agent ownership", () => {
-  const ctx = JSON.stringify({
-    source: "opentelemetry",
-    traceId: "t-1",
-    service: "billing-api",
-    version: "1.4.2",
-    environment: "production",
-    route: "/api/charge",
-    durationMs: 910,
-    error: "503 Stripe timeout",
-  });
-  const agentsJson = JSON.stringify({
-    version: 1,
-    agents: [
-      {
-        id: "refund-agent",
-        name: "Refund Agent",
-        model: "openai/gpt-6.1-sol",
-        instructionsPath: "agents/refund-agent/instructions.md",
-      },
-    ],
-    workflows: [{ id: "refund-flow", name: "Refund Flow", path: "workflows/refund-flow.ts" }],
-  });
   const snap = topo({
-    projectName: "Billing",
-    hasMonitoringHook: true,
-    repoPaths:
-      "apps/web/package.json services/billing-api/main.ts .kabiro/actor-template.json .kabiro/agents.json agents/refund-agent/instructions.md workflows/refund-flow.ts terraform/main.tf .github/workflows/deploy.yml Dockerfile".split(
-        " ",
-      ),
+    projectName: "Kabiro Starter",
+    hasMonitoringHook: false,
+    repoPaths: [
+      ".kabiro/system.json",
+      ".kabiro/actor-template.json",
+      "src/server.ts",
+      "src/auth.ts",
+      "src/db/schema.ts",
+      "src/otel.ts",
+    ],
     repoFiles: [
-      rf(".kabiro/actor-template.json", JSON.stringify({ containers: [{ name: "postgres" }] })),
-      rf(".kabiro/agents.json", agentsJson),
+      rf(".kabiro/system.json", systemJsonRaw),
+      rf(
+        ".kabiro/actor-template.json",
+        JSON.stringify({
+          containers: [
+            {
+              name: "work",
+              image: "registry.test/work@sha256:aaa",
+              volumeMounts: [{ name: "source" }],
+            },
+            {
+              name: "postgres",
+              image: "registry.test/postgres@sha256:bbb",
+              volumeMounts: [{ name: "database" }],
+            },
+          ],
+        }),
+      ),
     ],
-    productionRuns: [
-      {
-        ...mkRun("ok", 0.92, 1, "refund-agent", "refund-agent"),
-        promptVersion: "v3",
-        durationMs: 420,
-      },
-    ],
-    incidents: [
-      {
-        id: "i1",
-        title: "billing-api: 503",
-        status: "queued",
-        context: ctx,
-        ticketId: null,
-        createdAt: "2026-12-06T09:00:00.000Z",
-      },
-    ],
-    mcps: [{ id: "mcp-1", name: "ERP", description: "Orders", connected: true }],
-    latestRelease: {
-      id: "rel-1",
-      version: "1.4.2",
-      commitSha: "abcdef1234567890",
-      publishedAt: "2026-12-06T08:00:00.000Z",
-      artifactCount: 2,
+    runtime: {
+      stagingState: "ready",
+      stagingRevision: "abcdef1234567890",
+      activeWorkspaces: 1,
+      apps: [
+        {
+          id: "web",
+          label: "Web app",
+          port: 4300,
+          healthPath: "/health",
+          command: "npm run dev",
+          primary: true,
+          stagingReady: true,
+        },
+      ],
     },
   });
-  expect([snap.mode, snap.environments]).toEqual(["observed", ["production"]]);
-  expect(snap.summary).toMatchObject({ openIncidents: 1, productionTraces: 1 });
-  expect(nd(snap, "service:billing-api")).toMatchObject({
-    health: "error",
-    version: "1.4.2",
-    metrics: { openIncidents: 1 },
-  });
-  expect(nd(snap, "agent:refund-agent")).toMatchObject({
+
+  expect(snap.mode).toBe("declared");
+  expect(snap.architecture?.summary).toContain("TanStack Solid Start");
+  expect(snap.nodes.map((n) => n.id)).toEqual([
+    "service:web",
+    "service:auth",
+    "datastore:postgres",
+    "pipeline:otel",
+  ]);
+  expect(nd(snap, "service:web")).toMatchObject({
+    kind: "app",
+    tier: "edge",
     health: "healthy",
-    version: "v3",
-    metrics: { runs: 1, avgScorePct: 92 },
+    source: "declared",
+    runtimeAppId: "web",
   });
-  expect([nd(snap, "datastore:postgres")?.health, Boolean(nd(snap, "release:1.4.2"))]).toEqual([
-    "unknown",
-    true,
-  ]);
-  expect(snap.edges.find((e) => e.to === "datastore:postgres")?.inferred).toBe(true);
-  expect(snap.deliveryArtifacts.map((a) => `${a.kind}:${a.tool}:${a.path}`)).toEqual([
-    "iac:Terraform / OpenTofu:terraform/",
-    "ci:GitHub Actions:.github/workflows/",
-    "container:Docker:Dockerfile",
-  ]);
-  expect(SYSTEM_COMPONENT_CATALOG.length).toBeGreaterThanOrEqual(6);
+  expect(snap.runtime.containers.map((c) => c.name)).toEqual(["work", "postgres"]);
+  expect(snap.findings.some((f) => f.id === "otel-hook-unconnected")).toBe(true);
+});
 
-  const hRepo = [
-    rf(
-      ".kabiro/agents.json",
-      JSON.stringify({ version: 1, agents: [{ id: "helper", name: "H" }] }),
-    ),
-  ];
-  const hCases: [ReturnType<typeof mkRun>[], SystemNodeHealth][] = [
-    [[mkRun("error", null, 0), mkRun("ok", null, 1)], "error"],
-    [[mkRun("ok", 0.3)], "error"],
-    [[mkRun("ok", 0.9)], "healthy"],
-  ];
-  for (const [productionRuns, want] of hCases)
-    expect(
-      nd(topo({ hasMonitoringHook: true, repoFiles: hRepo, productionRuns }), "agent:helper")
-        ?.health,
-    ).toBe(want);
+test("declared .kabiro/system.json architecture for an Astro site + Workspace live draft overlay", () => {
+  const astroSystemJson = JSON.stringify({
+    version: 1,
+    primaryApp: "web",
+    apps: [
+      {
+        id: "web",
+        label: "ADAC Website",
+        command: ["pnpm", "exec", "astro", "dev", "--host", "127.0.0.1", "--port", "4321"],
+        port: 4321,
+        healthPath: "/",
+      },
+    ],
+    architecture: {
+      summary: "Astro 5 editorial site with external CMS API and Cloudflare static delivery",
+      components: [
+        {
+          id: "web",
+          name: "ADAC Astro Web",
+          kind: "app",
+          tier: "edge",
+          role: "Astro 5 editorial pages and interactive islands",
+          tech: "Astro 5",
+          appId: "web",
+          paths: ["astro.config.mjs", "src/pages/index.astro"],
+        },
+        {
+          id: "cms",
+          name: "Editorial CMS",
+          kind: "external",
+          tier: "data",
+          role: "Headless CMS API queried at build time",
+          tech: "REST API",
+          paths: ["src/lib/cms.ts"],
+        },
+      ],
+      connections: [{ from: "web", to: "cms", label: "Fetches articles", protocol: "HTTPS" }],
+    },
+  });
 
-  const ts = "2026-12-06T12:00:00.000Z";
-  const live = topo({
+  const snap = topo({
+    projectName: "ADAC Astro",
+    repoPaths: [
+      ".kabiro/system.json",
+      "astro.config.mjs",
+      "src/pages/index.astro",
+      "wrangler.toml",
+    ],
+    repoFiles: [rf(".kabiro/system.json", astroSystemJson)],
+    workspaceOverlayPaths: [".kabiro/system.json"],
+  });
+
+  expect(snap.mode).toBe("declared");
+  expect(snap.nodes.map((n) => n.id)).toEqual(["service:web", "external:cms"]);
+  expect(nd(snap, "service:web")).toMatchObject({
+    label: "ADAC Astro Web",
+    tech: "Astro 5",
+    source: "workspace",
+    evidencePaths: ["astro.config.mjs", "src/pages/index.astro"],
+  });
+  expect(snap.nodes.some((n) => n.kind === "datastore")).toBe(false);
+  expect(snap.deliveryArtifacts).toEqual([
+    { kind: "hosting", tool: "Cloudflare", path: "wrangler.toml" },
+  ]);
+  expect(snap.edges).toContainEqual(
+    expect.objectContaining({
+      from: "service:web",
+      to: "external:cms",
+      label: "Fetches articles · HTTPS",
+    }),
+  );
+});
+
+test("OTLP services & edges merge onto declared .kabiro/system.json components without duplicating datastores", () => {
+  const sysJson = JSON.stringify({
+    version: 1,
+    primaryApp: "web",
+    apps: [
+      { id: "web", label: "Web", command: ["npm", "run", "dev"], port: 4300, healthPath: "/" },
+    ],
+    architecture: {
+      summary: "Web + PostgreSQL",
+      components: [
+        {
+          id: "web",
+          name: "Web App",
+          kind: "app",
+          tier: "edge",
+          role: "SSR app",
+          tech: "Solid Start",
+          appId: "web",
+          paths: ["src/server.ts"],
+        },
+        {
+          id: "primary-db",
+          name: "PostgreSQL",
+          kind: "datastore",
+          tier: "data",
+          role: "Primary database",
+          tech: "PostgreSQL 17",
+          paths: ["src/db/schema.ts"],
+        },
+      ],
+      connections: [{ from: "web", to: "primary-db", label: "Drizzle SQL" }],
+    },
+  });
+
+  const ts = "2026-12-19T12:00:00.000Z";
+  const snap = topo({
     hasMonitoringHook: true,
-    repoPaths: ["apps/web-api/index.ts", "packages/db/migrations/0001.sql"],
+    repoPaths: [".kabiro/system.json", "src/server.ts", "src/db/schema.ts"],
+    repoFiles: [rf(".kabiro/system.json", sysJson)],
     observedServices: [
       {
-        name: "web-api",
+        name: "web",
         version: "1.4.2",
         environment: "production",
-        runs: 42,
+        runs: 10,
+        errors: 1,
+        avgDurationMs: 20,
+        lastSeenAt: ts,
+      },
+      {
+        name: "web",
+        version: "1.4.2",
+        environment: "production",
+        runs: 10,
         errors: 0,
-        avgDurationMs: 18,
+        avgDurationMs: 10,
         lastSeenAt: ts,
       },
     ],
     observedEdges: [
       {
-        fromService: "web-api",
+        fromService: "web",
         toTarget: "postgres",
         targetKind: "datastore",
         kind: "uses",
         label: "postgresql",
-        count: 42,
+        count: 5,
         errors: 0,
         avgDurationMs: 4,
         lastSeenAt: ts,
       },
+      {
+        fromService: "web",
+        toTarget: "postgres",
+        targetKind: "datastore",
+        kind: "uses",
+        label: "postgresql",
+        count: 3,
+        errors: 1,
+        avgDurationMs: 12,
+        lastSeenAt: ts,
+      },
     ],
   });
-  expect(nd(live, "service:web-api")).toMatchObject({
-    health: "healthy",
-    version: "1.4.2",
-    metrics: { runs: 42 },
-  });
-  expect(live.observedServices).toHaveLength(1);
-  expect(nd(live, "datastore:postgres")?.health).toBe("healthy");
-  const dbe = live.edges.find((e) => e.from === "service:web-api" && e.to === "datastore:postgres");
-  expect([dbe?.inferred, dbe?.label]).toEqual([undefined, "postgresql · 4 ms"]);
 
-  const nestedManifest = JSON.stringify({
-    version: 1,
-    agents: [
-      {
-        id: "anna",
-        name: "Anna",
-        instructionsPath: "apps/assistant-api/agents/anna/instructions.md",
-      },
-    ],
-    workflows: [
-      {
-        id: "search-overview",
-        name: "Search Overview",
-        path: "apps/assistant-api/workflows/search-overview.ts",
-      },
-    ],
+  expect(nd(snap, "service:web")).toMatchObject({
+    health: "degraded",
+    version: "1.4.2",
+    metrics: { runs: 20, errors: 1 },
   });
-  const nPaths =
-    "apps/forms-admin/package.json apps/assistant-api/package.json .kabiro/agents.json apps/assistant-api/agents/anna/instructions.md apps/assistant-api/workflows/search-overview.ts";
-  const nEdge = topo({
-    repoPaths: nPaths.split(" "),
-    repoFiles: [rf(".kabiro/agents.json", nestedManifest)],
-  }).edges.find((e) => e.to === "agent:anna");
-  expect([nEdge?.from, nEdge?.inferred]).toEqual(["service:assistant-api", undefined]);
-  const rootManifest = JSON.stringify({
-    version: 1,
-    agents: [{ id: "anna", name: "Anna", instructionsPath: "agents/anna/instructions.md" }],
+  expect(snap.nodes.filter((n) => n.kind === "datastore")).toHaveLength(1);
+  expect(nd(snap, "datastore:primary-db")).toMatchObject({
+    health: "degraded",
+    metrics: { runs: 8, errors: 1 },
   });
-  const rEdge = topo({
-    repoPaths: [
-      "apps/forms-admin/package.json",
-      ".kabiro/agents.json",
-      "agents/anna/instructions.md",
+});
+
+test.each<[string, Record<string, unknown>]>([
+  [
+    "duplicate component IDs",
+    {
+      summary: "Dup",
+      components: [
+        { id: "web", name: "Web", kind: "app", tier: "edge", role: "A", paths: [] },
+        { id: "web", name: "Web 2", kind: "app", tier: "edge", role: "B", paths: [] },
+      ],
+      connections: [],
+    },
+  ],
+  [
+    "unknown appId reference",
+    {
+      summary: "Bad appId",
+      components: [
+        {
+          id: "web",
+          name: "Web",
+          kind: "app",
+          tier: "edge",
+          role: "A",
+          appId: "missing",
+          paths: [],
+        },
+      ],
+      connections: [],
+    },
+  ],
+  [
+    "self-referencing connection",
+    {
+      summary: "Self edge",
+      components: [{ id: "web", name: "Web", kind: "app", tier: "edge", role: "A", paths: [] }],
+      connections: [{ from: "web", to: "web", label: "loop" }],
+    },
+  ],
+  [
+    "unknown connection target",
+    {
+      summary: "Bad edge",
+      components: [{ id: "web", name: "Web", kind: "app", tier: "edge", role: "A", paths: [] }],
+      connections: [{ from: "web", to: "ghost", label: "calls" }],
+    },
+  ],
+  [
+    "path traversal in paths[]",
+    {
+      summary: "Traversal",
+      components: [
+        { id: "web", name: "Web", kind: "app", tier: "edge", role: "A", paths: ["../secret"] },
+      ],
+      connections: [],
+    },
+  ],
+])("parseSystemContract rejects invalid architecture (%s)", (_label, architecture) => {
+  const raw = JSON.stringify({
+    version: 1,
+    primaryApp: "web",
+    apps: [
+      { id: "web", label: "Web", command: ["npm", "run", "dev"], port: 4300, healthPath: "/" },
     ],
-    repoFiles: [rf(".kabiro/agents.json", rootManifest)],
-  }).edges.find((e) => e.to === "agent:anna");
-  expect([rEdge?.from, rEdge?.inferred]).toEqual(["service:forms-admin", true]);
+    architecture,
+  });
+  expect(() => parseSystemContract(raw)).toThrow();
+});
+
+test("runtime parsers tolerate malformed JSON safely and expose component catalog", () => {
+  expect(parseSystemJsonSafe("{bad")).toBeNull();
+  expect(parseActorTemplateContainers("{bad")).toEqual([]);
+  expect(SYSTEM_COMPONENT_CATALOG.length).toBeGreaterThanOrEqual(5);
 });
 
 test.each<[string, string[], SystemDeliveryArtifact[]]>([
@@ -248,6 +377,15 @@ test.each<[string, string[], SystemDeliveryArtifact[]]>([
       { kind: "iac", tool: "Kubernetes", path: "k8s/" },
       { kind: "ci", tool: "Forgejo Actions", path: ".forgejo/workflows/" },
       { kind: "container", tool: "Docker", path: "apps/api/Dockerfile" },
+    ],
+  ],
+  [
+    "Astro static hosting (Cloudflare + Kabiro Release)",
+    [".kabiro/release.json", "wrangler.toml", ".github/workflows/ci.yml"],
+    [
+      { kind: "release", tool: "Kabiro Release", path: ".kabiro/release.json" },
+      { kind: "hosting", tool: "Cloudflare", path: "wrangler.toml" },
+      { kind: "ci", tool: "GitHub Actions", path: ".github/workflows/" },
     ],
   ],
   [

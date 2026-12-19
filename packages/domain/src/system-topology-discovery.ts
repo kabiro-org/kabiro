@@ -1,9 +1,61 @@
-import { slugifyAgentName } from "./project-agents";
-import { parseStudioRepoFiles } from "./project-agents-repo";
 import { IGNORED_REPO_PATH } from "./schema-primitives";
+import {
+  parseSystemContract,
+  type SystemArchitecture,
+  type SystemContract,
+} from "./system-contract";
 
-export type SystemNodeKind = "service" | "agent" | "workflow" | "datastore" | "mcp" | "release";
+export const slugifyTopologyName = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64) || "service";
+
+export type SystemNodeKind =
+  "app" | "service" | "worker" | "datastore" | "external" | "pipeline" | "mcp" | "release";
+export type SystemNodeTier = "edge" | "compute" | "data" | "delivery";
 export type SystemNodeHealth = "healthy" | "degraded" | "error" | "unknown";
+
+export type SystemDeclaredApp = {
+  id: string;
+  label: string;
+  port: number;
+  healthPath: string;
+  command: string;
+  primary: boolean;
+  stagingReady: boolean;
+};
+
+export type SystemActorContainer = {
+  name: string;
+  image: string;
+  volumes: string[];
+};
+
+type SystemRuntimeEnvironmentSummary = {
+  name: "development" | "main-preview";
+  variableCount: number;
+  configured: boolean;
+};
+
+export type SystemRuntimeSummary = {
+  stagingState: "ready" | "starting" | "paused" | "stopped" | "failed" | "none";
+  stagingRevision: string | null;
+  activeWorkspaces: number;
+  apps: SystemDeclaredApp[];
+  containers: SystemActorContainer[];
+  environments: SystemRuntimeEnvironmentSummary[];
+};
+
+export type SystemTopologyFinding = {
+  id: string;
+  severity: "info" | "warning";
+  title: string;
+  detail: string;
+  evidencePaths: string[];
+  actionPrompt: string;
+};
 
 export type SystemTopologyIncidentRef = {
   id: string;
@@ -22,21 +74,22 @@ export type SystemTopologyIncidentRef = {
 export type SystemTopologyNode = {
   id: string;
   kind: SystemNodeKind;
+  tier: SystemNodeTier;
   label: string;
   subtitle?: string | undefined;
+  tech?: string | undefined;
   health: SystemNodeHealth;
-  source: "repo" | "workspace" | "otel" | "studio" | "release" | "mcp";
+  source: "declared" | "repo" | "workspace" | "otel" | "release" | "mcp";
   environment?: string | undefined;
   version?: string | undefined;
   repoPath?: string | undefined;
-  agentId?: string | undefined;
-  workflowId?: string | undefined;
+  evidencePaths: string[];
+  runtimeAppId?: string | undefined;
   metrics: {
     runs: number;
     errors: number;
     openIncidents: number;
     avgDurationMs: number | null;
-    avgScorePct: number | null;
   };
   recentIncidents: SystemTopologyIncidentRef[];
 };
@@ -59,7 +112,7 @@ export type SystemTopologyReleaseSummary = {
 };
 
 export type SystemDeliveryArtifact = {
-  kind: "iac" | "ci" | "container" | "compose";
+  kind: "iac" | "ci" | "container" | "compose" | "hosting" | "release";
   tool: string;
   path: string;
 };
@@ -79,15 +132,15 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "Web Service / API",
     description: "HTTP service or container with health checks & OTLP",
     promptHint:
-      "a stateless Web Service / HTTP API with health checks, Dockerfile, local .kabiro/actor-template.json wiring, and OTLP telemetry",
+      "a stateless Web Service / HTTP API with health checks, Dockerfile, local .kabiro/actor-template.json wiring, and .kabiro/system.json registration",
   },
   {
     id: "worker",
-    kind: "service",
-    label: "Background Worker / Function",
-    description: "Async job consumer or serverless function",
+    kind: "worker",
+    label: "Background Worker / Job",
+    description: "Async job consumer or scheduled task runner",
     promptHint:
-      "a background worker or async job consumer with OTLP trace propagation and graceful shutdown",
+      "a background worker or async job consumer with graceful shutdown and .kabiro/system.json registration",
   },
   {
     id: "postgres",
@@ -95,7 +148,7 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "PostgreSQL Database",
     description: "Relational database with migrations & DATABASE_URL wiring",
     promptHint:
-      "PostgreSQL persistence wired via DATABASE_URL with local .kabiro/actor-template.json support and production IaC module",
+      "PostgreSQL persistence wired via DATABASE_URL with local .kabiro/actor-template.json support, migrations, and .kabiro/system.json registration",
   },
   {
     id: "redis-queue",
@@ -103,7 +156,7 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "Redis / Queue",
     description: "In-memory cache or message queue",
     promptHint:
-      "a Redis / Valkey cache or queue wired cleanly via REDIS_URL into consuming services",
+      "a Redis / Valkey cache or queue wired cleanly via REDIS_URL into consuming services and registered in .kabiro/system.json",
   },
   {
     id: "object-storage",
@@ -111,15 +164,7 @@ export const SYSTEM_COMPONENT_CATALOG: readonly SystemComponentCatalogItem[] = [
     label: "Object Storage Bucket",
     description: "Private S3/GCS/R2 bucket with least-privilege access",
     promptHint:
-      "private object storage integration (S3 / GCS / R2) with encryption at rest and least-privilege IAM in GitOps IaC",
-  },
-  {
-    id: "mastra-agent",
-    kind: "agent",
-    label: "Mastra AI Agent",
-    description: "Autonomous agent with tools, guardrails & GenAI OTLP",
-    promptHint:
-      "a Mastra AI Agent service wired to OTLP for gen_ai.* traces and Agents Studio evaluation",
+      "private object storage integration (S3 / GCS / R2) with encryption at rest, least-privilege IAM, and .kabiro/system.json registration",
   },
 ];
 
@@ -147,7 +192,10 @@ export type ObservedOtelEdge = {
 
 export type SystemTopologySnapshot = {
   projectId: string;
-  mode: "observed";
+  mode: "declared" | "observed";
+  architecture: SystemArchitecture | null;
+  runtime: SystemRuntimeSummary;
+  findings: SystemTopologyFinding[];
   hasMonitoringHook: boolean;
   environments: string[];
   latestRelease: SystemTopologyReleaseSummary | null;
@@ -170,6 +218,8 @@ export type SystemTopologySnapshot = {
 export type SystemTopologyInput = {
   projectId: string;
   projectName: string;
+  actorTemplatePath?: string | undefined;
+  runtime?: Partial<SystemRuntimeSummary> | undefined;
   hasMonitoringHook: boolean;
   repoPaths: readonly string[];
   repoFiles: ReadonlyArray<{ path: string; content: string }>;
@@ -177,17 +227,6 @@ export type SystemTopologyInput = {
   releases?: readonly SystemTopologyReleaseSummary[] | undefined;
   observedServices?: readonly ObservedOtelService[] | undefined;
   observedEdges?: readonly ObservedOtelEdge[] | undefined;
-  productionRuns: ReadonlyArray<{
-    id: string;
-    agentSlug: string;
-    entityName: string;
-    kind: string;
-    status: string;
-    environment: string | null;
-    promptVersion: string | null;
-    durationMs: number;
-    feedbackScore: number | null;
-  }>;
   incidents: ReadonlyArray<{
     id: string;
     title: string;
@@ -206,6 +245,7 @@ const topDir = (path: string, fallback: string) =>
 const ARTIFACT_RULES: ReadonlyArray<
   readonly [RegExp, SystemDeliveryArtifact["kind"], string, ((p: string) => string)?]
 > = [
+  [/^\.kabiro\/release\.json$/i, "release", "Kabiro Release"],
   [/^\.github\/workflows\/[^/]+\.ya?ml$/i, "ci", "GitHub Actions", () => ".github/workflows/"],
   [/^\.gitlab-ci\.ya?ml$/i, "ci", "GitLab CI"],
   [
@@ -237,6 +277,11 @@ const ARTIFACT_RULES: ReadonlyArray<
   ],
   [/^(?:k8s|kubernetes)\//i, "iac", "Kubernetes", (p) => topDir(p, p)],
   [/^infra\//i, "iac", "Infrastructure", () => "infra/"],
+  [/(?:^|\/)wrangler\.(?:toml|jsonc?)$/i, "hosting", "Cloudflare"],
+  [/(?:^|\/)vercel\.json$/i, "hosting", "Vercel"],
+  [/(?:^|\/)netlify\.toml$/i, "hosting", "Netlify"],
+  [/(?:^|\/)fly\.toml$/i, "hosting", "Fly.io"],
+  [/(?:^|\/)render\.ya?ml$/i, "hosting", "Render"],
   [/(?:^|\/)(?:docker-)?compose\.ya?ml$/i, "compose", "Docker Compose"],
   [/(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|[^/]+\.Dockerfile)$/i, "container", "Docker"],
 ];
@@ -265,21 +310,89 @@ export function detectRepoDeliveryArtifacts(
   return [...seen.values()].slice(0, 16);
 }
 
-type TopologyNodeSpec = Omit<SystemTopologyNode, "metrics" | "recentIncidents" | "health"> &
-  Partial<Pick<SystemTopologyNode, "health" | "metrics" | "recentIncidents">>;
+export function parseActorTemplateContainers(raw: string | undefined): SystemActorContainer[] {
+  if (!raw?.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as {
+      containers?: Array<{
+        name?: unknown;
+        image?: unknown;
+        volumeMounts?: Array<{ name?: unknown; mountPath?: unknown }>;
+      }>;
+    };
+    if (!Array.isArray(parsed.containers)) return [];
+    return parsed.containers
+      .filter((c) => typeof c?.name === "string" && c.name.trim())
+      .slice(0, 12)
+      .map((c) => {
+        const image = typeof c.image === "string" ? (c.image.split("@")[0] ?? c.image) : "";
+        const volumes = Array.isArray(c.volumeMounts)
+          ? c.volumeMounts.map((v) => (typeof v?.name === "string" ? v.name : "")).filter(Boolean)
+          : [];
+        return { name: String(c.name).trim(), image, volumes };
+      });
+  } catch {
+    return [];
+  }
+}
+
+export function parseSystemJsonSafe(raw: string | undefined): SystemContract | null {
+  if (!raw?.trim()) return null;
+  try {
+    return parseSystemContract(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function declaredAppsFromContract(
+  contract: SystemContract | null,
+  readyChannels: ReadonlySet<string> = new Set(),
+): SystemDeclaredApp[] {
+  if (!contract) return [];
+  return contract.apps.map((app) => {
+    const primary = app.id === contract.primaryApp;
+    const channel = primary ? "app" : `app-${app.id}`;
+    return {
+      id: app.id,
+      label: app.label,
+      port: app.port,
+      healthPath: app.healthPath,
+      command: app.command.join(" "),
+      primary,
+      stagingReady: readyChannels.has(channel) || (primary && readyChannels.has("app-app")),
+    };
+  });
+}
+
+function defaultTierForKind(kind: SystemNodeKind): SystemNodeTier {
+  if (kind === "app") return "edge";
+  if (kind === "service" || kind === "worker") return "compute";
+  if (kind === "pipeline" || kind === "release") return "delivery";
+  return "data";
+}
+
+type TopologyNodeSpec = Omit<
+  SystemTopologyNode,
+  "metrics" | "recentIncidents" | "health" | "tier" | "evidencePaths"
+> &
+  Partial<
+    Pick<SystemTopologyNode, "health" | "metrics" | "recentIncidents" | "tier" | "evidencePaths">
+  >;
 export type TopologyGraphBuilder = ReturnType<typeof createTopologyGraphBuilder>;
 
 export function createTopologyGraphBuilder() {
   const nodes = new Map<string, SystemTopologyNode>();
   const edges = new Map<string, SystemTopologyEdge>();
   const envSet = new Set<string>();
-  const agentNodeBySlug = new Map<string, string>();
   const ensureNode = (spec: TopologyNodeSpec): SystemTopologyNode => {
     const existing = nodes.get(spec.id);
     if (existing) return existing;
     const node: SystemTopologyNode = {
+      tier: spec.tier ?? defaultTierForKind(spec.kind),
       health: "unknown",
-      metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null, avgScorePct: null },
+      evidencePaths: spec.evidencePaths ?? (spec.repoPath ? [spec.repoPath] : []),
+      metrics: { runs: 0, errors: 0, openIncidents: 0, avgDurationMs: null },
       recentIncidents: [],
       ...spec,
     };
@@ -307,90 +420,182 @@ export function createTopologyGraphBuilder() {
         ...(inferred ? { inferred: true } : {}),
       });
   };
-  return { nodes, edges, envSet, agentNodeBySlug, ensureNode, addEdge };
+  return { nodes, edges, envSet, ensureNode, addEdge };
+}
+
+const DECLARED_NODE_PREFIX: Record<SystemArchitecture["components"][number]["kind"], string> = {
+  app: "service",
+  service: "service",
+  worker: "service",
+  datastore: "datastore",
+  external: "external",
+  pipeline: "pipeline",
+};
+
+export function discoverDeclaredArchitecture(
+  builder: TopologyGraphBuilder,
+  architecture: SystemArchitecture,
+  appsById: ReadonlyMap<string, SystemDeclaredApp>,
+  isWorkspaceDraft: boolean,
+): void {
+  const idMap = new Map<string, string>();
+  for (const comp of architecture.components) {
+    const nodeId = `${DECLARED_NODE_PREFIX[comp.kind]}:${comp.id}`;
+    idMap.set(comp.id, nodeId);
+    const linkedApp = comp.appId ? appsById.get(comp.appId) : undefined;
+    builder.ensureNode({
+      id: nodeId,
+      kind: comp.kind,
+      tier: comp.tier,
+      label: comp.name,
+      subtitle: comp.role,
+      tech: comp.tech,
+      health: linkedApp?.stagingReady ? "healthy" : "unknown",
+      source: isWorkspaceDraft ? "workspace" : "declared",
+      repoPath: comp.paths[0] ?? ".kabiro/system.json",
+      evidencePaths: comp.paths.length > 0 ? [...comp.paths] : [".kabiro/system.json"],
+      runtimeAppId: comp.appId,
+    });
+  }
+  for (const conn of architecture.connections) {
+    const fromId = idMap.get(conn.from);
+    const toId = idMap.get(conn.to);
+    if (!fromId || !toId) continue;
+    const toKind = builder.nodes.get(toId)?.kind;
+    const edgeKind = toKind === "datastore" || toKind === "external" ? "uses" : "calls";
+    builder.addEdge(
+      fromId,
+      toId,
+      edgeKind,
+      [conn.label, conn.protocol].filter(Boolean).join(" · "),
+    );
+  }
+}
+
+function discoverFallbackRepoServices(
+  builder: TopologyGraphBuilder,
+  projectName: string,
+  clean: readonly string[],
+  detectedTech: string | undefined,
+  entryFallback: string | undefined,
+) {
+  const cleanSet = new Set(clean);
+  const services = new Map<string, { label: string; repoPath: string; evidencePath: string }>();
+  for (const path of clean) {
+    const m = /^(apps|services)\/([^/]+)\//.exec(path);
+    if (!m?.[1] || !m[2]) continue;
+    const key = slugifyTopologyName(m[2]);
+    if (!services.has(key)) {
+      const repoPath = `${m[1]}/${m[2]}`;
+      const pkgFile = `${repoPath}/package.json`;
+      services.set(key, {
+        label: m[2],
+        repoPath,
+        evidencePath: cleanSet.has(pkgFile) ? pkgFile : path,
+      });
+    }
+  }
+  if (!services.size && clean.length) {
+    const entryPath =
+      entryFallback ?? (clean.includes("package.json") ? "package.json" : (clean[0] ?? "."));
+    services.set(slugifyTopologyName(projectName), {
+      label: projectName,
+      repoPath: entryPath,
+      evidencePath: entryPath,
+    });
+  }
+  for (const [slug, svc] of services) {
+    builder.ensureNode({
+      id: `service:${slug}`,
+      kind: "service",
+      tier: "compute",
+      label: svc.label,
+      subtitle: svc.repoPath,
+      tech: detectedTech,
+      source: "repo",
+      repoPath: svc.repoPath,
+      evidencePaths: [svc.evidencePath],
+    });
+  }
+}
+
+function discoverRepoDatastores(
+  builder: TopologyGraphBuilder,
+  input: SystemTopologyInput,
+  clean: readonly string[],
+  containers: readonly SystemActorContainer[],
+) {
+  const tplPath = input.actorTemplatePath || ".kabiro/actor-template.json";
+  const tpl = input.repoFiles.find((f) => f.path === tplPath);
+  const repoPath = tpl ? tplPath : undefined;
+  const containerNames = containers.map((c) => `${c.name} ${c.image}`).join(" ");
+  const rules = [
+    [
+      "datastore:postgres",
+      "PostgreSQL",
+      "Relational database",
+      /postgres/i,
+      /postgres|drizzle|migrations/i,
+    ],
+    ["datastore:redis", "Redis / Cache", "In-memory store", /redis|valkey/i, /redis|valkey/i],
+  ] as const;
+  for (const [id, label, subtitle, tplRe, pathRe] of rules) {
+    const detected =
+      tplRe.test(containerNames) ||
+      Boolean(tpl?.content && tplRe.test(tpl.content)) ||
+      clean.some((p) => pathRe.test(p));
+    if (!detected) continue;
+    builder.ensureNode({
+      id,
+      kind: "datastore",
+      tier: "data",
+      label,
+      subtitle,
+      source: "repo",
+      repoPath,
+      evidencePaths: repoPath ? [repoPath] : [],
+    });
+  }
 }
 
 export function discoverRepoServicesAndDatastores(
   builder: TopologyGraphBuilder,
   input: SystemTopologyInput,
+  declaredApps: readonly SystemDeclaredApp[],
+  containers: readonly SystemActorContainer[],
+  isWorkspaceDraft: boolean,
 ): void {
   const clean = input.repoPaths.filter((p) => !IGNORED_REPO_PATH.test(p));
-  const services = new Map<string, { label: string; path: string }>();
-  for (const path of clean) {
-    const m = /^(apps|services)\/([^/]+)\//.exec(path);
-    if (m?.[1] && m[2]) {
-      const key = slugifyAgentName(m[2]);
-      if (!services.has(key)) services.set(key, { label: m[2], path: `${m[1]}/${m[2]}` });
-    }
-  }
-  if (!services.size && clean.length)
-    services.set(slugifyAgentName(input.projectName), {
-      label: input.projectName,
-      path: clean.includes("package.json") ? "package.json" : (clean[0] ?? "."),
-    });
-  for (const [slug, svc] of services)
-    builder.ensureNode({
-      id: `service:${slug}`,
-      kind: "service",
-      label: svc.label,
-      subtitle: svc.path,
-      source: "repo",
-      repoPath: svc.path,
-    });
-  const tpl = input.repoFiles.find((f) => f.path === ".kabiro/actor-template.json");
-  const repoPath = tpl ? ".kabiro/actor-template.json" : undefined;
-  for (const [id, label, subtitle, tplRe, pathRe] of [
-    [
-      "datastore:postgres",
-      "PostgreSQL",
-      "Project database",
-      /postgres/i,
-      /postgres|drizzle|migrations/i,
-    ],
-    ["datastore:redis", "Redis / Cache", "In-memory store", /redis|valkey/i, /redis|valkey/i],
-  ] as const)
-    if ((tpl?.content && tplRe.test(tpl.content)) || clean.some((p) => pathRe.test(p)))
-      builder.ensureNode({ id, kind: "datastore", label, subtitle, source: "repo", repoPath });
-}
+  const astroConfig = clean.find((p) => /^astro\.config\.[a-z]+$/i.test(p));
+  const viteConfig = clean.find((p) => /^vite\.config\.[a-z]+$/i.test(p));
+  const detectedTech = astroConfig ? "Astro" : viteConfig ? "Vite" : undefined;
 
-export function discoverStudioEntities(
-  builder: TopologyGraphBuilder,
-  input: SystemTopologyInput,
-): void {
-  const discovered = parseStudioRepoFiles(input.repoFiles);
-  for (const ra of discovered.repoAgents) {
-    const slug = slugifyAgentName(ra.slug || ra.id || ra.name);
-    if (builder.agentNodeBySlug.has(slug)) continue;
-    const nodeId = `agent:${slug}`;
-    builder.agentNodeBySlug.set(slug, nodeId);
-    builder.ensureNode({
-      id: nodeId,
-      kind: "agent",
-      label: ra.name,
-      subtitle: ra.description || ra.path,
-      source: "repo",
-      repoPath: ra.path,
-      agentId: slug,
-    });
-  }
-  for (const ra of discovered.repoAgents) {
-    const fromId = builder.agentNodeBySlug.get(slugifyAgentName(ra.slug || ra.id || ra.name));
-    if (!fromId) continue;
-    for (const sub of ra.subAgents) {
-      const toId = builder.agentNodeBySlug.get(slugifyAgentName(sub));
-      if (toId) builder.addEdge(fromId, toId, "calls", "sub-agent", false);
+  if (declaredApps.length > 0) {
+    for (const app of declaredApps) {
+      builder.ensureNode({
+        id: `service:${slugifyTopologyName(app.id)}`,
+        kind: "app",
+        tier: "edge",
+        label: app.label,
+        subtitle: `:${app.port} · ${app.healthPath}`,
+        tech: detectedTech,
+        health: app.stagingReady ? "healthy" : "unknown",
+        source: isWorkspaceDraft ? "workspace" : "repo",
+        repoPath: ".kabiro/system.json",
+        evidencePaths: [".kabiro/system.json", ...(astroConfig ? [astroConfig] : [])],
+        runtimeAppId: app.id,
+      });
     }
+  } else {
+    discoverFallbackRepoServices(
+      builder,
+      input.projectName,
+      clean,
+      detectedTech,
+      astroConfig ?? viteConfig,
+    );
   }
-  for (const wf of discovered.repoWorkflows)
-    builder.ensureNode({
-      id: `workflow:${slugifyAgentName(wf.id)}`,
-      kind: "workflow",
-      label: wf.name,
-      subtitle: wf.path,
-      source: "repo",
-      repoPath: wf.path,
-      workflowId: wf.id,
-    });
+  discoverRepoDatastores(builder, input, clean, containers);
 }
 
 export function discoverMcpNodes(builder: TopologyGraphBuilder, input: SystemTopologyInput): void {
@@ -398,9 +603,11 @@ export function discoverMcpNodes(builder: TopologyGraphBuilder, input: SystemTop
     builder.ensureNode({
       id: `mcp:${mcp.id}`,
       kind: "mcp",
+      tier: "data",
       label: mcp.name,
       subtitle: mcp.description || "MCP server",
       health: mcp.connected ? "healthy" : "degraded",
       source: "mcp",
+      evidencePaths: [],
     });
 }

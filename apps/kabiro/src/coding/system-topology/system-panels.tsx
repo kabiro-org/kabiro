@@ -35,7 +35,7 @@ function groupObservedByEnvironment(snapshot: SystemTopologySnapshot | null) {
   if (byEnv.size === 0) {
     for (const node of snapshot.nodes) {
       if (
-        (node.kind === "service" || node.kind === "agent") &&
+        (node.kind === "app" || node.kind === "service" || node.kind === "worker") &&
         (node.environment || node.version)
       ) {
         add(node.environment || "default", {

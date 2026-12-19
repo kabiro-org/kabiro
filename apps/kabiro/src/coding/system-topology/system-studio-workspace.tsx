@@ -23,13 +23,16 @@ export type SystemStudioWorkspaceProps = {
   projectID: string;
   projectName: string;
   projectSlug?: string | undefined;
-  initialTab?: SystemStudioTab | undefined;
+  canDevelop?: boolean | undefined;
+  initialTab?: SystemStudioTab | { tab: SystemStudioTab; nonce: number } | undefined;
   active?: boolean | undefined;
   orchestratorOpen?: boolean | undefined;
   onFocusForOrchestrator?: ((focus: StudioFocus | undefined) => void) | undefined;
   onOpenStudioOrchestrator?: ((input: StudioOrchestratorHandoff) => void) | undefined;
+  onOpenCoding?: ((prompt: string) => void) | undefined;
+  onCreateTicketDraft?: ((input: { title: string; body: string }) => void) | undefined;
+  onOpenIDE?: ((target?: { path: string; line?: number }) => void) | undefined;
   onOpenSettings?: ((category?: "monitoring" | "releases" | "environment") => void) | undefined;
-  onOpenAgents?: ((target?: { kind: "agent" | "workflow"; id: string }) => void) | undefined;
   onOpenTicket?: ((ticketID: string, projectID?: string) => void) | undefined;
   windowChrome?: StudioWindowChrome | undefined;
 };
@@ -45,9 +48,11 @@ const TABS: ReadonlyArray<{
 ];
 
 export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
-  const [activeTab, setActiveTab] = createSignal<SystemStudioTab>(
-    (prev = "topology") => props.initialTab ?? prev,
-  );
+  const [activeTab, setActiveTab] = createSignal<SystemStudioTab>((prev = "topology") => {
+    const incoming = props.initialTab;
+    if (!incoming) return prev;
+    return typeof incoming === "string" ? incoming : incoming.tab;
+  });
 
   const isActive = () => Boolean(props.projectID && props.active !== false);
 
@@ -69,7 +74,6 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
     });
 
   const refresh = () => studioQuery.reload();
-
   const topology = () => studioQuery.data() ?? null;
   const loading = () => studioQuery.loading() || (isActive() && studioQuery.data() === undefined);
 
@@ -149,6 +153,7 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             projectID={props.projectID}
             projectName={props.projectName}
             projectSlug={props.projectSlug}
+            canDevelop={props.canDevelop}
             headerNav={renderTabBar()}
             active={props.active !== false}
             sharedTopology={topology()}
@@ -156,10 +161,12 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
             orchestratorOpen={props.orchestratorOpen}
             onFocusForOrchestrator={props.onFocusForOrchestrator}
             onOpenStudioOrchestrator={props.onOpenStudioOrchestrator}
+            onOpenCoding={props.onOpenCoding}
+            onCreateTicketDraft={props.onCreateTicketDraft}
+            onOpenIDE={props.onOpenIDE}
             onRefresh={() => refresh()}
             onNavigateTab={setActiveTab}
             onOpenSettings={props.onOpenSettings}
-            onOpenAgents={props.onOpenAgents}
             onOpenTicket={(ticketID) => props.onOpenTicket?.(ticketID, props.projectID)}
             windowChrome={props.windowChrome}
           />

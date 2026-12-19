@@ -4,6 +4,7 @@ import type {
   SystemComponentCatalogItem,
   SystemDeliveryArtifact,
   SystemTopologyEdge,
+  SystemTopologyFinding,
   SystemTopologyNode,
   SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
@@ -23,6 +24,7 @@ function filterTopologyNodes(
       node.environment === env ||
       node.kind === "release" ||
       node.kind === "datastore" ||
+      node.kind === "external" ||
       node.kind === "mcp" ||
       node.source === "workspace",
   );
@@ -53,11 +55,11 @@ function buildNodeConnectionsMap(
     const targetLabel = labels.get(edge.to);
     if (!targetLabel) continue;
     const list = map.get(edge.from) ?? [];
-    const latency = edge.label?.includes("ms") ? edge.label.split("·").pop()?.trim() : undefined;
+    const detail = edge.label && edge.label !== "inferred" ? edge.label : undefined;
     list.push({
       targetId: edge.to,
       targetLabel,
-      ...(latency ? { detail: latency } : {}),
+      ...(detail ? { detail } : {}),
       ...(edge.inferred ? { inferred: true } : {}),
     });
     map.set(edge.from, list);
@@ -67,17 +69,9 @@ function buildNodeConnectionsMap(
 
 function nodeToStudioFocus(node: SystemTopologyNode): StudioFocus {
   const kind: StudioFocus["kind"] =
-    node.kind === "datastore"
-      ? "datastore"
-      : node.kind === "release"
-        ? "release"
-        : node.kind === "agent"
-          ? "agent"
-          : node.kind === "workflow"
-            ? "workflow"
-            : "service";
+    node.kind === "datastore" ? "datastore" : node.kind === "release" ? "release" : "service";
   const sub = [
-    node.version || "",
+    node.tech || node.version || "",
     node.metrics.openIncidents > 0
       ? `${node.metrics.openIncidents} err`
       : node.metrics.avgDurationMs !== null
@@ -102,88 +96,69 @@ function nodeToStudioFocus(node: SystemTopologyNode): StudioFocus {
   };
 }
 
-function buildAddComponentHandoff(entry: SystemComponentCatalogItem): StudioOrchestratorHandoff {
-  return {
-    focus: {
-      studio: "system",
-      kind: entry.kind === "datastore" ? "datastore" : "service",
-      id: `add:${entry.id}`,
-      label: entry.label,
-      subtitle: "System component",
-    },
-    message: `Add ${entry.promptHint} to this project. Inspect the repository, local \`.kabiro/actor-template.json\`, and any existing IaC/CI definitions first. Ask one concise question form only for real product or architecture choices, then wire env vars, OpenTelemetry OTLP, and local/GitOps config cleanly and verify with checks.`,
-    autoSend: true,
-  };
+function buildMapSystemPrompt(projectName: string, hasArchitecture: boolean): string {
+  return `${hasArchitecture ? "Audit and update" : "Inspect"} the ${projectName} repository and ${hasArchitecture ? "refresh" : "author"} the \`architecture\` section in \`.kabiro/system.json\` (\`summary\`, \`components[]\` with \`id\`, \`name\`, \`kind\`, \`tier\`, \`role\`, \`tech\`, optional \`appId\`, and verified \`paths[]\`, plus \`connections[]\`). Ground every component, external API/CMS, datastore, and file path in real files in the checkout, preserve existing \`apps\` declarations, and validate with the repository's checks.`;
 }
 
-export function buildWebPostgresStarterHandoff(): StudioOrchestratorHandoff {
-  return {
-    focus: {
-      studio: "system",
-      kind: "topology",
-      id: "starter:web-postgres",
-      label: "Web + PostgreSQL",
-      subtitle: "GitOps starter",
-    },
-    message:
-      "Inspect this repository and scaffold a clean Web Service + PostgreSQL setup: local Substrate `.kabiro/actor-template.json`, production Dockerfile, OpenTelemetry OTLP tracing (`OTEL_EXPORTER_OTLP_ENDPOINT`, `service.version`, `deployment.environment.name`), and GitOps IaC + CI deployment workflow using cloud-native OIDC and immutable image digests. Verify with checks.",
-    autoSend: true,
-  };
+function buildAddComponentPrompt(entry: SystemComponentCatalogItem): string {
+  return `Add ${entry.promptHint} to this repository. Inspect \`.kabiro/system.json\`, \`.kabiro/actor-template.json\`, and existing configuration first. Wire environment variables, local Substrate runtime support, and update \`architecture\` in \`.kabiro/system.json\` to reflect the new component and its connections, then verify with the repository's check commands.`;
 }
 
-export function buildGitOpsHandoff(
+function buildGitOpsPrompt(
   projectName: string,
   artifacts: readonly SystemDeliveryArtifact[],
-): StudioOrchestratorHandoff {
+  stackSummary?: string | undefined,
+): string {
+  const stackLine = stackSummary ? `Declared stack: ${stackSummary}. ` : "";
   const detected =
     artifacts.length > 0
-      ? `Detected repo artifacts: ${artifacts.map((a) => `${a.tool} (${a.path})`).join(", ")}.`
-      : "No production IaC or CI/CD workflows were detected in the repository yet.";
-  return {
-    focus: {
-      studio: "system",
-      kind: "topology",
-      id: "gitops:production-iac-ci",
-      label: `${projectName} · GitOps IaC & CI`,
-      subtitle: "Production handover",
-    },
-    message: `${detected} Author clean production IaC (Terraform/OpenTofu, Pulumi, or Helm) and CI/CD workflows (GitHub Actions, GitLab CI, or Forgejo Actions) for ${projectName} using cloud-native OIDC (zero static cloud keys), immutable release digests, and OpenTelemetry OTLP wired to Kabiro. Inspect the repo first, ask one concise choice form only for target cloud, IaC tool, and CI platform, then generate the files and verify with checks.`,
-    autoSend: true,
-  };
+      ? `Existing delivery artifacts: ${artifacts.map((a) => `${a.tool} (${a.path})`).join(", ")}.`
+      : "No production delivery or CI/CD workflows are configured in this repository yet.";
+  return `${stackLine}${detected} Author clean, idiomatic production packaging and CI/CD workflows for ${projectName} matching its actual stack (e.g. static/edge deployment for Astro/frontend sites, or immutable container/Helm/IaC + OIDC for server apps). Register any new delivery pipeline in \`.kabiro/system.json\`, keep credentials out of Git, and verify with checks.`;
 }
 
-export function buildInspectNodeHandoff(
-  projectName: string,
-  node: SystemTopologyNode,
-): StudioOrchestratorHandoff {
+export function buildInspectNodePrompt(projectName: string, node: SystemTopologyNode): string {
+  const files = node.evidencePaths.length
+    ? ` Verified files: ${node.evidencePaths.map((p) => `\`${p}\``).join(", ")}.`
+    : node.repoPath
+      ? ` Source: \`${node.repoPath}\`.`
+      : "";
   const details = [
-    node.kind,
-    node.repoPath ? `\`${node.repoPath}\`` : "",
+    node.tech || node.kind,
     node.version ? `v${node.version}` : "",
     node.environment ? `env: ${node.environment}` : "",
     node.metrics.openIncidents > 0 ? `${node.metrics.openIncidents} open incident(s)` : "",
   ]
     .filter(Boolean)
     .join(", ");
+  return `Inspect **${node.label}** (${details}) in ${projectName}.${files} Review its implementation, configuration, wiring, and `.concat(
+    "`.kabiro/system.json` declaration, summarize concretely, and ask what changes I want to make.",
+  );
+}
+
+export function buildNodeTicketDraft(
+  projectName: string,
+  node: SystemTopologyNode,
+): { title: string; body: string } {
+  const files = node.evidencePaths.length
+    ? `\n\nRelevant files:\n${node.evidencePaths.map((p) => `- \`${p}\``).join("\n")}`
+    : "";
   return {
-    focus: nodeToStudioFocus(node),
-    message: `Inspect **${node.label}** (${details}) in ${projectName}. Check its implementation, wiring, dependencies, and any health or configuration issues, summarize what you find concisely, and ask what changes I'd like to make.`,
-    autoSend: true,
+    title: `System update: ${node.label}`,
+    body: `Component: **${node.label}** (${node.tech || node.kind}) in ${projectName}${node.subtitle ? `\nRole: ${node.subtitle}` : ""}${files}\n\nDescribe the intended architecture or runtime change and acceptance criteria:\n- `,
   };
 }
 
-export function buildOtelInstrumentationHandoff(projectName: string): StudioOrchestratorHandoff {
+export function buildFindingTicketDraft(finding: SystemTopologyFinding): {
+  title: string;
+  body: string;
+} {
+  const files = finding.evidencePaths.length
+    ? `\n\nRelevant files:\n${finding.evidencePaths.map((p) => `- \`${p}\``).join("\n")}`
+    : "";
   return {
-    focus: {
-      studio: "system",
-      kind: "topology",
-      id: "otel:instrumentation",
-      label: "OpenTelemetry OTLP",
-      subtitle: projectName,
-    },
-    message:
-      "Wire standard OpenTelemetry OTLP tracing into our services using Kabiro's OTLP environment variables (`service.name`, `service.version`, `deployment.environment.name`) so live health, versions, and dependencies appear in System Studio.",
-    autoSend: true,
+    title: finding.title,
+    body: `${finding.detail}${files}\n\nProposed implementation:\n${finding.actionPrompt}`,
   };
 }
 
@@ -201,22 +176,27 @@ function createTopologyViewMemos(input: {
     return (input.snapshot()?.edges ?? []).filter((e) => allowed.has(e.from) && allowed.has(e.to));
   });
   const architecturalTiers = createMemo(() => {
-    const nodes = filteredNodes();
+    const nodes = filteredNodes().filter((n) => n.kind !== "release");
     return [
+      {
+        id: "edge",
+        label: t("desktop.systemTierEdge"),
+        nodes: nodes.filter((n) => n.tier === "edge"),
+      },
       {
         id: "compute",
         label: t("desktop.systemTierCompute"),
-        nodes: nodes.filter((n) => n.kind === "service"),
-      },
-      {
-        id: "agents",
-        label: t("desktop.systemTierAgents"),
-        nodes: nodes.filter((n) => n.kind === "agent" || n.kind === "workflow"),
+        nodes: nodes.filter((n) => n.tier === "compute"),
       },
       {
         id: "data",
         label: t("desktop.systemTierData"),
-        nodes: nodes.filter((n) => n.kind === "datastore" || n.kind === "mcp"),
+        nodes: nodes.filter((n) => n.tier === "data"),
+      },
+      {
+        id: "delivery",
+        label: t("desktop.systemTierDelivery"),
+        nodes: nodes.filter((n) => n.tier === "delivery"),
       },
     ].filter((tier) => tier.nodes.length > 0);
   });
@@ -230,11 +210,6 @@ function createTopologyViewMemos(input: {
       ? filteredNodes().find((n) => n.id === input.selectedNodeId())
       : undefined,
   );
-  const needsOtelWiring = createMemo(
-    () =>
-      (input.snapshot()?.summary.productionTraces ?? 0) === 0 &&
-      filteredNodes().some((n) => n.kind === "service"),
-  );
   return {
     filteredNodes,
     architecturalTiers,
@@ -242,7 +217,6 @@ function createTopologyViewMemos(input: {
     focusNodeId,
     connectedNodeIds,
     selectedNode,
-    needsOtelWiring,
   };
 }
 
@@ -264,6 +238,27 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
     props.onOpenStudioOrchestrator?.(handoff);
   }
 
+  function runCodingOrTicket(input: {
+    prompt: string;
+    ticketTitle: string;
+    ticketBody: string;
+    focus: StudioFocus;
+  }) {
+    if (props.canDevelop && props.onOpenCoding) {
+      props.onOpenCoding(input.prompt);
+      return;
+    }
+    if (props.onCreateTicketDraft) {
+      props.onCreateTicketDraft({ title: input.ticketTitle, body: input.ticketBody });
+      return;
+    }
+    openSystemChat({
+      focus: input.focus,
+      message: `Help scope a Ticket for: ${input.ticketTitle}\n\n${input.ticketBody}`,
+      autoSend: false,
+    });
+  }
+
   return {
     ...data,
     envFilter,
@@ -273,6 +268,7 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
     setHoveredNodeId,
     view,
     openSystemChat,
+    runCodingOrTicket,
     openTabOrSettings(tab: SystemStudioTab, fallbackCategory: "monitoring" | "releases") {
       if (props.onNavigateTab) props.onNavigateTab(tab);
       else props.onOpenSettings?.(fallbackCategory);
@@ -284,9 +280,58 @@ export function createSystemCanvasState(props: SystemCanvasWorkspaceProps) {
         props.onFocusForOrchestrator?.(nextId ? nodeToStudioFocus(node) : undefined);
       }
     },
+    handleMapArchitecture() {
+      const hasArchitecture = Boolean(snapshot()?.architecture);
+      const prompt = buildMapSystemPrompt(props.projectName, hasArchitecture);
+      runCodingOrTicket({
+        prompt,
+        ticketTitle: hasArchitecture
+          ? `Update .kabiro/system.json architecture for ${props.projectName}`
+          : `Map ${props.projectName} architecture in .kabiro/system.json`,
+        ticketBody: prompt,
+        focus: {
+          studio: "system",
+          kind: "topology",
+          id: "map:system-json",
+          label: `${props.projectName} · .kabiro/system.json`,
+        },
+      });
+    },
     handleAddComponent(entry: SystemComponentCatalogItem) {
       setSelectedNodeId(null);
-      openSystemChat(buildAddComponentHandoff(entry));
+      const prompt = buildAddComponentPrompt(entry);
+      runCodingOrTicket({
+        prompt,
+        ticketTitle: `Add ${entry.label}`,
+        ticketBody: `${entry.description}\n\n${prompt}`,
+        focus: {
+          studio: "system",
+          kind: entry.kind === "datastore" ? "datastore" : "service",
+          id: `add:${entry.id}`,
+          label: entry.label,
+          subtitle: "System component",
+        },
+      });
+    },
+    handleGitOps() {
+      const snap = snapshot();
+      const prompt = buildGitOpsPrompt(
+        props.projectName,
+        snap?.deliveryArtifacts ?? [],
+        snap?.architecture?.summary,
+      );
+      runCodingOrTicket({
+        prompt,
+        ticketTitle: `Set up CI/CD & delivery for ${props.projectName}`,
+        ticketBody: prompt,
+        focus: {
+          studio: "system",
+          kind: "topology",
+          id: "gitops:production-iac-ci",
+          label: `${props.projectName} · CI/CD & Delivery`,
+          subtitle: "GitOps handover",
+        },
+      });
     },
   };
 }
