@@ -22,11 +22,11 @@ import { markdownHTML } from "../../planning/editor/client";
 import { reviewTime } from "./panel-state";
 
 const TEXT_ACTION =
-  "review-text-action inline-flex items-center gap-1 min-h-[var(--control-height)] p-0 border-0 rounded-xs shadow-none bg-transparent text-river-deep [font:inherit] cursor-pointer text-start hover:not-disabled:bg-transparent hover:not-disabled:underline hover:not-disabled:underline-offset-[0.2em] pointer-coarse:min-w-11 pointer-coarse:min-h-11 pointer-coarse:px-2";
+  "review-text-action inline-flex items-center gap-1 min-h-[var(--control-height)] p-0 border-0 rounded-xs shadow-none bg-transparent text-ink-muted [font:inherit] cursor-pointer text-start transition-colors hover:not-disabled:bg-transparent hover:not-disabled:text-ink pointer-coarse:min-w-11 pointer-coarse:min-h-11 pointer-coarse:px-2";
 const COMPOSER_TEXTAREA =
   "block w-full min-h-8 max-h-[7.5rem] m-0 px-1.5 py-1 border-0 rounded-xs bg-transparent text-ink font-sans text-sm font-normal leading-[1.4] resize-none shadow-none focus:outline-none";
 const COMPOSER_SEND =
-  "review-composer-send flex-none min-h-[1.85rem] px-2.5 py-0 border-0 rounded-sm shadow-none bg-river-deep text-ink-inverse font-sans text-xs font-medium leading-none cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-default pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)]";
+  "review-composer-send flex-none min-h-[1.75rem] px-3 py-0 border-0 rounded-pill shadow-none bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] text-ink font-sans text-xs font-medium leading-none cursor-pointer whitespace-nowrap transition-colors hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_15%,transparent)] disabled:opacity-35 disabled:cursor-default pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)]";
 const MESSAGE_BODY =
   "review-message-body markdown-body whitespace-normal [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_.kabiro-mention]:text-river-deep [&_.kabiro-mention]:font-medium [&_.kabiro-mention]:whitespace-normal [&_.kabiro-attachment-preview]:block [&_.kabiro-attachment-preview]:w-fit [&_.kabiro-attachment-preview]:max-w-full [&_.kabiro-attachment-preview]:text-river-deep [&_.kabiro-attachment-preview]:no-underline [&_.kabiro-attachment-preview]:rounded-control [&_.kabiro-attachment-preview:focus-visible]:outline-2 [&_.kabiro-attachment-preview:focus-visible]:outline-focus [&_.kabiro-attachment-preview:focus-visible]:outline-offset-1 [&_.kabiro-attachment-image]:block [&_.kabiro-attachment-image]:max-w-full [&_.kabiro-attachment-image]:max-h-[32rem] [&_.kabiro-attachment-image]:w-auto [&_.kabiro-attachment-image]:h-auto [&_.kabiro-attachment-image]:object-contain [&_.kabiro-attachment-preview_.kabiro-attachment-image]:my-0 [&_.attachment-image-action]:inline-flex [&_.attachment-image-action]:items-center [&_.attachment-image-action]:min-h-[var(--control-height)] [&_.attachment-image-action]:text-river-deep [&_.attachment-image-action]:font-sans [&_.attachment-image-action]:text-sm [&_.attachment-image-action]:font-medium [&_.attachment-image-action]:leading-[var(--leading-label)] [&_.attachment-image-action]:underline [&_.attachment-image-action]:underline-offset-[0.16em] [&_.kabiro-attachment-file]:inline-block [&_.kabiro-attachment-file]:max-w-full [&_.kabiro-attachment-file]:overflow-hidden [&_.kabiro-attachment-file]:text-ellipsis [&_.kabiro-attachment-file]:whitespace-nowrap [&_.kabiro-attachment-file]:align-middle [&_.kabiro-attachment-file]:p-3 [&_.kabiro-attachment-file]:text-river-deep [&_.kabiro-attachment-file]:bg-input [&_.kabiro-attachment-file]:border [&_.kabiro-attachment-file]:border-line-default [&_.kabiro-attachment-file]:rounded-control [&_.kabiro-attachment-file]:no-underline [&_.kabiro-attachment-file:hover]:bg-accent-strong [&_.kabiro-attachment-file:hover]:underline";
 
@@ -140,7 +140,7 @@ export function ReviewComposer(props: {
       aria-label={t("workspace.reviewComposerCancelAria")}
       title={t("common.cancel")}
       disabled={disabled()}
-      onClick={props.onCancel}
+      onClick={() => props.onCancel()}
     >
       <Icon name="close" />
     </button>
@@ -148,13 +148,13 @@ export function ReviewComposer(props: {
 
   return (
     <form
-      class={`review-composer flex flex-col gap-1.5 px-2.5 py-2 border border-line-subtle rounded-md transition-[border-color,box-shadow] duration-[var(--duration-fast)] focus-within:border-line-accent ${
+      class={`review-composer flex flex-col gap-1.5 px-2.5 py-2 rounded-md transition-[border-color,background-color] duration-[var(--duration-fast)] ${
         props.inlineBar
-          ? "is-inline-bar mb-1 bg-card shadow-none"
-          : "is-popover bg-popover shadow-float"
+          ? "is-inline-bar mb-1 border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] shadow-none focus-within:border-line-default focus-within:bg-[color-mix(in_srgb,var(--material-card)_75%,transparent)]"
+          : "is-popover border border-line-subtle bg-popover shadow-float"
       }`}
       aria-label={t("workspace.reviewComposerAria")}
-      onSubmit={props.onSubmit}
+      onSubmit={(event) => props.onSubmit(event)}
       onKeyDown={(event) =>
         handleComposerKeyDown(event, {
           disabled: disabled(),
@@ -240,7 +240,7 @@ function ReviewAuthorByline(props: { author: string; createdAt: string; title?: 
   return (
     <>
       <span
-        class="review-avatar inline-flex items-center justify-center size-6 flex-none rounded-pill bg-accent text-river-deep text-[10.5px] font-semibold"
+        class="review-avatar inline-flex items-center justify-center size-6 flex-none rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] text-ink text-[10.5px] font-semibold"
         aria-hidden="true"
       >
         {authorInitials(props.author)}
@@ -335,10 +335,8 @@ export function FeedbackItem(props: {
         />
         <Show when={props.item.kind === "thread" && status()}>
           <span
-            class={`review-thread-state is-${props.item.state} ms-auto inline-flex items-center rounded-pill px-2 py-0.5 text-[11px] font-medium leading-[1.3] ${
-              props.item.state === "implemented"
-                ? "bg-accent text-river-deep"
-                : "bg-metadata text-ink-muted"
+            class={`review-thread-state is-${props.item.state} ms-auto inline-flex items-center rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 py-0.5 text-[11px] font-medium leading-[1.3] ${
+              props.item.state === "implemented" ? "text-ink" : "text-ink-muted"
             }`}
           >
             {status()}
@@ -351,7 +349,7 @@ export function FeedbackItem(props: {
             <Show when={props.canSeek}>
               <button
                 type="button"
-                class="review-text-action review-seek inline-flex items-center gap-1 min-h-6 px-1.5 py-0.5 border-0 rounded-xs bg-metadata font-mono text-[11px] font-medium text-river-deep cursor-pointer hover:bg-accent [&>svg]:size-2.5"
+                class="review-text-action review-seek inline-flex items-center gap-1 min-h-6 px-1.5 py-0.5 border-0 rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] font-mono text-[11px] font-medium text-ink cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] [&>svg]:size-2.5"
                 onClick={() => {
                   setContextOpen(false);
                   props.onSeek();

@@ -6,7 +6,7 @@ import { ChangeGuide } from "../../coding/review/change-guide";
 import { type ReviewActions, ReviewPanel } from "../../coding/review/panel";
 import { localizedDocumentBlocks, markdownHTML } from "../editor/client";
 import { DocumentEditor } from "../editor/markdown-editor";
-import { resolveTicketSaveError, isSparseInterviewMode } from "./ticket-section-state";
+import { isSparseInterviewMode, resolveTicketSaveError } from "./ticket-section-state";
 import { canShowReviewFeedback } from "./ticket-workspace-actions";
 import { formatRequirementMarkdown, type TicketDraftController } from "./ticket-workspace-draft";
 import {
@@ -154,6 +154,7 @@ export function TicketSaveErrorBanner(props: { draft: TicketDraftController }) {
 export function TicketReviewSection(props: {
   workspace: TicketWorkspaceProps;
   show?: boolean | undefined;
+  hasCodeTab?: boolean | undefined;
   stageVisible?: boolean | undefined;
   onThreadCount: (count: number) => void;
   onActions: (read: Accessor<ReviewActions | undefined> | undefined) => void;
@@ -177,10 +178,12 @@ export function TicketReviewSection(props: {
         tabindex="-1"
       >
         <h2 class="sr-only">{t("tickets.implReviewHeading")}</h2>
-        <ChangeGuide
-          delivery={props.workspace.delivery}
-          requirement={props.workspace.latestRequirement}
-        />
+        <Show when={!props.hasCodeTab}>
+          <ChangeGuide
+            delivery={props.workspace.delivery}
+            requirement={props.workspace.latestRequirement}
+          />
+        </Show>
         <ReviewPanel
           projectID={props.workspace.projectID}
           feedbackID={props.workspace.feedbackID}
@@ -210,13 +213,13 @@ function TicketInterviewPreview(props: {
 }) {
   return (
     <section
-      class="ticket-interview-preview mt-1 grid gap-4 rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_56%,transparent)] p-4"
+      class="ticket-interview-preview mt-1 grid gap-5 border-t border-line-subtle pt-4"
       aria-label={t("tickets.interviewPreviewAria")}
     >
       <header class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-ink">
+        <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-ink-muted">
           <span
-            class="size-2 flex-none rounded-full bg-river-deep [box-shadow:0_0_0_2px_var(--color-river-soft)] animate-[activity-pulse_1.8s_ease-in-out_infinite] motion-reduce:animate-none"
+            class="size-1.5 flex-none rounded-full bg-ink animate-[activity-pulse_1.8s_ease-in-out_infinite] motion-reduce:animate-none"
             aria-hidden="true"
           />
           <span class={props.working ? "text-shimmer" : undefined}>
@@ -232,8 +235,8 @@ function TicketInterviewPreview(props: {
         <Show when={props.canEdit}>
           <button
             type="button"
-            class="cursor-pointer border-0 bg-transparent p-0 font-sans text-xs font-medium text-ink-muted transition-colors hover:text-ink"
-            onClick={props.onEditManually}
+            class="cursor-pointer border-0 bg-transparent p-0 font-sans text-xs font-medium text-ink-faint transition-colors hover:text-ink"
+            onClick={() => props.onEditManually()}
           >
             {t("tickets.interviewEditManually")}
           </button>
@@ -241,14 +244,14 @@ function TicketInterviewPreview(props: {
       </header>
 
       <Show when={props.decisions.length > 0}>
-        <div class="grid gap-2 border-t border-line-subtle/80 pt-3">
-          <span class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-faint">
+        <div class="grid gap-2">
+          <span class="font-mono text-[10.5px] font-medium uppercase tracking-[0.05em] text-ink-faint">
             {t("tickets.interviewDecisionsHeading", { count: props.decisions.length })}
           </span>
-          <ol class="m-0 grid list-none divide-y divide-line-subtle/70 p-0">
+          <ol class="m-0 grid list-none divide-y divide-line-subtle/65 p-0">
             <For each={props.decisions} keyed={(item) => item.id}>
               {(item) => (
-                <li class="grid gap-0.5 py-2 first:pt-0 last:pb-0 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none">
+                <li class="grid gap-0.5 py-2.5 first:pt-0 last:pb-0 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none">
                   <span class="text-xs leading-[1.4] text-ink-muted [overflow-wrap:anywhere]">
                     {item().question}
                   </span>
@@ -262,7 +265,7 @@ function TicketInterviewPreview(props: {
         </div>
       </Show>
 
-      <div class="grid gap-3 border-t border-line-subtle/80 pt-3" aria-hidden="true">
+      <div class="grid gap-3.5 border-t border-line-subtle/70 pt-4" aria-hidden="true">
         <For
           each={[
             { label: t("tickets.interviewOutlineSummary"), widths: ["w-4/5", "w-3/5"] },
@@ -276,7 +279,11 @@ function TicketInterviewPreview(props: {
                 {section.label}
               </span>
               <For each={section.widths}>
-                {(width) => <span class={`block h-2 rounded-pill bg-line-subtle/55 ${width}`} />}
+                {(width) => (
+                  <span
+                    class={`block h-1.5 rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] ${width}`}
+                  />
+                )}
               </For>
             </div>
           )}

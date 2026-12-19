@@ -81,7 +81,7 @@ const MenuBtn = (props: {
       class={`${props.danger ? dangerItemClass : menuItemClass}${props.class ? ` ${props.class}` : ""}`}
       aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
       disabled={props.disabled}
-      onClick={props.onClick}
+      onClick={() => props.onClick()}
     >
       <Icon name={props.icon} />
       <span>{props.label}</span>

@@ -233,7 +233,7 @@ export function PreviewReview(props: {
           <button
             type="button"
             class="quiet-button bg-popover rounded-sm shadow-float"
-            onClick={props.onOpenTicket}
+            onClick={() => props.onOpenTicket?.()}
           >
             <Icon name="ticket" />
             {t("workspace.previewFeedbackInTicket")}

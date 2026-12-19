@@ -6,7 +6,7 @@ import {
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import type { project, StagingPromotionRecord } from "#db/schema";
+import type { StagingPromotionRecord } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
 import { ForgeAmbiguousWriteError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
@@ -81,23 +81,15 @@ export async function ensurePullRequest(
 }
 
 async function ensurePromotionIn(tx: DbExecutor, change: DeliveryState, merge: MergeMetaRow) {
-  const [proj] = await tx.execute<{ stagingPreview: typeof project.$inferSelect.stagingPreview }>(
-    query`SELECT staging_preview AS "stagingPreview" FROM kabiro.project WHERE id=${change.projectID}`,
+  const [proj] = await tx.execute<{ stagingAttemptId: string | null }>(
+    query`SELECT staging_attempt_id AS "stagingAttemptId" FROM kabiro.project WHERE id=${change.projectID}`,
   );
   if (!proj) return;
-  let preview = proj.stagingPreview;
-  if (!preview) {
-    preview = { state: "pending", revision: merge.commitSha, runtimeAttemptId: null };
-    const [set] = await tx.execute<{ id: string }>(query`
-      UPDATE kabiro.project SET staging_preview=${JSON.stringify(preview)}::text::jsonb, updated_at=now()
-      WHERE id=${change.projectID} AND staging_preview IS NULL RETURNING id`);
-    if (set) await notifyInvalidation(tx, { projectId: change.projectID, scope: "lifecycle" });
-  }
   const record = buildPromotionRecord({
     id: crypto.randomUUID(),
     ordinal: 1,
     commitSha: merge.commitSha,
-    previousRuntimeAttemptId: preview.runtimeAttemptId ?? null,
+    previousRuntimeAttemptId: proj.stagingAttemptId ?? null,
     createdBy: change.userID,
   });
   await notifyIf(
@@ -314,13 +306,8 @@ export function createDeliveryPromotion(
             state='delivered', cancel_requested_at=now(), failure=NULL, version=version+1
         WHERE id=${change.id} AND state='delivering' AND staging_promotion->>'id'=${cur.id} RETURNING id`);
       if (!delivered) return false;
-      const previewJson = JSON.stringify({
-        state: "attached",
-        revision: cur.commitSha,
-        runtimeAttemptId: cur.replacementRuntimeAttemptId,
-      });
       await tx.execute(
-        query`UPDATE kabiro.project SET staging_preview=${previewJson}::text::jsonb, updated_at=now() WHERE id=${change.projectID}`,
+        query`UPDATE kabiro.project SET staging_attempt_id=${cur.replacementRuntimeAttemptId}, updated_at=now() WHERE id=${change.projectID}`,
       );
       await tx.execute(
         query`UPDATE kabiro.ticket SET state='done', version=version+1, updated_at=now() WHERE id=${change.ticketID}`,

@@ -166,7 +166,7 @@ async function retryPromotionIn(
     replacementState: string | null;
   }>(expression`
     SELECT c.state, c.meta, c.staging_promotion AS "stagingPromotion",
-      (p.staging_preview->>'runtimeAttemptId')::uuid AS "stagingAttemptID", rep.state AS "replacementState"
+      p.staging_attempt_id AS "stagingAttemptID", rep.state AS "replacementState"
     FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id
     JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL
     LEFT JOIN kabiro.runtime_attempt rep ON rep.id=(c.staging_promotion->>'replacementRuntimeAttemptId')::uuid

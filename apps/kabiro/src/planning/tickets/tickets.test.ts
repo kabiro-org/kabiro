@@ -544,4 +544,30 @@ test("suppresses premature disabled Build action and incomplete banner while act
     expect(actions.headerActions().some((a) => a.id === "implement")).toBe(false);
     dispose();
   });
+
+  createRoot((dispose) => {
+    const actions = createTicketWorkspaceActions({
+      props: makeWs({
+        change: ch({ implementationState: "committed", headSha: SHA }),
+        delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 1 },
+      }),
+      proposal: undef,
+      currentDocument: undef,
+      hasChanges: falsy,
+      saving: falsy,
+      technical: undef,
+      technicalDirty: falsy,
+      openReviewThreads: () => 1,
+      reviewActions: () => ({
+        revision: { count: 1, disabled: false, sending: false, request: noop },
+        reload: noop,
+      }),
+      onConfirmProposal: async () => {},
+    });
+    expect(actions.chromeUtilityActions().map((a) => a.id)).toEqual(["ide"]);
+    expect(actions.documentActions().some((a) => a.id === "revision" || a.id === "ide")).toBe(
+      false,
+    );
+    dispose();
+  });
 });

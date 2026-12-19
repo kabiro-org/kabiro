@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
 import type { createForgejoClient } from "#forge/forge";
-import { deliveryViewSchema } from "./contracts";
+import { deliveryViewSchema, type VerificationJobView } from "./contracts";
 import { createDeliveryController } from "./controller";
+import { extractVerificationJobs } from "./state";
 
 test("Delivery shutdown joins admitted observation, refuses new work, and validates PR numbers", async () => {
   const [entered, finish] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
@@ -50,4 +51,81 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
     ).toBeUndefined();
   for (const bad of ["", " ", "not-a-number", "1.5", "-1", "9007199254740993", 1.5, -1])
     expect(deliveryViewSchema.safeParse({ pullRequestNumber: bad }).success).toBe(false);
+});
+
+test.each<{
+  name: string;
+  meta: Record<string, unknown> | null;
+  expected: VerificationJobView[] | undefined;
+}>([
+  {
+    name: "empty metadata returns undefined",
+    meta: null,
+    expected: undefined,
+  },
+  {
+    name: "merges observations with diagnosis failure excerpts",
+    meta: {
+      observations: {
+        jobs: [
+          {
+            id: 10,
+            name: "unit-tests",
+            status: "failure",
+            steps: [
+              { number: 1, name: "Checkout", status: "success" },
+              { number: 2, name: "bun test", status: "failure" },
+            ],
+          },
+          { id: 11, name: "lint", status: "success", steps: [] },
+        ],
+      },
+      diagnosis: {
+        kind: "check-failed",
+        jobs: [
+          {
+            id: 10,
+            name: "unit-tests",
+            stepName: "bun test",
+            output: "Expected 1 to be 2",
+          },
+        ],
+      },
+    },
+    expected: [
+      {
+        id: 10,
+        name: "unit-tests",
+        status: "failure",
+        steps: [
+          { number: 1, name: "Checkout", status: "success" },
+          { number: 2, name: "bun test", status: "failure" },
+        ],
+        failedStepName: "bun test",
+        failureOutput: "Expected 1 to be 2",
+      },
+      { id: 11, name: "lint", status: "success", steps: [] },
+    ],
+  },
+  {
+    name: "falls back to diagnosis-only jobs when observations are absent",
+    meta: {
+      diagnosis: {
+        kind: "check-failed",
+        jobs: [{ id: 7, name: "typecheck", stepName: "tsc", output: "TS2322" }],
+      },
+    },
+    expected: [
+      {
+        id: 7,
+        name: "typecheck",
+        status: "failure",
+        steps: [{ number: 1, name: "tsc", status: "failure" }],
+        failedStepName: "tsc",
+        failureOutput: "TS2322",
+      },
+    ],
+  },
+])("extractVerificationJobs: $name", ({ meta, expected }) => {
+  expect(extractVerificationJobs(meta)).toEqual(expected);
 });

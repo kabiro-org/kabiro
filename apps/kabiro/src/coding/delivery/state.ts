@@ -7,7 +7,7 @@ import { submittedCandidate } from "../../agents/agent/api";
 import { projectAccessIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/contracts";
-import type { DeliveryView } from "./contracts";
+import type { DeliveryView, VerificationJobView } from "./contracts";
 import type { createChangeIntegration } from "./integration";
 
 export type Database = ReturnType<typeof createDatabase>;
@@ -304,11 +304,110 @@ export const listReconcilableChanges = (db: DbExecutor) =>
           AND ((c.staging_promotion->>'completedAt') IS NULL OR (c.staging_promotion->>'lastError') IS NOT NULL))))
     ORDER BY c.created_at ASC, c.id ASC`);
 
+type DiagnosisJobMeta = {
+  id?: number;
+  name?: string;
+  stepName?: string;
+  output?: string;
+};
+
 type DiagnosisMeta = {
   kind?: DeliveryView["verificationFailureKind"];
   runtimeAttemptId?: string;
-  jobs?: unknown[];
+  jobs?: DiagnosisJobMeta[];
 } | null;
+
+type ObservationsMeta = {
+  jobs?: Array<{
+    id?: number;
+    name?: string;
+    status?: string;
+    steps?: Array<{ number?: number; name?: string; status?: string }>;
+  }>;
+} | null;
+
+const VALID_CHECK_STATUS = new Set<VerificationJobView["status"]>([
+  "success",
+  "failure",
+  "cancelled",
+  "skipped",
+  "pending",
+  "unknown",
+]);
+
+function normalizeCheckStatus(value: unknown): VerificationJobView["status"] {
+  return typeof value === "string" && VALID_CHECK_STATUS.has(value as VerificationJobView["status"])
+    ? (value as VerificationJobView["status"])
+    : "unknown";
+}
+
+type ObservedJobMeta = NonNullable<NonNullable<ObservationsMeta>["jobs"]>[number];
+
+function mapObservedJob(
+  raw: ObservedJobMeta,
+  diagMatch: DiagnosisJobMeta | undefined,
+): VerificationJobView | null {
+  if (typeof raw.id !== "number" || raw.id <= 0 || typeof raw.name !== "string" || !raw.name)
+    return null;
+  const steps = (raw.steps ?? [])
+    .filter((s): s is { number?: number; name: string; status?: string } => Boolean(s.name))
+    .map((s, idx) => ({
+      number: typeof s.number === "number" && s.number >= 0 ? s.number : idx + 1,
+      name: s.name,
+      status: normalizeCheckStatus(s.status),
+    }));
+  return {
+    id: raw.id,
+    name: raw.name,
+    status: normalizeCheckStatus(raw.status),
+    steps,
+    ...(diagMatch?.stepName ? { failedStepName: diagMatch.stepName } : {}),
+    ...(diagMatch?.output ? { failureOutput: diagMatch.output } : {}),
+  };
+}
+
+function mapDiagnosedJob(raw: DiagnosisJobMeta): VerificationJobView | null {
+  if (typeof raw.id !== "number" || raw.id <= 0 || typeof raw.name !== "string" || !raw.name)
+    return null;
+  return {
+    id: raw.id,
+    name: raw.name,
+    status: "failure",
+    steps: raw.stepName ? [{ number: 1, name: raw.stepName, status: "failure" }] : [],
+    ...(raw.stepName ? { failedStepName: raw.stepName } : {}),
+    ...(raw.output ? { failureOutput: raw.output } : {}),
+  };
+}
+
+export function extractVerificationJobs(
+  verificationMeta: Record<string, unknown> | null | undefined,
+): VerificationJobView[] | undefined {
+  if (!verificationMeta) return undefined;
+  const obs = (verificationMeta["observations"] ?? null) as ObservationsMeta;
+  const diag = (verificationMeta["diagnosis"] ?? null) as DiagnosisMeta;
+  const diagById = new Map<number, DiagnosisJobMeta>();
+  const diagByName = new Map<string, DiagnosisJobMeta>();
+  for (const job of diag?.jobs ?? []) {
+    if (typeof job.id === "number" && job.id > 0) diagById.set(job.id, job);
+    if (typeof job.name === "string" && job.name) diagByName.set(job.name, job);
+  }
+
+  const observed = (obs?.jobs ?? [])
+    .map((raw) =>
+      mapObservedJob(
+        raw,
+        (raw.id ? diagById.get(raw.id) : undefined) ??
+          (raw.name ? diagByName.get(raw.name) : undefined),
+      ),
+    )
+    .filter((job): job is VerificationJobView => job !== null);
+
+  if (observed.length > 0) return observed;
+  const diagnosed = (diag?.jobs ?? [])
+    .map(mapDiagnosedJob)
+    .filter((job): job is VerificationJobView => job !== null);
+  return diagnosed.length > 0 ? diagnosed : undefined;
+}
 
 type DeliveryViewRow = StrMap<
   | "sessionState"
@@ -333,7 +432,8 @@ type DeliveryViewRow = StrMap<
   | "reviewTurnState"
   | "reviewTurnOutcomeSummary"
   | "replacementRuntimeState"
-  | "replacementFailure",
+  | "replacementFailure"
+  | "vrComputeWaitReason",
   string | null
 > &
   StrMap<"projectId" | "changeState"> &
@@ -345,7 +445,7 @@ type DeliveryViewRow = StrMap<
     | "approvedAt",
     Date | string | null
   > &
-  StrMap<"changeMeta" | "verificationMeta" | "vrMeta", Record<string, unknown> | null> & {
+  StrMap<"changeMeta" | "verificationMeta", Record<string, unknown> | null> & {
     submitted: boolean;
     latestTurnInput: { kind?: string } | null;
     reviewResult: {
@@ -396,7 +496,7 @@ function deriveCheckFlags(r: DeliveryViewRow, diag: DiagnosisMeta) {
       committed &&
       r.ticketState !== "cancelled" &&
       Boolean(r.verificationCreatedBy) &&
-      r.vrMeta?.["computeWaitReason"] === "compute-capacity" &&
+      r.vrComputeWaitReason === "compute-capacity" &&
       r.vrVerificationId === r.verificationId &&
       vrs === "starting" &&
       !r.vrFailure &&
@@ -429,7 +529,7 @@ export async function getDeliveryView(
       v.action_run_url AS "actionRunUrl", v.completed_at AS "verificationCompletedAt",
       v.created_by AS "verificationCreatedBy", v.meta AS "verificationMeta",
       vr.id AS "vrId", vr.verification_id AS "vrVerificationId", vr.state AS "vrState",
-      vr.failure AS "vrFailure", vr.ready_at AS "vrReadyAt", vr.meta AS "vrMeta",
+      vr.failure AS "vrFailure", vr.ready_at AS "vrReadyAt", vr.compute_wait_reason AS "vrComputeWaitReason",
       r.id AS "reviewId", r.state AS "reviewState", r.turn_id AS "reviewTurnId", r.result AS "reviewResult",
       rt.state AS "reviewTurnState", rt.outcome_summary AS "reviewTurnOutcomeSummary",
       (SELECT count(*)::int FROM kabiro.review_feedback WHERE change_id=change.id AND kind='thread' AND state<>'resolved') AS "openReviewThreads",
@@ -501,6 +601,7 @@ export async function getDeliveryView(
       : r.verificationState === "failed"
         ? opt(diag?.kind)
         : undefined,
+    verificationJobs: extractVerificationJobs(r.verificationMeta),
     correctionState:
       r.latestTurnInput?.kind === "change-repair" ? opt(r.latestTurnState) : undefined,
     actionRunUrl: opt(r.actionRunUrl),

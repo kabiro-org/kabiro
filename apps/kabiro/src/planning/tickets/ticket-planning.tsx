@@ -397,7 +397,7 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
                 type="button"
                 class="workspace-action"
                 disabled={props.busy || confirmingCurrent()}
-                onClick={props.onPlan}
+                onClick={() => props.onPlan?.()}
               >
                 {stale() ? t("tickets.designUpdate") : t("tickets.designReplan")}
               </button>
@@ -437,7 +437,7 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
                     class="workspace-action"
                     data-primary="true"
                     disabled={props.busy || confirmingCurrent()}
-                    onClick={props.onPlan}
+                    onClick={() => props.onPlan?.()}
                   >
                     {t("tickets.designUpdate")}
                   </button>

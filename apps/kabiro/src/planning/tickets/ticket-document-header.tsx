@@ -1,48 +1,71 @@
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import { Feedback, SaveFeedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
-import { localizeTicketActionLabel, TicketActionBar } from "../../app/ui/ticket-action-bar";
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
-import { type ReviewActions, ReviewThreadStatus } from "../../coding/review/panel";
-import { sourceReviewURL } from "../../shared/source-review";
-import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
-import { formatLocalizedBoardStatus } from "./ticket-board-cards";
-import { TicketBuildStatusCard, TicketRecoveryAlert } from "./ticket-build-status";
-import { TicketSecondaryActions } from "./ticket-secondary-menu";
-import { effectiveOpenReviewThreads, resolveTicketStatusView } from "./ticket-section-state";
+import { localizeTicketActionLabel, type TicketHeaderAction } from "../../app/ui/ticket-action-bar";
+import { useAttachmentPending } from "../../app/ui/workspace-actions";
+import type { ReviewActions } from "../../coding/review/panel";
+import { DocumentTitle } from "../editor/markdown-editor";
+import { TicketRecoveryAlert } from "./ticket-build-status";
+import { effectiveOpenReviewThreads, type TicketStatusView } from "./ticket-section-state";
 import type { TicketWorkspaceActionsController } from "./ticket-workspace-actions";
-import { resolveTicketWorkflowSteps, type TicketDraftController } from "./ticket-workspace-draft";
+import type { TicketDraftController } from "./ticket-workspace-draft";
 import type { RequirementRevisionView, TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const PROGRESS_BANNER_CLASS =
-  "ticket-progress mt-3 mb-0 min-w-0 rounded-e-sm border-0 border-s-2 border-s-river bg-metadata px-3 py-2 text-sm leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere] data-[actionable=true]:border-s-river-deep data-[actionable=true]:text-ink";
-const META_ACCENT_PILL_CLASS =
-  "ticket-meta-accent inline-flex min-h-[28px] items-center whitespace-nowrap rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep";
+  "ticket-progress mt-2.5 mb-0 min-w-0 border-0 border-s border-s-line-strong ps-3 py-1 text-xs leading-[var(--leading-body)] text-ink-muted [overflow-wrap:anywhere] data-[actionable=true]:border-s-ink data-[actionable=true]:text-ink";
+const META_PILL_CLASS =
+  "ticket-meta-accent inline-flex items-center whitespace-nowrap rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 py-0.5 text-[11px] font-medium leading-[1.35] text-ink-muted";
 const RELATED_LINK_CLASS =
   "ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:bg-transparent hover:underline";
+
+function DocumentLifecycleActions(props: { actions: readonly TicketHeaderAction[] }) {
+  const uploading = useAttachmentPending();
+  const ordered = createMemo(() => {
+    const primary = props.actions.find((a) => a.primary);
+    const rest = props.actions.filter((a) => a.id !== primary?.id);
+    return [...rest, ...(primary ? [primary] : [])];
+  });
+  return (
+    <Show when={props.actions.length > 0}>
+      <div class="ticket-document-actions flex flex-none flex-wrap items-center gap-1.5 pt-0.5">
+        <For each={ordered()} keyed={(a) => a.id}>
+          {(action) => (
+            <Button
+              variant={action().primary ? "primary" : action().danger ? "danger" : "ghost"}
+              size="sm"
+              class={`ticket-header-action whitespace-nowrap${
+                action().primary || action().danger ? "" : " rounded-pill"
+              }`}
+              data-primary={action().primary ? "true" : undefined}
+              data-danger={action().danger ? "true" : undefined}
+              disabled={action().disabled || uploading()}
+              title={uploading() ? t("tickets.waitFilePreparation") : action().title}
+              aria-describedby={action().describedBy}
+              onClick={() => action().run()}
+            >
+              {localizeTicketActionLabel(action().label)}
+            </Button>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
 
 export function TicketDocumentHeader(props: {
   workspace: TicketWorkspaceProps;
   draft: TicketDraftController;
   actions: TicketWorkspaceActionsController;
+  status: TicketStatusView;
   reviewActions: ReviewActions | undefined;
   openReviewThreads: number | undefined;
-  hideActionBar?: boolean | undefined;
-  technical: TechnicalDesignRevision | undefined;
-  technicalDirty: boolean;
-  historyAvailable: boolean;
-  historyOpen: boolean;
-  technicalOpen: boolean;
+  compact?: boolean | undefined;
   documentNotice: boolean;
   implementationRevision: RequirementRevisionView | undefined;
   onEditTitle: (value: string) => void;
-  onEditDescription: (value: string) => void;
   onFocusBody: () => void;
   onEditorKeyDown: (event: KeyboardEvent) => void;
-  onToggleHistory: () => void;
-  onToggleTechnical: () => void;
   onOpenCurrentHistory: () => void;
   onDismissDocumentNotice: () => void;
 }) {
@@ -51,282 +74,95 @@ export function TicketDocumentHeader(props: {
       props.openReviewThreads,
       props.workspace.delivery?.openReviewThreads,
     );
-  const status = createMemo(() =>
-    resolveTicketStatusView({
-      workspace: props.workspace,
-      hasProposal: Boolean(props.draft.proposal()),
-      editing: props.draft.editing(),
-      hasChanges: props.draft.hasChanges(),
-      saving: props.draft.saving(),
-      editorError: props.draft.editorError(),
-      savedDocument: props.draft.savedDocument(),
-      technical: props.technical,
-      technicalDirty: props.technicalDirty,
-      canInterview: props.actions.canInterview(),
-      implementationBusy: props.actions.implementationBusy(),
-      canDeliver: props.actions.canDeliver(),
-      requirementsIncomplete: props.actions.requirementsIncomplete(),
-      incompleteReason: props.actions.incompleteReason,
-      visibleDisabledReason: props.actions.visibleDisabledReason(),
-    }),
-  );
-  const workflowSteps = () =>
-    resolveTicketWorkflowSteps({
-      workspace: props.workspace,
-      implementationBusy: props.actions.implementationBusy(),
-    });
-  const hasSecondaryMenu = () =>
-    Boolean(
-      !props.workspace.current.ticket.convertedToEpicId ||
-        props.historyAvailable ||
-        props.workspace.people,
-    );
   const assignedEpic = () =>
     props.workspace.epics.find((e) => e.id === props.workspace.current.ticket.epicId);
   const activeBlockers = () =>
     props.workspace.dependencies.prerequisites.filter((item) => !item.delivered);
-  const hasFlowStatus = () =>
+  const hasInlinePills = () =>
     Boolean(
-      (props.workspace.change && (openThreads() ?? 0) > 0) ||
-        (!props.workspace.change &&
-          (status().technicalBadge || props.draft.proposal() || status().clarificationStatus)),
+      !props.workspace.change &&
+        (props.status.technicalBadge || props.draft.proposal() || props.status.clarificationStatus),
     );
 
   return (
     <header
       class={`ticket-document-heading grid gap-2 ${
-        props.hideActionBar ? "mb-0 border-b-0 pb-2" : "mb-3 border-b border-line-subtle pb-4"
+        props.compact ? "mb-3 pb-1" : "mb-3 border-b border-line-subtle pb-4"
       }`}
     >
-      <div class="ticket-status-row flex min-h-[var(--control-height)] min-w-0 flex-col [&>.ticket-document-notice]:mt-2">
-        <div class="ticket-eyebrow-bar flex min-h-[var(--control-height)] min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-          <div class="ticket-eyebrow-left flex min-w-0 flex-auto flex-wrap items-center gap-x-2 gap-y-1">
-            <span class="ticket-meta-ref inline-flex items-center whitespace-nowrap rounded-xs border border-line-subtle bg-metadata px-1.5 py-0.5 font-mono text-xs font-medium leading-[1.3] text-ink-muted [.workspace-window-ticket_&]:hidden">
-              {props.workspace.ticketReference}
-            </span>
-            <span
-              class="ticket-eyebrow-sep select-none text-xs leading-none text-ink-faint [.workspace-window-ticket_&]:hidden"
-              aria-hidden="true"
-            >
-              ·
-            </span>
-            <Show
-              when={workflowSteps()}
-              fallback={
-                <span class="ticket-eyebrow-status whitespace-nowrap text-xs font-medium leading-[var(--leading-label)] text-ink-muted">
-                  {formatLocalizedBoardStatus(props.actions.effectiveStatus())}
-                </span>
-              }
-            >
-              {(steps) => (
-                <ol
-                  class="ticket-workflow-steps m-0 inline-flex min-w-0 list-none flex-wrap items-center gap-x-1.5 gap-y-1 p-0"
-                  aria-label={t("tickets.workflowAria")}
+      <div class="ticket-status-row flex min-w-0 flex-col [&>.ticket-document-notice]:mt-2">
+        <div class="ticket-title-row flex w-full min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div class="min-w-0 flex-1">
+            <DocumentTitle
+              value={props.draft.title()}
+              label={t("tickets.ticketTitleLabel")}
+              editable={props.actions.canEditSpecification()}
+              placeholder={t("tickets.untitledTicket")}
+              class="ticket-inline-title"
+              onChange={props.onEditTitle}
+              onEnter={props.onFocusBody}
+              onKeyDown={props.onEditorKeyDown}
+            />
+          </div>
+          <DocumentLifecycleActions actions={props.actions.documentActions()} />
+        </div>
+
+        <Show when={assignedEpic() || activeBlockers().length > 0 || hasInlinePills()}>
+          <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
+            <Show when={assignedEpic()}>
+              {(epic) => (
+                <Button
+                  variant="pill"
+                  size="xs"
+                  class="max-w-full text-ink-muted"
+                  onClick={() => props.workspace.onOpenEpic(epic().id)}
                 >
-                  <For each={steps()} keyed={(s) => s.id}>
-                    {(step) => (
-                      <li
-                        class="ticket-workflow-step inline-flex items-center gap-1 whitespace-nowrap text-xs font-normal leading-[var(--leading-label)] text-ink-faint not-last:after:ms-0.5 not-last:after:font-normal not-last:after:text-line-strong not-last:after:content-['›'] data-[state=done]:font-medium data-[state=done]:text-ink-muted data-[state=current]:font-semibold data-[state=current]:text-river-deep"
-                        data-state={step().state}
-                        data-complete={step().complete ? "true" : undefined}
-                        aria-current={step().state === "current" ? "step" : undefined}
-                      >
-                        <span
-                          class={`ticket-workflow-mark inline-flex flex-none items-center justify-center rounded-full text-[10px] leading-none ${
-                            step().state === "done" || step().complete
-                              ? "size-auto border-0 bg-transparent text-river-deep opacity-78 shadow-none"
-                              : step().state === "current"
-                                ? "size-[6px] border border-river-deep bg-river-deep [box-shadow:0_0_0_2px_var(--color-river-soft)]"
-                                : "size-[5px] border border-line-default"
-                          }`}
-                          aria-hidden="true"
-                        >
-                          {step().state === "done" || step().complete ? "✓" : ""}
-                        </span>
-                        <span>{t(step().labelKey)}</span>
-                      </li>
-                    )}
-                  </For>
-                </ol>
+                  <Icon name="epic" />
+                  <span class="truncate">{t("tickets.propertyEpic", { title: epic().title })}</span>
+                </Button>
+              )}
+            </Show>
+            <For each={activeBlockers()} keyed={(blocker) => blocker.id}>
+              {(blocker) => (
+                <Button
+                  variant="pill"
+                  size="xs"
+                  class="max-w-full text-ink-muted"
+                  onClick={() => props.workspace.dependencies.onOpen(blocker().id)}
+                >
+                  <Icon name="link" />
+                  <span class="truncate">
+                    {t("tickets.propertyBlockedBy", { title: blocker().title })}
+                  </span>
+                </Button>
+              )}
+            </For>
+            <Show when={props.status.technicalBadge}>
+              {(badge) => (
+                <span class={META_PILL_CLASS} role={badge().live ? "status" : undefined}>
+                  {t(badge().labelKey)}
+                </span>
+              )}
+            </Show>
+            <Show when={props.draft.proposal()}>
+              <span class={META_PILL_CLASS}>{t("tickets.reviewProposalPill")}</span>
+            </Show>
+            <Show when={props.status.clarificationStatus}>
+              {(label) => (
+                <span class={`clarification-status ${META_PILL_CLASS}`} role="status">
+                  {localizeTicketActionLabel(label())}
+                </span>
               )}
             </Show>
           </div>
-          <div class="ticket-eyebrow-right ms-auto flex min-w-0 flex-none items-center justify-end gap-2 [&_.save-feedback]:min-w-0 [&_.save-feedback]:bg-transparent [&_.save-feedback]:p-0 [&_.save-feedback]:text-xs [&_.save-feedback]:font-normal [&_.save-feedback]:leading-[var(--leading-label)] [&_.save-feedback]:text-ink-faint [&>.save-feedback:has(>span:last-child:empty)]:hidden [&_.workspace-menu-trigger]:size-[28px] [&_.workspace-menu-trigger]:min-h-[28px] [&_.workspace-menu-trigger]:rounded-xs [&_.workspace-menu-trigger]:p-1 [&_.workspace-menu-trigger]:text-ink-muted pointer-coarse:[&_.workspace-menu-trigger]:size-[var(--touch-target)] pointer-coarse:[&_.workspace-menu-trigger]:min-h-[var(--touch-target)] pointer-coarse:[&_.workspace-menu-trigger]:min-w-[var(--touch-target)]">
-            <Switch>
-              <Match when={status().saveFeedback === "proposal-private"}>
-                <Feedback
-                  class="save-feedback"
-                  state="idle"
-                  message={t("tickets.proposalEditsPrivate")}
-                />
-              </Match>
-              <Match
-                when={(() => {
-                  const fb = status().saveFeedback;
-                  return fb !== "proposal-private" ? fb : undefined;
-                })()}
-              >
-                {(state) => <SaveFeedback state={state()} />}
-              </Match>
-            </Switch>
-            <Show when={hasSecondaryMenu()}>
-              <TicketSecondaryActions
-                people={props.workspace.people}
-                canDevelop={props.workspace.canDevelop}
-                compactActions={props.actions.compactActions()}
-                requestDetails={
-                  props.draft.separateSummary() ? (
-                    <DocumentEditor
-                      variant="compact"
-                      slashEnabled={false}
-                      attachmentScopeKey={`ticket:${props.workspace.current.ticket.id}:description`}
-                      value={props.draft.description()}
-                      label={t("tickets.requestDetails")}
-                      field="description"
-                      editable={props.actions.canEditSpecification()}
-                      placeholder={t("tickets.requestDetailsPlaceholder")}
-                      surfaceClass="ticket-inline-description"
-                      onChange={props.onEditDescription}
-                      onKeyDown={props.onEditorKeyDown}
-                    />
-                  ) : undefined
-                }
-                reviewSourceURL={
-                  props.workspace.canDevelop
-                    ? sourceReviewURL(props.workspace.delivery?.pullRequestUrl)
-                    : undefined
-                }
-                technicalAvailable={Boolean(props.workspace.canDevelop && props.technical)}
-                technicalOpen={props.technicalOpen}
-                onTechnicalNotes={props.onToggleTechnical}
-                converted={Boolean(props.workspace.current.ticket.convertedToEpicId)}
-                epics={props.workspace.epics}
-                epicID={props.workspace.current.ticket.epicId}
-                pending={props.workspace.pending || Boolean(props.workspace.dependencies.pending)}
-                pullRequestUrl={props.workspace.delivery?.pullRequestUrl}
-                failure={props.workspace.change?.failure}
-                cleanupError={props.workspace.delivery?.cleanupError}
-                onAssignEpic={props.workspace.onAssignEpic}
-                dependencies={{
-                  candidates: props.workspace.dependencies.candidates,
-                  admitted: props.workspace.dependencies.admitted,
-                  onAdd: props.workspace.dependencies.onAdd,
-                }}
-                trashed={Boolean(props.workspace.current.ticket.trashedAt)}
-                onTrash={props.workspace.onTrash}
-                historyAvailable={props.historyAvailable}
-                historyOpen={props.historyOpen}
-                onHistory={props.onToggleHistory}
-                onConnectLocalAgent={
-                  props.workspace.canDevelop ? props.workspace.onOpenLocalConnect : undefined
-                }
-              />
-            </Show>
-          </div>
-        </div>
-        <div class="ticket-title-row mt-2.5 mb-3 w-full min-w-0">
-          <DocumentTitle
-            value={props.draft.title()}
-            label={t("tickets.ticketTitleLabel")}
-            editable={props.actions.canEditSpecification()}
-            placeholder={t("tickets.untitledTicket")}
-            class="ticket-inline-title"
-            onChange={props.onEditTitle}
-            onEnter={props.onFocusBody}
-            onKeyDown={props.onEditorKeyDown}
-          />
-          <Show when={assignedEpic() || activeBlockers().length > 0}>
-            <div class="ticket-property-pills mt-2 flex min-w-0 flex-wrap items-center gap-1.5">
-              <Show when={assignedEpic()}>
-                {(epic) => (
-                  <Button
-                    variant="pill"
-                    size="xs"
-                    class="max-w-full text-ink-muted"
-                    onClick={() => props.workspace.onOpenEpic(epic().id)}
-                  >
-                    <Icon name="epic" />
-                    <span class="truncate">
-                      {t("tickets.propertyEpic", { title: epic().title })}
-                    </span>
-                  </Button>
-                )}
-              </Show>
-              <For each={activeBlockers()} keyed={(blocker) => blocker.id}>
-                {(blocker) => (
-                  <Button
-                    variant="pill"
-                    size="xs"
-                    class="max-w-full text-ink-muted"
-                    onClick={() => props.workspace.dependencies.onOpen(blocker().id)}
-                  >
-                    <Icon name="link" />
-                    <span class="truncate">
-                      {t("tickets.propertyBlockedBy", { title: blocker().title })}
-                    </span>
-                  </Button>
-                )}
-              </For>
-            </div>
-          </Show>
-        </div>
-        <Show
-          when={
-            !props.hideActionBar && (props.actions.headerActions().length > 0 || hasFlowStatus())
-          }
-        >
-          <div class="ticket-flow-bar flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-2.5 [&>.ticket-header-actions]:w-auto [&>.ticket-header-actions]:flex-[0_1_auto] [&>.ticket-header-actions]:justify-start [&>.ticket-header-actions]:gap-2 [&>.ticket-header-actions]:p-0">
-            <Show when={props.actions.headerActions().length > 0}>
-              <TicketActionBar
-                actions={props.actions.headerActions()}
-                collapsible={hasSecondaryMenu()}
-              />
-            </Show>
-            <Show when={hasFlowStatus()}>
-              <div class="ticket-flow-status ticket-status-context mt-0 flex min-w-0 flex-[0_1_auto] flex-wrap items-center justify-end gap-1.5 text-xs leading-[var(--leading-label)] text-ink-muted max-[760px]:justify-start">
-                <Show when={props.workspace.change && (openThreads() ?? 0) > 0}>
-                  <ReviewThreadStatus count={openThreads() ?? 0} />
-                </Show>
-                <Show when={!props.workspace.change ? status().technicalBadge : undefined}>
-                  {(badge) => (
-                    <span class={META_ACCENT_PILL_CLASS} role={badge().live ? "status" : undefined}>
-                      {t(badge().labelKey)}
-                    </span>
-                  )}
-                </Show>
-                <Show when={!props.workspace.change && props.draft.proposal()}>
-                  <span class={META_ACCENT_PILL_CLASS}>{t("tickets.reviewProposalPill")}</span>
-                </Show>
-                <Show when={!props.workspace.change ? status().clarificationStatus : undefined}>
-                  {(label) => (
-                    <span
-                      class="clarification-status inline-flex min-h-[28px] min-w-0 items-center whitespace-normal rounded-pill border border-line-accent bg-accent px-2 py-1 text-xs font-medium leading-[var(--leading-label)] text-river-deep"
-                      role="status"
-                    >
-                      {localizeTicketActionLabel(label())}
-                    </span>
-                  )}
-                </Show>
-              </div>
-            </Show>
-          </div>
         </Show>
-        <Show when={status().buildStatus}>
-          {(bs) => (
-            <TicketBuildStatusCard
-              status={bs()}
-              chatSplitOpen={props.workspace.chatSplitOpen}
-              pending={props.workspace.pending}
-              onStop={props.workspace.onStopImplementation}
-            />
-          )}
-        </Show>
-        <Show when={status().recovery}>
+
+        <Show when={props.status.recovery}>
           {(recovery) => (
             <TicketRecoveryAlert recovery={recovery()} pending={props.workspace.pending} />
           )}
         </Show>
-        <Show when={status().banner}>
+        <Show when={props.status.banner}>
           {(banner) => (
             <p
               class={PROGRESS_BANNER_CLASS}
@@ -342,7 +178,7 @@ export function TicketDocumentHeader(props: {
         </Show>
         <Show
           when={
-            !status().banner?.hasActionReasonId &&
+            !props.status.banner?.hasActionReasonId &&
             props.actions.canImplement() &&
             props.actions.visibleDisabledReason()
           }
@@ -371,7 +207,7 @@ export function TicketDocumentHeader(props: {
           </span>
         </Show>
       </div>
-      <Show when={props.workspace.computeWait && !status().buildStatus}>
+      <Show when={props.workspace.computeWait && !props.status.buildStatus}>
         <p class="agent-activity-notice m-0 py-1.5 px-0 text-xs text-ink-muted" role="status">
           {t("tickets.buildActivityComputeWait")}
         </p>
@@ -406,7 +242,7 @@ export function TicketDocumentHeader(props: {
           <button
             type="button"
             class="min-h-0 bg-transparent hover:bg-transparent"
-            onClick={props.onOpenCurrentHistory}
+            onClick={() => props.onOpenCurrentHistory()}
           >
             {t("tickets.docUpdatedSinceImpl")}
           </button>
@@ -415,7 +251,7 @@ export function TicketDocumentHeader(props: {
             class="bare-icon"
             aria-label={t("tickets.dismissDocUpdate")}
             title={t("tickets.dismissDocUpdate")}
-            onClick={props.onDismissDocumentNotice}
+            onClick={() => props.onDismissDocumentNotice()}
           >
             <Icon name="close" />
           </button>

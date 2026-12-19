@@ -484,3 +484,56 @@ test.each([
   expect(c.content).toBe(a.content);
   expect(fetches).toBe(expectedCalls);
 });
+
+test("listPullRequestFiles normalizes status, truncates large patches, and handles 404", async () => {
+  const largePatch = `+${"a".repeat(70_000)}`;
+  const cli = mk(async (u) => {
+    if (String(u).includes("/pulls/99/files")) return new Response("not found", { status: 404 });
+    return J([
+      {
+        filename: "src/app.ts",
+        status: "modified",
+        additions: 10,
+        deletions: 2,
+        changes: 12,
+        patch: "@@ -1,2 +1,3 @@\n+hello",
+      },
+      {
+        filename: "src/new.ts",
+        previous_filename: "src/old.ts",
+        status: "renamed",
+        additions: 0,
+        deletions: 0,
+        changes: 0,
+        patch: largePatch,
+      },
+    ]);
+  });
+
+  const missing = await cli.listPullRequestFiles(repo, 99);
+  expect(missing).toBeNull();
+
+  const listed = await cli.listPullRequestFiles(repo, 7);
+  expect(listed?.truncated).toBe(false);
+  expect(listed?.files).toEqual([
+    {
+      filename: "src/app.ts",
+      status: "modified",
+      additions: 10,
+      deletions: 2,
+      changes: 12,
+      patch: "@@ -1,2 +1,3 @@\n+hello",
+      truncated: false,
+    },
+    {
+      filename: "src/new.ts",
+      previousFilename: "src/old.ts",
+      status: "renamed",
+      additions: 0,
+      deletions: 0,
+      changes: 0,
+      patch: largePatch.slice(0, 64 * 1024),
+      truncated: true,
+    },
+  ]);
+});

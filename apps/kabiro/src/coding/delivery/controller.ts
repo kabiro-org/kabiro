@@ -7,7 +7,7 @@ import { createAccessController } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
-import type { DeliveryView } from "./contracts";
+import type { ChangeCodeDiff, DeliveryView } from "./contracts";
 import { createDeliveryCoordination } from "./integration";
 import { createDeliveryPromotion, ensurePullRequest, reconcileMerge } from "./promotion";
 import { type RetryDeliveryStep, retryDeliveryStep } from "./retry";
@@ -30,6 +30,25 @@ import {
   type RuntimeController,
 } from "./state";
 import { createDeliveryVerification } from "./verification";
+
+function parseStoredPullRequest(meta: Record<string, unknown> | null | undefined): {
+  number?: number | undefined;
+  url?: string | undefined;
+} {
+  const stored = meta?.["pullRequest"] as
+    | { number?: number | string | null; url?: string | null }
+    | null
+    | undefined;
+  const raw = stored?.number;
+  const number =
+    typeof raw === "number" && Number.isInteger(raw) && raw > 0
+      ? raw
+      : typeof raw === "string" && /^[1-9]\d*$/.test(raw)
+        ? Number(raw)
+        : undefined;
+  const url = typeof stored?.url === "string" && stored.url ? stored.url : undefined;
+  return { ...(number ? { number } : {}), ...(url ? { url } : {}) };
+}
 
 export function createDeliveryController(
   database: Database,
@@ -480,6 +499,35 @@ export function createDeliveryController(
     async view(userID: string, changeID: string): Promise<DeliveryView> {
       await access.requireChange(userID, changeID);
       return requireView(await getDeliveryView(database, changeID));
+    },
+    async diff(userID: string, changeID: string): Promise<ChangeCodeDiff> {
+      const change = await loadDeliveryState(db, changeID);
+      if (!change) throw new CommandError("not-found", "Change not found");
+      await access.requireDevelopment(userID, change.projectID);
+      const repo = forgeRepositoryFromURL(change.repositoryURL);
+      let { number: prNumber, url: prUrl } = parseStoredPullRequest(change.meta);
+      if (!prNumber) {
+        const pr = await forge.getPullRequest(repo, change.defaultBranch, change.branchName);
+        if (pr) {
+          prNumber = pr.number;
+          prUrl = pr.url;
+        }
+      }
+      const listed = prNumber ? await forge.listPullRequestFiles(repo, prNumber) : null;
+      const files = listed?.files ?? [];
+      const totalAdditions = files.reduce((sum, file) => sum + file.additions, 0);
+      const totalDeletions = files.reduce((sum, file) => sum + file.deletions, 0);
+      return {
+        ...(prNumber ? { pullRequestNumber: prNumber } : {}),
+        ...(prUrl ? { pullRequestUrl: prUrl } : {}),
+        baseBranch: change.defaultBranch,
+        headBranch: change.branchName,
+        ...(change.commitSHA ? { headSha: change.commitSHA } : {}),
+        totalAdditions,
+        totalDeletions,
+        truncated: Boolean(listed?.truncated),
+        files,
+      };
     },
     approveView: async (userID: string, changeID: string): Promise<DeliveryView> =>
       requireView(await api.approve(changeID, userID)),

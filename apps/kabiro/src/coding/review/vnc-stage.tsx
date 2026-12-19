@@ -1,5 +1,5 @@
 import RFB from "@novnc/novnc";
-import { createSignal, Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
 
@@ -20,7 +20,7 @@ export function VncStage(props: {
   active?: boolean | undefined;
   connectAttempt?: number | undefined;
   onStatusChange?: ((status: VncConnectionState) => void) | undefined;
-  onRegisterCapture?: ((capture: () => Promise<void>) => void) | undefined;
+  onRegisterCapture?: ((capture: (() => Promise<void>) | undefined) => void) | undefined;
   onCaptureFrame?: ((frame: Blob) => void) | undefined;
   onError?: ((message: string) => void) | undefined;
 }) {
@@ -137,20 +137,26 @@ export function VncStage(props: {
     },
   );
 
-  props.onRegisterCapture?.(async () => {
-    const canvas = container()?.querySelector("canvas");
-    if (!canvas?.width || !canvas.height) {
-      props.onError?.(t("workspace.vncFrameUnavailable"));
-      return;
-    }
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.88),
-    );
-    if (!blob) {
-      props.onError?.(t("workspace.vncFrameUnavailable"));
-      return;
-    }
-    props.onCaptureFrame?.(blob);
+  onSettled(() => {
+    const capture = async () => {
+      const canvas = container()?.querySelector("canvas");
+      if (!canvas?.width || !canvas.height) {
+        props.onError?.(t("workspace.vncFrameUnavailable"));
+        return;
+      }
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", 0.88),
+      );
+      if (!blob) {
+        props.onError?.(t("workspace.vncFrameUnavailable"));
+        return;
+      }
+      props.onCaptureFrame?.(blob);
+    };
+    props.onRegisterCapture?.(capture);
+    return () => {
+      props.onRegisterCapture?.(undefined);
+    };
   });
 
   return (

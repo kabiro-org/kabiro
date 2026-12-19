@@ -54,7 +54,7 @@ function TransportButton(props: {
       aria-label={props.ariaLabel}
       title={props.title}
       disabled={props.disabled}
-      onClick={props.onClick}
+      onClick={() => props.onClick()}
     >
       <Icon name={props.icon} />
     </button>
@@ -62,7 +62,7 @@ function TransportButton(props: {
 }
 
 const TRANSPORT_PILL_CLASS =
-  "inline-flex items-center justify-center h-6 px-2 rounded-xs border border-line-subtle bg-card text-ink-muted font-sans text-xs font-medium leading-none whitespace-nowrap cursor-pointer transition-colors hover:text-ink hover:border-line-strong aria-pressed:bg-accent aria-pressed:border-line-accent aria-pressed:text-ink disabled:opacity-45 disabled:cursor-default pointer-coarse:min-h-[var(--touch-target)]";
+  "inline-flex items-center justify-center h-6 px-2 rounded-xs border-0 bg-transparent text-ink-muted font-sans text-xs font-medium leading-none whitespace-nowrap cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] aria-pressed:text-ink disabled:opacity-40 disabled:cursor-default pointer-coarse:min-h-[var(--touch-target)]";
 
 export function ReviewPlayerControls(props: {
   time: number;
@@ -139,11 +139,11 @@ export function ReviewPlayerControls(props: {
         />
         <div class="review-timeline flex-1 min-w-12 relative h-10 mx-2 @max-[30rem]/review-recording:-order-1 @max-[30rem]/review-recording:basis-full @max-[30rem]/review-recording:mx-2">
           <div
-            class="review-timeline-track absolute inset-x-0 top-2 h-1 rounded-pill bg-line-default pointer-events-none"
+            class="review-timeline-track absolute inset-x-0 top-2 h-1 rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_14%,transparent)] pointer-events-none"
             aria-hidden="true"
           >
             <span
-              class="block h-full rounded-[inherit] bg-river-deep"
+              class="block h-full rounded-[inherit] bg-ink"
               style={{ width: `${progress()}%` }}
             />
             <For each={timed()} keyed={(scenario) => scenario.id}>
@@ -157,7 +157,7 @@ export function ReviewPlayerControls(props: {
           </div>
           <input
             type="range"
-            class="absolute top-0 inset-x-0 w-full h-5 m-0 p-0 border-0 appearance-none bg-transparent cursor-pointer accent-river-deep pointer-coarse:-top-3 pointer-coarse:h-11 [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:bg-transparent [&::-moz-range-track]:h-1 [&::-moz-range-track]:bg-transparent [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:-mt-1 [&::-webkit-slider-thumb]:border-0 [&::-webkit-slider-thumb]:rounded-pill [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:bg-river-deep [&::-moz-range-thumb]:size-3 [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:rounded-pill [&::-moz-range-thumb]:bg-river-deep"
+            class="absolute top-0 inset-x-0 w-full h-5 m-0 p-0 border-0 appearance-none bg-transparent cursor-pointer accent-ink pointer-coarse:-top-3 pointer-coarse:h-11 [&::-webkit-slider-runnable-track]:h-1 [&::-webkit-slider-runnable-track]:bg-transparent [&::-moz-range-track]:h-1 [&::-moz-range-track]:bg-transparent [&::-webkit-slider-thumb]:size-2.5 [&::-webkit-slider-thumb]:-mt-[3px] [&::-webkit-slider-thumb]:border-0 [&::-webkit-slider-thumb]:rounded-pill [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:bg-ink [&::-moz-range-thumb]:size-2.5 [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:rounded-pill [&::-moz-range-thumb]:bg-ink"
             min="0"
             max={props.duration || 1}
             step="0.1"
@@ -228,7 +228,7 @@ export function ReviewPlayerControls(props: {
             aria-pressed={props.focusMode ? "true" : "false"}
             title={t("workspace.playerFocusToggleAria")}
             disabled={!props.ready}
-            onClick={props.onToggleFocus}
+            onClick={() => props.onToggleFocus()}
           >
             {t(props.focusMode ? "workspace.playerFocusMode" : "workspace.playerFullMode")}
           </button>
@@ -241,7 +241,7 @@ export function ReviewPlayerControls(props: {
             aria-pressed={props.captionsEnabled ? "true" : "false"}
             title={t("workspace.playerCaptionsToggleAria")}
             disabled={!props.ready}
-            onClick={props.onToggleCaptions}
+            onClick={() => props.onToggleCaptions()}
           >
             {t("workspace.playerCaptionsToggle")}
           </button>
@@ -252,7 +252,7 @@ export function ReviewPlayerControls(props: {
           aria-label={t("workspace.playerSpeedAria", { speed: props.speed })}
           title={t("workspace.playerSpeedAria", { speed: props.speed })}
           disabled={!props.ready}
-          onClick={props.onCycleSpeed}
+          onClick={() => props.onCycleSpeed()}
         >
           {props.speed}×
         </button>
@@ -260,10 +260,10 @@ export function ReviewPlayerControls(props: {
           <button
             ref={props.commentButtonRef}
             type="button"
-            class={`review-comment-fab ms-1 gap-1 ${TRANSPORT_PILL_CLASS} border-line-default text-ink hover:border-line-accent hover:bg-accent hover:text-river-deep aria-pressed:bg-river-deep aria-pressed:border-river-deep aria-pressed:text-ink-inverse [&>svg]:size-3`}
+            class={`review-comment-fab ms-1 gap-1 ${TRANSPORT_PILL_CLASS} text-ink aria-pressed:bg-ink aria-pressed:text-ink-inverse [&>svg]:size-3`}
             disabled={props.commentDisabled}
             aria-pressed={props.markingVideo ? "true" : "false"}
-            onKeyDown={props.onCommentKeyDown}
+            onKeyDown={(event) => props.onCommentKeyDown?.(event)}
             onClick={() => props.onToggleComment?.()}
           >
             <Icon name="comment" />
@@ -468,7 +468,7 @@ export function RecordingScenarioSummary(props: {
                 <button
                   type="button"
                   data-scenario-id={scenario().id}
-                  class={`review-chapter-pill is-${status()} flex-none inline-flex items-center gap-1.5 min-h-[1.85rem] px-2.5 py-0 border border-line-subtle rounded-pill bg-card shadow-none text-ink-muted font-sans text-xs font-medium leading-none whitespace-nowrap cursor-pointer hover:text-ink hover:border-line-strong aria-pressed:bg-accent aria-pressed:border-line-accent aria-pressed:text-ink pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)]`}
+                  class={`review-chapter-pill is-${status()} flex-none inline-flex items-center gap-1.5 min-h-[1.7rem] px-2.5 py-0 border-0 rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] shadow-none text-ink-muted font-sans text-xs font-medium leading-none whitespace-nowrap cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] aria-pressed:text-ink pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)]`}
                   aria-pressed={props.selectedScenario === scenario().id ? "true" : "false"}
                   title={`${t(meta().label)} · ${scenario().title}`}
                   onClick={() => props.onSelectScenario(scenario())}

@@ -5,6 +5,7 @@ import { t } from "../../app/i18n/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { forgejoSsoURL } from "../../shared/source-review";
+import type { VerificationJobView } from "../delivery/contracts";
 import {
   buildCriteriaMatrix,
   classifyReviewPath,
@@ -50,6 +51,7 @@ export interface ChangeGuideDelivery {
   readonly reviewFindings?: CandidateReviewResult["findings"] | undefined;
   readonly verificationState?: string | undefined;
   readonly verificationSummary?: string | undefined;
+  readonly verificationJobs?: readonly VerificationJobView[] | undefined;
   readonly actionRunUrl?: string | undefined;
   readonly pullRequestUrl?: string | undefined;
   readonly pullRequestNumber?: number | undefined;
@@ -161,21 +163,21 @@ export function ChangeGuide(props: {
         <Collapsible
           open={open()}
           onOpenChange={(next) => setManualOpen(next)}
-          class="change-guide group box-border w-full min-w-0 mb-3 border border-line-subtle rounded-md bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default data-[open]:border-line-default"
+          class="change-guide group box-border w-full min-w-0 mb-4 border-y border-line-subtle bg-transparent"
           aria-label={t("workspace.guideAria")}
         >
-          <div class="change-guide-row flex flex-wrap items-center justify-between gap-2 min-h-[36px] px-3 py-1.5 select-none max-[540px]:flex-col max-[540px]:items-start">
-            <CollapsibleTrigger class="change-guide-heading-group flex flex-1 flex-wrap items-center gap-2 min-w-0">
+          <div class="change-guide-row flex flex-wrap items-center justify-between gap-2 min-h-[34px] py-1.5 select-none max-[540px]:flex-col max-[540px]:items-start">
+            <CollapsibleTrigger class="change-guide-heading-group flex flex-1 flex-wrap items-center gap-2 min-w-0 cursor-pointer">
               <Show when={badge()}>
                 {(info) => (
                   <span
                     class={`change-guide-pill is-${info().tone} inline-flex items-center gap-1.5 font-sans text-xs font-medium leading-[1.3] ${PILL_TONE_CLASS[info().tone]}`}
                   >
                     <span
-                      class="change-guide-dot size-[7px] rounded-full bg-current"
+                      class="change-guide-dot size-[6px] rounded-full bg-current"
                       aria-hidden="true"
                     />
-                    <span>{info().label}</span>
+                    <span class="text-ink">{info().label}</span>
                   </span>
                 )}
               </Show>
@@ -252,7 +254,7 @@ export function ChangeGuide(props: {
             </div>
           </div>
 
-          <CollapsiblePanel class="change-guide-body grid gap-3 p-3 border-t border-line-subtle">
+          <CollapsiblePanel class="change-guide-body grid gap-3 py-3 border-t border-line-subtle/75">
             <Show when={summaryText()}>
               <p class="change-guide-story m-0 text-ink-soft text-sm leading-[1.55] [overflow-wrap:anywhere]">
                 {summaryText()}
@@ -338,7 +340,7 @@ export function ChangeGuide(props: {
                       {(option) => (
                         <button
                           type="button"
-                          class="change-guide-filter px-2 py-0.5 border border-line-subtle rounded-pill bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-[1.3] cursor-pointer aria-pressed:border-line-accent aria-pressed:text-river-deep aria-pressed:bg-accent"
+                          class="change-guide-filter px-2 py-0.5 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-[1.3] cursor-pointer hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink"
                           aria-pressed={filter() === option.id ? "true" : "false"}
                           onClick={() => setFilter(option.id)}
                         >
@@ -348,31 +350,31 @@ export function ChangeGuide(props: {
                     </For>
                   </fieldset>
                 </div>
-                <ul class="change-guide-findings grid gap-2 m-0 p-0 list-none">
+                <ul class="change-guide-findings grid divide-y divide-line-subtle/70 m-0 p-0 list-none">
                   <For each={filteredFindings()}>
                     {(finding) => {
                       const category = () => classifyReviewPath(finding.path);
                       return (
                         <li
-                          class="change-guide-finding group/finding border border-line-subtle rounded-sm bg-chrome data-[severity=blocking]:border-[color-mix(in_srgb,var(--color-danger)_35%,var(--line-subtle))]"
+                          class="change-guide-finding group/finding py-1.5 first:pt-0 last:pb-0"
                           data-severity={finding.severity}
                         >
                           <Collapsible defaultOpen={finding.severity === "blocking"}>
-                            <CollapsibleTrigger class="change-guide-finding-summary flex w-full flex-wrap items-center gap-2 px-2.5 py-2 cursor-pointer text-sm">
-                              <span class="change-guide-finding-badge px-1.5 py-0.5 rounded-xs font-mono text-[10px] font-semibold leading-[1.2] uppercase text-ink-muted bg-window group-data-[severity=blocking]/finding:text-danger group-data-[severity=blocking]/finding:bg-danger-surface">
+                            <CollapsibleTrigger class="change-guide-finding-summary flex w-full flex-wrap items-center gap-2 py-1 cursor-pointer text-sm">
+                              <span class="change-guide-finding-badge px-1.5 py-0.5 rounded-xs font-mono text-[10px] font-medium leading-[1.2] uppercase text-ink-muted bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] group-data-[severity=blocking]/finding:text-danger group-data-[severity=blocking]/finding:bg-danger-surface">
                                 {finding.severity === "blocking"
                                   ? t("workspace.guideSeverityBlocking")
                                   : finding.severity === "advisory"
                                     ? t("workspace.guideSeverityAdvisory")
                                     : finding.severity}
                               </span>
-                              <strong class="change-guide-finding-title flex-1 min-w-0 font-medium">
+                              <strong class="change-guide-finding-title flex-1 min-w-0 font-medium text-ink">
                                 {finding.title}
                               </strong>
                               <Show when={finding.path}>
                                 {(path) => (
                                   <span
-                                    class="change-guide-finding-path text-ink-muted font-mono text-[11px] font-medium leading-[1.2]"
+                                    class="change-guide-finding-path text-ink-faint font-mono text-[11px] font-normal leading-[1.2]"
                                     data-category={category()}
                                   >
                                     {path()}
@@ -381,7 +383,7 @@ export function ChangeGuide(props: {
                                 )}
                               </Show>
                             </CollapsibleTrigger>
-                            <CollapsiblePanel class="change-guide-finding-body grid gap-1.5 px-2.5 pt-0 pb-2.5 text-ink-soft text-xs leading-[1.5] [&>p]:m-0">
+                            <CollapsiblePanel class="change-guide-finding-body grid gap-1.5 pt-1 pb-1.5 ps-1 text-ink-soft text-xs leading-[1.5] [&>p]:m-0">
                               <p>{finding.explanation}</p>
                               <Show when={finding.reproduction}>
                                 <p class="change-guide-finding-repro text-ink-muted">

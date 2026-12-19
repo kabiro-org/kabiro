@@ -3,6 +3,7 @@ import type { DeliveryBlock, TicketBoardInput } from "#domain/interface";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
 import type { PrerequisiteView } from "#domain/ticket";
 import type { AgentMessage, AgentTodoItem } from "../../agents/agent/contracts";
+import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import type {
   Change,
   RequirementProposal,
@@ -64,6 +65,7 @@ type ChangeView = Pick<Change, "id" | "state" | "baseSha" | "branchName"> &
   > & { headSha?: string | null | undefined };
 
 export type TicketWorkspaceProps = {
+  windowChrome?: StudioWindowChrome | undefined;
   projectID?: string | undefined;
   people?: JSX.Element;
   feedbackID?: string | undefined;

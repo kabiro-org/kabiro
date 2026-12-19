@@ -5,6 +5,23 @@ import { optionalEnum, optionalString } from "#domain/schema-primitives";
 const nullishOptional = <T extends z.ZodType>(schema: T) =>
   z.preprocess((v) => (v == null ? undefined : v), schema.optional()).optional();
 
+const verificationStepViewSchema = z.object({
+  number: z.number().int().nonnegative(),
+  name: z.string(),
+  status: z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]),
+});
+
+const verificationJobViewSchema = z.object({
+  id: z.number().int().positive(),
+  name: z.string(),
+  status: z.enum(["success", "failure", "cancelled", "skipped", "pending", "unknown"]),
+  steps: z.array(verificationStepViewSchema),
+  failedStepName: optionalString,
+  failureOutput: optionalString,
+});
+
+export type VerificationJobView = z.infer<typeof verificationJobViewSchema>;
+
 export const deliveryViewSchema = z.object({
   openReviewThreads: z.number().int().nonnegative().optional(),
   verificationId: optionalString,
@@ -37,6 +54,7 @@ export const deliveryViewSchema = z.object({
     "unavailable",
     "pending",
   ]),
+  verificationJobs: nullishOptional(z.array(verificationJobViewSchema)),
   correctionState: optionalString,
   actionRunUrl: optionalString,
   approvedAt: optionalString,
@@ -50,3 +68,26 @@ export const deliveryViewSchema = z.object({
 });
 
 export type DeliveryView = z.infer<typeof deliveryViewSchema>;
+
+export type ChangeCodeDiffFile = {
+  filename: string;
+  previousFilename?: string | undefined;
+  status: "added" | "modified" | "deleted" | "renamed";
+  additions: number;
+  deletions: number;
+  changes: number;
+  patch: string;
+  truncated: boolean;
+};
+
+export type ChangeCodeDiff = {
+  pullRequestNumber?: number | undefined;
+  pullRequestUrl?: string | undefined;
+  baseBranch: string;
+  headBranch: string;
+  headSha?: string | undefined;
+  totalAdditions: number;
+  totalDeletions: number;
+  truncated: boolean;
+  files: ChangeCodeDiffFile[];
+};

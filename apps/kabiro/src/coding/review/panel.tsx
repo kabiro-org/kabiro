@@ -51,7 +51,7 @@ export type ReviewActions = {
 
 export type ReviewCapture = PanelReviewCapture;
 
-export function ReviewThreadStatus(props: { count: number }) {
+function ReviewThreadStatus(props: { count: number }) {
   return (
     <span
       class="review-thread-count text-ink-muted text-xs [.ticket-document.has-review_.ticket-status-context_&]:whitespace-normal"
@@ -121,22 +121,31 @@ export function ReviewPanel(props: {
     viewKey();
     return null;
   });
-  let lastComposerKey = untrack(viewKey);
-  const [composerPhase, setComposerPhase] = createSignal<ComposerPhase>((prev): ComposerPhase => {
+  const [composerState, setComposerState] = createSignal<{
+    readonly key: string;
+    readonly phase: ComposerPhase;
+  }>((prev) => {
     const key = viewKey();
-    const sameKey = key === lastComposerKey;
-    lastComposerKey = key;
     const capture = props.capture;
-    const position = sameKey && prev ? prev.position : { x: 12, y: 12 };
-    if (capture) return { kind: "open", position, capture };
+    const position = prev && prev.key === key ? prev.phase.position : { x: 12, y: 12 };
+    if (capture) return { key, phase: { kind: "open", position, capture } };
     if (props.compact) {
       return {
-        kind: props.active !== false && !props.feedbackID ? "open" : "closed",
-        position,
+        key,
+        phase: {
+          kind: props.active !== false && !props.feedbackID ? "open" : "closed",
+          position,
+        },
       };
     }
-    return { kind: "closed", position };
+    return { key, phase: { kind: "closed", position } };
   });
+  const composerPhase = () => composerState().phase;
+  const setComposerPhase = (next: ComposerPhase | ((prev: ComposerPhase) => ComposerPhase)) =>
+    setComposerState((prev) => ({
+      key: prev.key,
+      phase: typeof next === "function" ? next(prev.phase) : next,
+    }));
   const [draft, setDraft] = createSignal<ReviewDraftState>((): ReviewDraftState => {
     viewKey();
     return { body: "", kind: "thread", replies: {} };
@@ -145,15 +154,27 @@ export function ReviewPanel(props: {
   createChangeEffect(draftDirty, (dirty) => {
     props.onDraftChange?.(dirty);
   });
-  let lastBannerKey = untrack(viewKey);
-  const [banner, setBanner] = createSignal<ReviewBannerState>((prev): ReviewBannerState => {
+  const [bannerState, setBannerState] = createSignal<{
+    readonly key: string;
+    readonly state: ReviewBannerState;
+  }>((prev) => {
     const key = viewKey();
-    const sameKey = key === lastBannerKey;
-    lastBannerKey = key;
     void props.capture;
     void props.feedbackID;
-    return sameKey && prev ? { error: prev.error, notice: "" } : { error: "", notice: "" };
+    return {
+      key,
+      state:
+        prev && prev.key === key
+          ? { error: prev.state.error, notice: "" }
+          : { error: "", notice: "" },
+    };
   });
+  const banner = () => bannerState().state;
+  const setBanner = (next: ReviewBannerState | ((prev: ReviewBannerState) => ReviewBannerState)) =>
+    setBannerState((prev) => ({
+      key: prev.key,
+      state: typeof next === "function" ? next(prev.state) : next,
+    }));
   const [selectedScenario, setSelectedScenario] = createSignal(() => {
     viewKey();
     return "";
@@ -588,6 +609,7 @@ export function ReviewPanel(props: {
         userID={props.userID}
         canDevelop={props.canDevelop}
         hasExternalActions={Boolean(props.onActions)}
+        revisionAction={revisionAction()}
         livePreview={props.livePreview}
         onOpenPreview={props.onOpenPreview}
         readOnly={readOnly()}
@@ -616,7 +638,7 @@ export function ReviewPanel(props: {
         }
         onError={setError}
         onStageReady={(handle) => {
-          stageEntry = { scope: currentScope(), handle };
+          stageEntry = handle ? { scope: currentScope(), handle } : undefined;
         }}
         pauseStage={() => currentStage()?.pause()}
         onResolvedOpen={setResolvedOpen}

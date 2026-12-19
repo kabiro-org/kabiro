@@ -1,4 +1,10 @@
-import type { BranchState, ForgeRepository, PullRequestState } from "./contracts";
+import type {
+  BranchState,
+  ForgeRepository,
+  PullRequestFile,
+  PullRequestFileStatus,
+  PullRequestState,
+} from "./contracts";
 import type { ForgeBranches } from "./forge-files";
 import {
   ensureIdempotent,
@@ -30,6 +36,47 @@ function toPullRequest(parsed: PullRequestResponse): PullRequestState {
     baseSha: parsed.base.sha,
     headBranch: parsed.head.ref,
     headSha: parsed.head.sha,
+  };
+}
+
+type PullRequestFileResponse = {
+  filename: string;
+  previous_filename?: string | null | undefined;
+  status?: string | null | undefined;
+  additions?: number | null | undefined;
+  deletions?: number | null | undefined;
+  changes?: number | null | undefined;
+  patch?: string | null | undefined;
+};
+
+const MAX_PR_FILES = 100;
+const MAX_PATCH_BYTES = 64 * 1024;
+
+function normalizeFileStatus(status: string | null | undefined): PullRequestFileStatus {
+  const normalized = (status ?? "").toLowerCase();
+  if (normalized === "added") return "added";
+  if (normalized === "deleted" || normalized === "removed") return "deleted";
+  if (normalized === "renamed") return "renamed";
+  return "modified";
+}
+
+function toPullRequestFile(raw: PullRequestFileResponse): PullRequestFile {
+  const rawPatch = typeof raw.patch === "string" ? raw.patch : "";
+  const truncated = rawPatch.length > MAX_PATCH_BYTES;
+  const patch = truncated ? rawPatch.slice(0, MAX_PATCH_BYTES) : rawPatch;
+  const additions = Math.max(0, Math.trunc(raw.additions ?? 0));
+  const deletions = Math.max(0, Math.trunc(raw.deletions ?? 0));
+  const changes = Math.max(additions + deletions, Math.trunc(raw.changes ?? 0));
+  const previous = raw.previous_filename?.trim() || undefined;
+  return {
+    filename: raw.filename,
+    ...(previous && previous !== raw.filename ? { previousFilename: previous } : {}),
+    status: normalizeFileStatus(raw.status),
+    additions,
+    deletions,
+    changes,
+    patch,
+    truncated,
   };
 }
 
@@ -85,8 +132,25 @@ export function createForgePullRequests(
     }
   }
 
+  const listPullRequestFiles = async (
+    repository: ForgeRepository,
+    pullRequestNumber: number,
+  ): Promise<{ files: PullRequestFile[]; truncated: boolean } | null> =>
+    nullOnNotFound(async () => {
+      const items = await transport.json<PullRequestFileResponse[]>(
+        `${repositoryPath(repository)}/pulls/${pullRequestNumber}/files?limit=${MAX_PR_FILES + 1}`,
+      );
+      const list = Array.isArray(items) ? items : [];
+      const truncated = list.length > MAX_PR_FILES;
+      return {
+        files: list.slice(0, MAX_PR_FILES).map(toPullRequestFile),
+        truncated,
+      };
+    });
+
   return {
     getPullRequest,
+    listPullRequestFiles,
     ensurePullRequest: (input: {
       repository: ForgeRepository;
       baseBranch: string;

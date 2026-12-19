@@ -1,10 +1,12 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
-import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#domain/review";
-import { formatPlural, t } from "../../app/i18n/client";
+import type { ReviewFeedback, VisualReview } from "#domain/review";
+import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import { Toggle, ToggleGroup } from "../../app/ui/tabs";
 import { FeedbackItem, ReviewComposer } from "./feedback-item";
+import type { ReviewRevisionAction } from "./panel";
 import {
   type ComposerPhase,
   calculateComposerPosition,
@@ -20,10 +22,10 @@ import { RecordingScenarioSummary, type RecordingStageHandle } from "./player-co
 import { RecordingStage } from "./recording-stage";
 
 const STAGE_TOOLBAR_BTN_CLASS =
-  "inline-flex items-center gap-1.5 min-h-[1.65rem] px-2 py-0 border border-transparent rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer transition-colors hover:bg-chrome-hover hover:text-ink pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.85rem]";
+  "inline-flex items-center gap-1.5 min-h-[1.65rem] px-2 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.85rem]";
 
 const SEGMENTED_TAB_CLASS =
-  "review-stage-tab inline-flex items-center gap-1.5 min-h-[1.65rem] px-2.5 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer transition-colors hover:text-ink aria-pressed:bg-card aria-pressed:text-ink aria-pressed:shadow-xs pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.8rem]";
+  "review-stage-tab inline-flex items-center gap-1.5 min-h-[1.65rem] px-2 py-0 border-0 rounded-xs bg-transparent shadow-none text-ink-muted font-sans text-xs font-medium leading-none cursor-pointer transition-colors hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink pointer-coarse:min-h-[var(--touch-target)] [&>svg]:size-[0.8rem]";
 
 export type ReviewPanelBodyProps = {
   changeID: string;
@@ -32,6 +34,7 @@ export type ReviewPanelBodyProps = {
   userID: string;
   canDevelop: boolean;
   hasExternalActions: boolean;
+  revisionAction?: ReviewRevisionAction | undefined;
   livePreview?: (() => JSX.Element) | undefined;
   onOpenPreview?: (() => void) | undefined;
   readOnly: boolean;
@@ -52,7 +55,7 @@ export type ReviewPanelBodyProps = {
   onSelectedScenario(id: string): void;
   onFocusFeedback(item: ReviewFeedback): void;
   onError(message: string): void;
-  onStageReady(handle: RecordingStageHandle): void;
+  onStageReady(handle: RecordingStageHandle | undefined): void;
   pauseStage(): void;
   onResolvedOpen(open: boolean): void;
   setDraft(updater: (prev: ReviewDraftState) => ReviewDraftState): void;
@@ -69,15 +72,15 @@ function ReviewStageBar(props: {
 }) {
   return (
     <div
-      class="review-stage-bar flex flex-wrap items-center justify-between gap-2 min-h-[2.25rem] px-2.5 py-1 rounded-t-md border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_68%,transparent)]"
+      class="review-stage-bar flex flex-wrap items-center justify-between gap-2 pb-2"
       role="toolbar"
       aria-label={t("workspace.reviewStageModeAria")}
     >
-      <div class="inline-flex min-w-0 items-center gap-2">
+      <div class="inline-flex min-w-0 items-center gap-1">
         <Show
           when={props.showStageTabs}
           fallback={
-            <span class="inline-flex items-center gap-1.5 px-1 text-xs font-medium text-ink [&>svg]:size-3.5 [&>svg]:text-ink-muted">
+            <span class="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted [&>svg]:size-3.5">
               <Icon name={props.isPreview ? "preview" : "play"} />
               <span class="truncate">
                 {props.isPreview
@@ -88,7 +91,7 @@ function ReviewStageBar(props: {
           }
         >
           <ToggleGroup
-            class="inline-flex items-center gap-0.5 rounded-sm border border-line-subtle bg-chrome p-0.5"
+            class="inline-flex items-center gap-1"
             deselectable={false}
             value={[props.isPreview ? "preview" : "recording"]}
             onValueChange={(values) => {
@@ -121,7 +124,7 @@ function ReviewStageBar(props: {
               ? "workspace.reviewStageExitFullscreenTitle"
               : "workspace.reviewStageFullscreen",
           )}
-          onClick={props.onToggleFullscreen}
+          onClick={() => props.onToggleFullscreen()}
         >
           <Icon name={props.isFullscreen ? "close" : "fullscreen"} />
           <span>
@@ -138,7 +141,7 @@ function ReviewStageBar(props: {
 function ReviewFeedbackHeader(props: {
   openCount: number;
   resolvedCount: number;
-  pendingBatchCount: number;
+  revisionAction?: ReviewRevisionAction | undefined;
   showingResolved: boolean;
   onToggleResolved(): void;
 }) {
@@ -153,25 +156,33 @@ function ReviewFeedbackHeader(props: {
         </Show>
       </div>
       <div class="inline-flex items-center gap-3">
-        <Show when={props.pendingBatchCount > 0}>
-          <span class="text-xs text-river-deep">
-            {formatPlural(props.pendingBatchCount, {
-              one: "workspace.reviewPendingBatchOne",
-              other: "workspace.reviewPendingBatchOther",
-            })}
-          </span>
-        </Show>
         <Show when={props.resolvedCount > 0}>
           <button
             type="button"
             class="review-text-action cursor-pointer border-0 bg-transparent p-0 font-sans text-xs font-medium text-ink-muted hover:text-ink"
             aria-expanded={props.showingResolved ? "true" : "false"}
-            onClick={props.onToggleResolved}
+            onClick={() => props.onToggleResolved()}
           >
             {props.showingResolved
               ? t("workspace.reviewHideResolvedCount", { count: props.resolvedCount })
               : t("workspace.reviewResolvedCount", { count: props.resolvedCount })}
           </button>
+        </Show>
+        <Show when={props.revisionAction}>
+          {(rev) => (
+            <Button
+              variant="primary"
+              size="sm"
+              class="whitespace-nowrap"
+              disabled={rev().disabled}
+              title={rev().disabledReason}
+              onClick={() => rev().request()}
+            >
+              {t(rev().sending ? "common.requestingChangesCount" : "common.requestChangesCount", {
+                count: rev().count,
+              })}
+            </Button>
+          )}
         </Show>
       </div>
     </header>
@@ -249,7 +260,7 @@ export function ReviewPanelBody(props: ReviewPanelBodyProps) {
             {t("workspace.reviewUnavailableReload")}
             <Show when={props.compact || props.hasExternalActions}>
               {" "}
-              <button type="button" class="quiet-button" onClick={props.onReload}>
+              <button type="button" class="quiet-button" onClick={() => props.onReload()}>
                 {t("workspace.reviewReload")}
               </button>
             </Show>
@@ -278,8 +289,6 @@ export function ReviewPanelBody(props: ReviewPanelBodyProps) {
         const openItems = () => props.visibleFeedback.filter((item) => item.state !== "resolved");
         const resolvedItems = () =>
           props.visibleFeedback.filter((item) => item.state === "resolved");
-        const pendingBatchCount = () =>
-          props.readOnly ? 0 : pendingReviewThreads(currentView().feedback).length;
         const showingResolved = () => props.resolvedOpen || props.compact;
         const showFeedbackHeader = () =>
           !props.compact &&
@@ -344,9 +353,9 @@ export function ReviewPanelBody(props: ReviewPanelBodyProps) {
               >
                 <div
                   ref={stageShell}
-                  class={`review-stage-shell group/stage relative flex flex-col min-w-0 rounded-md border border-line-subtle bg-card [&:fullscreen]:fixed [&:fullscreen]:inset-0 [&:fullscreen]:z-[var(--layer-modal,200)] [&:fullscreen]:flex [&:fullscreen]:flex-col [&:fullscreen]:gap-0 [&:fullscreen]:rounded-none [&:fullscreen]:border-0 [&:fullscreen]:p-4 [&:fullscreen]:bg-paper [&:fullscreen]:overflow-auto${
+                  class={`review-stage-shell group/stage relative flex flex-col min-w-0 [&:fullscreen]:fixed [&:fullscreen]:inset-0 [&:fullscreen]:z-[var(--layer-modal,200)] [&:fullscreen]:flex [&:fullscreen]:flex-col [&:fullscreen]:gap-0 [&:fullscreen]:p-4 [&:fullscreen]:bg-paper [&:fullscreen]:overflow-auto${
                     pseudoFullscreen()
-                      ? " is-pseudo-fullscreen fixed inset-0 z-[var(--layer-modal,200)] flex flex-col gap-0 rounded-none border-0 p-4 bg-paper overflow-auto"
+                      ? " is-pseudo-fullscreen fixed inset-0 z-[var(--layer-modal,200)] flex flex-col gap-0 p-4 bg-paper overflow-auto"
                       : ""
                   }${isFullscreen() ? " is-fullscreen" : ""}`}
                   data-stage-mode={stageMode()}
@@ -451,7 +460,7 @@ export function ReviewPanelBody(props: ReviewPanelBodyProps) {
                   <Show when={props.livePreview}>
                     {(renderPreview) => (
                       <div
-                        class="review-live-preview-stage relative w-full h-[min(64vh,36rem)] min-h-[22rem] overflow-hidden rounded-b-md bg-card group-[.is-fullscreen]/stage:flex-auto group-[.is-fullscreen]/stage:h-auto group-[.is-fullscreen]/stage:min-h-0 [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full"
+                        class="review-live-preview-stage relative w-full h-[min(64vh,36rem)] min-h-[22rem] overflow-hidden rounded-md border border-line-subtle bg-card group-[.is-fullscreen]/stage:flex-auto group-[.is-fullscreen]/stage:h-auto group-[.is-fullscreen]/stage:min-h-0 [&>.runtime-workspace-tab]:h-full [&>.runtime-workspace]:h-full"
                         hidden={!isPreview()}
                         inert={!isPreview()}
                       >
@@ -465,14 +474,16 @@ export function ReviewPanelBody(props: ReviewPanelBodyProps) {
 
             <div
               class={`review-discussion min-w-0 ${
-                props.compact ? "border-0 px-3 py-0" : "grid gap-2.5 pt-1"
+                props.compact
+                  ? "border-0 px-3 py-0"
+                  : "mt-2 grid gap-3 border-t border-line-subtle pt-5"
               }`}
             >
               <Show when={showFeedbackHeader()}>
                 <ReviewFeedbackHeader
                   openCount={openItems().length}
                   resolvedCount={resolvedItems().length}
-                  pendingBatchCount={pendingBatchCount()}
+                  revisionAction={props.revisionAction}
                   showingResolved={showingResolved()}
                   onToggleResolved={() => props.onResolvedOpen(!showingResolved())}
                 />

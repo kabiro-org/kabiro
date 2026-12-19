@@ -8,6 +8,7 @@ import {
   resolveInitialPlayheadSeconds,
   unprojectCameraPoint,
 } from "./camera";
+import { codeLanguageForPath, formatCodeCommentBody, parseUnifiedPatch } from "./diff-parser";
 import { jpegDimensions } from "./media";
 import { createReviewMediaRoutes } from "./media-routes";
 import {
@@ -635,5 +636,62 @@ describe("Focus Review Video camera director (1648fcb6)", () => {
     expect(scaleAt(1500)).toBeGreaterThan(1.5);
     expect(scaleAt(1660)).toBeLessThan(scaleAt(1500) - 0.1);
     expect(scaleAt(2200)).toBe(1);
+  });
+});
+
+describe("parseUnifiedPatch & formatCodeCommentBody", () => {
+  test.each([
+    {
+      name: "empty patch returns no hunks",
+      patch: "",
+      expectedCount: 0,
+      firstLines: [],
+    },
+    {
+      name: "parses hunk context and old/new line numbers",
+      patch: [
+        "@@ -10,3 +10,4 @@ export function demo() {",
+        " const a = 1;",
+        "-const b = 2;",
+        "+const b = 3;",
+        "+const c = 4;",
+        " return a;",
+      ].join("\n"),
+      expectedCount: 1,
+      firstLines: [
+        { kind: "context", content: "const a = 1;", oldLine: 10, newLine: 10 },
+        { kind: "del", content: "const b = 2;", oldLine: 11 },
+        { kind: "add", content: "const b = 3;", newLine: 11 },
+        { kind: "add", content: "const c = 4;", newLine: 12 },
+        { kind: "context", content: "return a;", oldLine: 12, newLine: 13 },
+      ],
+    },
+  ])("$name", ({ patch, expectedCount, firstLines }) => {
+    const hunks = parseUnifiedPatch(patch);
+    expect(hunks).toHaveLength(expectedCount);
+    if (expectedCount > 0) {
+      expect(hunks[0]?.context).toBe("export function demo() {");
+      expect(hunks[0]?.lines).toEqual(firstLines);
+    }
+  });
+
+  test("formatCodeCommentBody formats file and line references", () => {
+    expect(formatCodeCommentBody("src/app.ts", "Check edge case")).toBe(
+      "`src/app.ts`: Check edge case",
+    );
+    expect(formatCodeCommentBody("src/app.ts", "Check edge case", 42)).toBe(
+      "`src/app.ts:L42`: Check edge case",
+    );
+  });
+
+  test.each([
+    { path: "apps/kabiro/src/index.tsx", expected: "typescript" },
+    { path: "scripts/build.mjs", expected: "javascript" },
+    { path: "services/connector/main.go", expected: "go" },
+    { path: "deploy/chart/values.yaml", expected: "yaml" },
+    { path: "README.md", expected: undefined },
+    { path: "Makefile", expected: undefined },
+  ])("codeLanguageForPath($path) -> $expected", ({ path, expected }) => {
+    expect(codeLanguageForPath(path)).toBe(expected);
   });
 });

@@ -19,6 +19,19 @@ export interface PullRequestState {
   readonly headSha: string;
 }
 
+export type PullRequestFileStatus = "added" | "modified" | "deleted" | "renamed";
+
+export interface PullRequestFile {
+  readonly filename: string;
+  readonly previousFilename?: string | undefined;
+  readonly status: PullRequestFileStatus;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly changes: number;
+  readonly patch: string;
+  readonly truncated: boolean;
+}
+
 export interface ActionRunState {
   readonly id: number;
   readonly url: string;

@@ -71,7 +71,7 @@ export function TrashWorkspace(props: {
             <button
               type="button"
               class="quiet-button trash-show-more mt-3"
-              onClick={props.onShowMore}
+              onClick={() => props.onShowMore?.()}
             >
               {t("common.trashShowMore")}
             </button>

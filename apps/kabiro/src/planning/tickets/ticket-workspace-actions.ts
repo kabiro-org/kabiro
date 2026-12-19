@@ -313,6 +313,14 @@ export function createTicketWorkspaceActions(options: {
       : actions;
   });
 
+  const CHROME_UTILITY_IDS = new Set(["preview", "ide"]);
+  const chromeUtilityActions = createMemo(() =>
+    headerActions().filter((a) => CHROME_UTILITY_IDS.has(a.id)),
+  );
+  const documentActions = createMemo(() =>
+    headerActions().filter((a) => !CHROME_UTILITY_IDS.has(a.id) && a.id !== "revision"),
+  );
+
   const compactActions = createMemo(() => {
     const actions = headerActions();
     const primary = actions.find((a) => a.primary)?.id;
@@ -332,6 +340,8 @@ export function createTicketWorkspaceActions(options: {
     visibleDisabledReason,
     canInterview,
     headerActions,
+    chromeUtilityActions,
+    documentActions,
     compactActions,
   };
 }

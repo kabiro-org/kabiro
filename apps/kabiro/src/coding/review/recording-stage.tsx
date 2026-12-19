@@ -244,7 +244,7 @@ function RecordingSurfaceOverlays(props: {
           type="button"
           class="review-video-selection absolute inset-0 z-[2] bg-transparent border-0 rounded-none shadow-none cursor-crosshair w-full"
           aria-label={t("workspace.recordingChoosePointAria")}
-          onKeyDown={props.onCancelMarkingOnEscape}
+          onKeyDown={(event) => props.onCancelMarkingOnEscape(event)}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
             const clampCoord = (coord: number, start: number, size: number) =>
@@ -281,7 +281,7 @@ export function RecordingStage(props: {
   onSelectFramePoint(x: number, y: number, rect: DOMRect, viewX?: number, viewY?: number): void;
   onFocusFeedback(item: ReviewFeedback): void;
   onError(message: string): void;
-  onStageReady(handle: RecordingStageHandle): void;
+  onStageReady(handle: RecordingStageHandle | undefined): void;
   onRequestStageFullscreen?: (() => void) | undefined;
 }) {
   const recordingIdentity = createMemo(() => props.view.recording?.id);
@@ -556,18 +556,23 @@ export function RecordingStage(props: {
     }
   };
 
-  props.onStageReady({
-    pause: () => {
-      cancelHoldAndSyncPause();
-      video?.pause();
-    },
-    currentTime: () => video?.currentTime ?? 0,
-    seek,
-    scrollIntoView: () => video?.scrollIntoView({ block: "nearest" }),
-    exitFullscreen: async () => {
-      if (document.fullscreenElement === player)
-        await document.exitFullscreen().catch(() => undefined);
-    },
+  onSettled(() => {
+    props.onStageReady({
+      pause: () => {
+        cancelHoldAndSyncPause();
+        video?.pause();
+      },
+      currentTime: () => video?.currentTime ?? 0,
+      seek,
+      scrollIntoView: () => video?.scrollIntoView({ block: "nearest" }),
+      exitFullscreen: async () => {
+        if (document.fullscreenElement === player)
+          await document.exitFullscreen().catch(() => undefined);
+      },
+    });
+    return () => {
+      props.onStageReady(undefined);
+    };
   });
 
   const cancelMarkingOnEscape = (event: KeyboardEvent) => {
@@ -657,7 +662,7 @@ export function RecordingStage(props: {
         style={{ "--review-video-ratio": String(media().ratio) }}
       >
         <div
-          class={`review-recording-surface relative overflow-hidden bg-card group-[:fullscreen]/player:w-[min(100%,calc((100dvh-12.5rem)*var(--review-video-ratio,1.77778)))] group-[:fullscreen]/player:mx-auto group-[.is-fullscreen]/stage:w-[min(100%,calc((100dvh-15.5rem)*var(--review-video-ratio,1.77778)))] group-[.is-fullscreen]/stage:mx-auto ${props.markingVideo ? "is-marking" : ""}`}
+          class={`review-recording-surface relative overflow-hidden rounded-md border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_3%,transparent)] group-[:fullscreen]/player:w-[min(100%,calc((100dvh-12.5rem)*var(--review-video-ratio,1.77778)))] group-[:fullscreen]/player:mx-auto group-[.is-fullscreen]/stage:w-[min(100%,calc((100dvh-15.5rem)*var(--review-video-ratio,1.77778)))] group-[.is-fullscreen]/stage:mx-auto ${props.markingVideo ? "is-marking" : ""}`}
         >
           <Show
             when={isComplete()}
@@ -810,7 +815,7 @@ export function RecordingStage(props: {
           />
         </div>
         <Show when={isComplete() || props.showRecordingComposer || props.view.scenarios.length > 0}>
-          <div class="review-stage-footer grid gap-1.5 rounded-b-md border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] px-2.5 py-2">
+          <div class="review-stage-footer grid gap-2 pt-2">
             <Show when={isComplete() && prefs().captions}>
               <RecordingStatusBar
                 scenarios={props.view.scenarios}
