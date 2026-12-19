@@ -298,7 +298,15 @@ describe("developer IDE status bar", () => {
       const root = await fetch(`${base}/`, { headers: { "accept-encoding": "identity" } });
       expect(root.status).toBe(200);
       expect(root.headers.get("cache-control")).toBe("no-cache");
+      const rootEtag = root.headers.get("etag");
+      expect(rootEtag).toMatch(/^W\/"[a-z]+-[0-9a-f]+-[0-9a-f]+"$/);
       expect(await root.text()).toBe("<html>ok</html>");
+
+      const notModified = await fetch(`${base}/`, {
+        headers: { "accept-encoding": "identity", "if-none-match": rootEtag ?? "" },
+      });
+      expect(notModified.status).toBe(304);
+      expect(await notModified.text()).toBe("");
 
       const exts = await fetch(`${base}/extensions.json`, {
         headers: { "accept-encoding": "identity" },
@@ -355,5 +363,33 @@ describe("developer IDE status bar", () => {
       server.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  test("KabiroSourceClient coalesces identical boot-burst reads and invalidates on write", async () => {
+    const calls: string[] = [];
+    const client = new KabiroSourceClient(
+      new URL("https://editor.example.test/editor/"),
+      async (url) => {
+        const op = new URL(String(url)).pathname.split("/").pop() ?? "";
+        calls.push(op);
+        if (op === "context")
+          return Response.json({ workspaceID: "ws-1", label: "Personal · App" });
+        return Response.json({ ok: true, count: calls.length });
+      },
+    );
+    const [a, b, c] = await Promise.all([
+      client.request("ws-1", "stat", { path: "" }),
+      client.request("ws-1", "stat", { path: "" }),
+      client.presentation("ws-1"),
+    ]);
+    await client.presentation("ws-1");
+    expect(a).toEqual(b);
+    expect(c.label).toBe("Personal · App");
+    expect(calls).toEqual(["stat", "context"]);
+
+    // Any mutating write immediately invalidates cached reads for that workspace.
+    await client.request("ws-1", "write", { path: "README.md", content: "hi" });
+    await client.request("ws-1", "stat", { path: "" });
+    expect(calls).toEqual(["stat", "context", "write", "stat"]);
   });
 });

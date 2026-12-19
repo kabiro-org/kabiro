@@ -45,7 +45,15 @@ type KabiroGitAction =
 const asRec = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === "object" ? (v as Record<string, unknown>) : null;
 
+const COALESCED_GIT_READS = new Set<KabiroGitAction>(["status", "show"]);
+const GIT_READ_TTL_MS = 350;
+
 export class KabiroGitClient {
+  private readonly readCache = new Map<
+    string,
+    { readonly workspaceID: string; readonly expiresAt: number; readonly promise: Promise<unknown> }
+  >();
+
   constructor(
     private readonly fetcher: (
       input: RequestInfo | URL,
@@ -54,7 +62,43 @@ export class KabiroGitClient {
     private readonly href: () => string = () => window.location.href,
   ) {}
 
+  private invalidateWorkspace(workspaceID: string): void {
+    for (const [key, entry] of this.readCache) {
+      if (entry.workspaceID === workspaceID) this.readCache.delete(key);
+    }
+  }
+
   async request(
+    workspaceID: string,
+    action: KabiroGitAction,
+    body?: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (!COALESCED_GIT_READS.has(action)) {
+      if (action === "diff") return this.executeRequest(workspaceID, action, body);
+      this.invalidateWorkspace(workspaceID);
+      try {
+        return await this.executeRequest(workspaceID, action, body);
+      } finally {
+        this.invalidateWorkspace(workspaceID);
+      }
+    }
+    const now = Date.now();
+    for (const [k, e] of this.readCache) {
+      if (e.expiresAt <= now) this.readCache.delete(k);
+    }
+    const key = `${workspaceID}:${action}:${body ? JSON.stringify(body) : ""}`;
+    const cached = this.readCache.get(key);
+    if (cached && cached.expiresAt > now) return cached.promise;
+    const promise = this.executeRequest(workspaceID, action, body);
+    const entry = { workspaceID, expiresAt: now + GIT_READ_TTL_MS, promise };
+    this.readCache.set(key, entry);
+    void promise.catch(() => {
+      if (this.readCache.get(key) === entry) this.readCache.delete(key);
+    });
+    return promise;
+  }
+
+  private async executeRequest(
     workspaceID: string,
     action: KabiroGitAction,
     body?: Record<string, unknown>,

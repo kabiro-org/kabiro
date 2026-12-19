@@ -67,17 +67,28 @@ function moduleIndexHtmlPlugin(outdir) {
                 const indexPath = path.join(outdir, 'index.html');
                 try {
                     const html = await fs.readFile(indexPath, 'utf8');
-                    const bundleOutput = Object.entries(result.metafile?.outputs ?? {}).find(
-                        ([file]) => path.basename(file) === 'bundle.js',
+                    const outputs = Object.entries(result.metafile?.outputs ?? {});
+                    const bundleOutput = outputs.find(([file]) =>
+                        /^bundle(?:-[A-Z0-9]{8})?\.js$/i.test(path.basename(file)),
                     );
+                    const cssOutput = outputs.find(([file]) =>
+                        /^bundle(?:-[A-Z0-9]{8})?\.css$/i.test(path.basename(file)),
+                    );
+                    const bundleJs = bundleOutput ? path.basename(bundleOutput[0]) : 'bundle.js';
+                    const bundleCss = cssOutput ? path.basename(cssOutput[0]) : 'bundle.css';
                     const preloadLinks = (bundleOutput?.[1].imports ?? [])
                         .filter((imp) => imp.kind === 'import-statement' && !imp.external)
                         .map((imp) => `  <link rel="modulepreload" href="./${path.basename(imp.path)}">`)
                         .join('\n');
-                    let updated = html.replace(
-                        /<script\s+type="text\/javascript"\s+src="\.\/bundle\.js"/,
-                        '<script type="module" src="./bundle.js"',
-                    );
+                    let updated = html
+                        .replace(
+                            /<link\s+rel="stylesheet"\s+href="\.\/bundle(?:-[A-Z0-9]{8})?\.css"/i,
+                            `<link rel="stylesheet" href="./${bundleCss}"`,
+                        )
+                        .replace(
+                            /<script\s+type="(?:text\/javascript|module)"\s+src="\.\/bundle(?:-[A-Z0-9]{8})?\.js"/i,
+                            `<script type="module" src="./${bundleJs}"`,
+                        );
                     if (preloadLinks) {
                         updated = updated.replace(
                             /\s*<link rel="modulepreload" href="\.\/[^"]+">/g,
@@ -204,6 +215,7 @@ const mainBrowserOptions = {
     format: 'esm',
     splitting: true,
     metafile: true,
+    entryNames: '[name]-[hash]',
     chunkNames: '[name]-[hash]',
     assetNames: '[name]-[hash]',
     publicPath: './',

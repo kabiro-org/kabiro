@@ -79,7 +79,10 @@ export function DeveloperIDEWorkspace(props: {
     { projectID: string; workspaceID: string }
   >({
     scope: () =>
-      props.active && props.allowed && props.projectID && props.workspaceID
+      (props.active || editorPhase().kind !== "idle") &&
+      props.allowed &&
+      props.projectID &&
+      props.workspaceID
         ? { projectID: props.projectID, workspaceID: props.workspaceID }
         : undefined,
     readSource: ({ projectID }) => ({
@@ -310,7 +313,7 @@ export function DeveloperIDEWorkspace(props: {
       sourceScope: sourceScope(),
       preparedProject: props.projectID && props.workspaceID ? props.projectID : undefined,
       prepTarget:
-        props.allowed && !props.preparingSelection && !props.workspaceID
+        props.active && props.allowed && !props.preparingSelection && !props.workspaceID
           ? props.projectID
           : undefined,
       selection: pendingSelection(),

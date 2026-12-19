@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { AgentMessage } from "../../agents/agent/contracts";
 import { retryableMainPreview } from "../../coding/runtime/client";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
@@ -11,6 +11,7 @@ import {
   ensureWorkspaceSource,
 } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
+import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { type WorkspaceTab, workspaceTabRuntimeURL } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
@@ -534,6 +535,7 @@ function RuntimePaneShell(props: {
 export function DesktopRuntimePanes(props: PaneHostProps) {
   const {
     bootstrap,
+    derived,
     core: { signals, permissions, workspaces, windowState, pending, setError },
     agentState,
     presentation,
@@ -601,6 +603,33 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         workspaces.tabs().some((c) => c.view === "ide"),
     ),
   );
+
+  // Idle-prewarm the stateless Static Theia IDE shell + TLS connection once a Developer
+  // opens a project, so clicking "IDE" flips from offscreen to visible in <50ms without
+  // starting any AI inference.
+  onSettled(() => {
+    if (
+      typeof window === "undefined" ||
+      !permissions.canDevelopProject() ||
+      !signals.selectedProjectID() ||
+      ideMounted()
+    )
+      return;
+    const origin = developerIDEOrigin(window.location.origin, bootstrap.session.user.id);
+    if (!document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`)) {
+      const link = document.createElement("link");
+      link.rel = "preconnect";
+      link.href = origin;
+      document.head.append(link);
+    }
+    const trigger = () => setIDEForced(true);
+    if (typeof window.requestIdleCallback === "function") {
+      const handle = window.requestIdleCallback(trigger, { timeout: 600 });
+      return () => window.cancelIdleCallback(handle);
+    }
+    const timer = setTimeout(trigger, 250);
+    return () => clearTimeout(timer);
+  });
   const previewMounted = createMemo<boolean>((prev) =>
     Boolean(prev || props.paneVisible("preview") || hasMountedPreview()),
   );
@@ -706,7 +735,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           projectID={signals.selectedProjectID()}
           allowed={permissions.canDevelopProject()}
           preparingSelection={windowState.projectMenuOpen()}
-          workspaceID={resolvedIDETab()?.workspaceID}
+          workspaceID={resolvedIDETab()?.workspaceID ?? derived.personalWorkspaceID()}
           preparationFailure={resolvedIDETab()?.preparationFailure}
           onRetrySelection={() => {
             const tab = resolvedIDETab();

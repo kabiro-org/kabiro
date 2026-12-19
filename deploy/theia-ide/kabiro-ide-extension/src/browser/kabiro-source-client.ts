@@ -90,7 +90,22 @@ function sourceChange(value: unknown): SourceChange {
   return { path: value.path, kind: value.kind };
 }
 
+const COALESCED_SOURCE_READS = new Set<SourceOperation>(["stat", "list", "read"]);
+const SOURCE_READ_TTL_MS = 350;
+
 export class KabiroSourceClient implements SourceTransport {
+  private readonly readCache = new Map<
+    string,
+    { readonly workspaceID: string; readonly expiresAt: number; readonly promise: Promise<unknown> }
+  >();
+  private readonly presentationCache = new Map<
+    string,
+    {
+      readonly expiresAt: number;
+      readonly promise: Promise<{ workspaceID: string; label: string }>;
+    }
+  >();
+
   constructor(
     private readonly base: URL,
     private readonly fetcher: (
@@ -98,6 +113,12 @@ export class KabiroSourceClient implements SourceTransport {
       init?: RequestInit,
     ) => Promise<Response> = globalThis.fetch.bind(globalThis),
   ) {}
+
+  private invalidateWorkspace(workspaceID: string): void {
+    for (const [key, entry] of this.readCache) {
+      if (entry.workspaceID === workspaceID) this.readCache.delete(key);
+    }
+  }
 
   private url(workspaceID: string, operation: string): URL {
     if (!workspaceAuthorityPattern.test(workspaceID)) throw new Error("Invalid Workspace identity");
@@ -108,30 +129,86 @@ export class KabiroSourceClient implements SourceTransport {
     workspaceID: string,
     signal?: AbortSignal,
   ): Promise<{ workspaceID: string; label: string }> {
-    const response = await this.fetcher(this.url(workspaceID, "context"), {
-      credentials: "same-origin",
-      cache: "no-store",
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(5_000)])
-        : AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) throw new SourceResponseError(response.status);
-    const value: unknown = await response.json();
-    if (
-      !value ||
-      typeof value !== "object" ||
-      !("workspaceID" in value) ||
-      value.workspaceID !== workspaceID ||
-      !("label" in value) ||
-      typeof value.label !== "string" ||
-      !value.label.trim() ||
-      value.label.length > 512
-    )
-      throw new Error("Workspace presentation is invalid");
-    return { workspaceID, label: value.label };
+    const now = Date.now();
+    if (!signal) {
+      const cached = this.presentationCache.get(workspaceID);
+      if (cached && cached.expiresAt > now) return cached.promise;
+    }
+    const run = (async () => {
+      const response = await this.fetcher(this.url(workspaceID, "context"), {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(5_000)])
+          : AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) throw new SourceResponseError(response.status);
+      const value: unknown = await response.json();
+      if (
+        !value ||
+        typeof value !== "object" ||
+        !("workspaceID" in value) ||
+        value.workspaceID !== workspaceID ||
+        !("label" in value) ||
+        typeof value.label !== "string" ||
+        !value.label.trim() ||
+        value.label.length > 512
+      )
+        throw new Error("Workspace presentation is invalid");
+      return { workspaceID, label: value.label };
+    })();
+    if (!signal) {
+      const entry = { expiresAt: now + SOURCE_READ_TTL_MS, promise: run };
+      this.presentationCache.set(workspaceID, entry);
+      void run.catch(() => {
+        if (this.presentationCache.get(workspaceID) === entry)
+          this.presentationCache.delete(workspaceID);
+      });
+    }
+    return run;
+  }
+
+  private pruneExpired(now: number): void {
+    for (const [key, entry] of this.readCache) {
+      if (entry.expiresAt <= now) this.readCache.delete(key);
+    }
   }
 
   async request(
+    workspaceID: string,
+    operation: SourceOperation,
+    body: Readonly<Record<string, unknown>>,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (!COALESCED_SOURCE_READS.has(operation)) {
+      if (operation === "files" || operation === "search") {
+        return this.executeRequest(workspaceID, operation, body, signal);
+      }
+      this.invalidateWorkspace(workspaceID);
+      try {
+        return await this.executeRequest(workspaceID, operation, body, signal);
+      } finally {
+        this.invalidateWorkspace(workspaceID);
+      }
+    }
+    if (!signal) {
+      const now = Date.now();
+      this.pruneExpired(now);
+      const key = `${workspaceID}:${operation}:${JSON.stringify(body)}`;
+      const cached = this.readCache.get(key);
+      if (cached && cached.expiresAt > now) return cached.promise;
+      const promise = this.executeRequest(workspaceID, operation, body);
+      const entry = { workspaceID, expiresAt: now + SOURCE_READ_TTL_MS, promise };
+      this.readCache.set(key, entry);
+      void promise.catch(() => {
+        if (this.readCache.get(key) === entry) this.readCache.delete(key);
+      });
+      return promise;
+    }
+    return this.executeRequest(workspaceID, operation, body, signal);
+  }
+
+  private async executeRequest(
     workspaceID: string,
     operation: SourceOperation,
     body: Readonly<Record<string, unknown>>,
@@ -194,6 +271,7 @@ export class KabiroSourceClient implements SourceTransport {
         try {
           const value: unknown = JSON.parse(event.data);
           const next = sourceChange(value);
+          this.invalidateWorkspace(workspaceID);
           received++;
           reconnect.reset();
           change(next);

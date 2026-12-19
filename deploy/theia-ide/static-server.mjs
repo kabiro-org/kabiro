@@ -128,15 +128,29 @@ export async function createStaticIdeHandler(rootDir) {
     }
 
     const ext = path.extname(normalized).toLowerCase();
+    const isHashed = HASHED_ASSET_RE.test(normalized);
+    const etag = `W/"${encoding ?? "id"}-${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`;
     const headers = {
       "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
       "content-length": String(info.size),
-      "cache-control": HASHED_ASSET_RE.test(normalized)
-        ? "public, max-age=31536000, immutable"
-        : "no-cache",
+      "cache-control": isHashed ? "public, max-age=31536000, immutable" : "no-cache",
+      etag,
     };
     if (hasCompressed) headers.vary = "Accept-Encoding";
     if (encoding) headers["content-encoding"] = encoding;
+    const ifNoneMatch = req.headers["if-none-match"];
+    if (
+      typeof ifNoneMatch === "string" &&
+      ifNoneMatch.split(",").some((tag) => tag.trim() === etag)
+    ) {
+      const notModifiedHeaders = {
+        "cache-control": headers["cache-control"],
+        etag,
+      };
+      if (hasCompressed) notModifiedHeaders.vary = "Accept-Encoding";
+      res.writeHead(304, notModifiedHeaders).end();
+      return;
+    }
     res.writeHead(200, headers);
     if (req.method === "HEAD") {
       res.end();
