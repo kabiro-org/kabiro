@@ -13,9 +13,13 @@ import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "..
 import { changeStatusLabel } from "./chat-primitives";
 import {
   type ChatTarget,
-  type DesktopContext,
+  type DesktopActionsContextValue,
+  type DesktopProjectContextValue,
+  type DesktopSessionContextValue,
   isRunningProjectChange,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import {
   type CodingSwitcherSessions,
@@ -206,7 +210,11 @@ export function RunningTasksFooter(props: {
 }
 
 function buildThreadListModel(
-  desktop: DesktopContext,
+  deps: {
+    session: DesktopSessionContextValue;
+    project: DesktopProjectContextValue;
+    actions: DesktopActionsContextValue;
+  },
   getCoding: () => CodingSwitcherSessions | undefined,
   getFrozen: () => readonly string[],
 ) {
@@ -217,10 +225,10 @@ function buildThreadListModel(
 
   const runningBuilds = createMemo(() => {
     const [pid, tickets] = [
-      desktop.core.signals.selectedProjectID(),
-      desktop.core.board.ticketList(),
+      deps.project.signals.selectedProjectID(),
+      deps.project.board.ticketList(),
     ];
-    return desktop.core.signals
+    return deps.project.signals
       .changes()
       .filter((c) => isRunningProjectChange(c, pid))
       .map((change) => ({ change, ticket: tickets.find((tk) => tk.id === change.ticketId) }));
@@ -228,7 +236,7 @@ function buildThreadListModel(
   const needsIDs = createMemo(
     () =>
       new Set(
-        desktop.derived
+        deps.actions.derived
           .needsYouItems()
           .map((i) => i.ticketId)
           .filter((id): id is string => Boolean(id)),
@@ -236,7 +244,7 @@ function buildThreadListModel(
   );
   const allTickets = createMemo<Ticket[]>(() => {
     const runningIDs = new Set(runningBuilds().map((e) => e.change.ticketId));
-    const list = desktop.core.board
+    const list = deps.project.board
       .ticketList()
       .filter(
         (tk) =>
@@ -253,8 +261,8 @@ function buildThreadListModel(
     return [...list].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999));
   });
   const flatCoding = createMemo<FlatCodingThreadEntry[]>(() => {
-    if (!desktop.core.permissions.canDevelopProject()) return [];
-    const target = desktop.core.signals.chatTarget();
+    if (!deps.session.permissions.canDevelopProject()) return [];
+    const target = deps.project.signals.chatTarget();
     const coding = getCoding();
     return resolveFlatCodingThreads({
       label: t("desktop.ide"),
@@ -285,13 +293,13 @@ function buildThreadListModel(
     allTickets,
     flatCoding,
     ready: createMemo(() =>
-      filterInbox(desktop.derived.needsYouItems(), (i) => i.target === "review"),
+      filterInbox(deps.actions.derived.needsYouItems(), (i) => i.target === "review"),
     ),
     needs: createMemo(() =>
-      filterInbox(desktop.derived.needsYouItems(), (i) => i.target !== "review"),
+      filterInbox(deps.actions.derived.needsYouItems(), (i) => i.target !== "review"),
     ),
     other: createMemo(() =>
-      filterInbox(desktop.derived.otherProjectsNeedsYouItems(), () => true, true),
+      filterInbox(deps.actions.derived.otherProjectsNeedsYouItems(), () => true, true),
     ),
     running: createMemo(() =>
       runningBuilds().filter(
@@ -308,7 +316,7 @@ function buildThreadListModel(
     showFilter: createMemo(
       () =>
         flatCoding().length +
-          desktop.derived.allNeedsYouItems().length +
+          deps.actions.derived.allNeedsYouItems().length +
           runningBuilds().length +
           allTickets().length >
         4,
@@ -418,10 +426,10 @@ function ThreadSections(props: {
   stayInFullChat: boolean;
   onClose: () => void;
 }) {
-  const desktop = useDesktopWorkspace();
-  const { signals, board } = desktop.core;
+  const { signals, board } = useDesktopProject();
+  const { commands, controllers, derived } = useDesktopActions();
   const selectTarget = (next: ChatTarget) => {
-    void desktop.commands.spaceActions.selectChatTarget(next, { openDock: !props.stayInFullChat });
+    void commands.spaceActions.selectChatTarget(next, { openDock: !props.stayInFullChat });
     props.onClose();
   };
   const codingRow = (e: FlatCodingThreadEntry): ThreadRow => ({
@@ -500,7 +508,7 @@ function ThreadSections(props: {
       if (item.ticketId && preferThread)
         return selectTarget({ kind: "ticket", ticketID: item.ticketId });
       props.onClose();
-      void desktop.derived.openInboxFromHome(item, false);
+      void derived.openInboxFromHome(item, false);
     };
     const activeRows: ThreadRow[] = [
       ...props.model
@@ -520,7 +528,7 @@ function ThreadSections(props: {
               i,
               props.stayInFullChat || i.target === "conversation" || i.target === "coding",
             ),
-          () => void desktop.controllers.inboxState.inbox.mark(i, "archive"),
+          () => void controllers.inboxState.inbox.mark(i, "archive"),
         ),
       ),
       ...props.model.running().map(
@@ -560,7 +568,7 @@ function ThreadSections(props: {
     const otherRows = props.model.other().map((item) =>
       inboxRow(item, "other", false, () => {
         props.onClose();
-        void desktop.derived.openCrossProjectInboxItem(item, false);
+        void derived.openCrossProjectInboxItem(item, false);
       }),
     );
     return [
@@ -632,10 +640,16 @@ export function OrchestratorThreadSwitcher(props: {
   trigger: JSX.Element;
   triggerAriaLabel?: string | undefined;
 }) {
-  const desktop = useDesktopWorkspace();
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const actions = useDesktopActions();
   let filterRef: HTMLInputElement | undefined;
   const [frozen, setFrozen] = createSignal<readonly string[]>([]);
-  const model = buildThreadListModel(desktop, () => props.codingSessions, frozen);
+  const model = buildThreadListModel(
+    { session, project, actions },
+    () => props.codingSessions,
+    frozen,
+  );
   const setOpen = (isOpen: boolean) => {
     setFrozen(isOpen ? model.allTickets().map((tk) => tk.id) : []);
     if (!isOpen) model.setFilterQuery("");
@@ -700,9 +714,11 @@ export function OrchestratorThreadSwitcher(props: {
 export function TelegramThreadsSidebar(props: {
   codingSessions?: CodingSwitcherSessions | undefined;
 }) {
-  const desktop = useDesktopWorkspace();
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const actions = useDesktopActions();
   const model = buildThreadListModel(
-    desktop,
+    { session, project, actions },
     () => props.codingSessions,
     () => [],
   );

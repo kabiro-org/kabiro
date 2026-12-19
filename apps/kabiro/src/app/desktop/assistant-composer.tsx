@@ -35,9 +35,15 @@ import {
 } from "./chat-primitives";
 import {
   activeIDEFile,
-  type DesktopContext,
+  type DesktopActionsContextValue,
+  type DesktopAssistantContextValue,
+  type DesktopProjectContextValue,
   type InterviewReplyTarget,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopAssistant,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import { buildAgentStatus } from "./kabiro-agent-state";
 import { RunningTasksFooter } from "./orchestrator-chrome";
@@ -83,22 +89,22 @@ const ContextStrip = (props: { class: string; children: JSX.Element; trailing?: 
 
 function submitBuild(
   event: SubmitEvent,
-  desktop: DesktopContext,
+  deps: { assistant: DesktopAssistantContextValue; actions: DesktopActionsContextValue },
   textarea: HTMLTextAreaElement | undefined,
   ideFile: { path: string } | undefined,
   enqueue: (item: StoredQueuedItem) => void,
 ) {
-  if (!desktop.presentation.canPromptBuild()) {
+  if (!deps.assistant.presentation.canPromptBuild()) {
     event.preventDefault();
-    return void desktop.commands.codingCommands.startAgent();
+    return void deps.actions.commands.codingCommands.startAgent();
   }
-  if (desktop.agentState.agent().turn?.purpose === "review") return event.preventDefault();
+  if (deps.assistant.agentState.agent().turn?.purpose === "review") return event.preventDefault();
   if (ideFile && textarea?.value.trim()) {
     const prefix = `[Active file: ${ideFile.path}]\n`;
     if (!textarea.value.startsWith(prefix)) textarea.value = `${prefix}${textarea.value}`;
   }
-  if (!desktop.presentation.agentTurnBusy())
-    return void desktop.commands.codingCommands.promptAgent(event);
+  if (!deps.assistant.presentation.agentTurnBusy())
+    return void deps.actions.commands.codingCommands.promptAgent(event);
   event.preventDefault();
   const text = textarea ? readAttachmentContent(textarea).trim() : "";
   if (!textarea || !text) return;
@@ -109,7 +115,9 @@ function submitBuild(
 
 function submitOrchestratorForm(input: {
   event: SubmitEvent;
-  desktop: DesktopContext;
+  project: DesktopProjectContextValue;
+  assistant: DesktopAssistantContextValue;
+  actions: DesktopActionsContextValue;
   isBuild: boolean;
   textarea: HTMLTextAreaElement | undefined;
   ideFile: { path: string } | undefined;
@@ -118,14 +126,8 @@ function submitOrchestratorForm(input: {
   enqueuePlan: (item: StoredQueuedItem) => void;
 }) {
   if (input.isBuild)
-    return submitBuild(
-      input.event,
-      input.desktop,
-      input.textarea,
-      input.ideFile,
-      input.enqueueBuild,
-    );
-  const { event, desktop, reply, enqueuePlan } = input;
+    return submitBuild(input.event, input, input.textarea, input.ideFile, input.enqueueBuild);
+  const { event, project, assistant, actions, reply, enqueuePlan } = input;
   const form = event.currentTarget as HTMLFormElement;
   const field = form.querySelector<HTMLTextAreaElement>('textarea[name="message"]');
   const text = field ? readAttachmentContent(field).trim() : "";
@@ -133,7 +135,7 @@ function submitOrchestratorForm(input: {
     event.preventDefault();
     if (!text && !reply.selectedOptionIds.length) return;
     form.reset();
-    return void desktop.commands.conversationCommands.submitInterviewAnswer(
+    return void actions.commands.conversationCommands.submitInterviewAnswer(
       reply.entryID,
       reply.question,
       {
@@ -143,15 +145,15 @@ function submitOrchestratorForm(input: {
       },
     );
   }
-  if (!browserOnline() || desktop.core.assistantPending()) {
+  if (!browserOnline() || assistant.assistantPending()) {
     event.preventDefault();
     if (!text) return;
-    const focus = desktop.core.studio.activeStudioFocus();
+    const focus = project.studio.activeStudioFocus();
     enqueuePlan({ id: crypto.randomUUID(), text, ...(focus ? { focus } : {}) });
     form.reset();
     return setTextareaValue(field ?? undefined, "", { dispatchInput: true, resize: false });
   }
-  void desktop.commands.conversationCommands.sendConversationMessage(event);
+  void actions.commands.conversationCommands.sendConversationMessage(event);
 }
 
 function CodingModeMenu(props: { c: PersonalCodingController }) {
@@ -223,13 +225,17 @@ function ComposerStatusHeaders(props: {
   dismissedCtx: string;
   onDismissCtx: (key: string) => void;
 }) {
-  const desktop = useDesktopWorkspace();
-  const { signals, windowState, conversationState } = desktop.core;
-  const { agentState, presentation } = desktop;
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const layout = useDesktopLayout();
+  const { conversationState, agentState, presentation } = useDesktopAssistant();
+  const actions = useDesktopActions();
+  const { signals } = project;
+  const { windowState } = layout;
   const agent = () => agentState.agent();
   const stageCtx = createMemo(() => {
     if (props.coding || props.activeReply || windowState.chatExpanded()) return undefined;
-    const ctx = resolveStageContext(desktop);
+    const ctx = resolveStageContext({ session, project, layout, actions });
     return ctx && ctx.key !== props.dismissedCtx ? ctx : undefined;
   });
   const buildStatus = createMemo(() => {
@@ -323,7 +329,7 @@ function ComposerStatusHeaders(props: {
             projectID={signals.selectedProjectID()}
             mode={presentation.conversationMode()}
             settingsOpen={windowState.workspaceView() === "settings"}
-            onSettings={() => desktop.controllers.workspaceActions.openSettings()}
+            onSettings={() => actions.controllers.workspaceActions.openSettings()}
             turn={
               props.isBuild && presentation.threadChange()
                 ? agent().turn
@@ -369,19 +375,21 @@ export function AssistantComposer(props: {
   runningCodingSessions?: readonly PersonalCodingSessionSummary[] | undefined;
   onOpenCodingSession?: ((sessionId: string) => void) | undefined;
 }) {
-  const desktop = useDesktopWorkspace();
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const assistant = useDesktopAssistant();
+  const actions = useDesktopActions();
+  const { signals, board, studio } = project;
   const {
-    signals,
-    board,
-    studio,
     conversationSelection,
     conversationState,
-    pending,
+    agentState,
+    presentation,
     assistantContextLoading,
     assistantPending,
-  } = desktop.core;
-  const { agentState, presentation } = desktop;
-  const { spaceActions, composerRequests, codingCommands, conversationCommands } = desktop.commands;
+  } = assistant;
+  const { pending, controllers } = actions;
+  const { spaceActions, composerRequests, codingCommands, conversationCommands } = actions.commands;
 
   const [dismissedCtx, setDismissedCtx] = createSignal("");
   const [textareaEl, setTextareaEl] = createSignal<HTMLTextAreaElement | undefined>();
@@ -483,7 +491,10 @@ export function AssistantComposer(props: {
 
   const controls = createMemo(() =>
     resolveComposerControls({
-      desktop,
+      session,
+      project,
+      assistant,
+      actions,
       coding: coding(),
       isBuild: isBuild(),
       canQueueBuild: canQueueBuild(),
@@ -621,7 +632,7 @@ export function AssistantComposer(props: {
         />
         <Show when={coding() || !isBuild() || presentation.agentCanRun()}>
           <UnifiedChatComposer
-            desktop={coding() ? undefined : desktop}
+            board={coding() ? undefined : board}
             layout={coding() ? "stacked" : "grid"}
             formClass={view().formClass}
             showDropHint={!isBuild() || presentation.canPromptBuild()}
@@ -630,7 +641,9 @@ export function AssistantComposer(props: {
               if (c) return void c.submit(event, false);
               submitOrchestratorForm({
                 event,
-                desktop,
+                project,
+                assistant,
+                actions,
                 isBuild: isBuild(),
                 textarea: textareaEl(),
                 ideFile: ideFile(),
@@ -719,9 +732,7 @@ export function AssistantComposer(props: {
                     <ChatObjectPicker
                       tickets={board.ticketList()}
                       textarea={textareaEl}
-                      reviewTicketID={nextReviewTicketID(
-                        desktop.controllers.inboxState.nextInboxItem(),
-                      )}
+                      reviewTicketID={nextReviewTicketID(controllers.inboxState.nextInboxItem())}
                       disabled={inputDisabled()}
                     />
                   </Show>
@@ -758,7 +769,7 @@ export function AssistantComposer(props: {
             }
             submit={controls().submit}
           />
-          <Show when={isBuild() && !desktop.modelRelayConfigured()}>
+          <Show when={isBuild() && !session.modelRelayConfigured()}>
             <p class="agent-configuration-note mt-1.5 mb-0 mx-0 py-2 px-3 border border-line-danger rounded-xs text-danger bg-danger-surface text-xs leading-[var(--leading-body)]">
               {t("desktop.modelConnectionRequired")}
             </p>

@@ -22,7 +22,11 @@ import {
   type RuntimePickerSection,
   type SplitPaneSlot,
   setActiveIDEFile,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopAssistant,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import type { KabiroWorkspaceCommandsDependencies } from "./kabiro-workspace-commands";
 import { RuntimeContextPicker } from "./runtime-context-picker";
@@ -533,15 +537,17 @@ function RuntimePaneShell(props: {
 }
 
 export function DesktopRuntimePanes(props: PaneHostProps) {
+  const { bootstrap, permissions } = useDesktopSession();
+  const { signals } = useDesktopProject();
+  const { workspaces, windowState } = useDesktopLayout();
+  const { agentState, presentation } = useDesktopAssistant();
   const {
-    bootstrap,
     derived,
-    core: { signals, permissions, workspaces, windowState, pending, setError },
-    agentState,
-    presentation,
+    pending,
+    setError,
     controllers: { workspaceActions },
     commands: { runtimeNavigation },
-  } = useDesktopWorkspace();
+  } = useDesktopActions();
   const space = () => windowState.desktopSpace();
 
   function createScopedPanePin(kind: "ide" | "preview") {

@@ -28,8 +28,14 @@ import { setThemePreference, themePreference } from "../ui/theme";
 import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
-  type DesktopContext,
-  useDesktopWorkspace,
+  type DesktopActionsContextValue,
+  type DesktopLayoutContextValue,
+  type DesktopProjectContextValue,
+  type DesktopSessionContextValue,
+  useDesktopActions,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 
 export type CommandPaletteEntry = {
@@ -83,12 +89,19 @@ const action = (
 
 function buildPaletteEntries(
   props: CommandPaletteProps,
-  desktop: DesktopContext,
+  deps: {
+    session: DesktopSessionContextValue;
+    project: DesktopProjectContextValue;
+    layout: DesktopLayoutContextValue;
+    actions: DesktopActionsContextValue;
+  },
   assistantShortcut: string,
 ): CommandPaletteEntry[] {
-  const { signals, permissions, windowState, board, planning } = desktop.core;
-  const { workspaceActions } = desktop.controllers;
-  const { projectCommands, spaceActions } = desktop.commands;
+  const { permissions } = deps.session;
+  const { signals, board, planning } = deps.project;
+  const { windowState } = deps.layout;
+  const { workspaceActions } = deps.actions.controllers;
+  const { projectCommands, spaceActions } = deps.actions.commands;
   const project = board.selectedProject();
   const prefEntries: CommandPaletteEntry[] = [
     ...DESKTOP_THEME_OPTIONS.map((o) =>
@@ -212,7 +225,7 @@ function buildPaletteEntries(
             ),
           ]
         : []),
-      ...DESKTOP_SPACES.filter((s) => s.isAvailable(desktop)).map(
+      ...DESKTOP_SPACES.filter((s) => s.isAvailable(deps)).map(
         (s): CommandPaletteEntry => ({
           id: s.paletteId,
           group: "Spaces",
@@ -220,7 +233,7 @@ function buildPaletteEntries(
           meta: project.name,
           icon: s.icon,
           keywords: t(s.keywords),
-          run: () => s.open(desktop, false),
+          run: () => s.open(deps, false),
         }),
       ),
     );
@@ -281,12 +294,17 @@ function buildPaletteEntries(
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
-  const desktop = useDesktopWorkspace();
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const layout = useDesktopLayout();
+  const actions = useDesktopActions();
   const [query, setQuery] = createSignal<string>((prev) => (props.open ? "" : (prev ?? "")));
   const quickJumpShortcut = () => formatShortcut("mod+k");
   const assistantShortcut = () => formatShortcut("mod+j");
   const allEntries = createMemo(() =>
-    props.open ? buildPaletteEntries(props, desktop, assistantShortcut()) : [],
+    props.open
+      ? buildPaletteEntries(props, { session, project, layout, actions }, assistantShortcut())
+      : [],
   );
 
   const filtered = createMemo(() => {

@@ -30,7 +30,11 @@ import { createBoardProjection } from "./board-projection";
 import { createConversationState } from "./conversation-state";
 import {
   type ChatTarget,
-  DesktopWorkspaceContext,
+  DesktopActionsContext,
+  DesktopAssistantContext,
+  DesktopLayoutContext,
+  DesktopProjectContext,
+  DesktopSessionContext,
   isRunningProjectChange,
   type SplitPaneSlot,
   selectOpenTicketPills,
@@ -568,9 +572,70 @@ export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
 function KabiroWorkspace(
   props: KabiroDesktopProps & { attachmentLimits?: BootstrapAttachmentLimits | undefined },
 ) {
+  const desktop = buildDesktopContext(props);
+  const { core } = desktop;
   return (
-    <DesktopWorkspaceContext value={buildDesktopContext(props)}>
-      <KabiroDesktopShell attachmentLimits={props.attachmentLimits} />
-    </DesktopWorkspaceContext>
+    <DesktopSessionContext
+      value={{
+        bootstrap: desktop.bootstrap,
+        userProfile: desktop.userProfile,
+        onProfileSaved: desktop.onProfileSaved,
+        modelRelayConfigured: desktop.modelRelayConfigured,
+        refreshModelAvailability: desktop.refreshModelAvailability,
+        browserRepository: desktop.browserRepository,
+        userID: core.userID,
+        systemManager: core.systemManager,
+        permissions: core.permissions,
+      }}
+    >
+      <DesktopProjectContext
+        value={{
+          signals: core.signals,
+          planning: core.planning,
+          board: core.board,
+          trashTickets: desktop.trashTickets,
+          studio: core.studio,
+          lifecycle: core.lifecycle,
+          projectSetup: core.projectSetup,
+          setupVisible: core.setupVisible,
+          lifecycleQuery: core.lifecycleQuery,
+          ticketDetailQuery: core.ticketDetailQuery,
+          deliveryQuery: core.deliveryQuery,
+        }}
+      >
+        <DesktopLayoutContext
+          value={{
+            windowState: core.windowState,
+            workspaces: core.workspaces,
+            navigation: core.navigation,
+          }}
+        >
+          <DesktopAssistantContext
+            value={{
+              conversationSelection: core.conversationSelection,
+              conversationState: core.conversationState,
+              agentState: desktop.agentState,
+              presentation: desktop.presentation,
+              assistantContextLoading: core.assistantContextLoading,
+              assistantPending: core.assistantPending,
+            }}
+          >
+            <DesktopActionsContext
+              value={{
+                commands: desktop.commands,
+                controllers: desktop.controllers,
+                derived: desktop.derived,
+                error: core.error,
+                setError: core.setError,
+                pending: core.pending,
+                mutate: core.mutate,
+              }}
+            >
+              <KabiroDesktopShell attachmentLimits={props.attachmentLimits} />
+            </DesktopActionsContext>
+          </DesktopAssistantContext>
+        </DesktopLayoutContext>
+      </DesktopProjectContext>
+    </DesktopSessionContext>
   );
 }

@@ -19,7 +19,10 @@ import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
   type SplitPaneSlot,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import type { KabiroDesktopProps } from "./kabiro-workspace-state";
 
@@ -86,15 +89,14 @@ const DockControlledPopover = (props: {
   menu: "project-menu" | "profile-menu";
   children: JSX.Element;
 }) => {
-  const desktop = useDesktopWorkspace();
+  const { windowState } = useDesktopLayout();
   return (
     <Popover
-      open={desktop.core.windowState.activeMenu() === props.menu}
+      open={windowState.activeMenu() === props.menu}
       onOpenChange={(next) => {
-        const ws = desktop.core.windowState;
         if (next) {
-          if (ws.activeMenu() !== props.menu) ws.toggleMenu(props.menu);
-        } else if (ws.activeMenu() === props.menu) ws.closeMenus();
+          if (windowState.activeMenu() !== props.menu) windowState.toggleMenu(props.menu);
+        } else if (windowState.activeMenu() === props.menu) windowState.closeMenus();
       }}
     >
       {props.children}
@@ -127,10 +129,14 @@ const DockAccountLink = (props: {
 
 function DockProjectMenu() {
   let projectSearchInput: HTMLInputElement | undefined;
-  const desktop = useDesktopWorkspace();
-  const { bootstrap, derived } = desktop;
-  const { windowState, signals, board, planning, projectSetup, setError } = desktop.core;
-  const { workspaceActions } = desktop.controllers;
+  const { bootstrap } = useDesktopSession();
+  const { signals, board, planning, projectSetup } = useDesktopProject();
+  const { windowState } = useDesktopLayout();
+  const {
+    derived,
+    setError,
+    controllers: { workspaceActions },
+  } = useDesktopActions();
   const otherWaiting = () => derived.otherProjectsNeedsYouItems().length;
   const waitingFor = (id: string) =>
     derived.allNeedsYouItems().filter((i) => i.projectId === id).length;
@@ -268,7 +274,9 @@ function DockProjectMenu() {
 }
 
 function DockWallpaperSection() {
-  const { windowState, signals, board, permissions } = useDesktopWorkspace().core;
+  const { permissions } = useDesktopSession();
+  const { signals, board } = useDesktopProject();
+  const { windowState } = useDesktopLayout();
   const [hovered, setHovered] = createSignal<DesktopBackgroundKey>();
   const activeBg = () => {
     const key = hovered() ?? windowState.desktopBackgroundKey() ?? desktopBackgrounds[0]?.key;
@@ -361,10 +369,13 @@ function DockWallpaperSection() {
 }
 
 function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) {
-  const desktop = useDesktopWorkspace();
-  const { bootstrap, userProfile, derived } = desktop;
-  const { windowState, setError } = desktop.core;
-  const { workspaceActions } = desktop.controllers;
+  const { bootstrap, userProfile } = useDesktopSession();
+  const { windowState } = useDesktopLayout();
+  const {
+    derived,
+    setError,
+    controllers: { workspaceActions },
+  } = useDesktopActions();
   const [signingOut, setSigningOut] = createSignal(false);
   const mcpCopy = createClipboardFeedback(() => "dock-mcp-url");
   const currentUser = () => userProfile() ?? bootstrap.session.user;
@@ -561,10 +572,10 @@ const ClosePillButton = (props: { pill: OpenTicketPill; class?: string; onClose:
 );
 
 function DockTicketPills(props: { onPointerEnter: () => void }) {
-  const desktop = useDesktopWorkspace();
+  const { derived } = useDesktopActions();
   const [overflowOpen, setOverflowOpen] = createSignal(false);
   const visible = () => {
-    const all = desktop.derived.openTicketPills();
+    const all = derived.openTicketPills();
     if (all.length <= 2) return all;
     const primary = all.find((p) => p.active) ?? all.find((p) => p.kind === "draft") ?? all[0];
     const secondary =
@@ -574,7 +585,7 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
   };
   const overflow = () => {
     const shown = new Set(visible().map((p) => p.id));
-    return desktop.derived.openTicketPills().filter((p) => !shown.has(p.id));
+    return derived.openTicketPills().filter((p) => !shown.has(p.id));
   };
   const pillLabel = (pill: OpenTicketPill) => {
     if (pill.kind !== "draft") return pill.ref || ticketReference(pill.ticketID);
@@ -583,7 +594,7 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
   };
 
   return (
-    <Show when={desktop.derived.openTicketPills().length > 0}>
+    <Show when={derived.openTicketPills().length > 0}>
       <span
         class="dock-divider relative z-10 mx-1 h-5 w-px flex-none bg-line-default"
         aria-hidden="true"
@@ -615,7 +626,7 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
                   }
                   data-tip={`${pill().ref} · ${pill().title}`}
                   aria-current={pill().active ? "page" : undefined}
-                  onClick={(e) => desktop.derived.openTicketPill(pill().ticketID, e.altKey)}
+                  onClick={(e) => derived.openTicketPill(pill().ticketID, e.altKey)}
                 >
                   <Show
                     when={isDraft()}
@@ -628,7 +639,7 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
                 <ClosePillButton
                   pill={pill()}
                   class="dock-ticket-pill-close pointer-coarse:size-8 pointer-coarse:min-h-[32px] pointer-coarse:min-w-[32px]"
-                  onClose={() => desktop.derived.closeTicketPill(pill().ticketID)}
+                  onClose={() => derived.closeTicketPill(pill().ticketID)}
                 />
               </div>
             );
@@ -655,7 +666,7 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
                       class="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-ink shadow-none"
                       onClick={(e) => {
                         setOverflowOpen(false);
-                        desktop.derived.openTicketPill(pill().ticketID, e.altKey);
+                        derived.openTicketPill(pill().ticketID, e.altKey);
                       }}
                     >
                       <Show when={pill().kind === "draft"}>
@@ -676,7 +687,7 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
                     </Button>
                     <ClosePillButton
                       pill={pill()}
-                      onClose={() => desktop.derived.closeTicketPill(pill().ticketID)}
+                      onClose={() => derived.closeTicketPill(pill().ticketID)}
                     />
                   </div>
                 )}
@@ -690,7 +701,14 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
 }
 
 export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
-  const desktop = useDesktopWorkspace();
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const layout = useDesktopLayout();
+  const actions = useDesktopActions();
+  const spaceDeps = { session, project, layout, actions };
+  const { board } = project;
+  const { windowState } = layout;
+  const { derived, commands } = actions;
   const [hoverLens, setHoverLens] = createSignal({ left: 0, width: 0, visible: false });
   let lensTimer: ReturnType<typeof setTimeout> | undefined;
   const clearLensTimer = () => {
@@ -710,8 +728,8 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
       setHoverLens((p) => (p.visible ? { ...p, visible: false } : p));
     }, 75);
   };
-  const needsYouCount = () => desktop.derived.allNeedsYouItems().length;
-  const agentActive = () => desktop.core.windowState.agentOpen();
+  const needsYouCount = () => derived.allNeedsYouItems().length;
+  const agentActive = () => windowState.agentOpen();
 
   return (
     <header class="top-dock-bar relative z-[var(--layer-topbar)] grid h-[var(--top-dock-height,44px)] min-h-[var(--top-dock-height,44px)] flex-none grid-cols-[minmax(196px,1fr)_minmax(0,auto)_minmax(196px,1fr)] items-center gap-2 px-0.5 has-[.floating-menu]:z-[calc(var(--layer-modal)+1)] max-[1024px]:grid-cols-[auto_minmax(0,1fr)_auto] max-[640px]:h-10 max-[640px]:min-h-10 max-[640px]:gap-1">
@@ -735,11 +753,9 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
           }
           data-tip-kbd="⌘J"
           data-tip-speed={needsYouCount() > 0 ? "quick" : "normal"}
-          disabled={!desktop.core.board.selectedProject()}
+          disabled={!board.selectedProject()}
           draggable="false"
-          onClick={() =>
-            void desktop.commands.spaceActions.openOrchestrator(true, { toggle: true })
-          }
+          onClick={() => void commands.spaceActions.openOrchestrator(true, { toggle: true })}
         >
           <Icon
             name={agentActive() ? "agent-panel" : "agent"}
@@ -748,7 +764,7 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
           <Show
             when={needsYouCount() > 0}
             fallback={
-              <Show when={desktop.derived.runningBuildCount() > 0}>
+              <Show when={derived.runningBuildCount() > 0}>
                 <span
                   class="dock-orchestrator-live absolute top-[7px] right-[7px] size-[7px] rounded-full bg-river shadow-[0_0_0_2px_var(--material-window)]"
                   aria-hidden="true"
@@ -784,8 +800,8 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
           />
           <For each={DESKTOP_SPACES}>
             {(app) => {
-              const active = () => app.isActive(desktop);
-              const disabled = () => !app.isAvailable(desktop);
+              const active = () => app.isActive(spaceDeps);
+              const disabled = () => !app.isAvailable(spaceDeps);
               return (
                 <Button
                   class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 motion-reduce:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] [&_svg]:size-[15px] [&_svg]:flex-none"
@@ -800,7 +816,7 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
                     e.pointerType !== "touch" && moveHoverLens(e.currentTarget)
                   }
                   onDragStart={(e) => app.drag && writeDockDragPayload(e, app.drag)}
-                  onClick={(e) => app.open(desktop, e.altKey)}
+                  onClick={(e) => app.open(spaceDeps, e.altKey)}
                 >
                   <Icon name={app.icon} weight={active() ? "duotone" : "regular"} />
                   <span class="dock-app-label max-[820px]:hidden">{t(app.label)}</span>

@@ -13,7 +13,11 @@ import {
 import { plainErrorMessage } from "../../shared/command-error";
 import { createLiveQuery } from "../realtime/reads";
 import { createKeyedPromptQueue, setTextareaValue } from "./chat-primitives";
-import type { DesktopContext } from "./desktop-space-state";
+import type {
+  DesktopActionsContextValue,
+  DesktopProjectContextValue,
+  DesktopSessionContextValue,
+} from "./desktop-space-state";
 import type { CodingComposerMode } from "./window-header";
 
 type QueuedCodingItem = {
@@ -46,10 +50,18 @@ const emptyScopeUi = (): ScopeUi => ({
 const errMsg = (cause: unknown) =>
   plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 
-export function createPersonalCodingController(desktop: DesktopContext, active: () => boolean) {
-  const { signals, permissions, studio } = desktop.core;
+export function createPersonalCodingController(
+  deps: {
+    session: DesktopSessionContextValue;
+    project: DesktopProjectContextValue;
+    actions: DesktopActionsContextValue;
+  },
+  active: () => boolean,
+) {
+  const { permissions } = deps.session;
+  const { signals, studio } = deps.project;
   const projectID = () => signals.selectedProjectID();
-  const wsID = () => desktop.derived.personalWorkspaceID();
+  const wsID = () => deps.actions.derived.personalWorkspaceID();
   const scopeKey = createMemo(() => `${wsID() ?? ""}:${active() ? "1" : "0"}`);
 
   const [selectedSessionID, setSelectedSessionID] = createSignal<string | undefined>(() => {

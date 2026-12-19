@@ -12,7 +12,7 @@ import type { DesktopContext } from "./kabiro";
 import type { ComposerRequest } from "./kabiro-workspace-commands";
 import type { DockDragPayload, OpenTicketPill } from "./top-dock";
 
-export type { ComposerRequest, DesktopContext };
+export type { ComposerRequest };
 
 export type DesktopSpaceKind =
   | "board"
@@ -85,8 +85,72 @@ export type LayoutOptions = {
   narrowPane?: "primary" | "secondary" | undefined;
 };
 
-export const DesktopWorkspaceContext = createContext<DesktopContext>();
-export const useDesktopWorkspace = (): DesktopContext => useContext(DesktopWorkspaceContext);
+export interface DesktopSessionContextValue {
+  readonly bootstrap: DesktopContext["bootstrap"];
+  readonly userProfile: DesktopContext["userProfile"];
+  readonly onProfileSaved: DesktopContext["onProfileSaved"];
+  readonly modelRelayConfigured: DesktopContext["modelRelayConfigured"];
+  readonly refreshModelAvailability: DesktopContext["refreshModelAvailability"];
+  readonly browserRepository: DesktopContext["browserRepository"];
+  readonly userID: DesktopContext["core"]["userID"];
+  readonly systemManager: DesktopContext["core"]["systemManager"];
+  readonly permissions: DesktopContext["core"]["permissions"];
+}
+
+export interface DesktopProjectContextValue {
+  readonly signals: DesktopContext["core"]["signals"];
+  readonly planning: DesktopContext["core"]["planning"];
+  readonly board: DesktopContext["core"]["board"];
+  readonly trashTickets: DesktopContext["trashTickets"];
+  readonly studio: DesktopContext["core"]["studio"];
+  readonly lifecycle: DesktopContext["core"]["lifecycle"];
+  readonly projectSetup: DesktopContext["core"]["projectSetup"];
+  readonly setupVisible: DesktopContext["core"]["setupVisible"];
+  readonly lifecycleQuery: DesktopContext["core"]["lifecycleQuery"];
+  readonly ticketDetailQuery: DesktopContext["core"]["ticketDetailQuery"];
+  readonly deliveryQuery: DesktopContext["core"]["deliveryQuery"];
+}
+
+export interface DesktopLayoutContextValue {
+  readonly windowState: DesktopContext["core"]["windowState"];
+  readonly workspaces: DesktopContext["core"]["workspaces"];
+  readonly navigation: DesktopContext["core"]["navigation"];
+}
+
+export interface DesktopAssistantContextValue {
+  readonly conversationSelection: DesktopContext["core"]["conversationSelection"];
+  readonly conversationState: DesktopContext["core"]["conversationState"];
+  readonly agentState: DesktopContext["agentState"];
+  readonly presentation: DesktopContext["presentation"];
+  readonly assistantContextLoading: DesktopContext["core"]["assistantContextLoading"];
+  readonly assistantPending: DesktopContext["core"]["assistantPending"];
+}
+
+export interface DesktopActionsContextValue {
+  readonly commands: DesktopContext["commands"];
+  readonly controllers: DesktopContext["controllers"];
+  readonly derived: DesktopContext["derived"];
+  readonly error: DesktopContext["core"]["error"];
+  readonly setError: DesktopContext["core"]["setError"];
+  readonly pending: DesktopContext["core"]["pending"];
+  readonly mutate: DesktopContext["core"]["mutate"];
+}
+
+export const DesktopSessionContext = createContext<DesktopSessionContextValue>();
+export const DesktopProjectContext = createContext<DesktopProjectContextValue>();
+export const DesktopLayoutContext = createContext<DesktopLayoutContextValue>();
+export const DesktopAssistantContext = createContext<DesktopAssistantContextValue>();
+export const DesktopActionsContext = createContext<DesktopActionsContextValue>();
+
+export const useDesktopSession = (): DesktopSessionContextValue =>
+  useContext(DesktopSessionContext);
+export const useDesktopProject = (): DesktopProjectContextValue =>
+  useContext(DesktopProjectContext);
+export const useDesktopLayout = (): DesktopLayoutContextValue => useContext(DesktopLayoutContext);
+export const useDesktopAssistant = (): DesktopAssistantContextValue =>
+  useContext(DesktopAssistantContext);
+export const useDesktopActions = (): DesktopActionsContextValue =>
+  useContext(DesktopActionsContext);
 export const MIN_SPLIT_PANE_PX = 320;
 const SPLIT_DIVIDER_PX = 10;
 
@@ -568,6 +632,13 @@ export function selectOpenTicketPills(params: {
     );
 }
 
+interface DesktopSpaceDeps {
+  readonly session: DesktopSessionContextValue;
+  readonly project: DesktopProjectContextValue;
+  readonly layout: DesktopLayoutContextValue;
+  readonly actions: DesktopActionsContextValue;
+}
+
 export type DesktopSpaceDescriptor = {
   readonly id: "home" | "system" | "wiki" | "ide" | "preview";
   readonly paletteId: string;
@@ -579,12 +650,12 @@ export type DesktopSpaceDescriptor = {
   readonly kbd: string;
   readonly icon: IconName;
   readonly drag?: DockDragPayload;
-  readonly isActive: (d: DesktopContext) => boolean;
-  readonly isAvailable: (d: DesktopContext) => boolean;
-  readonly open: (d: DesktopContext, beside: boolean) => void;
+  readonly isActive: (d: DesktopSpaceDeps) => boolean;
+  readonly isAvailable: (d: DesktopSpaceDeps) => boolean;
+  readonly open: (d: DesktopSpaceDeps, beside: boolean) => void;
 };
 
-const hasProject = (d: DesktopContext) => Boolean(d.core.board.selectedProject());
+const hasProject = (d: DesktopSpaceDeps) => Boolean(d.project.board.selectedProject());
 
 export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
   {
@@ -597,9 +668,9 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     chordKey: "h",
     kbd: "G,H",
     icon: "home",
-    isActive: (d) => d.core.windowState.desktopSpace() === "board",
+    isActive: (d) => d.layout.windowState.desktopSpace() === "board",
     isAvailable: () => true,
-    open: (d) => d.commands.spaceActions.openHome(),
+    open: (d) => d.actions.commands.spaceActions.openHome(),
   },
   {
     id: "system",
@@ -612,11 +683,11 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,S",
     icon: "system",
     drag: { kind: "system" },
-    isActive: (d) => d.core.windowState.desktopSpace() === "system",
+    isActive: (d) => d.layout.windowState.desktopSpace() === "system",
     isAvailable: (d) =>
       hasProject(d) &&
-      (d.core.permissions.canDevelopProject() || d.core.permissions.canManageProject()),
-    open: (d, b) => d.derived.openSystemSpace(b),
+      (d.session.permissions.canDevelopProject() || d.session.permissions.canManageProject()),
+    open: (d, b) => d.actions.derived.openSystemSpace(b),
   },
   {
     id: "wiki",
@@ -629,9 +700,9 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,W",
     icon: "knowledge",
     drag: { kind: "wiki" },
-    isActive: (d) => d.core.windowState.desktopSpace() === "wiki",
+    isActive: (d) => d.layout.windowState.desktopSpace() === "wiki",
     isAvailable: hasProject,
-    open: (d, b) => void d.commands.openWikiSpace(b),
+    open: (d, b) => void d.actions.commands.openWikiSpace(b),
   },
   {
     id: "ide",
@@ -644,9 +715,9 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,I",
     icon: "ide",
     drag: { kind: "ide" },
-    isActive: (d) => d.core.windowState.hasPane("ide"),
-    isAvailable: (d) => hasProject(d) && d.core.permissions.canDevelopProject(),
-    open: (d, b) => void d.commands.spaceActions.openPersonalIDE(b),
+    isActive: (d) => d.layout.windowState.hasPane("ide"),
+    isAvailable: (d) => hasProject(d) && d.session.permissions.canDevelopProject(),
+    open: (d, b) => void d.actions.commands.spaceActions.openPersonalIDE(b),
   },
   {
     id: "preview",
@@ -659,9 +730,10 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,P",
     icon: "preview",
     drag: { kind: "preview" },
-    isActive: (d) => d.core.windowState.hasPane("preview"),
-    isAvailable: (d) => hasProject(d) && Boolean(d.commands.spaceActions.mainPreviewTarget()),
-    open: (d, b) => void d.commands.spaceActions.openLiveApp(b),
+    isActive: (d) => d.layout.windowState.hasPane("preview"),
+    isAvailable: (d) =>
+      hasProject(d) && Boolean(d.actions.commands.spaceActions.mainPreviewTarget()),
+    open: (d, b) => void d.actions.commands.spaceActions.openLiveApp(b),
   },
 ];
 

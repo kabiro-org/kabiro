@@ -15,7 +15,11 @@ import {
   planSplitDrop,
   resolvePaneLayout,
   type SplitPaneSlot,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopAssistant,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import { DocumentWindowPanels } from "./document-window-panels";
 import { ProjectBoard } from "./project-board";
@@ -46,17 +50,16 @@ function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "l
 }
 
 export function DesktopStage() {
+  const { bootstrap, userProfile, onProfileSaved, refreshModelAvailability, permissions } =
+    useDesktopSession();
+  const { signals } = useDesktopProject();
+  const { windowState, workspaces } = useDesktopLayout();
+  const { conversationState, assistantPending, presentation } = useDesktopAssistant();
   const {
-    bootstrap,
-    userProfile,
-    onProfileSaved,
-    refreshModelAvailability,
-    core: { signals, permissions, windowState, workspaces, conversationState, assistantPending },
-    presentation,
     controllers: { workspaceActions },
     commands: { runtimeNavigation, spaceActions, openWikiSpace },
     derived,
-  } = useDesktopWorkspace();
+  } = useDesktopActions();
   const headerMenu = createContextMenu();
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
   const [dockDragActive, setDockDragActive] = createSignal(false);

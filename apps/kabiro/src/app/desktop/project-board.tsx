@@ -13,17 +13,19 @@ import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../
 import { notify } from "../ui/toast";
 import { DesktopEmpty } from "../ui/workspace-chrome";
 import { composerKeyDown, dictateIntoTextarea, resizeComposer } from "./chat-primitives";
-import { useDesktopWorkspace } from "./desktop-space-state";
+import { useDesktopActions, useDesktopLayout, useDesktopProject } from "./desktop-space-state";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { writeDockDragPayload } from "./top-dock";
 
 export function ProjectBoard(props: { visible?: boolean }) {
+  const { signals, planning, board, projectSetup } = useDesktopProject();
+  const { windowState } = useDesktopLayout();
   const {
-    core: { signals, planning, board, windowState, pending, projectSetup },
+    pending,
     controllers: { workspaceActions },
     commands: { projectCommands, ticketCommands, spaceActions },
     derived,
-  } = useDesktopWorkspace();
+  } = useDesktopActions();
   const contextMenu = createContextMenu();
   const [exitingTicketIDs, setExitingTicketIDs] = createSignal<ReadonlySet<string>>(new Set());
 

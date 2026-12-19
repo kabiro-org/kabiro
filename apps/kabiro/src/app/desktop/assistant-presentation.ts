@@ -15,7 +15,14 @@ import { requirementContent, ticketReference } from "../../planning/projects/con
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { t } from "../i18n/client";
 import type { ComposerStopConfig, ComposerSubmitConfig } from "./chat-primitives";
-import type { DesktopContext, InterviewReplyTarget } from "./desktop-space-state";
+import type {
+  DesktopActionsContextValue,
+  DesktopAssistantContextValue,
+  DesktopLayoutContextValue,
+  DesktopProjectContextValue,
+  DesktopSessionContextValue,
+  InterviewReplyTarget,
+} from "./desktop-space-state";
 import {
   buildAgentHint,
   buildAgentNeedsStart,
@@ -322,9 +329,16 @@ export function buildPersonalThreadItems(
   return items;
 }
 
-export function resolveStageContext(desktop: DesktopContext) {
-  const { signals, permissions, board, windowState } = desktop.core;
-  const { spaceActions, composerRequests } = desktop.commands;
+export function resolveStageContext(deps: {
+  session: DesktopSessionContextValue;
+  project: DesktopProjectContextValue;
+  layout: DesktopLayoutContextValue;
+  actions: DesktopActionsContextValue;
+}) {
+  const { permissions } = deps.session;
+  const { signals, board } = deps.project;
+  const { windowState } = deps.layout;
+  const { spaceActions, composerRequests } = deps.actions.commands;
   const [target, view] = [signals.chatTarget(), windowState.workspaceView()];
   if (view === "ticket") {
     const id = signals.selectedTicketID();
@@ -393,13 +407,19 @@ function resolveCodingControls(coding: PersonalCodingController) {
 }
 
 function resolveBuildControls(
-  desktop: DesktopContext,
+  deps: {
+    session: DesktopSessionContextValue;
+    project: DesktopProjectContextValue;
+    assistant: DesktopAssistantContextValue;
+    actions: DesktopActionsContextValue;
+  },
   canQueueBuild: boolean,
   showingBuildStop: boolean,
   stopShownAt: number,
 ) {
-  const { signals, board, pending, assistantContextLoading } = desktop.core;
-  const { agentState, presentation } = desktop;
+  const { signals, board } = deps.project;
+  const { pending } = deps.actions;
+  const { agentState, presentation, assistantContextLoading } = deps.assistant;
   const [a, canPrompt] = [agentState.agent(), presentation.canPromptBuild()];
   const failed = a.state === "failed";
   const busy = presentation.agentTurnBusy();
@@ -415,7 +435,7 @@ function resolveBuildControls(
   else if (canPrompt) ariaLabel = t("desktop.sendMessage");
   let srLabel = t(a.state === "stopped" ? "common.resume" : "common.send");
   if (canQueueBuild) srLabel = t("desktop.queueShort");
-  const idleTitle = desktop.modelRelayConfigured()
+  const idleTitle = deps.session.modelRelayConfigured()
     ? buildAgentHint(a)
     : t("desktop.connectModelBeforeImplement");
   return {
@@ -426,7 +446,7 @@ function resolveBuildControls(
       ariaLabel: t("desktop.stopCoding"),
       srLabel: t("common.stop"),
       onStop: () =>
-        Date.now() - stopShownAt >= 350 && void desktop.commands.codingCommands.stopAgent(),
+        Date.now() - stopShownAt >= 350 && void deps.actions.commands.codingCommands.stopAgent(),
     },
     submit: {
       show: !busy || canQueueBuild,
@@ -434,7 +454,7 @@ function resolveBuildControls(
         pending() ||
         assistantContextLoading() ||
         !presentation.agentViewLoaded() ||
-        (!canPrompt && !desktop.modelRelayConfigured()) ||
+        (!canPrompt && !deps.session.modelRelayConfigured()) ||
         board.blockersFor(signals.assistantTicketID() ?? "").length > 0,
       icon: (canPrompt ? "send" : "play") as "send" | "play",
       label: canPrompt ? undefined : t(failed ? "common.retry" : "common.start"),
@@ -448,7 +468,10 @@ function resolveBuildControls(
 }
 
 export function resolveComposerControls(input: {
-  desktop: DesktopContext;
+  session: DesktopSessionContextValue;
+  project: DesktopProjectContextValue;
+  assistant: DesktopAssistantContextValue;
+  actions: DesktopActionsContextValue;
   coding: PersonalCodingController | undefined;
   isBuild: boolean;
   canQueueBuild: boolean;
@@ -460,12 +483,12 @@ export function resolveComposerControls(input: {
   if (input.coding) return resolveCodingControls(input.coding);
   if (input.isBuild)
     return resolveBuildControls(
-      input.desktop,
+      input,
       input.canQueueBuild,
       input.showingBuildStop,
       input.stopShownAt,
     );
-  const busy = input.desktop.core.assistantPending();
+  const busy = input.assistant.assistantPending();
   const reply = input.reply;
   const placeholder = reply
     ? reply.question.type === "free-text"
@@ -473,14 +496,14 @@ export function resolveComposerControls(input: {
       : t("desktop.customAnswerPlaceholder")
     : busy
       ? t("desktop.queueNextMessagePlaceholder")
-      : input.desktop.presentation.conversationPlaceholder();
+      : input.assistant.presentation.conversationPlaceholder();
   return {
     placeholder,
     stop: {
       show: busy,
       class: "gap-1.5 h-8 px-2 rounded-xs bg-card-hover",
       ariaLabel: t("desktop.stopResponse"),
-      onStop: () => void input.desktop.commands.conversationCommands.stopProjectTurn(),
+      onStop: () => void input.actions.commands.conversationCommands.stopProjectTurn(),
     },
     submit: {
       disabled: input.inputDisabled,

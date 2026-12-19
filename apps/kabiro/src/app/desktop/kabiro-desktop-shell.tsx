@@ -20,7 +20,11 @@ import { SmartTooltipHost } from "../ui/tooltip";
 import {
   DESKTOP_SPACES,
   resolveLocalConnectContext,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopAssistant,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import { DesktopStage } from "./desktop-stage";
 import { TopDock } from "./top-dock";
@@ -168,25 +172,21 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
 export function KabiroDesktopShell(props: {
   attachmentLimits?: BootstrapAttachmentLimits | undefined;
 }) {
-  const desktop = useDesktopWorkspace();
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const layout = useDesktopLayout();
+  const assistant = useDesktopAssistant();
+  const actions = useDesktopActions();
+  const spaceDeps = { session, project, layout, actions };
+  const { bootstrap, permissions } = session;
+  const { signals, board, planning, trashTickets, projectSetup, setupVisible } = project;
+  const { windowState } = layout;
+  const { conversationSelection, presentation } = assistant;
   const {
-    bootstrap,
-    trashTickets,
-    core: {
-      signals,
-      permissions,
-      board,
-      windowState,
-      planning,
-      conversationSelection,
-      projectSetup,
-      setupVisible,
-    },
-    presentation,
-    controllers: { knowledge, workspaceActions, reads },
+    controllers: { inboxState, knowledge, workspaceActions, reads },
     commands: { spaceActions },
     derived,
-  } = desktop;
+  } = actions;
 
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
@@ -207,7 +207,7 @@ export function KabiroDesktopShell(props: {
   let baselinePrimed = false;
   const seenInboxKeys = new Set<string>();
   onSettled(() =>
-    desktop.controllers.inboxState.inbox.onLoaded((inboxView) => {
+    inboxState.inbox.onLoaded((inboxView) => {
       const items = inboxView.items.filter((i) => i.needsAction && i.target !== "inputs");
       if (!baselinePrimed) {
         for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
@@ -303,7 +303,7 @@ export function KabiroDesktopShell(props: {
       space.chordKey,
       () => {
         clearChord();
-        if (space.isAvailable(desktop)) space.open(desktop, false);
+        if (space.isAvailable(spaceDeps)) space.open(spaceDeps, false);
       },
       { allowInInput: false, when: () => navShortcutsEnabled() && gChordActive() },
     );

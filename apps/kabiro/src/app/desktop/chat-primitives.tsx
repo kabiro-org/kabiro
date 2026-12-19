@@ -28,7 +28,7 @@ import {
   TriggerMenuList,
   textFieldAdapter,
 } from "../ui/trigger-menu";
-import type { ComposerRequest, DesktopContext } from "./desktop-space-state";
+import type { ComposerRequest, DesktopProjectContextValue } from "./desktop-space-state";
 import { composerKeyDown, followConversation, resizeComposer } from "./kabiro-agent-state";
 import { StudioFocusChip } from "./studio-focus-chip";
 import { DOCK_DRAG_MIME, readDockDragPayload } from "./top-dock";
@@ -533,7 +533,7 @@ export interface ComposerSubmitConfig {
 }
 
 export function UnifiedChatComposer(props: {
-  desktop?: DesktopContext | undefined;
+  board?: DesktopProjectContextValue["board"] | undefined;
   layout?: "grid" | "stacked" | undefined;
   formClass?: string | undefined;
   showDropHint?: boolean | undefined;
@@ -567,26 +567,24 @@ export function UnifiedChatComposer(props: {
   const stacked = () => props.layout === "stacked";
 
   const activateDrop = (e: DragEvent, setEffect = false) => {
-    if (!props.desktop || !hasDockDragType(e)) return;
+    if (!props.board || !hasDockDragType(e)) return;
     e.preventDefault();
     e.stopPropagation();
     if (setEffect && e.dataTransfer) e.dataTransfer.dropEffect = "move";
     setDropTarget(true);
   };
   const onDragLeave = (e: DragEvent) => {
-    if (!props.desktop) return;
+    if (!props.board) return;
     const rel = e.relatedTarget as Node | null;
     if (dropTarget() && (!rel || !(e.currentTarget as HTMLElement).contains(rel)))
       setDropTarget(false);
   };
   const onDrop = (e: DragEvent) => {
-    if (!props.desktop) return;
+    if (!props.board) return;
     setDropTarget(false);
     const payload = hasDockDragType(e) ? readDockDragPayload(e) : undefined;
     const ticket =
-      payload?.kind === "ticket"
-        ? props.desktop.core.board.ticketIndex().byID.get(payload.ticketID)
-        : undefined;
+      payload?.kind === "ticket" ? props.board.ticketIndex().byID.get(payload.ticketID) : undefined;
     if (!ticket || !textareaEl || textareaEl.disabled) return;
     e.preventDefault();
     e.stopPropagation();
@@ -709,7 +707,7 @@ export function UnifiedChatComposer(props: {
           ? ["flex flex-col", props.formClass]
           : ["agent-composer", props.formClass, COMPOSER_FORM_CLASS]
       }
-      data-drop-target={props.desktop && dropTarget() ? "true" : undefined}
+      data-drop-target={props.board && dropTarget() ? "true" : undefined}
       onDragEnter={(e) => activateDrop(e)}
       onDragOver={(e) => activateDrop(e, true)}
       onDragLeave={onDragLeave}
@@ -720,7 +718,7 @@ export function UnifiedChatComposer(props: {
         queueMicrotask(() => input && resizeComposer(input));
       }}
     >
-      <Show when={props.desktop && dropTarget() && (props.showDropHint ?? true)}>
+      <Show when={props.board && dropTarget() && (props.showDropHint ?? true)}>
         <span
           class="composer-drop-hint col-span-full inline-flex items-center gap-1.5 justify-self-start mb-1 py-0.5 px-2 border border-line-accent rounded-pill text-river-deep bg-window text-xs font-medium"
           role="status"

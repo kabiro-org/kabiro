@@ -13,7 +13,11 @@ import {
   clampSplitRatio,
   closePane,
   createInitialDesktopLayout,
-  DesktopWorkspaceContext,
+  DesktopActionsContext,
+  DesktopAssistantContext,
+  DesktopLayoutContext,
+  DesktopProjectContext,
+  DesktopSessionContext,
   defaultStageSlot,
   desktopSpaceLabel,
   dockChat,
@@ -33,7 +37,11 @@ import {
   resolveTimelineItemChapter,
   selectOpenTicketPills,
   swapPanes,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopAssistant,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import {
   createDesktopCommandState,
@@ -462,25 +470,34 @@ describe("assistant-presentation and view models", () => {
     expect(pills.find((p) => p.id === "ticket:4")?.active).toBe(true);
   });
 
-  test("isRunningProjectChange and DesktopWorkspaceContext", () => {
+  test("isRunningProjectChange and focused desktop contexts", () => {
     expect(isRunningProjectChange({ projectId: "p1", state: "working" } as never, "p1")).toBe(true);
     expect(isRunningProjectChange({ projectId: "p1", state: "delivered" } as never, "p1")).toBe(
       false,
     );
 
-    withRoot(() => {
-      const marker = { ok: true } as never;
-      let read: unknown;
-      const provided: unknown = DesktopWorkspaceContext({
-        value: marker,
-        get children() {
-          read = useDesktopWorkspace();
-          return null;
-        },
+    const pairs = [
+      [DesktopSessionContext, useDesktopSession],
+      [DesktopProjectContext, useDesktopProject],
+      [DesktopLayoutContext, useDesktopLayout],
+      [DesktopAssistantContext, useDesktopAssistant],
+      [DesktopActionsContext, useDesktopActions],
+    ] as const;
+    for (const [Ctx, hook] of pairs) {
+      withRoot(() => {
+        const marker = { ok: true } as never;
+        let read: unknown;
+        const provided: unknown = (Ctx as (p: { value: unknown; children: unknown }) => unknown)({
+          value: marker,
+          get children() {
+            read = hook();
+            return null;
+          },
+        });
+        if (typeof provided === "function") (provided as () => void)();
+        expect(read).toBe(marker);
       });
-      if (typeof provided === "function") (provided as () => void)();
-      expect(read).toBe(marker);
-    });
+    }
   });
 });
 

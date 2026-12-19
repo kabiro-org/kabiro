@@ -14,9 +14,15 @@ import { definePanel, PaneBoundary } from "../ui/feedback";
 import { KeepMounted, type StudioWindowChrome } from "../ui/workspace-chrome";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "./desktop-runtime-panes";
 import {
-  type DesktopContext,
+  type DesktopActionsContextValue,
+  type DesktopAssistantContextValue,
+  type DesktopProjectContextValue,
   resolveLocalConnectContext,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopAssistant,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
 
@@ -67,7 +73,7 @@ const KeptPanel = (props: {
 );
 
 function createTicketFromWikiSelection(
-  desktop: DesktopContext,
+  openTicketDraft: DesktopActionsContextValue["commands"]["projectCommands"]["openTicketDraft"],
   selectedText: string,
   pageTitle?: string,
 ) {
@@ -83,50 +89,38 @@ function createTicketFromWikiSelection(
   const body = pageTitle
     ? `${selectedText.trim()}\n\n${t("desktop.createdFromWiki", { pageTitle })}`
     : selectedText.trim();
-  desktop.commands.projectCommands.openTicketDraft({
+  openTicketDraft({
     id: crypto.randomUUID(),
     title: firstLine || t("desktop.followUpFromWiki"),
     description: body.slice(0, 10_000),
   });
 }
 
-function agentMatchesSelectedChange(desktop: DesktopContext, ticketID: string): boolean {
-  const selectedChangeID = desktop.presentation.selectedChange()?.id;
+function agentMatchesSelectedChange(
+  signals: DesktopProjectContextValue["signals"],
+  presentation: DesktopAssistantContextValue["presentation"],
+  ticketID: string,
+): boolean {
+  const selectedChangeID = presentation.selectedChange()?.id;
   if (!selectedChangeID) return false;
-  const assistantTicketID = desktop.core.signals.assistantTicketID();
+  const assistantTicketID = signals.assistantTicketID();
   return (
     !assistantTicketID ||
     assistantTicketID === ticketID ||
-    !desktop.core.signals
-      .changes()
-      .some((e) => e.ticketId === assistantTicketID && e.id !== selectedChangeID)
+    !signals.changes().some((e) => e.ticketId === assistantTicketID && e.id !== selectedChangeID)
   );
 }
 
 export function DocumentWindowPanels(props: {
   studioWindowChrome?: StudioWindowChrome | undefined;
 }) {
-  const desktop = useDesktopWorkspace();
+  const { bootstrap, modelRelayConfigured, browserRepository, permissions } = useDesktopSession();
+  const { signals, planning, board, trashTickets, studio } = useDesktopProject();
+  const { workspaces, windowState } = useDesktopLayout();
+  const { conversationState, agentState, presentation, assistantPending } = useDesktopAssistant();
   const {
-    bootstrap,
-    trashTickets,
-    modelRelayConfigured,
-    browserRepository,
-    core: {
-      signals,
-      permissions,
-      planning,
-      workspaces,
-      board,
-      windowState,
-      conversationState,
-      studio,
-      pending,
-      mutate,
-      assistantPending,
-    },
-    agentState,
-    presentation,
+    pending,
+    mutate,
     controllers: { workspaceActions, knowledge, inboxState, urlSync },
     commands: {
       projectCommands,
@@ -137,7 +131,7 @@ export function DocumentWindowPanels(props: {
       spaceActions,
     },
     derived,
-  } = desktop;
+  } = useDesktopActions();
 
   const optimisticTicket = () => {
     if (windowState.workspaceView() !== "ticket" || signals.detail()) return undefined;
@@ -229,7 +223,8 @@ export function DocumentWindowPanels(props: {
           <Match when={windowState.workspaceView() === "ticket" ? signals.detail() : undefined}>
             {(current) => {
               const ticket = () => current().ticket;
-              const matchesAgent = () => agentMatchesSelectedChange(desktop, ticket().id);
+              const matchesAgent = () =>
+                agentMatchesSelectedChange(signals, presentation, ticket().id);
               const sameTicketChat = () => signals.assistantTicketID() === ticket().id;
               const chatOpen = () => windowState.hasPane("chat");
               const interviewDecisions = () => {
@@ -526,7 +521,7 @@ export function DocumentWindowPanels(props: {
             });
           }}
           onCreateTicketFromSelection={(text, title) =>
-            createTicketFromWikiSelection(desktop, text, title)
+            createTicketFromWikiSelection(projectCommands.openTicketDraft, text, title)
           }
         />
       </KeptPanel>

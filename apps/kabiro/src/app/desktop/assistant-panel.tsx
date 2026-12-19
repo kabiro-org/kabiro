@@ -16,7 +16,11 @@ import {
   type ChatTarget,
   desktopSpaceLabel,
   isRunningProjectChange,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopAssistant,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import { latestAgentToolActivity } from "./kabiro-agent-state";
 import { OrchestratorThreadSwitcher, TelegramThreadsSidebar } from "./orchestrator-chrome";
@@ -49,9 +53,10 @@ const HeaderIconBtn = (props: {
 );
 
 function PinnedLiveStatusBar(props: { codingControls: PersonalCodingController | undefined }) {
-  const desktop = useDesktopWorkspace();
-  const { signals, permissions } = desktop.core;
-  const { agentState, presentation } = desktop;
+  const { permissions } = useDesktopSession();
+  const { signals } = useDesktopProject();
+  const { agentState, presentation } = useDesktopAssistant();
+  const { commands } = useDesktopActions();
   const [planOpen, setPlanOpen] = createSignal(() => {
     signals.assistantTicketID();
     return false;
@@ -170,9 +175,7 @@ function PinnedLiveStatusBar(props: { codingControls: PersonalCodingController |
                 <button
                   type="button"
                   class="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-pill border border-line-subtle bg-card/70 px-2 text-[11px] font-medium text-river-deep transition-colors hover:border-line-accent hover:bg-accent/60"
-                  onClick={() =>
-                    void desktop.commands.spaceActions.openTicketIDE(true, ticketChange()?.id)
-                  }
+                  onClick={() => void commands.spaceActions.openTicketIDE(true, ticketChange()?.id)}
                 >
                   <span>{t("desktop.ide")}</span>
                   <span aria-hidden="true">↗</span>
@@ -243,10 +246,14 @@ function ChatPanelHeader(props: {
   onClose: () => void;
   onHeaderContextMenu?: ((event: MouseEvent) => void) | undefined;
 }) {
-  const desktop = useDesktopWorkspace();
-  const { signals, board, windowState } = desktop.core;
-  const { presentation, derived } = desktop;
-  const { spaceActions } = desktop.commands;
+  const { signals, board } = useDesktopProject();
+  const { windowState } = useDesktopLayout();
+  const { presentation } = useDesktopAssistant();
+  const {
+    derived,
+    controllers: { workspaceActions },
+    commands: { spaceActions },
+  } = useDesktopActions();
 
   const target = () => signals.chatTarget();
   const threadTicketID = () => {
@@ -507,7 +514,7 @@ function ChatPanelHeader(props: {
                 aria-label={t("desktop.openTicketAria", { ref: ticketReference(id()) })}
                 data-tip={threadTicket()?.title ?? t("common.openTicket")}
                 data-tip-speed="quick"
-                onClick={() => desktop.controllers.workspaceActions.selectTicket(id())}
+                onClick={() => workspaceActions.selectTicket(id())}
               >
                 <span>{t("desktop.ticket")}</span>
                 <Icon name="arrow-up-right" />
@@ -577,17 +584,22 @@ export function AssistantPanel(props: {
   onCloseWindow?: () => void;
   onHeaderContextMenu?: (event: MouseEvent) => void;
 }) {
-  const desktop = useDesktopWorkspace();
-  const { signals, permissions, windowState } = desktop.core;
-  const { presentation, derived } = desktop;
-  const { spaceActions } = desktop.commands;
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const { windowState } = useDesktopLayout();
+  const { presentation } = useDesktopAssistant();
+  const actions = useDesktopActions();
+  const { permissions } = session;
+  const { signals } = project;
+  const { derived } = actions;
+  const { spaceActions } = actions.commands;
 
   const [switcherOpen, setSwitcherOpen] = createSignal(false);
   const [sidebarOpen, setSidebarOpen] = createSignal(true);
   const threadTicketID = () => signals.assistantTicketID();
   const isCodingTarget = () => signals.chatTarget().kind === "coding";
   const showPersonalCoding = () => isCodingTarget() && permissions.canDevelopProject();
-  const coding = createPersonalCodingController(desktop, showPersonalCoding);
+  const coding = createPersonalCodingController({ session, project, actions }, showPersonalCoding);
   const allSessionsQuery = createLiveQuery<
     PersonalCodingSessionSummary[],
     { projectID: string; workspaceID: string }

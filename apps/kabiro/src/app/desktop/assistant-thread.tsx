@@ -41,11 +41,18 @@ import {
   TICKET_REF_CLASS,
 } from "./chat-primitives";
 import {
-  type DesktopContext,
+  type DesktopActionsContextValue,
+  type DesktopLayoutContextValue,
+  type DesktopProjectContextValue,
+  type DesktopSessionContextValue,
   isRunningProjectChange,
   resolveTimelineItemChapter,
   type TicketNarrativeStage,
-  useDesktopWorkspace,
+  useDesktopActions,
+  useDesktopAssistant,
+  useDesktopLayout,
+  useDesktopProject,
+  useDesktopSession,
 } from "./desktop-space-state";
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
 import type { PersonalCodingController } from "./personal-coding-state";
@@ -127,9 +134,18 @@ const proposalTicketID = (
     ? entry.payload["ticketId"]
     : ticketMap.get(entry.id)?.id;
 
-function reviewRequirements(desktop: DesktopContext, entry: Entry) {
-  const { signals, board, windowState, setError } = desktop.core;
-  const { workspaceActions } = desktop.controllers;
+function reviewRequirements(
+  deps: {
+    project: DesktopProjectContextValue;
+    layout: DesktopLayoutContextValue;
+    actions: DesktopActionsContextValue;
+  },
+  entry: Entry,
+) {
+  const { signals, board } = deps.project;
+  const { windowState } = deps.layout;
+  const { setError } = deps.actions;
+  const { workspaceActions } = deps.actions.controllers;
   const epic = signals.epicProposals()[entry.id];
   if (epic) {
     const ticketID = signals.assistantTicketID();
@@ -172,7 +188,7 @@ function reviewRequirements(desktop: DesktopContext, entry: Entry) {
     .filter(Boolean)
     .join("\n\n");
   if (description.length > 10_000) return setError(t("desktop.proposalTooLongError"));
-  desktop.commands.projectCommands.openTicketDraft({
+  deps.actions.commands.projectCommands.openTicketDraft({
     id: entry.id,
     title: ticket.data.title,
     description,
@@ -180,7 +196,11 @@ function reviewRequirements(desktop: DesktopContext, entry: Entry) {
 }
 
 function openCitation(
-  desktop: DesktopContext,
+  deps: {
+    session: DesktopSessionContextValue;
+    project: DesktopProjectContextValue;
+    actions: DesktopActionsContextValue;
+  },
   citation: {
     source: "ticket" | "epic" | "knowledge" | "code" | "attachment";
     id: string;
@@ -188,11 +208,11 @@ function openCitation(
     path?: string | undefined;
   },
 ) {
-  const { workspaceActions, knowledge, urlSync } = desktop.controllers;
+  const { workspaceActions, knowledge, urlSync } = deps.actions.controllers;
   if (citation.source === "ticket") return workspaceActions.selectTicket(citation.id);
   if (citation.source === "epic") {
     workspaceActions.openBoard();
-    return desktop.core.planning.setSelectedEpicID(citation.id);
+    return deps.project.planning.setSelectedEpicID(citation.id);
   }
   if (citation.source === "attachment")
     return window.open(
@@ -201,7 +221,7 @@ function openCitation(
       "noopener,noreferrer",
     );
   if (citation.source === "code") {
-    const repo = desktop.browserRepository();
+    const repo = deps.session.browserRepository();
     const link =
       repo && citation.commitSha && citation.path
         ? repositoryLink(repo, citation.commitSha, citation.path)
@@ -230,11 +250,12 @@ function WorkerBroadcastBubble(props: {
   entry: Entry;
   payload: { ticketId: string; gate: WorkerBroadcastGate; summary: string };
 }) {
-  const desktop = useDesktopWorkspace();
+  const { board } = useDesktopProject();
+  const { derived, controllers, commands } = useDesktopActions();
   const clock = () => formatChatClock(props.entry.createdAt);
   const status = createMemo(() => {
-    const ticket = desktop.core.board.ticketIndex().byID.get(props.payload.ticketId);
-    const needs = desktop.derived.needsYouItems();
+    const ticket = board.ticketIndex().byID.get(props.payload.ticketId);
+    const needs = derived.needsYouItems();
     const state = resolveWorkerBroadcastState(props.payload, ticket?.state, needs);
     const reviewInbox = needs.find(
       (i) => i.ticketId === props.payload.ticketId && i.target === "review",
@@ -245,14 +266,14 @@ function WorkerBroadcastBubble(props: {
       cta: state.showCta && state.ctaKey ? t(state.ctaKey) : undefined,
       onClick: () => {
         if (props.payload.gate === "ready-for-review" && reviewInbox)
-          void desktop.derived.openInboxFromHome(reviewInbox, false);
+          void derived.openInboxFromHome(reviewInbox, false);
         else if (
           props.payload.gate === "ready-for-review" ||
           props.payload.gate === "delivered" ||
           ticket?.state === "done"
         )
-          desktop.controllers.workspaceActions.selectTicket(props.payload.ticketId);
-        else void desktop.commands.spaceActions.openTicketThread(props.payload.ticketId);
+          controllers.workspaceActions.selectTicket(props.payload.ticketId);
+        else void commands.spaceActions.openTicketThread(props.payload.ticketId);
       },
     };
   });
@@ -330,7 +351,7 @@ function WorkerBroadcastBubble(props: {
 }
 
 function PersonalCodingMessages(props: { c: PersonalCodingController }) {
-  const desktop = useDesktopWorkspace();
+  const { controllers } = useDesktopActions();
   const messages = () => props.c.view()?.messages ?? [];
   const pendingForm = () => props.c.view()?.pendingForm ?? null;
   const displayItems = createMemo(() => buildPersonalThreadItems(messages()));
@@ -360,7 +381,7 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
             <button
               type="button"
               class="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-river-deep hover:underline"
-              onClick={() => desktop.controllers.workspaceActions.selectTicket(shipped().ticketId)}
+              onClick={() => controllers.workspaceActions.selectTicket(shipped().ticketId)}
             >
               {t("desktop.openTicket")} →
             </button>
@@ -460,9 +481,23 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
 export function AssistantThread(props: {
   codingController?: PersonalCodingController | undefined;
 }) {
-  const desktop = useDesktopWorkspace();
-  const { bootstrap, core, agentState, presentation, controllers, commands } = desktop;
-  const { signals, permissions, board, windowState, conversationState } = core;
+  const session = useDesktopSession();
+  const project = useDesktopProject();
+  const layout = useDesktopLayout();
+  const assistant = useDesktopAssistant();
+  const actions = useDesktopActions();
+  const { bootstrap, permissions } = session;
+  const { signals, board } = project;
+  const { windowState } = layout;
+  const {
+    conversationSelection,
+    conversationState,
+    agentState,
+    presentation,
+    assistantContextLoading,
+    assistantPending,
+  } = assistant;
+  const { controllers, commands } = actions;
 
   const navigateActivity = () =>
     permissions.canDevelopProject()
@@ -546,12 +581,12 @@ export function AssistantThread(props: {
   });
 
   const threadWorking = () => {
-    if (core.assistantPending() && !conversationState.provisional()) return true;
+    if (assistantPending() && !conversationState.provisional()) return true;
     const change = signals.assistantTicketID() ? presentation.threadChange() : undefined;
     return Boolean(change && isRunningProjectChange(change, change.projectId));
   };
   const workingLabel = () => {
-    if (core.assistantPending()) {
+    if (assistantPending()) {
       const progress =
         conversationState.liveProgress() ?? conversationState.current()?.turn?.progress;
       if (!progress) return t("desktop.progressPreparing");
@@ -564,7 +599,7 @@ export function AssistantThread(props: {
     return change ? changeStatusLabel(change, false) : t("desktop.codingAgentWorking");
   };
   const emptyMessage = () => {
-    if (core.assistantContextLoading()) return t("desktop.loadingConversation");
+    if (assistantContextLoading()) return t("desktop.loadingConversation");
     if (presentation.conversationMode() === "build") {
       if (!presentation.agentViewLoaded()) return t("desktop.loadingImplementation");
       return presentation.threadChange()
@@ -577,9 +612,7 @@ export function AssistantThread(props: {
   return (
     <ChatScrollViewport
       resetKey={
-        props.codingController
-          ? props.codingController.queueKey()
-          : core.conversationSelection.key()
+        props.codingController ? props.codingController.queueKey() : conversationSelection.key()
       }
       itemCount={
         props.codingController
@@ -699,7 +732,7 @@ export function AssistantThread(props: {
                                   windowState.workspaceView() === "ticket" &&
                                   Boolean(signals.assistantTicketID())
                                 }
-                                pending={core.assistantPending()}
+                                pending={assistantPending()}
                                 answerStorageKey={`interview-answer:${bootstrap.session.user.id}:${entry().id}`}
                                 canAnswer={
                                   presentation.pendingInterview() &&
@@ -724,8 +757,10 @@ export function AssistantThread(props: {
                                   entry(),
                                   board.ticketIndex().byID,
                                 )}
-                                onReviewRequirements={() => reviewRequirements(desktop, entry())}
-                                onCitation={(c) => openCitation(desktop, c)}
+                                onReviewRequirements={() =>
+                                  reviewRequirements({ project, layout, actions }, entry())
+                                }
+                                onCitation={(c) => openCitation({ session, project, actions }, c)}
                               />
                               <Show when={refs().length > 0}>
                                 <section
@@ -849,12 +884,12 @@ export function AssistantThread(props: {
           when={
             presentation.visibleConversation().length === 0 &&
             conversationState.provisionalUserMessages().length === 0 &&
-            !core.assistantPending() &&
+            !assistantPending() &&
             !["failed", "stopped"].includes(conversationState.current()?.turn?.state ?? "")
           }
         >
           <Show
-            when={!core.assistantContextLoading()}
+            when={!assistantContextLoading()}
             fallback={
               <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-2 py-5 px-4 text-center opacity-0 animate-[window-in_120ms_150ms_forwards]">
                 <p class="text-shimmer m-0 text-xs font-medium">
