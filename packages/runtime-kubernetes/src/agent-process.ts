@@ -6,19 +6,37 @@ function nativeToolShell() {
   return `unset BUN_OPTIONS BUN_INSPECT NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
 for kabiro_var in $(env | awk -F= '/^(BUN_INSPECT|BUN_CONFIG|LD_)[A-Za-z0-9_]*=/ {print $1}' 2>/dev/null); do unset "$kabiro_var"; done
 unset kabiro_var
-kabiro_order="glibc musl"
-for kabiro_musl in /lib/ld-musl-*.so.1; do
-  [ -e "$kabiro_musl" ] && kabiro_order="musl glibc" && break
-done
-unset kabiro_musl
 kabiro_runtime=
-for kabiro_libc in $kabiro_order; do
-  kabiro_candidate="/opt/kabiro-tools/opt/kabiro/opencode/$kabiro_libc/bun"
-  if "$kabiro_candidate" --version >/dev/null 2>&1; then
-    kabiro_runtime="$kabiro_candidate"
+kabiro_libc=
+for kabiro_musl in /lib/ld-musl-*.so.1; do
+  if [ -e "$kabiro_musl" ] && [ -x /opt/kabiro-tools/opt/kabiro/opencode/musl/bun ]; then
+    kabiro_libc=musl
+    kabiro_runtime=/opt/kabiro-tools/opt/kabiro/opencode/musl/bun
     break
   fi
 done
+unset kabiro_musl
+if [ -z "$kabiro_runtime" ]; then
+  for kabiro_glibc in /lib/*/libc.so.6 /lib64/ld-linux-*.so.* /lib/ld-linux-*.so.*; do
+    if [ -e "$kabiro_glibc" ] && [ -x /opt/kabiro-tools/opt/kabiro/opencode/glibc/bun ]; then
+      kabiro_libc=glibc
+      kabiro_runtime=/opt/kabiro-tools/opt/kabiro/opencode/glibc/bun
+      break
+    fi
+  done
+  unset kabiro_glibc
+fi
+if [ -z "$kabiro_runtime" ]; then
+  for kabiro_try in glibc musl; do
+    kabiro_candidate="/opt/kabiro-tools/opt/kabiro/opencode/$kabiro_try/bun"
+    if "$kabiro_candidate" --version >/dev/null 2>&1; then
+      kabiro_libc="$kabiro_try"
+      kabiro_runtime="$kabiro_candidate"
+      break
+    fi
+  done
+  unset kabiro_try kabiro_candidate
+fi
 if [ -z "$kabiro_runtime" ]; then
   printf '%s\\n' 'Kabiro bun requires the read-only tools image and a supported glibc or musl Project runtime.' >&2
   exit 1
@@ -93,9 +111,17 @@ export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
       "/bin/sh",
       "-c",
       `umask 077; git_dir=$(git rev-parse --absolute-git-dir) || exit; export OPENCODE_DB="$git_dir/kabiro-opencode.db"
+[ -f "$OPENCODE_DB" ] || cp /opt/kabiro-tools/opt/kabiro/opencode/server/template.db "$OPENCODE_DB" 2>/dev/null || true
 ${nativeToolShell()}
 export KABIRO_NATIVE_LIBC="$kabiro_libc"
-exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install /opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs`,
+export KABIRO_OPENCODE_CONFIG_DIR=/opt/kabiro-tools/opt/kabiro/opencode/server/config
+kabiro_aot="/opt/kabiro-tools/opt/kabiro/opencode/server/opencode-server-$kabiro_libc.aot"
+if [ -f "$kabiro_aot" ]; then
+  exec "$kabiro_runtime" --aot-program-file "$kabiro_aot"
+fi
+kabiro_entry=/opt/kabiro-tools/opt/kabiro/opencode/server/dist/server.js
+[ -f "$kabiro_entry" ] || kabiro_entry=/opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs
+exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install "$kabiro_entry"`,
     ],
     env: {
       KABIRO_BUILD_BROWSER_URL: agent.browserURL,

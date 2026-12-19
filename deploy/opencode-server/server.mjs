@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { start } from "@opencode/server/process";
 import { Effect } from "effect";
@@ -20,6 +21,12 @@ if (process.platform === "linux") {
   process.env.OPENCODE_PARCEL_WATCHER_PATH = `@parcel/watcher-linux-${process.arch}-${libc}`;
 }
 
+const configDir =
+  process.env.KABIRO_OPENCODE_CONFIG_DIR ||
+  (existsSync(new URL("./config/opencode.json", import.meta.url))
+    ? fileURLToPath(new URL("./config/", import.meta.url))
+    : fileURLToPath(new URL("../config/", import.meta.url)));
+
 // The upstream CLI does not expose events.persist. Use the unchanged published server.
 await Effect.runPromise(
   Effect.scoped(
@@ -33,7 +40,7 @@ await Effect.runPromise(
         events: { persist: true },
         models: { fetch: false },
         config: {
-          directory: fileURLToPath(new URL("./config/", import.meta.url)),
+          directory: configDir,
           project: false,
           content: process.env.KABIRO_OPENCODE_CONFIG,
         },

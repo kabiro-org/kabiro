@@ -8,7 +8,7 @@ RUN --mount=type=cache,id=kabiro-connector-go-build,target=/root/.cache/go-build
 
 FROM docker.io/library/node:26.15.0-alpine3.25@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS node
 
-FROM docker.io/oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS opencode-server
+FROM docker.io/oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS opencode-server
 ARG TARGETARCH
 WORKDIR /opt/kabiro/opencode/server
 COPY deploy/opencode-server/package.json deploy/opencode-server/bun.lock ./
@@ -38,16 +38,18 @@ RUN cpu=x64; if [ "$TARGETARCH" = arm64 ]; then cpu=arm64; fi; bun install --fro
        -o -name '*.md' -o -name 'LICENSE*' -o -name 'README*' -o -name 'CHANGELOG*' \
        -o -name '*.dylib' -o -name '*.dll' -o -name '*.exe' \
      \) -delete
-COPY deploy/opencode-server/server.mjs ./
+COPY deploy/opencode-server/server.mjs deploy/opencode-server/build.mjs ./
 COPY deploy/opencode-server/config ./config
-RUN chmod -R a+rX,go-w,ug-s,o-t /opt/kabiro/opencode/server \
+RUN bun ./build.mjs \
+  && rm -f ./build.mjs \
+  && chmod -R a+rX,go-w,ug-s,o-t /opt/kabiro/opencode/server \
   && chmod 0555 config && chmod 0444 config/opencode.json config/AGENTS.md
 
 FROM node AS bun-tool
 ARG TARGETARCH
 WORKDIR /opt/kabiro/opencode/server
 COPY upstream.json /tmp/upstream.json
-RUN node -e 'const fs=require("fs");const child=require("child_process");const crypto=require("crypto");const pins=JSON.parse(fs.readFileSync("/tmp/upstream.json")).openCodeServer.bun[process.argv[1]];for(const [libc,pin] of Object.entries(pins)){const tar=child.execFileSync("npm",["pack","--ignore-scripts",pin.name+"@1.4.5"]).toString().trim();if("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(tar)).digest("base64")!==pin.integrity)throw new Error("Bun integrity mismatch");fs.mkdirSync("../"+libc,{recursive:true});child.execFileSync("tar",["-xzf",tar,"-C","../"+libc,"--strip-components=2","package/bin/bun"]);fs.chmodSync("../"+libc+"/bun",0o555);fs.unlinkSync(tar)}' "$TARGETARCH"
+RUN node -e 'const fs=require("fs");const child=require("child_process");const crypto=require("crypto");const pins=JSON.parse(fs.readFileSync("/tmp/upstream.json")).openCodeServer.bun[process.argv[1]];for(const [libc,pin] of Object.entries(pins)){const tar=child.execFileSync("npm",["pack","--ignore-scripts",pin.name+"@1.5.0"]).toString().trim();if("sha512-"+crypto.createHash("sha512").update(fs.readFileSync(tar)).digest("base64")!==pin.integrity)throw new Error("Bun integrity mismatch");fs.mkdirSync("../"+libc,{recursive:true});child.execFileSync("tar",["-xzf",tar,"-C","../"+libc,"--strip-components=2","package/bin/bun"]);fs.chmodSync("../"+libc+"/bun",0o555);fs.unlinkSync(tar)}' "$TARGETARCH"
 
 FROM node AS language-tools
 WORKDIR /opt/kabiro/language-tools

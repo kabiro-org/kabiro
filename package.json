@@ -4,9 +4,9 @@
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "engines": {
-    "bun": "1.4.5",
+    "bun": "1.5.0",
     "node": ">=26.0.0 <27"
   },
   "workspaces": [
@@ -95,7 +95,7 @@
     "@tiptap/markdown": "3.35.0",
     "@tiptap/pm": "3.35.0",
     "@tiptap/starter-kit": "3.35.0",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.11",
     "@ui-sdk/solid": "0.1.0-beta.25",
     "drizzle-kit": "1.0.0-rc.6",
