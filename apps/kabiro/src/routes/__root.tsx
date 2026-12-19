@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import {
-  createRootRoute,
+  createRootRouteWithContext,
   type ErrorComponentProps,
   HeadContent,
   Outlet,
@@ -14,10 +14,17 @@ import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
 import { PREPAINT_LOCALE_SCRIPT } from "../app/i18n/client";
+import { seedBootstrapPlanningCache } from "../app/realtime/planning-queries";
+import type { LiveQueryCache } from "../app/realtime/cache";
 import { PREPAINT_THEME_SCRIPT } from "../app/ui/theme";
 import { getBootstrap } from "../platform/server-functions/platform";
 import "../app/styles/tokens.css";
 import "../app/styles/style.css";
+
+export interface KabiroRouterContext {
+  readonly queryCache: LiveQueryCache;
+  sessionUserId: string | undefined;
+}
 
 function RootComponent() {
   return (
@@ -41,8 +48,20 @@ function RootErrorComponent(props: ErrorComponentProps) {
   );
 }
 
-export const Route = createRootRoute({
-  loader: ({ location }) => getBootstrap({ data: { pathname: location.pathname } }),
+export const Route = createRootRouteWithContext<KabiroRouterContext>()({
+  loader: async ({ context, location }) => {
+    const bootstrap = await getBootstrap({ data: { pathname: location.pathname } });
+    context.sessionUserId = bootstrap.session?.user.id;
+    if (bootstrap.session) {
+      seedBootstrapPlanningCache(
+        context.queryCache,
+        bootstrap.session.user.id,
+        bootstrap.initialProjects,
+        bootstrap.initialBoard,
+      );
+    }
+    return bootstrap;
+  },
   staleTime: 30_000,
   head: () => ({
     meta: [

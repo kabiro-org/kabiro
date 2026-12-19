@@ -1,3 +1,4 @@
+import { useRouter } from "@tanstack/solid-router";
 import type { Accessor, SourceAccessor } from "solid-js";
 import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { epicProposalInput, type StudioFocus } from "#domain/conversation";
@@ -549,11 +550,26 @@ function buildDesktopContext(
 
 export type DesktopContext = ReturnType<typeof buildDesktopContext>;
 
+function sharedRouterQueryCache(userId: string) {
+  try {
+    const router = useRouter({ warn: false });
+    const ctx = router?.options.context;
+    if (ctx && "queryCache" in ctx) {
+      ctx.sessionUserId = userId;
+      return ctx.queryCache;
+    }
+  } catch {
+    /* Isolated non-routed fixture mount. */
+  }
+  return createLiveQueryCache();
+}
+
 export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
-  const cache = createLiveQueryCache();
+  const userId = untrack(() => props.session.user.id);
+  const cache = sharedRouterQueryCache(userId);
   seedBootstrapPlanningCache(
     cache,
-    untrack(() => props.session.user.id),
+    userId,
     untrack(() => props.initialProjects),
     untrack(() => props.initialBoard),
   );

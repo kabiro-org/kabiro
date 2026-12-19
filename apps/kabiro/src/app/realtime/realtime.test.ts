@@ -6,6 +6,7 @@ import {
   SYSTEM_SCOPE_PROJECT_ID,
   type UserAuthority,
 } from "../../platform/server/invalidation-hub";
+import { createLiveQueryCache, prefetchIntoCache } from "./cache";
 import {
   createInvalidatedRead,
   matchesSource,
@@ -524,5 +525,33 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         dispose3();
       }
     `);
+  });
+
+  test("prefetchIntoCache warms fresh cache, skips fresh hits, and swallows loader errors", async () => {
+    const prevWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", { value: {}, configurable: true, writable: true });
+    try {
+      const cache = createLiveQueryCache();
+      let calls = 0;
+      await prefetchIntoCache(cache, "inbox:main", async () => ({ n: ++calls }));
+      expect(calls).toBe(1);
+      expect(cache.get("inbox:main")?.value).toEqual({ n: 1 });
+      // Fresh hit skips duplicate fetch
+      await prefetchIntoCache(cache, "inbox:main", async () => ({ n: ++calls }));
+      expect(calls).toBe(1);
+      // Consuming fresh returns value once
+      expect(cache.consumeFresh("inbox:main", true)).toEqual({ n: 1 });
+      // Errors are swallowed gracefully for non-blocking route preloads
+      await prefetchIntoCache(cache, "broken:key", async () => {
+        throw new Error("404");
+      });
+      expect(cache.get("broken:key")).toBeUndefined();
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });
