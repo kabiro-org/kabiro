@@ -198,6 +198,22 @@ export function createPersonalCoding(
     return { state: nextState, ...result };
   }
 
+  const warmedAttempts = new Map<string, number>();
+  const prewarmAgent = (attemptID: string) => {
+    const now = Date.now();
+    const expiresAt = warmedAttempts.get(attemptID);
+    if (expiresAt !== undefined && expiresAt > now) return;
+    if (warmedAttempts.size > 200) {
+      for (const [id, exp] of warmedAttempts) if (exp <= now) warmedAttempts.delete(id);
+    }
+    warmedAttempts.set(attemptID, now + 120_000);
+    void clientFor(attemptID)
+      .server.info({ signal: AbortSignal.timeout(25_000) })
+      .catch(() => {
+        warmedAttempts.delete(attemptID);
+      });
+  };
+
   async function readView(
     userID: string,
     workspaceID: string,
@@ -233,6 +249,9 @@ export function createPersonalCoding(
         canUndoLast: Boolean(activeRow?.lastCheckpointTree),
       };
     }
+    // User explicitly opened the Personal Coding chat pane while the workspace is awake:
+    // trigger a non-inference HTTP wake so lazy opencode-server is already warm before Enter.
+    if (!activeRow) prewarmAgent(target.attemptID);
     const [{ state, messages, checkpoint }, gitStatus, pendingForm] = await Promise.all([
       resolveConnectedSession(target.attemptID, activeRow, forceSync),
       readGitStatus(git, workspaceID, userID),
@@ -270,11 +289,15 @@ export function createPersonalCoding(
       mode: "build" | "plan";
     },
   ) {
+    // Personal workspaces keep the OpenCode `agent` process lazy (`autoStart: false`).
+    // Allow up to 30s on first prompt so the runtime-connector finishes cold-starting it
+    // instead of bouncing the user with a transient "starting" error after 5s.
+    const lazyStartSignal = AbortSignal.timeout(30_000);
     if (params.hasExistingSession) {
       try {
         await client.session.update(
           { sessionID: params.sessionID, permissions: sessionPermissionsForMode(params.mode) },
-          { signal: AbortSignal.timeout(4_000) },
+          { signal: lazyStartSignal },
         );
         return;
       } catch {
@@ -282,11 +305,11 @@ export function createPersonalCoding(
       }
     }
     const [workspaceResult, openCodeModelID] = await Promise.all([
-      readOpenCodeWorkspace(client).then(
+      readOpenCodeWorkspace(client, lazyStartSignal).then(
         (ws) => ({ ok: true as const, location: ws.location }),
         () => ({ ok: false as const }),
       ),
-      resolveOpenCodeModelID(client, params.modelId),
+      resolveOpenCodeModelID(client, params.modelId, lazyStartSignal),
     ]);
     if (!workspaceResult.ok)
       throw new CommandError(

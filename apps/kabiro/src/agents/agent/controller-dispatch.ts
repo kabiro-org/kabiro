@@ -44,7 +44,6 @@ import {
   observeOpenCodeWork,
   promptRecordedOpenCodeInput,
   readOpenCodeInputMessages,
-  readOpenCodeWorkspace,
 } from "./opencode-adapter";
 import {
   type AgentIntent,
@@ -437,7 +436,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         checkServerInfo: true,
         signal: turnSignal,
         authorized: async () => !activity.isClosed() && !turnSignal.aborted,
-      }).then(() => readOpenCodeWorkspace(client)),
+      }),
       reviewAuthority ? Promise.resolve() : installNativeSkills(attemptID, intent),
     ]);
     if (!(await turns.beginDispatch(turnID))) {

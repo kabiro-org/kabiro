@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from "bun";
+import { CommandError, plainErrorFor } from "../../shared/command-error";
 
 const DEFAULT_PREVIEW_DESKTOP_IDLE_MS = 10 * 60 * 1_000;
 
@@ -102,11 +103,14 @@ export function createDesktopVncHandler(
       active.set(socket, null);
       void attach(socket).catch((cause) => {
         detach(socket);
-        closeOpen(
-          socket,
-          1011,
-          cause instanceof Error ? cause.message : "Virtual desktop unavailable",
-        );
+        const raw = cause instanceof Error ? cause.message : "";
+        const reason =
+          cause instanceof CommandError
+            ? plainErrorFor(cause)
+            : /resourceexhausted|no worker has room/i.test(raw)
+              ? "Workspace compute capacity is currently full"
+              : "Virtual desktop unavailable";
+        closeOpen(socket, 1011, reason);
       });
     },
     message(socket: VncSocket, message: string | Buffer) {

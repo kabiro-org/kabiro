@@ -48,8 +48,11 @@ const isMissingSession = (cause: unknown, sessionID: string) =>
   "sessionID" in cause &&
   cause.sessionID === sessionID;
 
-export async function readOpenCodeWorkspace(client: OpenCodeClient) {
-  const context = await client.location.get(undefined, timeout5s());
+export async function readOpenCodeWorkspace(
+  client: OpenCodeClient,
+  signal: AbortSignal = AbortSignal.timeout(5_000),
+) {
+  const context = await client.location.get(undefined, { signal });
   const directory = nativeDirectory.parse(context.directory);
   const checkoutDirectory = nativeDirectory.parse(context.project.directory);
   if (directory !== checkoutDirectory && !directory.startsWith(`${checkoutDirectory}/`)) {
@@ -297,7 +300,7 @@ export async function awaitOpenCodeModel(
     unauthorizedMessage?: string | undefined;
     timeoutMessage?: string | undefined;
   },
-): Promise<void> {
+): Promise<{ location: { directory: string }; checkoutDirectory: string }> {
   const deadline = Date.now() + (options.timeoutMS ?? 60_000);
   const probeTimeoutMS = options.probeTimeoutMS ?? 2_000;
   let delayMS = 100;
@@ -314,14 +317,16 @@ export async function awaitOpenCodeModel(
       const probeSignal = options.signal
         ? AbortSignal.any([options.signal, AbortSignal.timeout(probeTimeoutMS)])
         : AbortSignal.timeout(probeTimeoutMS);
-      const models = options.checkServerInfo
-        ? (
-            await Promise.all([
-              client.server.info({ signal: probeSignal }),
-              client.model.list(undefined, { signal: probeSignal }),
-            ])
-          )[1]
-        : await client.model.list(undefined, { signal: probeSignal });
+      const [models, workspace] = options.checkServerInfo
+        ? await Promise.all([
+            client.model.list(undefined, { signal: probeSignal }),
+            readOpenCodeWorkspace(client, probeSignal),
+            client.server.info({ signal: probeSignal }),
+          ])
+        : await Promise.all([
+            client.model.list(undefined, { signal: probeSignal }),
+            readOpenCodeWorkspace(client, probeSignal),
+          ]);
       if (
         models.data.some(
           (m) =>
@@ -332,7 +337,7 @@ export async function awaitOpenCodeModel(
         if (options.authorized && !(await options.authorized())) {
           throw new CommandError("conflict", "Build authority changed during startup");
         }
-        return;
+        return workspace;
       }
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;

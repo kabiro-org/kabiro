@@ -295,11 +295,12 @@ export async function resolveCodingModel(
 export async function resolveOpenCodeModelID(
   client: OpenCodeClient,
   resolvedModelId: string,
+  signal: AbortSignal = AbortSignal.timeout(4_000),
 ): Promise<string> {
   try {
-    const kabiroModels = (
-      await client.model.list(undefined, { signal: AbortSignal.timeout(4_000) })
-    ).data.filter((m) => m.providerID === "kabiro");
+    const kabiroModels = (await client.model.list(undefined, { signal })).data.filter(
+      (m) => m.providerID === "kabiro",
+    );
     return kabiroModels.some((m) => m.id === resolvedModelId)
       ? resolvedModelId
       : (kabiroModels[0]?.id ?? "kabiro-coding-model");

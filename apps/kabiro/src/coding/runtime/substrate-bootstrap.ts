@@ -324,8 +324,12 @@ async function buildWorkloadIn(
       ],
       processes: [
         ...(appAssignment?.processes ?? []),
-        // Start OpenCode lazily on first agent request so opening IDE/Source/Preview never spends idle RAM/CPU.
-        { ...(await workspaceAgentConfigIn(tx, row, secret, config)), autoStart: false },
+        // Personal workspaces keep OpenCode lazy (autoStart: false) so IDE/Source/Preview
+        // never spend idle RAM/CPU; Ticket Build actors boot OpenCode immediately in parallel.
+        {
+          ...(await workspaceAgentConfigIn(tx, row, secret, config)),
+          ...(!row.changeID ? { autoStart: false } : {}),
+        },
       ],
       sourceWorkspaceID: row.workspaceID,
       branch: typeof intent["branch"] === "string" ? intent["branch"] : undefined,

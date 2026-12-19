@@ -109,7 +109,9 @@ export function VncStage(props: {
       instance.qualityLevel = 5;
       instance.compressionLevel = 1;
 
+      let everConnected = false;
       const onConnect = () => {
+        everConnected = true;
         clearTimeout(coldTimer);
         transition({ status: "connected" });
       };
@@ -117,7 +119,9 @@ export function VncStage(props: {
         clearTimeout(coldTimer);
         const detail = (event as CustomEvent<{ clean?: boolean }>).detail;
         transition(
-          detail?.clean ? { status: "disconnected" } : { status: "failed", reason: "ended" },
+          detail?.clean
+            ? { status: "disconnected" }
+            : { status: "failed", reason: everConnected ? "ended" : "unavailable" },
         );
       };
       instance.addEventListener("connect", onConnect);
