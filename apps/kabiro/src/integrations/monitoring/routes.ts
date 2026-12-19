@@ -36,7 +36,7 @@ async function dispatchPayload(
         : response(
             {
               partialSuccess: {},
-              tracesAccepted: res.tracesAccepted,
+              servicesObserved: res.servicesObserved,
               incidentsAccepted: res.incidentsAccepted,
             },
             200,

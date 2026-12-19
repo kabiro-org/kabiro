@@ -1,7 +1,18 @@
 import { createStore, onSettled } from "solid-js";
 import { resolvedLocale, t, translateErrorCode } from "../../app/i18n/client";
 import { createChangeEffect } from "../../app/realtime/reads";
-import { prefersReducedMotion, tryIgnore } from "./voice-audio-worklet";
+
+function tryIgnore(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Teardown/audio calls may throw if already closed or disconnected.
+  }
+}
+
+const prefersReducedMotion = (): boolean =>
+  typeof window !== "undefined" &&
+  window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
 type SpeechRec = {
   continuous: boolean;

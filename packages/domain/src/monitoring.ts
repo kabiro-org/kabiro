@@ -28,7 +28,6 @@ export const monitoringSave = z.strictObject({
     .default([])
     .refine((ids) => new Set(ids).size === ids.length),
   enabled: z.boolean(),
-  captureOtelPayloads: z.boolean().default(false),
 });
 
 export const monitoringChange = z.strictObject({ commandId: z.uuid(), expectedVersion: posInt });
@@ -44,13 +43,11 @@ type MonitoringIncidentState =
 export type MonitoringView = {
   canManage: boolean;
   canDisable: boolean;
-  prodTraceCount: number;
   hooks: Array<{
     id: string;
     name: string;
     version: number;
     enabled: boolean;
-    captureOtelPayloads: boolean;
     lastReceivedAt: string | null;
     instructions: string;
     connectionIds: string[];

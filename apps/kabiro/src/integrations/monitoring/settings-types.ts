@@ -62,7 +62,6 @@ export function createMonitoringDraft(
         ...new Set([...(hook?.connectionIds ?? []), ...(connectionId ? [connectionId] : [])]),
       ],
       enabled: true,
-      captureOtelPayloads: hook?.captureOtelPayloads ?? false,
     },
   };
 }

@@ -1,7 +1,7 @@
 import { and, asc, eq, lt, notExists, sql as query } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { notifyInvalidation } from "#db/invalidation";
-import { monitoringIncident, projectAgentRun } from "#db/schema";
+import { monitoringIncident } from "#db/schema";
 import {
   createModelConnections,
   createModelSettingsController,
@@ -147,28 +147,6 @@ export function createMonitoringWorker(
   return {
     project,
     sweep,
-    async pruneRetention(): Promise<boolean> {
-      if (closed) return false;
-      const pruned = await database.db
-        .delete(projectAgentRun)
-        .where(
-          and(
-            eq(projectAgentRun.source, "production"),
-            lt(projectAgentRun.createdAt, query`now() - interval '14 days'`),
-          ),
-        )
-        .returning({ projectId: projectAgentRun.projectId });
-      if (pruned.length === 0) return false;
-      await notifyInvalidation(
-        database.db,
-        [...new Set(pruned.map((r) => r.projectId))].flatMap((projectId) => [
-          { projectId, scope: "agents" as const },
-          { projectId, scope: "system" as const },
-          { projectId, scope: "inputs" as const },
-        ]),
-      ).catch(reportFailure("Production trace retention invalidation"));
-      return true;
-    },
     async recover() {
       await sweep();
     },

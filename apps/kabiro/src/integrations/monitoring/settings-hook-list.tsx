@@ -51,13 +51,6 @@ export function MonitoringHookList(props: {
         title={t("settingsOps.monitoringEndpointsCardTitle")}
         description={t("settingsOps.monitoringEndpointsCardDesc")}
         ariaLabel={t("settingsOps.monitoringConfiguredListAria")}
-        footerHint={
-          props.view.prodTraceCount > 0 ? (
-            <span>
-              {t("settingsOps.monitoringProdTracesRecorded", { count: props.view.prodTraceCount })}
-            </span>
-          ) : undefined
-        }
       >
         <div class="input-list settings-rows divide-y divide-line-subtle">
           <For
@@ -95,11 +88,6 @@ export function MonitoringHookList(props: {
                           data-state="disabled"
                         >
                           {t("common.disabled")}
-                        </span>
-                      </Show>
-                      <Show when={hook().captureOtelPayloads}>
-                        <span class="text-xs text-ink-muted">
-                          · {t("settingsOps.monitoringOtelPayloadsActive")}
                         </span>
                       </Show>
                     </div>

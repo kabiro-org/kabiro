@@ -31,7 +31,6 @@ export const monitoringHook = kabiroSchema.table(
       .notNull()
       .references(() => authUser.id),
     instructions: text("instructions"),
-    captureOtelPayloads: boolean("capture_otel_payloads").default(false).notNull(),
     sourceAssignments: jsonb("source_assignments").$type<MCPAssignment[]>().default([]).notNull(),
   },
   (t) => [index("monitoring_hook_project_idx").on(t.projectId)],

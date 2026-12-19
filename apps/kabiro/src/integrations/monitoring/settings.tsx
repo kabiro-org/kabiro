@@ -198,22 +198,13 @@ function MonitoringHookEditor(props: { state: MonitoringSettingsState; onOpenMCP
                   <button
                     type="button"
                     class="workspace-action my-1 justify-self-start"
-                    onClick={props.onOpenMCP}
+                    onClick={() => props.onOpenMCP()}
                   >
                     {t("settingsOps.mcpConnectServiceHeading")}
                   </button>
                 </fieldset>
               </Show>
             </fieldset>
-            <label class="control-check border-t border-line-subtle pt-3">
-              <Checkbox
-                checked={activeDraft().input.captureOtelPayloads}
-                onCheckedChange={(checked) =>
-                  props.state.change({ captureOtelPayloads: checked === true })
-                }
-              />
-              <span>{t("settingsOps.monitoringCaptureOtelPayloads")}</span>
-            </label>
           </fieldset>
           <Show when={props.state.error()}>
             <p class="m-0 text-danger" role="alert">

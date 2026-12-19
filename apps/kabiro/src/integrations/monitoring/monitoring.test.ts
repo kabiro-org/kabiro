@@ -49,7 +49,7 @@ const otlpSpan = (
 const firstSignal = (input: unknown) => fixtureValue(monitoringSignals(input)[0], "firstSignal");
 
 describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
-  test("redacts PII/secrets, routes GenAI vs error spans, respects capturePayloads, and derives versioned tokens", () => {
+  test("redacts PII/secrets, extracts error signals, and aggregates observed service topology", () => {
     const cleaned = redactOtelText(
       "User max@example.de with IBAN DE89370400440532013000 sent Bearer eyJhbGciOiJIUzI1NiJ9 and sk-live_1234567890abcdef to https://api.example.com/v1?api_key=secret123",
     );
@@ -80,36 +80,6 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
           ],
           [
             otlpSpan(
-              "aaa111",
-              "s1",
-              "agent.turn",
-              [
-                otlpAttr("gen_ai.agent.name", "support-assistant"),
-                otlpAttr("gen_ai.request.model", "gpt-6.1-sol"),
-                otlpAttr("gen_ai.prompt.version", "prompt-v4"),
-                otlpAttr("gen_ai.usage.input_tokens", "140", "intValue"),
-                otlpAttr("gen_ai.usage.output_tokens", "60", "intValue"),
-                otlpAttr("feedback.score", 0.9, "doubleValue"),
-                otlpAttr("gen_ai.prompt", "Refund request from anna@example.de"),
-                otlpAttr("gen_ai.completion", "Refunds are possible within 30 days."),
-              ],
-              { endNs: "1700000001250000000" },
-            ),
-            otlpSpan(
-              "aaa111",
-              "s2",
-              "lookup-policy",
-              [
-                otlpAttr("gen_ai.operation.name", "execute_tool"),
-                otlpAttr("gen_ai.tool.name", "lookup-policy"),
-              ],
-              {
-                parentSpanId: "s1",
-                startNs: "1700000000100000000",
-                endNs: "1700000000320000000",
-              },
-            ),
-            otlpSpan(
               "bbb222",
               "s3",
               "GET /api/checkout",
@@ -124,113 +94,50 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
       ],
     };
 
-    const withPayloads = parseOtlpTraces(payload, { capturePayloads: true });
-    expect(withPayloads.signals).toHaveLength(1);
-    expect(withPayloads.signals[0]?.title).toContain("Upstream payment gateway 503");
-    expect(JSON.parse(withPayloads.signals[0]?.context ?? "{}")).toMatchObject({
+    const parsed = parseOtlpTraces(payload);
+    expect(parsed.signals).toHaveLength(1);
+    expect(parsed.signals[0]?.title).toContain("Upstream payment gateway 503");
+    expect(JSON.parse(parsed.signals[0]?.context ?? "{}")).toMatchObject({
       service: "demo-assistant",
       version: "v2.4",
       environment: "production",
     });
-    expect(withPayloads.agentTraces).toHaveLength(1);
-    expect(withPayloads.agentTraces[0]).toMatchObject({
-      traceId: "aaa111",
-      entityName: "support-assistant",
-      status: "ok",
-      modelId: "gpt-6.1-sol",
-      durationMs: 1250,
-      inputTokens: 140,
-      outputTokens: 60,
-      environment: "production",
-      promptVersion: "prompt-v4",
-      feedbackScore: 0.9,
-      inputText: "Refund request from [redacted-email]",
-      outputText: "Refunds are possible within 30 days.",
-    });
-    expect(withPayloads.agentTraces[0]?.steps).toHaveLength(1);
-    expect(withPayloads.agentTraces[0]?.steps[0]?.kind).toBe("tool");
-
-    const metadataOnly = parseOtlpTraces(payload, { capturePayloads: false });
-    expect(metadataOnly.agentTraces[0]?.inputText).not.toContain("Refund request");
-    expect(metadataOnly.agentTraces[0]?.outputText).toBe("");
-
-    for (const [status, score, expectedFragment] of [
-      [
-        { code: 2, message: "Tool timeout contacting ERP" },
-        undefined,
-        "Tool timeout contacting ERP",
-      ],
-      [{ code: 1 }, 0.25, "Low feedback score (25%)"],
-    ] as const) {
-      const reg = parseOtlpTraces(
-        {
-          resourceSpans: [
-            resourceSpan(
-              [otlpAttr("deployment.environment.name", "production")],
-              [
-                otlpSpan(
-                  "reg-trace-1",
-                  "sp-1",
-                  "agent.run",
-                  [
-                    otlpAttr("gen_ai.agent.name", "billing-agent"),
-                    otlpAttr("gen_ai.prompt.version", "v5"),
-                    ...(score !== undefined
-                      ? [otlpAttr("feedback.score", score, "doubleValue")]
-                      : []),
-                  ],
-                  { status },
-                ),
-              ],
-            ),
-          ],
-        },
-        { capturePayloads: false },
-      );
-      expect(reg.agentTraces).toHaveLength(1);
-      expect(reg.signals).toHaveLength(1);
-      expect(reg.signals[0]?.title).toContain("Agent regression: billing-agent (v5)");
-      expect(reg.signals[0]?.title).toContain(expectedFragment);
-    }
 
     const svcAttrs = (name: string) => [
       otlpAttr("service.name", name),
       otlpAttr("service.version", "1.4.2"),
       otlpAttr("deployment.environment.name", "production"),
     ];
-    const topo = parseOtlpTraces(
-      {
-        resourceSpans: [
-          resourceSpan(svcAttrs("web-api"), [
-            otlpSpan("live-1", "sp-web", "GET /orders", [otlpAttr("http.route", "/orders")], {
-              endNs: "1700000000045000000",
-              status: { code: 1 },
-            }),
-            otlpSpan("live-1", "sp-db", "SELECT orders", [otlpAttr("db.system", "postgresql")], {
+    const topo = parseOtlpTraces({
+      resourceSpans: [
+        resourceSpan(svcAttrs("web-api"), [
+          otlpSpan("live-1", "sp-web", "GET /orders", [otlpAttr("http.route", "/orders")], {
+            endNs: "1700000000045000000",
+            status: { code: 1 },
+          }),
+          otlpSpan("live-1", "sp-db", "SELECT orders", [otlpAttr("db.system", "postgresql")], {
+            parentSpanId: "sp-web",
+            startNs: "1700000000005000000",
+            endNs: "1700000000012000000",
+            status: { code: 1 },
+          }),
+        ]),
+        resourceSpan(svcAttrs("billing-worker"), [
+          otlpSpan(
+            "live-1",
+            "sp-worker",
+            "charge.invoice",
+            [otlpAttr("messaging.system", "redis")],
+            {
               parentSpanId: "sp-web",
-              startNs: "1700000000005000000",
-              endNs: "1700000000012000000",
+              startNs: "1700000000015000000",
+              endNs: "1700000000035000000",
               status: { code: 1 },
-            }),
-          ]),
-          resourceSpan(svcAttrs("billing-worker"), [
-            otlpSpan(
-              "live-1",
-              "sp-worker",
-              "charge.invoice",
-              [otlpAttr("messaging.system", "redis")],
-              {
-                parentSpanId: "sp-web",
-                startNs: "1700000000015000000",
-                endNs: "1700000000035000000",
-                status: { code: 1 },
-              },
-            ),
-          ]),
-        ],
-      },
-      { capturePayloads: false },
-    );
+            },
+          ),
+        ]),
+      ],
+    });
     expect(topo.signals).toHaveLength(0);
     expect(topo.serviceTelemetry.services).toHaveLength(2);
     expect(topo.serviceTelemetry.services).toContainEqual(
@@ -479,7 +386,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
   test("routes accept external webhook + hook-secret OTLP, forward pre-auth preview once, and reject browser Origin/settings paths", async () => {
     const id = crypto.randomUUID();
     const key = "a".repeat(43);
-    const preview = { projectId: crypto.randomUUID(), captureOtelPayloads: true } as const;
+    const preview = { projectId: crypto.randomUUID() } as const;
     const received: unknown[][] = [];
     const otelCalls: unknown[][] = [];
     const routes = createMonitoringRoutes({
@@ -491,7 +398,7 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
       },
       receiveOtel: async (...args: unknown[]) => {
         otelCalls.push(args);
-        return { limited: false, tracesAccepted: 2, incidentsAccepted: 0 };
+        return { limited: false, servicesObserved: 2, incidentsAccepted: 0 };
       },
     } as unknown as ReturnType<typeof createMonitoringController>);
     expect(routes).not.toHaveProperty("settings");

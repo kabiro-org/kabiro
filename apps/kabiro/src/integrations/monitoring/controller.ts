@@ -3,14 +3,13 @@ import { and, asc, count, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { monitoringHook, monitoringIncident, project, projectAgentRun } from "#db/schema";
+import { monitoringHook, monitoringIncident, project } from "#db/schema";
 import {
   defaultInputInstructions,
   type MonitoringView,
   monitoringChange,
   monitoringSave,
 } from "#domain/monitoring";
-import { slugifyAgentName } from "#domain/project-agents";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
@@ -21,12 +20,7 @@ import {
   monitoringAuthorityIn,
   retainedInputAssignments,
 } from "./authority";
-import {
-  mergeObservedOtelTopology,
-  type OtelAgentTrace,
-  type OtelServiceTopologyDelta,
-  parseOtlpTraces,
-} from "./otel";
+import { mergeObservedOtelTopology, type OtelServiceTopologyDelta, parseOtlpTraces } from "./otel";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 import { createMonitoringRateLimiter, type MonitoringRateLimiter } from "./rate-limit";
 
@@ -39,7 +33,6 @@ export type AuthenticatedHookPreview = {
   readonly version: number;
   readonly delegatedBy: string;
   readonly instructions: string | null;
-  readonly captureOtelPayloads: boolean;
   readonly sourceAssignments: typeof monitoringHook.$inferSelect.sourceAssignments;
 };
 
@@ -47,10 +40,8 @@ const ZERO_DIGEST = "0".repeat(64);
 const matchesDigest = (expectedHex: string, presented: string) =>
   timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(monitoringDigest(presented), "hex"));
 
-const monitoringScopes = (
-  projectId: string,
-  scopes: readonly ("inbox" | "agents" | "system" | "inputs")[],
-) => scopes.map((scope) => ({ projectId, scope }));
+const monitoringScopes = (projectId: string, scopes: readonly ("inbox" | "system" | "inputs")[]) =>
+  scopes.map((scope) => ({ projectId, scope }));
 
 function deduplicateSignals(activeSignals: readonly MonitoringSignal[]) {
   const byFingerprint = new Map<string, { signal: MonitoringSignal; occurrences: number }>();
@@ -179,61 +170,6 @@ async function ingestIncidentSignals(
   return { accepted, duplicates, ignored };
 }
 
-async function ingestProductionTraces(
-  db: DrizzleTx,
-  projectId: string,
-  agentTraces: readonly OtelAgentTrace[],
-): Promise<number> {
-  if (agentTraces.length === 0) return 0;
-  const existingRows = await db
-    .select({ traceId: projectAgentRun.traceId })
-    .from(projectAgentRun)
-    .where(
-      and(
-        eq(projectAgentRun.projectId, projectId),
-        eq(projectAgentRun.source, "production"),
-        inArray(
-          projectAgentRun.traceId,
-          agentTraces.map((t) => t.traceId),
-        ),
-      ),
-    );
-  const seen = new Set(existingRows.map((r) => r.traceId).filter((v): v is string => Boolean(v)));
-  const rows: Array<typeof projectAgentRun.$inferInsert> = [];
-  for (const trace of agentTraces) {
-    if (seen.has(trace.traceId)) continue;
-    seen.add(trace.traceId);
-    const agentSlug = slugifyAgentName(trace.entityName);
-    rows.push({
-      id: crypto.randomUUID(),
-      projectId,
-      agentSlug,
-      threadId: null,
-      source: "production",
-      environment: trace.environment,
-      promptVersion: trace.promptVersion,
-      feedbackScore: trace.feedbackScore,
-      traceId: trace.traceId,
-      kind: trace.kind,
-      entityName: trace.entityName,
-      status: trace.status,
-      inputText: trace.inputText,
-      outputText: trace.outputText,
-      errorMessage: trace.errorMessage,
-      modelId: trace.modelId,
-      durationMs: trace.durationMs,
-      inputTokens: trace.inputTokens,
-      outputTokens: trace.outputTokens,
-      steps: trace.steps,
-      createdBy: null,
-    });
-  }
-  if (rows.length === 0) return 0;
-  await db.insert(projectAgentRun).values(rows);
-  await notifyInvalidation(db, monitoringScopes(projectId, ["agents", "system", "inputs"]));
-  return rows.length;
-}
-
 async function upsertMonitoringHookIn(
   db: DrizzleTx,
   input: {
@@ -247,7 +183,6 @@ async function upsertMonitoringHookIn(
       enabled: boolean;
       delegatedBy: string;
       instructions: string | null;
-      captureOtelPayloads: boolean;
       sourceAssignments: Awaited<ReturnType<typeof inputAssignmentsIn>>;
     };
   },
@@ -314,7 +249,6 @@ export function createMonitoringController(
         enabled: monitoringHook.enabled,
         delegatedBy: monitoringHook.delegatedBy,
         instructions: monitoringHook.instructions,
-        captureOtelPayloads: monitoringHook.captureOtelPayloads,
         sourceAssignments: monitoringHook.sourceAssignments,
       })
       .from(monitoringHook)
@@ -325,7 +259,6 @@ export function createMonitoringController(
           version: hook.version,
           delegatedBy: hook.delegatedBy,
           instructions: hook.instructions,
-          captureOtelPayloads: hook.captureOtelPayloads,
           sourceAssignments: hook.sourceAssignments,
         }
       : null;
@@ -339,14 +272,13 @@ export function createMonitoringController(
 
     async view(projectId: string, userId: string): Promise<MonitoringView> {
       const manager = await projectAuthorityIn(database.db, userId, projectId);
-      const [hooks, incidents, [traceStat]] = await Promise.all([
+      const [hooks, incidents] = await Promise.all([
         database.db
           .select({
             id: monitoringHook.id,
             name: monitoringHook.name,
             version: monitoringHook.version,
             enabled: monitoringHook.enabled,
-            captureOtelPayloads: monitoringHook.captureOtelPayloads,
             delegatedBy: monitoringHook.delegatedBy,
             sourceAssignments: monitoringHook.sourceAssignments,
             instructions: query<string>`coalesce(${monitoringHook.instructions},${defaultInputInstructions})`,
@@ -370,17 +302,10 @@ export function createMonitoringController(
           .where(eq(monitoringIncident.projectId, projectId))
           .orderBy(desc(monitoringIncident.lastSeenAt), asc(monitoringIncident.id))
           .limit(50),
-        database.db
-          .select({ count: query<number>`count(*)::int` })
-          .from(projectAgentRun)
-          .where(
-            and(eq(projectAgentRun.projectId, projectId), eq(projectAgentRun.source, "production")),
-          ),
       ]);
       return {
         canManage: manager,
         canDisable: manager,
-        prodTraceCount: traceStat?.count ?? 0,
         hooks: hooks.map(({ sourceAssignments, ...hook }) => {
           const sourceIds = retainedInputAssignments({ sourceAssignments }).map(
             (s) => s.connectionId,
@@ -428,14 +353,10 @@ export function createMonitoringController(
             enabled: input.enabled,
             delegatedBy: userId,
             instructions: input.instructions,
-            captureOtelPayloads: input.captureOtelPayloads,
             sourceAssignments: assignments,
           },
         });
-        await notifyInvalidation(
-          db,
-          monitoringScopes(projectId, ["inbox", "agents", "system", "inputs"]),
-        );
+        await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
         return { url: old ? null : hookUrl(input.id, input.commandId) };
       });
     },
@@ -475,10 +396,7 @@ export function createMonitoringController(
           if (!existing) throw new CommandError("not-found", "Webhook not found");
           throw new CommandError("conflict", "Webhook changed. Reload before changing it");
         }
-        await notifyInvalidation(
-          db,
-          monitoringScopes(projectId, ["inbox", "agents", "system", "inputs"]),
-        );
+        await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
         return { url: action === "rotate" ? hookUrl(id, input.commandId) : null };
       });
     },
@@ -517,17 +435,12 @@ export function createMonitoringController(
           projectId: preview.projectId,
           limited: true,
           incidentsAccepted: 0,
-          tracesAccepted: 0,
+          servicesObserved: 0,
         };
       }
-      const parsed = parseOtlpTraces(rawPayload, { capturePayloads: preview.captureOtelPayloads });
+      const parsed = parseOtlpTraces(rawPayload);
       const outcome = await database.db.transaction(async (db) => {
         const incidentCounts = await ingestIncidentSignals(db, preview, id, parsed.signals, false);
-        const tracesAccepted = await ingestProductionTraces(
-          db,
-          preview.projectId,
-          parsed.agentTraces,
-        );
         if (
           parsed.serviceTelemetry.services.length > 0 ||
           parsed.serviceTelemetry.edges.length > 0
@@ -549,14 +462,14 @@ export function createMonitoringController(
                 updatedAt: new Date(),
               })
               .where(eq(project.id, preview.projectId));
-            await notifyInvalidation(db, { projectId: preview.projectId, scope: "system" });
+            await notifyInvalidation(db, monitoringScopes(preview.projectId, ["system", "inputs"]));
           }
         }
         return {
           projectId: preview.projectId,
           limited: false,
           incidentsAccepted: incidentCounts.accepted,
-          tracesAccepted,
+          servicesObserved: parsed.serviceTelemetry.services.length,
         };
       });
       if (outcome.incidentsAccepted > 0) wake(outcome.projectId);

@@ -1,28 +1,9 @@
-import type { ProjectAgentRunStep } from "#domain/project-agents";
 import type { ObservedOtelEdge, ObservedOtelService } from "#domain/system-topology-discovery";
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 
 export type OtelServiceTopologyDelta = {
   services: ObservedOtelService[];
   edges: ObservedOtelEdge[];
-};
-
-export type OtelAgentTrace = {
-  traceId: string;
-  entityName: string;
-  kind: "chat" | "workflow";
-  status: "ok" | "error";
-  inputText: string;
-  outputText: string;
-  errorMessage: string | null;
-  modelId: string | null;
-  durationMs: number;
-  inputTokens: number | null;
-  outputTokens: number | null;
-  environment: string | null;
-  promptVersion: string | null;
-  feedbackScore: number | null;
-  steps: ProjectAgentRunStep[];
 };
 
 type RawRecord = Record<string, unknown>;
@@ -36,14 +17,11 @@ type ParsedSpan = {
   errorMessage: string | null;
   attrs: RawRecord;
   resourceAttrs: RawRecord;
-  events: RawRecord[];
-  isGenAi: boolean;
 };
 
 const MAX_OBSERVED_SERVICES = 64;
 const MAX_OBSERVED_EDGES = 128;
 const OBSERVED_TTL_MS = 14 * 24 * 60 * 60 * 1000;
-const GENAI_PREFIXES = ["gen_ai.", "llm.", "mastra.", "openinference."];
 
 const asRecord = (v: unknown): RawRecord | null =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? (v as RawRecord) : null;
@@ -162,18 +140,6 @@ function firstString(attrs: RawRecord, ...keys: string[]): string | null {
   return null;
 }
 
-function firstNumber(attrs: RawRecord, ...keys: string[]): number | null {
-  for (const key of keys) {
-    const v = attrs[key];
-    if (typeof v === "number" && Number.isFinite(v)) return v;
-    if (typeof v === "string" && v.trim()) {
-      const n = Number(v);
-      if (Number.isFinite(n)) return n;
-    }
-  }
-  return null;
-}
-
 export function redactOtelText(raw: string): string {
   return raw
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted-token]")
@@ -226,8 +192,6 @@ function parseSingleSpan(span: RawRecord, resourceAttrs: RawRecord): ParsedSpan 
     errorMessage: spanErrorMessage(span, events),
     attrs,
     resourceAttrs,
-    events,
-    isGenAi: Object.keys(attrs).some((k) => GENAI_PREFIXES.some((p) => k.startsWith(p))),
   };
 }
 
@@ -413,23 +377,6 @@ function extractServiceTelemetry(
   };
 }
 
-function extractEventContent(spans: readonly ParsedSpan[], ...eventNames: string[]): string | null {
-  for (const span of spans) {
-    for (const ev of span.events) {
-      if (typeof ev["name"] !== "string" || !eventNames.includes(ev["name"])) continue;
-      const content = firstString(
-        attributesMap(ev["attributes"]),
-        "content",
-        "gen_ai.prompt",
-        "gen_ai.completion",
-        "message",
-      );
-      if (content) return content;
-    }
-  }
-  return null;
-}
-
 function extractAppErrorSignals(traceId: string, spans: readonly ParsedSpan[]): MonitoringSignal[] {
   return spans
     .filter((s) => s.error)
@@ -470,217 +417,19 @@ function extractAppErrorSignals(traceId: string, spans: readonly ParsedSpan[]): 
     });
 }
 
-function sumTraceTokens(spans: readonly ParsedSpan[]) {
-  let inputTokens: number | null = null;
-  let outputTokens: number | null = null;
-  for (const s of spans) {
-    const inTok = firstNumber(
-      s.attrs,
-      "gen_ai.usage.input_tokens",
-      "gen_ai.usage.prompt_tokens",
-      "llm.token_count.prompt",
-    );
-    const outTok = firstNumber(
-      s.attrs,
-      "gen_ai.usage.output_tokens",
-      "gen_ai.usage.completion_tokens",
-      "llm.token_count.completion",
-    );
-    if (inTok !== null) inputTokens = (inputTokens ?? 0) + Math.max(0, Math.round(inTok));
-    if (outTok !== null) outputTokens = (outputTokens ?? 0) + Math.max(0, Math.round(outTok));
-  }
-  return { inputTokens, outputTokens };
-}
-
-function buildTraceSteps(
-  spans: readonly ParsedSpan[],
-  rootSpanId: string,
-  capturePayloads: boolean,
-): ProjectAgentRunStep[] {
-  return spans
-    .filter((s) => s.spanId !== rootSpanId || spans.length === 1)
-    .slice(0, 20)
-    .map((s) => {
-      const op = firstString(s.attrs, "gen_ai.operation.name", "openinference.span.kind") ?? "";
-      const kind: ProjectAgentRunStep["kind"] =
-        op === "execute_tool" || op.toLowerCase().includes("tool") || s.attrs["gen_ai.tool.name"]
-          ? "tool"
-          : op.toLowerCase().includes("workflow")
-            ? "workflow-step"
-            : "model";
-      const stepIn = capturePayloads
-        ? firstString(s.attrs, "gen_ai.tool.arguments", "input.value")
-        : null;
-      const stepOut = capturePayloads
-        ? firstString(s.attrs, "gen_ai.tool.result", "output.value")
-        : null;
-      return {
-        id: s.spanId,
-        kind,
-        name: (firstString(s.attrs, "gen_ai.tool.name", "gen_ai.request.model") ?? s.name).slice(
-          0,
-          100,
-        ),
-        status: s.error ? "error" : "ok",
-        durationMs: s.durationMs,
-        ...(stepIn ? { inputPreview: redactOtelText(stepIn).slice(0, 300) } : {}),
-        ...(stepOut ? { outputPreview: redactOtelText(stepOut).slice(0, 300) } : {}),
-        ...(s.errorMessage ? { error: s.errorMessage.slice(0, 300) } : {}),
-      };
-    });
-}
-
-function buildAgentRegressionSignal(trace: OtelAgentTrace): MonitoringSignal | null {
-  const anyError = trace.status === "error";
-  const isLowScore = trace.feedbackScore !== null && trace.feedbackScore < 0.5;
-  if (!anyError && !isLowScore) return null;
-  const reason = anyError
-    ? (trace.errorMessage ?? "Agent execution error")
-    : `Low feedback score (${Math.round((trace.feedbackScore ?? 0) * 100)}%)`;
-  return {
-    fingerprint: monitoringDigest([
-      "otel-agent",
-      trace.entityName,
-      trace.promptVersion ?? "",
-      anyError ? "error" : "low-score",
-    ]),
-    title: redactOtelText(
-      `Agent regression: ${trace.entityName}${trace.promptVersion ? ` (${trace.promptVersion})` : ""} — ${reason}`,
-    ).slice(0, 300),
-    reference: null,
-    context: JSON.stringify({
-      source: "opentelemetry-agent",
-      traceId: trace.traceId,
-      agent: trace.entityName,
-      ...(trace.promptVersion ? { promptVersion: trace.promptVersion } : {}),
-      ...(trace.environment ? { environment: trace.environment } : {}),
-      ...(trace.modelId ? { modelId: trace.modelId } : {}),
-      ...(trace.feedbackScore !== null ? { feedbackScore: trace.feedbackScore } : {}),
-      ...(trace.errorMessage ? { error: trace.errorMessage } : {}),
-      durationMs: trace.durationMs,
-      input: trace.inputText.slice(0, 1_200),
-      ...(trace.outputText ? { output: trace.outputText.slice(0, 1_200) } : {}),
-    }).slice(0, 8_000),
-    ignored: false,
-  };
-}
-
-function buildGenAiTraceAndSignal(
-  traceId: string,
-  spans: readonly ParsedSpan[],
-  capturePayloads: boolean,
-): { trace: OtelAgentTrace; regressionSignal: MonitoringSignal | null } | null {
-  const rootSpan =
-    spans.find((s) => !s.parentSpanId && s.isGenAi) ??
-    spans.find((s) => !s.parentSpanId) ??
-    spans.find((s) => s.isGenAi) ??
-    spans[0];
-  if (!rootSpan) return null;
-
-  const merged: RawRecord = { ...rootSpan.resourceAttrs, ...rootSpan.attrs };
-  for (const s of spans) {
-    for (const [k, v] of Object.entries(s.attrs)) {
-      if (merged[k] === undefined) merged[k] = v;
-    }
-  }
-  const { inputTokens, outputTokens } = sumTraceTokens(spans);
-  const rawScore = firstNumber(
-    merged,
-    "gen_ai.evaluation.score",
-    "feedback.score",
-    "user.feedback.score",
-  );
-  const rawInput =
-    firstString(merged, "gen_ai.prompt", "gen_ai.input.messages", "input.value", "llm.input") ??
-    extractEventContent(spans, "gen_ai.user.message", "gen_ai.content.prompt");
-  const rawOutput =
-    firstString(
-      merged,
-      "gen_ai.completion",
-      "gen_ai.output.messages",
-      "output.value",
-      "llm.output",
-    ) ?? extractEventContent(spans, "gen_ai.choice", "gen_ai.content.completion");
-
-  const trace: OtelAgentTrace = {
-    traceId,
-    entityName: (
-      firstString(
-        merged,
-        "gen_ai.agent.name",
-        "gen_ai.agent.id",
-        "mastra.agent.name",
-        "mastra.workflow.id",
-        "service.name",
-      ) ?? rootSpan.name
-    ).slice(0, 120),
-    kind:
-      merged["mastra.workflow.id"] || merged["gen_ai.operation.name"] === "workflow"
-        ? "workflow"
-        : "chat",
-    status: spans.some((s) => s.error) ? "error" : "ok",
-    inputText:
-      capturePayloads && rawInput
-        ? redactOtelText(rawInput).slice(0, 4_000)
-        : `[OTel metadata · ${rootSpan.name}]`,
-    outputText: capturePayloads && rawOutput ? redactOtelText(rawOutput).slice(0, 8_000) : "",
-    errorMessage: spans.find((s) => s.errorMessage)?.errorMessage ?? null,
-    modelId:
-      firstString(merged, "gen_ai.request.model", "gen_ai.response.model", "llm.model_name")?.slice(
-        0,
-        160,
-      ) ?? null,
-    durationMs: Math.max(rootSpan.durationMs, ...spans.map((s) => s.durationMs)),
-    inputTokens,
-    outputTokens,
-    environment:
-      firstString(
-        merged,
-        "deployment.environment.name",
-        "deployment.environment",
-        "environment",
-      )?.slice(0, 64) ?? null,
-    promptVersion:
-      firstString(
-        merged,
-        "gen_ai.prompt.version",
-        "experiment.variant",
-        "kabiro.variant",
-        "service.version",
-      )?.slice(0, 64) ?? null,
-    feedbackScore: rawScore !== null ? Math.min(1, Math.max(0, rawScore)) : null,
-    steps: buildTraceSteps(spans, rootSpan.spanId, capturePayloads),
-  };
-
-  return { trace, regressionSignal: buildAgentRegressionSignal(trace) };
-}
-
-export function parseOtlpTraces(
-  payload: unknown,
-  options: { capturePayloads: boolean },
-): {
+export function parseOtlpTraces(payload: unknown): {
   signals: MonitoringSignal[];
-  agentTraces: OtelAgentTrace[];
   serviceTelemetry: OtelServiceTopologyDelta;
 } {
   const byTrace = extractSpansByTrace(payload);
   const signals: MonitoringSignal[] = [];
-  const agentTraces: OtelAgentTrace[] = [];
 
   for (const [traceId, spans] of byTrace) {
-    if (!spans.some((s) => s.isGenAi)) {
-      signals.push(...extractAppErrorSignals(traceId, spans));
-      continue;
-    }
-    const built = buildGenAiTraceAndSignal(traceId, spans, options.capturePayloads);
-    if (!built) continue;
-    agentTraces.push(built.trace);
-    if (built.regressionSignal) signals.push(built.regressionSignal);
+    signals.push(...extractAppErrorSignals(traceId, spans));
   }
 
   return {
     signals: signals.slice(0, 25),
-    agentTraces: agentTraces.slice(0, 50),
     serviceTelemetry: extractServiceTelemetry(byTrace),
   };
 }

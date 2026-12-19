@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { int16ToBase64, pcm24kBase64ToFloat32 } from "./duplex-audio";
 import { createVoiceRoutes, MAX_VOICE_BYTES } from "./routes";
 
 function makeAudioRequest(
@@ -134,15 +133,5 @@ describe("voice HTTP routes", () => {
     const secondRes = await second;
     expect(secondRes?.status).toBe(200);
     expect(await secondRes?.json()).toEqual({ text: "session-2" });
-  });
-
-  test("duplex audio PCM16 base64 roundtrip preserves normalized samples", () => {
-    const samples = [0.25, -0.75, 0.99, -1];
-    const pcm = Int16Array.from(samples, (s) => (s < 0 ? s * 0x8000 : s * 0x7fff));
-    const decoded = pcm24kBase64ToFloat32(int16ToBase64(pcm));
-    expect(decoded.length).toBe(samples.length);
-    samples.forEach((val, idx) => {
-      expect(Math.abs((decoded[idx] ?? 0) - val)).toBeLessThan(0.01);
-    });
   });
 });
