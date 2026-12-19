@@ -16,6 +16,7 @@ import {
   candidateReview,
   change,
   epic,
+  knowledgePage,
   project as projectModel,
   ticket,
   ticketDependency,
@@ -146,7 +147,20 @@ export async function admittedProjectContext(
         )
         .limit(40)
     : [];
-  if (ticketID) return { project, relationships };
+  if (ticketID) {
+    const wikiPages = await db
+      .select({
+        id: knowledgePage.id,
+        title: expression<string>`left(${knowledgePage.title}, 100)`,
+        version: expression<number>`${knowledgePage.version}::integer`,
+        excerpt: expression<string>`left(regexp_replace(${knowledgePage.currentBody}, E'\\s+', ' ', 'g'), 180)`,
+      })
+      .from(knowledgePage)
+      .where(and(eq(knowledgePage.projectId, projectID), eq(knowledgePage.state, "active")))
+      .orderBy(knowledgePage.sortOrder, knowledgePage.id)
+      .limit(8);
+    return { project, relationships, ...(wikiPages.length ? { wikiIndex: wikiPages } : {}) };
+  }
 
   // Inline & Spill project pulse for the main Orchestrator (ticketId === null).
   // Carries compact IDs and current states as Chain-of-Recall anchors; exact

@@ -287,8 +287,8 @@ export async function executeProjectTurn(
   };
 
   const generateTurnOutput = async () => {
-    const streamable =
-      command.kind === "project-message" && command.intent !== "requirements-interview";
+    const requirementsInterview = isRequirementsInterview(command, prepared.history);
+    const streamable = command.kind === "project-message" || command.kind === "project-answer";
     try {
       const assembled = await assembleTurnTools(
         deps,
@@ -299,6 +299,7 @@ export async function executeProjectTurn(
         state,
         prepared.technicalPlanning,
         prepared.canDevelop,
+        requirementsInterview,
       );
       const streamRuntime = streamable ? deps.streamRuntime : undefined;
       const responseLocale = resolveResponseLocale(command, prepared.request, prepared.history);
@@ -316,7 +317,8 @@ export async function executeProjectTurn(
         research: assembled.research,
         orchestratorMode:
           command.ticketId === null && (command.kind !== "project-message" || !command.intent),
-        requirementsInterview: isRequirementsInterview(command, prepared.history),
+        requirementsInterview,
+        fastInterviewQuestions: requirementsInterview && command.kind === "project-message",
         ...(prepared.technicalPlanning && { technicalPlanning: prepared.technicalPlanning }),
         ...(prepared.previousTechnicalDesign && {
           previousTechnicalDesign: prepared.previousTechnicalDesign,
@@ -325,6 +327,7 @@ export async function executeProjectTurn(
         mode: authority.mode,
         modelId: authority.modelId,
         connection: prepared.connection,
+        cacheAffinity: `project:${command.projectId}:conv:${command.conversationId}`,
         prompt: input.body,
         inputEntryId: input.id,
         history: prepared.history,

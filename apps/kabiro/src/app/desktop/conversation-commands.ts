@@ -366,8 +366,10 @@ export function createConversationCommands(dependencies: ConversationCommandsDep
         contextKey,
       );
     } finally {
-      if (signals.pendingInterviewAnswer() === pendingAnswer)
+      const current = signals.pendingInterviewAnswer();
+      if (current?.key === pendingAnswer.key && current.questionID === pendingAnswer.questionID) {
         signals.setPendingInterviewAnswer(undefined);
+      }
     }
   }
 

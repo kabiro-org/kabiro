@@ -22,7 +22,7 @@ const editions = [
     instructions: `Map the intended change into decisions and their prerequisites. Distinguish facts from human choices.
 Use the existing Project Knowledge and Ticket searches for facts. Do not invent repository facts or ask the
 human to look up information that the available searches can establish.
-Ask a short round of independent decisions whose prerequisites are settled. Recommend an answer and explain its consequence.
+Ask a single concise round of 2–4 independent decisions whose prerequisites are settled—batch all independent unknowns into one round rather than dripping questions across extra rounds. Recommend an answer and explain its consequence.
 Use Kabiro's typed single-select, multi-select or free-text question. Always permit a custom answer.
 Kabiro presents each question separately. Wait for answers before asking dependent questions.
 Recompute what remains after each round or a change of direction.

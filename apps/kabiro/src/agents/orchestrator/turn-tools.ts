@@ -183,6 +183,7 @@ export async function assembleTurnTools(
   state: TurnObservationState,
   technicalPlanning?: TechnicalPlanningBase,
   canDevelop?: boolean,
+  requirementsInterview?: boolean,
 ) {
   const { database, access, turns, knowledge } = deps;
   const attachmentTools = createAttachmentTools(database, turns);
@@ -227,12 +228,18 @@ export async function assembleTurnTools(
     read: ({ source, id, offset, expectedVersion }) =>
       observedRead(source, id, offset, expectedVersion),
   });
+  const READ_ONLY_INTERVIEW_TOOLS = new Set(["searchProject", "readProject"]);
+  const scopedBaseTools = requirementsInterview
+    ? kabiroBaseTools.filter((tool) => READ_ONLY_INTERVIEW_TOOLS.has(tool.name))
+    : kabiroBaseTools;
   const [canInspectStudio, attachmentContext, mcpTools] = await Promise.all([
-    canDevelop !== undefined
-      ? Promise.resolve(canDevelop)
-      : access.canDevelop(command.createdBy, command.projectId),
+    requirementsInterview
+      ? Promise.resolve(false)
+      : canDevelop !== undefined
+        ? Promise.resolve(canDevelop)
+        : access.canDevelop(command.createdBy, command.projectId),
     database.db.transaction((tx) => attachmentContextIn(tx, owner.id)),
-    deps.mcp
+    deps.mcp && !requirementsInterview
       ? mcpSourceTools(
           deps.mcp,
           owner.id,
@@ -254,7 +261,7 @@ export async function assembleTurnTools(
       })
     : [];
   return {
-    kabiroTools: [...kabiroBaseTools, ...studioTools],
+    kabiroTools: [...scopedBaseTools, ...studioTools],
     attachmentContext,
     attachmentRead: async (call: z.infer<typeof attachmentToolCallInput>) => {
       const result = await attachmentTools.call(owner.id, call);

@@ -140,12 +140,24 @@ async function runToolCalls(
   return { parts, results };
 }
 
+function parseJsonCandidate(raw: string): unknown {
+  const trimmed = raw.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const fenced = /```(?:json)?\s*\n([\s\S]*?)\n?```/i.exec(trimmed);
+    if (fenced?.[1]) return JSON.parse(fenced[1].trim());
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start >= 0 && end > start) return JSON.parse(trimmed.slice(start, end + 1));
+    throw new SyntaxError("Structured output is not valid JSON");
+  }
+}
+
 function parseStructuredLoopOutput(finalText: string, schema: z.ZodType, truncated: boolean) {
-  const trimmed = finalText.trim();
-  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n?```$/i.exec(trimmed);
   let parsed: unknown;
   try {
-    parsed = JSON.parse((fenced?.[1] ?? trimmed).trim());
+    parsed = parseJsonCandidate(finalText);
   } catch (cause) {
     throw Object.assign(
       new Error(truncated ? "Structured output truncated" : "Structured output is not valid JSON", {
@@ -169,6 +181,27 @@ function parseStructuredLoopOutput(finalText: string, schema: z.ZodType, truncat
 
 const STREAM_IDLE_TIMEOUT_MS = 90_000;
 
+function buildStreamRequest(params: {
+  model: LanguageModel;
+  system: string;
+  messages: ModelPrompt;
+  tools: ReturnType<typeof tool>[];
+  toolChoice: "auto" | "none" | "required" | undefined;
+  maxOutputTokens: number | undefined;
+  affinity: string | undefined;
+}) {
+  return {
+    model: params.model,
+    system: params.system,
+    messages: params.messages,
+    ...(params.tools.length
+      ? { tools: params.tools, toolChoice: params.toolChoice ?? "auto" }
+      : {}),
+    ...(params.maxOutputTokens !== undefined ? { maxTokens: params.maxOutputTokens } : {}),
+    ...(params.affinity ? { affinity: params.affinity } : {}),
+  };
+}
+
 async function runSingleStreamStep(params: {
   model: LanguageModel;
   system: string;
@@ -176,6 +209,7 @@ async function runSingleStreamStep(params: {
   tools: ReturnType<typeof tool>[];
   toolChoice: "auto" | "none" | "required" | undefined;
   maxOutputTokens: number | undefined;
+  affinity: string | undefined;
   signal: AbortSignal;
   onDelta: ((chunk: string) => void) | undefined;
   idleTimeoutMs: number;
@@ -203,30 +237,19 @@ async function runSingleStreamStep(params: {
   resetIdleTimer();
 
   try {
-    const events = ai.stream(
-      {
-        model: params.model,
-        system: params.system,
-        messages: params.messages,
-        ...(params.tools.length
-          ? { tools: params.tools, toolChoice: params.toolChoice ?? "auto" }
-          : {}),
-        ...(params.maxOutputTokens !== undefined ? { maxTokens: params.maxOutputTokens } : {}),
+    const events = ai.stream(buildStreamRequest(params), {
+      signal: stepSignal,
+      middleware: async (request, next) => {
+        // Disable keep-alive reuse on outbound provider calls so cloud load balancers
+        // (e.g. Azure Front Door) cannot silently blackhole idle pooled sockets.
+        const nextHeaders = new Headers(request.headers);
+        nextHeaders.set("connection", "close");
+        const response = await next(new Request(request, { headers: nextHeaders }));
+        headers = Object.fromEntries(response.headers.entries());
+        resetIdleTimer();
+        return response;
       },
-      {
-        signal: stepSignal,
-        middleware: async (request, next) => {
-          // Disable keep-alive reuse on outbound provider calls so cloud load balancers
-          // (e.g. Azure Front Door) cannot silently blackhole idle pooled sockets.
-          const nextHeaders = new Headers(request.headers);
-          nextHeaders.set("connection", "close");
-          const response = await next(new Request(request, { headers: nextHeaders }));
-          headers = Object.fromEntries(response.headers.entries());
-          resetIdleTimer();
-          return response;
-        },
-      },
-    );
+    });
 
     for await (const event of events) {
       params.signal.throwIfAborted();
@@ -280,6 +303,7 @@ async function streamModelStep(params: {
   tools: ReturnType<typeof tool>[];
   toolChoice: "auto" | "none" | "required" | undefined;
   maxOutputTokens: number | undefined;
+  affinity: string | undefined;
   signal: AbortSignal;
   onDelta: ((chunk: string) => void) | undefined;
 }) {
@@ -320,6 +344,100 @@ function appendAssistantTurn(
   });
 }
 
+async function parseOrRepairStructuredOutput(params: {
+  finalText: string;
+  schema: z.ZodType;
+  repairEnabled: boolean;
+  maxSteps: number;
+  model: LanguageModel;
+  systemText: string;
+  messages: ModelPrompt;
+  steps: ModelStepSummary[];
+  maxOutputTokens: number | undefined;
+  affinity: string | undefined;
+  abortSignal: AbortSignal;
+  preparePrompt: ((messages: ModelPrompt) => Promise<ModelPrompt> | ModelPrompt) | undefined;
+  prepareStep:
+    | ((args: {
+        stepNumber: number;
+        messages: ModelPrompt;
+        systemMessages: readonly unknown[];
+      }) => Promise<
+        { activeTools?: string[]; toolChoice?: "auto" | "none" | "required" } | undefined
+      >)
+    | undefined;
+  onDelta: ((chunk: string) => void) | undefined;
+  onStepFinish: ((step: ModelStepSummary) => Promise<void> | void) | undefined;
+}): Promise<{ text: string; object: unknown }> {
+  const truncated = params.steps.at(-1)?.finishReason === "length";
+  try {
+    return {
+      text: params.finalText,
+      object: parseStructuredLoopOutput(params.finalText, params.schema, truncated),
+    };
+  } catch (firstError) {
+    if (
+      !params.repairEnabled ||
+      truncated ||
+      params.abortSignal.aborted ||
+      params.steps.length >= params.maxSteps
+    ) {
+      throw firstError;
+    }
+    const issue =
+      firstError instanceof z.ZodError
+        ? firstError.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
+        : firstError instanceof Error
+          ? firstError.message
+          : "Invalid JSON";
+    params.messages.push({
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: `Your previous response did not match the required JSON schema (${issue.slice(0, 400)}). Return ONLY a single valid JSON object matching the schema, with no prose or markdown fences.`,
+        },
+      ],
+    });
+    const preparedMessages = params.preparePrompt
+      ? await params.preparePrompt(params.messages)
+      : params.messages;
+    await params.prepareStep?.({
+      stepNumber: params.steps.length,
+      messages: preparedMessages,
+      systemMessages: [params.systemText],
+    });
+    const repair = await streamModelStep({
+      model: params.model,
+      system: params.systemText,
+      messages: preparedMessages,
+      tools: [],
+      toolChoice: "none",
+      maxOutputTokens: params.maxOutputTokens,
+      affinity: params.affinity,
+      signal: params.abortSignal,
+      onDelta: params.onDelta,
+    });
+    const repairSummary: ModelStepSummary = {
+      usage: repair.usage ?? {},
+      finishReason: repair.finishReason,
+      headers: repair.headers,
+      toolCalls: [],
+      toolResults: [],
+    };
+    params.steps.push(repairSummary);
+    await params.onStepFinish?.(repairSummary);
+    return {
+      text: repair.stepText,
+      object: parseStructuredLoopOutput(
+        repair.stepText,
+        params.schema,
+        repair.finishReason === "length",
+      ),
+    };
+  }
+}
+
 export async function runModelLoop(options: {
   model: LanguageModel;
   system: string;
@@ -327,8 +445,10 @@ export async function runModelLoop(options: {
   messages?: ReadonlyArray<{ role: "user" | "assistant"; content: string }>;
   tools?: Record<string, ModelToolDef>;
   outputSchema?: z.ZodType;
+  repairStructuredOutput?: boolean;
   maxSteps: number;
   maxOutputTokens?: number;
+  affinity?: string;
   abortSignal: AbortSignal;
   preparePrompt?: (messages: ModelPrompt) => Promise<ModelPrompt> | ModelPrompt;
   prepareStep?: (args: {
@@ -380,6 +500,7 @@ export async function runModelLoop(options: {
       tools: activeTools,
       toolChoice: stepConfig?.toolChoice,
       maxOutputTokens: options.maxOutputTokens,
+      affinity: options.affinity,
       signal: options.abortSignal,
       onDelta: options.onDelta,
     });
@@ -409,14 +530,25 @@ export async function runModelLoop(options: {
     }
   }
 
-  const object = options.outputSchema
-    ? parseStructuredLoopOutput(
-        finalText,
-        options.outputSchema,
-        steps.at(-1)?.finishReason === "length",
-      )
-    : undefined;
-  return { text: finalText, object, steps };
+  if (!options.outputSchema) return { text: finalText, object: undefined, steps };
+  const resolved = await parseOrRepairStructuredOutput({
+    finalText,
+    schema: options.outputSchema,
+    repairEnabled: Boolean(options.repairStructuredOutput),
+    maxSteps: options.maxSteps,
+    model: options.model,
+    systemText,
+    messages,
+    steps,
+    maxOutputTokens: options.maxOutputTokens,
+    affinity: options.affinity,
+    abortSignal: options.abortSignal,
+    preparePrompt: options.preparePrompt,
+    prepareStep: options.prepareStep,
+    onDelta: options.onDelta,
+    onStepFinish: options.onStepFinish,
+  });
+  return { text: resolved.text, object: resolved.object, steps };
 }
 
 export function nativeInputSize(input: {
