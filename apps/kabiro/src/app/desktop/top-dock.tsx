@@ -18,7 +18,6 @@ import { desktopBackgrounds } from "./artworks";
 import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
-  type DesktopContext,
   type SplitPaneSlot,
   useDesktopWorkspace,
 } from "./desktop-space-state";
@@ -561,10 +560,11 @@ const ClosePillButton = (props: { pill: OpenTicketPill; class?: string; onClose:
   </Button>
 );
 
-function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () => void }) {
+function DockTicketPills(props: { onPointerEnter: () => void }) {
+  const desktop = useDesktopWorkspace();
   const [overflowOpen, setOverflowOpen] = createSignal(false);
   const visible = () => {
-    const all = props.desktop.derived.openTicketPills();
+    const all = desktop.derived.openTicketPills();
     if (all.length <= 2) return all;
     const primary = all.find((p) => p.active) ?? all.find((p) => p.kind === "draft") ?? all[0];
     const secondary =
@@ -574,7 +574,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
   };
   const overflow = () => {
     const shown = new Set(visible().map((p) => p.id));
-    return props.desktop.derived.openTicketPills().filter((p) => !shown.has(p.id));
+    return desktop.derived.openTicketPills().filter((p) => !shown.has(p.id));
   };
   const pillLabel = (pill: OpenTicketPill) => {
     if (pill.kind !== "draft") return pill.ref || ticketReference(pill.ticketID);
@@ -583,7 +583,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
   };
 
   return (
-    <Show when={props.desktop.derived.openTicketPills().length > 0}>
+    <Show when={desktop.derived.openTicketPills().length > 0}>
       <span
         class="dock-divider relative z-10 mx-1 h-5 w-px flex-none bg-line-default"
         aria-hidden="true"
@@ -615,7 +615,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
                   }
                   data-tip={`${pill().ref} · ${pill().title}`}
                   aria-current={pill().active ? "page" : undefined}
-                  onClick={(e) => props.desktop.derived.openTicketPill(pill().ticketID, e.altKey)}
+                  onClick={(e) => desktop.derived.openTicketPill(pill().ticketID, e.altKey)}
                 >
                   <Show
                     when={isDraft()}
@@ -628,7 +628,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
                 <ClosePillButton
                   pill={pill()}
                   class="dock-ticket-pill-close pointer-coarse:size-8 pointer-coarse:min-h-[32px] pointer-coarse:min-w-[32px]"
-                  onClose={() => props.desktop.derived.closeTicketPill(pill().ticketID)}
+                  onClose={() => desktop.derived.closeTicketPill(pill().ticketID)}
                 />
               </div>
             );
@@ -655,7 +655,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
                       class="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-ink shadow-none"
                       onClick={(e) => {
                         setOverflowOpen(false);
-                        props.desktop.derived.openTicketPill(pill().ticketID, e.altKey);
+                        desktop.derived.openTicketPill(pill().ticketID, e.altKey);
                       }}
                     >
                       <Show when={pill().kind === "draft"}>
@@ -676,7 +676,7 @@ function DockTicketPills(props: { desktop: DesktopContext; onPointerEnter: () =>
                     </Button>
                     <ClosePillButton
                       pill={pill()}
-                      onClose={() => props.desktop.derived.closeTicketPill(pill().ticketID)}
+                      onClose={() => desktop.derived.closeTicketPill(pill().ticketID)}
                     />
                   </div>
                 )}
@@ -808,7 +808,7 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
               );
             }}
           </For>
-          <DockTicketPills desktop={desktop} onPointerEnter={hideHoverLens} />
+          <DockTicketPills onPointerEnter={hideHoverLens} />
         </div>
       </nav>
       <div class="top-dock-right relative flex min-w-0 items-center justify-self-end gap-1.5 max-[640px]:gap-1">

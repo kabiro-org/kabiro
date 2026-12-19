@@ -298,7 +298,7 @@ function buildDesktopContext(
   const userID = initialSession.user.id;
   const navigation = useKabiroNavigation();
   const [modelRelayConfigured, setModelRelayConfigured] = createSignal(
-    untrack(() => props.modelRelayConfigured),
+    () => props.modelRelayConfigured,
   );
   const storePair = createDesktopWorkspaceStore(untrack(() => navigation?.location()));
   const [store, setStore] = storePair;
@@ -343,12 +343,12 @@ function buildDesktopContext(
     onProjectChange: hydrateProjectDesktopState,
   });
 
-  const [userProfile, setUserProfile] = createSignal<UserProfileSnapshot>({
-    id: userID,
-    name: initialSession.user.name,
-    email: initialSession.user.email,
-    image: initialSession.user.image ?? null,
-  });
+  const [userProfile, setUserProfile] = createSignal<UserProfileSnapshot>(() => ({
+    id: props.session.user.id,
+    name: props.session.user.name,
+    email: props.session.user.email,
+    image: props.session.user.image ?? null,
+  }));
   const contextKey = () =>
     `${signals.selectedProjectID() ?? "none"}:${signals.selectedTicketID() ?? "none"}`;
   const { error, setError, pendingContexts, mutate } = createDesktopCommandState(
