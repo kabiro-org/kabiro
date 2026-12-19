@@ -444,6 +444,54 @@ export const findRawServerCallReadInEffectViolations = astRule(
 
 const SOLID_1X_NS = new Set(["use", "on", "attr", "bool"]);
 
+export const findSolidContextUndefinedDefaultViolations = astNodeRule(
+  (_, s) => s.includes("createContext"),
+  (n, { push }) => {
+    if (!isCall(n, "createContext") || n.arguments.length < 1) return;
+    const arg0 = n.arguments[0] ? unwrap(n.arguments[0]) : undefined;
+    if (arg0 && isId(arg0, "undefined"))
+      push(
+        "createContext(undefined) still throws ContextNotFoundError in Solid 2.0 (omit the argument for mandatory contexts or use createContext<T | null>(null) for optional contexts)",
+        n,
+      );
+  },
+);
+
+export const findSolidNonReactiveDomHandlerViolations = astNodeRule(
+  (f, s) => f.endsWith(".tsx") && /\bon[A-Z]/.test(s),
+  (n, { syntax, push }) => {
+    if (!isJsxTag(n) || !/^[a-z]/.test(n.tagName.text)) return;
+    for (const a of n.attributes.properties) {
+      if (!ts.isJsxAttribute(a) || !ts.isIdentifier(a.name) || !/^on[A-Z]/.test(a.name.text))
+        continue;
+      if (!a.initializer || !ts.isJsxExpression(a.initializer) || !a.initializer.expression)
+        continue;
+      const expr = unwrap(a.initializer.expression);
+      if (isFn(expr)) continue;
+      if (isPropsChain(expr) || ts.isConditionalExpression(expr) || ts.isBinaryExpression(expr))
+        push(
+          `non-reactive native DOM event handler ${a.name.text}={${expr.getText(syntax)}} on <${n.tagName.text}> binds once at mount in Solid 2.0 (wrap in an arrow handler instead)`,
+          a,
+        );
+    }
+  },
+);
+
+export const findSolidCleanupOnlyOnSettledViolations = astNodeRule(
+  (_, s) => s.includes("onSettled"),
+  (n, { push }) => {
+    if (!isCall(n, "onSettled") || n.arguments.length < 1) return;
+    const arg0 = n.arguments[0] ? unwrap(n.arguments[0]) : undefined;
+    if (!arg0 || !isFn(arg0)) return;
+    const { single } = directReturns(arg0);
+    if (single && isFn(single))
+      push(
+        "cleanup-only onSettled(() => () => ...) skipped if component disposes before first settle (use onCleanup(...) directly)",
+        n,
+      );
+  },
+);
+
 export const findSolidLegacyApiViolations = astNodeRule(
   (f, s) => f.endsWith(".tsx") && (s.includes("classList") || s.includes(":")),
   (n, { push }) => {

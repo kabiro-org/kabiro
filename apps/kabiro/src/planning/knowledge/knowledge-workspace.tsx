@@ -28,7 +28,7 @@ import {
   readDraft,
   reconcileDraft,
 } from "./draft";
-import { WikiNavigationResize } from "./navigation-resize";
+import { readWikiNavWidth, WikiNavigationResize } from "./navigation-resize";
 import { KnowledgeTree, type PageMove } from "./page-tree";
 import { WikiSearch } from "./wiki-search";
 import { WorkspaceDocument } from "./workspace-document";
@@ -74,7 +74,7 @@ export function KnowledgeWorkspace(props: {
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [draft, setDraft] = createSignal<KnowledgeDraft>();
   const [linkNotice, setLinkNotice] = createSignal("");
-  let workspace: HTMLDivElement | undefined;
+  const [navWidth, setNavWidth] = createSignal(() => readWikiNavWidth(props.projectID));
   let navigationRoot: HTMLDivElement | undefined;
   let sidebar: HTMLElement | undefined;
   let draftKey: string | undefined;
@@ -257,8 +257,8 @@ export function KnowledgeWorkspace(props: {
       class="wiki-workspace-container workspace-navigation-container col-span-full"
     >
       <div
-        ref={workspace}
         class="knowledge-workspace relative col-span-full grid h-full min-h-0 min-w-0 grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)] max-[761px]:grid-cols-[minmax(0,1fr)] max-[761px]:grid-rows-[minmax(0,1fr)] max-[761px]:[&_.workspace-action-leading]:flex max-[761px]:[&_.workspace-navigation-trigger]:inline-flex"
+        style={{ "--wiki-nav-width": `${navWidth()}px` }}
       >
         <aside
           ref={sidebar}
@@ -290,7 +290,11 @@ export function KnowledgeWorkspace(props: {
             onLoadDocuments={props.onLoadDocuments}
           />
         </aside>
-        <WikiNavigationResize projectID={props.projectID} workspace={() => workspace} />
+        <WikiNavigationResize
+          projectID={props.projectID}
+          width={navWidth()}
+          onWidthChange={setNavWidth}
+        />
         <Show when={searchOpen()}>
           <WikiSearch
             query={props.searchQuery}

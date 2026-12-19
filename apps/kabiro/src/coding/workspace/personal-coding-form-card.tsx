@@ -448,7 +448,7 @@ export function PersonalCodingChangeReceipt(props: {
           <span>{countLabel()}</span>
         </button>
         <div class="flex items-center gap-2">
-          <button type="button" class={LINK_BTN} onClick={props.onToggleDiff}>
+          <button type="button" class={LINK_BTN} onClick={() => props.onToggleDiff()}>
             {t("common.chatDiff")}
           </button>
           <Show when={props.canUndoLast}>
@@ -456,7 +456,7 @@ export function PersonalCodingChangeReceipt(props: {
               type="button"
               disabled={props.actionBusy}
               class={LINK_BTN}
-              onClick={props.onUndoLast}
+              onClick={() => props.onUndoLast()}
             >
               {t("desktop.workspaceUndoLast")}
             </button>
@@ -465,7 +465,7 @@ export function PersonalCodingChangeReceipt(props: {
             type="button"
             disabled={props.shipping || props.actionBusy}
             class="inline-flex h-6 cursor-pointer items-center rounded-pill border border-line-accent bg-river-deep px-2.5 text-[11px] font-medium text-ink-inverse shadow-none transition-opacity hover:not-disabled:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
-            onClick={props.onShipToReview}
+            onClick={() => props.onShipToReview()}
           >
             {t(props.shipping ? "desktop.workspaceShipping" : "desktop.workspaceShipToReview")}
           </button>

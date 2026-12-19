@@ -183,7 +183,7 @@ const QuestionPromptContent = (props: {
         <div
           class={`${MARKDOWN_BODY_CLASS} text-ink-muted`}
           innerHTML={html()}
-          onClick={props.onCitationClick}
+          onClick={(event) => props.onCitationClick(event)}
         />
       )}
     </Show>
@@ -306,7 +306,7 @@ export function ConversationQuestionCard(props: {
         <Show
           when={props.canAnswer}
           fallback={
-            <button type="button" class="quiet-button" onClick={props.onResume}>
+            <button type="button" class="quiet-button" onClick={() => props.onResume()}>
               {t("common.chatContinueClarification")}
             </button>
           }

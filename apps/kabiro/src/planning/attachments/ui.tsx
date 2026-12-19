@@ -5,6 +5,7 @@ import {
   createUniqueId,
   For,
   onCleanup,
+  onSettled,
   Show,
   useContext,
 } from "solid-js";
@@ -53,7 +54,7 @@ type AttachmentScopeValue = {
   begin(): () => void;
   drafts: UploadDraftRegistry;
 };
-const AttachmentScope = createContext<AttachmentScopeValue>();
+const AttachmentScope = createContext<AttachmentScopeValue | null>(null);
 
 export function AttachmentProvider(props: {
   projectId: string | undefined;
@@ -109,15 +110,10 @@ export function AttachmentPicker(props: {
   textEntry?: JSX.Element;
   showButton?: boolean;
   remove?(id: string): void;
-  ref?(handle: AttachmentPickerHandle): void;
+  ref?(handle: AttachmentPickerHandle | undefined): void;
 }) {
   const helpID = `attachment-help-${createUniqueId()}`;
-  let scope: AttachmentScopeValue | undefined;
-  try {
-    scope = useContext(AttachmentScope);
-  } catch {
-    /* Optional context outside AttachmentProvider. */
-  }
+  const scope = useContext(AttachmentScope);
   const drafts = scope?.drafts ?? createUploadDraftRegistry();
   const identity = () =>
     JSON.stringify([
@@ -194,7 +190,12 @@ export function AttachmentPicker(props: {
     input.accept = imagesOnly ? ACCEPTED_IMAGES : ACCEPTED_ATTACHMENTS;
     input.click();
   }
-  props.ref?.({ choose, upload: (files) => void upload(files) });
+  onSettled(() => {
+    props.ref?.({ choose, upload: (files) => void upload(files) });
+    return () => {
+      props.ref?.(undefined);
+    };
+  });
 
   const dropQueued = (id: string) =>
     drafts.update(identity(), { queued: draft().queued.filter((i) => i.id !== id) });

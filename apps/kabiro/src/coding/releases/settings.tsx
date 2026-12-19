@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project";
 import { type TranslationKey, t, tRich } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
@@ -485,10 +485,15 @@ function ReleasePublishPanel(props: {
 export function ReleaseSettings(props: {
   projectID: string;
   active: boolean;
-  reloadRef?: ((reload: () => Promise<void>) => void) | undefined;
+  reloadRef?: ((reload: (() => Promise<void>) | undefined) => void) | undefined;
 }) {
   const state = createReleaseSettingsState(props);
-  props.reloadRef?.(state.reload);
+  onSettled(() => {
+    props.reloadRef?.(state.reload);
+    return () => {
+      props.reloadRef?.(undefined);
+    };
+  });
 
   return (
     <section

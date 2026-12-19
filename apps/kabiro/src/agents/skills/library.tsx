@@ -789,7 +789,7 @@ function SkillImportPanel(props: {
         type="button"
         class="quiet-button"
         disabled={importAction.busy()}
-        onClick={props.onCancel}
+        onClick={() => props.onCancel()}
       >
         {t("settingsOps.backToLibrary")}
       </button>

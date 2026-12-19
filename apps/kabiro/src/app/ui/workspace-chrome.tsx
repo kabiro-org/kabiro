@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { Button } from "./button";
-import { joinClass } from "./client";
 import { Icon } from "./icon";
 
 export interface StudioWindowChrome {
@@ -83,13 +82,15 @@ export function WindowChromeBar(props: {
   windowControls?: JSX.Element | undefined;
 }) {
   const canDrag = () => Boolean(props.draggable && props.onDragStart);
+  const hasCenter = () => Boolean(props.center);
   return (
     /* biome-ignore lint/a11y/noStaticElementInteractions: Window titlebar acts as a drag handle and context menu target; Swap and Close buttons provide keyboard parity. */
     <header
-      class={joinClass(
-        "desktop-pane-header flex h-[42px] min-h-[42px] flex-none items-center justify-between gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 data-[draggable-header=true]:cursor-grab data-[draggable-header=true]:active:cursor-grabbing pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
+      class={[
+        "desktop-pane-header h-[42px] min-h-[42px] flex-none items-center gap-2 border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] px-3 data-[draggable-header=true]:cursor-grab data-[draggable-header=true]:active:cursor-grabbing pointer-coarse:h-auto pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:py-0.5",
+        hasCenter() ? "grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]" : "flex justify-between",
         props.class,
-      )}
+      ]}
       data-draggable-header={canDrag() ? "true" : "false"}
       draggable={canDrag() ? "true" : "false"}
       onDragStart={(e) => {
@@ -104,8 +105,12 @@ export function WindowChromeBar(props: {
       onContextMenu={(e) => props.onContextMenu?.(e)}
     >
       <div class="desktop-pane-header-start flex min-w-0 items-center gap-1.5">{props.start}</div>
-      <Show when={props.center}>{props.center}</Show>
-      <div class="desktop-pane-header-actions flex flex-none items-center justify-end gap-1.5">
+      <Show when={props.center}>
+        <div class="desktop-pane-header-center flex min-w-0 items-center justify-center">
+          {props.center}
+        </div>
+      </Show>
+      <div class="desktop-pane-header-actions flex min-w-0 flex-none items-center justify-end gap-1.5">
         {props.actions}
         {props.windowControls}
       </div>
@@ -127,7 +132,7 @@ export function KeepMounted(props: {
     <Show when={mountedKey()} keyed>
       {(_key) => (
         <div
-          class={joinClass("[&[hidden]]:hidden", props.class)}
+          class={["[&[hidden]]:hidden", props.class]}
           hidden={!props.active}
           inert={!props.active}
         >
@@ -155,7 +160,7 @@ export const DesktopEmpty = (props: {
       when={props.hasProjects === false && props.onCreate}
       fallback={
         <Show when={props.hasProjects !== false}>
-          <button type="button" class="quiet-button" onClick={props.onChoose}>
+          <button type="button" class="quiet-button" onClick={() => props.onChoose()}>
             {t("common.desktopEmptyChooseProject")}
           </button>
         </Show>

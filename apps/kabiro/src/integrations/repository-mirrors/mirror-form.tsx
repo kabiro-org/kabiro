@@ -41,7 +41,7 @@ export function MirrorTargetCard(props: {
             type="button"
             class="quiet-button justify-self-start"
             disabled={props.busy}
-            onClick={props.onStartRemove}
+            onClick={() => props.onStartRemove()}
           >
             {t("settingsOps.mirrorRemoveBtn")}
           </button>
@@ -53,7 +53,7 @@ export function MirrorTargetCard(props: {
             type="button"
             class="quiet-button"
             disabled={props.busy}
-            onClick={props.onCancelRemove}
+            onClick={() => props.onCancelRemove()}
           >
             {t("settingsOps.mirrorKeepBtn")}
           </button>
@@ -61,7 +61,7 @@ export function MirrorTargetCard(props: {
             type="button"
             class="danger-button"
             disabled={props.busy}
-            onClick={props.onConfirmRemove}
+            onClick={() => props.onConfirmRemove()}
           >
             {t("common.confirmRemoval")}
           </button>
@@ -85,7 +85,7 @@ export function MirrorAddForm(props: {
     <form
       class="repository-mirror-form grid gap-3 min-w-0 border-t border-line-subtle pt-4"
       aria-label={t("settingsOps.mirrorAddFormTitle")}
-      onSubmit={props.onSubmit}
+      onSubmit={(event) => props.onSubmit(event)}
     >
       <h3 class="m-0 text-md font-semibold tracking-[-0.01em]">
         {t("settingsOps.mirrorAddFormTitle")}
@@ -143,7 +143,12 @@ export function MirrorAddForm(props: {
       </label>
       <div class="control-actions">
         <Show when={props.canCancel}>
-          <button type="button" class="quiet-button" disabled={props.busy} onClick={props.onCancel}>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={props.busy}
+            onClick={() => props.onCancel()}
+          >
             {t("common.cancel")}
           </button>
         </Show>

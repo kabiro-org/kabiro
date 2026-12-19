@@ -79,7 +79,7 @@ function EnvironmentVariableRow(props: {
               type="button"
               class="environment-variable-name min-w-0 font-mono wrap-anywhere justify-self-start"
               disabled={!props.canEditDraft}
-              onClick={props.onOpenEdit}
+              onClick={() => props.onOpenEdit()}
             >
               {displayName()}
             </button>
@@ -327,7 +327,7 @@ export function EnvironmentVariableList(props: {
                       <button
                         type="button"
                         class="quiet-button environment-editor-done"
-                        onClick={props.onDoneEditing}
+                        onClick={() => props.onDoneEditing()}
                       >
                         {t("settingsCore.envDoneEditing")}
                       </button>
@@ -371,7 +371,7 @@ export function EnvironmentVariableList(props: {
           <button
             type="button"
             class="quiet-button justify-self-start"
-            onClick={props.onClearFilters}
+            onClick={() => props.onClearFilters()}
           >
             {t("common.clearFilters")}
           </button>

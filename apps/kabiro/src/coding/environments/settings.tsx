@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { children, createMemo, createSignal, createUniqueId, onSettled, Show } from "solid-js";
+import { children, createMemo, createSignal, createUniqueId, onCleanup, Show } from "solid-js";
 import type {
   EnvironmentSettingsView,
   EnvironmentWrite,
@@ -63,7 +63,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   let importButton: HTMLButtonElement | undefined;
   let generation = 0;
 
-  onSettled(() => () => {
+  onCleanup(() => {
     generation += 1;
   });
 

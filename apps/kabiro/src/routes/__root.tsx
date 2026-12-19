@@ -32,7 +32,7 @@ function RootErrorComponent(props: ErrorComponentProps) {
   const router = useRouter();
   return (
     <OpeningFallback
-      cause={() => props.error}
+      cause={props.error}
       retry={() => {
         props.reset?.();
         void router.invalidate();

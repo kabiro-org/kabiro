@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createStore, For, Repeat, Show, snapshot, untrack } from "solid-js";
 import { createChangeEffect } from "../../shared/change-effect";
-import { joinClass } from "./client";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { Toggle, ToggleGroup } from "./tabs";
 
@@ -170,7 +169,7 @@ export function SettingsCard(props: {
   children: JSX.Element;
 }) {
   return (
-    <section class={joinClass(CARD_SHELL_CLASS, props.class)} aria-label={props.ariaLabel}>
+    <section class={[CARD_SHELL_CLASS, props.class]} aria-label={props.ariaLabel}>
       <Show when={props.title || props.description || props.actions}>
         <header class="settings-card-header flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-t-[calc(var(--radius-md)-1px)] border-b border-line-subtle px-5 pt-4 pb-3 max-[600px]:px-4">
           <div class="settings-card-heading grid min-w-0 flex-[1_1_16rem] gap-1">
@@ -299,7 +298,7 @@ export function SettingsErrorBanner(props: {
   return (
     <Show when={props.error}>
       {(msg) => (
-        <div class={joinClass("model-settings-error mt-4 text-sm text-danger", props.class)}>
+        <div class={["model-settings-error mt-4 text-sm text-danger", props.class]}>
           <p role="alert" class="m-0">
             {msg()}
           </p>
@@ -308,7 +307,7 @@ export function SettingsErrorBanner(props: {
               type="button"
               class="quiet-button mt-2"
               disabled={props.disabled}
-              onClick={props.onRetry}
+              onClick={() => props.onRetry?.()}
             >
               {props.retryLabel}
             </button>
@@ -327,7 +326,7 @@ export function SettingsField(props: {
   children: JSX.Element;
 }) {
   return (
-    <div class={joinClass("model-role grid gap-1.5 border-t-0 py-0", props.class)}>
+    <div class={["model-role grid gap-1.5 border-t-0 py-0", props.class]}>
       <label for={props.for} class="grid gap-1 text-xs font-medium text-ink-muted">
         {props.label}
       </label>
@@ -350,14 +349,19 @@ export function SettingsConfirmInline(props: {
   return (
     <div class="access-confirm flex flex-wrap items-center gap-2 text-sm">
       <Show when={props.prompt}>{(text) => <span>{text()}</span>}</Show>
-      <button type="button" class="quiet-button" disabled={props.disabled} onClick={props.onCancel}>
+      <button
+        type="button"
+        class="quiet-button"
+        disabled={props.disabled}
+        onClick={() => props.onCancel()}
+      >
         {props.cancelLabel}
       </button>
       <button
         type="button"
         class="danger-button"
         disabled={props.disabled}
-        onClick={props.onConfirm}
+        onClick={() => props.onConfirm()}
       >
         {props.confirmLabel}
       </button>

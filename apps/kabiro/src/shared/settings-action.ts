@@ -24,6 +24,8 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
       })
     : createSignal("");
   let disposed = false;
+  // Solid 2.0 signal writes flush asynchronously; guard synchronous re-entry too.
+  let active = false;
 
   onCleanup(() => {
     disposed = true;
@@ -46,7 +48,8 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
       onFinally?: () => void;
     } = {},
   ): Promise<{ ok: true; value: R } | { ok: false }> {
-    if (busy() || disposed) return { ok: false };
+    if (active || busy() || disposed) return { ok: false };
+    active = true;
     setBusy(true);
     setError("");
     setNotice("");
@@ -69,6 +72,7 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
       }
       return { ok: false };
     } finally {
+      active = false;
       if (!disposed) setBusy(false);
       options.onFinally?.();
     }

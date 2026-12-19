@@ -155,8 +155,11 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
     onError: () => setActionError(""),
   });
   const error = () => actionError() || attention.error();
+  // Optimistic writes flush asynchronously; guard synchronous re-entry too.
+  let active = false;
   const change = action(function* (run: () => Promise<TicketAttention>) {
-    if (busy()) return;
+    if (active || busy()) return;
+    active = true;
     const ticketID = props.ticketID;
     setBusy(true);
     attention.reset();
@@ -173,6 +176,8 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
             ? plainErrorMessage(cause.message)
             : t("knowledge.inboxChangeNotSaved"),
         );
+    } finally {
+      active = false;
     }
   });
   return (

@@ -363,7 +363,7 @@ export function LibraryCoverCard(props: {
         class="skill-tile group block w-full rounded-none border-0 bg-transparent p-0 text-left text-sm font-normal leading-[var(--leading-body)] shadow-none [overflow-wrap:anywhere]"
         aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
         disabled={props.disabled}
-        onClick={props.onClick}
+        onClick={() => props.onClick()}
       >
         <LibraryCoverImg variant={props.variant} src={props.src} lazy />
         <span class="skill-tile-caption mt-2 block">
@@ -409,7 +409,7 @@ function LibraryGalleryGrid(props: {
         <div class="skill-library-empty grid justify-items-start gap-3 py-6">
           <h3>{props.emptyTitle}</h3>
           <p>{props.emptyBody}</p>
-          <button type="button" class="quiet-button" onClick={props.onClearFilters}>
+          <button type="button" class="quiet-button" onClick={() => props.onClearFilters()}>
             {t("common.clearFilters")}
           </button>
         </div>
@@ -467,7 +467,7 @@ export function LibraryDetailShell(props: {
               {props.title}
             </h3>
             <WorkspaceActionBar label={props.actionsLabel}>
-              <button type="button" class="workspace-action" onClick={props.onClose}>
+              <button type="button" class="workspace-action" onClick={() => props.onClose()}>
                 {t("settingsOps.backToLibrary")}
               </button>
               <Show when={props.canEdit && props.editLabel && props.onEdit}>
@@ -477,7 +477,7 @@ export function LibraryDetailShell(props: {
                   data-primary="true"
                   disabled={props.editDisabled}
                   title={props.editTitle}
-                  onClick={props.onEdit}
+                  onClick={() => props.onEdit?.()}
                 >
                   {props.editLabel}
                 </button>
@@ -595,7 +595,7 @@ export function LibraryStatusFooter(props: {
             type="button"
             class="quiet-button"
             disabled={props.retryDisabled}
-            onClick={props.onRetry}
+            onClick={() => props.onRetry()}
           >
             {props.retryLabel}
           </button>

@@ -231,7 +231,7 @@ function ModelRoleSettingsCard(props: {
         </Show>
         <footer class="flex items-center justify-end gap-2">
           <Show when={props.checking}>
-            <button type="button" class="quiet-button" onClick={props.onStop}>
+            <button type="button" class="quiet-button" onClick={() => props.onStop()}>
               {t("settingsCore.modelsStopCheck")}
             </button>
           </Show>

@@ -280,11 +280,21 @@ export function SkillRevisionEditor(props: {
         <p role="status">{t("settingsOps.skillsReadingAttachments")}</p>
       </Show>
       <footer class="model-settings-actions flex-wrap">
-        <button type="button" class="quiet-button" disabled={saving()} onClick={props.onCancel}>
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={saving()}
+          onClick={() => props.onCancel()}
+        >
           {t("settingsOps.backToLibrary")}
         </button>
         <Show when={props.onDiscard}>
-          <button type="button" class="quiet-button" disabled={saving()} onClick={props.onDiscard}>
+          <button
+            type="button"
+            class="quiet-button"
+            disabled={saving()}
+            onClick={() => props.onDiscard?.()}
+          >
             {t("settingsOps.discardDraft")}
           </button>
         </Show>

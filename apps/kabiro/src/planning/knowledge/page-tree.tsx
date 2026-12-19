@@ -414,7 +414,7 @@ export function KnowledgeTree(props: {
           class={`tree-search-button ${TREE_BUTTON_COMMON} h-[var(--window-control-size)] min-h-0 w-[var(--window-control-size)] flex-none justify-center px-2 py-1.5 text-ink-muted pointer-coarse:min-w-11`}
           aria-label={t("knowledge.wikiSearch")}
           title={t("knowledge.wikiSearch")}
-          onClick={props.onSearch}
+          onClick={() => props.onSearch()}
         >
           <Icon name="search" />
         </button>

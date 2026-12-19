@@ -7,7 +7,7 @@ export type MentionBinder = (
   options?: { sharedTicketOnly?: boolean },
 ) => () => void;
 
-export const MentionContext = createContext<MentionBinder | undefined>(undefined);
+export const MentionContext = createContext<MentionBinder | null>(null);
 
 export const FLOATING_SURFACE_CLASS =
   "m-0 overflow-y-auto overscroll-contain outline-none origin-[var(--transform-origin)] transition-[opacity,scale] duration-[var(--duration-fast)] ease-enter data-[starting-style]:scale-[0.97] data-[starting-style]:opacity-0 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0 motion-reduce:transition-none";
@@ -21,14 +21,18 @@ export const feedbackAcknowledgementMs = 2_400;
 
 export function createSettledMount(active: () => boolean, exitMs = 140) {
   const [mounted, setMounted] = createSignal(untrack(active));
-  createChangeEffect(active, (isActive) => {
-    if (isActive) return void setMounted(true);
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    const timer = setTimeout(() => setMounted(false), reduced ? 1 : exitMs);
-    return () => clearTimeout(timer);
-  });
+  createChangeEffect(
+    active,
+    (isActive) => {
+      if (isActive) return void setMounted(true);
+      const reduced =
+        typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      const timer = setTimeout(() => setMounted(false), reduced ? 1 : exitMs);
+      return () => clearTimeout(timer);
+    },
+    { defer: true },
+  );
   return mounted;
 }
 
@@ -54,16 +58,10 @@ export function createClipboardFeedback(
   let request = 0;
   let busy = false;
   let disposed = false;
-  let lastScope = untrack(scope);
+  let busyScope: unknown = untrack(scope);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const [state, setState] = createSignal<FeedbackState>(() => {
-    const nextScope = scope();
-    if (nextScope !== lastScope) {
-      lastScope = nextScope;
-      busy = false;
-      clearTimeout(timer);
-      onState?.("idle");
-    }
+    scope();
     return "idle" as const;
   });
   const publish = (next: FeedbackState) => {
@@ -79,14 +77,14 @@ export function createClipboardFeedback(
     state,
     async copy(text: string) {
       const identity = untrack(scope);
-      if (identity !== lastScope) {
-        lastScope = identity;
+      if (!Object.is(identity, busyScope)) {
+        busyScope = identity;
         busy = false;
         clearTimeout(timer);
       }
       if (busy || disposed) return;
       const current = ++request;
-      const active = () => !disposed && request === current && untrack(scope) === identity;
+      const active = () => !disposed && request === current && Object.is(untrack(scope), identity);
       busy = true;
       clearTimeout(timer);
       publish("pending");
@@ -96,6 +94,7 @@ export function createClipboardFeedback(
         publish("success");
         timer = setTimeout(() => {
           if (active()) publish("idle");
+          else if (!disposed && request === current) onState?.("idle");
         }, feedbackAcknowledgementMs);
       } catch {
         if (active()) publish("error");

@@ -61,7 +61,7 @@ export function EnvironmentHeader(props: {
             aria-controls={props.importID}
             aria-expanded={props.importOpen ? "true" : "false"}
             disabled={!props.canEditDraft}
-            onClick={props.onOpenImport}
+            onClick={() => props.onOpenImport()}
           >
             {t("settingsCore.envImportButton")}
           </button>
@@ -246,7 +246,7 @@ export function EnvironmentImportPanel(props: {
             <button
               type="button"
               class={`quiet-button ${MOBILE_ACTION_BTN}`}
-              onClick={props.onClose}
+              onClick={() => props.onClose()}
             >
               {t("settingsCore.envImportCancel")}
             </button>
@@ -254,7 +254,7 @@ export function EnvironmentImportPanel(props: {
               type="button"
               class={`quiet-button ${MOBILE_ACTION_BTN}`}
               disabled={!current().text.trim()}
-              onClick={props.onPreview}
+              onClick={() => props.onPreview()}
             >
               {t("common.previewImport")}
             </button>

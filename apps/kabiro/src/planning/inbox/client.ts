@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onSettled, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { getInbox, markInboxItem } from "../../platform/server-functions/planning";
@@ -82,7 +82,7 @@ export function createInboxClient() {
     }
   }
 
-  onSettled(() => () => {
+  onCleanup(() => {
     disposed = true;
   });
 

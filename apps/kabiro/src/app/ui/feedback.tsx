@@ -51,10 +51,10 @@ export function Feedback(props: {
   const announce = () => props.announce !== false;
   return (
     <span
-      class={joinClass(
+      class={[
         "interaction-feedback inline-flex min-h-[1.35em] max-w-full items-baseline gap-1.5 text-sm leading-[1.35] text-ink-muted [overflow-wrap:anywhere] data-[feedback=error]:text-danger data-[feedback=success]:text-success",
         props.class,
-      )}
+      ]}
       data-feedback={props.state}
       role={announce() ? "status" : undefined}
       aria-live={announce() ? "polite" : undefined}
@@ -218,10 +218,11 @@ export function NotificationBadge(props: {
   return (
     <Show when={props.count > 0}>
       <span
-        class={joinClass(
-          `inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse ${props.tone === "accent" ? "bg-river-deep" : "bg-warning"}`,
+        class={[
+          "inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse",
+          props.tone === "accent" ? "bg-river-deep" : "bg-warning",
           props.class,
-        )}
+        ]}
         title={props.title}
         aria-hidden="true"
       >

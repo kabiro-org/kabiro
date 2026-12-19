@@ -84,7 +84,7 @@ export function LocalIDEDialog(props: {
       subtitle={subtitle()}
       onClose={props.onClose}
       footer={
-        <button type="button" class="quiet-button" onClick={props.onClose}>
+        <button type="button" class="quiet-button" onClick={() => props.onClose()}>
           {t("common.close")}
         </button>
       }

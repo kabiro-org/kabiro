@@ -28,7 +28,7 @@ const MAX_FOR_UPDATE_LOCKS = 2;
 const MAX_FOR_SHARE_LOCKS = 0;
 const MAX_ADVISORY_LOCKS = 1;
 const RETIRED_SCHEMA_KEYS_RE =
-  /\b(?:parentConnectorTokenHash|mcpObservations|codingTerminalOutcome|projectAgentEvalResult|project_agent_eval_result|sessionCreatedAt|parentSha|createIntendedAt|sessionStopTurnId|firstHeadSha|reserved_bytes|reservedBytes|trashed_by|trashedBy|session_created_by|sessionCreatedBy|current_created_at|currentCreatedAt|connection_updated_at|connectionUpdatedAt)\b/;
+  /\b(?:parentConnectorTokenHash|mcpObservations|codingTerminalOutcome|systemArchitecture|system_architecture|captureOtelPayloads|capture_otel_payloads|projectAgentRun|project_agent_run|projectAgentEvalResult|project_agent_eval_result|sessionCreatedAt|parentSha|createIntendedAt|sessionStopTurnId|firstHeadSha|reserved_bytes|reservedBytes|trashed_by|trashedBy|session_created_by|sessionCreatedBy|current_created_at|currentCreatedAt|connection_updated_at|connectionUpdatedAt|sourceOnlyStart|preview_desktop|previewDesktop|provision_intent|provisionIntent|staging_preview|stagingPreview)\b/;
 
 type FileEntry = { file: string; source: string; clean: string };
 
@@ -48,6 +48,9 @@ function runSolidStartAstRules(
     ast.findOneShotSolidEffectViolations,
     ast.findUnmemoizedSolidEffectViolations,
     ast.findSolidLegacyApiViolations,
+    ast.findSolidContextUndefinedDefaultViolations,
+    ast.findSolidNonReactiveDomHandlerViolations,
+    ast.findSolidCleanupOnlyOnSettledViolations,
     ast.findSolidPropsDestructuringViolations,
     ast.findRawServerCallReadInEffectViolations,
     ast.findRawServerEndpointFetchViolations,

@@ -168,8 +168,9 @@ export function AccessSettings(props: {
   }
 
   const toggleManageProject = action(async function* (member: Member, checked: boolean) {
+    if (busy()) return;
     setPendingManagement((cur) => ({ ...cur, [member.userId]: checked }));
-    yield setMember(member.email, member.role, checked);
+    yield act(() => setMember(member.email, member.role, checked));
   });
 
   const members = () => query.data()?.members ?? [];

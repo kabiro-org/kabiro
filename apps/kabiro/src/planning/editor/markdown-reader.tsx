@@ -1,4 +1,4 @@
-import { createMemo, onSettled, Show } from "solid-js";
+import { createMemo, onCleanup, Show } from "solid-js";
 import { documentationLanguage } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createClipboardFeedback, setCopyButtonState } from "../../app/ui/client";
@@ -24,7 +24,7 @@ export function MarkdownReader(props: {
   const clipboard = createClipboardFeedback(scope, (next) => {
     if (activeCopyButton) setCopyButtonState(activeCopyButton, next);
   });
-  onSettled(() => () => {
+  onCleanup(() => {
     if (activeCopyButton) setCopyButtonState(activeCopyButton, "idle");
   });
   return (

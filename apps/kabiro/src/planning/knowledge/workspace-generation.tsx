@@ -98,7 +98,7 @@ export function WorkspaceGenerationBanner(props: {
             type="button"
             class="quiet-button"
             disabled={props.pending}
-            onClick={props.onGenerate}
+            onClick={() => props.onGenerate()}
           >
             {props.hasPublishedPages
               ? t("knowledge.wikiRetryUpdate")
@@ -160,7 +160,7 @@ export function WorkspaceEmptyState(props: {
               class="workspace-action"
               data-primary="true"
               disabled={props.pending}
-              onClick={props.onGenerate}
+              onClick={() => props.onGenerate()}
             >
               {t("knowledge.wikiRetryCreation")}
             </button>
@@ -172,7 +172,7 @@ export function WorkspaceEmptyState(props: {
               class="workspace-action"
               data-primary="true"
               disabled={props.pending}
-              onClick={props.onGenerate}
+              onClick={() => props.onGenerate()}
             >
               {t("knowledge.wikiCreateProject")}
             </button>

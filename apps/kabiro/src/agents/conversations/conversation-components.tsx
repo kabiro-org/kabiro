@@ -25,7 +25,7 @@ import {
 import { diffSpecProposals, type SpecProposalSnapshot } from "./conversation-proposal-diff";
 import { ConversationQuestionCard, conversationQuestion } from "./conversation-questions";
 
-export { conversationQuestion, MARKDOWN_BODY_CLASS };
+export { conversationQuestion };
 
 type AgentActivity = NonNullable<AgentMessage["activity"]>;
 
@@ -580,7 +580,7 @@ function ConversationProposalCard(props: {
               type="button"
               class="spec-proposal-cta inline-flex items-center gap-1 py-1 px-2.5 border border-line-accent rounded-pill bg-accent text-river-deep font-sans text-xs font-semibold leading-[1.3] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse max-[760px]:min-h-10 pointer-coarse:min-h-10"
               disabled={props.pending}
-              onClick={props.onReviewRequirements}
+              onClick={() => props.onReviewRequirements()}
             >
               <span>{actionLabel()}</span>
               <span aria-hidden="true">→</span>

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Loading, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Loading, Show } from "solid-js";
 import { defaultDesktopBackgroundKey } from "#domain/interface";
 import { t, tRich } from "../../app/i18n/client";
 import { Checkbox } from "../../app/ui/checkbox";
@@ -75,53 +75,68 @@ export function MCPAuthorization(props: { query: string; userName: string }) {
           <p class="text-sm text-ink-muted">
             {t("settingsOps.mcpAuthSignedInAs", { user: props.userName })}
           </p>
-          <Loading fallback={<p role="status">{t("settingsOps.mcpAuthLoading")}</p>}>
-            <Show when={details()}>
-              {(request) => (
-                <>
-                  <p class="text-sm leading-[var(--leading-body)] text-ink">
-                    {tRich("settingsOps.mcpAuthRequesting", {
-                      name: <strong>{request().name}</strong>,
-                    })}
-                  </p>
-                  <p class="text-sm leading-[var(--leading-body)] text-ink-muted">
-                    {t("settingsOps.mcpAuthReadAccessDesc")}
-                  </p>
-                  <Show when={request().scopes.includes("kabiro:work")}>
-                    <label class="control-check text-sm leading-[var(--leading-body)]">
-                      <Checkbox
-                        checked={work()}
-                        disabled={busy()}
-                        onCheckedChange={(checked) => setWork(checked === true)}
-                      />
-                      {t("settingsOps.mcpAuthAllowDevTools")}
-                    </label>
-                  </Show>
-                  <p class="text-xs leading-[var(--leading-body)] text-ink-muted">
-                    {t("settingsOps.mcpAuthNoSessionTransfer")}
-                  </p>
-                  <Show when={error()}>
-                    <p role="alert" class="text-sm text-danger">
-                      {error()}
+          <Errored
+            fallback={(cause, reset) => (
+              <div class="grid gap-3">
+                <p role="alert" class="text-sm text-danger">
+                  {plainErrorFor(cause())}
+                </p>
+                <div class="control-actions">
+                  <button type="button" class="quiet-button" onClick={() => reset()}>
+                    {t("common.retry")}
+                  </button>
+                </div>
+              </div>
+            )}
+          >
+            <Loading fallback={<p role="status">{t("settingsOps.mcpAuthLoading")}</p>}>
+              <Show when={details()}>
+                {(request) => (
+                  <>
+                    <p class="text-sm leading-[var(--leading-body)] text-ink">
+                      {tRich("settingsOps.mcpAuthRequesting", {
+                        name: <strong>{request().name}</strong>,
+                      })}
                     </p>
-                  </Show>
-                  <div class="control-actions">
-                    <button
-                      type="button"
-                      class="quiet-button"
-                      disabled={busy()}
-                      onClick={() => void decide(false)}
-                    >
-                      {t("common.cancel")}
-                    </button>
-                    <button type="submit" class="primary-button" disabled={busy()}>
-                      {busy() ? t("common.connecting") : t("settingsOps.mcpAuthConnectBtn")}
-                    </button>
-                  </div>
-                </>
-              )}
-            </Show>
-          </Loading>
+                    <p class="text-sm leading-[var(--leading-body)] text-ink-muted">
+                      {t("settingsOps.mcpAuthReadAccessDesc")}
+                    </p>
+                    <Show when={request().scopes.includes("kabiro:work")}>
+                      <label class="control-check text-sm leading-[var(--leading-body)]">
+                        <Checkbox
+                          checked={work()}
+                          disabled={busy()}
+                          onCheckedChange={(checked) => setWork(checked === true)}
+                        />
+                        {t("settingsOps.mcpAuthAllowDevTools")}
+                      </label>
+                    </Show>
+                    <p class="text-xs leading-[var(--leading-body)] text-ink-muted">
+                      {t("settingsOps.mcpAuthNoSessionTransfer")}
+                    </p>
+                    <Show when={error()}>
+                      <p role="alert" class="text-sm text-danger">
+                        {error()}
+                      </p>
+                    </Show>
+                    <div class="control-actions">
+                      <button
+                        type="button"
+                        class="quiet-button"
+                        disabled={busy()}
+                        onClick={() => void decide(false)}
+                      >
+                        {t("common.cancel")}
+                      </button>
+                      <button type="submit" class="primary-button" disabled={busy()}>
+                        {busy() ? t("common.connecting") : t("settingsOps.mcpAuthConnectBtn")}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </Show>
+            </Loading>
+          </Errored>
         </form>
       </section>
     </main>
