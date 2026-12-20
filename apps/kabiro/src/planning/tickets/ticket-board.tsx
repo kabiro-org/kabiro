@@ -9,10 +9,10 @@ import { epicFamilyIds, type PrerequisiteView } from "#domain/ticket";
 import { formatNumber, formatPlural, type TranslationKey, t } from "../../app/i18n/client";
 import { Dialog, DialogBackdrop, DialogContent } from "../../app/ui/dialog";
 import { Icon } from "../../app/ui/icon";
-import type { Ticket } from "../../coding/change/contracts";
 import type { InboxItem } from "../inbox/contracts";
 import { navigateKeyboardList, scopedSignal } from "../local-draft";
 import type { Epic } from "../projects/contracts";
+import type { Ticket } from "./contracts";
 import { type EpicEdit, EpicEditor } from "./epic-controls";
 
 const CARD_BASE =

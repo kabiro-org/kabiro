@@ -9,7 +9,17 @@ import { ticket, verification as verificationRecord, workspace } from "#db/schem
 import { activeRuns } from "../../agents/active-runs";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import { notifyTicketIn, stopChangeWork } from "./dependencies";
+
+async function settleAll(tasks: Array<Promise<unknown>>): Promise<void> {
+  const failed = (await Promise.allSettled(tasks)).find((item) => item.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+const notifyTicketIn = (target: DbExecutor, projectId: string, ticketId: string) =>
+  notifyInvalidation(
+    target,
+    ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
+  );
 
 export function createTicketTrashController(
   database: ReturnType<typeof createDatabase>,
@@ -39,9 +49,9 @@ export function createTicketTrashController(
       const planningRun = activeRuns.byTicket(ticketID);
       if (planningRun && planningRun.changeId === null)
         planningRun.abort.abort("Ticket moved to Trash.");
-      await stopChangeWork([agent.stop(ticketID)]);
-      await stopChangeWork([verification.stopForTrash(ticketID)]);
-      await stopChangeWork((await unstoppedWorkspaces(ticketID)).map((w) => runtime.stop(w.id)));
+      await settleAll([agent.stop(ticketID)]);
+      await settleAll([verification.stopForTrash(ticketID)]);
+      await settleAll((await unstoppedWorkspaces(ticketID)).map((w) => runtime.stop(w.id)));
       if (closed) return;
       const [row] = await database.db
         .select({ projectId: ticket.projectId })

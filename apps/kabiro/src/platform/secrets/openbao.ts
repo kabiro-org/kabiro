@@ -1,4 +1,4 @@
-import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { CommandError } from "../../shared/command-error";
 import { readBoundedJSON } from "../server/http";
@@ -29,37 +29,6 @@ const unavailable = () =>
     "The secret store is unavailable. Ask a System Manager to check OpenBao.",
   );
 
-function cachedFile<T>(filePath: string | undefined, parse: (raw: string) => T) {
-  let cached: { mtimeMs: number; size: number; value: T; checkedAt: number } | null = null;
-  return {
-    async read(): Promise<T> {
-      if (!filePath) throw unavailable();
-      const now = Date.now();
-      if (cached && now - cached.checkedAt < 5_000) return cached.value;
-      const info = await stat(filePath).catch(() => {
-        cached = null;
-        throw unavailable();
-      });
-      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
-        cached.checkedAt = now;
-        return cached.value;
-      }
-      const value = parse(await readFile(filePath, "utf8"));
-      cached = { mtimeMs: info.mtimeMs, size: info.size, value, checkedAt: now };
-      return value;
-    },
-    seed: (value: T, info: { mtimeMs: number; size: number } | null) => {
-      cached = info ? { ...info, value, checkedAt: Date.now() } : null;
-    },
-    clear: () => {
-      cached = null;
-    },
-    expire: () => {
-      if (cached) cached.checkedAt = 0;
-    },
-  };
-}
-
 export function createTypedOpenBaoStore<T>(
   validateKey?: (key: string) => string,
   options?: OpenBaoOptions,
@@ -87,14 +56,18 @@ export function createTypedOpenBaoStore<T>(
   const mount = input.mount ?? "kabiro";
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(mount)) throw new Error("Invalid OpenBao KV mount");
 
-  const tokenFile = cachedFile(input.tokenFile, (raw) => {
-    const v = raw.trim();
-    if (!v || /[\r\n]/.test(v)) throw unavailable();
-    return v;
-  });
-  const tlsFile = cachedFile(input.caFile, (ca) => ({ ca }));
+  let cachedToken: string | null = null;
+  let cachedCA: { ca: string } | undefined;
   let reloginInFlight: Promise<string | null> | null = null;
   let lastReloginAt = 0;
+
+  async function loadTokenFromFile(): Promise<string> {
+    if (!input.tokenFile) throw unavailable();
+    const raw = (await readFile(input.tokenFile, "utf8").catch(() => "")).trim();
+    if (!raw || /[\r\n]/.test(raw)) throw unavailable();
+    cachedToken = raw;
+    return raw;
+  }
 
   async function fetchVault(
     path: string,
@@ -103,7 +76,8 @@ export function createTypedOpenBaoStore<T>(
     token?: string,
     signal?: AbortSignal,
   ) {
-    const tls = input.fetch || !input.caFile ? undefined : await tlsFile.read();
+    if (!input.fetch && input.caFile && !cachedCA)
+      cachedCA = { ca: await readFile(input.caFile, "utf8") };
     const opts: RequestInit = {
       method,
       redirect: "error",
@@ -114,7 +88,9 @@ export function createTypedOpenBaoStore<T>(
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     };
     const url = new URL(path, address);
-    return input.fetch ? input.fetch(url, opts) : fetch(url, { ...opts, ...(tls ? { tls } : {}) });
+    return input.fetch
+      ? input.fetch(url, opts)
+      : fetch(url, { ...opts, ...(cachedCA ? { tls: cachedCA } : {}) });
   }
 
   function reloginWithAppRole(): Promise<string | null> {
@@ -122,7 +98,6 @@ export function createTypedOpenBaoStore<T>(
       return Promise.resolve(null);
     if (reloginInFlight) return reloginInFlight;
     const loginPath = input.loginFile ?? resolve(dirname(input.tokenFile), "kabiro-login.json");
-    const tokenPath = input.tokenFile;
     reloginInFlight = (async () => {
       const creds = JSON.parse(await readFile(loginPath, "utf8")) as {
         role_id?: unknown;
@@ -143,16 +118,9 @@ export function createTypedOpenBaoStore<T>(
           ? (parsed.value as { auth?: { client_token?: unknown } }).auth?.client_token
           : undefined;
       if (typeof raw !== "string" || !raw.trim() || /[\r\n]/.test(raw)) return null;
-      const nextToken = raw.trim();
-      const tmp = `${tokenPath}.${crypto.randomUUID()}.tmp`;
-      await writeFile(tmp, `${nextToken}\n`, { mode: 0o600 });
-      await rename(tmp, tokenPath).catch(async (cause) => {
-        await unlink(tmp).catch(() => {});
-        throw cause;
-      });
-      tokenFile.seed(nextToken, await stat(tokenPath).catch(() => null));
+      cachedToken = raw.trim();
       lastReloginAt = Date.now();
-      return nextToken;
+      return cachedToken;
     })()
       .catch(() => null)
       .finally(() => {
@@ -167,11 +135,13 @@ export function createTypedOpenBaoStore<T>(
     body?: unknown,
     signal?: AbortSignal,
   ) {
-    const res = await fetchVault(path, method, body, await tokenFile.read(), signal);
+    const token = cachedToken ?? (await loadTokenFromFile());
+    const res = await fetchVault(path, method, body, token, signal);
     if (!isAuthError(res.status)) return res;
-    tokenFile.clear();
+    cachedToken = null;
     await res.body?.cancel();
-    const refreshed = await reloginWithAppRole();
+    const fromDisk = await loadTokenFromFile().catch(() => null);
+    const refreshed = fromDisk && fromDisk !== token ? fromDisk : await reloginWithAppRole();
     if (!refreshed) throw unavailable();
     return path === "/v1/auth/token/renew-self"
       ? undefined
@@ -193,7 +163,7 @@ export function createTypedOpenBaoStore<T>(
         return undefined;
       }
       if (!res.ok) {
-        if (isAuthError(res.status)) tokenFile.clear();
+        if (isAuthError(res.status)) cachedToken = null;
         await res.body?.cancel();
         throw unavailable();
       }
@@ -205,8 +175,7 @@ export function createTypedOpenBaoStore<T>(
       if (!parsed.ok) throw unavailable();
       return parsed.value;
     } catch {
-      tokenFile.expire();
-      tlsFile.expire();
+      cachedCA = undefined;
       throw unavailable();
     }
   }

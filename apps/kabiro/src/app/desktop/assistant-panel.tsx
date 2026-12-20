@@ -445,7 +445,7 @@ export function AssistantPanel(props: {
         switcherOpen={switcherOpen()}
         onSwitcherOpenChange={setSwitcherOpen}
         ticketImplementationSelected={Boolean(
-          assistantTicketID() && assistantTicketID() === presentation.threadChange()?.ticketId,
+          assistantTicketID() && assistantTicketID() === presentation.threadChange()?.id,
         )}
         codingControls={activeCoding()}
         codingSessions={codingSessions}

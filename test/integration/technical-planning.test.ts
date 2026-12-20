@@ -2,11 +2,10 @@ import { expect, test } from "bun:test";
 import { technicalPlanningBaseInput } from "#domain/requirement";
 import { prepareBuildRunIn } from "../../apps/kabiro/src/agents/agent/prepare-run";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
-import { createChangeController } from "../../apps/kabiro/src/coding/change/controller";
-import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
-import { createTicketService } from "../../apps/kabiro/src/coding/change/service";
+import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { saveTechnicalDesignIn } from "../../apps/kabiro/src/planning/technical-design/store";
+import { createTicketService } from "../../apps/kabiro/src/planning/tickets/service";
 import { fixture } from "../fixtures/change-agent-turns";
 import {
   chatCompletionResponse,
@@ -27,9 +26,6 @@ import {
 import { fixtureValue } from "../fixtures/value";
 
 const must = <T>(v: T | undefined | null, label = "fixture") => fixtureValue(v, label);
-const unused = async () => {
-  throw new Error("Unused");
-};
 
 test("technical revisions, full Planning confirmation, Implement freeze, and Interview round advancement", () => {
   const [commitSha, head] = [sha("a"), sha("b")];
@@ -75,21 +71,14 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
         const o = await fixture(undefined, undefined, db);
         const ctrl = createProjectAgentController(db);
         try {
-          const docs = createTicketDocumentController(db);
-          const svc = createTicketService({
-            database: db,
-            documents: docs,
-            trash: { trash: unused, restore: unused },
-            changes: { start: unused },
-            agent: { admitStartIn: unused },
-          });
+          const svc = createTicketService({ database: db });
 
           // 1. Technical revisions: immutable, human-editable, developer-only, invalidated by scope edit.
           const tid1 = await seedTicket(db.client, o.projectID, o.userID, {
             title: "Export invoices",
             state: "ready",
           });
-          const prod = await docs.save(tid1, o.userID, {
+          const prod = await svc.save(o.userID, tid1, {
             commandId: uid(),
             expectedVersion: 1,
             expectedDocumentId: null,
@@ -150,7 +139,7 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           ).rejects.toThrow();
 
           await db.client`UPDATE kabiro.project_membership SET role='developer' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;
-          await docs.save(tid1, o.userID, {
+          await svc.save(o.userID, tid1, {
             commandId: uid(),
             expectedVersion: prod.ticketVersion,
             expectedDocumentId: prod.id,
@@ -190,9 +179,10 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
               citations: [],
             },
           });
-          const techDocs = createTicketDocumentController(db, (sql, inp) =>
-            ctrl.admitTechnicalIn(sql, inp),
-          );
+          const techSvc = createTicketService({
+            database: db,
+            continuePlanning: (sql, inp) => ctrl.admitTechnicalIn(sql, inp),
+          });
           const confirmInput = {
             commandId: uid(),
             expectedVersion: 1,
@@ -203,8 +193,8 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
             description: proposal.payload.ticket.description,
             requirement: planningProduct,
           };
-          const confirmed = await techDocs.save(tid2, o.userID, confirmInput);
-          await expect(techDocs.save(tid2, o.userID, confirmInput)).rejects.toMatchObject({
+          const confirmed = await techSvc.save(o.userID, tid2, confirmInput);
+          await expect(techSvc.save(o.userID, tid2, confirmInput)).rejects.toMatchObject({
             code: "conflict",
           });
           const [entry] = await db.client<
@@ -236,15 +226,22 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
               KABIRO_PROJECT_AGENT_MODEL: "owned-planning",
             },
             async () => {
-              const changes = createChangeController(
+              const delivery = createDeliveryController(
                 db,
-                { stop: async () => null },
-                undefined,
-                undefined,
-                mockForge({
-                  getDefaultBranch: async () => ({ name: "main", headSha: head }),
-                  ensureBranch: async (_r: unknown, name: string) => ({ name, headSha: head }),
-                }),
+                {
+                  startVerification: async () => null,
+                  pause: async () => null,
+                  stop: async () => null,
+                },
+                { prompt: async () => {} },
+                async () => {},
+                {
+                  owner: "owned",
+                  client: mockForge({
+                    getDefaultBranch: async () => ({ name: "main", headSha: head }),
+                    ensureBranch: async (_r: unknown, name: string) => ({ name, headSha: head }),
+                  }),
+                },
               );
               const startCmd = uid();
               let prepared: Awaited<ReturnType<typeof prepareBuildRunIn>> | undefined;
@@ -267,10 +264,10 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
                 },
               };
               const { technicalDesignRevisionID: _d, ...withoutDesign } = startIn;
-              await expect(changes.start(tid2, o.userID, withoutDesign)).rejects.toThrow(
+              await expect(delivery.start(tid2, o.userID, withoutDesign)).rejects.toThrow(
                 "current technical design",
               );
-              const change = await changes.start(tid2, o.userID, startIn);
+              const change = await delivery.start(tid2, o.userID, startIn);
               const [scope] = await db.client<{ technicalID: string | null }[]>`
                 SELECT approved_technical_design_revision_id AS "technicalID" FROM kabiro.ticket
                 WHERE id=${must(change).id}`;

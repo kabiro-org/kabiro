@@ -241,19 +241,18 @@ export function createSystemTopologyController(dependencies: {
         services?: Parameters<typeof synthesizeSystemTopology>[0]["observedServices"];
         edges?: Parameters<typeof synthesizeSystemTopology>[0]["observedEdges"];
       };
+      const parsedContract = parseSystemJsonSafe(fileMap.get(".kabiro/system.json"));
 
       return synthesizeSystemTopology({
         projectId: projectID,
         projectName: projRow?.name ?? "Project",
         actorTemplatePath,
+        parsedContract,
         runtime: {
           stagingState: mapStagingState(latestStaging?.state),
           stagingRevision: latestStaging?.revision ?? null,
           activeWorkspaces: new Set(activeWs.map((r) => r.id)).size,
-          apps: declaredAppsFromContract(
-            parseSystemJsonSafe(fileMap.get(".kabiro/system.json")),
-            stagingChannels,
-          ),
+          apps: declaredAppsFromContract(parsedContract, stagingChannels),
           containers: parseActorTemplateContainers(fileMap.get(actorTemplatePath)),
           environments: summarizeEnvironments(projRow?.environments),
         },

@@ -26,7 +26,7 @@ test.afterEach(async ({ page }) => {
   await session?.dispose(page);
 });
 
-test("Coding ticket opens Code Review diff with inline comments & Checks drawer, and Visual Review with Cinematic Auto-Zoom Camera controls", async ({
+test("Coding ticket opens Code Review diff with inline comments & Checks drawer, and Visual Review playback with Scenario Chapters", async ({
   page,
 }) => {
   const { projectId: projectID } = await session.addProject({
@@ -272,7 +272,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await expect(page.getByRole("tab", { name: "Review" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Code" })).toBeVisible();
 
-  // 1. Visual Review + Cinematic Auto-Zoom Camera controls + Scenario Chapters + General Feedback.
+  // 1. Visual Review + Scenario Chapters + Playback Speed + General Feedback.
   const reviewPanel = page.getByRole("region", { name: "Visual review" });
   await expect(reviewPanel).toBeVisible();
   await expect(
@@ -282,17 +282,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
     reviewPanel.getByRole("button", { name: /Reject missing idempotency key/ }),
   ).toBeVisible();
 
-  // Toggle Cinematic Auto-Zoom Camera Focus <-> Full mode and cycle playback speed.
-  const focusBtn = reviewPanel.getByRole("button", { name: "Toggle focus camera zoom" });
-  await expect(focusBtn).toBeEnabled();
-  await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
-  await focusBtn.click();
-  await expect(focusBtn).toHaveAttribute("aria-pressed", "false");
-  await expect(focusBtn).toHaveText("Full");
-  await focusBtn.click();
-  await expect(focusBtn).toHaveAttribute("aria-pressed", "true");
-  await expect(focusBtn).toHaveText("Focus");
-
+  // Cycle playback speed.
   const speedBtn = reviewPanel.getByRole("button", { name: /Playback speed/i });
   await expect(speedBtn).toBeEnabled();
   await speedBtn.click();

@@ -67,37 +67,26 @@ func waitForNativeProjectTrust(ctx context.Context, readTrust func() ([]byte, er
 	}
 }
 
-func applyNativeProjectEnvironment(previous map[string]struct{}, environment procutil.RuntimeEnvironment) (map[string]string, map[string]struct{}, error) {
+func applyNativeProjectEnvironment(environment procutil.RuntimeEnvironment) (map[string]string, error) {
 	values := map[string]string{
 		"SSL_CERT_FILE": procutil.ProjectTrustFile, "GIT_SSL_CAINFO": procutil.ProjectTrustFile, "NODE_EXTRA_CA_CERTS": procutil.ProjectTrustFile,
 	}
-	nextKeys := make(map[string]struct{}, len(environment.Bundle.Variables))
 	for _, v := range environment.Bundle.Variables {
-		values[v.Name], nextKeys[v.Name] = v.Value, struct{}{}
+		values[v.Name] = v.Value
 	}
-	if previous == nil {
-		for _, entry := range os.Environ() {
-			if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "KABIRO_") {
-				if err := os.Unsetenv(name); err != nil {
-					return nil, nil, err
-				}
-			}
-		}
-	} else {
-		for name := range previous {
-			if _, keep := nextKeys[name]; !keep {
-				if err := os.Unsetenv(name); err != nil {
-					return nil, nil, err
-				}
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "KABIRO_") {
+			if err := os.Unsetenv(name); err != nil {
+				return nil, err
 			}
 		}
 	}
 	for name, val := range values {
 		if err := os.Setenv(name, val); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-	return values, nextKeys, nil
+	return values, nil
 }
 
 func dropNativeProjectToNonRoot(container string, command []string) error {
@@ -207,31 +196,20 @@ func RunSubstrateProject(ctx context.Context) error {
 		return errors.New("native Project serving trust is invalid")
 	}
 	client := newControlHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots})
-
-	var appliedKeys map[string]struct{}
-	fetchAndPrepare := func(fetchCtx context.Context, uid string) (runtimeEnvironmentByActorResponse, map[string]string, error) {
-		reqCtx, cancel := context.WithTimeout(fetchCtx, 3*time.Minute)
-		resp, err := readNativeProjectEnvironmentByActor(reqCtx, entry, uid, client)
-		cancel()
-		if err != nil {
-			return runtimeEnvironmentByActorResponse{}, nil, err
-		}
-		checkoutRoot := resp.Assignment.CheckoutFolder
-		if checkoutRoot == "" {
-			checkoutRoot = resp.Assignment.WorkspaceFolder
-		}
-		if entry.Container == "work" && filepath.Base(checkoutRoot) != "project" {
-			return runtimeEnvironmentByActorResponse{}, nil, errors.New("native Work checkout does not match the Source mount")
-		}
-		values, nextKeys, err := applyNativeProjectEnvironment(appliedKeys, resp.Environment)
-		if err != nil {
-			return runtimeEnvironmentByActorResponse{}, nil, err
-		}
-		appliedKeys = nextKeys
-		return resp, values, nil
+	reqCtx, cancelReq := context.WithTimeout(ctx, 3*time.Minute)
+	resp, err := readNativeProjectEnvironmentByActor(reqCtx, entry, actorUID, client)
+	cancelReq()
+	if err != nil {
+		return err
 	}
-
-	resp, values, err := fetchAndPrepare(ctx, actorUID)
+	checkoutRoot := resp.Assignment.CheckoutFolder
+	if checkoutRoot == "" {
+		checkoutRoot = resp.Assignment.WorkspaceFolder
+	}
+	if entry.Container == "work" && filepath.Base(checkoutRoot) != "project" {
+		return errors.New("native Work checkout does not match the Source mount")
+	}
+	values, err := applyNativeProjectEnvironment(resp.Environment)
 	if err != nil {
 		return err
 	}
@@ -248,27 +226,11 @@ func RunSubstrateProject(ctx context.Context) error {
 		return err
 	}
 	procutil.StartPID1ZombieReaper(ctx)
-	finalizeWork := func(workCtx context.Context, resp runtimeEnvironmentByActorResponse, values map[string]string, uid string) (protocol.Assignment, string, error) {
-		resp.Assignment.RuntimeEnvironment = values
-		resp.Assignment.SetNativeActorUID(uid)
-		if err := runPreparation(workCtx, resp.Assignment, entry.Preparation); err != nil {
-			return protocol.Assignment{}, "", err
-		}
-		return resp.Assignment, resp.ChildToken, nil
-	}
-	assignment, childToken, err := finalizeWork(ctx, resp, values, actorUID)
-	if err != nil {
+	resp.Assignment.RuntimeEnvironment = values
+	resp.Assignment.SetNativeActorUID(actorUID)
+	if err := runPreparation(ctx, resp.Assignment, entry.Preparation); err != nil {
 		reportPreChildFailure(ctx, resp.Assignment, resp.ChildToken, err)
 		return err
 	}
-	return runChild(ctx, assignment, childToken, childOptions{
-		readActorUID: readNativeActorUID,
-		onFork: func(forkCtx context.Context, newUID string) (protocol.Assignment, string, error) {
-			r, vals, err := fetchAndPrepare(forkCtx, newUID)
-			if err != nil {
-				return protocol.Assignment{}, "", err
-			}
-			return finalizeWork(forkCtx, r, vals, newUID)
-		},
-	})
+	return runChild(ctx, resp.Assignment, resp.ChildToken)
 }

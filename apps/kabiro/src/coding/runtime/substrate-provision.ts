@@ -12,9 +12,9 @@ import {
   projectDevelopmentAuthorityIn,
 } from "../../platform/access/authority";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
-import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { resolveRepositoryRevision } from "./git-http";
 import type { createSubstrateLifecycle, WorkspaceActorRow } from "./substrate";
 import {

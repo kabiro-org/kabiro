@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { bindLayer } from "@ui-sdk/core";
-import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import type { RequirementContent } from "#domain/requirement";
 import type { CandidateReviewResult } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
@@ -10,14 +9,7 @@ import { Icon } from "../../app/ui/icon";
 import { Toggle, ToggleGroup } from "../../app/ui/tabs";
 import { forgejoSsoURL } from "../../shared/source-review";
 import type { VerificationJobView } from "../delivery/contracts";
-import {
-  buildCriteriaMatrix,
-  classifyReviewPath,
-  type FindingFilter,
-  filterReviewFindings,
-  type ReviewCriterionItem,
-  summarizeFindingsScope,
-} from "./panel-state";
+import { buildCriteriaMatrix, type ReviewCriterionItem } from "./panel-state";
 
 export interface ChangeGuideDelivery {
   readonly reviewState?: string | undefined;
@@ -188,127 +180,30 @@ function VerificationJobRow(props: { job: VerificationJobView }) {
   );
 }
 
-function ReviewFindingsList(props: {
-  findings: CandidateReviewResult["findings"];
-  canDevelop?: boolean | undefined;
-}) {
-  const [filter, setFilter] = createSignal<FindingFilter>("all");
-  const scope = createMemo(() => summarizeFindingsScope(props.findings));
-  const filtered = createMemo(() => filterReviewFindings(props.findings, filter()));
-  const options = createMemo(
-    () =>
-      [
-        ["all", t("common.all")],
-        ["blocking", t("workspace.guideFilterBlocking", { count: scope().blockingCount })],
-        ["advisory", t("workspace.guideFilterAdvisory", { count: scope().advisoryCount })],
-        ["core", t("workspace.guideFilterCore")],
-      ] as const,
-  );
-  return (
-    <div class="grid gap-2">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="font-sans text-xs font-semibold leading-[1.3] tabular-nums text-ink-muted">
-          {t("workspace.guideFindingsHeading", { count: filtered().length })}
-        </span>
-        <fieldset
-          class="m-0 inline-flex flex-wrap gap-1 border-0 p-0"
-          aria-label={t("workspace.guideFilterFindingsAria")}
-        >
-          <For each={options()} keyed={([id]) => id}>
-            {(opt) => (
-              <button
-                type="button"
-                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-0.5 font-sans text-xs font-medium leading-[1.3] tabular-nums text-ink-muted shadow-none hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink"
-                aria-pressed={filter() === opt()[0] ? "true" : "false"}
-                onClick={() => setFilter(opt()[0])}
-              >
-                {opt()[1]}
-              </button>
-            )}
-          </For>
-        </fieldset>
-      </div>
-      <ul class="m-0 grid list-none divide-y divide-line-subtle/70 p-0">
-        <For
-          each={filtered()}
-          keyed={(f) => `${f.severity}:${f.title}:${f.path ?? ""}:${f.line ?? ""}`}
-        >
-          {(finding) => (
-            <li
-              class="group/finding py-1.5 first:pt-0 last:pb-0"
-              data-severity={finding().severity}
-            >
-              <Collapsible defaultOpen={finding().severity === "blocking"}>
-                <CollapsibleTrigger class="flex w-full cursor-pointer flex-wrap items-center gap-2 py-1 text-xs">
-                  <span class="rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase leading-[1.2] text-ink-muted group-data-[severity=blocking]/finding:bg-danger-surface group-data-[severity=blocking]/finding:text-danger">
-                    {t(
-                      finding().severity === "blocking"
-                        ? "workspace.guideSeverityBlocking"
-                        : "workspace.guideSeverityAdvisory",
-                    )}
-                  </span>
-                  <strong class="min-w-0 flex-1 font-medium text-ink">{finding().title}</strong>
-                  <Show when={props.canDevelop !== false ? finding().path : undefined}>
-                    {(path) => (
-                      <span
-                        class="font-mono text-[11px] font-normal leading-[1.2] tabular-nums text-ink-faint"
-                        data-category={classifyReviewPath(path())}
-                      >
-                        {path()}
-                        <Show when={finding().line}>:{finding().line}</Show>
-                      </span>
-                    )}
-                  </Show>
-                </CollapsibleTrigger>
-                <CollapsiblePanel class="grid gap-1.5 pt-1 pb-1.5 ps-1 text-xs leading-[1.5] text-ink-soft [&>p]:m-0">
-                  <p>{finding().explanation}</p>
-                  <Show when={finding().reproduction}>
-                    <p class="text-ink-muted">
-                      <strong>{t("workspace.guideCheckLabel")}</strong> {finding().reproduction}
-                    </p>
-                  </Show>
-                </CollapsiblePanel>
-              </Collapsible>
-            </li>
-          )}
-        </For>
-      </ul>
-    </div>
-  );
-}
-
-function ChecksContent(props: {
+function ChecksDetails(props: {
   tab: CodeChecksDrawerTab;
   delivery: ChangeGuideDelivery | undefined;
   criteria: readonly ReviewCriterionItem[];
-  showHeader?: boolean;
   showFindings?: boolean;
   canDevelop?: boolean | undefined;
 }) {
   const jobs = () => props.delivery?.verificationJobs ?? [];
   const findings = () => props.delivery?.reviewFindings ?? [];
-  const badge = createMemo(() => ciBadge(props.delivery));
   return (
     <Switch>
       <Match when={props.tab === "ci"}>
         <div class="grid gap-3">
-          <Show when={props.showHeader}>
-            <div class="flex items-center justify-between gap-2 text-xs">
-              <span class="inline-flex items-center gap-1.5 font-medium text-ink">
-                <StatusDot tone={badge().tone} />
-                <span>{badge().label}</span>
-              </span>
-              <Show when={props.canDevelop !== false}>
-                <ExternalLinkChip
-                  url={forgejoSsoURL(props.delivery?.actionRunUrl)}
-                  label={t("common.viewCiLogs")}
-                  class="px-1.5"
-                />
-              </Show>
+          <Show when={props.canDevelop !== false && props.delivery?.actionRunUrl}>
+            <div class="flex justify-end">
+              <ExternalLinkChip
+                url={forgejoSsoURL(props.delivery?.actionRunUrl)}
+                label={t("common.viewCiLogs")}
+                class="px-1.5"
+              />
             </div>
           </Show>
           <Show when={jobs().length > 0}>
-            <ul class={[LIST_CLS, { "border-t border-line-subtle/70 pt-2.5": props.showHeader }]}>
+            <ul class={LIST_CLS}>
               <For each={jobs()} keyed={(job) => job.id}>
                 {(job) => <VerificationJobRow job={job()} />}
               </For>
@@ -316,18 +211,57 @@ function ChecksContent(props: {
           </Show>
           <Show when={props.delivery?.verificationSummary}>
             {(s) => (
-              <p
-                class={[
-                  "m-0 text-xs leading-[1.55] text-ink-muted [overflow-wrap:anywhere]",
-                  { "border-t border-line-subtle/70 pt-2.5": props.showHeader },
-                ]}
-              >
+              <p class="m-0 text-xs leading-[1.55] text-ink-muted [overflow-wrap:anywhere]">
                 {s()}
               </p>
             )}
           </Show>
           <Show when={props.showFindings && findings().length > 0}>
-            <ReviewFindingsList findings={findings()} canDevelop={props.canDevelop} />
+            <ul class="m-0 grid list-none divide-y divide-line-subtle/70 p-0">
+              <For
+                each={findings()}
+                keyed={(f) => `${f.severity}:${f.title}:${f.path ?? ""}:${f.line ?? ""}`}
+              >
+                {(finding) => (
+                  <li
+                    class="group/finding py-1.5 first:pt-0 last:pb-0"
+                    data-severity={finding().severity}
+                  >
+                    <Collapsible defaultOpen={finding().severity === "blocking"}>
+                      <CollapsibleTrigger class="flex w-full cursor-pointer flex-wrap items-center gap-2 py-1 text-xs">
+                        <span class="rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase leading-[1.2] text-ink-muted group-data-[severity=blocking]/finding:bg-danger-surface group-data-[severity=blocking]/finding:text-danger">
+                          {t(
+                            finding().severity === "blocking"
+                              ? "workspace.guideSeverityBlocking"
+                              : "workspace.guideSeverityAdvisory",
+                          )}
+                        </span>
+                        <strong class="min-w-0 flex-1 font-medium text-ink">
+                          {finding().title}
+                        </strong>
+                        <Show when={props.canDevelop !== false ? finding().path : undefined}>
+                          {(path) => (
+                            <span class="font-mono text-[11px] font-normal leading-[1.2] tabular-nums text-ink-faint">
+                              {path()}
+                              <Show when={finding().line}>:{finding().line}</Show>
+                            </span>
+                          )}
+                        </Show>
+                      </CollapsibleTrigger>
+                      <CollapsiblePanel class="grid gap-1.5 pt-1 pb-1.5 ps-1 text-xs leading-[1.5] text-ink-soft [&>p]:m-0">
+                        <p>{finding().explanation}</p>
+                        <Show when={finding().reproduction}>
+                          <p class="text-ink-muted">
+                            <strong>{t("workspace.guideCheckLabel")}</strong>{" "}
+                            {finding().reproduction}
+                          </p>
+                        </Show>
+                      </CollapsiblePanel>
+                    </Collapsible>
+                  </li>
+                )}
+              </For>
+            </ul>
           </Show>
         </div>
       </Match>
@@ -550,7 +484,7 @@ export function ReviewChecksDisclosure(props: {
           <Show when={activeTab()}>
             {(tab) => (
               <div class="border-b border-line-subtle pb-3 text-xs">
-                <ChecksContent
+                <ChecksDetails
                   tab={tab()}
                   delivery={delivery()}
                   criteria={criteria()}
@@ -573,25 +507,18 @@ export function CodeChecksDrawer(props: {
   onSelectTab(tab: CodeChecksDrawerTab): void;
   onClose(): void;
 }) {
-  let panel: HTMLElement | undefined;
   const criteria = useCriteria(props);
-  onSettled(() => {
-    if (!panel?.isConnected) return;
-    const el = panel;
-    return bindLayer(el, {
-      contains: () => true,
-      onDismiss: (r) => {
-        if (r === "escape-key" && el.closest(".workspace-window")?.contains(document.activeElement))
-          props.onClose();
-      },
-    });
-  });
   return (
     <aside
-      ref={panel}
       tabindex="-1"
       class="code-checks-drawer flex min-h-0 flex-col border-s border-line-subtle bg-subpane outline-none"
       aria-label={t("workspace.codeChecksAria")}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          props.onClose();
+        }
+      }}
     >
       <header class="flex items-center justify-between gap-2 border-b border-line-subtle px-3 py-2">
         <ToggleGroup
@@ -623,7 +550,7 @@ export function CodeChecksDrawer(props: {
         </Button>
       </header>
       <div class="min-h-0 flex-1 overflow-y-auto px-3.5 py-3">
-        <ChecksContent tab={props.tab} delivery={props.delivery} criteria={criteria()} showHeader />
+        <ChecksDetails tab={props.tab} delivery={props.delivery} criteria={criteria()} />
       </div>
     </aside>
   );

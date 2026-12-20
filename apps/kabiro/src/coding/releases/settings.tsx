@@ -1,4 +1,3 @@
-import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import type { ReleaseSettingsView } from "#domain/project";
 import { type TranslationKey, t, tRich } from "../../app/i18n/client";
@@ -6,7 +5,11 @@ import { Button } from "../../app/ui/button";
 import { CopyButton, Feedback } from "../../app/ui/feedback";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
-import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
+import {
+  SecretRevealField,
+  SettingsCard,
+  SettingsCardSkeleton,
+} from "../../app/ui/settings-controls";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { plainErrorMessage } from "../../shared/command-error";
 import {
@@ -26,6 +29,7 @@ const DL =
   "release-facts grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-y-2 gap-x-4 m-0 max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:gap-1";
 const DT = "text-ink-muted! font-sans! text-sm! font-normal! normal-case! tracking-normal!";
 const DD = "m-0 min-w-0 wrap-anywhere";
+const LINK = "text-inherit decoration-1 underline-offset-[0.2em] hover:decoration-2";
 const BUMP_KEYS = {
   patch: "settingsOps.releaseBumpPatch",
   minor: "settingsOps.releaseBumpMinor",
@@ -37,123 +41,22 @@ const ARTIFACT_LABELS: Record<"chart" | "image" | "file", TranslationKey> = {
   file: "common.file",
 };
 
-const ActionBtn = (props: {
-  variant?: "quiet" | "primary" | "danger";
-  type?: "button" | "submit";
-  disabled?: boolean;
-  expanded?: boolean;
-  pressed?: boolean;
-  ariaLabel?: string;
-  onClick?: () => void;
-  children: JSX.Element;
-}) => (
-  <Button
-    variant={props.variant ?? "quiet"}
-    size="md"
-    class={BTN}
-    type={props.type ?? "button"}
-    disabled={Boolean(props.disabled)}
-    aria-label={props.ariaLabel}
-    aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
-    aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
-    onClick={() => props.onClick?.()}
-  >
-    {props.children}
-  </Button>
-);
-
-const ExtLink = (props: { url: string | null | undefined; label: TranslationKey }) => (
-  <Show when={props.url}>
-    {(url) => (
-      <a
-        href={url()}
-        target="_blank"
-        rel="noreferrer"
-        class="text-inherit decoration-1 underline-offset-[0.2em] hover:decoration-2"
-      >
-        {t(props.label)}
-      </a>
-    )}
-  </Show>
-);
-
-const RefRow = (props: { value: string; display?: string | undefined; label: string }) => (
+const copyRow = (value: string, label: string, display = value) => (
   <div class="release-reference-row flex min-w-0 items-center gap-3">
     <code
       class="release-reference min-w-0 flex-1 truncate select-all font-mono text-sm tabular-nums"
-      title={props.value}
+      title={value}
     >
-      {props.display ?? props.value}
+      {display}
     </code>
     <CopyButton
-      value={props.value}
+      value={value}
       label={t("common.copy")}
-      accessibleLabel={t("settingsOps.releaseCopyLabelAria", { label: props.label })}
+      accessibleLabel={t("settingsOps.releaseCopyLabelAria", { label })}
       iconOnly
       class={`quiet-button ${BTN} ms-auto flex-none`}
     />
   </div>
-);
-
-const CredentialField = (props: {
-  label: string;
-  value: string;
-  type?: "text" | "password";
-  copyAria: string;
-  extra?: JSX.Element;
-}) => (
-  <div class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
-    <label class="grid min-w-0 gap-2">
-      {props.label}
-      <Input
-        class="w-full font-mono text-sm"
-        readonly
-        type={props.type}
-        value={props.value}
-        autocomplete="off"
-        spellcheck={false}
-      />
-    </label>
-    <div class={ACTIONS}>
-      {props.extra}
-      <CopyButton
-        value={props.value}
-        label={t("common.copy")}
-        accessibleLabel={props.copyAria}
-        class={`quiet-button ${BTN}`}
-      />
-    </div>
-  </div>
-);
-
-const SettingsSection = (props: {
-  id: string;
-  title: string;
-  subtitle?: JSX.Element;
-  action?: JSX.Element;
-  children: JSX.Element;
-}) => (
-  <section class="settings-section grid min-w-0 gap-4!" aria-labelledby={props.id}>
-    <Show
-      when={props.subtitle || props.action}
-      fallback={
-        <h3 id={props.id} class="m-0 text-md font-semibold tracking-[-0.01em]">
-          {props.title}
-        </h3>
-      }
-    >
-      <div class="settings-section-header">
-        <div>
-          <h3 id={props.id} class="m-0 text-md font-semibold tracking-[-0.01em]">
-            {props.title}
-          </h3>
-          {props.subtitle}
-        </div>
-        {props.action && <div class="settings-section-actions">{props.action}</div>}
-      </div>
-    </Show>
-    {props.children}
-  </section>
 );
 
 function ReleaseAccessSection(props: {
@@ -163,31 +66,31 @@ function ReleaseAccessSection(props: {
 }) {
   const [createOpen, setCreateOpen] = createSignal(false);
   return (
-    <SettingsSection
-      id="release-access-heading"
+    <SettingsCard
       title={t("settingsOps.releaseExternalAccessTitle")}
-      subtitle={<p class="m-0 max-w-[72ch]">{t("settingsOps.releaseExternalAccessDesc")}</p>}
-      action={
-        <ActionBtn
+      description={t("settingsOps.releaseExternalAccessDesc")}
+      actions={
+        <Button
+          variant="quiet"
+          size="md"
+          class={BTN}
           disabled={props.state.busy() || !props.data.configured}
-          expanded={createOpen()}
+          aria-expanded={createOpen() ? "true" : "false"}
           onClick={() => setCreateOpen((o) => !o)}
         >
           {t(createOpen() ? "common.cancel" : "settingsOps.releaseAddReadAccessBtn")}
-        </ActionBtn>
+        </Button>
       }
     >
       <dl class={DL}>
         <dt class={DT}>{t("settingsOps.releaseFactRepository")}</dt>
-        <dd class={DD}>
-          <RefRow value={props.data.repositoryURL} label={t("settingsOps.releaseRefRepoUrl")} />
-        </dd>
+        <dd class={DD}>{copyRow(props.data.repositoryURL, t("settingsOps.releaseRefRepoUrl"))}</dd>
         <dt class={DT}>{t("settingsOps.releaseFactRegistry")}</dt>
         <dd class={DD}>
-          <RefRow
-            value={`${props.data.registryURL}/${props.data.packageOwner}`}
-            label={t("settingsOps.releaseRefRegistryUrl")}
-          />
+          {copyRow(
+            `${props.data.registryURL}/${props.data.packageOwner}`,
+            t("settingsOps.releaseRefRegistryUrl"),
+          )}
         </dd>
       </dl>
       {!props.data.configured && (
@@ -240,16 +143,24 @@ function ReleaseAccessSection(props: {
             </p>
           </fieldset>
           <div class="control-actions">
-            <ActionBtn disabled={props.state.busy()} onClick={() => setCreateOpen(false)}>
+            <Button
+              variant="quiet"
+              size="md"
+              class={BTN}
+              disabled={props.state.busy()}
+              onClick={() => setCreateOpen(false)}
+            >
               {t("common.cancel")}
-            </ActionBtn>
-            <ActionBtn
+            </Button>
+            <Button
               type="submit"
               variant="primary"
+              size="md"
+              class={BTN}
               disabled={props.state.busy() || !props.data.configured || !props.state.name().trim()}
             >
               {t("settingsOps.releaseCreateAccessTitle")}
-            </ActionBtn>
+            </Button>
           </div>
         </form>
       </Show>
@@ -273,28 +184,33 @@ function ReleaseAccessSection(props: {
                   </p>
                 </div>
                 <div class={ACTIONS}>
-                  <ActionBtn
-                    ariaLabel={t("settingsOps.releaseRotateGrantAria", { name: grant().name })}
+                  <Button
+                    variant="quiet"
+                    size="md"
+                    class={BTN}
+                    aria-label={t("settingsOps.releaseRotateGrantAria", { name: grant().name })}
                     disabled={props.state.busy()}
                     onClick={() => props.state.requestRotation(grant().id, grant().name)}
                   >
                     {t("settingsOps.releaseRotateBtn")}
-                  </ActionBtn>
-                  <ActionBtn
+                  </Button>
+                  <Button
                     variant="danger"
-                    ariaLabel={t("settingsOps.releaseRevokeGrantAria", { name: grant().name })}
+                    size="md"
+                    class={BTN}
+                    aria-label={t("settingsOps.releaseRevokeGrantAria", { name: grant().name })}
                     disabled={props.state.busy()}
                     onClick={() => props.state.requestRevocation(grant().id, grant().name)}
                   >
                     {t("settingsOps.releaseRevokeBtn")}
-                  </ActionBtn>
+                  </Button>
                 </div>
               </li>
             )}
           </For>
         </ul>
       </Show>
-    </SettingsSection>
+    </SettingsCard>
   );
 }
 
@@ -309,31 +225,30 @@ function ReleasePublishSection(props: {
 
   return (
     <>
-      <SettingsSection
-        id="release-current-heading"
+      <SettingsCard
         title={t("settingsOps.releaseCurrentTitle")}
-        subtitle={
-          <p class={NOTE}>
-            {tRich("settingsOps.releaseLastPublishedRich", {
-              version: (
-                <strong>{props.data.lastVersion ?? t("settingsOps.releaseNoReleasesYet")}</strong>
-              ),
-            })}
-          </p>
-        }
-        action={
+        actions={
           props.data.canPublish && (
-            <ActionBtn
+            <Button
               variant={publishOpen() ? "quiet" : "primary"}
+              size="md"
+              class={BTN}
               disabled={props.state.busy()}
-              expanded={publishOpen()}
+              aria-expanded={publishOpen() ? "true" : "false"}
               onClick={() => setPublishOpen((o) => !o)}
             >
               {t(publishOpen() ? "common.cancel" : "settingsOps.releasePublishBtn")}
-            </ActionBtn>
+            </Button>
           )
         }
       >
+        <p class={NOTE}>
+          {tRich("settingsOps.releaseLastPublishedRich", {
+            version: (
+              <strong>{props.data.lastVersion ?? t("settingsOps.releaseNoReleasesYet")}</strong>
+            ),
+          })}
+        </p>
         <dl class={DL}>
           <dt class={DT}>{t("settingsOps.releaseFactFromStaging")}</dt>
           <dd class={DD}>
@@ -341,7 +256,7 @@ function ReleasePublishSection(props: {
               when={props.data.candidateSHA}
               fallback={<p class="m-0 max-w-[72ch]">{t("settingsOps.releaseNoCandidate")}</p>}
             >
-              {(sha) => <RefRow value={sha()} label={t("settingsOps.releaseRefDeliveredCommit")} />}
+              {(sha) => copyRow(sha(), t("settingsOps.releaseRefDeliveredCommit"))}
             </Show>
           </dd>
           <dt class={DT}>{t("settingsOps.releaseFactPublishes")}</dt>
@@ -455,22 +370,30 @@ function ReleasePublishSection(props: {
             </fieldset>
             {props.state.versionHint() && <p class={NOTE}>{t("settingsOps.releaseVersionHint")}</p>}
             <div class="control-actions">
-              <ActionBtn disabled={props.state.busy()} onClick={() => setPublishOpen(false)}>
+              <Button
+                variant="quiet"
+                size="md"
+                class={BTN}
+                disabled={props.state.busy()}
+                onClick={() => setPublishOpen(false)}
+              >
                 {t("common.cancel")}
-              </ActionBtn>
-              <ActionBtn
+              </Button>
+              <Button
                 type="submit"
                 variant="primary"
+                size="md"
+                class={BTN}
                 disabled={props.state.busy() || !props.state.canReview()}
               >
                 {t("settingsOps.releaseReviewPublishBtn")}
-              </ActionBtn>
+              </Button>
             </div>
           </form>
         </Show>
-      </SettingsSection>
+      </SettingsCard>
 
-      <SettingsSection id="release-history-heading" title={t("settingsOps.releaseHistoryTitle")}>
+      <SettingsCard title={t("settingsOps.releaseHistoryTitle")}>
         <Show
           when={props.data.releases.length}
           fallback={<p class={NOTE}>{t("settingsOps.releaseHistoryEmpty")}</p>}
@@ -497,25 +420,26 @@ function ReleasePublishSection(props: {
                           {releaseDateLabel(release().publishedAt ?? release().createdAt)}
                         </time>
                       </div>
-                      <ActionBtn
-                        expanded={isExpanded()}
-                        ariaLabel={t("settingsOps.releaseRowDetailsAria", {
+                      <Button
+                        variant="quiet"
+                        size="md"
+                        class={BTN}
+                        aria-expanded={isExpanded() ? "true" : "false"}
+                        aria-label={t("settingsOps.releaseRowDetailsAria", {
                           version: release().version,
                         })}
                         onClick={() => setExpandedID(isExpanded() ? undefined : release().id)}
                       >
                         {t("settingsOps.details")}
-                      </ActionBtn>
+                      </Button>
                     </div>
                     <Show when={isExpanded()}>
                       <div class="grid min-w-0 gap-3 rounded-sm border border-line-subtle bg-subpane p-3.5">
-                        <RefRow
-                          value={release().commitSHA}
-                          display={release().commitSHA.slice(0, 8)}
-                          label={t("settingsOps.releaseRefVersionCommit", {
-                            version: release().version,
-                          })}
-                        />
+                        {copyRow(
+                          release().commitSHA,
+                          t("settingsOps.releaseRefVersionCommit", { version: release().version }),
+                          release().commitSHA.slice(0, 8),
+                        )}
                         <p class="release-notes m-0 max-w-[72ch] whitespace-pre-wrap wrap-anywhere">
                           {release().notes || t("settingsOps.releaseNoNotes")}
                         </p>
@@ -531,53 +455,63 @@ function ReleasePublishSection(props: {
                               <strong>
                                 {t(ARTIFACT_LABELS[artifact().kind])} · {artifact().name}
                               </strong>
-                              <RefRow
-                                value={
-                                  artifact().kind === "file"
-                                    ? `${props.data.registryURL}/api/packages/${props.data.packageOwner}/generic/${artifact().name}/${release().version}/${artifact().filename}`
-                                    : `${refBase()}/${props.data.packageOwner}/${artifact().name}@${artifact().digest}`
-                                }
-                                label={t("settingsOps.releaseRefArtifactReference", {
+                              {copyRow(
+                                artifact().kind === "file"
+                                  ? `${props.data.registryURL}/api/packages/${props.data.packageOwner}/generic/${artifact().name}/${release().version}/${artifact().filename}`
+                                  : `${refBase()}/${props.data.packageOwner}/${artifact().name}@${artifact().digest}`,
+                                t("settingsOps.releaseRefArtifactReference", {
                                   name: artifact().name,
-                                })}
-                              />
-                              {artifact().kind === "file" && (
-                                <RefRow
-                                  value={artifact().digest}
-                                  label={t("settingsOps.releaseRefArtifactChecksum", {
-                                    name: artifact().name,
-                                  })}
-                                />
+                                }),
                               )}
+                              {artifact().kind === "file" &&
+                                copyRow(
+                                  artifact().digest,
+                                  t("settingsOps.releaseRefArtifactChecksum", {
+                                    name: artifact().name,
+                                  }),
+                                )}
                             </div>
                           )}
                         </For>
                         <div class={ACTIONS}>
-                          <ExtLink
-                            url={release().releaseURL}
-                            label="settingsOps.releaseOpenInGit"
-                          />
-                          <ExtLink url={release().runURL} label="settingsOps.releaseViewBuildLog" />
+                          <Show when={release().releaseURL}>
+                            {(url) => (
+                              <a href={url()} target="_blank" rel="noreferrer" class={LINK}>
+                                {t("settingsOps.releaseOpenInGit")}
+                              </a>
+                            )}
+                          </Show>
+                          <Show when={release().runURL}>
+                            {(url) => (
+                              <a href={url()} target="_blank" rel="noreferrer" class={LINK}>
+                                {t("settingsOps.releaseViewBuildLog")}
+                              </a>
+                            )}
+                          </Show>
                           <Show
                             when={
-                              release().state !== "published" &&
-                              !release().endedAt &&
+                              !["published", "failed"].includes(release().state) &&
                               props.data.canPublish
                             }
                           >
-                            <ActionBtn
+                            <Button
+                              variant="quiet"
+                              size="md"
+                              class={BTN}
                               disabled={props.state.busy()}
                               onClick={() => props.state.reconcileRelease(release().id)}
                             >
                               {t("settingsOps.releaseCheckOutcomeBtn")}
-                            </ActionBtn>
-                            <ActionBtn
+                            </Button>
+                            <Button
                               variant="danger"
+                              size="md"
+                              class={BTN}
                               disabled={props.state.busy()}
                               onClick={() => props.state.requestEndAttempt(release().id)}
                             >
                               {t("settingsOps.releaseEndAttemptBtn")}
-                            </ActionBtn>
+                            </Button>
                           </Show>
                         </div>
                       </div>
@@ -588,7 +522,7 @@ function ReleasePublishSection(props: {
             </For>
           </ul>
         </Show>
-      </SettingsSection>
+      </SettingsCard>
     </>
   );
 }
@@ -611,7 +545,9 @@ export function ReleaseSettings(props: {
           <p class={ERR}>
             {t("settingsOps.releaseLoadErrorWithCached", { error: state.loadError() })}
           </p>
-          <ActionBtn onClick={() => state.reload()}>{t("common.retry")}</ActionBtn>
+          <Button variant="quiet" size="md" class={BTN} onClick={() => state.reload()}>
+            {t("common.retry")}
+          </Button>
         </div>
       </Show>
       {state.error() && (
@@ -626,7 +562,9 @@ export function ReleaseSettings(props: {
           state.loadError() ? (
             <div class="flex flex-wrap items-center gap-3" role="alert">
               <p class={ERR}>{state.loadError()}</p>
-              <ActionBtn onClick={() => state.reload()}>{t("common.retry")}</ActionBtn>
+              <Button variant="quiet" size="md" class={BTN} onClick={() => state.reload()}>
+                {t("common.retry")}
+              </Button>
             </div>
           ) : (
             <SettingsCardSkeleton rows={3} hasFooter label={t("settingsOps.releaseLoading")} />
@@ -685,10 +623,12 @@ export function ReleaseSettings(props: {
                 {(cred) => (
                   <>
                     <p class="m-0 max-w-[72ch]">{t("settingsOps.releaseSaveCredentialDesc")}</p>
-                    <CredentialField
+                    <SecretRevealField
                       label={t("settingsOps.releaseUsernameLabel")}
                       value={cred().username}
+                      copyLabel={t("common.copy")}
                       copyAria={t("settingsOps.releaseCopyUsernameAria")}
+                      inputClass="w-full font-mono text-sm"
                     />
                     <Show
                       when={cred().token}
@@ -697,23 +637,16 @@ export function ReleaseSettings(props: {
                       }
                     >
                       {(token) => (
-                        <CredentialField
+                        <SecretRevealField
                           label={t("settingsOps.releaseAccessTokenLabel")}
                           value={token()}
-                          type={cred().revealed ? "text" : "password"}
+                          revealed={cred().revealed}
+                          onToggleReveal={state.toggleCredentialReveal}
+                          revealLabel={t("settingsOps.releaseShowToken")}
+                          hideLabel={t("settingsOps.releaseHideToken")}
+                          copyLabel={t("common.copy")}
                           copyAria={t("settingsOps.releaseCopyTokenAria")}
-                          extra={
-                            <ActionBtn
-                              pressed={cred().revealed}
-                              onClick={state.toggleCredentialReveal}
-                            >
-                              {t(
-                                cred().revealed
-                                  ? "settingsOps.releaseHideToken"
-                                  : "settingsOps.releaseShowToken",
-                              )}
-                            </ActionBtn>
-                          }
+                          inputClass="w-full font-mono text-sm"
                         />
                       )}
                     </Show>

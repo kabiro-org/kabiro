@@ -1,4 +1,14 @@
-import { and, desc, eq, isNull, ne, notInArray, or, sql as query } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  getTableColumns,
+  isNull,
+  ne,
+  notInArray,
+  or,
+  sql as query,
+} from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation } from "#db/client";
 import { projectRelease, projectReleaseGrant } from "#db/schema";
@@ -39,33 +49,6 @@ type ReleaseRow = Omit<typeof projectRelease.$inferSelect, "contract" | "artifac
   artifacts: ReleaseArtifact[];
 };
 
-const projectReleaseColumns = {
-  id: projectRelease.id,
-  projectId: projectRelease.projectId,
-  commandId: projectRelease.commandId,
-  version: projectRelease.version,
-  commitSha: projectRelease.commitSha,
-  contract: projectRelease.contract,
-  notes: projectRelease.notes,
-  state: projectRelease.state,
-  createdBy: projectRelease.createdBy,
-  createdAt: projectRelease.createdAt,
-  publishedAt: projectRelease.publishedAt,
-  endedAt: projectRelease.endedAt,
-  runId: projectRelease.runId,
-  runUrl: projectRelease.runUrl,
-  releaseUrl: projectRelease.releaseUrl,
-  artifacts: projectRelease.artifacts,
-  runnerId: projectRelease.runnerId,
-  runnerUuid: projectRelease.runnerUuid,
-  runnerToken: projectRelease.runnerToken,
-  jobHandle: projectRelease.jobHandle,
-  actorName: projectRelease.actorName,
-  actorState: projectRelease.actorState,
-  attemptCompletedAt: projectRelease.attemptCompletedAt,
-  failure: projectRelease.failure,
-} as const;
-
 export function createReleaseController(options: ReleaseControllerOptions) {
   const { database, forge, publication, runtime, secrets } = options;
   const grants = createReleaseAccessGrants(options);
@@ -73,7 +56,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
 
   async function record(id: string): Promise<ReleaseRow | undefined> {
     const [row] = await database.db
-      .select(projectReleaseColumns)
+      .select(getTableColumns(projectRelease))
       .from(projectRelease)
       .where(eq(projectRelease.id, id));
     return row
@@ -343,7 +326,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     return lock(id, async (db) => {
       const row = await record(id);
       if (!row) return;
-      if (row.endedAt !== null || ["published", "failed"].includes(row.state)) {
+      if (["published", "failed"].includes(row.state)) {
         await cleanup(row).then(
           () => watch.reset(id),
           () => watch.retry(id),
@@ -544,7 +527,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         if (row.state === "published")
           throw new CommandError("conflict", "A published release cannot be withdrawn");
         await db.execute(
-          query`UPDATE kabiro.project_release SET ended_at=COALESCE(ended_at, now()), failure='Publication ended by a human. Previously published content has not been rolled back.' WHERE id=${id} AND state<>'published'`,
+          query`UPDATE kabiro.project_release SET state='failed', ended_at=COALESCE(ended_at, now()), failure='Publication ended by a human. Previously published content has not been rolled back.' WHERE id=${id} AND state<>'published'`,
         );
         await notifyReleaseInvalidation(db, projectID);
         await cleanup(row);
@@ -572,7 +555,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           !row?.runId ||
           !row.jobHandle ||
           row.state !== "running" ||
-          row.endedAt !== null ||
           !row.actorName ||
           !row.contract
         )
@@ -624,10 +606,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         .from(projectRelease)
         .where(
           or(
-            and(
-              notInArray(projectRelease.state, ["published", "failed"]),
-              isNull(projectRelease.endedAt),
-            ),
+            notInArray(projectRelease.state, ["published", "failed"]),
             isNull(projectRelease.attemptCompletedAt),
           ),
         );

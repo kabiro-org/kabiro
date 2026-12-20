@@ -1,16 +1,12 @@
 import { z } from "zod";
-import {
-  deliveryCleanupProgress,
-  type TicketBoardStatusCode,
-  ticketBoardStatusCode,
-} from "#domain/interface";
+import { type TicketBoardStatusCode, ticketBoardStatusCode } from "#domain/interface";
 import { type TechnicalDesignContent, technicalDesignContentInput } from "#domain/requirement";
 import type { AgentTodoItem } from "../../agents/agent/contracts";
 import { technicalDesignProblem } from "../../agents/conversations/client";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainFailureMessage } from "../../shared/command-error";
 import { forgejoSsoURL } from "../../shared/source-review";
+import type { TechnicalDesignRevision } from "./contracts";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const PENDING_VER = new Set(["pending", "runner-starting"]);
@@ -20,6 +16,8 @@ const ACTIVE_CHANGE = new Set(["starting", "working", "verifying"]);
 const RETRY_REVIEW = new Set(["incomplete", "failed", "stopped"]);
 const msgOr = (raw: string | null | undefined, key: TranslationKey) =>
   raw ? plainFailureMessage(raw) : t(key);
+const hasCommittedCandidate = (c: TicketWorkspaceProps["change"]) =>
+  Boolean(c?.headSha && !(isActiveTurnState(c.buildTurnState) && c.buildTurnPurpose !== "review"));
 
 export const isActiveTurnState = (s?: string) =>
   s === "pending" || s === "dispatching" || s === "running";
@@ -158,14 +156,7 @@ export type BuildStatusView = {
   verificationSummary: string | undefined;
 };
 export type TicketRecoveryAction = {
-  kind:
-    | "retry-promotion"
-    | "resume-checks"
-    | "retry-review"
-    | "coding-failed"
-    | "checks-failed"
-    | "changes-requested"
-    | "checks-alert";
+  kind: "resume-checks" | "retry-review" | "coding-failed" | "checks-failed" | "changes-requested";
   message: string;
   actionLabel?: string | undefined;
   run?: (() => void) | undefined;
@@ -225,7 +216,7 @@ function pickTicketStage(
   if (ticket.state === "cancelled" || c?.state === "cancelled") return "cancelled";
   if (c?.state === "delivered" || ticket.state === "done") return "delivered";
   if (c?.state === "delivering") return "delivering";
-  if (c) return busy || c.implementationState !== "committed" ? "building" : "review";
+  if (c) return busy || !hasCommittedCandidate(c) ? "building" : "review";
   if (ticket.state === "in-progress") return "building";
   return ticket.state === "ready" || ws.latestRevision || hasProposal ? "requirements" : "ideas";
 }
@@ -242,22 +233,18 @@ export function resolveTicketPhase(
   const implementationBusy =
     Boolean(ws.buildInProgress) ||
     isActiveTurnState(c?.buildTurnState) ||
-    c?.implementationState === "starting" ||
-    c?.implementationState === "working";
+    Boolean(c && !c.headSha && c.deliveryState === "building");
   const correctionActive = isActiveTurnState(d?.correctionState);
   const verificationState = d?.verificationState ?? c?.verificationState;
-  const paused = Boolean(d?.checksStopId);
-  const checksActive =
-    !paused && (ACTIVE_VER.has(verificationState ?? "") || c?.state === "verifying");
+  const checksActive = ACTIVE_VER.has(verificationState ?? "");
   const reviewState = d?.reviewState;
   const reviewActive =
-    !paused &&
-    (reviewState === "pending" ||
-      reviewState === "running" ||
-      (verificationState === "succeeded" &&
-        !reviewState &&
-        c?.implementationState === "committed" &&
-        !implementationBusy));
+    reviewState === "pending" ||
+    reviewState === "running" ||
+    (verificationState === "succeeded" &&
+      !reviewState &&
+      hasCommittedCandidate(c) &&
+      !implementationBusy);
   const openThreads = effectiveOpenReviewThreads(options?.openReviewThreads, d?.openReviewThreads);
   const readyIdle = !trashed && !converted && ticket.state === "ready" && !c && !hasProposal;
   const reviewReady =
@@ -272,7 +259,6 @@ export function resolveTicketPhase(
       verificationState: c?.verificationState,
       buildTurnState: ws.buildInProgress ? "running" : c?.buildTurnState,
       buildTurnPurpose: c?.buildTurnPurpose,
-      implementationState: c?.implementationState,
     }),
     trashed,
     converted,
@@ -288,7 +274,7 @@ export function resolveTicketPhase(
       !trashed &&
         ws.canDevelop &&
         c?.state === "active" &&
-        c.implementationState === "committed" &&
+        hasCommittedCandidate(c) &&
         !implementationBusy &&
         d?.verificationState === "succeeded" &&
         reviewReady &&
@@ -307,39 +293,6 @@ export function resolveTicketPhase(
   };
 }
 
-function resolveChecksAlert(
-  c: NonNullable<TicketWorkspaceProps["change"]>,
-  d: NonNullable<TicketWorkspaceProps["delivery"]>,
-  phase: TicketPhaseModel,
-): string | undefined {
-  if (d.checksStopId) return t("tickets.checksDetailPaused");
-  if (d.promotionFailure) return plainFailureMessage(d.promotionFailure);
-  if (d.cleanupError)
-    return (
-      (d.promotionState === "succeeded" ? deliveryCleanupProgress(d.cleanupError) : undefined) ??
-      t("tickets.checksMainPreviewNotReady")
-    );
-  const unsub =
-    c.state === "active" &&
-    !d.reviewCurrent &&
-    Boolean(d.verificationState) &&
-    ((c.implementationState !== undefined && c.implementationState !== "committed") ||
-      ["failed", "stopped"].includes(c.buildTurnState ?? ""));
-  if (unsub || !PENDING_VER.has(d.verificationState ?? "")) return undefined;
-  if (d.verificationPreparationFailure)
-    return t("tickets.checksLastPrepIssue", { issue: d.verificationPreparationFailure });
-  if (
-    d.verificationComputeWait &&
-    c.state === "active" &&
-    !phase.cancelled &&
-    !d.checksRetryAttemptId &&
-    !d.reviewState &&
-    !phase.correctionActive
-  )
-    return t("tickets.checksCapacityMessage");
-  return undefined;
-}
-
 function resolveFailureRecovery(
   ws: TicketWorkspaceProps,
   phase: TicketPhaseModel,
@@ -350,19 +303,10 @@ function resolveFailureRecovery(
     ws.canDevelop && ws.onOpenIDE
       ? { actionLabel: t("tickets.actionOpenIDE"), run: () => ws.onOpenIDE() }
       : {};
-  const stopped = c.buildTurnState === "stopped" || c.implementationState === "stopped";
-  if (
-    stopped ||
-    c.state === "failed" ||
-    c.buildTurnState === "failed" ||
-    c.implementationState === "failed"
-  )
+  if (c.state === "failed")
     return {
       kind: "coding-failed",
-      message: msgOr(
-        c.failure,
-        stopped ? "tickets.recoveryBuildStopped" : "tickets.recoveryBuildFailed",
-      ),
+      message: msgOr(c.failure, "tickets.recoveryBuildFailed"),
       ...ide,
     };
   if (d?.verificationState === "failed") {
@@ -393,35 +337,17 @@ function resolveRecovery(
   phase: TicketPhaseModel,
 ): TicketRecoveryAction | undefined {
   const { change: c, delivery: d } = ws;
-  if (phase.trashed || !c) return undefined;
-  if (
-    ws.canDevelop &&
-    ws.onRetryPromotion &&
-    c.state === "delivering" &&
-    d?.mergeState === "succeeded" &&
-    d.promotionState === "failed" &&
-    d.promotionId
-  )
-    return {
-      kind: "retry-promotion",
-      message: msgOr(d.promotionFailure, "tickets.checksMainPreviewNeedsAttention"),
-      actionLabel: t("tickets.actionRetryMainPreview"),
-      run: () => ws.onRetryPromotion?.(c.id),
-    };
-  if (phase.implementationBusy) return undefined;
-  if (ws.canDevelop && ws.onResumeChecks && (d?.checksStopId || d?.checksRetryAttemptId))
+  if (phase.trashed || !c || phase.implementationBusy) return undefined;
+  if (ws.canDevelop && ws.onResumeChecks && d?.checksRetryAttemptId)
     return {
       kind: "resume-checks",
-      message: d.checksStopId
-        ? t("tickets.checksDetailPaused")
-        : msgOr(d.verificationPreparationFailure, "tickets.checksEnvFailed"),
-      actionLabel: t(d.checksStopId ? "tickets.actionResumeChecks" : "tickets.actionRetryChecks"),
+      message: t("tickets.checksEnvFailed"),
+      actionLabel: t("tickets.actionRetryChecks"),
       run: () => ws.onResumeChecks?.(c.id),
     };
   const canRetryRev =
     c.state === "active" ||
-    (["starting", "failed"].includes(c.state) &&
-      ["stopped", "failed"].includes(c.runtimeState ?? ""));
+    (c.state === "failed" && ["stopped", "failed"].includes(c.runtimeState ?? ""));
   if (
     !phase.canDeliver &&
     ws.onRetryReview &&
@@ -438,11 +364,9 @@ function resolveRecovery(
       actionLabel: t("tickets.actionRetryReview"),
       run: () => ws.onRetryReview?.(c.id),
     };
-  const failure =
-    !phase.terminal && !phase.correctionActive ? resolveFailureRecovery(ws, phase, c) : undefined;
-  if (failure) return failure;
-  const alertMsg = d ? resolveChecksAlert(c, d, phase) : undefined;
-  return alertMsg ? { kind: "checks-alert", message: alertMsg } : undefined;
+  return !phase.terminal && !phase.correctionActive
+    ? resolveFailureRecovery(ws, phase, c)
+    : undefined;
 }
 
 export type DeriveTicketViewInput = {
@@ -469,18 +393,14 @@ function buildPhaseFor(ws: TicketWorkspaceProps, phase: TicketPhaseModel): Build
   )
     return "code";
   if (phase.reviewActive && !phase.implementationBusy) return "review";
-  if (phase.checksActive && (!phase.implementationBusy || c?.implementationState === "committed"))
+  if (phase.checksActive && (!phase.implementationBusy || hasCommittedCandidate(c)))
     return "checks";
-  const coding =
-    c?.implementationState === "working" ||
-    c?.buildTurnState === "running" ||
-    c?.state === "working";
+  const coding = c?.buildTurnState === "running";
   const starting =
     Boolean(ws.computeWait) ||
     !c ||
-    c.state === "starting" ||
     c.runtimeState === "starting" ||
-    (c.implementationState === "starting" && c.buildTurnState !== "running");
+    (!c.headSha && c.deliveryState === "building" && c.buildTurnState !== "running");
   return starting && !coding ? "workspace" : "code";
 }
 
@@ -499,15 +419,11 @@ function buildActivityKey(
   if (activePhase === "code")
     return c?.buildTurnPurpose === "review"
       ? "tickets.buildActivityAddressingReview"
-      : c?.buildTurnState === "pending" || c?.buildTurnState === "dispatching"
-        ? "tickets.buildActivityDispatchingAgent"
-        : "tickets.buildActivityWritingCode";
+      : "tickets.buildActivityWritingCode";
   if (activePhase === "checks")
-    return d?.verificationComputeWait
-      ? "tickets.buildActivityChecksCapacity"
-      : PENDING_VER.has(phase.verificationState ?? "")
-        ? "tickets.buildActivityPreparingChecks"
-        : "tickets.buildActivityRunningChecks";
+    return PENDING_VER.has(phase.verificationState ?? "")
+      ? "tickets.buildActivityPreparingChecks"
+      : "tickets.buildActivityRunningChecks";
   return d?.reviewState === "pending"
     ? "tickets.buildActivityPreparingReview"
     : "tickets.buildActivityRunningReview";
@@ -645,13 +561,7 @@ export function deriveTicketViewState(o: DeriveTicketViewInput): TicketViewState
       ? ws.clarificationAction.label
       : undefined;
   const buildStatus = resolveBuildStatusView(ws, phase);
-  const rawRec = resolveRecovery(ws, phase);
-  const recovery =
-    rawRec &&
-    (!buildStatus ||
-      (rawRec.kind === "checks-alert" && Boolean(ws.delivery?.verificationPreparationFailure)))
-      ? rawRec
-      : undefined;
+  const recovery = !buildStatus ? resolveRecovery(ws, phase) : undefined;
   return {
     phase,
     codeTab: resolveCodeTab(ws.delivery),

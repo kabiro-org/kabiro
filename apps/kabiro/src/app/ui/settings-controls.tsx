@@ -1,5 +1,7 @@
 import type { JSX } from "@solidjs/web";
-import { createStore, For, Repeat, Show, snapshot, untrack } from "solid-js";
+import { createStore, createUniqueId, For, Repeat, Show, snapshot, untrack } from "solid-js";
+import { CopyButton } from "./feedback";
+import { Input } from "./input";
 import { Popover, PopoverContent, PopoverTrigger } from "./popover";
 import { Toggle, ToggleGroup } from "./tabs";
 
@@ -311,6 +313,78 @@ export const SettingsConfirmInline = (props: {
     </button>
   </div>
 );
+
+export const SecretRevealField = (props: {
+  label?: string | undefined;
+  value: string;
+  revealed?: boolean | undefined;
+  onToggleReveal?: (() => void) | undefined;
+  revealLabel?: string | undefined;
+  hideLabel?: string | undefined;
+  copyLabel: string;
+  copyAria: string;
+  copyScope?: unknown;
+  copyClass?: string | undefined;
+  copySuccessMessage?: string | undefined;
+  copyErrorMessage?: string | undefined;
+  inputClass?: string | undefined;
+  extraActions?: JSX.Element | undefined;
+}) => {
+  const inputId = createUniqueId();
+  const field = (
+    <Input
+      id={props.label ? inputId : undefined}
+      type={props.onToggleReveal && !props.revealed ? "password" : "text"}
+      class={props.inputClass ?? "h-9 min-w-[240px] flex-1 font-mono text-xs"}
+      readonly
+      value={props.value}
+      autocomplete="off"
+      spellcheck={false}
+    />
+  );
+  const actions = (
+    <>
+      <Show when={props.onToggleReveal}>
+        {(toggle) => (
+          <button
+            type="button"
+            class="quiet-button h-9 px-3 text-xs"
+            aria-pressed={props.revealed ? "true" : "false"}
+            onClick={() => toggle()()}
+          >
+            {props.revealed ? props.hideLabel : props.revealLabel}
+          </button>
+        )}
+      </Show>
+      <CopyButton
+        value={props.value}
+        label={props.copyLabel}
+        accessibleLabel={props.copyAria}
+        scope={props.copyScope}
+        class={props.copyClass ?? "quiet-button h-9 px-3 text-xs"}
+        {...(props.copySuccessMessage !== undefined
+          ? { successMessage: props.copySuccessMessage }
+          : {})}
+        {...(props.copyErrorMessage !== undefined ? { errorMessage: props.copyErrorMessage } : {})}
+      />
+      {props.extraActions}
+    </>
+  );
+  return props.label ? (
+    <div class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 max-[760px]:grid-cols-[minmax(0,1fr)]">
+      <div class="grid min-w-0 gap-2">
+        <label for={inputId}>{props.label}</label>
+        {field}
+      </div>
+      <div class="flex flex-wrap items-center gap-2">{actions}</div>
+    </div>
+  ) : (
+    <div class="flex flex-wrap items-center gap-2">
+      {field}
+      {actions}
+    </div>
+  );
+};
 
 export const LibraryFilterPopover = (props: {
   open: boolean;

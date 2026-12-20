@@ -136,7 +136,7 @@ export function OrchestratorThreadSwitcher(props: {
     const byId = board.ticketIndex().byID;
     return changes()
       .filter((c) => isRunningProjectChange(c, store.selectedProjectID))
-      .map((change) => ({ change, ticket: byId.get(change.ticketId) }));
+      .map((change) => ({ change, ticket: byId.get(change.id) }));
   });
   const flatCoding = createMemo(() =>
     permissions.canDevelopProject()
@@ -215,7 +215,7 @@ export function OrchestratorThreadSwitcher(props: {
     const activeTicket = assistantTicketID();
     const needs = shell.needsYouItems();
     const needsIDs = new Set(needs.flatMap((i) => (i.ticketId ? [i.ticketId] : [])));
-    const runIDs = new Set(runningBuilds().map((e) => e.change.ticketId));
+    const runIDs = new Set(runningBuilds().map((e) => e.change.id));
     const activeRows: ThreadRow[] = [
       ...needs
         .filter((i) => matches(i.ticketTitle || i.title, i.ticketId))
@@ -224,19 +224,19 @@ export function OrchestratorThreadSwitcher(props: {
       ...runningBuilds()
         .filter(
           (e) =>
-            !needsIDs.has(e.change.ticketId) &&
-            matches(e.ticket?.title ?? t("desktop.activeBuild"), e.change.ticketId),
+            !needsIDs.has(e.change.id) &&
+            matches(e.ticket?.title ?? t("desktop.activeBuild"), e.change.id),
         )
         .map(
           (e): ThreadRow => ({
             id: `run:${e.change.id}`,
             dotClass: "is-running bg-river-deep shadow-[0_0_0_3px_var(--color-river-soft)]",
-            active: activeTicket === e.change.ticketId,
-            refCode: ticketReference(e.change.ticketId),
+            active: activeTicket === e.change.id,
+            refCode: ticketReference(e.change.id),
             title: e.ticket?.title ?? t("desktop.activeBuild"),
             subtitle: changeStatusLabel(e.change),
             shimmer: true,
-            onSelect: () => selectTarget({ kind: "ticket", ticketID: e.change.ticketId }),
+            onSelect: () => selectTarget({ kind: "ticket", ticketID: e.change.id }),
           }),
         ),
       ...flatCoding()

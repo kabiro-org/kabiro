@@ -2,7 +2,6 @@ import { and, asc, eq, sql as expression, inArray, isNotNull, isNull } from "dri
 import { authUser, projectMembership, project as projectTable, usageOperation } from "#db/schema";
 import { createModelSettingsController } from "../../agents/models/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/api";
-import { assertInstallationAdmittingIn } from "../../platform/installation/maintenance";
 import { reportFailure } from "../../platform/server/failure-log";
 import { createUsageJournal } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
@@ -154,7 +153,7 @@ export function createKnowledgeController(
         return mutateProjectKnowledgeState(
           database,
           projectID,
-          async (state, db) => {
+          async (state) => {
             const prev = state.generation;
             if (
               prev?.state === "pending" ||
@@ -164,7 +163,6 @@ export function createKnowledgeController(
                   state.lastSucceededCommitSha === current.commitSha))
             )
               return { skip: true, result: undefined };
-            await assertInstallationAdmittingIn(db);
             const [nextId, now] = [crypto.randomUUID(), new Date().toISOString()];
             const resumable =
               prev?.state === "failed" && prev.sourceCommitSha === current.commitSha

@@ -351,13 +351,11 @@ export class RuntimeHub {
     if (typeof raw !== "string") {
       const bin = decodeBinaryFrame(raw);
       if (bin) {
-        if (bin.type === "process-output")
-          return this.#appendProcessOutput(
-            socket.data.attemptID,
-            socket.data.role,
-            bin.process,
-            bin.payload,
-          );
+        if (bin.type === "process-output") {
+          if (socket.data.role === "child")
+            this.#appendProcessOutput(socket.data.attemptID, bin.process, bin.payload);
+          return;
+        }
         return this.#streams.handleBinaryFrame(socket, bin);
       }
     }
@@ -389,10 +387,8 @@ export class RuntimeHub {
     const wasConnected = this.connected(id);
     delete r[role];
     this.#clearIdleTimer(r);
-    if (role === "parent") {
-      r.sourceParent = false;
-      if (r.processes.delete("setup")) this.processEvents.changed(id);
-    } else r.childReady = false;
+    if (role === "parent") r.sourceParent = false;
+    else r.childReady = false;
     this.#syncPhase(r);
     this.#failAttempt(id, "Runtime channel disconnected", socket);
     if (wasConnected && !this.connected(id)) this.#emitConnectivity(id, "disconnected");
@@ -432,27 +428,21 @@ export class RuntimeHub {
       if (isBoundedInt(msg.commandCount, 8)) r.commandCount = msg.commandCount;
     }
     this.#clearDisconnect(id, "child");
-    const setup = r.processes.get("setup");
     r.appChannels.clear();
     for (const ch of msg.channels ?? [])
       if (ch.kind === "app" && isAppProcessName(ch.name)) r.appChannels.add(ch.name);
-    if (!alreadyReady) {
-      r.processes.clear();
-      if (setup) r.processes.set("setup", setup);
-    } else
+    if (!alreadyReady) r.processes.clear();
+    else
       for (const name of [...r.processes.keys()])
-        if (name !== "setup" && !r.appChannels.has(name)) r.processes.delete(name);
-    this.processEvents.changed(id);
+        if (!r.appChannels.has(name)) r.processes.delete(name);
+    this.processEvents.snapshot(id);
     this.#emitReadyIfReady(socket, id);
   }
 
-  #appendProcessOutput(id: string, role: Role, name: string, payload: Uint8Array) {
-    if (payload.byteLength > 36 << 10) return;
-    const procName = (role === "parent" ? name === "setup" : isAppProcessName(name))
-      ? name
-      : undefined;
-    const proc = procName ? this.#process(id, procName) : undefined;
-    if (!procName || !proc) return;
+  #appendProcessOutput(id: string, name: string, payload: Uint8Array) {
+    if (payload.byteLength > 36 << 10 || !isAppProcessName(name)) return;
+    const proc = this.#process(id, name);
+    if (!proc) return;
     let decoder = this.#processDecoders.get(proc);
     if (!decoder) {
       decoder = new TextDecoder("utf-8", { fatal: false });
@@ -460,43 +450,24 @@ export class RuntimeHub {
     }
     const chunk = decoder.decode(payload, { stream: true });
     if (!chunk) return;
-    proc.output = trimProcessOutput(procName, `${proc.output}${chunk}`);
-    this.processEvents.appendOutput(id, procName, chunk);
+    proc.output = trimProcessOutput(`${proc.output}${chunk}`);
+    this.processEvents.appendOutput(id, name, chunk);
   }
 
-  #applyProcessState(id: string, role: Role, procName: string, msg: ConnectorMessage) {
+  #applyProcessState(id: string, procName: string, msg: ConnectorMessage) {
     const proc = this.#process(id, procName);
     if (!proc) return;
     const next = msg.processState as RuntimeProcessSnapshot["state"];
     const wasRunning = proc.state === "running";
     proc.state = next;
-    if (role === "child" && next === "running" && !wasRunning)
-      for (const l of this.#appRunning) l(id, procName);
-    if (procName === "setup") proc.label = "Project setup";
-    else if (msg.processLabel?.trim() && msg.processLabel.length <= 64)
-      proc.label = msg.processLabel;
+    if (next === "running" && !wasRunning) for (const l of this.#appRunning) l(id, procName);
+    if (msg.processLabel?.trim() && msg.processLabel.length <= 64) proc.label = msg.processLabel;
     if (msg.startedAt && !Number.isNaN(Date.parse(msg.startedAt))) proc.startedAt = msg.startedAt;
     else delete proc.startedAt;
     if (typeof msg.exitCode === "number" && Number.isSafeInteger(msg.exitCode))
       proc.exitCode = msg.exitCode;
     else delete proc.exitCode;
-    this.processEvents.changed(id);
-  }
-
-  #handleProcessMsg(id: string, role: Role, msg: ConnectorMessage): boolean {
-    const procName = (role === "parent" ? msg.process === "setup" : isAppProcessName(msg.process))
-      ? msg.process
-      : undefined;
-    if (!procName) return false;
-    if (msg.type === "process-state" && msg.processState && VALID_STATES.has(msg.processState)) {
-      this.#applyProcessState(id, role, procName, msg);
-      return true;
-    }
-    if (msg.type === "process-output" && msg.data && msg.data.length <= 48 << 10) {
-      this.#appendProcessOutput(id, role, procName, Buffer.from(msg.data, "base64"));
-      return true;
-    }
-    return false;
+    this.processEvents.state(id, proc);
   }
 
   #handleStatusMsg(socket: WS, id: string, role: Role, msg: ConnectorMessage) {
@@ -515,6 +486,15 @@ export class RuntimeHub {
   #handleChildLifecycle(socket: WS, id: string, msg: ConnectorMessage): boolean {
     if (msg.type === "hello" && msg.role === "child") {
       this.#handleChildHello(socket, id, msg);
+      return true;
+    }
+    if (
+      msg.type === "process-state" &&
+      isAppProcessName(msg.process) &&
+      msg.processState &&
+      VALID_STATES.has(msg.processState)
+    ) {
+      this.#applyProcessState(id, msg.process, msg);
       return true;
     }
     if (msg.type === "terminal-state") {
@@ -539,7 +519,6 @@ export class RuntimeHub {
       return true;
     }
     if (role === "child" && this.#handleChildLifecycle(socket, id, msg)) return true;
-    if (this.#handleProcessMsg(id, role, msg)) return true;
     if (role !== "parent" || msg.type !== "hello" || msg.role !== "parent") return false;
     const r = this.#attempt(id);
     r.sourceParent = Boolean(msg.channels?.some((c) => c.name === "source" && c.kind === "source"));
@@ -770,7 +749,7 @@ export class RuntimeHub {
     const procs = this.#attempt(id).processes;
     let proc = procs.get(name);
     if (!proc) {
-      if (name !== "setup" && procs.size - Number(procs.has("setup")) >= 15) return;
+      if (procs.size >= 15) return;
       proc = { name, state: "starting", output: "" };
       procs.set(name, proc);
     }

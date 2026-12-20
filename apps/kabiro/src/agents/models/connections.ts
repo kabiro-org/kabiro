@@ -17,7 +17,6 @@ import {
   type PlanningReasoning,
 } from "#domain/models";
 import { requireSystemManagerIn } from "../../platform/access/authority";
-import { assertInstallationAdmittingIn } from "../../platform/installation/maintenance";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { recordedModelUsage } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
@@ -231,7 +230,6 @@ export function createModelConnections(
         const prefs = await readRoleAndDefaultPreferencesIn(tx);
         if (prefs.reduce((sum, row) => sum + row.version, 0) !== input.settingsVersion)
           throw new CommandError("conflict", "Model settings changed concurrently. Try again.");
-        await assertInstallationAdmittingIn(tx);
         const effort: PlanningReasoning =
           input.role === "build"
             ? (input.reasoningEffort ?? (await codingReasoningIn(tx)))

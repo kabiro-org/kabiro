@@ -1,4 +1,3 @@
-type BridgePin = { id: string; selector: string; label: string; element: string };
 type BridgePhase =
   | { kind: "disconnected" }
   | { kind: "attached"; token: string }
@@ -13,17 +12,14 @@ export function createBridgeSession(initialPage: string) {
     phase: { kind: "disconnected" } as BridgePhase,
     documentId: crypto.randomUUID(),
     page: initialPage,
-    pins: [] as BridgePin[],
     lastActivityAt: -Infinity,
     frameScheduled: false,
   };
   const currentToken = () => (state.phase.kind === "disconnected" ? "" : state.phase.token);
-  const strMax = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
   return {
     phase: () => state.phase,
     documentId: () => state.documentId,
     page: () => state.page,
-    pins: () => state.pins,
     token: currentToken,
     isActive: () => state.phase.kind === "waiting" || state.phase.kind === "selected",
     isWaiting: () => state.phase.kind === "waiting",
@@ -31,8 +27,6 @@ export function createBridgeSession(initialPage: string) {
       state.phase.kind === "waiting" || state.phase.kind === "selected"
         ? state.phase.selected
         : null,
-    matchesParent: (token: unknown, documentId: unknown) =>
-      Boolean(currentToken() && token === currentToken() && documentId === state.documentId),
     enterSelect(token: string, mode: unknown, initialTarget: Element | null) {
       state.phase =
         mode === "element"
@@ -42,10 +36,6 @@ export function createBridgeSession(initialPage: string) {
     },
     hover(node: Element | null) {
       if (state.phase.kind === "waiting") state.phase = { ...state.phase, selected: node };
-    },
-    focusElement(node: Element) {
-      if (state.phase.kind === "waiting" || state.phase.kind === "selected")
-        state.phase = { ...state.phase, selected: node };
     },
     choose(node: Element, selectionId: string) {
       const token = currentToken();
@@ -58,22 +48,9 @@ export function createBridgeSession(initialPage: string) {
       state.phase = token ? { kind: "attached", token } : { kind: "disconnected" };
       return state.phase;
     },
-    setPins(raw: unknown[]) {
-      state.pins = raw.slice(0, 100).filter((pin): pin is BridgePin => {
-        if (!pin || typeof pin !== "object") return false;
-        const p = pin as Record<string, unknown>;
-        return (
-          typeof p["id"] === "string" &&
-          strMax(p["selector"], 1_000) &&
-          strMax(p["label"], 12) &&
-          strMax(p["element"], 1_000)
-        );
-      });
-    },
     invalidate(nextPage: string) {
       state.documentId = crypto.randomUUID();
       state.page = nextPage;
-      state.pins = [];
       if (state.phase.kind === "selected") state.phase = { ...state.phase, selectionId: "" };
       return Boolean(currentToken());
     },
@@ -109,14 +86,10 @@ function installPreviewBridge(
 ) {
   const scriptSource = (document.currentScript as HTMLScriptElement | null)?.src;
   const session = createSession(location.pathname);
-  const mkDiv = (styles?: Partial<CSSStyleDeclaration>) => {
-    const el = document.createElement("div");
-    if (styles) Object.assign(el.style, styles);
-    return el;
-  };
-  const decoration = mkDiv();
-  decoration.dataset["kabiroReview"] = "";
-  const outline = mkDiv({
+  const outline = document.createElement("div");
+  outline.dataset["kabiroReview"] = "";
+  outline.setAttribute("aria-hidden", "true");
+  Object.assign(outline.style, {
     position: "fixed",
     pointerEvents: "none",
     border: "2px solid Highlight",
@@ -126,9 +99,6 @@ function installPreviewBridge(
     boxSizing: "border-box",
     borderRadius: "4px",
   });
-  outline.setAttribute("aria-hidden", "true");
-  const pinLayer = mkDiv();
-  decoration.append(outline, pinLayer);
 
   const label = (node: Element) => {
     const field =
@@ -241,54 +211,6 @@ function installPreviewBridge(
     }
   }
 
-  function invalidate() {
-    outline.style.display = "none";
-    pinLayer.replaceChildren();
-    if (session.invalidate(location.pathname))
-      send({ type: "kabiro-review-ready", page: session.page() });
-  }
-
-  function drawPins() {
-    pinLayer.replaceChildren();
-    if (!session.isActive()) return;
-    if (location.pathname !== session.page()) return invalidate();
-    for (const pin of session.pins()) {
-      let node: Element | null = null;
-      try {
-        node = document.querySelector(pin.selector);
-      } catch {}
-      if (!node || decoration.contains(node) || label(node) !== pin.element) continue;
-      const r = node.getBoundingClientRect();
-      if (r.bottom < 0 || r.top > innerHeight || !r.width || !r.height) continue;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.textContent = pin.label;
-      btn.dataset["feedbackId"] = pin.id;
-      btn.setAttribute("aria-label", `Open feedback ${pin.label}`);
-      Object.assign(btn.style, {
-        position: "fixed",
-        left: `${Math.min(innerWidth - 32, Math.max(0, r.right - 14))}px`,
-        top: `${Math.max(0, r.top - 14)}px`,
-        width: "32px",
-        height: "32px",
-        border: "2px solid HighlightText",
-        borderRadius: "50% 50% 50% 3px",
-        background: "Highlight",
-        color: "HighlightText",
-        fontFamily: "system-ui",
-        fontSize: "13px",
-        zIndex: "2147483647",
-        cursor: "pointer",
-      });
-      btn.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        ev.stopPropagation();
-        send({ type: "kabiro-review-open-feedback", feedbackId: pin.id });
-      });
-      pinLayer.append(btn);
-    }
-  }
-
   function choose(node: Element) {
     if (innerWidth <= 0 || innerHeight <= 0) return;
     const r = node.getBoundingClientRect();
@@ -327,34 +249,6 @@ function installPreviewBridge(
       location.assign(d["path"]);
   }
 
-  function handleReviewMsg(d: Record<string, unknown>, token: string) {
-    if (d["type"] === "kabiro-review-select") {
-      outline.style.display = "none";
-      if (!decoration.isConnected) document.documentElement.append(decoration);
-      const phase = session.enterSelect(
-        token,
-        d["mode"],
-        d["mode"] === "element" ? document.body : null,
-      );
-      drawPins();
-      if (phase.kind === "waiting") send({ type: "kabiro-review-ready", page: location.pathname });
-      return;
-    }
-    if (!session.matchesParent(token, d["documentId"])) return;
-    if (d["type"] === "kabiro-review-focus-feedback") {
-      const btn = [...pinLayer.querySelectorAll("button")].find(
-        (n) => n.dataset["feedbackId"] === d["feedbackId"],
-      );
-      if (btn) {
-        session.focusElement(btn);
-        btn.focus({ preventScroll: true });
-      }
-    } else if (d["type"] === "kabiro-review-pins" && Array.isArray(d["pins"])) {
-      session.setPins(d["pins"]);
-      drawPins();
-    }
-  }
-
   window.addEventListener("message", (event) => {
     if (event.source !== parent || event.origin !== kabiroOrigin) return;
     const d = event.data as Record<string, unknown> | null;
@@ -362,14 +256,24 @@ function installPreviewBridge(
     if (event.isTrusted && d["type"] === "kabiro-runtime-use") {
       reportUse();
       reportLocation();
-    } else if (event.isTrusted && d["type"] === "kabiro-preview-navigate") handleNavigate(d);
-    else if (typeof d["token"] === "string") handleReviewMsg(d, d["token"]);
+    } else if (event.isTrusted && d["type"] === "kabiro-preview-navigate") {
+      handleNavigate(d);
+    } else if (d["type"] === "kabiro-review-select" && typeof d["token"] === "string") {
+      outline.style.display = "none";
+      if (!outline.isConnected) document.documentElement.append(outline);
+      const phase = session.enterSelect(
+        d["token"],
+        d["mode"],
+        d["mode"] === "element" ? document.body : null,
+      );
+      if (phase.kind === "waiting") send({ type: "kabiro-review-ready", page: location.pathname });
+    }
   });
 
   window.addEventListener(
     "pointermove",
     (e) => {
-      if (session.isWaiting() && e.target instanceof Element && !decoration.contains(e.target)) {
+      if (session.isWaiting() && e.target instanceof Element && e.target !== outline) {
         session.hover(e.target);
         showOutline(e.target);
       }
@@ -380,7 +284,7 @@ function installPreviewBridge(
     window.addEventListener(
       name,
       (e) => {
-        if (!session.isActive() || decoration.contains(e.target as Node)) return;
+        if (!session.isActive() || e.target === outline) return;
         e.preventDefault();
         e.stopImmediatePropagation();
         if (name === "click" && session.isWaiting() && e.target instanceof Element) {
@@ -398,7 +302,6 @@ function installPreviewBridge(
       e.stopImmediatePropagation();
       session.cancel();
       outline.style.display = "none";
-      drawPins();
       send({ type: "kabiro-review-cancel" });
     },
     true,
@@ -408,10 +311,11 @@ function installPreviewBridge(
     session.scheduleFrame(() => {
       const cur = session.selectedElement();
       if (cur && session.isActive()) showOutline(cur);
-      drawPins();
     });
   const onRouteChange = () => {
-    invalidate();
+    outline.style.display = "none";
+    if (session.invalidate(location.pathname))
+      send({ type: "kabiro-review-ready", page: session.page() });
     reportLocation();
   };
   window.addEventListener("scroll", reposition, true);

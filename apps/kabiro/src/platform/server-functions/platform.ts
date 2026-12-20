@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
 import { projectSetupCreate, setupTask } from "#domain/project";
-import { executionPolicyCommand, type UsageSettingsView, usageMonth } from "#domain/usage";
+import { executionPolicyCommand, usageMonth } from "#domain/usage";
 import { CommandError } from "../../shared/command-error";
 import {
   managedUserInput,
@@ -103,14 +103,7 @@ export const getUsage = createServerFn({ method: "POST" })
 export const saveUsage = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(saveUsageIn)
-  .handler(
-    run(async (kabiro, a, d): Promise<UsageSettingsView> => {
-      const updated = await kabiro.usage.set(a, d.projectId, d.input);
-      return updated && typeof updated === "object" && "scopes" in updated
-        ? (updated as UsageSettingsView)
-        : kabiro.usage.get(a, d.projectId);
-    }),
-  );
+  .handler(run((kabiro, a, d) => kabiro.usage.set(a, d.projectId, d.input)));
 
 // Access & Identity
 export const listAccessTokens = createServerFn({ method: "POST" })

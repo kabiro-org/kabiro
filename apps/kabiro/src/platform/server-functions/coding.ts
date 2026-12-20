@@ -1,6 +1,5 @@
 import { createServerFn } from "@tanstack/solid-start";
 import { z } from "zod";
-import { promotionRetryInput } from "#domain/change";
 import {
   environmentWrite,
   externalAccessInput,
@@ -99,34 +98,15 @@ export const retryCandidateReview = createServerFn({ method: "POST" })
       }),
     ),
   );
-export const retryStagingPromotion = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(idWith(promotionRetryInput))
-  .handler(
-    fn((kabiro, a, d) =>
-      kabiro.delivery.retryStepView(a, d.id, d.input.commandId, {
-        kind: "promotion",
-        promotionID: d.input.promotionId,
-      }),
-    ),
-  );
 export const resumeVerification = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
   .validator(idWith(verificationResumeInput))
   .handler(
     fn((kabiro, a, { id: cid, input: i }) =>
-      kabiro.delivery.retryStepView(
-        a,
-        cid,
-        i.commandId,
-        "runtimeAttemptId" in i
-          ? {
-              kind: "bootstrap",
-              verificationID: i.verificationId,
-              runtimeAttemptID: i.runtimeAttemptId,
-            }
-          : { kind: "resume-checks" },
-      ),
+      kabiro.delivery.retryStepView(a, cid, i.commandId, {
+        kind: "bootstrap",
+        verificationID: i.verificationId,
+      }),
     ),
   );
 

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createRoot } from "solid-js";
-import type { TicketDocumentRevision } from "../../coding/change/contracts";
+import type { TicketDocumentRevision } from "./contracts";
 import { formatTechnicalDesignHTML } from "./technical-design-html";
 import * as state from "./ticket-section-state";
 import {
@@ -17,12 +17,13 @@ import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
 const [noop, falsy, undef, SHA] = [() => {}, () => false, () => undefined, "a".repeat(40)];
 const NOOPS = Object.fromEntries(
-  "onAssignEpic,onInterview,onFullPlanning,onTechnicalPlanning,onFollowUp,onOpenTicket,onOpenEpic,onTrash,onRestore,onImplement,onStopImplementation,onOpenIDE,onOpenPreview,onApproveDelivery,onRetryReview,onRetryPromotion,onResumeChecks"
+  "onAssignEpic,onInterview,onFullPlanning,onTechnicalPlanning,onFollowUp,onOpenTicket,onOpenEpic,onTrash,onRestore,onImplement,onStopImplementation,onOpenIDE,onOpenPreview,onApproveDelivery,onRetryReview,onResumeChecks"
     .split(",")
     .map((k) => [k, noop]),
 );
 const ch = (over: Partial<NonNullable<TicketWorkspaceProps["change"]>> = {}) => ({
   id: "c-1",
+  projectId: "p-1",
   state: "active" as const,
   baseSha: SHA,
   branchName: "kabiro/t-1",
@@ -124,7 +125,7 @@ test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
     [{ change: ch({ state: "delivered" }) }, ["follow-up"], false, "follow-up"],
     [
       {
-        change: ch({ implementationState: "committed" }),
+        change: ch({ headSha: SHA }),
         delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 0 },
       },
       ["deliver"],
@@ -143,7 +144,7 @@ test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
 
   withActions(
     makeWs({
-      change: ch({ implementationState: "committed", headSha: SHA }),
+      change: ch({ headSha: SHA }),
       delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 2 },
     }),
     {
@@ -162,7 +163,7 @@ test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
   withActions(
     makeWs({
       canDevelop: false,
-      change: ch({ implementationState: "committed" }),
+      change: ch({ headSha: SHA }),
       delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 0 },
     }),
     { openReviewThreads: () => 0 },
@@ -267,7 +268,7 @@ test("ticket actions, status, recovery, markdown, stages, and drafts", () => {
   ).toEqual(parsed);
 
   for (const [kind, over] of [
-    ["resume-checks", { change: ch(), delivery: { checksStopId: "stop-1" } }],
+    ["resume-checks", { change: ch(), delivery: { checksRetryAttemptId: "ver-1" } }],
     ["retry-review", { change: ch(), delivery: { reviewState: "incomplete" } }],
     ["coding-failed", { change: ch({ state: "failed", failure: "Err" }) }],
     [

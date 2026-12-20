@@ -4,11 +4,13 @@ import { changeIdentity } from "#domain/change";
 import { canonicalRequirementContent } from "#domain/requirement";
 import { mentionText } from "#domain/ticket";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
-import { requireDeliveredPrerequisites } from "../../apps/kabiro/src/coding/change/api";
-import { createTicketDocumentController } from "../../apps/kabiro/src/coding/change/document";
-import { createTicketTrashController } from "../../apps/kabiro/src/coding/change/trash";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service";
+import {
+  createTicketService,
+  requireDeliveredPrerequisites,
+} from "../../apps/kabiro/src/planning/tickets/service";
+import { createTicketTrashController } from "../../apps/kabiro/src/planning/tickets/trash";
 import { fixture } from "../fixtures/change-agent-turns";
 import {
   approveTicketRequirement,
@@ -26,7 +28,7 @@ test(
   () =>
     withOwnedResource(fixture, async (owned) => {
       const db = owned.database;
-      const documents = createTicketDocumentController(db);
+      const tickets = createTicketService({ database: db });
       const planning = createPlanningService(db);
       const inbox = createInboxService(db);
       let trash: ReturnType<typeof createTicketTrashController> | undefined;
@@ -71,7 +73,7 @@ test(
           title: "Inline",
           state: "inbox",
         });
-        const partial = await documents.save(ticketID, owned.userID, {
+        const partial = await tickets.save(owned.userID, ticketID, {
           commandId: uid(),
           expectedVersion: 1,
           expectedDocumentId: null,
@@ -81,7 +83,7 @@ test(
           requirement: { summary: "Intent.", acceptanceCriteria: [], nonGoals: [] },
         });
         expect(partial.requirementRevisionId).toBeNull();
-        const complete = await documents.save(ticketID, owned.userID, {
+        const complete = await tickets.save(owned.userID, ticketID, {
           commandId: uid(),
           expectedVersion: 2,
           expectedDocumentId: partial.id,
@@ -93,7 +95,7 @@ test(
         const revID = complete.requirementRevisionId;
         if (!revID) throw new Error("Expected revision");
         await expect(
-          documents.followUp(ticketID, owned.userID, {
+          tickets.followUp(owned.userID, ticketID, {
             commandId: uid(),
             expectedDocumentId: complete.id,
             requirementRevisionId: revID,

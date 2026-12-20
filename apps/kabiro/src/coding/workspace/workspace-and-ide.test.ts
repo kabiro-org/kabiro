@@ -311,7 +311,6 @@ describe("developer-ide-edge, themes, touch gestures, and preview bridge", () =>
     const orig = {
       w: Object.getOwnPropertyDescriptor(globalThis, "window"),
       d: Object.getOwnPropertyDescriptor(globalThis, "document"),
-      f: Object.getOwnPropertyDescriptor(globalThis, "fetch"),
     };
     const targets: string[] = [];
     Object.defineProperty(globalThis, "window", {
@@ -323,13 +322,17 @@ describe("developer-ide-edge, themes, touch gestures, and preview bridge", () =>
         parent: { postMessage: (_m: unknown, t: string) => targets.push(t) },
       },
     });
-    Object.defineProperty(globalThis, "document", { configurable: true, value: { referrer: "" } });
-    Object.defineProperty(globalThis, "fetch", {
+    Object.defineProperty(globalThis, "document", {
       configurable: true,
-      value: async () => Response.json({ kabiroOrigin: "http://127.0.0.1:3000" }),
+      value: {
+        referrer: "",
+        head: {
+          querySelector: () => ({ getAttribute: () => "http://127.0.0.1:3000" }),
+        },
+      },
     });
     try {
-      await openKabiroPreview(
+      openKabiroPreview(
         { workspaceID: WORKSPACE_ID, attemptID: ATTEMPT_ID },
         "app-worker",
         "Worker monitor",
@@ -340,7 +343,6 @@ describe("developer-ide-edge, themes, touch gestures, and preview bridge", () =>
       else Reflect.deleteProperty(globalThis, "window");
       if (orig.d) Object.defineProperty(globalThis, "document", orig.d);
       else Reflect.deleteProperty(globalThis, "document");
-      if (orig.f) Object.defineProperty(globalThis, "fetch", orig.f);
     }
 
     const valid = {

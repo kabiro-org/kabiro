@@ -8,9 +8,9 @@ import {
   kabiroFunctionRequest,
 } from "../fixtures/server-functions";
 
-test("compiled server functions enforce auth, maintenance, Zod validation, CSRF, actor binding, and CommandError statuses", async () => {
+test("compiled server functions enforce auth, Zod validation, CSRF, actor binding, and CommandError statuses", async () => {
   const [origin, actorID, projectID, targetID] = ["https://kabiro.test", uid(), uid(), uid()];
-  let [authenticated, maintenance, throwNotFound] = [true, false, false];
+  let [authenticated, throwNotFound] = [true, false];
   const effects: Array<{ method: string; args: unknown[] }> = [];
   const observe = (method: string, args: unknown[]) => void effects.push({ method, args });
 
@@ -43,7 +43,6 @@ test("compiled server functions enforce auth, maintenance, Zod validation, CSRF,
     origin,
     services: services as unknown as KabiroServices,
     session: async () => (authenticated ? { user: { id: actorID } } : null),
-    maintenance: async () => maintenance,
   });
   const call = async (name: string, data?: unknown) =>
     decodeResponse(await endpoint(await kabiroFunctionRequest(origin, name, data)));
@@ -55,13 +54,7 @@ test("compiled server functions enforce auth, maintenance, Zod validation, CSRF,
     password: "owned-not-a-real-secret",
   };
 
-  // Maintenance mode blocks writes (503).
-  maintenance = true;
-  expect(await call("createAccount", account)).toMatchObject({ ok: false, status: 503 });
-  expect(await call("trashTicket", targetID)).toMatchObject({ ok: false, status: 503 });
-
   // Zod validator rejects forged/malformed args (400).
-  maintenance = false;
   for (const [name, data] of [
     ["createAccount", { ...account, actorID: targetID }],
     ["trashTicket", "not-a-uuid"],

@@ -34,7 +34,7 @@ test("baseline schema applies cleanly and is idempotent", async () => {
     const rows = await client<{ key: string }[]>`
       SELECT key FROM kabiro.installation_setting ORDER BY key
     `;
-    expect(rows.map((r) => r.key)).toEqual(["attachment_storage", "maintenance"]);
+    expect(rows.map((r) => r.key)).toEqual(["attachment_storage"]);
 
     const db = withEnvSync({ DATABASE_URL: target.url }, () => createDatabase({ max: 1 }));
     try {

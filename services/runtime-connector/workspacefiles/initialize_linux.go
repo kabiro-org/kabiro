@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -88,14 +87,11 @@ func ensureRevisionPresentAs(ctx context.Context, checkout, branch, rev string, 
 	return nil
 }
 
-func checkoutAndVerifyAs(ctx context.Context, checkout string, in Initialization, uid, gid int, force bool) error {
+func checkoutAndVerifyAs(ctx context.Context, checkout string, in Initialization, uid, gid int) error {
 	if err := ensureRevisionPresentAs(ctx, checkout, in.Branch, in.Revision, uid, gid); err != nil {
 		return err
 	}
 	args := []string{"checkout"}
-	if force {
-		args = append(args, "-f")
-	}
 	if in.Branch != "" {
 		args = append(args, "-B", in.Branch, in.Revision)
 	} else {
@@ -256,7 +252,7 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 	if err != nil {
 		return err
 	}
-	if err := checkoutAndVerifyAs(ctx, checkout, in, cloneUID, cloneGID, false); err != nil {
+	if err := checkoutAndVerifyAs(ctx, checkout, in, cloneUID, cloneGID); err != nil {
 		return err
 	}
 	if in.Branch != "" {
@@ -288,76 +284,6 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 			_ = fd.Sync()
 			_ = fd.Close()
 		}
-	}
-	return nil
-}
-
-func ReconcileForkedCheckout(ctx context.Context, checkout string, in Initialization) error {
-	if err := validateInitialization(ctx, checkout, in, "invalid source fork reconciliation identity"); err != nil {
-		return err
-	}
-	if info, err := os.Lstat(checkout); err != nil || !info.IsDir() || !preparedCheckout(ctx, checkout, in.ProjectID) {
-		return errors.New("existing source does not match the Project")
-	}
-	const uid, gid = 1000, 1000
-	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
-	restored := false
-	if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", in.RepositoryURL); err != nil {
-		return errors.New("source origin configuration failed")
-	}
-	defer func() {
-		if !restored {
-			rCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			_, _ = initGitAs(rCtx, checkout, uid, gid, "remote", "set-url", "origin", in.OriginURL)
-		}
-	}()
-	branchFetched := false
-	if in.Branch != "" {
-		refspec := "+refs/heads/" + in.Branch + ":refs/remotes/origin/" + in.Branch
-		remoteSHA, shaErr := initGitAs(ctx, checkout, uid, gid, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+in.Branch)
-		if !hasCommitAs(ctx, checkout, uid, gid, in.Revision) || shaErr != nil || remoteSHA != in.Revision {
-			if _, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", refspec); err == nil {
-				branchFetched = true
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-		} else {
-			branchFetched = true
-		}
-	}
-	if err := checkoutAndVerifyAs(ctx, checkout, in, uid, gid, true); err != nil {
-		return err
-	}
-	if _, err := initGitAs(ctx, checkout, uid, gid, "clean", "-fd"); err != nil {
-		return errors.New("source fork cleanup failed")
-	}
-	gitDir, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "--absolute-git-dir")
-	if err != nil || !filepath.IsAbs(gitDir) {
-		return errors.New("source git directory resolution failed")
-	}
-	for _, name := range []string{"kabiro-opencode.db", "kabiro-opencode.db-wal", "kabiro-opencode.db-shm"} {
-		if err := os.Remove(filepath.Join(gitDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return errors.New("source agent session cleanup failed")
-		}
-	}
-	if in.Branch != "" {
-		if !branchFetched {
-			_, _ = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", "+refs/heads/"+in.Branch+":refs/remotes/origin/"+in.Branch)
-		}
-		if _, err := initGitAs(ctx, checkout, uid, gid, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+in.Branch); err == nil {
-			_, _ = initGitAs(ctx, checkout, uid, gid, "branch", "--set-upstream-to=origin/"+in.Branch, in.Branch)
-		}
-	}
-	if in.OriginURL != in.RepositoryURL {
-		if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", in.OriginURL); err != nil {
-			return errors.New("source origin configuration failed")
-		}
-	}
-	restored = true
-	if head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD"); err != nil || head != in.Revision {
-		return errors.New("prepared source revision differs")
 	}
 	return nil
 }

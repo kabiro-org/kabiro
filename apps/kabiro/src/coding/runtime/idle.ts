@@ -1,9 +1,9 @@
 import { sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { activeRuns } from "../../agents/active-runs";
-import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
 import { reportFailure } from "../../platform/server/failure-log";
 import { runBounded } from "../../shared/run-bounded";
+import { withRuntimeSingleflight } from "../../shared/singleflight";
 import type { RuntimeHub } from "./hub";
 
 type Database = ReturnType<typeof createDatabase>;

@@ -1,29 +1,3 @@
-{{- if (default (dict) .Values.podDisruptionBudget).enabled }}
-{{- $edge := default (dict) .Values.edge }}
-{{- $tlsMode := include "kabiro.tlsMode" . }}
-{{- $edgeUseRecreate := or (eq $tlsMode "acme") (eq (toString $edge.hostPorts) "true") }}
-{{- $edgeReplicas := ternary 1 (int (default 1 $edge.replicas)) $edgeUseRecreate }}
-{{- $components := list
-  (dict "name" "edge" "enabled" (ne (include "kabiro.edgeEnabled" .) "") "replicas" $edgeReplicas) }}
-{{- /* Never create minAvailable: 1 PDBs on single-replica workloads (disruptionsAllowed: 0 blocks node drains). */ -}}
-{{- range $component := $components }}
-{{- if and $component.enabled (gt (int $component.replicas) 1) }}
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: {{ include "kabiro.name" $ }}-{{ $component.name }}
-  labels:
-    {{- include "kabiro.labels" $ | nindent 4 }}
-spec:
-  minAvailable: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ $.Release.Name | quote }}
-      app.kubernetes.io/component: {{ $component.name | quote }}
-{{- end }}
-{{- end }}
-{{- end }}
 {{- $sm := default (dict) (default (dict) .Values.metrics).serviceMonitor }}
 {{- if $sm.enabled }}
 ---

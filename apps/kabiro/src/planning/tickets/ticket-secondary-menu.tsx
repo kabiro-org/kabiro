@@ -140,7 +140,6 @@ export function TicketSecondaryActions(props: {
   canDevelop?: boolean | undefined;
   pullRequestUrl: string | undefined;
   failure: string | undefined;
-  cleanupError: string | undefined;
   onAssignEpic(id: string | null): void;
   dependencies: TicketDependencyPickerProps;
   trashed: boolean;
@@ -276,7 +275,7 @@ export function TicketSecondaryActions(props: {
               </CollapsiblePanel>
             </Collapsible>
           </Show>
-          <Show when={!props.converted && (props.failure || props.cleanupError)}>
+          <Show when={!props.converted && props.failure}>
             <Collapsible class="min-w-0">
               <CollapsibleTrigger class={DISCLOSURE}>
                 <Icon name="info" />
@@ -284,12 +283,7 @@ export function TicketSecondaryActions(props: {
               </CollapsibleTrigger>
               <CollapsiblePanel>
                 <div class="ticket-diagnostics px-3 py-1.5 text-xs text-ink-muted [&_p]:m-0 [&_p]:[overflow-wrap:anywhere]">
-                  <Show when={props.failure}>
-                    <p>{plainFailureMessage(props.failure ?? "")}</p>
-                  </Show>
-                  <Show when={props.cleanupError}>
-                    <p>{t("tickets.diagnosticsResourceCleanup", { error: props.cleanupError })}</p>
-                  </Show>
+                  <p>{plainFailureMessage(props.failure ?? "")}</p>
                 </div>
               </CollapsiblePanel>
             </Collapsible>

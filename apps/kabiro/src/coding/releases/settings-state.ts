@@ -35,10 +35,7 @@ const STATE_KEYS: Record<Release["state"], TranslationKey> = {
   failed: "common.chatActivityFailed",
 };
 
-export const releaseStatus = (r: Release) => {
-  const status = t(STATE_KEYS[r.state]);
-  return r.endedAt ? t("settingsOps.releaseStatusEnded", { status }) : status;
-};
+export const releaseStatus = (r: Release) => t(STATE_KEYS[r.state]);
 
 export const releaseDateLabel = (value: string) =>
   formatDate(value, { day: "numeric", month: "short", year: "numeric" });
@@ -119,7 +116,7 @@ export function createReleaseSettingsState(props: {
 
   const view = releases.data;
   const activePublication = createMemo(() =>
-    Boolean(view()?.releases.some((r) => !r.endedAt && !["published", "failed"].includes(r.state))),
+    Boolean(view()?.releases.some((r) => !["published", "failed"].includes(r.state))),
   );
   const versionError = createMemo(() =>
     version() && !releaseVersion.safeParse(version()).success

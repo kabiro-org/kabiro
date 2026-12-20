@@ -151,7 +151,7 @@ func browserInspectionFixture(t *testing.T) (protocol.Assignment, browser.Runtim
 	return a, scope, protocol.Message{Type: "operation-request", Action: "browser-inspection", OperationID: "owned-obs", AttemptID: a.RuntimeAttemptID, Generation: a.Generation, Data: string(data)}
 }
 
-func TestChildReadinessForwardingStreamsTerminalsAndFork(t *testing.T) {
+func TestChildReadinessForwardingStreamsAndTerminals(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	synctest.Test(t, func(t *testing.T) {
 		started, as := time.Now(), testutil.ValidAssignment()
@@ -195,7 +195,7 @@ func TestChildReadinessForwardingStreamsTerminalsAndFork(t *testing.T) {
 	a.Processes = []protocol.Process{{Name: "agent", Command: []string{"/kabiro-missing"}, Env: map[string]string{"OPENCODE_PASSWORD": "pw"}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runChild(ctx, a, "dev-tok", childOptions{}) }()
+	go func() { done <- runChild(ctx, a, "dev-tok") }()
 	t.Cleanup(func() { cancel(); testutil.AwaitErr(t, done, 5*time.Second, "stop") })
 	p := <-peers
 	p.send(t, protocol.Message{Type: "http-request", StreamID: "ag", Channel: "agent", Method: "GET", Path: "/api/info"})
@@ -219,7 +219,7 @@ func TestChildReadinessForwardingStreamsTerminalsAndFork(t *testing.T) {
 	awaitSig(t, canceled, 3*time.Second, "SSE cancel")
 	check(t, string(cb) == "data: first\n\n", "sse")
 
-	// HTTP app auth, cookies, response bounds, forwarded host, WS overflow, lazy start & Actor fork.
+	// HTTP app auth, cookies, response bounds, forwarded host, WS overflow & lazy start.
 	var respCookies []string
 	var respCT string
 	var respBody []byte
@@ -276,7 +276,7 @@ func TestChildReadinessForwardingStreamsTerminalsAndFork(t *testing.T) {
 	check(t, tMgr.Detach("s1") && *tMgr.Observation().TerminalCount == 1, "detach")
 	tMgr.CloseAll()
 
-	// Lazy start + Actor fork end-to-end.
+	// Lazy start end-to-end.
 	appOK, falseVal := testutil.StatusServer(t, 200), false
 	aLazy := testutil.ValidAssignment()
 	aLazy.WorkspaceFolder = t.TempDir()
@@ -288,37 +288,6 @@ func TestChildReadinessForwardingStreamsTerminalsAndFork(t *testing.T) {
 	lCtrl, lMsgs := startCollectorControl(t, 16)
 	(&childRuntime{ctx: t.Context(), assignment: aLazy, managers: childManagers{processes: lMgr}, control: lCtrl, httpClient: appOK.Client()}).handleHTTPRequest(t.Context(), protocol.Message{Type: "http-request", StreamID: "l1", Channel: "app-lazy", Method: "GET", Path: "/"})
 	check(t, readHTTPMessages(t, lMsgs, "l1").status == 200, "lazy")
-
-	const uid1, uid2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
-	var curUID atomic.Value
-	curUID.Store(uid1)
-	var forkCalls atomic.Int32
-	fSrv, fPeers := startHelloPeerServer(t)
-	mkFork := func(attempt string, gen uint64, uid string) protocol.Assignment {
-		fa := testutil.ValidAssignment()
-		fa.RuntimeAttemptID, fa.Generation, fa.WorkspaceFolder, fa.ControlURL = attempt, gen, t.TempDir(), testutil.WSURL(fSrv)
-		fa.Channels = []protocol.Channel{{Name: "ide", Kind: "ide", Target: "http://127.0.0.1:1"}, {Name: "app", Kind: "app", Target: appOK.URL, HealthPath: "/h"}}
-		fa.SetNativeActorUID(uid)
-		return fa
-	}
-	fCtx, fCancel := context.WithTimeout(t.Context(), 10*time.Second)
-	fDone := make(chan error, 1)
-	go func() {
-		fDone <- runChild(fCtx, mkFork("a-1", 1, uid1), "t-1", childOptions{
-			readActorUID: func() (string, error) { return curUID.Load().(string), nil },
-			onFork: func(_ context.Context, newUID string) (protocol.Assignment, string, error) {
-				forkCalls.Add(1)
-				return mkFork("a-2", 2, newUID), "t-2", nil
-			},
-		})
-	}()
-	t.Cleanup(func() { fCancel(); testutil.AwaitErr(t, fDone, 5*time.Second, "fork stop") })
-	p1 := <-fPeers
-	curUID.Store(uid2)
-	must(t, p1.conn.Close())
-	p2 := <-fPeers
-	defer p2.conn.Close()
-	check(t, forkCalls.Load() == 1 && p2.token == "Bearer t-2" && p2.uid == uid2 && p2.hello.AttemptID == "a-2", p2)
 }
 
 func TestNativeProjectParentOpsAndBrowserInspection(t *testing.T) {

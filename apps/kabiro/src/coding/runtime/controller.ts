@@ -16,8 +16,7 @@ import {
 import { projectAuthorityIn, requireSetupReady } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
-import type { createChangeController } from "../change/api";
-import type { Change } from "../change/contracts";
+import type { createDeliveryController } from "../delivery/controller";
 import type { AppPreview, RuntimeAttempt, RuntimeAttemptView } from "./contracts";
 import { waitForRuntimeCondition } from "./demand";
 import type { RuntimeHub } from "./hub";
@@ -546,26 +545,22 @@ const formatAttempt = (row: Record<string, unknown> | null): RuntimeAttempt => {
     );
   return stripNulls<RuntimeAttempt>(row);
 };
-const formatChange = (row: unknown): Change => {
-  const out = stripNulls<Record<string, unknown>>(row as Record<string, unknown>);
-  if (out["version"] !== undefined) out["version"] = Number(out["version"]);
-  return out as Change;
-};
-
 export function createRuntimeService(options: {
   database: Database;
-  changes: Pick<ReturnType<typeof createChangeController>, "list" | "cancel" | "get">;
+  delivery: Pick<
+    ReturnType<typeof createDeliveryController>,
+    "listLifecycle" | "cancel" | "getLifecycle"
+  >;
   runtime: Pick<
     ReturnType<typeof createRuntimeController>,
     "list" | "ensureStaging" | "start" | "startPersisted" | "stop"
   >;
   previews: ReturnType<typeof createProjectAppPreviews>;
   closeBrowser(changeID: string): Promise<unknown>;
-  cancelDelivery(changeID: string): Promise<unknown>;
   revokeAttempt(attemptID: string): void;
   suspendAttempt(attemptID: string): void;
 }) {
-  const { changes, runtime, previews } = options;
+  const { delivery, runtime, previews } = options;
   const db = options.database.db;
   return {
     startPersonal: async (userID: string, projectID: string) =>
@@ -611,16 +606,14 @@ export function createRuntimeService(options: {
     },
     async cancelChange(userID: string, changeID: string) {
       await projectDevelopmentAuthorityIn(db, userID, await requireChangeIn(db, userID, changeID));
-      await changes.cancel(changeID);
+      const cancelled = await delivery.cancel(changeID);
       await options.closeBrowser(changeID);
-      await options.cancelDelivery(changeID);
-      const cancelled = await changes.get(changeID);
       if (!cancelled) throw new CommandError("not-found", "Change not found");
-      return formatChange(cancelled);
+      return cancelled;
     },
     async changes(userID: string, projectID?: string) {
       if (projectID) await projectAuthorityIn(db, userID, projectID);
-      return { changes: (await changes.list(projectID, userID)).map(formatChange) };
+      return { changes: await delivery.listLifecycle(projectID) };
     },
     async attempts(userID: string, projectID?: string) {
       if (projectID) await projectAuthorityIn(db, userID, projectID);
@@ -633,11 +626,11 @@ export function createRuntimeService(options: {
     async projectLifecycle(userID: string, projectID: string) {
       await projectAuthorityIn(db, userID, projectID);
       const [c, a, p] = await Promise.all([
-        changes.list(projectID, userID),
+        delivery.listLifecycle(projectID),
         runtime.list(projectID, userID),
         previews(projectID, userID),
       ]);
-      return { changes: c.map(formatChange), attempts: a.map(formatAttempt), previews: p };
+      return { changes: c, attempts: a.map(formatAttempt), previews: p };
     },
   };
 }

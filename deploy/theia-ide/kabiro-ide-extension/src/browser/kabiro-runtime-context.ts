@@ -22,19 +22,6 @@ export type RuntimeProcess = {
   readonly startedAt?: string;
   readonly exitCode?: number;
 };
-export type RuntimeProcessPatch = {
-  readonly name: string;
-  readonly label?: string | null;
-  readonly state?: RuntimeProcess["state"];
-  readonly output?: string;
-  readonly outputAppend?: string;
-  readonly startedAt?: string | null;
-  readonly exitCode?: number | null;
-};
-export type RuntimeProcessDelta = {
-  readonly removed?: readonly string[];
-  readonly updated?: readonly RuntimeProcessPatch[];
-};
 
 const MAX_OUTPUT = 32 << 10;
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -42,38 +29,32 @@ const PREPARING = new Set(["loading", "starting", "reconnecting"]);
 export const UNAVAILABLE_RUNTIME_STATES = new Set(["failed", "stopped", "paused"]);
 const PAUSE_ERR = "Pause status could not be confirmed. Click Refresh or Retry Pause.";
 
-export function applyProcessDelta(
+export function applyProcessEvent(
   current: readonly RuntimeProcess[],
-  delta: RuntimeProcessDelta,
+  kind: "output" | "state",
+  event: { readonly name: string; readonly chunk?: string } & Partial<
+    Omit<RuntimeProcess, "output">
+  >,
 ): RuntimeProcess[] {
-  const removed = new Set(delta.removed ?? []);
-  const byName = new Map(
-    current.filter((p) => !removed.has(p.name)).map((p) => [p.name, { ...p }]),
-  );
-  for (const patch of delta.updated ?? []) {
-    const prev = byName.get(patch.name);
-    const pick = <K extends "label" | "startedAt" | "exitCode">(k: K) =>
-      patch[k] === null ? undefined : (patch[k] ?? prev?.[k]);
-    let output = prev?.output ?? "";
-    if (patch.output !== undefined) output = patch.output;
-    else if (patch.outputAppend) {
-      output += patch.outputAppend;
-      if (output.length > MAX_OUTPUT) {
-        output = output.slice(-MAX_OUTPUT);
-        if (patch.name === "setup") output = output.replace(/^[^\n]*\n?/, "");
-      }
-    }
-    const [label, startedAt, exitCode] = [pick("label"), pick("startedAt"), pick("exitCode")];
-    byName.set(patch.name, {
-      name: patch.name,
-      state: patch.state ?? prev?.state ?? "starting",
-      output,
-      ...(label !== undefined && { label }),
-      ...(startedAt !== undefined && { startedAt }),
-      ...(exitCode !== undefined && { exitCode }),
-    });
+  const idx = current.findIndex((p) => p.name === event.name);
+  const prev = idx >= 0 ? current[idx] : undefined;
+  let next: RuntimeProcess;
+  if (kind === "output") {
+    if (!event.chunk) return [...current];
+    const combined = `${prev?.output ?? ""}${event.chunk}`;
+    const output = combined.length > MAX_OUTPUT ? combined.slice(-MAX_OUTPUT) : combined;
+    next = prev ? { ...prev, output } : { name: event.name, state: "starting", output };
+  } else {
+    next = {
+      name: event.name,
+      state: event.state ?? prev?.state ?? "starting",
+      output: prev?.output ?? "",
+      ...(event.label !== undefined && { label: event.label }),
+      ...(event.startedAt !== undefined && { startedAt: event.startedAt }),
+      ...(event.exitCode !== undefined && { exitCode: event.exitCode }),
+    };
   }
-  return [...byName.values()].slice(0, 16);
+  return idx >= 0 ? current.map((p, i) => (i === idx ? next : p)) : [...current, next].slice(0, 16);
 }
 
 export const kabiroWriterLabel = (v: {
@@ -369,12 +350,7 @@ export async function runKabiroProcessAction(
 }
 
 export const processLabel = (p: Pick<RuntimeProcess, "name" | "label">) =>
-  p.label ??
-  (p.name === "setup"
-    ? "Project setup"
-    : p.name === "app"
-      ? "Primary app"
-      : p.name.replace(/^app-/, "").replaceAll("-", " "));
+  p.label ?? (p.name === "app" ? "Primary app" : p.name.replace(/^app-/, "").replaceAll("-", " "));
 
 export function processStateLabel(p: RuntimeProcess) {
   const label = (p.state[0]?.toUpperCase() ?? "") + p.state.slice(1);

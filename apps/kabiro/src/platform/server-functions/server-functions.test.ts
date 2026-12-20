@@ -25,12 +25,11 @@ const makeEndpoint = (
     origin,
     services,
     session: async () => ({ user: { id: "actor" } }),
-    maintenance: async () => false,
     ...opts,
   });
 
 describe("server function endpoint", () => {
-  test("binds actor/origin, enforces auth/maintenance/schema/anonymous gates, and revalidates sessions", async () => {
+  test("binds actor/origin, enforces auth/schema/anonymous gates, and revalidates sessions", async () => {
     let handled = 0;
     const ep = makeEndpoint({
       session: async (r) =>
@@ -66,9 +65,8 @@ describe("server function endpoint", () => {
       handled,
     ]).toEqual([403, 405, 2]);
 
-    let [maintenance, effects] = [true, 0];
+    let effects = 0;
     const writeEp = makeEndpoint({
-      maintenance: async () => maintenance,
       async handle(_r, { context: { kabiro } }) {
         try {
           await kabiro.beforeWrite();
@@ -80,11 +78,6 @@ describe("server function endpoint", () => {
         }
       },
     });
-    expect([await (await writeEp(req())).json(), effects]).toEqual([
-      expect.objectContaining({ status: 503 }),
-      0,
-    ]);
-    maintenance = false;
     expect([await (await writeEp(req())).json(), effects]).toEqual([
       {
         status: 409,

@@ -1,4 +1,4 @@
-import { existsSync, type Stats, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { and, eq, exists, isNull } from "drizzle-orm";
 import { hasActivePolicySession } from "#auth/session-access";
@@ -97,10 +97,7 @@ function injectKabiroOriginMeta(response: Response, originMeta: string): Respons
   });
 }
 
-function resolveStaticEditorFile(
-  rootDir: string,
-  suffix: string,
-): { fullPath: string; info: Stats } | number {
+function resolveStaticEditorFile(rootDir: string, suffix: string) {
   let rel: string;
   try {
     rel = decodeURIComponent(suffix === "/" ? "/index.html" : suffix);
@@ -123,19 +120,6 @@ function resolveStaticEditorFile(
   }
 }
 
-function selectStaticEncoding(
-  fullPath: string,
-  isIndex: boolean,
-  ae: string | null,
-): ["br" | "gzip" | "identity", string] {
-  if (isIndex) return ["identity", fullPath];
-  if (negotiateEncoding(ae, false) === "br" && existsSync(`${fullPath}.br`))
-    return ["br", `${fullPath}.br`];
-  if (acceptsEncoding(ae, "gzip") && existsSync(`${fullPath}.gz`))
-    return ["gzip", `${fullPath}.gz`];
-  return ["identity", fullPath];
-}
-
 function serveStaticEditorFile(
   rootDir: string,
   suffix: string,
@@ -148,13 +132,16 @@ function serveStaticEditorFile(
   if (typeof resolved === "number") return new Response(null, { status: resolved });
   const { fullPath, info } = resolved;
   const isIndex = fullPath === resolve(rootDir, "index.html");
-  const [encoding, servedPath] = selectStaticEncoding(
-    fullPath,
-    isIndex,
-    request.headers.get("accept-encoding"),
-  );
-  const servedInfo = encoding !== "identity" ? statSync(servedPath) : info;
-  const etag = `W/"${encoding}-${servedInfo.size.toString(16)}-${Math.trunc(servedInfo.mtimeMs).toString(16)}"`;
+  const ae = isIndex ? null : request.headers.get("accept-encoding");
+  const encoding =
+    !isIndex && negotiateEncoding(ae, false) === "br" && existsSync(`${fullPath}.br`)
+      ? "br"
+      : !isIndex && acceptsEncoding(ae, "gzip") && existsSync(`${fullPath}.gz`)
+        ? "gzip"
+        : "identity";
+  const servedPath =
+    encoding === "identity" ? fullPath : `${fullPath}.${encoding === "br" ? "br" : "gz"}`;
+  const servedInfo = encoding === "identity" ? info : statSync(servedPath);
   const headers = new Headers({
     "content-type": isIndex
       ? "text/html; charset=utf-8"
@@ -169,9 +156,14 @@ function serveStaticEditorFile(
   });
   if (encoding !== "identity") headers.set("content-encoding", encoding);
   if (!isIndex) {
+    const etag = `W/"${encoding}-${servedInfo.size.toString(16)}-${Math.trunc(servedInfo.mtimeMs).toString(16)}"`;
     headers.set("etag", etag);
-    const inm = request.headers.get("if-none-match");
-    if (inm?.split(",").some((v) => v.trim() === "*" || v.trim() === etag))
+    if (
+      request.headers
+        .get("if-none-match")
+        ?.split(",")
+        .some((v) => v.trim() === "*" || v.trim() === etag)
+    )
       return new Response(null, { status: 304, headers });
   }
   const response = new Response(request.method === "HEAD" ? null : Bun.file(servedPath), {
@@ -384,17 +376,13 @@ export function createDeveloperIDEEdge(
       const isRead = request.method === "GET" || request.method === "HEAD";
       const isFastPath =
         (isRead &&
-          (isEditorApplicationFile(parsed.suffix) ||
-            parsed.suffix === "/__kabiro/context" ||
-            sourceContextRoute.test(parsed.suffix))) ||
+          (isEditorApplicationFile(parsed.suffix) || sourceContextRoute.test(parsed.suffix))) ||
         sourceActionRoute.test(parsed.suffix) ||
         parsed.suffix.startsWith("/__kabiro/workspaces/");
       const authorized = await authorizeAccess(request, parsed.userID, !isFastPath);
       if (!authorized) return json({ error: "Editor access required" }, 401);
       if (!isRead && request.headers.get("origin") !== parsed.url.origin)
         return json({ error: "Editor origin is invalid" }, 403);
-      if (parsed.suffix === "/__kabiro/context" && request.method === "GET")
-        return json({ kabiroOrigin, userID: parsed.userID });
       const sourceCtx = parsed.suffix.match(sourceContextRoute);
       if (sourceCtx?.[1]) {
         if (request.method !== "GET") return new Response(null, { status: 405 });

@@ -5,9 +5,9 @@ import {
   ticketDocumentInput,
 } from "#domain/requirement";
 import { t } from "../../app/i18n/client";
-import type { TicketDocumentSave, TicketDraft } from "../../coding/change/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { createVersionedDraft, type VersionedDraft } from "../document-draft";
+import type { TicketDocumentSave, TicketDraft } from "./contracts";
 import {
   canEditTicketSpecification,
   normalizedRequirement,

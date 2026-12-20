@@ -1,10 +1,14 @@
 import { createMemo, For, onSettled, Show } from "solid-js";
-import type { ReviewCue, ReviewFeedback, VisualReview } from "#domain/review";
+import type { ReviewFeedback, VisualReview } from "#domain/review";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Toggle, ToggleGroup } from "../../app/ui/tabs";
-import type { ReviewPlaybackSpeed } from "./camera";
-import { adjacentScenario, reviewTime, timedScenarios } from "./panel-state";
+import {
+  adjacentScenario,
+  type ReviewPlaybackSpeed,
+  reviewTime,
+  timedScenarios,
+} from "./panel-state";
 
 export type RecordingStageHandle = {
   pause(): void;
@@ -59,11 +63,6 @@ const SCENARIO_META: Record<
   },
 };
 
-export const scenarioStatusMark = (status: VisualReview["scenarios"][number]["status"]) => {
-  const { icon, tone } = SCENARIO_META[status ?? "unfinished"];
-  return { icon, tone };
-};
-
 const clipText = (raw: string, max: number) =>
   raw.length > max ? `${raw.slice(0, max - 3).trimEnd()}…` : raw;
 
@@ -87,27 +86,6 @@ const TransportButton = (props: {
   </button>
 );
 
-const PillBtn = (props: {
-  class: string;
-  ariaLabel: string;
-  pressed?: boolean;
-  disabled: boolean;
-  label: string;
-  onClick(): void;
-}) => (
-  <button
-    type="button"
-    class={`${props.class} ${TRANSPORT_PILL}`}
-    aria-label={props.ariaLabel}
-    aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
-    title={props.ariaLabel}
-    disabled={props.disabled}
-    onClick={() => props.onClick()}
-  >
-    {props.label}
-  </button>
-);
-
 export function ReviewPlayerControls(props: {
   view: VisualReview;
   playback: {
@@ -115,9 +93,6 @@ export function ReviewPlayerControls(props: {
     duration: number;
     paused: boolean;
     ready: boolean;
-    hasCues: boolean;
-    focusMode: boolean;
-    captionsEnabled: boolean;
     speed: ReviewPlaybackSpeed;
   };
   comment: {
@@ -132,8 +107,6 @@ export function ReviewPlayerControls(props: {
     onPlay(): void;
     onSeek(seconds: number, scenarioID?: string): void;
     onFeedback(item: ReviewFeedback): void;
-    onToggleFocus(): void;
-    onToggleCaptions(): void;
     onCycleSpeed(): void;
   };
 }) {
@@ -259,33 +232,16 @@ export function ReviewPlayerControls(props: {
         >
           {reviewTime(pb().time, precise())} <span>/ {reviewTime(pb().duration, precise())}</span>
         </span>
-        <Show when={pb().hasCues}>
-          <PillBtn
-            class="review-focus-toggle ms-1"
-            ariaLabel={t("workspace.playerFocusToggleAria")}
-            pressed={pb().focusMode}
-            disabled={!pb().ready}
-            label={t(pb().focusMode ? "workspace.playerFocusMode" : "workspace.playerFullMode")}
-            onClick={props.actions.onToggleFocus}
-          />
-        </Show>
-        <Show when={pb().hasCues || props.view.scenarios.length > 0}>
-          <PillBtn
-            class="review-captions-toggle ms-0.5"
-            ariaLabel={t("workspace.playerCaptionsToggleAria")}
-            pressed={pb().captionsEnabled}
-            disabled={!pb().ready}
-            label={t("workspace.playerCaptionsToggle")}
-            onClick={props.actions.onToggleCaptions}
-          />
-        </Show>
-        <PillBtn
-          class="review-speed-toggle ms-0.5 tabular-nums"
-          ariaLabel={t("workspace.playerSpeedAria", { speed: pb().speed })}
+        <button
+          type="button"
+          class={`review-speed-toggle ms-0.5 tabular-nums ${TRANSPORT_PILL}`}
+          aria-label={t("workspace.playerSpeedAria", { speed: pb().speed })}
+          title={t("workspace.playerSpeedAria", { speed: pb().speed })}
           disabled={!pb().ready}
-          label={`${pb().speed}×`}
-          onClick={props.actions.onCycleSpeed}
-        />
+          onClick={() => props.actions.onCycleSpeed()}
+        >
+          {pb().speed}×
+        </button>
         <Show when={props.comment.enabled}>
           <button
             ref={props.comment.buttonRef}
@@ -302,91 +258,6 @@ export function ReviewPlayerControls(props: {
         </Show>
       </div>
     </fieldset>
-  );
-}
-
-function formatCueBeat(cue: ReviewCue | undefined): string | undefined {
-  if (!cue) return undefined;
-  if (cue.kind === "click")
-    return cue.label
-      ? t("workspace.recordingCueClick", { label: cue.label })
-      : t("workspace.recordingCueClickUnnamed");
-  if (cue.kind === "fill")
-    return cue.label
-      ? t("workspace.recordingCueFill", { label: cue.label })
-      : t("workspace.recordingCueFillUnnamed");
-  if (cue.kind === "navigate" && cue.label)
-    return t("workspace.recordingCueNavigate", { path: cue.label });
-  if (cue.kind === "key" && cue.label) return t("workspace.recordingCueKey", { key: cue.label });
-  return undefined;
-}
-
-export function RecordingStatusBar(props: {
-  scenarios: VisualReview["scenarios"];
-  selectedScenario: string;
-  activeCue: ReviewCue | undefined;
-}) {
-  const timed = createMemo(() => timedScenarios(props.scenarios));
-  const current = createMemo(() => {
-    const list = timed();
-    const idx = list.findIndex((i) => i.id === props.selectedScenario);
-    if (idx >= 0 && list[idx]) return { scenario: list[idx], index: idx + 1, total: list.length };
-    const fb = props.scenarios.find((i) => i.id === props.selectedScenario);
-    return fb ? { scenario: fb, index: 0, total: list.length } : undefined;
-  });
-  const beatText = createMemo(() => {
-    const s = current()?.scenario;
-    const cue = props.activeCue;
-    const cueText =
-      !s || s.hasRecordingPosition === false || !cue || cue.tMs >= s.startedMs - 50
-        ? formatCueBeat(cue)
-        : undefined;
-    if (cueText) return cueText;
-    if (s && (s.status === "failed" || s.status === "unverified")) {
-      const note = (s.observed || s.expected || "").replace(/\s+/g, " ").trim();
-      if (note) return clipText(note, 110);
-    }
-    return undefined;
-  });
-  return (
-    <Show when={Boolean(current() || beatText())}>
-      <div
-        class="review-status-bar flex items-center gap-2 min-h-6 px-2 py-0.5 rounded-xs bg-metadata/75 text-ink-soft font-sans text-xs leading-tight min-w-0 group-[.is-fullscreen]/stage:mx-auto group-[.is-fullscreen]/stage:w-full group-[.is-fullscreen]/stage:max-w-[48rem]"
-        role="status"
-        aria-label={t("workspace.recordingStatusBarAria")}
-      >
-        <Show when={current()}>
-          {(entry) => {
-            const mark = () => scenarioStatusMark(entry().scenario.status);
-            return (
-              <>
-                <Show when={entry().index > 0}>
-                  <span class="flex-none text-ink-muted tabular-nums">
-                    {entry().index}/{entry().total}
-                  </span>
-                </Show>
-                <span class={`flex-none ${mark().tone}`} aria-hidden="true">
-                  {mark().icon}
-                </span>
-                <span class="text-ink font-medium truncate">{entry().scenario.title}</span>
-              </>
-            );
-          }}
-        </Show>
-        <Show when={beatText()}>
-          {(beat) => (
-            <>
-              <Show when={current()}>
-                <span class="flex-none text-ink-faint" aria-hidden="true">
-                  ·
-                </span>
-              </Show>
-              <span class="text-ink-muted truncate">{beat()}</span>
-            </>
-          )}
-        </Show>
-      </div>
-    </Show>
   );
 }
 

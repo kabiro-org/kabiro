@@ -94,15 +94,18 @@ type VerificationCandidate = {
 
 type VerificationRow = {
   id: string;
-  state: string;
+  state: "pending" | "runner-starting" | "running" | "succeeded" | "failed" | "cancelled";
   actionRunID: string | null;
   actorName: string | null;
-  actorState: string | null;
+  actorState: "starting" | "ready" | "stopped" | "failed" | null;
   updatedAt: string | null;
   runnerID: string | null;
   runnerUUID: string | null;
   runnerToken: string | null;
   diagnosis: unknown;
+  reviewId: string | null;
+  reviewState: "pending" | "running" | "passed" | "changes-requested" | "incomplete" | null;
+  reviewResult: unknown;
 };
 
 export async function stopVerificationResources(
@@ -118,7 +121,7 @@ export async function stopVerificationResources(
     actorState?: string | null | undefined;
     runnerID: string | null;
   },
-  options?: { swallowErrors?: boolean },
+  options?: { swallowErrors?: boolean; onStopped?: () => void; onRevoked?: () => void },
 ): Promise<void> {
   const actorState =
     target.actorName && target.actorState === undefined
@@ -136,6 +139,7 @@ export async function stopVerificationResources(
             await deps.db.execute(
               query`UPDATE kabiro.verification SET actor_state='stopped', updated_at=now() WHERE id=${target.id} AND actor_state IS DISTINCT FROM 'stopped'`,
             );
+            options?.onStopped?.();
           }
         : undefined,
     revokeRunner: target.runnerID
@@ -147,6 +151,7 @@ export async function stopVerificationResources(
               query`UPDATE kabiro.verification SET runner_id=NULL, updated_at=now() WHERE id=${target.id} AND runner_id=${target.runnerID}::bigint RETURNING ticket_id AS "ticketId"`,
             ),
           );
+          options?.onRevoked?.();
         }
       : undefined,
     swallowErrors: options?.swallowErrors ?? false,
@@ -182,7 +187,16 @@ export function createDeliveryVerification(
       actorState?: string | null;
       runnerID: string | null;
     },
-  ) => stopVerificationResources({ db, runtime, forge }, repository, v, { swallowErrors: true });
+  ) =>
+    stopVerificationResources({ db, runtime, forge }, repository, v, {
+      swallowErrors: true,
+      onStopped: () => {
+        v.actorState = "stopped";
+      },
+      onRevoked: () => {
+        v.runnerID = null;
+      },
+    });
 
   const cleanupConfirmed = async (id: string) =>
     Boolean(
@@ -199,7 +213,7 @@ export function createDeliveryVerification(
       SELECT id, state, action_run_id::text AS "actionRunID",
         actor_name AS "actorName", actor_state AS "actorState", updated_at::text AS "updatedAt",
         runner_id::text AS "runnerID", runner_uuid::text AS "runnerUUID", runner_token AS "runnerToken",
-        diagnosis
+        diagnosis, review_id AS "reviewId", review_state AS "reviewState", review_result AS "reviewResult"
       FROM kabiro.verification
       WHERE ticket_id=${ticketID} AND commit_sha=${commitSHA}`);
 
@@ -299,10 +313,11 @@ export function createDeliveryVerification(
     runUrl: string,
     v: VerificationRow,
     diagnosisRaw: unknown,
-  ) {
-    if (promptedRepairs.has(v.id) || !(await cleanupConfirmed(v.id))) return;
+  ): Promise<boolean> {
+    if (promptedRepairs.has(v.id) || !(await cleanupConfirmed(v.id))) return false;
     const persisted = verificationDiagnosisInput.safeParse(diagnosisRaw).data;
-    if (persisted?.kind !== "check-failed" || !(await isActive(v.id, candidate.id, true))) return;
+    if (persisted?.kind !== "check-failed" || !(await isActive(v.id, candidate.id, true)))
+      return false;
     if ((await failedCorrections(candidate.id)) >= 3) {
       await broadcastGate(
         candidate.projectID,
@@ -332,6 +347,7 @@ export function createDeliveryVerification(
       UPDATE kabiro.ticket SET delivery_state='building', updated_at=now()
       WHERE id=${candidate.id} AND delivery_state='verifying'`);
     await notifyIf(db, [{ id: candidate.id }], candidate.id);
+    return true;
   }
 
   async function recordVerificationOutcome(
@@ -356,6 +372,48 @@ export function createDeliveryVerification(
     );
   }
 
+  async function markReadyForReview(candidate: VerificationCandidate, verificationID: string) {
+    await db.execute(query`
+      UPDATE kabiro.ticket SET delivery_state='reviewing', updated_at=now()
+      WHERE id=${candidate.id} AND delivery_state IN ('building','verifying')`);
+    await broadcastGate(
+      candidate.projectID,
+      candidate.id,
+      "ready-for-review",
+      `ready-for-review:${candidate.id}:${verificationID}`,
+      "Checks passed — ready for review.",
+    );
+  }
+
+  async function settleSuccessRun(
+    candidate: VerificationCandidate,
+    sha: string,
+    repo: ForgeRepository,
+    v: VerificationRow,
+    runID: number,
+    pr?: { number: number; baseSha?: string | undefined; headSha: string },
+  ) {
+    if (!(await isActive(v.id, candidate.id))) return;
+    const receipt = candidate.baseSHA
+      ? await observeReceipt(repo, runID, candidate.baseSHA, sha, pr)
+      : null;
+    if (!receipt) return;
+    const summary = bounded(
+      `Forgejo Actions passed ${sha.slice(0, 12)}.${receipt.complete ? "" : " Detailed check observations are incomplete."}`,
+    );
+    const recorded = await recordVerificationOutcome(v, true, summary, null, receipt);
+    if (recorded) {
+      v.state = "succeeded";
+      v.diagnosis = recorded.diagnosis;
+      await markReadyForReview(candidate, v.id);
+    }
+    await stopOne(repo, v);
+    return {
+      deliveryState: recorded ? ("reviewing" as const) : undefined,
+      promptedRepair: false,
+    };
+  }
+
   async function settleCompletedRun(
     candidate: VerificationCandidate,
     sha: string,
@@ -364,36 +422,28 @@ export function createDeliveryVerification(
     run: Awaited<ReturnType<ForgeClient["listActionRuns"]>>[number],
     pr?: { number: number; baseSha?: string | undefined; headSha: string },
   ) {
-    const ok = run.status === "success";
-    const diag = ok
-      ? null
-      : verificationDiagnosisInput.parse(
-          v.diagnosis ?? (await forge.diagnoseVerification(repo, run.id, sha)),
-        );
-    if (diag?.kind === "pending" || !(await isActive(v.id, candidate.id))) return;
-    const receipt =
-      ok && candidate.baseSHA
-        ? await observeReceipt(repo, run.id, candidate.baseSHA, sha, pr)
-        : null;
-    if (ok && !receipt) return;
-    const passSummary = `Forgejo Actions passed ${sha.slice(0, 12)}.${receipt?.complete ? "" : " Detailed check observations are incomplete."}`;
-    const summary = bounded(diag ? diag.summary : passSummary);
-    const recorded = await recordVerificationOutcome(v, ok, summary, diag, receipt);
-    if (ok && recorded) {
-      await db.execute(query`
-        UPDATE kabiro.ticket SET delivery_state='reviewing', updated_at=now()
-        WHERE id=${candidate.id} AND delivery_state IN ('building','verifying')`);
-      await broadcastGate(
-        candidate.projectID,
-        candidate.id,
-        "ready-for-review",
-        `ready-for-review:${candidate.id}:${v.id}`,
-        "Checks passed — ready for review.",
-      );
+    if (run.status === "success") return settleSuccessRun(candidate, sha, repo, v, run.id, pr);
+    const diag = verificationDiagnosisInput.parse(
+      v.diagnosis ?? (await forge.diagnoseVerification(repo, run.id, sha)),
+    );
+    if (diag.kind === "pending" || !(await isActive(v.id, candidate.id))) return;
+    const recorded = await recordVerificationOutcome(v, false, bounded(diag.summary), diag, null);
+    if (recorded) {
+      v.state = "failed";
+      v.diagnosis = recorded.diagnosis;
     }
     await stopOne(repo, v);
-    if (!ok)
-      await maybePromptRepair(candidate, sha, run.url, v, recorded?.diagnosis ?? v.diagnosis);
+    const promptedRepair = await maybePromptRepair(
+      candidate,
+      sha,
+      run.url,
+      v,
+      recorded?.diagnosis ?? v.diagnosis,
+    );
+    return {
+      deliveryState: promptedRepair ? ("building" as const) : undefined,
+      promptedRepair,
+    };
   }
 
   async function ensureActiveRuntime(
@@ -411,7 +461,7 @@ export function createDeliveryVerification(
       Boolean(v.updatedAt) &&
       Date.now() - new Date(v.updatedAt ?? 0).getTime() > 45_000;
     if (heldFailure || staleReady) return stopOne(repo, v);
-    const nextState = status === "running" ? "running" : "runner-starting";
+    const nextState = status === "running" ? ("running" as const) : ("runner-starting" as const);
     await reconcileEphemeralJob({
       hasRuntimeAttempt: Boolean(v.actorName || v.actorState),
       runtimeState: v.actorState,
@@ -433,6 +483,8 @@ export function createDeliveryVerification(
             WHERE id=${v.id} AND state IN ('pending','runner-starting','running')
             RETURNING ticket_id AS "ticketId"`),
         );
+        v.state = "failed";
+        v.diagnosis = diag;
         await stopOne(repo, v);
       },
       hasRunner: Boolean(v.runnerID && v.runnerUUID && v.runnerToken),
@@ -447,7 +499,13 @@ export function createDeliveryVerification(
             SET runner_id=${r.id}::bigint, runner_uuid=${r.uuid}::uuid, runner_token=${r.token}::text, updated_at=now()
             WHERE id=${v.id} AND state IN ('pending','runner-starting','running')
             RETURNING id`);
-          return updated.length === 1;
+          if (updated.length === 1) {
+            v.runnerID = String(r.id);
+            v.runnerUUID = r.uuid;
+            v.runnerToken = r.token;
+            return true;
+          }
+          return false;
         },
         onRegistered: async () => void (await notifyIf(db, [{ id: candidate.id }], candidate.id)),
       },
@@ -461,6 +519,7 @@ export function createDeliveryVerification(
             RETURNING id`),
           candidate.id,
         );
+        v.state = nextState;
       },
     });
   }
@@ -472,17 +531,20 @@ export function createDeliveryVerification(
       repo: ForgeRepository,
       pr: { number: number; baseSha?: string | undefined; headSha: string; merged: boolean },
     ) {
-      if (!candidate.commitSHA || pr.headSha !== candidate.commitSHA || pr.merged) return;
+      if (!candidate.commitSHA || pr.headSha !== candidate.commitSHA || pr.merged) return null;
       const v = await ensureRecord(candidate, candidate.commitSHA, repo, pr.number);
-      if (!v || v.state === "cancelled") return;
-      if (v.state === "succeeded") return stopOne(repo, v);
+      if (!v || v.state === "cancelled") return null;
+      if (v.state === "succeeded") {
+        await stopOne(repo, v);
+        return { row: v, promptedRepair: false };
+      }
       const run = (await forge.listActionRuns(repo, candidate.commitSHA)).find(
         (r) =>
           r.workflowID === WORKFLOW_ID &&
           r.event === "pull_request" &&
           (!v.actionRunID || String(r.id) === v.actionRunID),
       );
-      if (!run || !(await isActive(v.id, candidate.id))) return;
+      if (!run || !(await isActive(v.id, candidate.id))) return { row: v, promptedRepair: false };
       if (!v.actionRunID) {
         await notifyIf(
           db,
@@ -493,9 +555,12 @@ export function createDeliveryVerification(
         );
         v.actionRunID = String(run.id);
       }
-      if (TERMINAL_STATUSES.has(run.status))
-        await settleCompletedRun(candidate, candidate.commitSHA, repo, v, run, pr);
-      else await ensureActiveRuntime(candidate, repo, v, run.status);
+      if (TERMINAL_STATUSES.has(run.status)) {
+        const settled = await settleCompletedRun(candidate, candidate.commitSHA, repo, v, run, pr);
+        return { row: v, ...settled };
+      }
+      await ensureActiveRuntime(candidate, repo, v, run.status);
+      return { row: v, promptedRepair: false };
     },
     async cancel(ticketID: string, repo: ForgeRepository, keepCommitSHA: string | null = null) {
       const rows = await db.execute<{

@@ -10,12 +10,7 @@ import { activeRuns } from "../../agents/active-runs";
 import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
-import {
-  NO_CHANGES_TO_COMMIT,
-  prepareAndPushChangeCommit,
-  type RuntimeHub,
-  readWorkspaceGitStatus,
-} from "../runtime/api";
+import { NO_CHANGES_TO_COMMIT, prepareAndPushChangeCommit, type RuntimeHub } from "../runtime/api";
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 export const workspaceSubmissionInput = z.strictObject({
@@ -63,13 +58,8 @@ export function createWorkspaceSubmission(
     }
   };
 
-  async function loadAuthorizedScopeIn(
-    tx: DbExecutor,
-    userID: string,
-    workspaceID: string,
-    write: boolean,
-  ) {
-    await (write ? workspaceWriteAuthorityIn : workspaceAuthorityIn)(tx, workspaceID, userID);
+  async function loadAuthorizedScopeIn(tx: DbExecutor, userID: string, workspaceID: string) {
+    await workspaceWriteAuthorityIn(tx, workspaceID, userID);
     const [row] = await tx
       .select({
         workspaceID: workspace.id,
@@ -100,7 +90,7 @@ export function createWorkspaceSubmission(
         "conflict",
         "Start the selected Ticket Workspace before submitting saved source",
       );
-    if (write && (row.deliveryState === "delivered" || Boolean(activeRuns.byTicket(row.ticketID))))
+    if (row.deliveryState === "delivered" || activeRuns.byTicket(row.ticketID))
       throw new CommandError("conflict", "Shared submission authority changed");
     return {
       ...row,
@@ -111,26 +101,6 @@ export function createWorkspaceSubmission(
   }
 
   return {
-    async inspect(userID: string, workspaceID: string) {
-      const saved = await database.db.transaction((tx) =>
-        loadAuthorizedScopeIn(tx, userID, z.uuid().parse(workspaceID), false),
-      );
-      const local = await readWorkspaceGitStatus(hub, saved.attemptID, saved.branch);
-      if (local.branch !== saved.branch)
-        throw new CommandError("conflict", "Checkout branch differs from the Ticket branch");
-      const remote = await forge.getBranch(
-        forgeRepositoryFromURL(saved.repositoryURL),
-        saved.branch,
-      );
-      if (!remote) throw new CommandError("unavailable", "Ticket branch could not be observed");
-      return {
-        workspaceID,
-        changeID: saved.changeID,
-        head: local.head,
-        remoteHead: remote.headSha,
-        files: local.files,
-      };
-    },
     async submit(userID: string, raw: z.infer<typeof workspaceSubmissionInput>) {
       if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
       const pushCandidate = async (
@@ -201,7 +171,7 @@ export function createWorkspaceSubmission(
             return existing;
           }
           const saved = await database.db.transaction((tx) =>
-            loadAuthorizedScopeIn(tx, userID, input.workspaceID, true),
+            loadAuthorizedScopeIn(tx, userID, input.workspaceID),
           );
           const commitSHA = await pushCandidate(saved, input);
           await database.db.transaction(async (tx) => {
@@ -236,12 +206,6 @@ export function createWorkspaceSubmission(
       } finally {
         pending.delete(task);
       }
-    },
-    async observe(userID: string, id: string) {
-      const record = completedSubmissions.get(z.uuid().parse(id));
-      if (!record) throw new CommandError("not-found", "Workspace submission not found");
-      await workspaceAuthorityIn(database.db, record.workspaceID, userID);
-      return record;
     },
     onCommitted(listener: (changeID: string) => void) {
       committedListeners.add(listener);

@@ -2,12 +2,7 @@ import { markSafeError } from "@solidjs/web";
 import { APIRequestError } from "../../shared/api-client";
 import { CommandError, plainErrorMessage } from "../../shared/command-error";
 import { logFailure } from "../server/failure-log";
-import {
-  classifyCommandFailure,
-  json,
-  MAINTENANCE_MESSAGE,
-  requireKabiroOrigin,
-} from "../server/http";
+import { classifyCommandFailure, json, requireKabiroOrigin } from "../server/http";
 import type { KabiroFunctionContext, KabiroServices } from "./context";
 
 export function toSafeServerError(cause: unknown): APIRequestError {
@@ -38,7 +33,6 @@ type KabiroSession = {
 export type KabiroContextBuilderDependencies = {
   session(request: Request): Promise<KabiroSession>;
   services: KabiroServices;
-  maintenance(): Promise<boolean>;
 };
 
 const NO_STORE = { "cache-control": "no-store" } as const;
@@ -71,8 +65,6 @@ export function createKabiroContextBuilder(dependencies: KabiroContextBuilderDep
       toSafeError: toSafeServerError,
       async beforeWrite() {
         requireAuth();
-        if (await dependencies.maintenance())
-          throw new CommandError("unavailable", MAINTENANCE_MESSAGE);
       },
     };
   };

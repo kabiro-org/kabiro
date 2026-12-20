@@ -4,10 +4,10 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Textarea } from "../../app/ui/input";
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { readLocalDraft, removeLocalDraft, scopedSignal, writeLocalDraft } from "../local-draft";
+import type { TechnicalDesignRevision } from "./contracts";
 import { formatTechnicalDesignHTML } from "./technical-design-html";
 import {
   technicalDesignStale,

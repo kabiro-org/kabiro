@@ -18,10 +18,6 @@ import { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
 import { createConversationService } from "../../agents/orchestrator/service";
 import { createBootstrapService, createInitialPlanningReader } from "../../app/bootstrap/service";
-import { createChangeController } from "../../coding/change/controller";
-import { createTicketDocumentController } from "../../coding/change/document";
-import { createTicketService } from "../../coding/change/service";
-import { createTicketTrashController } from "../../coding/change/trash";
 import { createDeliveryController } from "../../coding/delivery/controller";
 import { createChangeIntegration } from "../../coding/delivery/integration";
 import { createRuntimeService } from "../../coding/runtime/api";
@@ -40,6 +36,8 @@ import { createKnowledgeController } from "../../planning/knowledge/controller";
 import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
 import { createProjectIn } from "../../planning/projects/creation";
+import { createTicketService } from "../../planning/tickets/service";
+import { createTicketTrashController } from "../../planning/tickets/trash";
 import { CommandError } from "../../shared/command-error";
 import {
   createKabiroContextBuilder,
@@ -55,7 +53,6 @@ import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
 import { kabiroBuildDirectory } from "./build-directory";
 import { reportFailure } from "./failure-log";
-import { isInstallationInMaintenance } from "./http";
 import { createPageHint, createStaticAssets } from "./static-assets";
 import type { PlatformSubsystem, RuntimeSubsystem, WiringBase } from "./wiring-runtime";
 
@@ -115,26 +112,22 @@ export async function wireProductAndServices({
     },
     turnMcpBinding,
   );
-  const changeController = createChangeController(
-    database,
-    runtimeController,
-    (id) => agentController.dispatchPending({ changeID: id }).then(() => {}),
-    (id) => protectChange(id, [owner], "Forge protection is not configured"),
-    forgeClient,
-  );
-  await Promise.all([
-    changeController.recover(),
-    buildBrowserController.recover(),
-    agentController.recover(),
-  ]);
-
   const deliveryController = createDeliveryController(
     database,
     runtimeController,
     agentController,
     (id) => protectChange(id, [], "Forge branch retirement is not configured"),
     { client: forgeClient, owner },
-    createChangeIntegration(database, runtimeHub, agentController, runtimeController),
+    {
+      integration: createChangeIntegration(
+        database,
+        runtimeHub,
+        agentController,
+        runtimeController,
+      ),
+      onReady: (id) => agentController.dispatchPending({ changeID: id }).then(() => {}),
+      protectNewBranch: (id) => protectChange(id, [owner], "Forge protection is not configured"),
+    },
   );
   const reconcileDelivery = (id: string) => void deliveryController.reconcile(id).catch(() => {});
   agentController.onCandidateCommitted(reconcileDelivery);
@@ -149,6 +142,11 @@ export async function wireProductAndServices({
       ]);
     },
   });
+  await Promise.all([
+    deliveryController.recover(),
+    buildBrowserController.recover(),
+    agentController.recover(),
+  ]);
 
   const ticketTrash = createTicketTrashController(
     database,
@@ -325,12 +323,10 @@ export async function wireProductAndServices({
 
   const ticketService = createTicketService({
     database,
-    documents: createTicketDocumentController(database, (tx, input) =>
-      projectAgentController.admitTechnicalIn(tx, input),
-    ),
     trash: ticketTrash,
-    changes: changeController,
+    delivery: deliveryController,
     agent: agentController,
+    continuePlanning: (tx, input) => projectAgentController.admitTechnicalIn(tx, input),
     planning: projectAgentController,
   });
   const planningService = createPlanningService(database);
@@ -356,11 +352,10 @@ export async function wireProductAndServices({
       delivery: deliveryController,
       runtime: createRuntimeService({
         database,
-        changes: changeController,
+        delivery: deliveryController,
         runtime: runtimeController,
         previews: runtime.projectAppPreviews,
         closeBrowser: (id) => buildBrowserController.closeChange(id),
-        cancelDelivery: (id) => deliveryController.cancel(id),
         revokeAttempt: (id) => runtimeAccess.revokeAttempt(id),
         suspendAttempt: (id) => runtimeHub.suspend(id),
       }),
@@ -408,13 +403,11 @@ export async function wireProductAndServices({
       workspaces: { sources: workspaceSources, personalCoding: runtime.personalCoding },
       knowledge: knowledgeController,
     },
-    maintenance: () => isInstallationInMaintenance(database, config.helmRelease),
   };
   const buildKabiroContext = createKabiroContextBuilder(contextDeps);
   const clientDir = resolve(buildDir, "client");
 
   return {
-    changeController,
     agentController,
     deliveryController,
     knowledgeController,

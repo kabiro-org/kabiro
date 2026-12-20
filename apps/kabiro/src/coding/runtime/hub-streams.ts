@@ -1,5 +1,4 @@
 import type { ServerWebSocket } from "bun";
-import { decodeStrictBase64 } from "#runtime-kubernetes/frame-transport";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import {
   type BinaryConnectorFrame,
@@ -571,25 +570,6 @@ export class RuntimeStreamManager {
 
   #handleWsMessage(id: string, e: WsTunnel, msg: ConnectorMessage) {
     if (msg.type === "websocket-ready") return e.onReady(msg.protocol);
-    if (msg.type === "websocket-message") {
-      if (e.kind === "socket") {
-        if (msg.data) e.onMessage(msg.messageType, Buffer.from(msg.data, "base64"));
-        return;
-      }
-      try {
-        e.onMessage(
-          msg.messageType,
-          decodeStrictBase64(
-            msg.data,
-            MAX_BROWSER_SOCKET_FRAME_BYTES,
-            "Browser App WebSocket output exceeds its bound",
-          ),
-        );
-      } catch {
-        this.#closeWs(id, "Browser App WebSocket output was not confirmed");
-      }
-      return;
-    }
     const isApp = e.kind === "app";
     if (msg.type === "stream-close") this.#closeWs(id, isApp ? undefined : msg.error, 1000, isApp);
     else if (msg.type === "stream-error")

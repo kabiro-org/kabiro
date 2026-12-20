@@ -37,15 +37,19 @@ export type WorkspaceFetcher = (input: RequestInfo | URL, init?: RequestInit) =>
 export class WorkspaceReadCache {
   readonly #entries = new Map<
     string,
-    { workspaceID: string; expiresAt: number; promise: Promise<unknown> }
+    { workspaceID: string; expiresAt: number; promise?: Promise<unknown>; value?: unknown }
   >();
+
+  #prune(now: number) {
+    for (const [k, e] of this.#entries) if (e.expiresAt <= now) this.#entries.delete(k);
+  }
 
   get<T>(workspaceID: string, key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
     const now = Date.now();
-    for (const [k, e] of this.#entries) if (e.expiresAt <= now) this.#entries.delete(k);
+    this.#prune(now);
     const full = `${workspaceID}:${key}`;
     const hit = this.#entries.get(full);
-    if (hit && hit.expiresAt > now) return hit.promise as Promise<T>;
+    if (hit?.promise && hit.expiresAt > now) return hit.promise as Promise<T>;
     const promise = load();
     const entry = { workspaceID, expiresAt: now + ttlMs, promise };
     this.#entries.set(full, entry);
@@ -53,6 +57,25 @@ export class WorkspaceReadCache {
       if (this.#entries.get(full) === entry) this.#entries.delete(full);
     });
     return promise;
+  }
+
+  set<T>(workspaceID: string, key: string, value: T, ttlMs: number): void {
+    const now = Date.now();
+    if (this.#entries.size >= 2048) {
+      this.#prune(now);
+      if (this.#entries.size >= 2048) {
+        const oldest = this.#entries.keys().next().value;
+        if (oldest !== undefined) this.#entries.delete(oldest);
+      }
+    }
+    this.#entries.set(`${workspaceID}:${key}`, { workspaceID, expiresAt: now + ttlMs, value });
+  }
+
+  take<T>(workspaceID: string, key: string): T | undefined {
+    const full = `${workspaceID}:${key}`;
+    const hit = this.#entries.get(full);
+    this.#entries.delete(full);
+    return hit && hit.expiresAt > Date.now() ? (hit.value as T) : undefined;
   }
 
   async mutate<T>(workspaceID: string, run: () => Promise<T>): Promise<T> {
@@ -155,46 +178,14 @@ export class SourceResponseError extends Error {
 }
 
 const COALESCED_READS = new Set<SourceOperation>(["stat", "list"]);
-const [MAX_RAW_CACHE_ENTRIES, MAX_RAW_CACHE_BYTES] = [128, 16 << 20];
 
 export class KabiroSourceClient implements SourceTransport {
   readonly cache = new WorkspaceReadCache();
-  readonly #rawFiles = new Map<string, { content: Uint8Array; version: string }>();
-  #rawBytes = 0;
 
   constructor(
     private readonly base: URL,
     private readonly fetcher: WorkspaceFetcher = globalThis.fetch.bind(globalThis),
   ) {}
-
-  #deleteRaw(key: string) {
-    const prev = this.#rawFiles.get(key);
-    if (!prev) return;
-    this.#rawBytes -= prev.content.byteLength;
-    this.#rawFiles.delete(key);
-  }
-
-  #putRaw(workspaceID: string, path: string, content: Uint8Array, version: string) {
-    const key = `${workspaceID}:${path}`;
-    this.#deleteRaw(key);
-    if (content.byteLength > MAX_RAW_CACHE_BYTES / 4) return;
-    while (
-      this.#rawFiles.size >= MAX_RAW_CACHE_ENTRIES ||
-      this.#rawBytes + content.byteLength > MAX_RAW_CACHE_BYTES
-    ) {
-      const oldest = this.#rawFiles.keys().next().value;
-      if (!oldest) break;
-      this.#deleteRaw(oldest);
-    }
-    this.#rawFiles.set(key, { content: content.slice(), version });
-    this.#rawBytes += content.byteLength;
-  }
-
-  #invalidateRaw(workspaceID: string, path?: string) {
-    if (path !== undefined) return this.#deleteRaw(`${workspaceID}:${path}`);
-    const prefix = `${workspaceID}:`;
-    for (const k of this.#rawFiles.keys()) if (k.startsWith(prefix)) this.#deleteRaw(k);
-  }
 
   #url(workspaceID: string, op: string): URL {
     if (!WORKSPACE_ID_RE.test(workspaceID)) throw new Error("Invalid Workspace identity");
@@ -234,12 +225,7 @@ export class KabiroSourceClient implements SourceTransport {
       return signal
         ? run()
         : this.cache.get(workspaceID, `source:${op}:${JSON.stringify(body)}`, 350, run);
-    return op === "files" || op === "search"
-      ? run()
-      : this.cache.mutate(workspaceID, async () => {
-          this.#invalidateRaw(workspaceID);
-          return run();
-        });
+    return op === "files" || op === "search" ? run() : this.cache.mutate(workspaceID, run);
   }
 
   async readRaw(
@@ -248,31 +234,20 @@ export class KabiroSourceClient implements SourceTransport {
     signal?: AbortSignal,
   ): Promise<{ content: Uint8Array; version: string }> {
     const run = async () => {
-      const cached = this.#rawFiles.get(`${workspaceID}:${path}`);
-      const headers: Record<string, string> = {
-        "x-kabiro-source-raw": "1",
-        "x-kabiro-source-path": encodeURIComponent(path),
-      };
-      if (cached) headers["if-none-match"] = `"${cached.version}"`;
       const res = await this.fetcher(this.#url(workspaceID, "read"), {
         method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         ...(signal && { signal }),
-        headers,
+        headers: {
+          "x-kabiro-source-raw": "1",
+          "x-kabiro-source-path": encodeURIComponent(path),
+        },
       });
-      if (res.status === 304 && cached) {
-        const key = `${workspaceID}:${path}`;
-        this.#rawFiles.delete(key);
-        this.#rawFiles.set(key, cached);
-        return { content: cached.content.slice(), version: cached.version };
-      }
       if (!res.ok) throw new SourceResponseError(res.status, await readErrorMessage(res));
       const version = res.headers.get("x-kabiro-source-version") ?? "";
       if (!version) throw new SourceResponseError(502, "Source version header is missing");
-      const content = new Uint8Array(await res.arrayBuffer());
-      this.#putRaw(workspaceID, path, content, version);
-      return { content, version };
+      return { content: new Uint8Array(await res.arrayBuffer()), version };
     };
     const file = signal
       ? await run()
@@ -288,7 +263,6 @@ export class KabiroSourceClient implements SourceTransport {
     signal?: AbortSignal,
   ): Promise<{ version: string }> {
     return this.cache.mutate(workspaceID, async () => {
-      this.#invalidateRaw(workspaceID, path);
       const body =
         content.buffer instanceof ArrayBuffer &&
         content.byteOffset === 0 &&
@@ -309,9 +283,7 @@ export class KabiroSourceClient implements SourceTransport {
         body,
       });
       if (!res.ok) throw new SourceResponseError(res.status, await readErrorMessage(res));
-      const saved = (await res.json()) as { version: string };
-      if (saved.version) this.#putRaw(workspaceID, path, content, saved.version);
-      return saved;
+      return (await res.json()) as { version: string };
     });
   }
 
@@ -346,7 +318,6 @@ export class KabiroSourceClient implements SourceTransport {
         try {
           const next = JSON.parse(event.data) as SourceChange;
           if (!next?.kind || typeof next.path !== "string") throw new Error("Invalid source event");
-          this.#invalidateRaw(workspaceID, next.kind === "resync" ? undefined : next.path);
           this.cache.invalidate(
             workspaceID,
             next.kind === "updated" ? ["source:files"] : undefined,

@@ -28,11 +28,7 @@ type Scenario = VisualReview["scenarios"][number];
 const EDITABLE_DELIVERY_STATES = new Set(["building", "verifying", "reviewing", "ready"]);
 const dispatchPayloadInput = z.object({ commandId: z.uuid() });
 
-async function feedbackIn(
-  db: DbExecutor,
-  ticketID: string,
-  dispatchedVersions?: ReadonlyMap<string, number>,
-): Promise<ReviewFeedback[]> {
+async function feedbackIn(db: DbExecutor, ticketID: string): Promise<ReviewFeedback[]> {
   const rows = await db
     .select({
       id: reviewFeedback.id,
@@ -50,27 +46,20 @@ async function feedbackIn(
     .innerJoin(authUser, eq(authUser.id, reviewFeedback.authorId))
     .where(eq(reviewFeedback.ticketId, ticketID))
     .orderBy(reviewFeedback.createdAt, reviewFeedback.id);
-  const activeRun = activeRuns.byChange(ticketID);
   const activeBatch = new Map(
-    (activeRun?.feedbackBatch ?? []).map((entry) => [entry.id, entry.version]),
+    (activeRuns.byChange(ticketID)?.feedbackBatch ?? []).map((e) => [e.id, e.version]),
   );
-  return rows.map((row) => {
-    let correctionState: ReviewFeedback["correctionState"] = null;
-    if (row.kind === "thread" && row.state === "open") {
-      const runningVersion = activeBatch.get(row.id);
-      const sentVersion = dispatchedVersions?.get(row.id);
-      if (runningVersion !== undefined && runningVersion >= row.version)
-        correctionState = "running";
-      else if (sentVersion !== undefined && sentVersion >= row.version) correctionState = "sent";
-      else correctionState = "pending";
-    }
-    return {
-      ...row,
-      annotation: (row.annotation ?? null) as ReviewFeedback["annotation"],
-      messages: Array.isArray(row.messages) ? row.messages : [],
-      correctionState,
-    };
-  });
+  return rows.map((row) => ({
+    ...row,
+    annotation: (row.annotation ?? null) as ReviewFeedback["annotation"],
+    messages: Array.isArray(row.messages) ? row.messages : [],
+    correctionState:
+      row.kind === "thread" && row.state === "open"
+        ? (activeBatch.get(row.id) ?? -1) >= row.version
+          ? "running"
+          : "pending"
+        : null,
+  }));
 }
 
 export async function reviewChangeIn(
@@ -261,13 +250,12 @@ async function resolveFeedbackAnnotation(
     : [];
   if (annotation.mediaId && !media)
     throw new CommandError("conflict", "Annotation needs its saved original frame");
-  if (media?.context?.["source"] && media.context["source"] !== annotation.source)
-    throw new CommandError("conflict", "Annotation changed its original frame source");
   if (annotation.source === "recording") {
-    if (media?.context?.["source"] !== "recording")
+    if (
+      media?.context?.["source"] !== "recording" ||
+      media.context["timestampMs"] !== annotation.timestampMs
+    )
       throw new CommandError("conflict", "Video annotations need their original recording frame");
-    if (media.context["timestampMs"] !== annotation.timestampMs)
-      throw new CommandError("conflict", "Annotation changed its original frame timestamp");
     return {
       commitSHA: media.commitSHA,
       annotation: {
@@ -278,7 +266,10 @@ async function resolveFeedbackAnnotation(
     };
   }
   const workspaceID = annotation.attemptId ?? media?.workspaceID;
-  if (!workspaceID || (media && media.workspaceID !== workspaceID))
+  if (
+    !workspaceID ||
+    (media && (media.workspaceID !== workspaceID || media.context?.["source"] !== "preview"))
+  )
     throw new CommandError("conflict", "Preview context changed its Runtime Attempt");
   const [ws] = await db
     .select({ commitSHA: workspace.revision })
@@ -298,66 +289,50 @@ async function resolveFeedbackAnnotation(
 
 function projectVisualReviewScenarios(
   raw: Array<Record<string, unknown>> | undefined,
-  recording:
-    | { durationMs: number | null; browserSessionId: string | null; createdAt: Date | string }
-    | undefined,
+  recording: { durationMs: number | null; browserSessionId: string | null } | undefined,
   hasReview: boolean,
 ): VisualReview["scenarios"] {
   if (!recording && !hasReview) return [];
   const ordered = Array.isArray(raw)
     ? [...raw].sort((l, r) => {
         const [lt, rt] = [String(l["startedAt"] ?? ""), String(r["startedAt"] ?? "")];
-        const [lm, rm] = [Date.parse(lt), Date.parse(rt)];
-        if (!Number.isNaN(lm) && !Number.isNaN(rm) && lm !== rm) return lm - rm;
-        if (lt !== rt) return lt < rt ? -1 : 1;
-        const [li, ri] = [String(l["id"] ?? ""), String(r["id"] ?? "")];
-        return li < ri ? -1 : li > ri ? 1 : 0;
+        return lt !== rt
+          ? lt < rt
+            ? -1
+            : 1
+          : String(l["id"] ?? "").localeCompare(String(r["id"] ?? ""));
       })
     : [];
-  const base = (item: Record<string, unknown>) => ({
-    id: String(item["id"] ?? ""),
-    title: String(item["title"] ?? ""),
-    category: item["category"] as Scenario["category"],
-    observationKind: (item["observationKind"] ?? null) as Scenario["observationKind"],
-    expected: String(item["expected"] ?? ""),
-    observed: typeof item["observed"] === "string" ? item["observed"] : null,
-    status: (item["status"] ?? null) as Scenario["status"],
-  });
-  if (!recording) return ordered.map((item) => ({ ...base(item), startedMs: 0, endedMs: null }));
-  const durationMs = recording.durationMs ?? 0;
-  const recSession = recording.browserSessionId ?? null;
-  const recStart =
-    recording.createdAt instanceof Date
-      ? recording.createdAt.getTime()
-      : Date.parse(recording.createdAt);
-  const clamp = (ms: number) => Math.min(durationMs, Math.max(0, Math.round(ms)));
-  const starts = ordered.map((item): number | null => {
-    if (item["observationKind"] === "source") return null;
-    const mediaMs =
-      typeof item["mediaStartedMs"] === "number" && Number.isFinite(item["mediaStartedMs"])
-        ? item["mediaStartedMs"]
-        : null;
-    const mediaSession = typeof item["mediaSessionId"] === "string" ? item["mediaSessionId"] : null;
-    if (mediaMs !== null) return mediaSession === recSession ? clamp(mediaMs) : null;
-    if (typeof item["startMs"] === "number" && Number.isFinite(item["startMs"]))
-      return clamp(item["startMs"]);
-    if (mediaSession === null && !Number.isNaN(recStart) && typeof item["startedAt"] === "string") {
-      const ms = Date.parse(item["startedAt"]);
-      if (!Number.isNaN(ms) && ms >= recStart - 1_000 && ms <= recStart + durationMs + 5_000)
-        return clamp(ms - recStart);
-    }
-    return null;
-  });
+  const durationMs = recording?.durationMs ?? 0;
+  const recSession = recording?.browserSessionId ?? null;
+  const starts = recording
+    ? ordered.map((item) => {
+        const ms = item["mediaStartedMs"];
+        return item["observationKind"] !== "source" &&
+          typeof ms === "number" &&
+          Number.isFinite(ms) &&
+          (typeof item["mediaSessionId"] === "string" ? item["mediaSessionId"] : null) ===
+            recSession
+          ? Math.min(durationMs, Math.max(0, Math.round(ms)))
+          : null;
+      })
+    : [];
   return ordered.map((item, idx) => {
-    const started = starts[idx] ?? null;
-    if (started === null)
-      return { ...base(item), startedMs: 0, endedMs: null, hasRecordingPosition: false };
-    const nextStart = starts.slice(idx + 1).find((v) => v !== null) ?? null;
+    const started = recording ? (starts[idx] ?? null) : null;
+    const nextStart =
+      started !== null ? (starts.slice(idx + 1).find((v) => v !== null) ?? null) : null;
     return {
-      ...base(item),
-      startedMs: started,
-      endedMs: Math.min(durationMs, Math.max(started, nextStart ?? durationMs)),
-      hasRecordingPosition: true,
+      id: String(item["id"] ?? ""),
+      title: String(item["title"] ?? ""),
+      category: item["category"] as Scenario["category"],
+      observationKind: (item["observationKind"] ?? null) as Scenario["observationKind"],
+      expected: String(item["expected"] ?? ""),
+      observed: typeof item["observed"] === "string" ? item["observed"] : null,
+      status: (item["status"] ?? null) as Scenario["status"],
+      startedMs: started ?? 0,
+      endedMs:
+        started !== null ? Math.min(durationMs, Math.max(started, nextStart ?? durationMs)) : null,
+      ...(recording ? { hasRecordingPosition: started !== null } : {}),
     };
   });
 }
@@ -366,16 +341,6 @@ export function createVisualReviewController(
   database: Database,
   mediaBytes?: (id: string) => Promise<Uint8Array>,
 ) {
-  const dispatchedVersions = new Map<string, Map<string, number>>();
-  const recordDispatched = (ticketID: string, batch: Array<{ id: string; version: number }>) => {
-    let map = dispatchedVersions.get(ticketID);
-    if (!map) {
-      map = new Map();
-      dispatchedVersions.set(ticketID, map);
-    }
-    for (const item of batch) map.set(item.id, Math.max(map.get(item.id) ?? 0, item.version));
-  };
-
   return {
     async tools(turnID: string) {
       const run = activeRuns.get(turnID);
@@ -392,7 +357,7 @@ export function createVisualReviewController(
       const db = database.db;
       const currentChange = await reviewChangeIn(db, ticketID, userID, false);
       const [feedback, [recording], [review]] = await Promise.all([
-        feedbackIn(db, ticketID, dispatchedVersions.get(ticketID)),
+        feedbackIn(db, ticketID),
         db
           .select({
             id: reviewMedia.id,
@@ -402,7 +367,6 @@ export function createVisualReviewController(
             reason: reviewMedia.reason,
             reviewId: reviewMedia.reviewId,
             browserSessionId: reviewMedia.browserSessionId,
-            createdAt: reviewMedia.createdAt,
             sourceContext: reviewMedia.sourceContext,
           })
           .from(reviewMedia)
@@ -420,7 +384,6 @@ export function createVisualReviewController(
           .orderBy(desc(verification.createdAt))
           .limit(1),
       ]);
-      const busy = activeRuns.hasActiveChange(ticketID);
       const scenarioReviewId = recording ? recording.reviewId : (review?.id ?? null);
       const scenarioSource =
         scenarioReviewId && scenarioReviewId === review?.id
@@ -434,20 +397,17 @@ export function createVisualReviewController(
               )[0]
             : undefined;
       const parsedCues =
-        recording?.state === "complete" &&
-        recording.sourceContext &&
-        typeof recording.sourceContext === "object" &&
-        "cues" in recording.sourceContext
+        recording?.state === "complete"
           ? reviewCueSchema
               .array()
               .max(256)
-              .safeParse((recording.sourceContext as { cues?: unknown }).cues)
+              .safeParse((recording.sourceContext as { cues?: unknown } | null)?.cues)
           : undefined;
       return {
         feedback,
         readOnly: !currentChange.editable,
         currentCommitSha: currentChange.commitSHA,
-        canSendCorrections: !busy && currentChange.editable,
+        canSendCorrections: !activeRuns.hasActiveChange(ticketID) && currentChange.editable,
         recordingCurrent: Boolean(recording && recording.reviewId === review?.id),
         recording: recording
           ? {
@@ -555,9 +515,7 @@ export function createVisualReviewController(
       const input = dispatchPayloadInput.parse(raw);
       return database.db.transaction(async (tx) => {
         await reviewChangeIn(tx, ticketID, userID, true);
-        const pending = pendingReviewThreads(
-          await feedbackIn(tx, ticketID, dispatchedVersions.get(ticketID)),
-        );
+        const pending = pendingReviewThreads(await feedbackIn(tx, ticketID));
         if (!pending.length)
           throw new CommandError("conflict", "No open Threads are pending revision.");
         const batch = pending.map((i) => ({ id: i.id, version: i.version }));
@@ -576,7 +534,6 @@ export function createVisualReviewController(
         const turnId = await admit(tx, text, input.commandId);
         const run = activeRuns.get(turnId);
         if (run) run.feedbackBatch = batch;
-        recordDispatched(ticketID, batch);
         return { turnId };
       });
     },

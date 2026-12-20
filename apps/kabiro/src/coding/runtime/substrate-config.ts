@@ -14,7 +14,7 @@ import {
   substrateConnection,
 } from "#runtime-kubernetes/substrate-control";
 import { substrateDigestImageSchema } from "#runtime-kubernetes/substrate-project-template";
-import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
+import { withRuntimeSingleflight } from "../../shared/singleflight";
 
 const inFlightOperations = new Set<Promise<unknown>>();
 export function trackNativeOperation<T>(operation: Promise<T>) {

@@ -1,8 +1,8 @@
 import { Outlet, useRouter } from "@tanstack/solid-router";
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
-import { readPersonalTicketDraft, type Ticket } from "../../coding/change/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
+import { readPersonalTicketDraft, type Ticket } from "../../planning/tickets/contracts";
 import type { WorkspaceView } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";

@@ -60,22 +60,12 @@ test("Ticket, Epic, Dependency, and Attention domain rules", () => {
   for (const b of [{ prerequisiteId: id }, { expectedVersion: 0 }, { delivered: true }])
     expect(() => T.ticketDependencyInput.parse({ ...dIn, ...b })).toThrow();
 
-  const deliv = {
-    ticketState: "done",
-    changeState: "delivered",
-    verificationState: "succeeded",
-    mergeState: "succeeded",
-    promotionState: "succeeded",
-  };
   expect([
-    T.prerequisiteIsDelivered(deliv),
+    T.prerequisiteIsDelivered({ ticketState: "done", deliveryState: "delivered" }),
     T.prerequisiteIsDelivered({ ticketState: "done" }),
-  ]).toEqual([true, false]);
-  for (const k of Object.keys(deliv))
-    expect([
-      T.prerequisiteIsDelivered({ ...deliv, [k]: "cancelled" }),
-      T.prerequisiteIsDelivered({ ...deliv, [k]: undefined }),
-    ]).toEqual([false, false]);
+    T.prerequisiteIsDelivered({ ticketState: "done", deliveryState: "delivering" }),
+    T.prerequisiteIsDelivered({ ticketState: "in-progress", deliveryState: "delivered" }),
+  ]).toEqual([true, false, false, false]);
 
   const deps = [
     { ticketId: "a", prerequisiteId: "b" },

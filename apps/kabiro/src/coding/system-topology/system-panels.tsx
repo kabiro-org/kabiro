@@ -10,29 +10,12 @@ import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import {
   type CardConnectionChip,
-  detectInfraBrand,
   formatMs,
   groupDeliveryArtifacts,
   HEALTH_META,
   KIND_META,
   STAGING_META,
 } from "./system-view";
-
-const BRAND_PATHS: Record<"postgres" | "redis", readonly string[]> = {
-  postgres: [
-    "#336791|M115.731 77.44c-13.925 2.873-14.882-1.842-14.882-1.842 14.703-21.816 20.849-49.51 15.545-56.287C101.924.823 76.875 9.566 76.457 9.793l-.135.024c-2.751-.571-5.83-.911-9.291-.967-6.301-.103-11.08 1.652-14.707 4.402 0 0-44.684-18.408-42.606 23.151.442 8.842 12.672 66.899 27.26 49.363 5.332-6.412 10.483-11.834 10.483-11.834 2.559 1.699 5.622 2.567 8.833 2.255l.25-.212c-.078.796-.042 1.575.1 2.497-3.758 4.199-2.654 4.936-10.167 6.482-7.602 1.566-3.136 4.355-.22 5.084 3.534.884 11.712 2.136 17.237-5.598l-.221.882c1.473 1.18 2.507 7.672 2.334 13.557-.174 5.885-.29 9.926.871 13.082 1.16 3.156 2.316 10.256 12.192 8.14 8.252-1.768 12.528-6.351 13.124-13.995.422-5.435 1.377-4.631 1.438-9.49l.767-2.3c.884-7.367.14-9.743 5.225-8.638l1.235.108c3.742.17 8.639-.602 11.514-1.938 6.19-2.871 9.861-7.667 3.758-6.408z",
-    "#FFFFFF|M75.957 122.307c-8.232 0-10.84-6.519-11.907-9.185-1.562-3.907-1.899-19.069-1.551-31.503a1.59 1.59 0 0 1 1.64-1.55 1.594 1.594 0 0 1 1.55 1.639c-.401 14.341.168 27.337 1.324 30.229 1.804 4.509 4.54 8.453 12.275 6.796 7.343-1.575 10.093-4.359 11.318-11.46.94-5.449 2.799-20.951 3.028-24.01a1.593 1.593 0 0 1 1.71-1.472 1.597 1.597 0 0 1 1.472 1.71c-.239 3.185-2.089 18.657-3.065 24.315-1.446 8.387-5.185 12.191-13.794 14.037-1.463.313-2.792.453-4 .454zM52.094 41.583c-.08.564 1.033 2.07 2.485 2.271 1.449.203 2.689-.975 2.768-1.539.079-.564-1.033-1.186-2.485-1.388-1.451-.202-2.691.092-2.768.656zm44.134-1.151c.079.564-1.033 2.07-2.484 2.272-1.45.202-2.691-.975-2.771-1.539-.076-.564 1.036-1.187 2.486-1.388 1.45-.203 2.689.092 2.769.655z",
-  ],
-  redis: [
-    "#A41E11|M121.8 93.1c-6.7 3.5-41.4 17.7-48.8 21.6-7.4 3.9-11.5 3.8-17.3 1S13 98.1 6.3 94.9c-3.3-1.6-5-2.9-5-4.2V78s48-10.5 55.8-13.2c7.8-2.8 10.4-2.9 17-.5s46.1 9.5 52.6 11.9v12.5c0 1.3-1.5 2.7-4.9 4.4z",
-    "#D82C20|M121.8 80.5C115.1 84 80.4 98.2 73 102.1c-7.4 3.9-11.5 3.8-17.3 1-5.8-2.8-42.7-17.7-49.4-20.9C-.3 79-.5 76.8 6 74.3c6.5-2.6 43.2-17 51-19.7 7.8-2.8 10.4-2.9 17-.5s41.1 16.1 47.6 18.5c6.7 2.4 6.9 4.4.2 7.9z",
-    "#A41E11|M121.8 72.5C115.1 76 80.4 90.2 73 94.1c-7.4 3.8-11.5 3.8-17.3 1C49.9 92.3 13 77.4 6.3 74.2c-3.3-1.6-5-2.9-5-4.2V57.3s48-10.5 55.8-13.2c7.8-2.8 10.4-2.9 17-.5s46.1 9.5 52.6 11.9V68c0 1.3-1.5 2.7-4.9 4.5z",
-    "#D82C20|M121.8 59.8c-6.7 3.5-41.4 17.7-48.8 21.6-7.4 3.8-11.5 3.8-17.3 1C49.9 79.6 13 64.7 6.3 61.5s-6.8-5.4-.3-7.9c6.5-2.6 43.2-17 51-19.7 7.8-2.8 10.4-2.9 17-.5s41.1 16.1 47.6 18.5c6.7 2.4 6.9 4.4.2 7.9z",
-    "#A41E11|M121.8 51c-6.7 3.5-41.4 17.7-48.8 21.6-7.4 3.8-11.5 3.8-17.3 1C49.9 70.9 13 56 6.3 52.8c-3.3-1.6-5.1-2.9-5.1-4.2V35.9s48-10.5 55.8-13.2c7.8-2.8 10.4-2.9 17-.5s46.1 9.5 52.6 11.9v12.5c.1 1.3-1.4 2.6-4.8 4.4z",
-    "#D82C20|M121.8 38.3C115.1 41.8 80.4 56 73 59.9c-7.4 3.8-11.5 3.8-17.3 1S13 43.3 6.3 40.1s-6.8-5.4-.3-7.9c6.5-2.6 43.2-17 51-19.7 7.8-2.8 10.4-2.9 17-.5s41.1 16.1 47.6 18.5c6.7 2.4 6.9 4.4.2 7.8z",
-    "#FFFFFF|M80.4 26.1l-10.8 1.2-2.5 5.8-3.9-6.5-12.5-1.1 9.3-3.4-2.8-5.2 8.8 3.4 8.2-2.7L72 23zm-13.9 28.4l-20.3-8.4 29.1-4.4z",
-  ],
-};
 
 const SECTION_LABEL =
   "font-mono text-[10.5px] font-semibold uppercase tracking-[0.05em] text-ink-faint";
@@ -44,47 +27,11 @@ const Dot = (p: { cls: string; sm?: boolean; title?: string }) => (
   <span class={[p.sm ? "size-1.5" : "size-2", "flex-none rounded-full", p.cls]} title={p.title} />
 );
 
-const InfraBrandIcon = (p: { brand: "postgres" | "redis"; size?: number }) => {
-  const sz = () => ({ width: `${p.size ?? 16}px`, height: `${p.size ?? 16}px` });
-  return (
-    <span class="inline-grid shrink-0 place-items-center" style={sz()} aria-hidden="true">
-      <svg viewBox="0 0 128 128" aria-hidden="true" style={sz()} fill="none">
-        <For each={BRAND_PATHS[p.brand]}>
-          {(entry) => {
-            const [fill, d] = entry.split("|");
-            return <path fill={fill} d={d} />;
-          }}
-        </For>
-        {p.brand === "redis" && <ellipse fill="#FFFFFF" cx="38.4" cy="35.4" rx="15.5" ry="6" />}
-      </svg>
-    </span>
-  );
-};
-
-export function SystemComponentIcon(props: {
-  id: string;
-  label: string;
-  kind: SystemNodeKind;
-  brandSize: number;
-  boxClass: string;
-  unboxedBrand?: boolean | undefined;
-}) {
-  const brand = () => detectInfraBrand(props.id, props.label);
-  return (
-    <Show
-      when={props.unboxedBrand && brand()}
-      fallback={
-        <span class={props.boxClass}>
-          <Show when={brand()} fallback={<Icon name={KIND_META[props.kind][0]} />}>
-            {(b) => <InfraBrandIcon brand={b()} size={props.brandSize} />}
-          </Show>
-        </span>
-      }
-    >
-      {(b) => <InfraBrandIcon brand={b()} size={props.brandSize} />}
-    </Show>
-  );
-}
+export const SystemComponentIcon = (props: { kind: SystemNodeKind; boxClass: string }) => (
+  <span class={props.boxClass}>
+    <Icon name={KIND_META[props.kind][0]} />
+  </span>
+);
 
 export const EvidencePathChips = (p: {
   paths: readonly string[];
@@ -162,11 +109,7 @@ function ArchitectureNodeCard(props: {
       <div class="flex min-w-0 items-start justify-between gap-2.5 px-3.5 pt-3 pb-2.5">
         <div class="flex min-w-0 items-start gap-2.5">
           <SystemComponentIcon
-            id={props.node.id}
-            label={props.node.label}
             kind={props.node.kind}
-            brandSize={22}
-            unboxedBrand
             boxClass="mt-0.5 inline-grid size-7 flex-none place-items-center rounded-[7px] bg-code text-ink-soft [&_svg]:size-3.5"
           />
           <div class="grid min-w-0 gap-0.5">

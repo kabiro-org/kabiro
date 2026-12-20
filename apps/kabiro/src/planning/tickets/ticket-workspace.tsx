@@ -406,7 +406,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
                 pending={props.pending || Boolean(props.dependencies.pending)}
                 pullRequestUrl={props.delivery?.pullRequestUrl}
                 failure={props.change?.failure}
-                cleanupError={props.delivery?.cleanupError}
                 onAssignEpic={props.onAssignEpic}
                 dependencies={{
                   candidates: props.dependencies.candidates,

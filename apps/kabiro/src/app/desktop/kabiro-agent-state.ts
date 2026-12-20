@@ -3,7 +3,7 @@ import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { deliveryBlocker } from "#domain/interface";
 import type { AgentView } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
-import type { Change } from "../../coding/change/contracts";
+import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { runtimeStateLabel } from "../../coding/runtime/client";
 import type { AppPreview, RuntimeAttempt, RuntimeDockTarget } from "../../coding/runtime/contracts";
 import {
@@ -328,7 +328,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
         const label = isPersonal
           ? t("desktop.myWorkspaceLower")
           : change
-            ? titleFor(change.ticketId)
+            ? titleFor(change.id)
             : t("desktop.ticket");
         return {
           kind: isPersonal ? "personal" : "change",
@@ -345,7 +345,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
     for (const c of changes()) {
       if (c.projectId !== project.id || TERMINAL_CHANGE_STATES.has(c.state) || liveIDs.has(c.id))
         continue;
-      const label = titleFor(c.ticketId);
+      const label = titleFor(c.id);
       targets.push({
         kind: "change",
         id: `change:${c.id}`,
@@ -433,7 +433,7 @@ export function createKabiroAgentState(deps: { core: DesktopCore; sessionUserID:
       setAgent({ ...idleAgentView });
       agentFollower.next(undefined, []);
     },
-    deliveryBlockFor(change: Change | undefined) {
+    deliveryBlockFor(change: TicketDeliverySummary | undefined) {
       if (!change || !["delivering", "active"].includes(change.state)) return undefined;
       const block = deliveryBlocker(
         change,

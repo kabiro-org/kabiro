@@ -9,13 +9,7 @@ import { CommandError } from "../../shared/command-error";
 import type { KabiroApplication } from "./application";
 import { compressResponse } from "./compression";
 import { logFailure } from "./failure-log";
-import {
-  json,
-  maximumHTTPRequestBytes,
-  parseKabiroOrigin,
-  requireNotInMaintenance,
-  resolveTransportRequest,
-} from "./http";
+import { json, maximumHTTPRequestBytes, parseKabiroOrigin, resolveTransportRequest } from "./http";
 import { createKabiroProtocols, RUNTIME_ROUTE_RE } from "./protocols";
 
 const IPV6_UNAVAILABLE = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "EPROTONOSUPPORT"]);
@@ -240,16 +234,8 @@ function createUpgradeDispatcher(app: KabiroApplication) {
 }
 
 export function startKabiroTransport(app: KabiroApplication) {
-  const {
-    database,
-    helmRelease,
-    kabiroHost,
-    kabiroOrigin,
-    kabiroPort,
-    runtimeAccess,
-    runtimeHub,
-    workspaceSSHGateway,
-  } = app;
+  const { kabiroHost, kabiroOrigin, kabiroPort, runtimeAccess, runtimeHub, workspaceSSHGateway } =
+    app;
   const parsedOrigin = parseKabiroOrigin(kabiroOrigin);
   void app.readInvalidationHub
     ?.start()
@@ -276,13 +262,9 @@ export function startKabiroTransport(app: KabiroApplication) {
         ? renderMetrics(counters)
         : new Response("Not found", { status: 404 });
     if (url.pathname === "/internal/ssh-gateway/authorize" && req.method === "POST") {
-      const blocked = await requireNotInMaintenance(database, helmRelease);
-      return (
-        blocked ??
-        (workspaceSSHGateway
-          ? workspaceSSHGateway.authorize(req)
-          : json({ error: "Workspace SSH gateway is unavailable" }, 404))
-      );
+      return workspaceSSHGateway
+        ? workspaceSSHGateway.authorize(req)
+        : json({ error: "Workspace SSH gateway is unavailable" }, 404);
     }
     return undefined;
   };

@@ -1,23 +1,21 @@
 import { untrack } from "solid-js";
 import type { EpicProposal } from "#domain/conversation";
 import type { TechnicalDesignContent } from "#domain/requirement";
+import type { DeliveryView } from "../../coding/delivery/contracts";
+import type { Epic } from "../../planning/projects/contracts";
 import {
   type PersonalTicketDraft,
   readPersonalTicketDraft,
   type Ticket,
   type TicketDraft,
-} from "../../coding/change/contracts";
-import type { DeliveryView } from "../../coding/delivery/contracts";
-import type { Epic } from "../../planning/projects/contracts";
+} from "../../planning/tickets/contracts";
 import type { EpicEdit } from "../../planning/tickets/epic-controls";
 import { confirmEpicProposal } from "../../platform/server-functions/agents";
 import {
   approveDelivery as requestDeliveryApproval,
   resumeVerification,
   retryCandidateReview,
-  retryStagingPromotion,
   startTicketWorkspace,
-  stopRuntimeAttempt,
 } from "../../platform/server-functions/coding";
 import {
   createTicketFollowUp,
@@ -698,34 +696,13 @@ function createProjectAndTicketCommands(
       const reviewId = deliveryFor(id)?.reviewId;
       if (reviewId) await runDelivery(id, () => retryCandidateReview(cmd(id, { reviewId })));
     },
-    retryPromotion: async (id: string) => {
-      const t0 = deliveryFor(id);
-      if (!t0?.promotionId) return;
-      const promotionId = t0.promotionId;
-      await runDelivery(
-        id,
-        async () => {
-          if (
-            t0.mergeState === "succeeded" &&
-            t0.promotionState === "failed" &&
-            t0.replacementRuntimeAttemptId &&
-            ["failed", "stopped"].includes(t0.replacementRuntimeState ?? "")
-          )
-            await stopRuntimeAttempt({ data: t0.replacementRuntimeAttemptId });
-          return retryStagingPromotion(cmd(id, { promotionId }));
-        },
-        true,
-      );
-    },
     resumeChecks: async (id: string) => {
       const t0 = deliveryFor(id);
-      if (!t0?.verificationId) return;
-      const input = t0.checksStopId
-        ? { verificationId: t0.verificationId, stopId: t0.checksStopId }
-        : t0.checksRetryAttemptId
-          ? { verificationId: t0.verificationId, runtimeAttemptId: t0.checksRetryAttemptId }
-          : undefined;
-      if (input) await runDelivery(id, () => resumeVerification(cmd(id, input)));
+      const [verificationId, runtimeAttemptId] = [t0?.verificationId, t0?.checksRetryAttemptId];
+      if (!verificationId || !runtimeAttemptId) return;
+      await runDelivery(id, () =>
+        resumeVerification(cmd(id, { verificationId, runtimeAttemptId })),
+      );
     },
   };
 

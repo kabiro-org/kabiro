@@ -39,10 +39,6 @@ export function startKabiroLifecycle(app: KabiroApplication) {
       "Browser cleanup startup recovery failed",
       () => app.buildBrowserController.reconcileCleanup(),
     ],
-    [
-      "Change branch startup recovery failed",
-      async () => (await app.changeController?.recover()) ?? false,
-    ],
     ["Release startup recovery failed", () => app.releaseController.recover()],
   ];
   for (const [failure, run] of startup) track(failure, run);
@@ -91,7 +87,6 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         app.monitoringWorker.close(),
         app.deliveryController.close(),
         app.buildBrowserController.close?.(),
-        app.changeController?.close(),
         app.releaseController.close?.(),
         app.projectAgentController.shutdown(),
         app.knowledgeController.close(),

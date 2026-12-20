@@ -17,89 +17,20 @@ export type RuntimeProcessSnapshot = {
   startedAt?: string;
   exitCode?: number;
 };
-type RuntimeProcessPatch = {
-  name: string;
-  label?: string | null;
-  state?: RuntimeProcessSnapshot["state"];
-  output?: string;
-  outputAppend?: string;
-  startedAt?: string | null;
-  exitCode?: number | null;
-};
 type ProcessSub = {
   attemptID: string;
   accessToken: string;
-  changed(): void;
-  appendOutput(name: string, chunk: string): void;
+  push(event: string, data: unknown): void;
   close(): void;
 };
 
 const MAX_PROCESS_OUTPUT_CHARS = 32 << 10;
 const enc = new TextEncoder();
 
-export function trimProcessOutput(name: string, combined: string): string {
-  if (combined.length <= MAX_PROCESS_OUTPUT_CHARS) return combined;
-  const tail = combined.slice(-MAX_PROCESS_OUTPUT_CHARS);
-  return name === "setup" ? tail.replace(/^[^\n]*\n?/, "") : tail;
-}
-
-function diffProcessOutput(
-  prevOutput: string,
-  curOutput: string,
-  pending: string | undefined,
-): Pick<RuntimeProcessPatch, "output" | "outputAppend"> {
-  if (curOutput === prevOutput) return {};
-  if (pending && curOutput.endsWith(pending)) return { outputAppend: pending };
-  if (curOutput.startsWith(prevOutput)) return { outputAppend: curOutput.slice(prevOutput.length) };
-  return { output: curOutput };
-}
-
-function diffSingleProcess(
-  prev: RuntimeProcessSnapshot | undefined,
-  proc: RuntimeProcessSnapshot,
-  pending: string | undefined,
-): RuntimeProcessPatch | null {
-  if (!prev) {
-    return {
-      name: proc.name,
-      ...(proc.label !== undefined ? { label: proc.label } : {}),
-      state: proc.state,
-      output: proc.output,
-      ...(proc.startedAt !== undefined ? { startedAt: proc.startedAt } : {}),
-      ...(proc.exitCode !== undefined ? { exitCode: proc.exitCode } : {}),
-    };
-  }
-  const patch: RuntimeProcessPatch = {
-    name: proc.name,
-    ...(proc.label !== prev.label ? { label: proc.label ?? null } : {}),
-    ...(proc.state !== prev.state ? { state: proc.state } : {}),
-    ...(proc.startedAt !== prev.startedAt ? { startedAt: proc.startedAt ?? null } : {}),
-    ...(proc.exitCode !== prev.exitCode ? { exitCode: proc.exitCode ?? null } : {}),
-    ...diffProcessOutput(prev.output, proc.output, pending),
-  };
-  return Object.keys(patch).length > 1 ? patch : null;
-}
-
-function diffProcesses(
-  previous: ReadonlyMap<string, RuntimeProcessSnapshot>,
-  current: readonly RuntimeProcessSnapshot[],
-  appends: ReadonlyMap<string, string>,
-  overflowed: ReadonlySet<string>,
-) {
-  const currentNames = new Set(current.map((p) => p.name));
-  const removed = [...previous.keys()].filter((name) => !currentNames.has(name));
-  const updated = current.flatMap((proc) => {
-    const patch = diffSingleProcess(
-      previous.get(proc.name),
-      proc,
-      overflowed.has(proc.name) ? undefined : appends.get(proc.name),
-    );
-    return patch ? [patch] : [];
-  });
-  return removed.length || updated.length
-    ? { ...(removed.length ? { removed } : {}), ...(updated.length ? { updated } : {}) }
-    : null;
-}
+export const trimProcessOutput = (combined: string): string =>
+  combined.length <= MAX_PROCESS_OUTPUT_CHARS
+    ? combined
+    : combined.slice(-MAX_PROCESS_OUTPUT_CHARS);
 
 export class RuntimeProcessEvents {
   readonly #subs = new Set<ProcessSub>();
@@ -112,40 +43,23 @@ export class RuntimeProcessEvents {
     )
       throw new Error("Process event subscription limit reached");
     let sub: ProcessSub | undefined;
-    let [dirty, ended, sentSnapshot] = [true, false, false];
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let [ended, needsSnapshot] = [false, false];
     let keepalive: ReturnType<typeof setInterval> | undefined;
     let ctrl: ReadableStreamDefaultController<Uint8Array>;
-    let lastSent = new Map<string, RuntimeProcessSnapshot>();
-    const pendingAppends = new Map<string, string>();
-    const overflowed = new Set<string>();
-    const schedule = () => {
-      dirty = true;
-      if (!timer && !ended) timer = setTimeout(send, 50);
-    };
-    const send = () => {
-      timer = undefined;
-      if (ended || !dirty || (ctrl.desiredSize ?? 0) <= 0) return;
-      dirty = false;
-      const current = this.read(attemptID).slice(0, 16);
-      if (!sentSnapshot) {
-        sentSnapshot = true;
-        lastSent = new Map(current.map((p) => [p.name, { ...p }]));
-        pendingAppends.clear();
-        overflowed.clear();
-        return ctrl.enqueue(
-          enc.encode(`event: snapshot\ndata: ${JSON.stringify({ processes: current })}\n\n`),
-        );
+    const push = (event: string, data: unknown) => {
+      if (ended) return;
+      if ((ctrl.desiredSize ?? 0) <= 0) {
+        needsSnapshot = true;
+        return;
       }
-      const delta = diffProcesses(lastSent, current, pendingAppends, overflowed);
-      lastSent = new Map(current.map((p) => [p.name, { ...p }]));
-      pendingAppends.clear();
-      overflowed.clear();
-      if (delta) ctrl.enqueue(enc.encode(`event: delta\ndata: ${JSON.stringify(delta)}\n\n`));
+      ctrl.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+    };
+    const sendSnapshot = () => {
+      needsSnapshot = false;
+      push("snapshot", { processes: this.read(attemptID).slice(0, 16) });
     };
     const cleanup = () => {
       ended = true;
-      clearTimeout(timer);
       clearInterval(keepalive);
       signal.removeEventListener("abort", close);
       if (sub) this.#subs.delete(sub);
@@ -159,32 +73,19 @@ export class RuntimeProcessEvents {
     const body = new ReadableStream<Uint8Array>({
       start: (target) => {
         ctrl = target;
-        sub = {
-          attemptID,
-          accessToken,
-          close,
-          changed: schedule,
-          appendOutput: (name, chunk) => {
-            if (!overflowed.has(name)) {
-              const next = `${pendingAppends.get(name) ?? ""}${chunk}`;
-              if (next.length > MAX_PROCESS_OUTPUT_CHARS) {
-                pendingAppends.delete(name);
-                overflowed.add(name);
-              } else pendingAppends.set(name, next);
-            }
-            schedule();
-          },
-        };
+        sub = { attemptID, accessToken, push, close };
         this.#subs.add(sub);
         signal.addEventListener("abort", close, { once: true });
         if (signal.aborted) return close();
-        send();
+        sendSnapshot();
         keepalive = setInterval(() => {
           if (!ended && (ctrl.desiredSize ?? 0) > 0) ctrl.enqueue(enc.encode(": keepalive\n\n"));
         }, 30_000);
         keepalive.unref();
       },
-      pull: send,
+      pull: () => {
+        if (needsSnapshot) sendSnapshot();
+      },
       cancel: cleanup,
     });
     return new Response(body, {
@@ -195,12 +96,14 @@ export class RuntimeProcessEvents {
       },
     });
   }
-  changed = (id: string) => {
-    for (const s of this.#subs) if (s.attemptID === id) s.changed();
+  #emit = (id: string, event: string, data: unknown) => {
+    for (const s of this.#subs) if (s.attemptID === id) s.push(event, data);
   };
-  appendOutput = (id: string, name: string, chunk: string) => {
-    for (const s of this.#subs) if (s.attemptID === id) s.appendOutput(name, chunk);
-  };
+  snapshot = (id: string) => this.#emit(id, "snapshot", { processes: this.read(id).slice(0, 16) });
+  state = (id: string, { output: _, ...meta }: RuntimeProcessSnapshot) =>
+    this.#emit(id, "state", meta);
+  appendOutput = (id: string, name: string, chunk: string) =>
+    this.#emit(id, "output", { name, chunk });
   hasView = (id: string) => [...this.#subs].some((s) => s.attemptID === id);
   closeAttempt = (id: string) => {
     for (const s of this.#subs) if (s.attemptID === id) s.close();

@@ -20,10 +20,7 @@ export async function runMigrations() {
     }
     await db
       .insert(installationSetting)
-      .values([
-        { key: "maintenance", state: "disabled", payload: { enabled: false, requestedAt: null } },
-        { key: "attachment_storage", state: "ready", payload: { id: crypto.randomUUID() } },
-      ])
+      .values([{ key: "attachment_storage", state: "ready", payload: { id: crypto.randomUUID() } }])
       .onConflictDoNothing();
     return { applied: applied ? ["0001_baseline.sql"] : [], total: 1 };
   } finally {

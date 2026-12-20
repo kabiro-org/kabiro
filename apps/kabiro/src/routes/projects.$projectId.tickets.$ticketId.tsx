@@ -64,7 +64,7 @@ function MountedTicketWorkspace(props: {
       selectedChangeID &&
         (!assistID ||
           assistID === ticket().id ||
-          !changes().some((e) => e.ticketId === assistID && e.id !== selectedChangeID)),
+          !changes().some((e) => e.id === assistID && e.id !== selectedChangeID)),
     );
   };
   const sameTicketChat = () => assistantTicketID() === ticket().id;
@@ -198,7 +198,6 @@ function MountedTicketWorkspace(props: {
       active={windowState.workspaceVisible() && windowState.hasPane("document")}
       onApproveDelivery={(id) => void ticketCommands.approveDelivery(id)}
       onRetryReview={(id) => void ticketCommands.retryReview(id)}
-      onRetryPromotion={(id) => void ticketCommands.retryPromotion(id)}
       onResumeChecks={(id) => void ticketCommands.resumeChecks(id)}
       canDevelop={permissions.canDevelopProject()}
       userID={bootstrap.session.user.id}

@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, onCleanup, Show, untrack, useContext } from "solid-js";
 import type { StudioFocus } from "#domain/conversation";
-import type { Change } from "../../coding/change/contracts";
+import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import { insertDictatedText, VoiceInputButton } from "../../integrations/voice/client";
 import { TextareaAttachments } from "../../planning/attachments/ui";
 import { t } from "../i18n/client";
@@ -28,17 +28,15 @@ const HOME_TEXTAREA_CLASS =
   "block h-9 max-h-[200px] min-h-9 w-full resize-none overflow-hidden border-0 bg-transparent px-0 py-2 font-sans text-md leading-[1.45] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none";
 
 export const changeStatusLabel = (
-  c: Pick<Change, "state" | "buildTurnState">,
-  includeQueued = true,
+  c: Pick<TicketDeliverySummary, "state" | "deliveryState" | "buildTurnState">,
+  _includeQueued = true,
 ) =>
   t(
-    c.state === "verifying"
+    c.deliveryState === "verifying"
       ? "desktop.verifyingBranch"
       : c.state === "delivering"
         ? "desktop.deliveringChanges"
-        : includeQueued && c.buildTurnState === "queued"
-          ? "desktop.queuedForCodingAgent"
-          : "desktop.codingAgentWorking",
+        : "desktop.codingAgentWorking",
   );
 
 export const ComposerShell = (props: { class?: string | undefined; children: JSX.Element }) => (

@@ -20,11 +20,11 @@ metadata:
   labels:
     {{- include "kabiro.labels" . | nindent 4 }}
 rules:
-  # Forgejo bootstrap Pod observation and reload inside this release Namespace.
+  # Forgejo bootstrap Pod observation inside this release Namespace.
   - apiGroups: [""]
     resources: [pods]
     resourceNames: [{{ printf "%s-forgejo-0" $name | quote }}]
-    verbs: [get, delete]
+    verbs: [get]
   # Needs get and create: kubectl's WebSocket exec starts with an upgrade GET.
   - apiGroups: [""]
     resources: [pods/exec]

@@ -13,11 +13,6 @@ export function changeIdentity(ticketID: string, approvedRequirementRevisionID: 
   };
 }
 
-export const promotionRetryInput = z.strictObject({
-  commandId: z.uuid(),
-  promotionId: z.uuid(),
-});
-
 export const implementationInput = z
   .object({
     commandId: z.uuid(),

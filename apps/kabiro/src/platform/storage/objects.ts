@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { CommandError } from "../../shared/command-error";
-import { readBoundedRequestBody } from "../server/http";
 
 type ObjectListPage = {
   entries: Array<{ key: string; lastModified: Date }>;
@@ -59,59 +58,9 @@ export function createPrivateObjects(): PrivateObjects {
     return client;
   };
 
-  async function request(
-    key: string,
-    method: "GET" | "PUT" | "DELETE",
-    data?: Uint8Array,
-    mediaType?: string,
-    range?: { start: number; end: number },
-    streaming = false,
-  ) {
-    const connection = streaming ? new AbortController() : undefined;
-    const timer = connection ? setTimeout(() => connection.abort(), 30_000) : undefined;
-    try {
-      const url = storage().presign(key, {
-        method,
-        expiresIn: 60,
-        ...(mediaType ? { type: mediaType } : {}),
-      });
-      const body = data
-        ? data.buffer instanceof ArrayBuffer &&
-          data.byteOffset === 0 &&
-          data.byteLength === data.buffer.byteLength
-          ? (data as Uint8Array<ArrayBuffer>)
-          : new Uint8Array(data)
-        : undefined;
-      const res = await fetch(url, {
-        method,
-        redirect: "error",
-        signal: connection?.signal ?? AbortSignal.timeout(30_000),
-        ...(body ? { body } : {}),
-        headers: {
-          ...(mediaType ? { "content-type": mediaType } : {}),
-          ...(range ? { range: `bytes=${range.start}-${range.end}` } : {}),
-        },
-      });
-      if (!res.ok && res.status !== 404) {
-        await res.body?.cancel();
-        throw new CommandError(
-          "unavailable",
-          `Private file storage returned ${res.status}. No file was published.`,
-        );
-      }
-      return res;
-    } catch (cause) {
-      return storageError(cause);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async function put(key: string, data: Uint8Array, mediaType: string) {
-    const res = await request(key, "PUT", data, mediaType);
-    await res.body?.cancel();
-    if (!res.ok) throw new CommandError("unavailable", "File write could not be confirmed");
-  }
+  const put = async (key: string, data: Uint8Array, mediaType: string) => {
+    await storage().file(key).write(data, { type: mediaType }).catch(storageError);
+  };
 
   async function listPage(prefix: string, continuationToken?: string): Promise<ObjectListPage> {
     const res = await storage()
@@ -132,69 +81,50 @@ export function createPrivateObjects(): PrivateObjects {
   }
 
   return {
-    open: (key, range) => request(key, "GET", undefined, undefined, range, true),
     put,
     putNew: put,
     async putStream(key, body, opts) {
+      const writer = storage().file(key).writer({ type: opts.mediaType });
+      const reader = body.getReader();
+      const onAbort = () => void reader.cancel().catch(() => {});
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        if (opts.contentLength !== undefined && Number.isFinite(opts.contentLength)) {
-          const url = storage().presign(key, {
-            method: "PUT",
-            expiresIn: 120,
-            type: opts.mediaType,
-          });
-          const res = await fetch(url, {
-            method: "PUT",
-            redirect: "error",
-            headers: {
-              "content-type": opts.mediaType,
-              "content-length": String(opts.contentLength),
-            },
-            body,
-            signal: opts.signal ?? AbortSignal.timeout(120_000),
-          });
-          await res.body?.cancel();
-          if (!res.ok) throw new CommandError("unavailable", "File write could not be confirmed");
-          return;
+        for (;;) {
+          opts.signal?.throwIfAborted();
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value.byteLength > 0) writer.write(value);
         }
-        const writer = storage().file(key).writer({ type: opts.mediaType });
-        const reader = body.getReader();
-        const onAbort = () => void reader.cancel().catch(() => {});
-        opts.signal?.addEventListener("abort", onAbort, { once: true });
-        try {
-          for (;;) {
-            opts.signal?.throwIfAborted();
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value.byteLength > 0) writer.write(value);
-          }
-          await writer.end();
-        } finally {
-          opts.signal?.removeEventListener("abort", onAbort);
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
-        }
+        await writer.end();
       } catch (cause) {
         await body.cancel().catch(() => {});
         return storageError(cause);
+      } finally {
+        opts.signal?.removeEventListener("abort", onAbort);
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
       }
     },
-    async read(key) {
-      const res = await request(key, "GET");
-      if (res.status === 404) {
-        await res.body?.cancel();
-        throw new CommandError("unavailable", "The stored file is unavailable.");
+    async open(key, range) {
+      try {
+        const file = storage().file(key);
+        if (!(await file.exists())) return new Response(null, { status: 404 });
+        const source = range ? file.slice(range.start, range.end + 1) : file;
+        return new Response(source.stream(), { status: range ? 206 : 200 });
+      } catch (cause) {
+        return storageError(cause);
       }
-      const result = await readBoundedRequestBody(res, { maxBytes: 125 * 1024 * 1024 });
-      if (!result.ok)
-        throw new CommandError(
-          "unavailable",
-          "The stored file could not be read within its storage bound.",
-        );
-      return result.bytes;
     },
+    read: (key) => storage().file(key).bytes().catch(storageError),
     async remove(key) {
-      await (await request(key, "DELETE")).body?.cancel();
+      await storage()
+        .file(key)
+        .delete()
+        .catch((cause) => {
+          const code = (cause as { code?: string; status?: number } | undefined)?.code;
+          if (code === "NoSuchKey" || code === "ERR_S3_NOT_FOUND") return;
+          return storageError(cause);
+        });
     },
     listPage,
     async list(prefix) {

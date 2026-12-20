@@ -11,11 +11,13 @@ import {
   nativeRuntime,
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
+import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import { createKabiroApplication } from "../../apps/kabiro/src/platform/server/application";
 import { startKabiroLifecycle } from "../../apps/kabiro/src/platform/server/lifecycle";
 import { startKabiroTransport } from "../../apps/kabiro/src/platform/server/transport";
+import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
   applyEnv,
@@ -25,10 +27,7 @@ import {
   withMockHttpServer,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
-import {
-  configuredRuntimeProjectFiles,
-  ownedRuntimeConfiguration,
-} from "../fixtures/native-project";
+import { nativeProjectTemplate, ownedRuntimeConfiguration } from "../fixtures/native-project";
 import { ownedPostgresServer, ownedTestDatabase } from "../fixtures/postgres-server";
 import { ownedAttachmentS3 } from "../fixtures/private-objects";
 import { callKabiroFunction, serverCall } from "../fixtures/server-functions";
@@ -136,11 +135,17 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
     const addr = ingress.address();
     if (!addr || typeof addr === "string") throw new Error("Ingress address missing");
 
-    const tplFile = (await configuredRuntimeProjectFiles(cfgFile)).find(
-      (f) => f.path === ".kabiro/actor-template.json",
+    const parsed = parseSubstrateProjectTemplate(nativeProjectTemplate.content);
+    const rawImages = process.env["KABIRO_STARTER_IMAGES"];
+    const starterImages = nativeStarterImages(
+      `linux/${nativeRuntimeArchitecture(live.runtime)}`,
+      rawImages ? JSON.parse(rawImages) : undefined,
     );
-    if (!tplFile) throw new Error("Configured ActorTemplate missing");
-    const parsed = parseSubstrateProjectTemplate(tplFile.content);
+    const work = parsed.containers.find((c) => c.name === "work");
+    if (!work) throw new Error("Native runtime fixture has no work container");
+    work.image = starterImages.development;
+    parsed.containers = [work];
+    parsed.volumes = parsed.volumes?.filter((v) => v.name === "source");
     parsed.snapshotConfig = { preferredFidelity: "SNAPSHOT_FIDELITY_ROOTFS" };
     const repo = `${live.directory}/project-${projectID}`;
     await initGitRepo(repo, {

@@ -1,11 +1,8 @@
 import { chmod, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { createDatabase } from "#db/client";
 import { runMigrations } from "#db/migrate";
 import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
-import { finishInstallationMaintenance } from "../../apps/kabiro/src/platform/installation/maintenance";
-import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
 import { runtimeArtifactEnvironment, runtimeArtifactsSchema } from "../kabiro/artifacts";
 import {
   requireNativeForgeOrigin,
@@ -146,7 +143,6 @@ async function startKubernetesInstallation() {
     release,
     kabiroURL,
     forgeURL,
-    storageClass: process.env["KABIRO_STORAGE_CLASS"] ?? "",
   });
   if (prevId === null) await writeFile(idFile, nextId, { mode: 0o600, flag: "wx" });
   else if (prevId !== nextId) {
@@ -243,17 +239,7 @@ async function startKubernetesInstallation() {
     await flush();
     return parsed;
   })();
-  const dbTask = (async () => {
-    await runMigrations();
-    const db = createDatabase(1);
-    try {
-      console.log("Checking the installation's private object storage");
-      await requireObjectStorage(db);
-      await finishInstallationMaintenance(db);
-    } finally {
-      await db.client.end();
-    }
-  })();
+  const dbTask = runMigrations();
 
   console.log("Preparing encrypted secrets and retained data services");
   const [openbao, forgeTokens, { startKabiroServer }] = await Promise.all([

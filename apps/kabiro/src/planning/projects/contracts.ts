@@ -4,8 +4,8 @@ import {
   requirementContentInput,
   ticketDocumentInput,
 } from "#domain/requirement";
-import type { RequirementRevision } from "../../coding/change/contracts";
 import type { PlanningEpic } from "../board/contracts";
+import type { RequirementRevision } from "../tickets/contracts";
 
 export type Epic = Pick<
   PlanningEpic,

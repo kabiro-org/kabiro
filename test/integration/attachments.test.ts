@@ -16,7 +16,6 @@ import {
 } from "../../apps/kabiro/src/planning/attachments/store";
 import { createAttachmentTools } from "../../apps/kabiro/src/planning/attachments/tools";
 import type { KabiroServices } from "../../apps/kabiro/src/platform/server-functions/context";
-import { requireObjectStorage } from "../../apps/kabiro/src/platform/storage/bootstrap";
 import { attachmentReferenceCases, ownedBrowserJPEG } from "../fixtures/attachment-files";
 import { candidateReviewFixture } from "../fixtures/candidate-review";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
@@ -69,7 +68,6 @@ test(
             const a = req.headers.get("x-owned-actor");
             return a === other || a === f.userID ? { user: { id: a } } : null;
           },
-          maintenance: async () => false,
         },
         f.userID,
         "Attachment result",
@@ -300,10 +298,6 @@ test(
       const recID = uid();
       await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state) VALUES(${recID},${f.ticketID},${f.reviewID},'recording',${f.commit},'intended')`;
       await createReviewMedia(f.database, orig).publish(recID, enc("Retained video bytes"), 500);
-      const repl = memoryPrivateObjects();
-      await expect(requireObjectStorage(f.database, repl)).rejects.toThrow("missing or changed");
-      for (const [k, b] of orig.blobs) await repl.put(k, b, "text/plain");
-      await requireObjectStorage(f.database, repl);
     }),
   30_000,
 );

@@ -195,41 +195,19 @@ test("board precedence, epic groups, backgrounds, assistant context, cleanup, an
     I.assistantContext({ ticketChangeId: undefined }),
   ]).toEqual(["build", "plan"]);
 
-  for (const out of [
-    I.deliveryCleanupProgress("Delivery cleanup pending"),
-    I.deliveryCleanupProgress(undefined, true),
-  ]) {
-    expect(out).toContain("No action needed");
-    expect(out).not.toContain("needs attention");
-  }
-  for (const e of [
-    "Original Actor Delete remains unconfirmed",
-    "Delivery cleanup failed",
-    "Delivery cleanup pending: Source",
-  ])
-    expect(I.deliveryCleanupProgress(e)).toContain("cleanup needs attention");
-  expect(I.deliveryCleanupProgress(undefined)).toBeUndefined();
-
-  const own = { id: "own", mergeState: "pending" };
-  const oth = (id: string, mergeState?: string, promotionState?: string) => ({
-    id,
-    ticketId: `ticket-${id}`,
-    mergeState,
-    promotionState,
-  });
+  const own = { id: "own", deliveryState: "ready" };
+  const oth = (id: string, deliveryState?: string) => ({ id, deliveryState });
   expect([
-    I.deliveryBlocker(own, [oth("a", "succeeded", "succeeded")]),
+    I.deliveryBlocker(own, [oth("a", "delivered")]),
     I.deliveryBlocker(own, [oth("a", "failed")]),
-    I.deliveryBlocker(own, [oth("a"), oth("own", "pending")]),
-    I.deliveryBlocker(own, [oth("a", "executing")]),
-    I.deliveryBlocker(own, [oth("a", "executing"), oth("b", "succeeded", "failed")]),
-    I.deliveryBlocker({ id: "own", mergeState: "executing" }, [oth("a", "executing")]),
+    I.deliveryBlocker(own, [oth("a"), oth("own", "delivering")]),
+    I.deliveryBlocker(own, [oth("a", "delivering")]),
+    I.deliveryBlocker({ id: "own", deliveryState: "delivered" }, [oth("a", "delivering")]),
   ]).toEqual([
     undefined,
     undefined,
     undefined,
-    { ticketId: "ticket-a", reason: "in-progress" },
-    { ticketId: "ticket-b", reason: "promotion-failed" },
+    { ticketId: "a", reason: "in-progress" },
     undefined,
   ]);
 });

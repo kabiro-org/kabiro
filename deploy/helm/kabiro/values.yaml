@@ -143,10 +143,6 @@ tls:
 nodeSelector: {}
 tolerations: []
 
-# Opt-in Kubernetes PodDisruptionBudgets for multi-node clusters.
-podDisruptionBudget:
-  enabled: false
-
 # Internal Prometheus scrape endpoint on <release>-internal:3000/metrics.
 metrics:
   serviceMonitor:

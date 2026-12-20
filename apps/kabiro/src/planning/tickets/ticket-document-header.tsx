@@ -20,7 +20,7 @@ const META_PILL =
   "ticket-meta-accent inline-flex items-center whitespace-nowrap rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 py-0.5 text-[11px] font-medium text-ink-muted";
 const RELATED_LINK =
   "ticket-related-link m-0 block min-h-0 bg-transparent text-left text-xs text-ink-muted hover:underline";
-const RETRY_KINDS = new Set(["retry-promotion", "resume-checks", "retry-review"]);
+const RETRY_KINDS = new Set(["resume-checks", "retry-review"]);
 
 export function TicketBuildStatusCard(props: { status: BuildStatusView }) {
   const todos = () => props.status.todos ?? [];

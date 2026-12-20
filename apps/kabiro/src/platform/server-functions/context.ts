@@ -7,7 +7,6 @@ import type { createConversationService } from "../../agents/orchestrator/servic
 import type { createSkillController } from "../../agents/skills/api";
 import type { Bootstrap, BootstrapRouteContext } from "../../app/bootstrap/contracts";
 import type { createBootstrapService } from "../../app/bootstrap/service";
-import type { createTicketService } from "../../coding/change/service";
 import type { createDeliveryController } from "../../coding/delivery/controller";
 import type { createEnvironmentController } from "../../coding/environments/controller";
 import type { createReleaseController } from "../../coding/releases/controller";
@@ -24,6 +23,7 @@ import type { createAttachmentStore } from "../../planning/attachments/store";
 import type { createPlanningService } from "../../planning/board/service";
 import type { createInboxService } from "../../planning/inbox/service";
 import type { createKnowledgeController } from "../../planning/knowledge/controller";
+import type { createTicketService } from "../../planning/tickets/service";
 import type { createAccessService } from "../access/service";
 import type { createUserSSHKeys } from "../access/ssh-keys";
 import type { createProjectSetupController } from "../setup/controller";

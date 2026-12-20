@@ -65,50 +65,20 @@ function CodeFindingCard(props: {
   readOnly: boolean;
   onPromote(filename: string, text: string, line?: number): Promise<boolean>;
 }) {
-  const [promoting, setPromoting] = createSignal(false);
-  const [promoted, setPromoted] = createSignal(false);
-  const [promoteError, setPromoteError] = createSignal("");
-  async function promote() {
-    if (promoting() || promoted()) return;
-    setPromoting(true);
-    setPromoteError("");
-    try {
-      if (
-        await props.onPromote(
-          props.filename,
-          `${props.finding.title} — ${props.finding.explanation}`,
-          props.finding.line ?? undefined,
-        )
-      )
-        setPromoted(true);
-      else setPromoteError(t("workspace.reviewSaveFailedRetry"));
-    } catch (cause) {
-      setPromoteError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("workspace.reviewSaveFailedRetry"),
-      );
-    } finally {
-      setPromoting(false);
-    }
-  }
+  const [state, setState] = createSignal<"idle" | "saving" | "saved">("idle");
   return (
     <div class={CARD_CLS}>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-2">
-          <Show
-            when={props.finding.severity === "blocking"}
-            fallback={
-              <span class="text-[11px] font-medium text-ink-faint">
-                {t("workspace.codeFindingSuggestion")}
-              </span>
-            }
+          <span
+            class={`text-[11px] font-medium ${props.finding.severity === "blocking" ? "text-danger" : "text-ink-faint"}`}
           >
-            <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-danger">
-              <span class="size-1.5 rounded-full bg-danger" aria-hidden="true" />
-              <span>{t("workspace.codeFindingNeedsFix")}</span>
-            </span>
-          </Show>
+            {t(
+              props.finding.severity === "blocking"
+                ? "workspace.codeFindingNeedsFix"
+                : "workspace.codeFindingSuggestion",
+            )}
+          </span>
           <span class="text-ink-faint" aria-hidden="true">
             ·
           </span>
@@ -121,7 +91,7 @@ function CodeFindingCard(props: {
         </div>
         <Show when={!props.readOnly}>
           <Show
-            when={!promoted()}
+            when={state() !== "saved"}
             fallback={
               <span class="text-[11px] text-ink-faint">{t("workspace.codeCommentSaved")}</span>
             }
@@ -129,22 +99,25 @@ function CodeFindingCard(props: {
             <button
               type="button"
               class="cursor-pointer rounded-pill border-0 bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] px-2 py-0.5 font-sans text-[11px] font-medium text-ink-muted shadow-none transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_12%,transparent)] hover:text-ink disabled:opacity-45"
-              disabled={promoting()}
-              onClick={() => void promote()}
+              disabled={state() === "saving"}
+              onClick={async () => {
+                setState("saving");
+                const ok = await props
+                  .onPromote(
+                    props.filename,
+                    `${props.finding.title} — ${props.finding.explanation}`,
+                    props.finding.line ?? undefined,
+                  )
+                  .catch(() => false);
+                setState(ok ? "saved" : "idle");
+              }}
             >
-              {promoting() ? "…" : t("workspace.codeAddFindingToFeedback")}
+              {state() === "saving" ? "…" : t("workspace.codeAddFindingToFeedback")}
             </button>
           </Show>
         </Show>
       </div>
       <p class="m-0 leading-[1.5] text-ink-muted">{props.finding.explanation}</p>
-      <Show when={promoteError()}>
-        {(err) => (
-          <p class="m-0 text-xs text-danger" role="alert">
-            {err()}
-          </p>
-        )}
-      </Show>
     </div>
   );
 }
@@ -253,7 +226,7 @@ function CodeCommentBox(props: {
   }
   return (
     <ReviewComposer
-      plain
+      variant="plain"
       active
       body={body()}
       busy={saving()}
@@ -271,12 +244,12 @@ function CodeCommentBox(props: {
 export function CodeDiffFileBlock(props: {
   file: ChangeCodeDiffFile;
   open: boolean;
-  viewed: boolean;
+  viewed?: boolean | undefined;
   findings: readonly ReviewFinding[];
   postedComments: readonly PostedCodeComment[];
   readOnly: boolean;
   onToggleOpen?: ((open: boolean) => void) | undefined;
-  onToggleViewed(filename: string): void;
+  onToggleViewed?: ((filename: string) => void) | undefined;
   onOpenReview?: (() => void) | undefined;
   onComment(filename: string, body: string, line?: number): Promise<boolean>;
 }) {
@@ -341,9 +314,7 @@ export function CodeDiffFileBlock(props: {
           <span class={`flex-none font-mono text-[11px] font-semibold ${badge().cls}`}>
             {badge().short}
           </span>
-          <span
-            class={`min-w-0 truncate font-mono text-xs font-medium ${props.viewed ? "text-ink-muted" : "text-ink"}`}
-          >
+          <span class="min-w-0 truncate font-mono text-xs font-medium text-ink">
             {parts().name}
           </span>
           <Show when={parts().dir}>
@@ -377,21 +348,6 @@ export function CodeDiffFileBlock(props: {
               <span>{t("workspace.recordingComment")}</span>
             </button>
           </Show>
-          <button
-            type="button"
-            class={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-pill border-0 px-2 font-sans text-[11px] font-medium shadow-none transition-colors ${props.viewed ? "bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)] text-ink" : "bg-transparent text-ink-faint hover:bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] hover:text-ink-muted"}`}
-            aria-pressed={props.viewed ? "true" : "false"}
-            onClick={() => {
-              const nextViewed = !props.viewed;
-              props.onToggleViewed(props.file.filename);
-              props.onToggleOpen?.(!nextViewed);
-            }}
-          >
-            <span class={props.viewed ? "text-success" : undefined} aria-hidden="true">
-              {props.viewed ? "✓" : "○"}
-            </span>
-            <span>{t("workspace.codeMarkViewed")}</span>
-          </button>
         </div>
       </div>
       <Show when={fileCommentOpen()}>

@@ -5,12 +5,12 @@ import {
   type SourceTransport,
 } from "../kabiro-ide-extension/lib/browser/kabiro-source-client";
 import { workspaceResource } from "../kabiro-ide-extension/lib/browser/kabiro-workspace-files";
+import { KabiroWorkspaceFileSearch } from "../kabiro-ide-extension/lib/browser/kabiro-workspace-search";
 import {
   activityNavigationMessage,
   onParentMessage,
 } from "../kabiro-ide-extension/src/browser/kabiro-parent-context";
 import { kabiroWriterLabel } from "../kabiro-ide-extension/src/browser/kabiro-runtime-context";
-import { KabiroWorkspaceFileSearch } from "../kabiro-ide-extension/lib/browser/kabiro-workspace-search";
 import type { StatusBarEntry } from "../node_modules/@theia/core/lib/browser/status-bar/status-bar";
 import URI from "../node_modules/@theia/core/lib/common/uri";
 import { FileStat } from "../node_modules/@theia/filesystem/lib/common/files";
@@ -193,10 +193,9 @@ describe("developer IDE file search, labels, and presentation", () => {
 });
 
 describe("developer IDE parent bus, activity navigation, and status bar", () => {
-  test("parent-message bus attaches once, filters origins, and buffers early frames", async () => {
+  test("parent-message bus attaches once, filters origins via kabiro-origin meta, and dispatches synchronously", async () => {
     const listeners: Array<(e: MessageEvent<unknown>) => void> = [];
     const parentRef = {};
-    const pendingOrigin = Promise.withResolvers<Response>();
     await withGlobals(
       {
         window: {
@@ -212,8 +211,12 @@ describe("developer IDE parent bus, activity navigation, and status bar", () => 
             if (i >= 0) listeners.splice(i, 1);
           },
         },
-        document: { referrer: "" },
-        fetch: () => pendingOrigin.promise,
+        document: {
+          referrer: "",
+          head: {
+            querySelector: () => ({ getAttribute: () => "https://kabiro.example" }),
+          },
+        },
       },
       async () => {
         const seen: unknown[] = [];
@@ -228,9 +231,6 @@ describe("developer IDE parent bus, activity navigation, and status bar", () => 
           ["https://kabiro.example", { type: "kabiro:refresh-runtime" }],
         ] as const)
           dispatch({ source: parentRef, origin, data } as MessageEvent<unknown>);
-        expect(seen).toEqual([]);
-        pendingOrigin.resolve(Response.json({ kabiroOrigin: "https://kabiro.example" }));
-        await Bun.sleep(0);
         expect(seen).toEqual([
           ["theme", { type: "kabiro:set-theme", theme: "dark" }],
           ["refresh", { type: "kabiro:refresh-runtime" }],

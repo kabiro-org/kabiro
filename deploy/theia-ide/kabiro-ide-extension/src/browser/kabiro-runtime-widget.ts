@@ -221,7 +221,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
       if (prev === key(this.#procs) && prevSvc === this.#svcName) this.#renderOutput();
       else this.#render();
     };
-    const onMsg = (kind: "snapshot" | "delta") => (ev: Event) => {
+    const onMsg = (kind: "snapshot" | "output" | "state") => (ev: Event) => {
       if (this.#events !== src || this.#rt?.attemptID !== rt.attemptID) return;
       this.#reconnect.reset();
       try {
@@ -231,14 +231,15 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
             ? Array.isArray(val.processes)
               ? val.processes
               : []
-            : rtCtx.applyProcessDelta(this.#procs, val),
+            : rtCtx.applyProcessEvent(this.#procs, kind, val),
         );
       } catch {
         this.#output.textContent = "Process events are unavailable.";
       }
     };
     src.addEventListener("snapshot", onMsg("snapshot"));
-    src.addEventListener("delta", onMsg("delta"));
+    src.addEventListener("output", onMsg("output"));
+    src.addEventListener("state", onMsg("state"));
     src.addEventListener("error", () => {
       if (this.#events !== src) return;
       this.#disconnect();
@@ -268,7 +269,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
     this.#statusBanner.replaceChildren();
 
     const svcBtns: HTMLElement[] = [];
-    if (sel && sel.name !== "setup") {
+    if (sel) {
       const [name, busy, canStart] = [
         rtCtx.processLabel(sel),
         this.#busy === sel.name,
@@ -516,7 +517,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
 
   async #runAction(p: Proc, action: "start" | "stop" | "restart") {
     const rt = this.#rt;
-    if (!rt || this.#busy || p.name === "setup") return;
+    if (!rt || this.#busy) return;
     this.#busy = p.name;
     this.#err = undefined;
     this.#render();

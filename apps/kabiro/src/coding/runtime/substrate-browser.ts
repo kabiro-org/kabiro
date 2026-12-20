@@ -18,9 +18,9 @@ import {
   SUBSTRATE_CONTROL_DEFAULTS,
   type SubstrateControl,
 } from "#runtime-kubernetes/substrate-control";
-import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
 import { reportFailure } from "../../platform/server/failure-log";
 import { admitComputeIn, policyIn } from "../../platform/usage/api";
+import { withRuntimeSingleflight } from "../../shared/singleflight";
 import { type RuntimeHub, RuntimeParentOperationError } from "./hub";
 import { ensureAndResumeActor } from "./substrate";
 import {

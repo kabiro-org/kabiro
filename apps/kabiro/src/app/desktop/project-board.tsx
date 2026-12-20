@@ -37,7 +37,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
     clearTimeout(prefetchTimer);
     prefetchTimer = setTimeout(() => {
       prefetchTimer = undefined;
-      const changeID = changes().findLast((c) => c.ticketId === ticketID)?.id;
+      const changeID = changes().findLast((c) => c.id === ticketID)?.id;
       preloadTicket(preloads, projectID, ticketID, changeID);
     }, 60);
   }

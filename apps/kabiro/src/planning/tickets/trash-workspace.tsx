@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
-import type { Ticket } from "../../coding/change/contracts";
+import type { Ticket } from "./contracts";
 
 export function TrashWorkspace(props: {
   tickets: readonly Ticket[];

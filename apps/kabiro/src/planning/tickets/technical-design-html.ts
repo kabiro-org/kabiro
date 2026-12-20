@@ -1,5 +1,5 @@
-import type { TechnicalDesignRevision } from "../../coding/change/contracts";
 import { markdownHTML } from "../editor/client";
+import type { TechnicalDesignRevision } from "./contracts";
 
 const PROTECTED_OR_FOOTNOTE =
   /(<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>|<[^>]+>)|\[\^(\d{1,2})\]/gi;

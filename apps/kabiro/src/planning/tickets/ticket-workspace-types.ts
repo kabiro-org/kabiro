@@ -4,17 +4,16 @@ import type { RequirementContent, TechnicalDesignContent } from "#domain/require
 import type { PrerequisiteView } from "#domain/ticket";
 import type { AgentMessage, AgentTodoItem } from "../../agents/agent/contracts";
 import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
+import type { DeliveryView, TicketDeliverySummary } from "../../coding/delivery/contracts";
+import { type Epic, requirementContent } from "../projects/contracts";
 import type {
-  Change,
   RequirementProposal,
   RequirementRevision,
   TechnicalDesignRevision,
   TicketDocumentRevision,
   TicketDocumentSave,
   TicketDraft,
-} from "../../coding/change/contracts";
-import type { DeliveryView } from "../../coding/delivery/contracts";
-import { type Epic, requirementContent } from "../projects/contracts";
+} from "./contracts";
 
 export type TicketDependencyPickerProps = {
   candidates: readonly { id: string; title: string }[];
@@ -43,20 +42,6 @@ export type TicketDocumentRevisionView = Omit<TicketDocumentRevision, "author"> 
   author?: string | null | undefined;
 };
 
-type ChangeView = Pick<Change, "id" | "state" | "baseSha" | "branchName"> &
-  Partial<
-    Pick<
-      Change,
-      | "approvedRequirementRevisionId"
-      | "runtimeState"
-      | "verificationState"
-      | "buildTurnState"
-      | "buildTurnPurpose"
-      | "implementationState"
-      | "failure"
-    >
-  > & { headSha?: string | null | undefined };
-
 export type TicketWorkspaceProps = {
   windowChrome?: StudioWindowChrome | undefined;
   projectID?: string | undefined;
@@ -73,7 +58,7 @@ export type TicketWorkspaceProps = {
     technicalPlanningPending?: boolean | undefined;
   };
   ticketReference: string;
-  change?: ChangeView | undefined;
+  change?: TicketDeliverySummary | undefined;
   delivery?: DeliveryView | undefined;
   deliveryBlock?: DeliveryBlock | undefined;
   latestRevision?: RequirementRevisionView | undefined;
@@ -125,7 +110,6 @@ export type TicketWorkspaceProps = {
   active?: boolean | undefined;
   onApproveDelivery(changeID: string): void;
   onRetryReview?(changeID: string): void;
-  onRetryPromotion?(changeID: string): void;
   onResumeChecks?(changeID: string): void;
   canDevelop: boolean;
   userID?: string;

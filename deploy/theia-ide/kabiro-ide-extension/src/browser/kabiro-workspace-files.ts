@@ -22,10 +22,12 @@ import {
   type WatchOptions,
 } from "@theia/filesystem/lib/common/files";
 import {
+  KabiroSourceClient,
   type SourceChange,
   SourceResponseError,
   type SourceTransport,
   validateWorkspaceResource,
+  WorkspaceReadCache,
   workspaceScheme,
 } from "./kabiro-source-client";
 
@@ -83,12 +85,15 @@ export class KabiroWorkspaceFiles
   readonly #connectionChanges = new Emitter<ReadonlyMap<string, boolean>>();
   readonly #disconnected = new Map<string, boolean>();
   readonly #versions = new Map<string, string>();
-  readonly #dirMeta = new Map<string, { stat: Stat; expires: number }>();
+  readonly #cache: WorkspaceReadCache;
   readonly #watches = new Map<string, { references: number; close: () => void }>();
   readonly onDidChangeFile = this.#changes.event;
   readonly onWatchConnectionChanged = this.#connectionChanges.event;
 
-  constructor(private readonly transport: SourceTransport) {}
+  constructor(private readonly transport: SourceTransport) {
+    this.#cache =
+      transport instanceof KabiroSourceClient ? transport.cache : new WorkspaceReadCache();
+  }
 
   #watchConnection(ws: string, retrying: boolean | undefined) {
     if (retrying === undefined) {
@@ -114,27 +119,17 @@ export class KabiroWorkspaceFiles
   }
 
   async stat(resource: URI): Promise<Stat> {
-    const key = resource.toString();
-    const listed = this.#dirMeta.get(key);
-    this.#dirMeta.delete(key);
-    return listed && listed.expires > performance.now()
-      ? listed.stat
-      : toStat(await this.#request<WireStat>(resource, "stat"));
+    const listed = this.#cache.take<Stat>(resource.authority, `dir-stat:${resource.toString()}`);
+    return listed ?? toStat(await this.#request<WireStat>(resource, "stat"));
   }
 
   async readdir(resource: URI): Promise<[string, FileType][]> {
     const entries = await this.#request<WireEntry[]>(resource, "list");
-    const now = performance.now();
-    for (const [k, v] of this.#dirMeta) if (v.expires <= now) this.#dirMeta.delete(k);
     return entries.map((entry) => {
       const child = resource.resolve(entry.name);
       workspaceResource(child);
       const stat = toStat(entry);
-      if (this.#dirMeta.size >= 2048) {
-        const oldest = this.#dirMeta.keys().next().value;
-        if (oldest) this.#dirMeta.delete(oldest);
-      }
-      this.#dirMeta.set(child.toString(), { stat, expires: now + 1000 });
+      this.#cache.set(resource.authority, `dir-stat:${child.toString()}`, stat, 1000);
       return [entry.name, stat.type];
     });
   }
@@ -153,7 +148,7 @@ export class KabiroWorkspaceFiles
   }
 
   async writeFile(resource: URI, content: Uint8Array, options: FileWriteOptions): Promise<void> {
-    this.#clearDirMeta(resource.authority);
+    this.#cache.invalidate(resource.authority);
     if (content.length > MAX_WORKSPACE_FILE_BYTES)
       throw fsError("Source file is too large", ErrCode.FileTooLarge);
     const observed = this.#versions.get(resource.toString());
@@ -170,18 +165,18 @@ export class KabiroWorkspaceFiles
   }
 
   async mkdir(resource: URI): Promise<void> {
-    this.#clearDirMeta(resource.authority);
+    this.#cache.invalidate(resource.authority);
     await this.#request(resource, "mkdir");
   }
 
   async delete(resource: URI, options: FileDeleteOptions): Promise<void> {
-    this.#clearDirMeta(resource.authority);
+    this.#cache.invalidate(resource.authority);
     await this.#request(resource, "delete", { recursive: options.recursive });
     this.#versions.delete(resource.toString());
   }
 
   async rename(from: URI, to: URI, options: FileOverwriteOptions): Promise<void> {
-    this.#clearDirMeta(from.authority);
+    this.#cache.invalidate(from.authority);
     const [src, dst] = [workspaceResource(from), workspaceResource(to)];
     if (src.workspaceID !== dst.workspaceID)
       throw fsError("Cannot move source across Workspaces", ErrCode.NoPermissions);
@@ -191,7 +186,7 @@ export class KabiroWorkspaceFiles
   }
 
   #changed(ws: string, change: SourceChange) {
-    this.#clearDirMeta(ws);
+    this.#cache.invalidate(ws, change.kind === "updated" ? ["source:files"] : undefined);
     const root = new URI(`${workspaceScheme}://${ws}/`);
     const resource = change.path ? root.resolve(change.path) : root;
     workspaceResource(resource);
@@ -219,7 +214,7 @@ export class KabiroWorkspaceFiles
           ws,
           (c) => this.#changed(ws, c),
           (retrying = true) => {
-            this.#clearDirMeta(ws);
+            this.#cache.invalidate(ws);
             this.#watchConnection(ws, retrying);
           },
         ),
@@ -240,16 +235,10 @@ export class KabiroWorkspaceFiles
     };
   }
 
-  #clearDirMeta(ws: string) {
-    const prefix = `${workspaceScheme}://${ws}/`;
-    for (const k of this.#dirMeta.keys()) if (k.startsWith(prefix)) this.#dirMeta.delete(k);
-  }
-
   dispose() {
     for (const w of this.#watches.values()) w.close();
     this.#watches.clear();
     this.#versions.clear();
-    this.#dirMeta.clear();
     this.#changes.dispose();
     this.#connectionChanges.dispose();
   }

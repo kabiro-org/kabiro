@@ -1,10 +1,11 @@
 import { type Accessor, createContext, createStore, useContext } from "solid-js";
 import type { EpicProposal, InterviewQuestion } from "#domain/conversation";
-import type { Change, PersonalTicketDraft, Ticket } from "../../coding/change/contracts";
+import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
 import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import { ticketReference } from "../../planning/projects/contracts";
+import type { PersonalTicketDraft, Ticket } from "../../planning/tickets/contracts";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { type TranslationKey, t } from "../i18n/client";
 import type { IconName } from "../ui/icon";
@@ -445,7 +446,7 @@ export async function resolveLocalConnectContext(input: {
   userID: string;
   canDevelop: boolean;
   ticket?: Pick<Ticket, "id" | "title"> | undefined;
-  change?: Pick<Change, "id" | "state"> | undefined;
+  change?: Pick<TicketDeliverySummary, "id" | "state"> | undefined;
   attempts: readonly Pick<RuntimeAttempt, "changeId" | "workspaceId">[];
 }) {
   const live =
@@ -467,13 +468,16 @@ export async function resolveLocalConnectContext(input: {
   };
 }
 
-export const isRunningProjectChange = (c: Change, projectID: string | undefined): boolean =>
+export const isRunningProjectChange = (
+  c: TicketDeliverySummary,
+  projectID: string | undefined,
+): boolean =>
   Boolean(
     projectID &&
       c.projectId === projectID &&
       (c.buildTurnState === "running" ||
-        c.buildTurnState === "queued" ||
-        ["working", "verifying", "delivering"].includes(c.state)),
+        c.deliveryState === "verifying" ||
+        c.state === "delivering"),
   );
 
 export function selectOpenTicketPills(p: {

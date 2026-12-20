@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -70,13 +69,10 @@ func fetchRuntimeBootstrap(ctx context.Context, cfg dynamicBootstrap, actorUID s
 }
 
 type nativeSourceOwner struct {
-	mu          sync.RWMutex
-	service     protocol.SourceHandler
-	stop        func()
-	start       func(workspaceID string, epoch uint64) (protocol.SourceHandler, func(), error)
-	workspaceID string
-	ready       atomic.Bool
-	epoch       atomic.Uint64
+	mu      sync.RWMutex
+	service protocol.SourceHandler
+	stop    func()
+	ready   atomic.Bool
 }
 
 func (o *nativeSourceOwner) Handle(ctx context.Context, req protocol.SourceRequest, w http.ResponseWriter) {
@@ -90,31 +86,6 @@ func (o *nativeSourceOwner) Handle(ctx context.Context, req protocol.SourceReque
 	svc(ctx, req, w)
 }
 
-func (o *nativeSourceOwner) Rebind(workspaceID string, epoch uint64) error {
-	if !protocol.IdentityPattern.MatchString(workspaceID) || epoch == 0 {
-		return errors.New("native Source rebind identity is invalid")
-	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.start != nil {
-		o.ready.Store(false)
-		if o.stop != nil {
-			o.stop()
-			o.stop = nil
-		}
-		o.service = nil
-		svc, stop, err := o.start(workspaceID, epoch)
-		if err != nil {
-			return err
-		}
-		o.service, o.stop = svc, stop
-		o.ready.Store(true)
-	}
-	o.workspaceID = workspaceID
-	o.epoch.Store(epoch)
-	return nil
-}
-
 func (o *nativeSourceOwner) close() {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -125,7 +96,7 @@ func (o *nativeSourceOwner) close() {
 	}
 }
 
-func startNativeSource(workspaceID string, _ uint64) (protocol.SourceHandler, func(), error) {
+func startNativeSource(workspaceID string) (protocol.SourceHandler, func(), error) {
 	source, err := workspacefiles.Open("/var/lib/kabiro/source/project")
 	if err != nil {
 		return nil, nil, errors.New("native canonical Source is unavailable")
@@ -136,14 +107,6 @@ func startNativeSource(workspaceID string, _ uint64) (protocol.SourceHandler, fu
 		return nil, nil, err
 	}
 	return svc.Handle, func() { svc.Revoke(); _ = source.Close() }, nil
-}
-
-type nativeControllerOptions struct {
-	readyzAddr   string
-	readActorUID func() (string, error)
-	onFork       func(ctx context.Context, newUID string) (runtimeBootstrapResponse, error)
-	reconcile    func(ctx context.Context, checkout string, source workspacefiles.Initialization) error
-	recordUID    func(uid string) error
 }
 
 func RunSubstrateParent(ctx context.Context) error {
@@ -210,56 +173,31 @@ func RunSubstrateParent(ctx context.Context) error {
 		return err
 	}
 	assignment, sourceInit, parentToken := resp.Assignment, resp.Source, resp.ParentToken
-	uidFile := filepath.Join(cfg.ConnectorStateDir, "active-actor-uid")
-	savedRaw, _ := os.ReadFile(uidFile)
 	initCtx, cancelInit := context.WithTimeout(ctx, 120*time.Second)
-	_, checkoutStatErr := os.Lstat("/var/lib/kabiro/source/project")
-	if checkoutStatErr == nil && strings.TrimSpace(string(savedRaw)) != "" && strings.TrimSpace(string(savedRaw)) != actorUID {
-		err = workspacefiles.ReconcileForkedCheckout(initCtx, "/var/lib/kabiro/source/project", sourceInit)
-	} else {
-		err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit)
-	}
+	err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit)
 	cancelInit()
 	if err != nil {
 		return err
 	}
-	if err := procutil.WriteFileAtomic(uidFile, []byte(actorUID+"\n"), 0600); err != nil {
-		return err
-	}
-	handler, closeSource, err := startNativeSource(sourceInit.WorkspaceID, assignment.Generation)
+	handler, closeSource, err := startNativeSource(sourceInit.WorkspaceID)
 	if err != nil {
 		return err
 	}
-	owner := &nativeSourceOwner{service: handler, stop: closeSource, start: startNativeSource, workspaceID: sourceInit.WorkspaceID}
-	owner.epoch.Store(assignment.Generation)
+	owner := &nativeSourceOwner{service: handler, stop: closeSource}
 	owner.ready.Store(true)
 	defer owner.close()
 	assignment.SetNativeSource(owner.Handle)
 	assignment.SetNativeActorUID(actorUID)
 
-	return runNativeControllerWithOptions(ctx, assignment, parentToken, owner, nativeControllerOptions{
-		readActorUID: readNativeActorUID,
-		onFork: func(forkCtx context.Context, newUID string) (runtimeBootstrapResponse, error) {
-			fCtx, cancel := context.WithTimeout(forkCtx, 3*time.Minute)
-			defer cancel()
-			r, err := fetchRuntimeBootstrap(fCtx, cfg, newUID, bootstrapClient)
-			if err == nil {
-				_ = os.Setenv("KABIRO_SUBSTRATE_ACTOR_UID", newUID)
-			}
-			return r, err
-		},
-		reconcile: workspacefiles.ReconcileForkedCheckout,
-		recordUID: func(uid string) error { return procutil.WriteFileAtomic(uidFile, []byte(uid+"\n"), 0600) },
-	})
+	return runNativeController(ctx, assignment, parentToken, owner, ":18081")
 }
 
-func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Assignment, token string, source *nativeSourceOwner, opts nativeControllerOptions) error {
+func runNativeController(ctx context.Context, assignment protocol.Assignment, token string, source *nativeSourceOwner, readyzAddr string) error {
 	var ready atomic.Bool
-	addr := opts.readyzAddr
-	if addr == "" {
-		addr = ":18081"
+	if readyzAddr == "" {
+		readyzAddr = ":18081"
 	}
-	server := &http.Server{Addr: addr, ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := &http.Server{Addr: readyzAddr, ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/readyz" || !ready.Load() || source == nil || !source.ready.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -274,70 +212,26 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 	defer server.Close()
 	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
 
-	var currentAssignment atomic.Pointer[protocol.Assignment]
-	aCopy := assignment
-	currentAssignment.Store(&aCopy)
-
 	opCtx, cancelOps := context.WithCancel(ctx)
 	defer cancelOps()
 	operations := startParentOperations(opCtx, func(ctx context.Context, msg protocol.Message) protocol.Message {
 		switch msg.Action {
 		case "browser-inspection":
-			return handleNativeBrowserInspection(ctx, *currentAssignment.Load(), source, msg)
+			return handleNativeBrowserInspection(ctx, assignment, source, msg)
 		case "skills-install", "workspace-git", "git-prepare-commit", "git-prepare-integration", "git-push":
-			return handleParentOperation(ctx, *currentAssignment.Load(), msg)
+			return handleParentOperation(ctx, assignment, msg)
 		default:
 			return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "operation requires its native Work or isolated browser owner"}
 		}
 	})
 	defer operations.stop()
 
-	activeUID, reconcile := assignment.NativeActorUID(), opts.reconcile
-	if reconcile == nil {
-		reconcile = workspacefiles.ReconcileForkedCheckout
-	}
-
 	var backoff control.Backoff
-	sleepBackoff := func() bool {
-		if wake, _ := control.SleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
-			backoff.Reset()
-		}
-		return ctx.Err() != nil
-	}
 	for ctx.Err() == nil {
-		if opts.readActorUID != nil && opts.onFork != nil {
-			if uid, uidErr := opts.readActorUID(); uidErr == nil && uid != "" && uid != activeUID {
-				resp, forkErr := opts.onFork(ctx, uid)
-				if forkErr == nil {
-					rCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-					forkErr = reconcile(rCtx, resp.Assignment.WorkspaceFolder, resp.Source)
-					cancel()
-				}
-				if forkErr == nil && source != nil {
-					forkErr = source.Rebind(resp.Source.WorkspaceID, resp.Assignment.Generation)
-				}
-				if forkErr == nil && opts.recordUID != nil {
-					forkErr = opts.recordUID(uid)
-				}
-				if forkErr != nil {
-					if sleepBackoff() {
-						return nil
-					}
-					continue
-				}
-				resp.Assignment.SetNativeSource(source.Handle)
-				resp.Assignment.SetNativeActorUID(uid)
-				next := resp.Assignment
-				currentAssignment.Store(&next)
-				assignment, token, activeUID = next, resp.ParentToken, uid
-				backoff.Reset()
-			}
-		}
-
 		controlConn, err := control.Dial(ctx, assignment, "parent", token)
 		if err != nil {
-			if sleepBackoff() {
-				return nil
+			if wake, _ := control.SleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
+				backoff.Reset()
 			}
 			continue
 		}

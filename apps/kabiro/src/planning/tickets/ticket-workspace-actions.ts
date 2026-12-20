@@ -1,8 +1,8 @@
 import { createMemo } from "solid-js";
 import { t } from "../../app/i18n/client";
 import type { TicketHeaderAction } from "../../app/ui/ticket-action-bar";
-import type { RequirementProposal, TechnicalDesignRevision } from "../../coding/change/contracts";
 import type { ReviewActions } from "../../coding/review/panel";
+import type { RequirementProposal, TechnicalDesignRevision } from "./contracts";
 import {
   effectiveOpenReviewThreads,
   resolveTicketPhase,
@@ -290,7 +290,7 @@ export function createTicketWorkspaceActions(options: TicketActionOptions) {
           !cur.implementationBusy &&
           !revAction &&
           p.change?.state === "active" &&
-          p.change.implementationState === "committed" &&
+          Boolean(p.change.headSha) &&
           p.delivery?.verificationState === "succeeded" &&
           !p.delivery.approvedAt &&
           openThreads === 0 &&

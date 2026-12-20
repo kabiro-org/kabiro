@@ -2,10 +2,7 @@ import { parseDocument } from "yaml";
 import { z } from "zod";
 import { setupFile } from "#domain/project";
 import { parseSystemContract } from "#domain/system-contract";
-import {
-  detectRepoDeliveryArtifacts,
-  type SystemDeliveryArtifact,
-} from "#domain/system-topology-discovery";
+import { detectRepoDeliveryArtifacts, type SystemDeliveryArtifact } from "#domain/system-topology";
 import {
   parseSubstrateProjectTemplate,
   SubstrateProjectTemplateError,

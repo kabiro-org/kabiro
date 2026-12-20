@@ -5,14 +5,7 @@ import {
   membershipInvalidationEvents,
   notifyInvalidation,
 } from "#db/invalidation";
-import {
-  authUser,
-  installationSetting,
-  project,
-  projectMembership,
-  ticket,
-  workspace,
-} from "#db/schema";
+import { authUser, project, projectMembership, ticket, workspace } from "#db/schema";
 import { type ProjectRole, projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 
@@ -171,16 +164,6 @@ export async function requireRuntimeIn(
   if (isPersonal && row.ownerID !== userID)
     throw new CommandError("not-found", "Workspace not found");
   return row.projectID;
-}
-
-export async function assertInstallationAdmittingIn(db: AuthorityDb): Promise<void> {
-  const [maintenance] = await db
-    .select({ state: installationSetting.state })
-    .from(installationSetting)
-    .where(eq(installationSetting.key, "maintenance"));
-  if (!maintenance) throw new Error("Installation maintenance state is unavailable");
-  if (maintenance.state === "enabled")
-    throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
 }
 
 export const assertUntrashedTicketIn = async (db: AuthorityDb, ticketId: string): Promise<void> =>

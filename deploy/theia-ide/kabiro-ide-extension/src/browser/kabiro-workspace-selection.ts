@@ -58,11 +58,8 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
   }
 
   protected override async doInit(): Promise<void> {
-    const [origin] = await Promise.all([
-      authorizedKabiroOrigin(window.location.href, document.referrer),
-      super.doInit(),
-    ]);
-    this.kabiroOrigin = origin;
+    await super.doInit();
+    this.kabiroOrigin = authorizedKabiroOrigin(window.location.href, document.referrer);
     const wsID = requestedWorkspace(window.location.href);
     this.unbindParent?.();
     this.unbindParent = onParentMessage("kabiro:select-workspace", this.selected);

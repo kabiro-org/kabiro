@@ -1,12 +1,6 @@
 import { useMatches, useNavigate, useRouter } from "@tanstack/solid-router";
 import type { Accessor } from "solid-js";
 import { createMemo, createStore, onCleanup, untrack } from "solid-js";
-import type {
-  RequirementProposal,
-  TechnicalDesignRevision,
-  Ticket,
-  TicketDocumentRevision,
-} from "../../coding/change/contracts";
 import { createInboxClient, revealInboxSource } from "../../planning/inbox/client";
 import {
   type InboxItem,
@@ -16,6 +10,12 @@ import {
 import { createKnowledgeState } from "../../planning/knowledge/state";
 import type { ProjectSummary } from "../../planning/projects/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
+import type {
+  RequirementProposal,
+  TechnicalDesignRevision,
+  Ticket,
+  TicketDocumentRevision,
+} from "../../planning/tickets/contracts";
 import type { Session } from "../../platform/access/contracts";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";

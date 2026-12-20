@@ -68,18 +68,6 @@ func initRepo(t *testing.T, repo string, files map[string]string, msg string) st
 	return rev
 }
 
-func chownTree(t *testing.T, root string) {
-	t.Helper()
-	if os.Geteuid() == 0 {
-		testutil.Must(t, filepath.WalkDir(root, func(p string, _ os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			return os.Lchown(p, 1000, 1000)
-		}))
-	}
-}
-
 func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 	// CAS, replay, race, confinement, recursive delete & size bound.
 	source, checkout := testSource(t)
@@ -170,7 +158,7 @@ func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 	listed, eF := sw.Files(context.Background())
 	testutil.Check(t, eS == nil && len(res.Results) == 1 && res.Results[0].Matches[0].Character == 8 && eF == nil && len(listed.Files) == 1 && excludedWatchPath("apps/node_modules/x.js"), res, listed)
 
-	// Init, shallow/side clones & ReconcileForkedCheckout.
+	// Init and shallow/side clones.
 	ctx, repo := context.Background(), filepath.Join(t.TempDir(), "origin")
 	testutil.Must(t, os.Mkdir(repo, 0755))
 	firstRev := initRepo(t, repo, map[string]string{".gitignore": "node_modules/\n", "source.txt": "v0"}, "v0")
@@ -187,23 +175,7 @@ func TestSourceCASConfinementHTTPWatchSearchAndInit(t *testing.T) {
 		c, _ := os.ReadFile(filepath.Join(p, "project", "source.txt"))
 		testutil.Check(t, string(c) == tc.want, tc)
 	}
-	fp, uid, gid := t.TempDir(), os.Geteuid(), os.Getegid()
-	if uid == 0 {
-		testutil.Must(t, os.Chmod(fp, 0755))
-		uid, gid = 1000, 1000
-	}
-	testutil.Must(t, initialize(ctx, fp, Initialization{WorkspaceID: "ws-base", ProjectID: "proj-f", Revision: firstRev, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/f.git"}, uid, gid))
-	chk := filepath.Join(fp, "project")
-	chownTree(t, repo)
-	testutil.Must(t, os.Mkdir(filepath.Join(chk, "node_modules"), 0755))
-	testutil.Must(t, os.WriteFile(filepath.Join(chk, "node_modules", "cached.txt"), []byte("keep"), 0644))
-	testutil.Must(t, os.WriteFile(filepath.Join(chk, ".git", "kabiro-opencode.db"), []byte("old"), 0600))
-	chownTree(t, chk)
-	testutil.Must(t, ReconcileForkedCheckout(ctx, chk, Initialization{WorkspaceID: "ws-forked", ProjectID: "proj-f", Revision: sideRev, RepositoryURL: "file://" + repo, OriginURL: "https://forge.kabiro.invalid/f.git", Branch: "feature/side"}))
-	head, _ := initGit(ctx, chk, "rev-parse", "HEAD")
-	cached, _ := os.ReadFile(filepath.Join(chk, "node_modules", "cached.txt"))
-	_, dbErr := os.Stat(filepath.Join(chk, ".git", "kabiro-opencode.db"))
-	testutil.Check(t, head == sideRev && string(cached) == "keep" && os.IsNotExist(dbErr) && ValidateActorSourceIdentity(t.TempDir()) != nil, "reconcile")
+	testutil.Check(t, ValidateActorSourceIdentity(t.TempDir()) != nil, "validate identity")
 
 	// Unprivileged watch survives unreadable sibling.
 	if os.Geteuid() != 0 {

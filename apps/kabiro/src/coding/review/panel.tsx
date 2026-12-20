@@ -94,10 +94,6 @@ export function ReviewPanel(props: {
     },
   );
   const [stageFullscreen, setStageFullscreen] = createSignal(false);
-  const [pseudoFullscreen, setPseudoFullscreen] = createSignal(() => {
-    changeKey();
-    return false;
-  });
   const [selectedScenario, setSelectedScenario] = createSignal(() => {
     viewKey();
     return "";
@@ -117,7 +113,6 @@ export function ReviewPanel(props: {
     return Boolean(props.feedbackID && resolvedItems().some((i) => i.id === props.feedbackID));
   });
 
-  const isFullscreen = () => stageFullscreen() || pseudoFullscreen();
   const presentation = createMemo(() =>
     resolveReviewStagePresentation({
       recording: review.view()?.recording,
@@ -164,16 +159,9 @@ export function ReviewPanel(props: {
 
   const toggleStageFullscreen = async () => {
     if (!stageShell) return;
-    if (document.fullscreenElement === stageShell) {
+    if (document.fullscreenElement === stageShell)
       await document.exitFullscreen().catch(() => undefined);
-      return void setPseudoFullscreen(false);
-    }
-    if (pseudoFullscreen()) return void setPseudoFullscreen(false);
-    try {
-      await stageShell.requestFullscreen();
-    } catch {
-      setPseudoFullscreen(true);
-    }
+    else await stageShell.requestFullscreen?.().catch(() => undefined);
   };
 
   onSettled(() => {
@@ -189,28 +177,11 @@ export function ReviewPanel(props: {
   onSettled(() => {
     const publish = untrack(() => props.onActions);
     publish?.(actions);
-    const onFs = () => {
-      const a = Boolean(stageShell && document.fullscreenElement === stageShell);
-      setStageFullscreen(a);
-      if (!a) setPseudoFullscreen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && pseudoFullscreen()) setPseudoFullscreen(false);
-    };
+    const onFs = () =>
+      setStageFullscreen(Boolean(stageShell && document.fullscreenElement === stageShell));
     document.addEventListener("fullscreenchange", onFs);
-    window.addEventListener("keydown", onKey);
-    const vis =
-      typeof IntersectionObserver === "function" && surface
-        ? new IntersectionObserver((entries) => {
-            if (entries.some((e) => !e.isIntersecting) && props.active === false)
-              stageHandle?.pause();
-          })
-        : undefined;
-    if (vis && surface) vis.observe(surface);
     return () => {
-      vis?.disconnect();
       document.removeEventListener("fullscreenchange", onFs);
-      window.removeEventListener("keydown", onKey);
       publish?.(undefined);
       stageHandle?.pause();
     };
@@ -225,6 +196,7 @@ export function ReviewPanel(props: {
       }}
     >
       <ReviewComposer
+        variant="popover"
         attachmentScopeKey={`feedback:${props.changeID}:new`}
         body={body()}
         busy={review.action.busy()}
@@ -433,11 +405,7 @@ export function ReviewPanel(props: {
                   ref={stageShell}
                   class={[
                     "review-stage-shell group/stage relative flex min-w-0 flex-col [&:fullscreen]:fixed [&:fullscreen]:inset-0 [&:fullscreen]:z-[var(--layer-modal,200)] [&:fullscreen]:overflow-auto [&:fullscreen]:bg-paper [&:fullscreen]:p-4",
-                    {
-                      "is-pseudo-fullscreen fixed inset-0 z-[var(--layer-modal,200)] overflow-auto bg-paper p-4":
-                        pseudoFullscreen(),
-                      "is-fullscreen": isFullscreen(),
-                    },
+                    { "is-fullscreen": stageFullscreen() },
                   ]}
                   data-stage-mode={stageMode()}
                   data-stage-presentation={mode()}
@@ -449,7 +417,7 @@ export function ReviewPanel(props: {
                       mode() !== "preview" &&
                       Boolean(props.livePreview || props.onOpenPreview)
                     }
-                    isFullscreen={isFullscreen()}
+                    isFullscreen={stageFullscreen()}
                     onSelectStage={(next) => {
                       if (next === "recording") setChosenStageTab("recording");
                       else if (props.livePreview) {
@@ -517,15 +485,15 @@ export function ReviewPanel(props: {
                                 position: p.position,
                                 capture,
                               })),
-                            onSelectFramePoint: (x, y, rect, viewX, viewY) =>
+                            onSelectFramePoint: (x, y, rect) =>
                               setComposerPhase((p) => ({
                                 kind: "open",
                                 position: calculatePopoverPosition(
                                   stageShell?.getBoundingClientRect() ??
                                     surface?.getBoundingClientRect(),
                                   rect,
-                                  viewX ?? x,
-                                  viewY ?? y,
+                                  x,
+                                  y,
                                 ),
                                 capture: p.capture
                                   ? { ...p.capture, region: { x, y, width: 0.001, height: 0.001 } }
@@ -629,12 +597,12 @@ export function ReviewPanel(props: {
                   }
                 >
                   <ReviewComposer
+                    variant="inline"
                     attachmentScopeKey={`feedback:${props.changeID}:general`}
                     body={body()}
                     busy={review.action.busy()}
                     locked={false}
                     active={showComposer() && !floatingPinned()}
-                    inlineBar
                     placeholder={t("workspace.reviewInlineGeneralPlaceholder")}
                     onBody={setBody}
                     onSubmit={(e) => {

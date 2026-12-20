@@ -76,7 +76,7 @@ export function createRuntimeNavigation(deps: KabiroWorkspaceCommandsDependencie
       label: t("desktop.ideTabLabel", { label: target.label }),
       ...(target.attemptId ? { attemptID: target.attemptId } : {}),
       ...(target.changeId ? { changeID: target.changeId } : {}),
-      ...(change ? { ticketID: change.ticketId } : {}),
+      ...(change ? { ticketID: change.id } : {}),
     };
     const opening: WorkspaceTab = { ...baseTab, ...(workspaceID ? { workspaceID } : {}) };
     openTab(opening, options?.activate !== false);
@@ -473,7 +473,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           target.kind === "personal"
             ? t("desktop.myWorkspaceMain")
             : ch
-              ? `${ticketReference(ch.ticketId)} · ${target.label}`
+              ? `${ticketReference(ch.id)} · ${target.label}`
               : target.label,
       };
     }),
@@ -488,7 +488,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           target.kind === "staging"
             ? t("desktop.liveAppMain")
             : ch
-              ? `${ticketReference(ch.ticketId)} · ${target.label}`
+              ? `${ticketReference(ch.id)} · ${target.label}`
               : target.label,
       };
     }),
@@ -558,7 +558,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
           onSubmitTicket={() => {
             const change = changes().find((c) => c.id === resolvedIDETab()?.changeID);
             if (change) {
-              workspaceActions.selectTicket(change.ticketId);
+              workspaceActions.selectTicket(change.id);
               windowState.dockChat();
             }
           }}
@@ -607,7 +607,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
             const change = changes().find(
               (c) => c.id === changeID && c.projectId === store.selectedProjectID,
             );
-            if (change) workspaceActions.selectTicket(change.ticketId);
+            if (change) workspaceActions.selectTicket(change.id);
           }}
         />
       </RuntimePaneShell>

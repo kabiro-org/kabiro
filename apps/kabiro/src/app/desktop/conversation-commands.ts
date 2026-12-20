@@ -8,8 +8,8 @@ import {
 import type { AgentView } from "../../agents/agent/contracts";
 import { streamConversation } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
-import type { Ticket } from "../../coding/change/contracts";
 import { readAttachmentContent } from "../../planning/attachments/composer";
+import type { Ticket } from "../../planning/tickets/contracts";
 import {
   answerConversationQuestion,
   sendConversationMessage as commissionConversationMessage,

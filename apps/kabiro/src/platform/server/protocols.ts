@@ -18,13 +18,7 @@ import { CommandError } from "../../shared/command-error";
 import { appRuntimeOrigin, runtimeAppOriginRoute } from "../../shared/runtime-origins";
 import { requireRuntimeIn } from "../access/api";
 import type { KabiroApplication } from "./application";
-import {
-  json,
-  protocolFailure,
-  requireKabiroOrigin,
-  requireNotInMaintenance,
-  wrapProtocolHandler,
-} from "./http";
+import { json, protocolFailure, requireKabiroOrigin, wrapProtocolHandler } from "./http";
 
 export type KabiroProtocolServices = KabiroApplication;
 type AuthSession = NonNullable<Awaited<ReturnType<KabiroApplication["requireSession"]>>>;
@@ -148,10 +142,6 @@ export function createApiProtocol(services: KabiroApplication) {
     const { pathname } = url;
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     const isMutation = !READ_ONLY.has(request.method);
-    if (isMutation && !pathname.startsWith("/api/auth/")) {
-      const blocked = await requireNotInMaintenance(services.database, services.helmRelease);
-      if (blocked) return blocked;
-    }
     const sourceEvent = pathname.match(WIKI_EVENT_RE);
     if (sourceEvent?.[1]) return services.wikiSourceUpdates.receive(request, sourceEvent[1]);
     if (pathname.startsWith("/api/auth/")) return services.kabiroAuth.handler(request);

@@ -6,12 +6,9 @@ import {
   parseRuntimeAppLabel,
   RUNTIME_LABEL_RE,
 } from "../../shared/runtime-origins";
-import { installationInMaintenance } from "../installation/maintenance";
 import { logFailure } from "./failure-log";
 
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
-export const MAINTENANCE_MESSAGE =
-  "Kabiro is being updated. Your saved work is retained. Try again after maintenance.";
 
 export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(value, headers ? { status, headers } : { status });
@@ -64,17 +61,15 @@ export type BoundedBodyResult =
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
 
-function joinChunks(chunks: readonly Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
-  if (chunks.length === 1 && chunks[0] && chunks[0].buffer instanceof ArrayBuffer)
-    return chunks[0] as Uint8Array<ArrayBuffer>;
-  const out = new Uint8Array(total);
+const concatChunks = (chunks: Uint8Array[], total: number) => {
+  const bytes = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
-    out.set(chunk, offset);
+    bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return out;
-}
+  return bytes;
+};
 
 export async function readBoundedRequestBody(
   request: Pick<Request, "headers" | "body">,
@@ -93,32 +88,34 @@ export async function readBoundedRequestBody(
     await request.body?.cancel().catch(() => {});
     return { ok: false, reason: "too-large" };
   }
-  const reader = request.body?.getReader();
-  if (!reader) return { ok: false, reason: "missing" };
+  if (!request.body) return { ok: false, reason: "missing" };
   const timeout = timeoutMs && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
   const stop = signal && timeout ? AbortSignal.any([signal, timeout]) : (signal ?? timeout);
-  const cancel = () => void reader.cancel().catch(() => {});
-  stop?.addEventListener("abort", cancel, { once: true });
+  const reader = request.body.getReader();
+  const onAbort = () => void reader.cancel(stop?.reason).catch(() => {});
+  stop?.addEventListener("abort", onAbort, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
-    for (;;) {
+    while (true) {
       const { done, value } = await reader.read();
-      if (signal?.aborted) signal.throwIfAborted();
-      if (timeout?.aborted) return { ok: false, reason: "timeout" };
-      if (done) break;
+      if (stop?.aborted) throw stop.reason;
+      if (done) return { ok: true, bytes: concatChunks(chunks, total) };
+      if (!value?.byteLength) continue;
       total += value.byteLength;
-      if (total > maxBytes) return { ok: false, reason: "too-large" };
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: "too-large" };
+      }
       chunks.push(value);
     }
-    return { ok: true, bytes: joinChunks(chunks, total) };
   } catch (cause) {
+    await reader.cancel(cause).catch(() => {});
     if (signal?.aborted) signal.throwIfAborted();
     if (timeout?.aborted) return { ok: false, reason: "timeout" };
     throw cause;
   } finally {
-    stop?.removeEventListener("abort", cancel);
-    await reader.cancel().catch(() => {});
+    stop?.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
 }
@@ -134,7 +131,7 @@ const BODY_ERRORS = {
 } as const;
 
 export async function readBoundedJSON(
-  request: Pick<Request, "headers" | "body">,
+  request: Pick<Request, "headers" | "body" | "arrayBuffer">,
   options: { readonly maxBytes: number; readonly timeoutMs?: number },
 ): Promise<BoundedJSONResult> {
   const body = await readBoundedRequestBody(request, options);
@@ -145,22 +142,6 @@ export async function readBoundedJSON(
     return { ok: false, status: 400, error: "Invalid JSON request body." };
   }
 }
-
-export const isInstallationInMaintenance = (
-  database: Parameters<typeof installationInMaintenance>[0],
-  helmRelease?: string,
-): Promise<boolean> =>
-  (helmRelease ?? process.env["KABIRO_HELM_RELEASE"])
-    ? installationInMaintenance(database)
-    : Promise.resolve(false);
-
-export const requireNotInMaintenance = async (
-  database: Parameters<typeof installationInMaintenance>[0],
-  helmRelease?: string,
-): Promise<Response | undefined> =>
-  (await isInstallationInMaintenance(database, helmRelease))
-    ? json({ error: MAINTENANCE_MESSAGE }, 503, { "retry-after": "30" })
-    : undefined;
 
 export type ParsedKabiroOrigin = {
   readonly origin: string;

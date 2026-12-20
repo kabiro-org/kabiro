@@ -79,7 +79,7 @@ With `tls.mode: acme`, Traefik issues and renews public Let's Encrypt wildcard c
 | `starterImages.{platform,development,postgres}` | Optional digest-pinned starter image overrides (`linux/arm64` or `linux/amd64`). |
 | `postgres.enabled=false` + `externalDatabase.existingSecret` | Point at managed PostgreSQL. |
 | `objectStorage.enabled=false` + `externalObjectStorage.*` | Point at managed S3 instead of bundled Garage. |
-| `nodeSelector` / `tolerations` / `podDisruptionBudget.enabled` | Pin control-plane pods off runtime worker nodes and enable multi-node PDBs. |
+| `nodeSelector` / `tolerations` | Pin control-plane pods off runtime worker nodes. |
 | `metrics.serviceMonitor.enabled` | Render a Prometheus Operator `ServiceMonitor` scraping `<release>-internal:3000/metrics`. |
 | `voice.enabled` | Built-in cluster Speech-to-Text (`kabiro-voice`) for offline browser voice dictation. |
 

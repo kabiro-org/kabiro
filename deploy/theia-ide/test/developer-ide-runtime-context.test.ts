@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fixtureValue } from "../../../test/fixtures/value";
 import {
-  applyProcessDelta,
+  applyProcessEvent,
   KabiroRuntimeContext,
   kabiroProcessActionPath,
   kabiroTerminalClosePath,
@@ -251,23 +251,25 @@ test.each([
   ).toBeLessThanOrEqual(241);
 });
 
-test("applyProcessDelta appends output, updates metadata, clears nullable fields, and removes processes", () => {
+test("applyProcessEvent appends output, updates state metadata, clears omitted fields, and adds processes", () => {
   const initial = [
-    { name: "setup", label: "Project setup", state: "running" as const, output: "init\n" },
     { name: "app", label: "Web", state: "running" as const, output: "boot\n", exitCode: 1 },
   ];
-  const afterAppend = applyProcessDelta(initial, {
-    updated: [{ name: "app", outputAppend: "ready\n", exitCode: null }],
+  const afterAppend = applyProcessEvent(initial, "output", { name: "app", chunk: "ready\n" });
+  const afterState = applyProcessEvent(afterAppend, "state", {
+    name: "app",
+    label: "Web",
+    state: "running",
   });
-  expect(afterAppend).toEqual([
-    { name: "setup", label: "Project setup", state: "running", output: "init\n" },
+  expect(afterState).toEqual([
     { name: "app", label: "Web", state: "running", output: "boot\nready\n" },
   ]);
-  const afterRemove = applyProcessDelta(afterAppend, {
-    removed: ["setup"],
-    updated: [{ name: "app-api", label: "API", state: "starting", output: "starting\n" }],
+  const afterAdd = applyProcessEvent(afterState, "state", {
+    name: "app-api",
+    label: "API",
+    state: "starting",
   });
-  expect(afterRemove.map((p) => p.name)).toEqual(["app", "app-api"]);
+  expect(afterAdd.map((p) => p.name)).toEqual(["app", "app-api"]);
 });
 
 test("Pause recovers from lost response, deduplicates retries, and fences Workspace switches", async () => {

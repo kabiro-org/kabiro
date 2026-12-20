@@ -198,7 +198,6 @@ export async function mockKabiroFunctions(
     origin,
     services: services as KabiroServices,
     session: FIXTURE_SESSION,
-    maintenance: async () => false,
   });
   let network: ReturnType<typeof Bun.serve> | undefined;
   let networkOrigin: string | undefined;

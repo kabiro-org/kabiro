@@ -15,13 +15,13 @@ import { CopyButton } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../../app/ui/menu";
-import { SettingsCard, SettingsCardSkeleton } from "../../app/ui/settings-controls";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
 import {
-  type StudioWindowChrome,
-  WindowChromeBar,
-  WindowControlCluster,
-} from "../../app/ui/workspace-chrome";
+  SecretRevealField,
+  SettingsCard,
+  SettingsCardSkeleton,
+} from "../../app/ui/settings-controls";
+import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { StudioChrome, type StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import {
   disableProjectMonitoring,
   getMCPLibrary,
@@ -32,7 +32,7 @@ import {
 import { createSettingsAction } from "../../shared/settings-action";
 
 type MonitoringHook = MonitoringView["hooks"][number];
-type MonitoringDraft = { projectId: string; input: z.infer<typeof monitoringSave> };
+type MonitoringDraft = z.infer<typeof monitoringSave>;
 
 const INCIDENT_STATE_KEYS: Record<MonitoringView["incidents"][number]["state"], TranslationKey> = {
   queued: "settingsOps.releaseStatePending",
@@ -72,13 +72,17 @@ export function MonitoringSettings(props: {
       getMCPLibrary({ data: { projectId: id }, ...(signal ? { signal } : {}) }),
     fallbackError: "Sources could not load.",
   });
-  const [draft, setDraft] = createSignal<MonitoringDraft | null>(null);
+  const reset = () => {
+    props.project?.id;
+    props.active;
+    return null;
+  };
+  const [draft, setDraft] = createSignal<MonitoringDraft | null>(reset);
   const [secret, setSecret] = createSignal<{
-    projectId: string;
     url: string;
     rotated: boolean;
     revealed: boolean;
-  } | null>(null);
+  } | null>(reset);
   const action = createSettingsAction({
     fallbackError: "The Input command could not be confirmed.",
     scope: () => `${props.project?.id ?? ""}:${props.active}`,
@@ -87,49 +91,39 @@ export function MonitoringSettings(props: {
   const load = async (id = untrack(scope)) => {
     if (id) await inputs.reload();
   };
-  const activeSecret = () => {
-    const c = secret();
-    return c && props.active && c.projectId === props.project?.id ? c : null;
-  };
   const sources = () => mcpSources.data()?.entries ?? [];
   const available = () =>
     sources().filter((e) => monitoringSourceAvailable(e, props.project?.id ?? ""));
-  const selectedIds = () => draft()?.input.connectionIds ?? [];
-  const editable = () =>
-    Boolean(inputs.data()?.canManage && !action.busy() && draft()?.projectId === props.project?.id);
+  const selectedIds = () => draft()?.connectionIds ?? [];
+  const editable = () => Boolean(inputs.data()?.canManage && !action.busy() && draft());
   const canSave = () =>
     editable() &&
-    Boolean(draft()?.input.name.trim()) &&
-    Boolean(draft()?.input.instructions.trim()) &&
+    Boolean(draft()?.name.trim()) &&
+    Boolean(draft()?.instructions.trim()) &&
     selectedIds().every((id) => available().some((s) => s.id === id));
   const sourceName = (id: string) =>
     sources().find((e) => e.id === id)?.current.content.name ??
     t("settingsOps.monitoringUnavailableSource");
   const loading = () => inputs.loading() || mcpSources.loading();
   const readError = () => inputs.error() || mcpSources.error();
+  const hasChrome = () => Boolean(props.windowChrome || props.headerNav);
 
   const openEditor = (hook?: MonitoringHook) => {
-    const project = props.project;
-    if (!project || !inputs.data()?.canManage || action.busy()) return;
+    if (!props.project || !inputs.data()?.canManage || action.busy()) return;
     action.reset();
     setDraft({
-      projectId: project.id,
-      input: {
-        commandId: crypto.randomUUID(),
-        id: hook?.id ?? crypto.randomUUID(),
-        expectedVersion: hook?.version ?? 0,
-        name: hook?.name ?? "",
-        instructions: hook?.instructions ?? defaultInputInstructions,
-        connectionIds: [...new Set(hook?.connectionIds ?? [])],
-        enabled: true,
-      },
+      commandId: crypto.randomUUID(),
+      id: hook?.id ?? crypto.randomUUID(),
+      expectedVersion: hook?.version ?? 0,
+      name: hook?.name ?? "",
+      instructions: hook?.instructions ?? defaultInputInstructions,
+      connectionIds: [...new Set(hook?.connectionIds ?? [])],
+      enabled: true,
     });
   };
-  const patchDraft = (patch: Partial<MonitoringDraft["input"]>) => {
+  const patchDraft = (patch: Partial<MonitoringDraft>) => {
     if (editable())
-      setDraft((c) =>
-        c ? { ...c, input: { ...c.input, ...patch, commandId: crypto.randomUUID() } } : null,
-      );
+      setDraft((c) => (c ? { ...c, ...patch, commandId: crypto.randomUUID() } : null));
   };
 
   async function runOp(
@@ -148,7 +142,7 @@ export function MonitoringSettings(props: {
         });
         if (!isCurrent()) return undefined;
         setDraft(null);
-        setSecret(value.url ? { projectId, url: value.url, rotated, revealed: false } : null);
+        setSecret(value.url ? { url: value.url, rotated, revealed: false } : null);
         await load();
         return notice;
       },
@@ -175,10 +169,10 @@ export function MonitoringSettings(props: {
     );
   }
 
-  const AddButton = (p: { cls: string }) => (
+  const addButton = (cls: string) => (
     <button
       type="button"
-      class={`primary-button py-0 text-xs ${p.cls}`}
+      class={`primary-button py-0 text-xs ${cls}`}
       disabled={action.busy()}
       onClick={() => openEditor()}
     >
@@ -192,11 +186,10 @@ export function MonitoringSettings(props: {
       aria-label={t("settingsOps.monitoringSectionAria")}
       aria-busy={loading() || action.busy() ? "true" : "false"}
     >
-      <Show when={props.windowChrome || props.headerNav}>
-        <WindowChromeBar
-          draggable={props.windowChrome?.draggable}
-          onDragStart={props.windowChrome?.onDragStart}
-          onContextMenu={props.windowChrome?.onContextMenu}
+      <Show when={hasChrome()}>
+        <StudioChrome
+          windowChrome={props.windowChrome}
+          hasActions={Boolean(inputs.data()?.canManage)}
           start={
             <Show
               when={props.headerNav}
@@ -213,36 +206,23 @@ export function MonitoringSettings(props: {
               <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
             </Show>
           }
-          actions={
-            <Show when={inputs.data()?.canManage}>
-              <AddButton cls="h-7 min-h-7 px-2.5" />
-            </Show>
-          }
-          windowControls={
-            props.windowChrome ? (
-              <WindowControlCluster
-                hasActions={Boolean(inputs.data()?.canManage)}
-                onSwap={props.windowChrome.onSwap}
-                onClose={props.windowChrome.onClose}
-                closeLabel={props.windowChrome.closeLabel}
-              />
-            ) : undefined
-          }
+          actions={<Show when={inputs.data()?.canManage}>{addButton("h-7 min-h-7 px-2.5")}</Show>}
         />
       </Show>
 
       <div
         class={
-          props.windowChrome || props.headerNav
+          hasChrome() || props.embedded
             ? "min-h-0 flex-1 overflow-y-auto px-6 py-5"
             : "min-h-0 flex-1 px-[var(--settings-canvas-inline)] pt-2 pb-8 @max-[760px]/workspace:px-4"
         }
       >
         <div class="mx-auto w-full max-w-[var(--settings-canvas-max,52rem)]">
-          <Show when={!props.windowChrome && !props.headerNav && inputs.data()?.canManage}>
-            <div class="mb-4 flex justify-end">
-              <AddButton cls="h-8 min-h-8 px-3" />
-            </div>
+          <Show when={!hasChrome() && props.embedded}>
+            <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
+          </Show>
+          <Show when={!hasChrome() && inputs.data()?.canManage}>
+            <div class="mb-4 flex justify-end">{addButton("h-8 min-h-8 px-3")}</div>
           </Show>
           <Show when={readError()}>
             <div class="mb-3 text-danger" role="alert">
@@ -268,7 +248,7 @@ export function MonitoringSettings(props: {
             </p>
           </Show>
 
-          <Show when={activeSecret()}>
+          <Show when={secret()}>
             {(cur) => (
               <section
                 class="input-setup-result mb-5 max-w-[var(--settings-canvas-max,52rem)]"
@@ -291,45 +271,32 @@ export function MonitoringSettings(props: {
                     </button>
                   }
                 >
-                  <div class="flex flex-wrap items-center gap-2">
-                    <Input
-                      type={cur().revealed ? "text" : "password"}
-                      class="h-9 min-w-[240px] flex-1 font-mono text-xs"
-                      readonly
-                      value={cur().url}
-                      autocomplete="off"
-                      spellcheck={false}
-                    />
-                    <button
-                      type="button"
-                      class="quiet-button h-9 px-3 text-xs"
-                      onClick={() => setSecret((s) => (s ? { ...s, revealed: !s.revealed } : null))}
-                    >
-                      {t(
-                        cur().revealed
-                          ? "settingsOps.monitoringHideUrl"
-                          : "settingsOps.monitoringRevealUrl",
-                      )}
-                    </button>
-                    <CopyButton
-                      value={cur().url}
-                      label={t("common.copyUrl")}
-                      accessibleLabel={t("common.copyUrl")}
-                      scope={cur().projectId}
-                      class="primary-button h-9 px-3.5 text-xs"
-                      successMessage={t("settingsOps.monitoringCopyUrlSuccess")}
-                      errorMessage={t("settingsOps.monitoringCopyUrlError")}
-                    />
-                    <CopyButton
-                      value={`OTEL_EXPORTER_OTLP_ENDPOINT="${cur().url}"`}
-                      label={t("settingsOps.monitoringCopySnippet")}
-                      accessibleLabel={t("settingsOps.monitoringCopySnippet")}
-                      scope={`${cur().projectId}-otel`}
-                      class="quiet-button h-9 px-3 text-xs"
-                      successMessage={t("settingsOps.monitoringCopySnippetSuccess")}
-                      errorMessage={t("settingsOps.monitoringCopyUrlError")}
-                    />
-                  </div>
+                  <SecretRevealField
+                    value={cur().url}
+                    revealed={cur().revealed}
+                    onToggleReveal={() =>
+                      setSecret((s) => (s ? { ...s, revealed: !s.revealed } : null))
+                    }
+                    revealLabel={t("settingsOps.monitoringRevealUrl")}
+                    hideLabel={t("settingsOps.monitoringHideUrl")}
+                    copyLabel={t("common.copyUrl")}
+                    copyAria={t("common.copyUrl")}
+                    copyScope={props.project?.id}
+                    copyClass="primary-button h-9 px-3.5 text-xs"
+                    copySuccessMessage={t("settingsOps.monitoringCopyUrlSuccess")}
+                    copyErrorMessage={t("settingsOps.monitoringCopyUrlError")}
+                    extraActions={
+                      <CopyButton
+                        value={`OTEL_EXPORTER_OTLP_ENDPOINT="${cur().url}"`}
+                        label={t("settingsOps.monitoringCopySnippet")}
+                        accessibleLabel={t("settingsOps.monitoringCopySnippet")}
+                        scope={`${props.project?.id ?? ""}-otel`}
+                        class="quiet-button h-9 px-3 text-xs"
+                        successMessage={t("settingsOps.monitoringCopySnippetSuccess")}
+                        errorMessage={t("settingsOps.monitoringCopyUrlError")}
+                      />
+                    }
+                  />
                 </SettingsCard>
               </section>
             )}
@@ -420,50 +387,48 @@ export function MonitoringSettings(props: {
                                   </span>
                                 </p>
                               </div>
-                              <div class="flex flex-none items-center gap-1.5">
-                                <Show when={current().canManage}>
-                                  <Menu>
-                                    <MenuTrigger
-                                      class="quiet-button workspace-menu-trigger size-8 p-0"
-                                      aria-label={menuAria()}
+                              <Show when={current().canManage}>
+                                <Menu>
+                                  <MenuTrigger
+                                    class="quiet-button workspace-menu-trigger size-8 p-0"
+                                    aria-label={menuAria()}
+                                  >
+                                    <Icon name="more" />
+                                  </MenuTrigger>
+                                  <MenuContent
+                                    class="w-[200px]"
+                                    align="end"
+                                    aria-label={menuAria()}
+                                  >
+                                    <MenuItem
+                                      value="edit"
+                                      class="px-3 py-2"
+                                      disabled={action.busy()}
+                                      onSelect={() => openEditor(hook())}
                                     >
-                                      <Icon name="more" />
-                                    </MenuTrigger>
-                                    <MenuContent
-                                      class="w-[200px]"
-                                      align="end"
-                                      aria-label={menuAria()}
-                                    >
+                                      {t("settingsOps.monitoringEditInput")}
+                                    </MenuItem>
+                                    <Show when={hook().enabled}>
                                       <MenuItem
-                                        value="edit"
+                                        value="disable"
                                         class="px-3 py-2"
                                         disabled={action.busy()}
-                                        onSelect={() => openEditor(hook())}
+                                        onSelect={() => act(hook(), "disable")}
                                       >
-                                        {t("settingsOps.monitoringEditInput")}
+                                        {t("settingsOps.monitoringDisableInput")}
                                       </MenuItem>
-                                      <Show when={hook().enabled}>
-                                        <MenuItem
-                                          value="disable"
-                                          class="px-3 py-2"
-                                          disabled={action.busy()}
-                                          onSelect={() => act(hook(), "disable")}
-                                        >
-                                          {t("settingsOps.monitoringDisableInput")}
-                                        </MenuItem>
-                                      </Show>
-                                      <MenuItem
-                                        value="rotate"
-                                        class="px-3 py-2"
-                                        disabled={action.busy()}
-                                        onSelect={() => act(hook(), "rotate")}
-                                      >
-                                        {t("settingsOps.monitoringRotateKeyMenu")}
-                                      </MenuItem>
-                                    </MenuContent>
-                                  </Menu>
-                                </Show>
-                              </div>
+                                    </Show>
+                                    <MenuItem
+                                      value="rotate"
+                                      class="px-3 py-2"
+                                      disabled={action.busy()}
+                                      onSelect={() => act(hook(), "rotate")}
+                                    >
+                                      {t("settingsOps.monitoringRotateKeyMenu")}
+                                    </MenuItem>
+                                  </MenuContent>
+                                </Menu>
+                              </Show>
                             </div>
                           </article>
                         );
@@ -531,11 +496,13 @@ export function MonitoringSettings(props: {
                                       <button
                                         type="button"
                                         class="quiet-button h-7.5 px-3 text-xs"
-                                        onClick={() => {
-                                          const tid = event().ticketId;
-                                          if (tid && props.project?.id)
-                                            props.onOpenTicket?.(tid, props.project.id);
-                                        }}
+                                        onClick={() =>
+                                          props.project?.id &&
+                                          props.onOpenTicket?.(
+                                            event().ticketId as string,
+                                            props.project.id,
+                                          )
+                                        }
                                       >
                                         {t("common.openTicket")}
                                       </button>
@@ -569,7 +536,7 @@ export function MonitoringSettings(props: {
       <SettingsDialog
         open={props.active && Boolean(draft())}
         title={t(
-          draft()?.input.expectedVersion
+          draft()?.expectedVersion
             ? "settingsOps.monitoringEditInput"
             : "settingsOps.monitoringNewInput",
         )}
@@ -585,17 +552,17 @@ export function MonitoringSettings(props: {
               aria-label={t("settingsOps.monitoringConfigAria")}
               onSubmit={(event) => {
                 event.preventDefault();
-                const cur = draft();
-                if (!cur || !canSave()) return;
-                const existing = inputs.data()?.hooks.find((i) => i.id === cur.input.id);
+                const [cur, projectId] = [draft(), props.project?.id];
+                if (!cur || !projectId || !canSave()) return;
+                const existing = inputs.data()?.hooks.find((i) => i.id === cur.id);
                 const notice = t(
-                  cur.input.expectedVersion > 0 && !(existing?.enabled ?? false)
+                  cur.expectedVersion > 0 && !(existing?.enabled ?? false)
                     ? "settingsOps.monitoringNoticeReenabled"
                     : "settingsOps.monitoringNoticeEnabled",
                 );
-                const parsed = monitoringSave.parse(cur.input);
-                void runOp(cur.projectId, notice, false, () =>
-                  saveProjectMonitoring({ data: { id: cur.projectId, input: parsed } }),
+                const parsed = monitoringSave.parse(cur);
+                void runOp(projectId, notice, false, () =>
+                  saveProjectMonitoring({ data: { id: projectId, input: parsed } }),
                 );
               }}
             >
@@ -605,7 +572,7 @@ export function MonitoringSettings(props: {
                   <Input
                     required
                     maxlength={100}
-                    value={activeDraft().input.name}
+                    value={activeDraft().name}
                     placeholder={t("settingsOps.monitoringNamePlaceholder")}
                     onValueChange={(name) => patchDraft({ name })}
                   />
@@ -617,7 +584,7 @@ export function MonitoringSettings(props: {
                     class="min-h-[140px]"
                     rows={4}
                     maxlength={6000}
-                    value={activeDraft().input.instructions}
+                    value={activeDraft().instructions}
                     onValueChange={(instructions) => patchDraft({ instructions })}
                   />
                 </label>
@@ -668,7 +635,7 @@ export function MonitoringSettings(props: {
                 </button>
                 <button type="submit" class="primary-button" disabled={!canSave()}>
                   {t(
-                    activeDraft().input.expectedVersion
+                    activeDraft().expectedVersion
                       ? "settingsOps.monitoringSaveAndEnableBtn"
                       : "settingsOps.monitoringCreateInputBtn",
                   )}

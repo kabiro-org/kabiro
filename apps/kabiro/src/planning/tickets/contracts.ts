@@ -1,8 +1,7 @@
 import { z } from "zod";
 import type { SourceCitation } from "#domain/conversation";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
-import { optionalString } from "#domain/schema-primitives";
-import type { PlanningTicket } from "../../planning/board/contracts";
+import type { PlanningTicket } from "../board/contracts";
 
 export type RequirementProposal = {
   id: string;
@@ -76,30 +75,6 @@ export type TicketDocumentSave = {
   ticketVersion: number;
   requirementRevisionId: string | null;
 };
-
-const changeSchema = z.object({
-  id: z.string(),
-  projectId: z.string(),
-  ticketId: z.string(),
-  approvedRequirementRevisionId: optionalString,
-  branchName: z.string(),
-  baseSha: z.string(),
-  headSha: optionalString,
-  state: z.string(),
-  version: z.coerce.number().int().positive().optional(),
-  runtimeAttemptId: optionalString,
-  runtimeState: optionalString,
-  verificationState: optionalString,
-  buildTurnState: optionalString,
-  buildTurnPurpose: optionalString,
-  implementationState: optionalString,
-  deliveryApprovedAt: optionalString,
-  mergeState: optionalString,
-  promotionState: optionalString,
-  failure: optionalString,
-});
-
-export type Change = z.infer<typeof changeSchema>;
 
 export type TechnicalDesignRevision = {
   id: string;

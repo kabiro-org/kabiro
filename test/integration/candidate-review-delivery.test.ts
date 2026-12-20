@@ -13,7 +13,7 @@ import { createVerificationTools } from "../../apps/kabiro/src/agents/agent/veri
 import { deliveryViewSchema } from "../../apps/kabiro/src/coding/delivery/contracts";
 import { createDeliveryController } from "../../apps/kabiro/src/coding/delivery/controller";
 import { createChangeIntegration } from "../../apps/kabiro/src/coding/delivery/integration";
-import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/retry";
+import { retryDeliveryStep } from "../../apps/kabiro/src/coding/delivery/promotion";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
@@ -284,7 +284,6 @@ describe("Candidate review, visual review, integration, delivery & verification 
               },
             } as KabiroServices,
             session: async () => ({ user: { id: f.userID } }),
-            maintenance: async () => false,
           },
           undefined,
           "Review command result",
@@ -552,26 +551,10 @@ describe("Candidate review, visual review, integration, delivery & verification 
             await retryDeliveryStep(f.database, f.changeID, f.userID, uid(), {
               kind: "bootstrap",
               verificationID: verID,
-              runtimeAttemptID: attemptID,
             }),
           ).toBe(true);
           await sql`UPDATE kabiro.verification SET runner_uuid=${uid()}, runner_token='tok-2' WHERE id=${verID}`;
           expect(await nativeJobs.startVerification(verID, f.userID)).toBe(verID);
-
-          let stagingCalls = 0;
-          expect(
-            await retryDeliveryStep(f.database, f.changeID, f.userID, uid(), {
-              kind: "promotion",
-              promotionID: uid(),
-              runtime: {
-                ensureStaging: async () => {
-                  stagingCalls++;
-                  return null;
-                },
-              },
-            }),
-          ).toBe(true);
-          expect(stagingCalls).toBe(1);
         } finally {
           await nativeJobs.close();
         }

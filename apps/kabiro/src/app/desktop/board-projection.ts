@@ -6,15 +6,16 @@ import {
   type PrerequisiteView,
   prerequisiteIsDelivered,
 } from "#domain/ticket";
-import type { Change, Ticket } from "../../coding/change/contracts";
+import type { TicketDeliverySummary } from "../../coding/delivery/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
+import type { Ticket } from "../../planning/tickets/contracts";
 import { t } from "../i18n/client";
 import { createKeyedListProjection } from "../realtime/reads";
 import type { TicketDetail } from "./kabiro-workspace-state";
 
 export function createBoardProjection(deps: {
-  changes: Accessor<Change[]>;
+  changes: Accessor<TicketDeliverySummary[]>;
   dependencies: ReturnType<typeof createProjectPlanning>["dependencies"];
   attempts: Accessor<RuntimeAttempt[]>;
   projects: ReturnType<typeof createProjectPlanning>["projects"];
@@ -52,7 +53,7 @@ export function createBoardProjection(deps: {
   const ticketIndex = createMemo(() => ({
     byID: new Map(ticketList().map((tk) => [tk.id, tk])),
   }));
-  const changesByTicket = createMemo(() => new Map(deps.changes().map((c) => [c.ticketId, c])));
+  const changesByTicket = createMemo(() => new Map(deps.changes().map((c) => [c.id, c])));
   const changeFor = (ticketID: string) => changesByTicket().get(ticketID);
 
   const prerequisitesByTicket = createMemo(() => {
@@ -69,10 +70,7 @@ export function createBoardProjection(deps: {
         state: ticket.state,
         delivered: prerequisiteIsDelivered({
           ticketState: ticket.state,
-          changeState: change?.state,
-          verificationState: change?.verificationState,
-          mergeState: change?.mergeState,
-          promotionState: change?.promotionState,
+          deliveryState: change?.deliveryState,
         }),
       });
       result.set(edge.ticketId, list);
@@ -89,7 +87,6 @@ export function createBoardProjection(deps: {
       verificationState: c?.verificationState,
       buildTurnState: c?.buildTurnState,
       buildTurnPurpose: c?.buildTurnPurpose,
-      implementationState: c?.implementationState,
     };
   };
   const lane = (ticket: Ticket): BoardStage | "history" => ticketBoardStage(stageInput(ticket));

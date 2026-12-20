@@ -16,18 +16,10 @@ const STANDARD_UNAVAILABLE_REASONS = new Set([
   "Recording interrupted. No App actions were repeated.",
   "Recording interrupted. Review results are separate.",
 ]);
-const GENERATED_PATTERNS = [
-  /(?:^|\/)(?:package-lock\.json|bun\.lock|yarn\.lock|pnpm-lock\.yaml)$/i,
-  /\.generated\.[a-z0-9]+$/i,
-  /(?:^|\/)migrations\/\d{4}_[a-z0-9_]+\.sql$/i,
-  /(?:^|\/)dist\//i,
-  /\.min\.(?:js|css)$/i,
-];
-const TEST_PATTERNS = [
-  /(?:^|\/)(?:test|tests|__tests__)\//i,
-  /\.(?:test|spec)\.[a-z0-9]+$/i,
-  /(?:^|\/)fixtures?\//i,
-];
+const REVIEW_PLAYBACK_SPEEDS = [0.75, 1, 1.5, 2] as const;
+export type ReviewPlaybackSpeed = (typeof REVIEW_PLAYBACK_SPEEDS)[number];
+const SPEED_STORAGE_KEY = "kabiro.review.speed.v1";
+
 const readyInput = z.object({ documentId: z.uuid(), page: z.string().startsWith("/").max(4096) });
 const selectionInput = z.object({
   type: z.literal("kabiro-review-selection"),
@@ -80,6 +72,30 @@ export function reviewTime(seconds: number, precise = false) {
   return precise ? `${clock}.${Math.floor(safe * 10) % 10}` : clock;
 }
 
+export const nextPlaybackSpeed = (current: ReviewPlaybackSpeed): ReviewPlaybackSpeed =>
+  REVIEW_PLAYBACK_SPEEDS[
+    (REVIEW_PLAYBACK_SPEEDS.indexOf(current) + 1) % REVIEW_PLAYBACK_SPEEDS.length
+  ] ?? 1;
+
+export function readPlaybackSpeed(): ReviewPlaybackSpeed {
+  if (typeof window === "undefined") return 1;
+  try {
+    const speed = Number(window.localStorage.getItem(SPEED_STORAGE_KEY));
+    return REVIEW_PLAYBACK_SPEEDS.includes(speed as ReviewPlaybackSpeed)
+      ? (speed as ReviewPlaybackSpeed)
+      : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function writePlaybackSpeed(speed: ReviewPlaybackSpeed): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SPEED_STORAGE_KEY, String(speed));
+  } catch {}
+}
+
 export const timedScenarios = (scenarios: readonly Scenario[]) =>
   scenarios
     .filter((i) => i.observationKind !== "source" && i.hasRecordingPosition !== false)
@@ -103,23 +119,12 @@ export const shouldPreservePausedScenario = (selected: Scenario | undefined, sec
         selected.hasRecordingPosition === false ||
         Math.abs(selected.startedMs - seconds * 1000) <= 50),
   );
-
-export type ChapterOverlayBadge = {
-  readonly index: number;
-  readonly total: number;
-  readonly scenario: Scenario;
-};
-export function chapterBadgeAt(
-  scenarios: readonly Scenario[],
-  playheadSeconds: number,
-): ChapterOverlayBadge | undefined {
-  const [chapters, ms] = [timedScenarios(scenarios), playheadSeconds * 1000];
-  for (let i = chapters.length - 1; i >= 0; i--) {
-    const c = chapters[i];
-    if (c && ms >= c.startedMs && ms <= c.startedMs + 1_800)
-      return { index: i + 1, total: chapters.length, scenario: c };
-  }
-  return undefined;
+export function resolveInitialPlayheadSeconds(scenarios: VisualReview["scenarios"]): number {
+  const timed = timedScenarios(scenarios);
+  const firstFailed = timed.find((s) => s.status === "failed");
+  if (firstFailed) return firstFailed.startedMs / 1000;
+  const first = timed[0];
+  return first && first.startedMs > 1000 ? first.startedMs / 1000 : 0;
 }
 
 export type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
@@ -200,29 +205,11 @@ export function calculatePopoverPosition(
   };
 }
 
-export type ReviewPathCategory = "core" | "test" | "generated";
-export const classifyReviewPath = (path: string | undefined): ReviewPathCategory =>
-  !path
-    ? "core"
-    : GENERATED_PATTERNS.some((p) => p.test(path))
-      ? "generated"
-      : TEST_PATTERNS.some((p) => p.test(path))
-        ? "test"
-        : "core";
-
 export interface ReviewCriterionItem {
   readonly index: number;
   readonly text: string;
   readonly status: "passed" | "failed" | "unverified";
   readonly evidence?: string | undefined;
-}
-export interface FindingsScopeSummary {
-  readonly totalFiles: number;
-  readonly coreFiles: number;
-  readonly testFiles: number;
-  readonly generatedFiles: number;
-  readonly blockingCount: number;
-  readonly advisoryCount: number;
 }
 
 export function buildCriteriaMatrix(
@@ -243,51 +230,10 @@ export function buildCriteriaMatrix(
   });
 }
 
-export function summarizeFindingsScope(
-  findings: CandidateReviewResult["findings"] | undefined,
-): FindingsScopeSummary {
-  const paths = { core: new Set<string>(), test: new Set<string>(), generated: new Set<string>() };
-  let [blockingCount, advisoryCount] = [0, 0];
-  for (const f of findings ?? []) {
-    if (f.severity === "blocking") blockingCount++;
-    else advisoryCount++;
-    if (f.path) paths[classifyReviewPath(f.path)].add(f.path);
-  }
-  return {
-    totalFiles: paths.core.size + paths.test.size + paths.generated.size,
-    coreFiles: paths.core.size,
-    testFiles: paths.test.size,
-    generatedFiles: paths.generated.size,
-    blockingCount,
-    advisoryCount,
-  };
-}
-
-export type FindingFilter = "all" | "blocking" | "advisory" | "core";
-export const filterReviewFindings = (
-  findings: CandidateReviewResult["findings"] | undefined,
-  filter: FindingFilter,
-): CandidateReviewResult["findings"] =>
-  filter === "all"
-    ? (findings ?? [])
-    : (findings ?? []).filter((i) =>
-        filter === "core" ? classifyReviewPath(i.path) === "core" : i.severity === filter,
-      );
-
-export type PreviewBridgeMode = { kind: "idle" } | { kind: "connecting" } | { kind: "selecting" };
-export type PreviewPopoverState =
-  | { kind: "unmounted" }
-  | { kind: "closed" }
-  | { kind: "composer" }
-  | { kind: "feedback"; feedbackID: string };
-export type PreviewDocumentState =
-  { kind: "unloaded" } | { kind: "loaded"; documentID: string; page: string };
-export type PreviewDraftState = { capture: PanelReviewCapture | undefined; dirty: boolean };
 export type PreviewSelectionPayload = z.infer<typeof selectionInput>;
 export type PreviewBridgeEvent =
   | { type: "ready"; documentId: string; page: string }
   | { type: "cancel" }
-  | { type: "open-feedback"; documentId: string; feedbackId: string }
   | { type: "selection"; payload: PreviewSelectionPayload };
 
 export const createPreviewCapture = (
@@ -303,25 +249,6 @@ export const createPreviewCapture = (
   ...(v.element ? { element: v.element } : {}),
 });
 
-export function buildPreviewPins(
-  items: readonly ReviewFeedback[],
-  attemptID: string,
-  doc: PreviewDocumentState,
-  active: boolean,
-) {
-  if (doc.kind !== "loaded" || !active) return [];
-  return items.flatMap((item, index) => {
-    const a = item.annotation;
-    return a?.source === "preview" &&
-      a.attemptId === attemptID &&
-      a.documentId === doc.documentID &&
-      a.page === doc.page &&
-      a.selector
-      ? [{ id: item.id, selector: a.selector, label: String(index + 1), element: a.element ?? "" }]
-      : [];
-  });
-}
-
 export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | null {
   if (!raw || typeof raw !== "object" || !("type" in raw)) return null;
   const d = raw as Record<string, unknown>;
@@ -330,10 +257,6 @@ export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | nu
     return p.success ? { type: "ready", documentId: p.data.documentId, page: p.data.page } : null;
   }
   if (d["type"] === "kabiro-review-cancel") return { type: "cancel" };
-  if (d["type"] === "kabiro-review-open-feedback")
-    return typeof d["documentId"] === "string" && typeof d["feedbackId"] === "string"
-      ? { type: "open-feedback", documentId: d["documentId"], feedbackId: d["feedbackId"] }
-      : null;
   if (d["type"] === "kabiro-review-selection") {
     const p = selectionInput.safeParse(d);
     return p.success ? { type: "selection", payload: p.data } : null;

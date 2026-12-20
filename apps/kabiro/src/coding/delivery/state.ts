@@ -1,13 +1,19 @@
-import { DrizzleQueryError, sql as query } from "drizzle-orm";
+import { and, DrizzleQueryError, desc, eq, isNotNull, sql as query, type SQL } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import type { TicketDeliveryState, VerificationState, WorkspaceState } from "#db/schema";
+import {
+  type TicketDeliveryState,
+  ticket as ticketTable,
+  type VerificationState,
+  verification,
+  type WorkspaceState,
+  workspace,
+} from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
 import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
-import { isoOpt, prNum } from "../change/api";
 import type { RuntimeAttemptView } from "../runtime/contracts";
-import type { DeliveryView, VerificationJobView } from "./contracts";
+import type { DeliveryView, TicketDeliverySummary, VerificationJobView } from "./contracts";
 import type { createChangeIntegration } from "./integration";
 
 export type Database = ReturnType<typeof createDatabase>;
@@ -28,6 +34,15 @@ export type AgentController = {
     commandID: string,
     repair?: boolean,
   ): Promise<unknown>;
+};
+
+const isoOpt = (v: Date | string | null | undefined): string | undefined =>
+  v == null ? undefined : v instanceof Date ? v.toISOString() : v;
+
+export const prNum = (v: number | string | null | undefined): number | undefined => {
+  if (v == null) return undefined;
+  const n = typeof v === "string" && /^[1-9]\d*$/.test(v) ? Number(v) : v;
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : undefined;
 };
 
 export const bounded = (value: string, limit = 2_000): string =>
@@ -98,13 +113,13 @@ type RawDeliveryRow = {
   revResult: unknown;
 };
 
-type DiagnosisMeta = {
+export type DiagnosisMeta = {
   kind?: DeliveryView["verificationFailureKind"];
   runtimeAttemptId?: string;
   jobs?: Array<{ id?: number; name?: string; stepName?: string; output?: string }>;
 } | null;
 
-type ReviewResultShape = {
+export type ReviewResultShape = {
   summary?: string | null;
   ui?: DeliveryView["reviewUi"] | null;
   criteria?: DeliveryView["reviewCriteria"] | null;
@@ -250,12 +265,10 @@ export const listReconcilableChanges = (db: DbExecutor) =>
     ORDER BY t.created_at ASC, t.id ASC`);
 
 export function extractVerificationJobs(
-  verificationMeta: Record<string, unknown> | null | undefined,
+  diagnosis: DiagnosisMeta | null | undefined,
 ): VerificationJobView[] | undefined {
-  if (!verificationMeta) return undefined;
-  const diagnosed = (
-    ((verificationMeta["diagnosis"] ?? null) as DiagnosisMeta)?.jobs ?? []
-  ).flatMap((raw): VerificationJobView[] =>
+  if (!diagnosis?.jobs?.length) return undefined;
+  const diagnosed = diagnosis.jobs.flatMap((raw): VerificationJobView[] =>
     typeof raw.id === "number" && raw.id > 0 && typeof raw.name === "string" && raw.name.length > 0
       ? [
           {
@@ -274,6 +287,104 @@ export function extractVerificationJobs(
 
 const opt = <T>(v: T | null | undefined): T | undefined => (v == null ? undefined : v);
 const ACTIVE_VER_STATES = new Set(["pending", "runner-starting", "running"]);
+
+function mapLifecycleState(
+  deliveryState: TicketDeliveryState | null,
+  ticketState: string,
+): TicketDeliverySummary["state"] {
+  if (deliveryState === "delivered") return "delivered";
+  if (deliveryState === "delivering") return "delivering";
+  if (deliveryState === "failed") return "failed";
+  if (ticketState === "cancelled" || deliveryState === null) return "cancelled";
+  return "active";
+}
+
+export async function loadDeliverySummaries(
+  db: Database["db"],
+  filter?: SQL,
+  listOrder = false,
+): Promise<TicketDeliverySummary[]> {
+  const latestVer = db
+    .select({
+      state: verification.state,
+      actorState: verification.actorState,
+    })
+    .from(verification)
+    .where(
+      and(
+        eq(verification.ticketId, ticketTable.id),
+        eq(verification.commitSha, ticketTable.headSha),
+      ),
+    )
+    .orderBy(desc(verification.createdAt))
+    .limit(1)
+    .as("latest_verification");
+
+  const where = filter
+    ? and(isNotNull(ticketTable.branchName), filter)
+    : isNotNull(ticketTable.branchName);
+
+  const baseQuery = db
+    .select({
+      id: ticketTable.id,
+      projectId: ticketTable.projectId,
+      ticketState: ticketTable.state,
+      approvedRequirementRevisionId: ticketTable.approvedRequirementRevisionId,
+      branchName: ticketTable.branchName,
+      baseSha: ticketTable.baseSha,
+      headSha: ticketTable.headSha,
+      deliveryState: ticketTable.deliveryState,
+      deliveryError: ticketTable.deliveryError,
+      workspaceState: workspace.state,
+      verificationState: latestVer.state,
+      verificationActorState: latestVer.actorState,
+    })
+    .from(ticketTable)
+    .leftJoin(workspace, and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")))
+    .leftJoinLateral(latestVer, query`true`)
+    .where(where);
+
+  const rows = listOrder
+    ? await baseQuery
+        .orderBy(
+          query`CASE WHEN ${ticketTable.deliveryState} IN ('building', 'verifying', 'reviewing', 'ready', 'delivering') THEN 0 ELSE 1 END`,
+          desc(ticketTable.createdAt),
+        )
+        .limit(200)
+    : await baseQuery;
+
+  return rows.map((row): TicketDeliverySummary => {
+    const run = activeRuns.byChange(row.id);
+    const verificationFailed =
+      row.verificationActorState === "failed" && ACTIVE_VER_STATES.has(row.verificationState ?? "");
+    return {
+      id: row.id,
+      projectId: row.projectId,
+      branchName: row.branchName ?? "",
+      baseSha: row.baseSha ?? "",
+      state: mapLifecycleState(row.deliveryState, row.ticketState),
+      ...(row.approvedRequirementRevisionId
+        ? { approvedRequirementRevisionId: row.approvedRequirementRevisionId }
+        : {}),
+      ...(row.headSha ? { headSha: row.headSha } : {}),
+      ...(row.deliveryState ? { deliveryState: row.deliveryState } : {}),
+      ...(row.deliveryError ? { failure: row.deliveryError } : {}),
+      ...(row.workspaceState ? { runtimeState: row.workspaceState } : {}),
+      ...(verificationFailed
+        ? { verificationState: "failed" }
+        : row.verificationState
+          ? { verificationState: row.verificationState }
+          : {}),
+      ...(run
+        ? {
+            buildTurnState: "running" as const,
+            buildTurnPurpose:
+              run.kind === "review" ? ("review" as const) : ("implementation" as const),
+          }
+        : {}),
+    };
+  });
+}
 
 export function buildDeliveryView(s: DeliveryState): DeliveryView {
   const v = s.verification;
@@ -307,7 +418,7 @@ export function buildDeliveryView(s: DeliveryState): DeliveryView {
       : v?.state === "failed"
         ? opt(diag?.kind)
         : undefined,
-    verificationJobs: extractVerificationJobs(diag ? { diagnosis: diag } : null),
+    verificationJobs: extractVerificationJobs(diag),
     actionRunUrl: opt(v?.actionRunUrl),
     reviewId: opt(r?.id),
     reviewState: opt(r?.state),

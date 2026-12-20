@@ -8,13 +8,13 @@ import {
   WindowChromeBar,
   WindowControlCluster,
 } from "../../app/ui/workspace-chrome";
-import type { PersonalTicketDraft } from "../../coding/change/contracts";
 import {
   type DocumentEditor as DocumentEditorHandle,
   localizedDocumentBlocks,
 } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { writeLocalDraft } from "../local-draft";
+import type { PersonalTicketDraft } from "./contracts";
 
 type TicketDraftMode = "idea" | "refine";
 type TicketDraftWorkspaceProps = {

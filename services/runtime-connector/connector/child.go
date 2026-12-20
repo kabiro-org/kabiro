@@ -16,13 +16,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/terminal"
 )
 
-var errActorForked = errors.New("native Actor identity changed")
-
-type childOptions struct {
-	readActorUID func() (string, error)
-	onFork       func(ctx context.Context, newUID string) (protocol.Assignment, string, error)
-}
-
 type childManagers struct {
 	epochCancel context.CancelFunc
 	processes   *processes.Manager
@@ -72,7 +65,7 @@ func (rt *childRuntime) helloMessage() protocol.Message {
 	return msg
 }
 
-func runChild(ctx context.Context, assignment protocol.Assignment, token string, opts childOptions) error {
+func runChild(ctx context.Context, assignment protocol.Assignment, token string) error {
 	ctx, cancelChild := context.WithCancel(ctx)
 	defer cancelChild()
 	if token == "" {
@@ -83,7 +76,7 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 	startErrCh := make(chan error, 1)
 	go func() { startErrCh <- procs.StartAll() }()
 	var backoff control.Backoff
-	ctrl, _ := dialChildControl(ctx, assignment, token, &backoff, nil, nil, "")
+	ctrl, _ := dialChildControl(ctx, assignment, token, &backoff, nil)
 	processErr := <-startErrCh
 	if ctrl == nil {
 		return nil
@@ -122,7 +115,7 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 			_ = ctrl.Close()
 		}
 		<-watchDone
-		rt.stopManagers(false)
+		rt.stopManagers()
 	}()
 	rt.applyAssignmentManagers(ctx, assignment)
 	go func() {
@@ -140,35 +133,6 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 			}
 		}
 	}()
-	activeUID := assignment.NativeActorUID()
-	reconcileFork := func(newUID string) error {
-		rt.stopManagers(true)
-		var forkBackoff control.Backoff
-		for {
-			if nextA, nextTok, forkErr := opts.onFork(ctx, newUID); forkErr == nil {
-				assignment, token, activeUID = nextA, nextTok, newUID
-				procs.Reconfigure(assignment)
-				rt.applyAssignmentManagers(ctx, assignment)
-				if err := procs.StartAll(); err != nil {
-					return err
-				}
-				if err := waitForChannels(ctx, assignment, procs); err != nil {
-					return err
-				}
-				procs.Supervise()
-				backoff.Reset()
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(forkBackoff.Next()):
-			}
-			if latestUID, err := opts.readActorUID(); err == nil && latestUID != "" {
-				newUID = latestUID
-			}
-		}
-	}
 	quickDisconnects := 0
 	for {
 		attemptStarted := time.Now()
@@ -232,31 +196,15 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 				}
 			}
 		}
-		for {
-			if opts.readActorUID != nil && opts.onFork != nil {
-				if uid, err := opts.readActorUID(); err == nil && uid != "" && uid != activeUID {
-					if err := reconcileFork(uid); err != nil {
-						return err
-					}
-					if ctx.Err() != nil {
-						return nil
-					}
-				}
-			}
-			var err error
-			ctrl, err = dialChildControl(ctx, assignment, token, &backoff, procs.Fatal(), opts.readActorUID, activeUID)
-			if errors.Is(err, errActorForked) {
-				continue
-			}
-			if ctrl == nil {
-				return err
-			}
-			break
+		var err error
+		ctrl, err = dialChildControl(ctx, assignment, token, &backoff, procs.Fatal())
+		if ctrl == nil {
+			return err
 		}
 	}
 }
 
-func (rt *childRuntime) stopManagers(stopProcesses bool) {
+func (rt *childRuntime) stopManagers() {
 	rt.disconnectStreams()
 	rt.mu.Lock()
 	m := rt.managers
@@ -264,9 +212,6 @@ func (rt *childRuntime) stopManagers(stopProcesses bool) {
 	rt.mu.Unlock()
 	if m.epochCancel != nil {
 		m.epochCancel()
-	}
-	if stopProcesses && m.processes != nil {
-		m.processes.StopAll()
 	}
 	if m.terminals != nil {
 		m.terminals.CloseAll()
@@ -302,7 +247,6 @@ func (rt *childRuntime) applyAssignmentManagers(ctx context.Context, assignment 
 		ssh = NewSSHManager(epochCtx, assignment, send, sendBin)
 	}
 	rt.mu.Lock()
-	prev := rt.managers.epochCancel
 	rt.assignment = assignment
 	rt.managers = childManagers{
 		epochCancel: epochCancel, processes: rt.managers.processes,
@@ -311,18 +255,10 @@ func (rt *childRuntime) applyAssignmentManagers(ctx context.Context, assignment 
 		ssh:       ssh, commands: commands.NewManager(epochCtx, assignment, send),
 	}
 	rt.mu.Unlock()
-	if prev != nil {
-		prev()
-	}
 }
 
-func dialChildControl(ctx context.Context, assignment protocol.Assignment, token string, backoff *control.Backoff, fatal <-chan error, readActorUID func() (string, error), activeUID string) (*control.Connection, error) {
+func dialChildControl(ctx context.Context, assignment protocol.Assignment, token string, backoff *control.Backoff, fatal <-chan error) (*control.Connection, error) {
 	for {
-		if readActorUID != nil && activeUID != "" {
-			if uid, err := readActorUID(); err == nil && uid != "" && uid != activeUID {
-				return nil, errActorForked
-			}
-		}
 		if ctrl, err := control.Dial(ctx, assignment, "child", token); err == nil {
 			backoff.Reset()
 			return ctrl, nil

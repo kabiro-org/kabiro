@@ -174,46 +174,16 @@ export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history
 export const ticketBoardStatus = (input: TicketBoardInput): string =>
   BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];
 
-type DeliveryBlockReason = "promotion-failed" | "in-progress";
+type DeliveryBlockReason = "in-progress";
 export type DeliveryBlock = { title: string; reason: DeliveryBlockReason };
 
 export function deliveryBlocker(
-  own: { id: string; mergeState?: string | null | undefined },
-  changes: readonly {
-    id: string;
-    ticketId: string;
-    mergeState?: string | null | undefined;
-    promotionState?: string | null | undefined;
-  }[],
+  own: { id: string; deliveryState?: string | null | undefined },
+  changes: readonly { id: string; deliveryState?: string | null | undefined }[],
 ): { ticketId: string; reason: DeliveryBlockReason } | undefined {
-  if (own.mergeState && own.mergeState !== "pending") return undefined;
-  const reasons = new Map<DeliveryBlockReason, string>();
-  for (const c of changes) {
-    if (
-      c.id === own.id ||
-      !c.mergeState ||
-      c.mergeState === "failed" ||
-      (c.mergeState === "succeeded" && c.promotionState === "succeeded")
-    )
-      continue;
-    const reason: DeliveryBlockReason =
-      c.promotionState === "failed" ? "promotion-failed" : "in-progress";
-    if (!reasons.has(reason)) reasons.set(reason, c.ticketId);
-  }
-  for (const reason of ["promotion-failed", "in-progress"] as const) {
-    const ticketId = reasons.get(reason);
-    if (ticketId) return { ticketId, reason };
-  }
-  return undefined;
-}
-
-const CLEANUP_PENDING =
-  "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed.";
-export function deliveryCleanupProgress(cleanupError: string | undefined, cleanupPending = false) {
-  if (!cleanupError) return cleanupPending ? CLEANUP_PENDING : undefined;
-  return cleanupError === "Delivery cleanup pending"
-    ? CLEANUP_PENDING
-    : "Delivery is complete. Resource cleanup needs attention; the delivered version is retained.";
+  if (own.deliveryState === "delivered") return undefined;
+  const blocking = changes.find((c) => c.id !== own.id && c.deliveryState === "delivering");
+  return blocking ? { ticketId: blocking.id, reason: "in-progress" } : undefined;
 }
 
 const CHANGE_PREFIX_LABELS: Record<string, string> = {

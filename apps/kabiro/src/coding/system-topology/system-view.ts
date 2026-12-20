@@ -68,20 +68,18 @@ export const STAGING_META: Record<
   none: ["bg-ink-faint/60", "desktop.systemStagingNone"],
 };
 
-export const detectInfraBrand = (id: string, label: string): "postgres" | "redis" | null => {
-  const hay = `${id} ${label}`.toLowerCase();
-  return hay.includes("postgres")
-    ? "postgres"
-    : hay.includes("redis") || hay.includes("valkey")
-      ? "redis"
-      : null;
-};
-
 export const formatMs = (ms: number) =>
   ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`;
 
 const fileList = (paths: readonly string[]) =>
   paths.length ? `\n\nRelevant files:\n${paths.map((p) => `- \`${p}\``).join("\n")}` : "";
+
+const studioRequest = (title: string, prompt: string, focus: StudioFocus, body = prompt) => ({
+  title,
+  prompt,
+  body,
+  focus,
+});
 
 export const findingDraft = (f: SystemTopologyFinding) => ({
   title: f.title,
@@ -137,37 +135,34 @@ export const nodeToStudioFocus = (node: SystemTopologyNode): StudioFocus => {
   };
 };
 
-export const mapArchitectureRequest = (name: string, hasArch: boolean) => {
-  const prompt = `${hasArch ? "Audit and update" : "Inspect"} the ${name} repository and ${hasArch ? "refresh" : "author"} the \`architecture\` section in \`.kabiro/system.json\` (\`summary\`, \`components[]\` with \`id\`, \`name\`, \`kind\`, \`tier\`, \`role\`, \`tech\`, optional \`appId\`, and verified \`paths[]\`, plus \`connections[]\`). Ground every component, external API/CMS, datastore, and file path in real files in the checkout, preserve existing \`apps\` declarations, and validate with the repository's checks.`;
-  return {
-    prompt,
-    title: hasArch
+export const mapArchitectureRequest = (name: string, hasArch: boolean) =>
+  studioRequest(
+    hasArch
       ? `Update .kabiro/system.json architecture for ${name}`
       : `Map ${name} architecture in .kabiro/system.json`,
-    body: prompt,
-    focus: {
-      studio: "system" as const,
-      kind: "topology" as const,
+    `${hasArch ? "Audit and update" : "Inspect"} the ${name} repository and ${hasArch ? "refresh" : "author"} the \`architecture\` section in \`.kabiro/system.json\` (\`summary\`, \`components[]\`, \`connections[]\`). Ground every component and file path in real files, preserve \`apps\`, and validate with repository checks.`,
+    {
+      studio: "system",
+      kind: "topology",
       id: "map:system-json",
       label: `${name} · .kabiro/system.json`,
     },
-  };
-};
+  );
 
 export const addComponentRequest = (entry: SystemComponentCatalogItem) => {
-  const prompt = `Add ${entry.promptHint} to this repository. Inspect \`.kabiro/system.json\`, \`.kabiro/actor-template.json\`, and existing configuration first. Wire environment variables, local Substrate runtime support, and update \`architecture\` in \`.kabiro/system.json\` to reflect the new component and its connections, then verify with the repository's check commands.`;
-  return {
+  const prompt = `Add ${entry.promptHint} to this repository. Inspect \`.kabiro/system.json\` and \`.kabiro/actor-template.json\` first, wire env vars and local Substrate runtime support, update \`architecture\` in \`.kabiro/system.json\`, and verify with repository checks.`;
+  return studioRequest(
+    `Add ${entry.label}`,
     prompt,
-    title: `Add ${entry.label}`,
-    body: `${entry.description}\n\n${prompt}`,
-    focus: {
-      studio: "system" as const,
-      kind: entry.kind === "datastore" ? ("datastore" as const) : ("service" as const),
+    {
+      studio: "system",
+      kind: entry.kind === "datastore" ? "datastore" : "service",
       id: `add:${entry.id}`,
       label: entry.label,
       subtitle: "System component",
     },
-  };
+    `${entry.description}\n\n${prompt}`,
+  );
 };
 
 export const gitOpsRequest = (name: string, snap: SystemTopologySnapshot | null) => {
@@ -178,19 +173,17 @@ export const gitOpsRequest = (name: string, snap: SystemTopologySnapshot | null)
   const detected = artifacts.length
     ? `Existing delivery artifacts: ${artifacts.map((a) => `${a.tool} (${a.path})`).join(", ")}.`
     : "No production delivery or CI/CD workflows are configured in this repository yet.";
-  const prompt = `${stackLine}${detected} Author clean, idiomatic production packaging and CI/CD workflows for ${name} matching its actual stack (e.g. static/edge deployment for Astro/frontend sites, or immutable container/Helm/IaC + OIDC for server apps). Register any new delivery pipeline in \`.kabiro/system.json\`, keep credentials out of Git, and verify with checks.`;
-  return {
-    prompt,
-    title: `Set up CI/CD & delivery for ${name}`,
-    body: prompt,
-    focus: {
-      studio: "system" as const,
-      kind: "topology" as const,
+  return studioRequest(
+    `Set up CI/CD & delivery for ${name}`,
+    `${stackLine}${detected} Author idiomatic production packaging and CI/CD workflows for ${name}, register any new delivery pipeline in \`.kabiro/system.json\`, keep credentials out of Git, and verify with checks.`,
+    {
+      studio: "system",
+      kind: "topology",
       id: "gitops:production-iac-ci",
       label: `${name} · CI/CD & Delivery`,
       subtitle: "GitOps handover",
     },
-  };
+  );
 };
 
 export function groupObservedServices(services: readonly ObservedOtelService[]) {

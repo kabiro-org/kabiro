@@ -30,3 +30,9 @@ export function createKeyedQueue() {
 
   return { run, tryAcquire };
 }
+
+const runtimeQueue = createKeyedQueue();
+
+export function withRuntimeSingleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  return runtimeQueue.run(key, fn);
+}

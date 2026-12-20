@@ -19,10 +19,10 @@ import {
   createCodingRuntimeShutdown,
   requireStoppedAgentInputsIn,
 } from "../../agents/agent/api";
-import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
+import { withRuntimeSingleflight } from "../../shared/singleflight";
 import type { RuntimeHub } from "./hub";
 import {
   cachedPersistentControl,

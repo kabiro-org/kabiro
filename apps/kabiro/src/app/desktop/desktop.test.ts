@@ -393,7 +393,12 @@ describe("desktop state", () => {
         selectedTicketID: "4",
       }).map((p) => p.id),
     ).toEqual(["ticket-draft:p1", "ticket:2", "ticket:3", "ticket:4"]);
-    expect(isRunningProjectChange({ projectId: "p1", state: "working" } as never, "p1")).toBe(true);
+    expect(
+      isRunningProjectChange(
+        { projectId: "p1", state: "active", buildTurnState: "running" } as never,
+        "p1",
+      ),
+    ).toBe(true);
     expect(
       buildPersonalThreadItems([
         { id: "u1", role: "user", text: "Fix", createdAt: 1, tools: [] },

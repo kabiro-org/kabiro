@@ -136,7 +136,7 @@ export function createPrimaryDesktopQueries(input: {
     scope: () => {
       const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
       const changeId = ticketId
-        ? lifecycleQuery.data()?.changes.findLast((c) => c.ticketId === ticketId)?.id
+        ? lifecycleQuery.data()?.changes.findLast((c) => c.id === ticketId)?.id
         : undefined;
       return projectId && changeId ? { projectId, changeId } : undefined;
     },

@@ -126,7 +126,10 @@ function createHub(
     proc: (s: WS, process: string, processState: string, extra: Record<string, unknown> = {}) =>
       msg(s, { type: "process-state", process, processState, ...extra }),
     out: (s: WS, process: string, text: string) =>
-      msg(s, { type: "process-output", process, data: b64(text) }),
+      hub.message(
+        s,
+        new Uint8Array([0x04, process.length, ...Buffer.from(process), ...Buffer.from(text)]),
+      ),
     term: (c: number, rev: number, busy = c, cmd = 0) =>
       msg(child, {
         type: "terminal-state",
@@ -234,19 +237,19 @@ test("connector authorization, lifecycle, superseding, and status error handling
   }
 });
 
-test("process snapshots, output truncation, SSE deltas, and onAppRunning", async () => {
+test("process snapshots, output truncation, direct SSE events, and onAppRunning", async () => {
   const started: Array<[string, string]> = [];
   const f = createHub({ p: true, c: true, actor: "a1" });
   f.hub.onAppRunning((id, app) => started.push([id, app]));
   f.helloP();
   f.helloC([{ name: "app", kind: "app" }]);
-  f.proc(f.parent, "setup", "running");
-  f.out(f.parent, "setup", `${"x".repeat(20_000)}\nsecond\n${"y".repeat(20_000)}`);
   f.proc(f.child, "app", "running", { processLabel: "Web", startedAt: "2026-11-20T00:00:00Z" });
   f.proc(f.child, "app", "running");
+  f.out(f.child, "app", "x".repeat(20_000));
+  f.out(f.child, "app", "y".repeat(20_000));
   expect(started).toEqual([["attempt", "app"]]);
   expect(
-    f.hub.processes("attempt").find((p) => p.name === "setup")?.output.length,
+    f.hub.processes("attempt").find((p) => p.name === "app")?.output.length,
   ).toBeLessThanOrEqual(32 << 10);
 
   const sse = f.hub.processEvents.subscribe("attempt", "tok-1", new AbortController().signal);
@@ -256,19 +259,18 @@ test("process snapshots, output truncation, SSE deltas, and onAppRunning", async
   f.out(f.child, "app", "listening on :3000\n");
   const d1 = dec((await reader.read()).value);
   expect([
-    d1.includes('"outputAppend":"listening on :3000\\n"'),
-    d1.includes('"name":"setup"'),
-  ]).toEqual([true, false]);
-  f.out(f.parent, "setup", "tail-line\n");
-  const d2 = dec((await reader.read()).value);
-  expect([d2.includes('"outputAppend":"tail-line\\n"'), d2.length < 256]).toEqual([true, true]);
+    d1.includes("event: output"),
+    d1.includes('"chunk":"listening on :3000\\n"'),
+    d1.length < 128,
+  ]).toEqual([true, true, true]);
   f.proc(f.child, "app", "stopped", { exitCode: 0 });
-  const d3 = dec((await reader.read()).value);
+  const d2 = dec((await reader.read()).value);
   expect([
-    d3.includes('"state":"stopped"'),
-    d3.includes('"exitCode":0'),
-    d3.includes("listening"),
-  ]).toEqual([true, true, false]);
+    d2.includes("event: state"),
+    d2.includes('"state":"stopped"'),
+    d2.includes('"exitCode":0'),
+    d2.includes("listening"),
+  ]).toEqual([true, true, true, false]);
   f.hub.revokeAccess("tok-1");
   expect((await reader.read()).done).toBe(true);
   f.hub.revoke("attempt");

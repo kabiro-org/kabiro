@@ -101,16 +101,8 @@ export type PrerequisiteView = {
 
 export const prerequisiteIsDelivered = (input: {
   ticketState: string;
-  changeState?: string | undefined;
-  verificationState?: string | undefined;
-  mergeState?: string | undefined;
-  promotionState?: string | undefined;
-}) =>
-  input.ticketState === "done" &&
-  input.changeState === "delivered" &&
-  input.verificationState === "succeeded" &&
-  input.mergeState === "succeeded" &&
-  input.promotionState === "succeeded";
+  deliveryState?: string | null | undefined;
+}) => input.ticketState === "done" && input.deliveryState === "delivered";
 
 export const dependencyWouldCycle = (
   dependencies: readonly { ticketId: string; prerequisiteId: string }[],

@@ -25,7 +25,6 @@ export type VerificationJobView = z.infer<typeof verificationJobViewSchema>;
 export const deliveryViewSchema = z.object({
   openReviewThreads: z.number().int().nonnegative().optional(),
   verificationId: optionalString,
-  checksStopId: optionalString,
   checksRetryAttemptId: optionalString,
   reviewId: optionalString,
   reviewState: optionalString,
@@ -34,7 +33,6 @@ export const deliveryViewSchema = z.object({
   reviewUi: optionalEnum(["checked", "not-applicable", "unverified"]),
   reviewCriteria: nullishOptional(candidateReviewResultInput.shape.criteria),
   reviewFindings: nullishOptional(candidateReviewResultInput.shape.findings),
-  cleanupError: optionalString,
   pullRequestNumber: z.preprocess(
     (v) => (v === null ? undefined : typeof v === "string" && /^[1-9]\d*$/.test(v) ? Number(v) : v),
     z.number().int().positive().optional(),
@@ -44,8 +42,6 @@ export const deliveryViewSchema = z.object({
   verificationCommitSha: optionalString,
   verificationState: optionalString,
   verificationSummary: optionalString,
-  verificationPreparationFailure: optionalString,
-  verificationComputeWait: z.boolean().optional(),
   verificationFailureKind: optionalEnum([
     "check-failed",
     "execution-failed",
@@ -60,14 +56,34 @@ export const deliveryViewSchema = z.object({
   approvedAt: optionalString,
   mergeState: optionalString,
   mergedCommitSha: optionalString,
-  promotionId: optionalString,
   promotionState: optionalString,
-  promotionFailure: optionalString,
-  replacementRuntimeAttemptId: optionalString,
-  replacementRuntimeState: optionalString,
 });
 
 export type DeliveryView = z.infer<typeof deliveryViewSchema>;
+
+export type TicketDeliverySummary = {
+  id: string;
+  projectId: string;
+  approvedRequirementRevisionId?: string | undefined;
+  branchName: string;
+  baseSha: string;
+  headSha?: string | undefined;
+  state: string;
+  deliveryState?:
+    | "building"
+    | "verifying"
+    | "reviewing"
+    | "ready"
+    | "delivering"
+    | "delivered"
+    | "failed"
+    | undefined;
+  failure?: string | undefined;
+  runtimeState?: string | undefined;
+  verificationState?: string | undefined;
+  buildTurnState?: "running" | undefined;
+  buildTurnPurpose?: "review" | "implementation" | undefined;
+};
 
 export type ChangeCodeDiffFile = {
   filename: string;

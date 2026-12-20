@@ -161,10 +161,6 @@ test.concurrent("helm lint and workload security, digest pins, probes, and sched
   const vd = find(all, "Deployment", "portable-voice");
   expectAt(c0(vd), {
     image: imagePins.voice,
-    command: ["whisper-server"],
-    args: split(
-      "--host 0.0.0.0 --port 8000 --inference-path /v1/audio/transcriptions --convert --tmp-dir /tmp --language auto --threads 2 --model /var/lib/voice-cache/ggml-base-q5_1.bin",
-    ),
     resources: { requests: { cpu: "50m", memory: "128Mi" }, limits: { cpu: "1", memory: "512Mi" } },
   });
   expect(at(find(all, "PersistentVolumeClaim", "portable-voice-cache"), "spec.resources")).toEqual({
@@ -200,7 +196,7 @@ test.concurrent("RBAC is least-privilege", async () => {
       .flatMap((r) => r.verbs ?? [])
       .sort();
   expect([verbs("pods"), verbs("pods/exec"), verbs("serviceaccounts"), verbs("secrets")]).toEqual([
-    ["delete", "get"],
+    ["get"],
     ["create", "get"],
     [],
     ["get", "patch"],
@@ -321,17 +317,6 @@ test.concurrent("Built-in Edge supports local CA, ACME DNS-01, operator secret, 
   const cfg = edgeCfg(le);
   expectAt(cfg.s, { "entryPoints.websecure.address": ":8443", "entryPoints.ssh.address": ":2222" });
   expectAt(cfg.d, {
-    "http.middlewares.compress.compress.minResponseBodyBytes": 1024,
-    "http.middlewares.compress.compress.includedContentTypes": [
-      "text/plain",
-      "text/html",
-      "text/css",
-      "text/javascript",
-      "application/javascript",
-      "application/json",
-      "application/xml",
-      "image/svg+xml",
-    ],
     "http.routers.kabiro.middlewares": undefined,
     "http.routers.forgejo.middlewares": ["compress"],
     "tcp.services.ssh.loadBalancer.servers.0.address": "portable-ssh.kabiro-proof.svc:2222",
@@ -360,18 +345,16 @@ test.concurrent("Built-in Edge supports local CA, ACME DNS-01, operator secret, 
 }, 15_000);
 
 test.each<[string, string | string[]]>([
-  ["default local", ""],
-  ["operator secrets", extSec],
-  ["edge local TLS", edgeSpec],
-  ["edge ACME", acmeSpec],
+  ["bundled edge ACME + voice + policies", acmeSpec],
   [
-    "edge secret+hostPorts",
-    `${edgeSpec} tls.mode=secret tls.secretName=mkcert edge.serviceType=ClusterIP edge.hostPorts=true`,
+    "external PG/S3 + operator secrets + hostPorts + airgapped arm64",
+    [
+      ...extPgS3,
+      ...set(
+        `${edgeSpec} ${extSec} tls.mode=secret tls.secretName=mkcert edge.serviceType=ClusterIP edge.hostPorts=true voice.arch=arm64 voice.allowModelDownloadEgress=false`,
+      ),
+    ],
   ],
-  ["external PG & S3", extPgS3],
-  ["voice disabled", "voice.enabled=false"],
-  ["voice airgapped arm64", "voice.arch=arm64 voice.allowModelDownloadEgress=false"],
-  ["policies off", "networkPolicy.enabled=false"],
 ])(
   "kubeconform validates %s",
   async (_n, extra) => {

@@ -1,11 +1,7 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { nativeRuntimeArchitecture } from "#runtime-kubernetes/substrate-profile";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import type { SubstrateInstallationConfiguration } from "../../apps/kabiro/src/coding/runtime/substrate-config";
 import type { renderSubstrateTemplate } from "../../apps/kabiro/src/coding/runtime/substrate-template";
-import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 import template from "./native-project/actor-template.json";
 
 const content = `${JSON.stringify(template, null, 2)}\n`;
@@ -66,37 +62,4 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
     },
     egressHosts: ["git.example"],
   };
-}
-
-export async function configuredRuntimeProjectFiles(nativeConfiguration: string) {
-  const { runtime } = JSON.parse(await readFile(nativeConfiguration, "utf8"));
-  const raw = process.env["KABIRO_STARTER_IMAGES"];
-  const images = nativeStarterImages(
-    `linux/${nativeRuntimeArchitecture(runtime)}`,
-    raw ? JSON.parse(raw) : undefined,
-  );
-  const paths = [
-    ".kabiro/actor-template.json",
-    ".kabiro/system.json",
-    ".forgejo/workflows/kabiro-verification.yml",
-    "package.json",
-    "README.md",
-    "src/server.mjs",
-    "src/version.txt",
-    "src/worker.mjs",
-    "support.mjs",
-  ];
-  return Promise.all(
-    paths.map(async (path) => {
-      let body = await readFile(resolve(import.meta.dir, "runtime-project", path), "utf8");
-      if (path === ".kabiro/actor-template.json") {
-        const parsed = parseSubstrateProjectTemplate(body);
-        const work = parsed.containers.find((c) => c.name === "work");
-        if (!work) throw new Error("Native runtime fixture has no work container");
-        work.image = images.development;
-        body = `${JSON.stringify(parsed, null, 2)}\n`;
-      }
-      return { path, content: body };
-    }),
-  );
 }

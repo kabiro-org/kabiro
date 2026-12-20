@@ -56,21 +56,19 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
 
 test.each<{
   name: string;
-  meta: Record<string, unknown> | null;
+  diagnosis: Parameters<typeof extractVerificationJobs>[0];
   expected: VerificationJobView[] | undefined;
 }>([
   {
-    name: "empty metadata returns undefined",
-    meta: null,
+    name: "empty diagnosis returns undefined",
+    diagnosis: null,
     expected: undefined,
   },
   {
     name: "extracts diagnosis jobs",
-    meta: {
-      diagnosis: {
-        kind: "check-failed",
-        jobs: [{ id: 7, name: "typecheck", stepName: "tsc", output: "TS2322" }],
-      },
+    diagnosis: {
+      kind: "check-failed",
+      jobs: [{ id: 7, name: "typecheck", stepName: "tsc", output: "TS2322" }],
     },
     expected: [
       {
@@ -83,6 +81,6 @@ test.each<{
       },
     ],
   },
-])("extractVerificationJobs: $name", ({ meta, expected }) => {
-  expect(extractVerificationJobs(meta)).toEqual(expected);
+])("extractVerificationJobs: $name", ({ diagnosis, expected }) => {
+  expect(extractVerificationJobs(diagnosis)).toEqual(expected);
 });

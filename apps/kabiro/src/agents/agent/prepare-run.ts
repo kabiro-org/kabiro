@@ -22,8 +22,8 @@ import {
   candidateReviewResultInput,
   correctionReviewInstructions,
 } from "#domain/review";
-import { requireDeliveredPrerequisites } from "../../coding/change/api";
 import { searchExpression } from "../../planning/knowledge/api";
+import { requireDeliveredPrerequisites } from "../../planning/tickets/service";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { type ActiveRun, activeRuns } from "../active-runs";

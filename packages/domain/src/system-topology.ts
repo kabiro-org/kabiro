@@ -156,6 +156,7 @@ type SystemTopologyInput = {
   projectId: string;
   projectName: string;
   actorTemplatePath?: string | undefined;
+  parsedContract?: SystemContract | null | undefined;
   runtime?: Partial<SystemRuntimeSummary> | undefined;
   hasMonitoringHook: boolean;
   repoPaths: readonly string[];
@@ -226,7 +227,7 @@ const topDir = (p: string) => (p.includes("/") ? `${p.split("/")[0]}/` : p);
 const prefixOrTop = (prefix: string) => (p: string) =>
   p.toLowerCase().startsWith(prefix) ? prefix : topDir(p);
 
-export const ARTIFACT_RULES: ReadonlyArray<
+const ARTIFACT_RULES: ReadonlyArray<
   readonly [RegExp, SystemDeliveryArtifact["kind"], string, ((p: string) => string)?]
 > = [
   [/^\.kabiro\/release\.json$/i, "release", "Kabiro Release"],
@@ -294,17 +295,20 @@ export function parseActorTemplateContainers(raw: string | undefined): SystemAct
         volumeMounts?: Array<{ name?: unknown }>;
       }>;
     };
-    if (!Array.isArray(containers)) return [];
-    return containers
-      .filter((c) => typeof c?.name === "string" && c.name.trim())
-      .slice(0, 12)
-      .map((c) => ({
-        name: String(c.name).trim(),
-        image: typeof c.image === "string" ? (c.image.split("@")[0] ?? c.image) : "",
-        volumes: Array.isArray(c.volumeMounts)
-          ? c.volumeMounts.map((v) => (typeof v?.name === "string" ? v.name : "")).filter(Boolean)
-          : [],
-      }));
+    return Array.isArray(containers)
+      ? containers
+          .filter((c) => typeof c?.name === "string" && c.name.trim())
+          .slice(0, 12)
+          .map((c) => ({
+            name: String(c.name).trim(),
+            image: typeof c.image === "string" ? (c.image.split("@")[0] ?? c.image) : "",
+            volumes: Array.isArray(c.volumeMounts)
+              ? c.volumeMounts
+                  .map((v) => (typeof v?.name === "string" ? v.name : ""))
+                  .filter(Boolean)
+              : [],
+          }))
+      : [];
   } catch {
     return [];
   }
@@ -323,9 +327,8 @@ export function declaredAppsFromContract(
   contract: SystemContract | null,
   readyChannels: ReadonlySet<string> = new Set(),
 ): SystemDeclaredApp[] {
-  if (!contract) return [];
-  return contract.apps.map((app) => {
-    const primary = app.id === contract.primaryApp;
+  return (contract?.apps ?? []).map((app) => {
+    const primary = app.id === contract?.primaryApp;
     return {
       id: app.id,
       label: app.label,
@@ -340,8 +343,7 @@ export function declaredAppsFromContract(
   });
 }
 
-const SYS_JSON = ".kabiro/system.json";
-const TPL_JSON = ".kabiro/actor-template.json";
+const [SYS_JSON, TPL_JSON] = [".kabiro/system.json", ".kabiro/actor-template.json"];
 const OPEN_INCIDENTS = new Set(["queued", "diagnosing", "prepared", "blocked"]);
 const HEALTH_RANK = { unknown: 0, healthy: 1, degraded: 2, error: 3 } as const;
 const slugify = (s: string) =>
@@ -472,7 +474,7 @@ function parseOtelIncident(raw: string) {
 
 type TopologyGraph = ReturnType<typeof createGraph>;
 
-function addDeclaredArchitecture(
+function addDeclaredNodes(
   g: TopologyGraph,
   architecture: NonNullable<SystemContract["architecture"]>,
   runtime: SystemRuntimeSummary,
@@ -510,7 +512,7 @@ function addDeclaredArchitecture(
   }
 }
 
-function addObservedDefaults(
+function addObservedNodes(
   g: TopologyGraph,
   input: SystemTopologyInput,
   runtime: SystemRuntimeSummary,
@@ -547,7 +549,7 @@ function addObservedDefaults(
       g.ensure({ id, kind: "datastore", label, subtitle, source: "repo", repoPath: tplPath });
 }
 
-function applyObservedOtel(g: TopologyGraph, input: SystemTopologyInput): number {
+function applyOtel(g: TopologyGraph, input: SystemTopologyInput): number {
   let productionTraces = 0;
   for (const svc of input.observedServices ?? []) {
     productionTraces += svc.runs;
@@ -561,13 +563,14 @@ function applyObservedOtel(g: TopologyGraph, input: SystemTopologyInput): number
     recordMetrics(n, svc.runs, svc.errors, svc.avgDurationMs);
     if (svc.version) n.version = svc.version;
     if (svc.environment) n.environment = svc.environment;
-    const svcHealth =
+    n.health = escalate(
+      n.health,
       svc.runs > 0 && svc.errors / svc.runs >= 0.15
         ? "error"
         : svc.errors > 0
           ? "degraded"
-          : "healthy";
-    n.health = escalate(n.health, svcHealth);
+          : "healthy",
+    );
   }
   for (const e of input.observedEdges ?? []) {
     const fromId = g.resolveId("service", e.fromService);
@@ -580,15 +583,20 @@ function applyObservedOtel(g: TopologyGraph, input: SystemTopologyInput): number
       n.health = escalate(n.health, health);
       recordMetrics(n, e.count, e.errors, e.avgDurationMs);
     }
-    const edgeLabel = [e.label || e.kind, e.avgDurationMs > 0 ? `${e.avgDurationMs} ms` : ""]
-      .filter(Boolean)
-      .join(" · ");
-    g.edge(fromId, toId, e.kind, edgeLabel, false);
+    g.edge(
+      fromId,
+      toId,
+      e.kind,
+      [e.label || e.kind, e.avgDurationMs > 0 ? `${e.avgDurationMs} ms` : ""]
+        .filter(Boolean)
+        .join(" · "),
+      false,
+    );
   }
   return productionTraces;
 }
 
-function applyTopologyIncidents(g: TopologyGraph, incidents: SystemTopologyInput["incidents"]) {
+function applyIncidents(g: TopologyGraph, incidents: SystemTopologyInput["incidents"]) {
   let openIncidents = 0;
   const recentIncidents: SystemTopologyIncidentRef[] = [];
   for (const inc of incidents) {
@@ -626,60 +634,13 @@ function applyTopologyIncidents(g: TopologyGraph, incidents: SystemTopologyInput
   return { openIncidents, recentIncidents };
 }
 
-function collectTopologyFindings(
+function attachReleaseAndFindings(
+  g: TopologyGraph,
   input: SystemTopologyInput,
   architecture: SystemContract["architecture"] | null,
   runtime: SystemRuntimeSummary,
   tplPath: string,
 ): SystemTopologyFinding[] {
-  const findings: SystemTopologyFinding[] = [];
-  if (runtime.stagingState === "failed")
-    findings.push({
-      id: "staging-failed",
-      severity: "warning",
-      title: "Staging preview failed to start",
-      detail:
-        "The latest main-preview Substrate runtime attempt failed. Inspect `.kabiro/system.json`, the ActorTemplate, and app health checks.",
-      evidencePaths: [SYS_JSON, tplPath].filter((x) => input.repoPaths.includes(x)),
-      actionPrompt:
-        "Inspect why the Staging / main-preview runtime failed to start. Check `.kabiro/system.json`, the ActorTemplate, startup commands, ports, and health check endpoint, fix the root cause, and verify with checks.",
-    });
-  const otelPath = architecture?.components.find((c) => c.kind === "pipeline")?.paths[0];
-  if (otelPath && !input.hasMonitoringHook)
-    findings.push({
-      id: "otel-hook-unconnected",
-      severity: "info",
-      title: "OpenTelemetry exporter exists but no Signals endpoint is connected",
-      detail: `Telemetry code is already present in \`${otelPath}\`. Create an OTLP endpoint in the Signals tab and set \`OTEL_EXPORTER_OTLP_ENDPOINT\` in deployment environments to receive live versions and errors.`,
-      evidencePaths: [otelPath],
-      actionPrompt: `Review \`${otelPath}\` and verify that \`OTEL_EXPORTER_OTLP_ENDPOINT\`, \`OTEL_SERVICE_NAME\`, \`APP_VERSION\`, and \`NODE_ENV\` are wired cleanly for Kabiro's OTLP/HTTP JSON receiver.`,
-    });
-  return findings;
-}
-
-function buildRuntimeSummary(
-  input: SystemTopologyInput,
-  contract: SystemContract | null,
-  tplPath: string,
-): SystemRuntimeSummary {
-  const p = input.runtime;
-  return {
-    stagingState: p?.stagingState ?? "none",
-    stagingRevision: p?.stagingRevision ?? null,
-    activeWorkspaces: p?.activeWorkspaces ?? 0,
-    apps: p?.apps?.length ? [...p.apps] : declaredAppsFromContract(contract),
-    containers: p?.containers?.length
-      ? [...p.containers]
-      : parseActorTemplateContainers(input.repoFiles.find((f) => f.path === tplPath)?.content),
-    environments: p?.environments ? [...p.environments] : [],
-  };
-}
-
-function attachReleaseAndInferredEdges(
-  g: TopologyGraph,
-  input: SystemTopologyInput,
-  architecture: SystemContract["architecture"] | null,
-) {
   const baseNodes = [...g.nodes.values()];
   const computeNodes = baseNodes.filter((n) => isCompute(n.kind));
   if (input.latestRelease) {
@@ -705,19 +666,55 @@ function attachReleaseAndInferredEdges(
       if (n.kind === "datastore" && !incoming.has(n.id))
         g.edge(computeNodes[0].id, n.id, "uses", "inferred", true);
   }
+  const findings: SystemTopologyFinding[] = [];
+  if (runtime.stagingState === "failed")
+    findings.push({
+      id: "staging-failed",
+      severity: "warning",
+      title: "Staging preview failed to start",
+      detail:
+        "The latest main-preview Substrate runtime attempt failed. Inspect `.kabiro/system.json`, the ActorTemplate, and app health checks.",
+      evidencePaths: [SYS_JSON, tplPath].filter((x) => input.repoPaths.includes(x)),
+      actionPrompt:
+        "Inspect why the Staging / main-preview runtime failed to start. Check `.kabiro/system.json`, the ActorTemplate, startup commands, ports, and health check endpoint, fix the root cause, and verify with checks.",
+    });
+  const otelPath = architecture?.components.find((c) => c.kind === "pipeline")?.paths[0];
+  if (otelPath && !input.hasMonitoringHook)
+    findings.push({
+      id: "otel-hook-unconnected",
+      severity: "info",
+      title: "OpenTelemetry exporter exists but no Signals endpoint is connected",
+      detail: `Telemetry code is already present in \`${otelPath}\`. Create an OTLP endpoint in the Signals tab and set \`OTEL_EXPORTER_OTLP_ENDPOINT\` in deployment environments to receive live versions and errors.`,
+      evidencePaths: [otelPath],
+      actionPrompt: `Review \`${otelPath}\` and verify that \`OTEL_EXPORTER_OTLP_ENDPOINT\`, \`OTEL_SERVICE_NAME\`, \`APP_VERSION\`, and \`NODE_ENV\` are wired cleanly for Kabiro's OTLP/HTTP JSON receiver.`,
+    });
+  return findings;
 }
 
 export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopologySnapshot {
   const g = createGraph();
   const tplPath = input.actorTemplatePath || TPL_JSON;
-  const contract = parseSystemJsonSafe(input.repoFiles.find((f) => f.path === SYS_JSON)?.content);
+  const contract =
+    input.parsedContract !== undefined
+      ? input.parsedContract
+      : parseSystemJsonSafe(input.repoFiles.find((f) => f.path === SYS_JSON)?.content);
   const architecture = contract?.architecture ?? null;
   const overlayPaths = [...new Set(input.workspaceOverlayPaths ?? [])];
-  const runtime = buildRuntimeSummary(input, contract, tplPath);
-  const isDraft = overlayPaths.includes(SYS_JSON);
-  if (architecture) addDeclaredArchitecture(g, architecture, runtime, isDraft);
-  else addObservedDefaults(g, input, runtime, tplPath, isDraft);
+  const p = input.runtime;
+  const runtime: SystemRuntimeSummary = {
+    stagingState: p?.stagingState ?? "none",
+    stagingRevision: p?.stagingRevision ?? null,
+    activeWorkspaces: p?.activeWorkspaces ?? 0,
+    apps: p?.apps?.length ? [...p.apps] : declaredAppsFromContract(contract),
+    containers: p?.containers?.length
+      ? [...p.containers]
+      : parseActorTemplateContainers(input.repoFiles.find((f) => f.path === tplPath)?.content),
+    environments: p?.environments ? [...p.environments] : [],
+  };
 
+  const isDraft = overlayPaths.includes(SYS_JSON);
+  if (architecture) addDeclaredNodes(g, architecture, runtime, isDraft);
+  else addObservedNodes(g, input, runtime, tplPath, isDraft);
   for (const mcp of input.mcps)
     g.ensure({
       id: `mcp:${mcp.id}`,
@@ -728,26 +725,24 @@ export function synthesizeSystemTopology(input: SystemTopologyInput): SystemTopo
       source: "mcp",
     });
 
-  const productionTraces = applyObservedOtel(g, input);
-  const { openIncidents, recentIncidents } = applyTopologyIncidents(g, input.incidents);
-  attachReleaseAndInferredEdges(g, input, architecture);
-
+  const productionTraces = applyOtel(g, input);
+  const { openIncidents, recentIncidents } = applyIncidents(g, input.incidents);
+  const findings = attachReleaseAndFindings(g, input, architecture, runtime, tplPath);
   const nodes = [...g.nodes.values()];
-  const releases = input.releases
-    ? [...input.releases]
-    : input.latestRelease
-      ? [input.latestRelease]
-      : [];
   return {
     projectId: input.projectId,
     mode: architecture ? "declared" : "observed",
     architecture,
     runtime,
-    findings: collectTopologyFindings(input, architecture, runtime, tplPath),
+    findings,
     hasMonitoringHook: input.hasMonitoringHook,
     environments: [...g.envSet].sort(),
     latestRelease: input.latestRelease,
-    releases,
+    releases: input.releases
+      ? [...input.releases]
+      : input.latestRelease
+        ? [input.latestRelease]
+        : [],
     observedServices: [...(input.observedServices ?? [])],
     deliveryArtifacts: detectRepoDeliveryArtifacts(input.repoPaths),
     recentIncidents,

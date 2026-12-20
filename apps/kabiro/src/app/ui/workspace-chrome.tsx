@@ -115,6 +115,31 @@ export function WindowChromeBar(props: {
   );
 }
 
+export const StudioChrome = (props: {
+  windowChrome?: StudioWindowChrome | undefined;
+  start: JSX.Element;
+  actions?: JSX.Element | undefined;
+  hasActions?: boolean | undefined;
+}) => (
+  <WindowChromeBar
+    draggable={props.windowChrome?.draggable}
+    onDragStart={props.windowChrome?.onDragStart}
+    onContextMenu={props.windowChrome?.onContextMenu}
+    start={props.start}
+    actions={props.actions}
+    windowControls={
+      props.windowChrome ? (
+        <WindowControlCluster
+          hasActions={props.hasActions ?? Boolean(props.actions)}
+          onSwap={props.windowChrome.onSwap}
+          onClose={props.windowChrome.onClose}
+          closeLabel={props.windowChrome.closeLabel}
+        />
+      ) : undefined
+    }
+  />
+);
+
 export const DesktopEmpty = (props: {
   hasProjects?: boolean | undefined;
   onChoose(): void;

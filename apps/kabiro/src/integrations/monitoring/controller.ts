@@ -206,24 +206,6 @@ async function upsertHookIn(
   }
 }
 
-const OTEL_STEADY_FLUSH_MS = 30_000;
-
-function otelStructureKey(topology: OtelServiceTopologyDelta | undefined): string {
-  if (!topology) return "";
-  const svcs = topology.services
-    .map((s) => `${s.name}|${s.version ?? ""}|${s.environment ?? ""}|${s.errors > 0 ? 1 : 0}`)
-    .sort()
-    .join(",");
-  const edges = topology.edges
-    .map(
-      (e) =>
-        `${e.fromService}>${e.toTarget}|${e.targetKind}|${e.kind}|${e.label ?? ""}|${e.errors > 0 ? 1 : 0}`,
-    )
-    .sort()
-    .join(",");
-  return `${svcs}#${edges}`;
-}
-
 export function createMonitoringController(
   database: ReturnType<typeof createDatabase>,
   signingKey: string,
@@ -272,22 +254,6 @@ export function createMonitoringController(
     if (!auth) throw new CommandError("not-found", "Webhook not found");
     return auth;
   }
-
-  const otelState = new Map<
-    string,
-    { structureKey: string; lastFlushAt: number; pending?: OtelServiceTopologyDelta }
-  >();
-  const setOtelState = (
-    projectId: string,
-    value: { structureKey: string; lastFlushAt: number; pending?: OtelServiceTopologyDelta },
-  ) => {
-    otelState.delete(projectId);
-    if (otelState.size >= 256) {
-      const oldest = otelState.keys().next().value;
-      if (oldest !== undefined) otelState.delete(oldest);
-    }
-    otelState.set(projectId, value);
-  };
 
   return {
     authorityIn,
@@ -461,43 +427,20 @@ export function createMonitoringController(
             false,
           );
           if (parsed.serviceTelemetry.services.length || parsed.serviceTelemetry.edges.length) {
-            const now = Date.now();
-            const tracked = otelState.get(preview.projectId);
-            const combinedDelta = tracked?.pending
-              ? mergeObservedOtelTopology(tracked.pending, parsed.serviceTelemetry)
-              : parsed.serviceTelemetry;
-            const deltaStructure = otelStructureKey(combinedDelta);
-            const steadyOnly =
-              tracked !== undefined &&
-              now - tracked.lastFlushAt < OTEL_STEADY_FLUSH_MS &&
-              deltaStructure === tracked.structureKey;
-            if (steadyOnly) {
-              tracked.pending = combinedDelta;
-            } else {
-              const [existing] = await db
-                .select({ otelTopology: project.otelTopology })
-                .from(project)
-                .where(eq(project.id, preview.projectId))
-                .limit(1);
-              const prevTopology = (existing?.otelTopology ?? undefined) as
-                | OtelServiceTopologyDelta
-                | undefined;
-              const merged = mergeObservedOtelTopology(prevTopology, combinedDelta);
-              if (!Bun.deepEquals(merged, existing?.otelTopology ?? null)) {
-                await db
-                  .update(project)
-                  .set({ otelTopology: merged, updatedAt: new Date() })
-                  .where(eq(project.id, preview.projectId));
-                await notifyInvalidation(
-                  db,
-                  monitoringScopes(preview.projectId, ["system", "inputs"]),
-                );
-              }
-              setOtelState(preview.projectId, {
-                structureKey: otelStructureKey(merged),
-                lastFlushAt: now,
-              });
-            }
+            const [existing] = await db
+              .select({ otelTopology: project.otelTopology })
+              .from(project)
+              .where(eq(project.id, preview.projectId))
+              .limit(1);
+            const merged = mergeObservedOtelTopology(
+              (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
+              parsed.serviceTelemetry,
+            );
+            await db
+              .update(project)
+              .set({ otelTopology: merged, updatedAt: new Date() })
+              .where(eq(project.id, preview.projectId));
+            await notifyInvalidation(db, monitoringScopes(preview.projectId, ["system", "inputs"]));
           }
           return {
             projectId: preview.projectId,

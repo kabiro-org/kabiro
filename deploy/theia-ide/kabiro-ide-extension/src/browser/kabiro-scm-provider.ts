@@ -411,7 +411,7 @@ export class KabiroScmContribution
             placeHolder: "feat/my-change",
           });
           if (!name?.trim()) return;
-          if (!(await this.#mutate("branch-create", { name: name.trim() }))) return;
+          if (!(await this.#mutate("branch-create", { targetBranch: name.trim() }))) return;
           return push();
         }
         return push({ allowDefaultBranch: true });

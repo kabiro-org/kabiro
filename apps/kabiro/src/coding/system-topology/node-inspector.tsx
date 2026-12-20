@@ -33,11 +33,7 @@ export function NodeInspectorDrawer(props: {
       <div class="flex items-start justify-between gap-2 border-b border-line-subtle px-5 py-3.5">
         <div class="flex min-w-0 items-center gap-2.5">
           <SystemComponentIcon
-            id={props.node.id}
-            label={props.node.label}
             kind={props.node.kind}
-            brandSize={22}
-            unboxedBrand
             boxClass="inline-grid size-7 flex-none place-items-center rounded-[6px] bg-code text-ink-soft [&_svg]:size-4"
           />
           <div class="grid min-w-0">
