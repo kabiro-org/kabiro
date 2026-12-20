@@ -30,8 +30,8 @@ configureServerFunctionsClient({
         })),
         serialize: () => "",
         deserialize: (node: { v: unknown }, ctx: { deserialize(x: unknown): unknown }) => {
-          const data = ctx.deserialize(node.v) as { status: number; message: string };
-          return new APIRequestError(data.status, data.message);
+          const d = ctx.deserialize(node.v) as { status: number; message: string };
+          return new APIRequestError(d.status, d.message);
         },
       },
       {
@@ -47,13 +47,6 @@ configureServerFunctionsClient({
 });
 
 type TestServerResult<T> = { ok: true; value: T } | { ok: false; status: number; message: string };
-
-export async function serverCall<T>(call: Promise<TestServerResult<T>>): Promise<T> {
-  const result = await call;
-  if (!result.ok) throw new APIRequestError(result.status, result.message);
-  return result.value;
-}
-
 type ServerEntry = typeof import("../../apps/kabiro/src/start-server");
 type ServiceDoubles = { [K in keyof KabiroServices]?: Partial<KabiroServices[K]> };
 type Functions =
@@ -72,7 +65,7 @@ type FunctionInput<N extends FunctionName> = Parameters<Functions[N]>[0] extends
   ? D
   : undefined;
 
-const STREAMING_FUNCTIONS = new Set([
+const STREAMING = new Set([
   "getAgentActivity",
   "sendConversationMessage",
   "observeConversationTurn",
@@ -81,36 +74,43 @@ const FIXTURE_SESSION = async () => ({
   user: { id: "owned-browser-fixture" },
   session: { id: "owned-browser-session" },
 });
-const serverFunctionsDir = resolve(
+const sfDir = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../apps/kabiro/src/platform/server-functions",
 );
-let cachedServiceFunctions: Record<string, Record<string, string>> | undefined;
+let cachedServiceMap: Record<string, Record<string, string>> | undefined;
+
+export async function serverCall<T>(call: Promise<TestServerResult<T>>): Promise<T> {
+  const result = await call;
+  if (!result.ok) throw new APIRequestError(result.status, result.message);
+  return result.value;
+}
 
 function serviceFunctionsMap(): Record<string, Record<string, string>> {
-  if (cachedServiceFunctions) return cachedServiceFunctions;
+  if (cachedServiceMap) return cachedServiceMap;
   const map: Record<string, Record<string, string>> = {};
-  const record = (service: string, fnName: string, method: string) => {
-    map[service] ??= {};
-    map[service][fnName] ??= method;
+  const record = (s: string, f: string, m: string) => {
+    map[s] ??= {};
+    map[s][f] ??= m;
   };
-  for (const file of readdirSync(serverFunctionsDir).sort()) {
+  for (const file of readdirSync(sfDir).sort()) {
     if (
       !file.endsWith(".ts") ||
       file.endsWith(".test.ts") ||
       /(?:context|entry|endpoint|result)\.ts$/.test(file)
     )
       continue;
-    const source = readFileSync(resolve(serverFunctionsDir, file), "utf8");
-    for (const block of source.split(/(?=^export const \w+\s*=\s*createServerFn\b)/m)) {
+    for (const block of readFileSync(resolve(sfDir, file), "utf8").split(
+      /(?=^export const \w+\s*=\s*createServerFn\b)/m,
+    )) {
       const fnName = /^export const (\w+)\s*=\s*createServerFn\b/.exec(block)?.[1];
       if (!fnName) continue;
       if (/\bkabiro\.readBootstrap\b/.test(block)) record("bootstrap", fnName, "get");
-      for (const [, service, method] of block.matchAll(/\bkabiro\.(\w+)\.(\w+)\b/g))
-        if (service && method && service !== "kabiro") record(service, fnName, method);
+      for (const [, svc, method] of block.matchAll(/\bkabiro\.(\w+)\.(\w+)\b/g))
+        if (svc && method && svc !== "kabiro") record(svc, fnName, method);
     }
   }
-  cachedServiceFunctions = map;
+  cachedServiceMap = map;
   return map;
 }
 
@@ -118,8 +118,7 @@ const defaultEntryPath = () => resolve(kabiroBuildDirectory(), "server/entry.js"
 
 async function loadCompiledEntry(entrypoint = defaultEntryPath()) {
   const entry: ServerEntry = await import(pathToFileURL(entrypoint).href);
-  const byName = new Map<string, string>();
-  const byId = new Map<string, string>();
+  const [byName, byId] = [new Map<string, string>(), new Map<string, string>()];
   for (const [name, fn] of Object.entries(entry.kabiroFunctions)) {
     const id = entry.compiledFunctionID(fn);
     byName.set(name, id);
@@ -127,7 +126,6 @@ async function loadCompiledEntry(entrypoint = defaultEntryPath()) {
   }
   return { entry, byName, byId };
 }
-
 type LoadedEntry = Awaited<ReturnType<typeof loadCompiledEntry>>;
 
 function functionName(url: URL, manifest: LoadedEntry): string | undefined {
@@ -139,17 +137,15 @@ function functionName(url: URL, manifest: LoadedEntry): string | undefined {
     const name =
       typeof dev.export === "string" ? dev.export.replace(/_createServerFn_handler$/, "") : "";
     if (manifest.byName.has(name)) return name;
-  } catch {
-    /* An unknown ID must remain unknown. */
-  }
+  } catch {}
   return undefined;
 }
 
-function resolveCompiledId(manifest: LoadedEntry, name: string) {
+const resolveId = (manifest: LoadedEntry, name: string) => {
   const id = manifest.byName.get(name);
   if (!id) throw new Error(`Compiled Kabiro function is missing: ${name}`);
   return id;
-}
+};
 
 export async function compiledKabiroEndpoint(
   options: Omit<Parameters<typeof createServerFunctionEndpoint>[0], "handle">,
@@ -197,73 +193,65 @@ export async function mockKabiroFunctions(
   services: ServiceDoubles,
   dropResponse?: (name: string) => boolean,
 ) {
-  const names = controlledFunctionNames(services);
-  const loaded = await loadCompiledEntry();
-  const baseOpts = (origin: string) => ({
+  const [names, loaded] = [controlledFunctionNames(services), await loadCompiledEntry()];
+  const makeOpts = (origin: string) => ({
     origin,
     services: services as KabiroServices,
     session: FIXTURE_SESSION,
     maintenance: async () => false,
   });
-
   let network: ReturnType<typeof Bun.serve> | undefined;
   let networkOrigin: string | undefined;
-  let networkOpening: Promise<ReturnType<typeof Bun.serve>> | undefined;
+  let opening: Promise<ReturnType<typeof Bun.serve>> | undefined;
   page.once("close", () => void network?.stop(true));
 
-  function streamingEndpoint(origin: string) {
+  const openStreamServer = (origin: string) => {
     if (networkOrigin && networkOrigin !== origin)
       throw new Error("Owned stream fixture changed browser origin");
     networkOrigin = origin;
     if (network) return Promise.resolve(network);
-    if (!networkOpening)
-      networkOpening = (async () => {
-        const endpoint = await compiledKabiroEndpoint(baseOpts(origin));
-        const cors = {
-          "access-control-allow-origin": origin,
-          "access-control-allow-credentials": "true",
-          "access-control-allow-private-network": "true",
-          "access-control-allow-methods": "POST, OPTIONS",
-          "access-control-allow-headers":
-            "content-type, x-server-function-format, x-server-function-id",
-        };
-        network = Bun.serve({
-          hostname: "127.0.0.1",
-          port: 0,
-          idleTimeout: 180,
-          async fetch(request) {
-            if (request.method === "OPTIONS")
-              return new Response(null, { status: 204, headers: cors });
-            const name = functionName(new URL(request.url), loaded);
-            if (!name || !names.has(name))
-              return new Response(null, { status: 404, headers: cors });
-            const target = new URL(request.url);
-            target.pathname = `/_server/data/${resolveCompiledId(loaded, name)}`;
-            const req = new Request(target, request);
-            req.headers.delete("x-single-flight");
-            const response = await endpoint(req);
-            if (dropResponse?.(name)) {
-              await response.body?.cancel().catch(() => {});
-              return new Response(null, { status: 502, headers: cors });
-            }
-            const headers = new Headers(response.headers);
-            for (const [k, v] of Object.entries(cors)) headers.set(k, v);
-            return new Response(response.body, { status: response.status, headers });
-          },
-        });
-        if (page.isClosed()) await network.stop(true);
-        return network;
-      })();
-    return networkOpening;
-  }
+    opening ??= (async () => {
+      const endpoint = await compiledKabiroEndpoint(makeOpts(origin));
+      const cors = {
+        "access-control-allow-origin": origin,
+        "access-control-allow-credentials": "true",
+        "access-control-allow-private-network": "true",
+        "access-control-allow-methods": "POST, OPTIONS",
+        "access-control-allow-headers":
+          "content-type, x-server-function-format, x-server-function-id",
+      };
+      network = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        idleTimeout: 180,
+        async fetch(request) {
+          if (request.method === "OPTIONS")
+            return new Response(null, { status: 204, headers: cors });
+          const name = functionName(new URL(request.url), loaded);
+          if (!name || !names.has(name)) return new Response(null, { status: 404, headers: cors });
+          const res = await endpoint(request);
+          if (dropResponse?.(name)) {
+            await res.body?.cancel().catch(() => {});
+            return new Response(null, { status: 502, headers: cors });
+          }
+          const headers = new Headers(res.headers);
+          for (const [k, v] of Object.entries(cors)) headers.set(k, v);
+          return new Response(res.body, { status: res.status, headers });
+        },
+      });
+      if (page.isClosed()) await network.stop(true);
+      return network;
+    })();
+    return opening;
+  };
 
   const handler = async (route: Route) => {
     const input = route.request();
     const target = new URL(input.url());
     const name = functionName(target, loaded);
     if (!name || !names.has(name)) return route.fallback();
-    if (STREAMING_FUNCTIONS.has(name)) {
-      const server = await streamingEndpoint(target.origin);
+    if (STREAMING.has(name)) {
+      const server = await openStreamServer(target.origin);
       const headers = await input.allHeaders();
       delete headers["host"];
       return route.continue({
@@ -272,11 +260,11 @@ export async function mockKabiroFunctions(
       });
     }
     const endpoint = createServerFunctionEndpoint({
-      ...baseOpts(target.origin),
-      handle: async (request, opts) => loaded.entry.default.fetch(request, opts),
+      ...makeOpts(target.origin),
+      handle: async (req, opts) => loaded.entry.default.fetch(req, opts),
     });
     const body = input.postDataBuffer();
-    target.pathname = `/_server/data/${resolveCompiledId(loaded, name)}`;
+    target.pathname = `/_server/data/${resolveId(loaded, name)}`;
     const headers = new Headers(input.headers());
     headers.delete("x-single-flight");
     const response = await endpoint(
@@ -300,7 +288,7 @@ export async function mockKabiroFunctions(
   };
 }
 
-const requireBootstrapSession = async <T extends { session: unknown }>(
+const requireSession = async <T extends { session: unknown }>(
   result: Promise<TestServerResult<T>>,
   label: string,
 ) => {
@@ -310,10 +298,7 @@ const requireBootstrapSession = async <T extends { session: unknown }>(
 };
 
 export const browserBootstrap = (page: Page) =>
-  requireBootstrapSession(browserFunction(page, "getBootstrap", undefined), "browser");
-
-export const authenticatedBootstrap = (base: string, headers: HeadersInit) =>
-  requireBootstrapSession(callKabiroFunction(base, "getBootstrap", undefined, headers), "Kabiro");
+  requireSession(browserFunction(page, "getBootstrap", undefined), "browser");
 
 export async function kabiroFunctionRequest(
   base: string,
@@ -322,16 +307,16 @@ export async function kabiroFunctionRequest(
   headers: HeadersInit = {},
   signal?: AbortSignal,
 ) {
-  const id = resolveCompiledId(await loadCompiledEntry(), name);
-  const requestHeaders = new Headers(headers);
-  requestHeaders.set("content-type", "text/plain");
-  requestHeaders.set("x-server-function-format", "0");
-  if (!requestHeaders.has("origin")) requestHeaders.set("origin", base);
+  const id = resolveId(await loadCompiledEntry(), name);
+  const h = new Headers(headers);
+  h.set("content-type", "text/plain");
+  h.set("x-server-function-format", "0");
+  if (!h.has("origin")) h.set("origin", base);
   return new Request(`${base}/_server/data/${id}`, {
     method: "POST",
-    headers: requestHeaders,
+    headers: h,
     body: await serializeString([{ method: "POST", ...(data !== undefined ? { data } : {}) }]),
-    ...(signal ? { signal } : {}),
+    ...(signal && { signal }),
   });
 }
 

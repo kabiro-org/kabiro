@@ -43,11 +43,11 @@ export const ticketFollowUpInput = z.strictObject({
 });
 export type TicketFollowUpInput = z.infer<typeof ticketFollowUpInput>;
 
-const normalizeFormattingText = (value: string) =>
-  value
+const normText = (v: string) =>
+  v
     .replace(/\r\n?/g, "\n")
     .split("\n")
-    .map((line) => line.trimEnd())
+    .map((l) => l.trimEnd())
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]{2,}/g, " ")
@@ -55,15 +55,15 @@ const normalizeFormattingText = (value: string) =>
 
 export function requirementFormattingKey(canonical: string): string {
   try {
-    const parsed = requirementContentInput.safeParse(JSON.parse(canonical));
-    if (!parsed.success) return normalizeFormattingText(canonical);
+    const p = requirementContentInput.safeParse(JSON.parse(canonical));
+    if (!p.success) return normText(canonical);
     return JSON.stringify({
-      summary: normalizeFormattingText(parsed.data.summary),
-      acceptanceCriteria: parsed.data.acceptanceCriteria.map(normalizeFormattingText),
-      nonGoals: parsed.data.nonGoals.map(normalizeFormattingText),
+      summary: normText(p.data.summary),
+      acceptanceCriteria: p.data.acceptanceCriteria.map(normText),
+      nonGoals: p.data.nonGoals.map(normText),
     });
   } catch {
-    return normalizeFormattingText(canonical);
+    return normText(canonical);
   }
 }
 
@@ -79,13 +79,12 @@ export function canonicalRequirementContent(input: RequirementContent) {
   });
 }
 
-const longText = trimmed(12_000);
-const shortItem = trimmed(2_000);
-const shortList = (desc: string) => z.array(shortItem).max(20).describe(desc);
-
+const shortList = (desc: string) => z.array(trimmed(2_000)).max(20).describe(desc);
 export const technicalDesignContentInput = z.strictObject({
-  context: longText.describe("2–4 concise bullets citing exact verified file paths and symbols."),
-  proposedChanges: longText.describe(
+  context: trimmed(12_000).describe(
+    "2–4 concise bullets citing exact verified file paths and symbols.",
+  ),
+  proposedChanges: trimmed(12_000).describe(
     "Scannable file-by-file change plan scaled to the change's complexity (1–2 sentences per file for localized work).",
   ),
   decisions: shortList("0–3 real, non-obvious trade-offs only when alternatives exist; prefer []."),
@@ -97,7 +96,9 @@ export const technicalDesignContentInput = z.strictObject({
     .array(
       z.strictObject({
         criterion: z.int().min(1).max(100),
-        check: shortItem.describe("One short line or exact executable check for this criterion."),
+        check: trimmed(2_000).describe(
+          "One short line or exact executable check for this criterion.",
+        ),
       }),
     )
     .min(1)
@@ -113,7 +114,6 @@ export const technicalPlanningBaseInput = z.strictObject({
   sourceCommit: sha1Hex,
 });
 export type TechnicalPlanningBase = z.infer<typeof technicalPlanningBaseInput>;
-
 export const saveTechnicalDesignInput = z.strictObject({
   commandId: z.uuid(),
   expectedRevisionId: z.uuid(),
@@ -147,6 +147,25 @@ function normalizeLineItem(raw: string): string {
   return !s || EMPTY_LIST_MARKER.test(s) ? "" : s;
 }
 
+function extractStandaloneCheckboxes(
+  summaryLines: string[],
+  acceptanceCriteria: string[],
+  strip: boolean,
+): string[] {
+  const [remaining, criteria]: [string[], string[]] = [[], []];
+  for (const line of summaryLines) {
+    const m = /^[-*+]\s+\[[ xX]\]\s+(.+)$/.exec(line.trim());
+    const norm = m?.[1] ? normalizeLineItem(m[1]) : "";
+    if (norm) criteria.push(norm);
+    else remaining.push(line);
+  }
+  if (!strip || (criteria.length && remaining.join("\n").trim())) {
+    acceptanceCriteria.push(...criteria);
+    if (strip) return remaining;
+  }
+  return summaryLines;
+}
+
 type ParseState = {
   section: "summary" | "acceptance" | "non-goals";
   sawAcceptanceHeading: boolean;
@@ -157,49 +176,32 @@ type ParseState = {
   nonGoals: string[];
 };
 
-const pushSummaryLine = (lines: string[], raw: string) => {
-  if (lines.length && lines.at(-1)?.trim() !== "") lines.push("");
-  lines.push(raw);
-};
-
-function consumeSectionLine(state: ParseState, rawLine: string, trimmedLine: string) {
-  if (!trimmedLine) {
-    if (state.sawList) state.sawBlankAfterList = true;
-    return;
-  }
-  const isList = LIST_LINE_START.test(trimmedLine);
-  if (!isList && state.sawBlankAfterList) {
-    state.section = "summary";
-    state.sawList = state.sawBlankAfterList = false;
-    return pushSummaryLine(state.summaryLines, rawLine);
-  }
-  const target = state.section === "acceptance" ? state.acceptanceCriteria : state.nonGoals;
-  if (
-    !isList &&
-    state.sawList &&
-    !state.sawBlankAfterList &&
-    /^(?:[ ]{2,}|\t)\S/.test(rawLine) &&
-    target.length
-  ) {
-    target[target.length - 1] = `${target[target.length - 1]}\n${trimmedLine}`;
-    return;
-  }
-  if (isList) [state.sawList, state.sawBlankAfterList] = [true, false];
-  const item = normalizeLineItem(rawLine);
-  if (item) target.push(item);
+function pushSummaryLine(summaryLines: string[], raw: string) {
+  if (summaryLines.length && summaryLines.at(-1)?.trim() !== "") summaryLines.push("");
+  summaryLines.push(raw);
 }
 
-function extractStandaloneCheckboxes(summaryLines: readonly string[], strip: boolean) {
-  const [remaining, criteria]: [string[], string[]] = [[], []];
-  for (const line of summaryLines) {
-    const m = /^[-*+]\s+\[[ xX]\]\s+(.+)$/.exec(line.trim());
-    const norm = m?.[1] ? normalizeLineItem(m[1]) : "";
-    if (norm) criteria.push(norm);
-    else remaining.push(line);
+function consumeSectionLine(st: ParseState, rawLine: string, t: string) {
+  if (!t) {
+    if (st.sawList) st.sawBlankAfterList = true;
+    return;
   }
-  return strip && (!criteria.length || !remaining.join("\n").trim())
-    ? undefined
-    : { remaining, criteria };
+  const isList = LIST_LINE_START.test(t);
+  if (!isList && st.sawBlankAfterList) {
+    [st.section, st.sawList, st.sawBlankAfterList] = ["summary", false, false];
+    pushSummaryLine(st.summaryLines, rawLine);
+    return;
+  }
+  const target = st.section === "acceptance" ? st.acceptanceCriteria : st.nonGoals;
+  const isContinuation =
+    !isList && st.sawList && !st.sawBlankAfterList && /^(?:[ ]{2,}|\t)\S/.test(rawLine);
+  if (isContinuation && target.length) {
+    target[target.length - 1] = `${target[target.length - 1]}\n${t}`;
+    return;
+  }
+  if (isList) [st.sawList, st.sawBlankAfterList] = [true, false];
+  const item = normalizeLineItem(rawLine);
+  if (item) target.push(item);
 }
 
 export function parseRequirementMarkdown(
@@ -209,7 +211,7 @@ export function parseRequirementMarkdown(
     stripStandaloneFromSummary?: boolean | undefined;
   },
 ): RequirementContent {
-  const state: ParseState = {
+  const st: ParseState = {
     section: "summary",
     sawAcceptanceHeading: false,
     sawList: false,
@@ -218,36 +220,38 @@ export function parseRequirementMarkdown(
     acceptanceCriteria: [],
     nonGoals: [],
   };
-  const reset = (next: ParseState["section"]) => {
-    state.section = next;
-    state.sawList = state.sawBlankAfterList = false;
-  };
   for (const rawLine of markdown.replace(/\r\n?/g, "\n").split("\n")) {
-    const trimmedLine = rawLine.trim();
-    if (ACCEPTANCE_HEADING.test(trimmedLine)) {
-      reset("acceptance");
-      state.sawAcceptanceHeading = true;
-    } else if (NON_GOAL_HEADING.test(trimmedLine)) reset("non-goals");
-    else if (state.section !== "summary" && /^#{1,3}\s+/.test(trimmedLine)) {
-      reset("summary");
-      pushSummaryLine(state.summaryLines, rawLine);
-    } else if (state.section === "summary") state.summaryLines.push(rawLine);
-    else consumeSectionLine(state, rawLine, trimmedLine);
-  }
-
-  let effectiveSummaryLines = state.summaryLines;
-  if ((options?.includeStandaloneCheckboxes ?? true) && !state.sawAcceptanceHeading) {
-    const strip = Boolean(options?.stripStandaloneFromSummary);
-    const extracted = extractStandaloneCheckboxes(state.summaryLines, strip);
-    if (extracted) {
-      state.acceptanceCriteria.push(...extracted.criteria);
-      if (strip) effectiveSummaryLines = extracted.remaining;
+    const t = rawLine.trim();
+    if (ACCEPTANCE_HEADING.test(t)) {
+      [st.section, st.sawAcceptanceHeading, st.sawList, st.sawBlankAfterList] = [
+        "acceptance",
+        true,
+        false,
+        false,
+      ];
+    } else if (NON_GOAL_HEADING.test(t)) {
+      [st.section, st.sawList, st.sawBlankAfterList] = ["non-goals", false, false];
+    } else if (st.section !== "summary" && /^#{1,3}\s+/.test(t)) {
+      [st.section, st.sawList, st.sawBlankAfterList] = ["summary", false, false];
+      pushSummaryLine(st.summaryLines, rawLine);
+    } else if (st.section === "summary") {
+      st.summaryLines.push(rawLine);
+    } else {
+      consumeSectionLine(st, rawLine, t);
     }
   }
+  const effectiveSummary =
+    (options?.includeStandaloneCheckboxes ?? true) && !st.sawAcceptanceHeading
+      ? extractStandaloneCheckboxes(
+          st.summaryLines,
+          st.acceptanceCriteria,
+          Boolean(options?.stripStandaloneFromSummary),
+        )
+      : st.summaryLines;
   return {
-    summary: effectiveSummaryLines.join("\n").trim(),
-    acceptanceCriteria: state.acceptanceCriteria,
-    nonGoals: state.nonGoals,
+    summary: effectiveSummary.join("\n").trim(),
+    acceptanceCriteria: st.acceptanceCriteria,
+    nonGoals: st.nonGoals,
   };
 }
 

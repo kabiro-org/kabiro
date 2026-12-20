@@ -22,12 +22,6 @@ export type TicketDependencyPickerProps = {
   onAdd(ticketId: string): Promise<boolean>;
 };
 
-type InterviewDecisionView = {
-  readonly id: string;
-  readonly question: string;
-  readonly answer: string;
-};
-
 export type TicketView = {
   id: string;
   title: string;
@@ -91,7 +85,9 @@ export type TicketWorkspaceProps = {
   buildMessages?: readonly AgentMessage[] | undefined;
   chatSplitOpen?: boolean | undefined;
   interviewActive?: boolean | undefined;
-  interviewDecisions?: readonly InterviewDecisionView[] | undefined;
+  interviewDecisions?:
+    | readonly { readonly id: string; readonly question: string; readonly answer: string }[]
+    | undefined;
   epics: readonly Epic[];
   dependencies: TicketDependencyPickerProps & {
     prerequisites: readonly PrerequisiteView[];
@@ -135,17 +131,16 @@ export type TicketWorkspaceProps = {
   userID?: string;
 };
 
-export const canEditTicketSpecification = (ticket: TicketView): boolean =>
-  !ticket.trashedAt && !ticket.convertedToEpicId && ticket.state !== "cancelled";
+export const canEditTicketSpecification = (t: TicketView) =>
+  !t.trashedAt && !t.convertedToEpicId && t.state !== "cancelled";
 
-export const parseRequirement = (revision: RequirementRevisionView) =>
-  requirementContent(revision, true);
+export const parseRequirement = (rev: RequirementRevisionView) => requirementContent(rev, true);
 
-export const normalizedRequirement = (content: RequirementContent): RequirementContent => ({
-  summary: content.summary.trim(),
-  acceptanceCriteria: content.acceptanceCriteria.map((v) => v.trim()).filter(Boolean),
-  nonGoals: content.nonGoals.map((v) => v.trim()).filter(Boolean),
+export const normalizedRequirement = (c: RequirementContent): RequirementContent => ({
+  summary: c.summary.trim(),
+  acceptanceCriteria: c.acceptanceCriteria.map((v) => v.trim()).filter(Boolean),
+  nonGoals: c.nonGoals.map((v) => v.trim()).filter(Boolean),
 });
 
-export const sameRequirement = (left: RequirementContent, right: RequirementContent) =>
-  JSON.stringify(normalizedRequirement(left)) === JSON.stringify(normalizedRequirement(right));
+export const sameRequirement = (a: RequirementContent, b: RequirementContent) =>
+  JSON.stringify(normalizedRequirement(a)) === JSON.stringify(normalizedRequirement(b));

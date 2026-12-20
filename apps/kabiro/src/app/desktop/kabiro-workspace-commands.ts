@@ -60,40 +60,38 @@ import {
 } from "./kabiro-agent-state";
 import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
 
-export interface ComposerRequest {
+export type ComposerRequest = {
   readonly text?: string | undefined;
   readonly replace?: boolean | undefined;
   readonly focus: boolean;
-}
-export interface PendingInterviewAnswerState {
+};
+export type PendingInterviewAnswerState = {
   key: string;
   questionID: string;
   text: string;
   selectedOptionIds?: readonly string[] | undefined;
-}
-export interface KabiroWorkspaceCommandsDependencies {
+};
+export type KabiroWorkspaceCommandsDependencies = {
   core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
   controllers: DesktopControllers;
   personalDraftKey: () => string;
-}
+};
 
 const cmd = <T extends object>(id: string, input: T) => ({
   data: { id, input: { commandId: crypto.randomUUID(), ...input } },
 });
-const ignoreStorageError = (fn: () => void) => {
+const tryStorage = (fn: () => void) => {
   try {
     fn();
-  } catch {
-    /* Best-effort browser storage. */
-  }
+  } catch {}
 };
 
 function createSpaceActions(
-  dependencies: KabiroWorkspaceCommandsDependencies,
-  runtimeNavigation: ReturnType<typeof createRuntimeNavigation>,
-  requestComposerFocus: () => void,
+  deps: KabiroWorkspaceCommandsDependencies,
+  runtimeNav: ReturnType<typeof createRuntimeNavigation>,
+  requestFocus: () => void,
 ) {
   const {
     store,
@@ -104,18 +102,18 @@ function createSpaceActions(
     studio,
     conversationSelection,
     conversationState,
-  } = dependencies.core;
-  const { agentState, presentation } = dependencies;
-  const { workspaceActions, reads } = dependencies.controllers;
+  } = deps.core;
+  const { agentState, presentation } = deps;
+  const { workspaceActions, reads } = deps.controllers;
 
-  const personalIDETarget = (): TypedRuntimeTarget | undefined => {
+  const personalIDETarget = () => {
     const pid = store.selectedProjectID;
     return pid && permissions.canDevelopProject()
       ? (agentState.ideTargets().find((c) => c.kind === "personal") ??
           defaultPersonalTarget(pid, true))
       : undefined;
   };
-  const mainPreviewTarget = (): TypedRuntimeTarget | undefined => {
+  const mainPreviewTarget = () => {
     const pid = store.selectedProjectID;
     return pid
       ? (agentState.previewTargets().find((c) => c.kind === "staging") ??
@@ -123,35 +121,31 @@ function createSpaceActions(
           defaultStagingTarget(pid, undefined, true))
       : undefined;
   };
-  const openRuntimeTarget = (
-    kind: "ide" | "preview",
-    target: TypedRuntimeTarget,
-    activate = true,
-  ) =>
+  const openTarget = (kind: "ide" | "preview", target: TypedRuntimeTarget, activate = true) =>
     kind === "ide"
-      ? runtimeNavigation.openIDETarget(target, { activate })
-      : runtimeNavigation.openPreviewTarget(target, { activate });
-  const focusChatComposer = () => {
+      ? runtimeNav.openIDETarget(target, { activate })
+      : runtimeNav.openPreviewTarget(target, { activate });
+  const focusComposer = () => {
     if (
       typeof document === "undefined" ||
       !document.querySelector(":popover-open, [role='dialog'][data-open], [role='menu'][data-open]")
     )
-      requestComposerFocus();
+      requestFocus();
   };
-  const ensureThreadSelection = (pid: string, ticketID: string | undefined) =>
-    conversationSelection.setSelections((prev) => ({
-      ...prev,
-      [`${pid}:${ticketID ?? "none"}`]: prev[`${pid}:${ticketID ?? "none"}`] ?? "original",
+  const ensureThread = (pid: string, tid: string | undefined) =>
+    conversationSelection.setSelections((p) => ({
+      ...p,
+      [`${pid}:${tid ?? "none"}`]: p[`${pid}:${tid ?? "none"}`] ?? "original",
     }));
 
-  async function refreshConversationAndFocus(pid: string, exactTicket?: string | null) {
+  async function refreshAndFocus(pid: string, exactTicket?: string | null) {
     if (store.selectedProjectID !== pid) return;
     const expected = exactTicket === null ? assistantTicketID() : exactTicket;
     if (exactTicket !== null && assistantTicketID() !== expected) return;
     const cur = conversationState.current();
     if (!cur || cur.projectId !== pid || (cur.ticketId ?? undefined) !== expected)
       await reads.refreshConversation(pid, expected);
-    focusChatComposer();
+    focusComposer();
   }
 
   async function openRuntimeSpace(
@@ -165,19 +159,19 @@ function createSpaceActions(
     const ownSpace = kind === "ide" ? "my-ide" : "live-app";
     if (!beside || (companion === undefined && windowState.desktopSpace() === ownSpace)) {
       windowState.clearStageSplit();
-      return openRuntimeTarget(kind, target, true);
+      return openTarget(kind, target, true);
     }
     if (companion === undefined || companion === "document") {
-      await openRuntimeTarget(kind, bgTarget, false);
+      await openTarget(kind, bgTarget, false);
       return companion === "document"
         ? windowState.open(kind, { beside: "document", left: leftSlot })
         : windowState.openBeside(defaultStageSlot(windowState.desktopSpace()), kind);
     }
-    await openRuntimeTarget(kind, target, true);
+    await openTarget(kind, target, true);
     windowState.open(kind, { beside: companion, left: leftSlot });
   }
 
-  async function openTicketRuntimePane(
+  async function openTicketPane(
     kind: "ide" | "preview",
     target: TypedRuntimeTarget,
     beside: boolean,
@@ -187,7 +181,7 @@ function createSpaceActions(
       windowState.openSolo(kind, {
         narrowPane: windowState.narrowViewport() ? "primary" : undefined,
       });
-    await openRuntimeTarget(kind, target, false);
+    await openTarget(kind, target, false);
   }
 
   async function selectChatTarget(
@@ -206,13 +200,13 @@ function createSpaceActions(
     if (options?.openDock) windowState.dockChat({ openOnlyIfClosed: true });
     windowState.persistDesktopState(next);
     if (!projectID) return;
-    if (next.kind === "coding") return focusChatComposer();
-    const ticketID = next.kind === "ticket" ? next.ticketID : undefined;
-    ensureThreadSelection(projectID, ticketID);
-    await refreshConversationAndFocus(projectID, ticketID).catch(() => undefined);
+    if (next.kind === "coding") return focusComposer();
+    const tid = next.kind === "ticket" ? next.ticketID : undefined;
+    ensureThread(projectID, tid);
+    await refreshAndFocus(projectID, tid).catch(() => undefined);
   }
 
-  async function openWithCompanion(comp: SplitPaneSlot | null) {
+  async function openCompanion(comp: SplitPaneSlot | null) {
     if (comp === null || comp === "chat") windowState.openSolo("chat");
     else if (comp === "board") {
       workspaceActions.openBoard();
@@ -220,16 +214,14 @@ function createSpaceActions(
     } else {
       const target =
         comp === "ide" ? personalIDETarget() : comp === "preview" ? mainPreviewTarget() : undefined;
-      if (target && (comp === "ide" || comp === "preview"))
-        await openRuntimeTarget(comp, target, true);
+      if (target && (comp === "ide" || comp === "preview")) await openTarget(comp, target, true);
       windowState.openBeside("chat", comp);
     }
-    focusChatComposer();
+    focusComposer();
   }
 
   return {
     mainPreviewTarget,
-    openHome: () => workspaceActions.openBoard(),
     async openPersonalIDE(
       beside = false,
       companion?: SplitPaneSlot | null,
@@ -238,33 +230,33 @@ function createSpaceActions(
       const target = personalIDETarget();
       if (!target) return;
       const changeID = presentation.selectedChange()?.id;
-      const bgTarget =
+      const bg =
         windowState.desktopSpace() === "ticket" && changeID
           ? (agentState.ideTargets().find((c) => c.changeId === changeID) ?? target)
           : target;
-      await openRuntimeSpace("ide", target, bgTarget, beside, companion, leftSlot);
+      await openRuntimeSpace("ide", target, bg, beside, companion, leftSlot);
     },
     async openLiveApp(beside = false, companion?: SplitPaneSlot | null, leftSlot?: SplitPaneSlot) {
       const target = mainPreviewTarget();
       if (!target) return;
       const space = windowState.desktopSpace();
-      const bgTarget =
+      const bg =
         space === "ticket"
-          ? (runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id) ?? target)
+          ? (runtimeNav.ticketPreviewTarget(presentation.selectedChange()?.id) ?? target)
           : target;
       if (windowState.hasPane("ide") && !beside && companion !== null) {
         windowState.openBeside("ide", "preview");
-        return openRuntimeTarget("preview", bgTarget, !(space === "ticket" || space === "my-ide"));
+        return openTarget("preview", bg, !(space === "ticket" || space === "my-ide"));
       }
-      await openRuntimeSpace("preview", target, bgTarget, beside, companion, leftSlot);
+      await openRuntimeSpace("preview", target, bg, beside, companion, leftSlot);
     },
     async openTicketPreview(beside = false, options?: { solo?: boolean }) {
       const change = presentation.selectedChange();
-      let target = runtimeNavigation.ticketPreviewTarget(change?.id);
+      let target = runtimeNav.ticketPreviewTarget(change?.id);
       if (!target && change?.state === "active" && permissions.canDevelopProject()) {
         const attempt = await startTicketWorkspace({ data: change.id });
         await reads.refreshServerState();
-        target = runtimeNavigation.ticketPreviewTarget(change.id) ?? {
+        target = runtimeNav.ticketPreviewTarget(change.id) ?? {
           kind: "development",
           id: `ticket:${change.id}:app`,
           tabID: `preview:ticket:${change.id}:app`,
@@ -281,23 +273,24 @@ function createSpaceActions(
         windowState.openBeside("ide", "preview", {
           narrowPane: windowState.narrowViewport() ? "secondary" : undefined,
         });
-        return openRuntimeTarget("preview", target, false);
+        return openTarget("preview", target, false);
       }
-      await openTicketRuntimePane("preview", target, beside);
+      await openTicketPane("preview", target, beside);
     },
     async openTicketIDE(beside = false, explicitChangeID?: string) {
-      const changeID = explicitChangeID ?? presentation.selectedChange()?.id;
-      const target = agentState.ideTargets().find((c) => c.changeId === changeID);
-      if (target) await openTicketRuntimePane("ide", target, beside);
+      const target = agentState
+        .ideTargets()
+        .find((c) => c.changeId === (explicitChangeID ?? presentation.selectedChange()?.id));
+      if (target) await openTicketPane("ide", target, beside);
     },
     selectChatTarget,
-    openTicketThread: async (ticketID: string, recordHistory = true) => {
-      if (ticketID)
-        await selectChatTarget({ kind: "ticket", ticketID }, { recordHistory, openDock: true });
-    },
+    openTicketThread: (ticketID: string, recordHistory = true) =>
+      ticketID
+        ? selectChatTarget({ kind: "ticket", ticketID }, { recordHistory, openDock: true })
+        : Promise.resolve(),
     async goBackChat() {
       const history = untrack(() => store.chatHistory);
-      if (history.length > 0) {
+      if (history.length) {
         const { target, rest } = popChatHistory(history);
         setStore((s) => {
           s.chatHistory = rest;
@@ -328,18 +321,18 @@ function createSpaceActions(
     ) {
       const projectID = store.selectedProjectID;
       if (!projectID) return;
-      ensureThreadSelection(projectID, assistantTicketID());
+      ensureThread(projectID, assistantTicketID());
       if (options?.full) {
         windowState.openSolo("chat");
-        return refreshConversationAndFocus(projectID, null);
+        return refreshAndFocus(projectID, null);
       }
-      if (options?.companion !== undefined) return openWithCompanion(options.companion);
+      if (options?.companion !== undefined) return openCompanion(options.companion);
       if (options?.toggle && windowState.agentOpen()) return windowState.closeChat();
       if (windowState.chatExpanded()) {
         windowState.dockChat();
-        return focusChatComposer();
+        return focusComposer();
       }
-      if (beside === false) return;
+      if (!beside) return;
       const tab = windowState.activeWorkspaceTab();
       const follow = resolveSmartFollowTarget({
         splitChatOpen: true,
@@ -354,17 +347,17 @@ function createSpaceActions(
       });
       windowState.dockChat();
       if (follow) return selectChatTarget(follow, { recordHistory: false, openDock: false });
-      await refreshConversationAndFocus(projectID, null);
+      await refreshAndFocus(projectID, null);
     },
   };
 }
 
 function createProjectAndTicketCommands(
-  dependencies: KabiroWorkspaceCommandsDependencies,
+  deps: KabiroWorkspaceCommandsDependencies,
   openTicketThread: (ticketID: string, recordHistory?: boolean) => Promise<void>,
   onAutoTechnicalPlanning: () => Promise<void>,
 ) {
-  const { core, presentation, controllers, personalDraftKey } = dependencies;
+  const { core, presentation, controllers, personalDraftKey } = deps;
   const {
     userID,
     planning,
@@ -377,7 +370,6 @@ function createProjectAndTicketCommands(
     delivery,
     setDelivery,
     personalDrafts,
-    ticketDrafts,
     board,
     permissions,
     error,
@@ -385,48 +377,39 @@ function createProjectAndTicketCommands(
   } = core;
   const { workspaceActions, reads } = controllers;
 
-  const runPlanning = async (
-    projectId: string,
+  const runPlan = async (
+    pid: string,
     key: string,
     mutation: Promise<unknown>,
-    onConfirmed?: () => unknown,
+    onDone?: () => unknown,
   ) =>
     (
       await mutate(
         async () => {
           await mutation;
-          await onConfirmed?.();
+          await onDone?.();
         },
-        () => store.selectedProjectID === projectId,
+        () => store.selectedProjectID === pid,
         `planning:${key}`,
       )
     ).ok;
-  const runTicketPlanning = (
-    projectId: string,
-    ticketId: string,
-    key: string,
-    mutation: Promise<unknown>,
-  ) => runPlanning(projectId, key, mutation, () => reads.refreshTicketDetail(ticketId));
-  const runDeliveryMutation = (
-    changeID: string,
-    execute: () => Promise<DeliveryView>,
-    refreshLifecycle = false,
-  ) =>
+  const runTicket = (pid: string, tid: string, key: string, m: Promise<unknown>) =>
+    runPlan(pid, key, m, () => reads.refreshTicketDetail(tid));
+  const runDelivery = (id: string, exec: () => Promise<DeliveryView>, refreshLife = false) =>
     mutate(async () => {
-      const value = await execute();
-      if (presentation.selectedChange()?.id === changeID) setDelivery(value);
-      if (refreshLifecycle) await reads.refreshLifecycleState();
+      const value = await exec();
+      if (presentation.selectedChange()?.id === id) setDelivery(value);
+      if (refreshLife) await reads.refreshLifecycleState();
     });
-  const deliveryFor = (changeID: string) =>
-    presentation.selectedChange()?.id === changeID ? delivery() : undefined;
-  const primaryDraftTabID = (pid: string) => `ticket-draft:${pid}`;
+  const deliveryFor = (id: string) =>
+    presentation.selectedChange()?.id === id ? delivery() : undefined;
 
   const projectCommands = {
     async saveEpic(input: EpicEdit, current?: Epic) {
       const projectId = store.selectedProjectID;
       if (!projectId) return false;
       const id = current?.id ?? crypto.randomUUID();
-      const ok = await runPlanning(
+      const ok = await runPlan(
         projectId,
         `epic:${id}`,
         current
@@ -445,7 +428,7 @@ function createProjectAndTicketCommands(
     async assignTicketEpic(epicId: string | null) {
       const cur = detail()?.ticket;
       if (cur)
-        await runTicketPlanning(
+        await runTicket(
           cur.projectId,
           cur.id,
           `assign-epic:${cur.id}`,
@@ -460,7 +443,7 @@ function createProjectAndTicketCommands(
     editDependency: (kind: "add" | "remove", prerequisiteId: string) => {
       const cur = detail()?.ticket;
       return cur
-        ? runTicketPlanning(
+        ? runTicket(
             cur.projectId,
             cur.id,
             `dependency:${cur.id}:${prerequisiteId}`,
@@ -476,7 +459,7 @@ function createProjectAndTicketCommands(
     openTicketDraft(proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") {
       const projectID = store.selectedProjectID;
       if (!projectID) return;
-      const primaryTabID = primaryDraftTabID(projectID);
+      const primaryTabID = `ticket-draft:${projectID}`;
       const retained =
         personalDrafts.get(primaryTabID) ?? readPersonalTicketDraft(personalDraftKey());
       const resolved = resolvePersonalDraftOpen({
@@ -490,9 +473,7 @@ function createProjectAndTicketCommands(
       if (resolved.keepPrimaryIntact) personalDrafts.set(primaryTabID, retained);
       personalDrafts.set(resolved.tabID, resolved.draft);
       if (proposed || stage)
-        ignoreStorageError(() =>
-          localStorage.setItem(resolved.storageKey, JSON.stringify(resolved.draft)),
-        );
+        tryStorage(() => localStorage.setItem(resolved.storageKey, JSON.stringify(resolved.draft)));
       setStore((s) => {
         s.selectedTicketID = undefined;
       });
@@ -507,7 +488,7 @@ function createProjectAndTicketCommands(
       draft: PersonalTicketDraft,
       state: "inbox" | "ready",
       projectID: string,
-      draftTabID = primaryDraftTabID(projectID),
+      draftTabID = `ticket-draft:${projectID}`,
     ) {
       if (!projectID || personalDrafts.get(draftTabID)?.id !== draft.id) return false;
       return (
@@ -519,31 +500,12 @@ function createProjectAndTicketCommands(
             description: draft.description,
             state,
           });
-          const retained = personalDrafts.get(draftTabID);
-          if (!retained || retained.id !== draft.id) return;
-          if (
-            (retained.title.trim() !== draft.title || retained.description !== draft.description) &&
-            !ticketDrafts.has(draft.id)
-          ) {
-            const editing: TicketDraft = {
-              title: retained.title,
-              description: retained.description,
-              requirement: { summary: retained.description, acceptanceCriteria: [], nonGoals: [] },
-              expectedVersion: 1,
-              expectedDocumentId: null,
-              requirementRevisionId: null,
-            };
-            ticketDrafts.set(draft.id, editing);
-            ignoreStorageError(() =>
-              localStorage.setItem(`ticket-edit:${userID}:${draft.id}`, JSON.stringify(editing)),
-            );
-          }
           const activate =
             store.selectedProjectID === projectID &&
             windowState.workspaceVisible() &&
             workspaces.current()?.activeTabID === draftTabID;
           personalDrafts.delete(draftTabID);
-          ignoreStorageError(() =>
+          tryStorage(() =>
             localStorage.removeItem(
               draftTabID.replace(/^ticket-draft:/, `ticket-draft:${userID}:`),
             ),
@@ -559,7 +521,7 @@ function createProjectAndTicketCommands(
       ).ok;
     },
     moveTicket: (ticket: Ticket, state: "inbox" | "ready") =>
-      runTicketPlanning(
+      runTicket(
         ticket.projectId,
         ticket.id,
         `move:${ticket.id}`,
@@ -582,7 +544,7 @@ function createProjectAndTicketCommands(
           (input.expectedDocumentId === undefined || input.requirementRevisionId === undefined))
       )
         return undefined;
-      const result = await mutate(
+      const res = await mutate(
         async () => {
           const saved = await saveTicket(
             cmd(ticketID, {
@@ -607,12 +569,12 @@ function createProjectAndTicketCommands(
         () => store.selectedTicketID === ticketID,
         `autosave:${ticketID}`,
       );
-      return result.ok ? result.value : undefined;
+      return res.ok ? res.value : undefined;
     },
     async confirmRequirements(draft: TicketDraft, ticketID: string) {
       const [current, proposal] = [detail(), detail()?.proposal];
       if (current?.ticket.id !== ticketID || !proposal) return undefined;
-      const result = await mutate(async () => {
+      const res = await mutate(async () => {
         const saved = await saveTicket(
           cmd(current.ticket.id, {
             expectedVersion: proposal.base.version,
@@ -632,25 +594,19 @@ function createProjectAndTicketCommands(
           void onAutoTechnicalPlanning().catch(() => undefined);
         return saved;
       });
-      return result.ok ? result.value : undefined;
+      return res.ok ? res.value : undefined;
     },
     async saveTechnicalDesign(revisionID: string, content: TechnicalDesignContent) {
       const current = detail();
       if (!current || !permissions.canDevelopProject()) return false;
-      let failure: string | undefined;
-      const result = await mutate(async () => {
-        try {
-          await saveTicketTechnicalDesign(
-            cmd(current.ticket.id, { expectedRevisionId: revisionID, content }),
-          );
-        } catch (cause) {
-          if (cause instanceof Error) failure = cause.message;
-          throw cause;
-        }
+      const res = await mutate(async () => {
+        await saveTicketTechnicalDesign(
+          cmd(current.ticket.id, { expectedRevisionId: revisionID, content }),
+        );
         await reads.refreshTicketDetail(current.ticket.id);
       });
-      if (!result.ok && failure) throw new Error(failure);
-      return result.ok;
+      if (!res.ok && error()) throw new Error(error());
+      return res.ok;
     },
     async confirmEpicWork(entryID: string, proposal: EpicProposal) {
       const projectID = store.selectedProjectID;
@@ -674,10 +630,13 @@ function createProjectAndTicketCommands(
       ).ok;
     },
     async createFollowUp() {
-      const [current, revision] = [detail(), presentation.latestRevision()];
+      const [current, revision, pid] = [
+        detail(),
+        presentation.latestRevision(),
+        store.selectedProjectID,
+      ];
       if (!current || !revision) return;
-      const pid = store.selectedProjectID;
-      const stillSelected = () =>
+      const same = () =>
         store.selectedProjectID === pid && store.selectedTicketID === current.ticket.id;
       await mutate(async () => {
         const res = await createTicketFollowUp(
@@ -686,9 +645,9 @@ function createProjectAndTicketCommands(
             expectedDocumentId: current.documentRevisions[0]?.id ?? null,
           }),
         );
-        if (!stillSelected()) return;
+        if (!same()) return;
         const next = await getTicketDetail({ data: res.ticketId });
-        if (!stillSelected()) return;
+        if (!same()) return;
         setStore((s) => {
           s.selectedTicketID = res.ticketId;
         });
@@ -718,11 +677,11 @@ function createProjectAndTicketCommands(
       const [projectID, ticket] = [store.selectedProjectID, detail()?.ticket];
       if (!ticket || !projectID) return;
       await mutate(async () => {
-        const technicalID = detail()?.technicalDesigns?.[0]?.id;
+        const techID = detail()?.technicalDesigns?.[0]?.id;
         await requestImplementation(
           cmd(ticket.id, {
             revisionId: revisionID,
-            ...(technicalID ? { technicalDesignRevisionId: technicalID } : {}),
+            ...(techID ? { technicalDesignRevisionId: techID } : {}),
           }),
         );
         await Promise.all([
@@ -733,57 +692,55 @@ function createProjectAndTicketCommands(
           await openTicketThread(ticket.id);
       });
     },
-    approveDelivery: (changeID: string) =>
-      void runDeliveryMutation(changeID, () => requestDeliveryApproval({ data: changeID }), true),
-    async retryReview(changeID: string) {
-      const reviewId = deliveryFor(changeID)?.reviewId;
-      if (reviewId)
-        await runDeliveryMutation(changeID, () =>
-          retryCandidateReview(cmd(changeID, { reviewId })),
-        );
+    approveDelivery: (id: string) =>
+      void runDelivery(id, () => requestDeliveryApproval({ data: id }), true),
+    retryReview: async (id: string) => {
+      const reviewId = deliveryFor(id)?.reviewId;
+      if (reviewId) await runDelivery(id, () => retryCandidateReview(cmd(id, { reviewId })));
     },
-    async retryPromotion(changeID: string) {
-      const target = deliveryFor(changeID);
-      if (!target?.promotionId) return;
-      const promotionId = target.promotionId;
-      await runDeliveryMutation(
-        changeID,
+    retryPromotion: async (id: string) => {
+      const t0 = deliveryFor(id);
+      if (!t0?.promotionId) return;
+      const promotionId = t0.promotionId;
+      await runDelivery(
+        id,
         async () => {
           if (
-            target.mergeState === "succeeded" &&
-            target.promotionState === "failed" &&
-            target.replacementRuntimeAttemptId &&
-            ["failed", "stopped"].includes(target.replacementRuntimeState ?? "")
+            t0.mergeState === "succeeded" &&
+            t0.promotionState === "failed" &&
+            t0.replacementRuntimeAttemptId &&
+            ["failed", "stopped"].includes(t0.replacementRuntimeState ?? "")
           )
-            await stopRuntimeAttempt({ data: target.replacementRuntimeAttemptId });
-          return retryStagingPromotion(cmd(changeID, { promotionId }));
+            await stopRuntimeAttempt({ data: t0.replacementRuntimeAttemptId });
+          return retryStagingPromotion(cmd(id, { promotionId }));
         },
         true,
       );
     },
-    async resumeChecks(changeID: string) {
-      const target = deliveryFor(changeID);
-      if (!target?.verificationId) return;
-      const input = target.checksStopId
-        ? { verificationId: target.verificationId, stopId: target.checksStopId }
-        : target.checksRetryAttemptId
-          ? { verificationId: target.verificationId, runtimeAttemptId: target.checksRetryAttemptId }
+    resumeChecks: async (id: string) => {
+      const t0 = deliveryFor(id);
+      if (!t0?.verificationId) return;
+      const input = t0.checksStopId
+        ? { verificationId: t0.verificationId, stopId: t0.checksStopId }
+        : t0.checksRetryAttemptId
+          ? { verificationId: t0.verificationId, runtimeAttemptId: t0.checksRetryAttemptId }
           : undefined;
-      if (input)
-        await runDeliveryMutation(changeID, () => resumeVerification(cmd(changeID, input)));
+      if (input) await runDelivery(id, () => resumeVerification(cmd(id, input)));
     },
   };
 
   return { projectCommands, ticketCommands };
 }
 
-export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceCommandsDependencies) {
-  const { core, agentState, presentation, controllers } = dependencies;
+export function createKabiroWorkspaceCommands(deps: KabiroWorkspaceCommandsDependencies) {
+  const { core, agentState, presentation, controllers } = deps;
   const { planning, windowState, setStore, permissions } = core;
   const { workspaceActions, knowledge, reads } = controllers;
 
-  let pendingReq: ComposerRequest | undefined;
-  let handler: ((request: ComposerRequest) => boolean) | undefined;
+  let [pendingReq, handler] = [
+    undefined as ComposerRequest | undefined,
+    undefined as ((r: ComposerRequest) => boolean) | undefined,
+  ];
   const flush = () => {
     if (pendingReq && handler?.(pendingReq)) pendingReq = undefined;
   };
@@ -792,7 +749,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
       pendingReq = { ...input, focus: input.focus ?? true };
       flush();
     },
-    registerHandler: (next: (request: ComposerRequest) => boolean) => {
+    registerHandler: (next: (r: ComposerRequest) => boolean) => {
       handler = next;
       flush();
       return () => {
@@ -802,8 +759,8 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     flush,
   };
 
-  const runtimeNavigation = createRuntimeNavigation(dependencies);
-  const spaceActions = createSpaceActions(dependencies, runtimeNavigation, () =>
+  const runtimeNavigation = createRuntimeNavigation(deps);
+  const spaceActions = createSpaceActions(deps, runtimeNavigation, () =>
     composerRequests.requestComposer({ focus: true }),
   );
   const openWikiSpace = (
@@ -820,14 +777,14 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
 
   const onOpenView = (hint: OrchestratorOpenViewHint) => {
     const split = Boolean(hint.split);
-    if (hint.target === "board") spaceActions.openHome();
+    if (hint.target === "board") workspaceActions.openBoard();
     else if (hint.target === "ticket" && hint.id) {
       setStore((s) => {
         s.selectedTicketID = hint.id;
       });
       if (split) windowState.dockChat();
     } else if (hint.target === "epic" && hint.id) {
-      spaceActions.openHome();
+      workspaceActions.openBoard();
       planning.setSelectedEpicID(hint.id);
     } else if (hint.target === "wiki") void openWikiSpace(split);
     else if (hint.target === "ide" && permissions.canDevelopProject())
@@ -838,7 +795,7 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
 
   const codingCommands = createCodingCommands({ core, agentState, presentation, reads });
   const { projectCommands, ticketCommands } = createProjectAndTicketCommands(
-    dependencies,
+    deps,
     spaceActions.openTicketThread,
     () => conversationCommands.beginRequirementsInterview("technical-planning"),
   );

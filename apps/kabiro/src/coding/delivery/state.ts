@@ -47,12 +47,10 @@ export type AgentController = {
 
 export const bounded = (value: string, limit = 2_000): string =>
   value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
-
 export function failureMessage(cause: unknown, fallback: string): string {
   if (cause instanceof DrizzleQueryError) return failureMessage(cause.cause, fallback);
   return bounded(cause instanceof Error ? cause.message : fallback);
 }
-
 export async function notifyIf<T extends { id?: string; changeId?: string }>(
   db: DbExecutor,
   rows: readonly T[],
@@ -64,14 +62,12 @@ export async function notifyIf<T extends { id?: string; changeId?: string }>(
   if (row && id) await notifyChangeById(db, id, options);
   return row;
 }
-
 export const hasActiveAgentTurn = (db: DbExecutor, changeID: string) =>
   db
     .execute<{ id: string }>(
       query`SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running') LIMIT 1`,
     )
     .then((rows) => rows.length > 0);
-
 export async function countFailedCorrections(db: DbExecutor, changeID: string) {
   const [row] = await db.execute<{ count: number }>(query`
     SELECT ((SELECT count(*) FROM kabiro.verification WHERE change_id=${changeID} AND state='failed' AND repair_prompted_at IS NOT NULL)
@@ -122,7 +118,6 @@ type RawStateRow = Record<
     promotion: StagingPromotionRecord | null;
     revRepairPromptedAt: Date | null;
   };
-
 export type DeliveryState = NonNullable<Awaited<ReturnType<typeof loadDeliveryState>>>;
 
 export async function loadDeliveryState(db: DbExecutor, changeID: string) {
@@ -131,21 +126,17 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
       c.branch_name AS "branchName", COALESCE(c.integration_base_sha, c.base_sha) AS "baseSHA",
       c.state, (t.trashed_at IS NOT NULL) AS trashed, c.created_by AS "userID",
       p.repository_url AS "repositoryURL", p.default_branch AS "defaultBranch",
-      c.head_sha AS "commitSHA", c.runtime_attempt_id AS "runtimeAttemptID",
-      c.session_state AS "sessionState",
+      c.head_sha AS "commitSHA", c.runtime_attempt_id AS "runtimeAttemptID", c.session_state AS "sessionState",
       c.approved_requirement_revision_id AS "approvedRequirementRevisionID",
       t.approved_requirement_revision_id AS "ticketApprovedRequirementRevisionID",
-      c.commit_source AS "commitSource",
-      c.pull_request_number AS "pullRequestNumber", c.pull_request_url AS "pullRequestUrl",
-      c.merge_state AS "mergeState",
-      c.delivery_approval AS "deliveryApproval", c.staging_promotion AS promotion,
+      c.commit_source AS "commitSource", c.pull_request_number AS "pullRequestNumber", c.pull_request_url AS "pullRequestUrl",
+      c.merge_state AS "mergeState", c.delivery_approval AS "deliveryApproval", c.staging_promotion AS promotion,
       (st.authority->'review' IS NOT NULL) AS "hasReviewAuthority",
       EXISTS(SELECT 1 FROM kabiro.agent_turn at WHERE at.change_id=c.id AND at.state IN ('pending','dispatching','running')) AS "hasActiveTurn",
       (SELECT count(*)::int FROM kabiro.review_feedback rf WHERE rf.change_id=c.id AND rf.kind='thread' AND rf.state<>'resolved') AS "openReviewThreads",
       (SELECT tr.id FROM kabiro.ticket_revision tr WHERE tr.ticket_id=c.ticket_id AND tr.kind='requirement' ORDER BY tr.ordinal DESC LIMIT 1) AS "latestRequirementRevisionID",
       v.id AS "verId", v.commit_sha AS "verCommitSHA", v.state AS "verState",
-      v.runner_id::text AS "verRunnerID", v.repair_prompted_at::text AS "verRepairPromptedAt",
-      va.state AS "verRuntimeState",
+      v.runner_id::text AS "verRunnerID", v.repair_prompted_at::text AS "verRepairPromptedAt", va.state AS "verRuntimeState",
       v.review_id AS "revId", v.review_state AS "revState", v.review_base_sha AS "revBaseSHA",
       rt.state AS "revTurnState", v.review_repair_prompted_at AS "revRepairPromptedAt",
       EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(v.review_result->'findings', '[]'::jsonb)) f WHERE f->>'severity'='blocking') AS "revHasBlockingFindings"
@@ -153,8 +144,7 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
     LEFT JOIN kabiro.agent_turn st ON st.id=c.session_active_turn_id
     LEFT JOIN LATERAL (SELECT id, commit_sha, state, runner_id, repair_prompted_at, runtime_attempt_id,
       review_id, review_state, review_base_sha, review_repair_prompted_at, review_result, review_turn_id
-      FROM kabiro.verification
-      WHERE change_id=c.id AND commit_sha=c.head_sha ORDER BY created_at DESC LIMIT 1) v ON c.head_sha IS NOT NULL
+      FROM kabiro.verification WHERE change_id=c.id AND commit_sha=c.head_sha ORDER BY created_at DESC LIMIT 1) v ON c.head_sha IS NOT NULL
     LEFT JOIN kabiro.runtime_attempt va ON va.id=v.runtime_attempt_id
     LEFT JOIN kabiro.agent_turn rt ON rt.id=v.review_turn_id
     WHERE c.id=${changeID} LIMIT 1`);
@@ -192,7 +182,6 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
 export type NextDeliveryAction = {
   kind: "cancel" | "noop" | "reconcile-delivered" | "reconcile-merge" | "verify-and-review";
 };
-
 export function nextDeliveryAction(s: DeliveryState): NextDeliveryAction {
   if (s.trashed || ["cancelling", "cancelled"].includes(s.state)) return { kind: "cancel" };
   if (!s.commitSHA || s.state === "failed") return { kind: "noop" };
@@ -218,7 +207,7 @@ export class IneligibleCommitError extends Error {}
 export function assertReadyForDelivery(
   s: DeliveryState | null,
   params: { commitSHA: string; baseSHA: string },
-): { id: string; commitSHA: string; reviewID: string } {
+) {
   const [v, r] = [s?.verification, s?.latestReview];
   const passes =
     r &&
@@ -252,33 +241,29 @@ export function assertReadyForDelivery(
 
 export const listReconcilableChanges = (db: DbExecutor) =>
   db.execute<{ id: string; projectID: string; createdAt: string }>(query`
-    SELECT DISTINCT c.id, c.project_id AS "projectID", c.created_at AS "createdAt"
-    FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
-    WHERE EXISTS(SELECT 1 FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
-        WHERE v.change_id=c.id AND (v.runner_id IS NOT NULL OR a.state NOT IN ('stopped','failed')))
-      OR (c.head_sha IS NOT NULL AND c.state NOT IN ('failed','cancelled') AND t.trashed_at IS NULL
-        AND (c.state<>'delivered' OR (c.staging_promotion IS NOT NULL AND (c.staging_promotion->>'state')<>'failed'
-          AND ((c.staging_promotion->>'completedAt') IS NULL OR (c.staging_promotion->>'lastError') IS NOT NULL))))
-    ORDER BY c.created_at ASC, c.id ASC`);
+  SELECT DISTINCT c.id, c.project_id AS "projectID", c.created_at AS "createdAt"
+  FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
+  WHERE EXISTS(SELECT 1 FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
+      WHERE v.change_id=c.id AND (v.runner_id IS NOT NULL OR a.state NOT IN ('stopped','failed')))
+    OR (c.head_sha IS NOT NULL AND c.state NOT IN ('failed','cancelled') AND t.trashed_at IS NULL
+      AND (c.state<>'delivered' OR (c.staging_promotion IS NOT NULL AND (c.staging_promotion->>'state')<>'failed'
+        AND ((c.staging_promotion->>'completedAt') IS NULL OR (c.staging_promotion->>'lastError') IS NOT NULL))))
+  ORDER BY c.created_at ASC, c.id ASC`);
 
-type DiagnosisJobMeta = { id?: number; name?: string; stepName?: string; output?: string };
 type DiagnosisMeta = {
   kind?: DeliveryView["verificationFailureKind"];
   runtimeAttemptId?: string;
-  jobs?: DiagnosisJobMeta[];
+  jobs?: Array<{ id?: number; name?: string; stepName?: string; output?: string }>;
 } | null;
-const isValidJob = <T extends { id?: number; name?: string }>(
-  raw: T,
-): raw is T & { id: number; name: string } =>
-  typeof raw.id === "number" && raw.id > 0 && typeof raw.name === "string" && raw.name.length > 0;
 
 export function extractVerificationJobs(
   verificationMeta: Record<string, unknown> | null | undefined,
 ): VerificationJobView[] | undefined {
   if (!verificationMeta) return undefined;
-  const diag = (verificationMeta["diagnosis"] ?? null) as DiagnosisMeta;
-  const diagnosed = (diag?.jobs ?? []).flatMap((raw): VerificationJobView[] =>
-    isValidJob(raw)
+  const diagnosed = (
+    ((verificationMeta["diagnosis"] ?? null) as DiagnosisMeta)?.jobs ?? []
+  ).flatMap((raw): VerificationJobView[] =>
+    typeof raw.id === "number" && raw.id > 0 && typeof raw.name === "string" && raw.name.length > 0
       ? [
           {
             id: raw.id,
@@ -296,14 +281,17 @@ export function extractVerificationJobs(
 
 const opt = <T>(v: T | null | undefined): T | undefined => (v == null ? undefined : v);
 
-function loadDeliveryRow(db: Database["db"], changeID: string) {
-  const { turn: lt, verification: v } = latestChangeLaterals(db);
+export async function getDeliveryView(
+  database: Database,
+  changeID: string,
+): Promise<DeliveryView | null> {
+  const { turn: lt, verification: v } = latestChangeLaterals(database.db);
   const [vr, rep, rt] = [
     alias(runtimeAttempt, "vr"),
     alias(runtimeAttempt, "rep"),
     alias(agentTurn, "rt"),
   ];
-  return db
+  const [r] = await database.db
     .select({
       projectId: change.projectId,
       changeState: change.state,
@@ -356,52 +344,143 @@ function loadDeliveryRow(db: Database["db"], changeID: string) {
       query`${rep.id} = (${change.stagingPromotion}->>'replacementRuntimeAttemptId')::uuid`,
     )
     .where(eq(change.id, changeID));
-}
+  if (!r) return null;
 
-type DeliveryQueryRow = Awaited<ReturnType<typeof loadDeliveryRow>>[number];
-
-function deriveCheckFlags(r: DeliveryQueryRow, diag: DiagnosisMeta) {
+  const diag = (r.verificationDiagnosis ?? null) as DiagnosisMeta;
   const active =
     r.changeState === "active" && !r.cancelRequestedAt && Boolean(r.ticketId) && !r.ticketTrashedAt;
   const [vs, vrs] = [r.verificationState ?? "", r.vrState ?? ""];
+  const verificationComputeWait = await isVerificationComputeWait(database.db, r, active, vs, vrs);
+  return buildDeliveryView(r, diag, active, vs, vrs, verificationComputeWait);
+}
+
+async function isVerificationComputeWait(
+  db: DbExecutor,
+  r: {
+    projectId: string;
+    sessionState: string | null;
+    ticketState: string | null;
+    verificationCreatedBy: string | null;
+    vrComputeWaitReason: string | null;
+    vrFailure: string | null;
+    vrReadyAt: Date | null;
+  },
+  active: boolean,
+  vs: string,
+  vrs: string,
+) {
+  if (
+    !active ||
+    r.sessionState !== "committed" ||
+    r.ticketState === "cancelled" ||
+    !r.verificationCreatedBy ||
+    r.vrComputeWaitReason !== "compute-capacity" ||
+    vrs !== "starting" ||
+    r.vrFailure ||
+    r.vrReadyAt ||
+    (vs !== "pending" && vs !== "runner-starting")
+  )
+    return false;
+  return projectAccessIn(db, r.verificationCreatedBy, r.projectId).then(
+    () => true,
+    () => false,
+  );
+}
+
+function verificationViewFields(
+  r: {
+    verificationId: string | null;
+    verificationCommitSha: string | null;
+    verificationState: string | null;
+    verificationSummary: string | null;
+    actionRunUrl: string | null;
+    vrId: string | null;
+    vrFailure: string | null;
+    openReviewThreads: number;
+    submitted: boolean;
+    sessionState: string | null;
+  },
+  diag: DiagnosisMeta,
+  active: boolean,
+  vs: string,
+  vrs: string,
+  verificationComputeWait: boolean,
+) {
+  const failedRt = isFailedVerificationRuntime(vs, r.vrId, vrs, r.vrFailure);
+  const prepFail =
+    ["pending", "runner-starting"].includes(vs) && vrs === "starting" && Boolean(r.vrFailure);
+  const checksStop =
+    active && r.submitted && r.sessionState === "stopped" && Boolean(vs) && vs !== "cancelled";
+  const checksRetry =
+    active &&
+    r.submitted &&
+    vs === "failed" &&
+    vrs === "stopped" &&
+    diag?.kind === "execution-failed" &&
+    diag.runtimeAttemptId === r.vrId &&
+    (diag.jobs?.length ?? 0) === 0 &&
+    r.openReviewThreads === 0;
   return {
-    checksStop:
-      active && r.submitted && r.sessionState === "stopped" && Boolean(vs) && vs !== "cancelled",
-    checksRetry:
-      active &&
-      r.submitted &&
-      vs === "failed" &&
-      vrs === "stopped" &&
-      diag?.kind === "execution-failed" &&
-      diag.runtimeAttemptId === r.vrId &&
-      (diag.jobs?.length ?? 0) === 0 &&
-      r.openReviewThreads === 0,
-    computeWait:
-      active &&
-      r.sessionState === "committed" &&
-      r.ticketState !== "cancelled" &&
-      Boolean(r.verificationCreatedBy) &&
-      r.vrComputeWaitReason === "compute-capacity" &&
-      vrs === "starting" &&
-      !r.vrFailure &&
-      !r.vrReadyAt &&
-      (vs === "pending" || vs === "runner-starting"),
-    failedRt: isFailedVerificationRuntime(vs, r.vrId, vrs, r.vrFailure),
-    prepFail:
-      ["pending", "runner-starting"].includes(vs) && vrs === "starting" && Boolean(r.vrFailure),
-    interrupted:
-      ["pending", "running"].includes(r.reviewState ?? "") &&
-      ["failed", "stopped"].includes(r.reviewTurnState ?? ""),
+    verificationId: opt(r.verificationId),
+    checksStopId: checksStop ? (r.verificationId ?? "stopped") : undefined,
+    checksRetryAttemptId: checksRetry ? opt(r.vrId) : undefined,
+    verificationCommitSha: opt(r.verificationCommitSha),
+    verificationState: failedRt ? "failed" : opt(r.verificationState),
+    verificationSummary: failedRt
+      ? (r.vrFailure?.slice(0, 1_000) ?? "Verification compute failed before checks completed.")
+      : opt(r.verificationSummary),
+    verificationPreparationFailure: prepFail ? r.vrFailure?.slice(0, 1_000) : undefined,
+    verificationComputeWait,
+    verificationFailureKind: failedRt
+      ? "execution-failed"
+      : r.verificationState === "failed"
+        ? opt(diag?.kind)
+        : undefined,
+    verificationJobs: extractVerificationJobs(diag ? { diagnosis: diag } : null),
+    actionRunUrl: opt(r.actionRunUrl),
   };
 }
 
-const formatDeliveryView = (
-  r: DeliveryQueryRow,
-  verMeta: Record<string, unknown> | null,
+function buildDeliveryView(
+  r: {
+    sessionState: string | null;
+    pullRequestNumber: number | null;
+    pullRequestUrl: string | null;
+    mergeCommitSha: string | null;
+    mergeState: string | null;
+    mergeSha: string | null;
+    submitted: boolean;
+    latestTurnId: string | null;
+    latestTurnKind: string | null;
+    latestTurnState: string | null;
+    verificationId: string | null;
+    verificationCommitSha: string | null;
+    verificationState: string | null;
+    verificationSummary: string | null;
+    actionRunUrl: string | null;
+    vrId: string | null;
+    vrFailure: string | null;
+    reviewId: string | null;
+    reviewState: string | null;
+    reviewTurnId: string | null;
+    reviewResult: unknown;
+    reviewTurnState: string | null;
+    reviewTurnOutcomeSummary: string | null;
+    openReviewThreads: number;
+    approvedAt: Date | string | null;
+    promotion: StagingPromotionRecord | null;
+    replacementRuntimeState: string | null;
+    replacementFailure: string | null;
+  },
   diag: DiagnosisMeta,
-  f: ReturnType<typeof deriveCheckFlags>,
+  active: boolean,
+  vs: string,
+  vrs: string,
   verificationComputeWait: boolean,
-): DeliveryView => {
+): DeliveryView {
+  const interrupted =
+    ["pending", "running"].includes(r.reviewState ?? "") &&
+    ["failed", "stopped"].includes(r.reviewTurnState ?? "");
   const promo = r.promotion;
   const mergeMatches = Boolean(
     r.verificationCommitSha && r.mergeCommitSha === r.verificationCommitSha,
@@ -414,13 +493,12 @@ const formatDeliveryView = (
     criteria?: DeliveryView["reviewCriteria"] | null;
     findings?: DeliveryView["reviewFindings"] | null;
   } | null;
+
   return {
     openReviewThreads: r.openReviewThreads,
-    verificationId: opt(r.verificationId),
-    checksStopId: f.checksStop ? (r.verificationId ?? "stopped") : undefined,
-    checksRetryAttemptId: f.checksRetry ? opt(r.vrId) : undefined,
+    ...verificationViewFields(r, diag, active, vs, vrs, verificationComputeWait),
     reviewId: opt(r.reviewId),
-    reviewState: opt(f.interrupted ? r.reviewTurnState : r.reviewState),
+    reviewState: opt(interrupted ? r.reviewTurnState : r.reviewState),
     reviewCurrent: Boolean(r.reviewTurnId && r.reviewTurnId === r.latestTurnId),
     reviewSummary: opt(reviewResult?.summary ?? r.reviewTurnOutcomeSummary),
     reviewUi: opt(reviewResult?.ui),
@@ -430,21 +508,7 @@ const formatDeliveryView = (
     pullRequestNumber: prNum(r.pullRequestNumber),
     pullRequestUrl: opt(r.pullRequestUrl),
     pullRequestState: r.pullRequestNumber != null ? "succeeded" : undefined,
-    verificationCommitSha: opt(r.verificationCommitSha),
-    verificationState: f.failedRt ? "failed" : opt(r.verificationState),
-    verificationSummary: f.failedRt
-      ? (r.vrFailure?.slice(0, 1_000) ?? "Verification compute failed before checks completed.")
-      : opt(r.verificationSummary),
-    verificationPreparationFailure: f.prepFail ? r.vrFailure?.slice(0, 1_000) : undefined,
-    verificationComputeWait,
-    verificationFailureKind: f.failedRt
-      ? "execution-failed"
-      : r.verificationState === "failed"
-        ? opt(diag?.kind)
-        : undefined,
-    verificationJobs: extractVerificationJobs(verMeta),
     correctionState: r.latestTurnKind === "change-repair" ? opt(r.latestTurnState) : undefined,
-    actionRunUrl: opt(r.actionRunUrl),
     approvedAt: isoOpt(r.approvedAt),
     mergeState: mergeMatches ? opt(r.mergeState) : undefined,
     mergedCommitSha: mergeMatches ? opt(r.mergeSha) : undefined,
@@ -454,23 +518,4 @@ const formatDeliveryView = (
     replacementRuntimeAttemptId: opt(promo?.replacementRuntimeAttemptId),
     replacementRuntimeState: opt(r.replacementRuntimeState),
   };
-};
-
-export async function getDeliveryView(
-  database: Database,
-  changeID: string,
-): Promise<DeliveryView | null> {
-  const [r] = await loadDeliveryRow(database.db, changeID);
-  if (!r) return null;
-  const diag = (r.verificationDiagnosis ?? null) as DiagnosisMeta;
-  const verMeta = diag ? { diagnosis: diag } : null;
-  const f = deriveCheckFlags(r, diag);
-  const verificationComputeWait =
-    f.computeWait && r.verificationCreatedBy
-      ? await projectAccessIn(database.db, r.verificationCreatedBy, r.projectId).then(
-          () => true,
-          () => false,
-        )
-      : false;
-  return formatDeliveryView(r, verMeta, diag, f, verificationComputeWait);
 }

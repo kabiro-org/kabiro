@@ -36,60 +36,45 @@ export type RuntimeProcessDelta = {
   readonly updated?: readonly RuntimeProcessPatch[];
 };
 
-const MAX_PROCESS_OUTPUT_CHARS = 32 << 10;
+const MAX_OUTPUT = 32 << 10;
+const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const PREPARING = new Set(["loading", "starting", "reconnecting"]);
+export const UNAVAILABLE_RUNTIME_STATES = new Set(["failed", "stopped", "paused"]);
+const PAUSE_ERR = "Pause status could not be confirmed. Click Refresh or Retry Pause.";
 
 export function applyProcessDelta(
   current: readonly RuntimeProcess[],
   delta: RuntimeProcessDelta,
 ): RuntimeProcess[] {
   const removed = new Set(delta.removed ?? []);
-  const byName = new Map<string, RuntimeProcess>();
-  const order: string[] = [];
-  for (const proc of current) {
-    if (removed.has(proc.name)) continue;
-    byName.set(proc.name, { ...proc });
-    order.push(proc.name);
-  }
+  const byName = new Map(
+    current.filter((p) => !removed.has(p.name)).map((p) => [p.name, { ...p }]),
+  );
   for (const patch of delta.updated ?? []) {
-    const existing = byName.get(patch.name);
-    if (!existing) order.push(patch.name);
-    const label = patch.label === null ? undefined : (patch.label ?? existing?.label);
-    const startedAt =
-      patch.startedAt === null ? undefined : (patch.startedAt ?? existing?.startedAt);
-    const exitCode = patch.exitCode === null ? undefined : (patch.exitCode ?? existing?.exitCode);
-    let output = existing?.output ?? "";
-    if (patch.output !== undefined) {
-      output = patch.output;
-    } else if (patch.outputAppend) {
-      const combined = `${output}${patch.outputAppend}`;
-      if (combined.length > MAX_PROCESS_OUTPUT_CHARS) {
-        const tail = combined.slice(-MAX_PROCESS_OUTPUT_CHARS);
-        output = patch.name === "setup" ? tail.replace(/^[^\n]*\n?/, "") : tail;
-      } else {
-        output = combined;
+    const prev = byName.get(patch.name);
+    const pick = <K extends "label" | "startedAt" | "exitCode">(k: K) =>
+      patch[k] === null ? undefined : (patch[k] ?? prev?.[k]);
+    let output = prev?.output ?? "";
+    if (patch.output !== undefined) output = patch.output;
+    else if (patch.outputAppend) {
+      output += patch.outputAppend;
+      if (output.length > MAX_OUTPUT) {
+        output = output.slice(-MAX_OUTPUT);
+        if (patch.name === "setup") output = output.replace(/^[^\n]*\n?/, "");
       }
     }
+    const [label, startedAt, exitCode] = [pick("label"), pick("startedAt"), pick("exitCode")];
     byName.set(patch.name, {
       name: patch.name,
-      state: patch.state ?? existing?.state ?? "starting",
+      state: patch.state ?? prev?.state ?? "starting",
       output,
-      ...(label !== undefined ? { label } : {}),
-      ...(startedAt !== undefined ? { startedAt } : {}),
-      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(label !== undefined && { label }),
+      ...(startedAt !== undefined && { startedAt }),
+      ...(exitCode !== undefined && { exitCode }),
     });
   }
-  return order
-    .flatMap((name) => {
-      const proc = byName.get(name);
-      return proc ? [proc] : [];
-    })
-    .slice(0, 16);
+  return [...byName.values()].slice(0, 16);
 }
-
-const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
-const PREPARING = new Set(["loading", "starting", "reconnecting"]);
-export const UNAVAILABLE_RUNTIME_STATES = new Set(["failed", "stopped", "paused"]);
-const PAUSE_UNCONFIRMED = "Pause status could not be confirmed. Click Refresh or Retry Pause.";
 
 export const kabiroWriterLabel = (v: {
   readonly state: KabiroWriterState;
@@ -218,8 +203,7 @@ export class KabiroRuntimeContext {
   }
   select(workspaceID: string) {
     const same = workspaceID === this.#value?.workspaceID;
-    const signal = this.#resetCancel();
-    const selection = ++this.#selection;
+    const [signal, selection] = [this.#resetCancel(), ++this.#selection];
     this.#lastActivity = -Infinity;
     this.#preparationFailure = undefined;
     if (!same || !this.#value || this.#value.state === "loading")
@@ -242,7 +226,11 @@ export class KabiroRuntimeContext {
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/activity`,
-        { method: "POST", credentials: "same-origin", signal: this.#cancel?.signal ?? null },
+        {
+          method: "POST",
+          credentials: "same-origin",
+          signal: this.#cancel?.signal ?? null,
+        },
       );
       if (res.status === 409 && this.#value?.workspaceID === cur.workspaceID) await this.observe();
     } catch {}
@@ -293,12 +281,12 @@ export class KabiroRuntimeContext {
           signal,
         },
       );
-      if (!res.ok) throw new Error(PAUSE_UNCONFIRMED);
+      if (!res.ok) throw new Error(PAUSE_ERR);
       if (!signal.aborted && selection === this.#selection)
         await this.#fetch(cur.workspaceID, selection, signal);
     } catch {
       if (!signal.aborted && selection === this.#selection)
-        this.#set({ ...cur, state: "failed", failure: PAUSE_UNCONFIRMED });
+        this.#set({ ...cur, state: "failed", failure: PAUSE_ERR });
     } finally {
       if (selection === this.#selection) this.#pausing = false;
     }
@@ -306,8 +294,9 @@ export class KabiroRuntimeContext {
   #resetCancel() {
     this.#pausing = false;
     this.#cancel?.abort();
-    this.#cancel = new AbortController();
-    return this.#cancel.signal;
+    const next = new AbortController();
+    this.#cancel = next;
+    return next.signal;
   }
   async #fetch(workspaceID: string, selection: number, signal: AbortSignal, prepare = false) {
     try {

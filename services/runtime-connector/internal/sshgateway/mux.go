@@ -75,10 +75,6 @@ type gatewayMux struct {
 	done       chan struct{}
 }
 
-func newGatewayMux(ws *websocket.Conn) *gatewayMux {
-	return &gatewayMux{ws: ws, channels: map[uint32]*gwChannel{}, done: make(chan struct{})}
-}
-
 func (m *gatewayMux) sendFrame(frame []byte) error {
 	m.writeMu.Lock()
 	defer m.writeMu.Unlock()
@@ -228,11 +224,7 @@ func (m *gatewayMux) handleChannel(newChan ssh.NewChannel, noMoreSessions *atomi
 
 func (m *gatewayMux) pumpOutbound(ch *gwChannel, clientChan ssh.Channel) {
 	consumed := 0
-	for {
-		item, ok := ch.outQueue.Pop()
-		if !ok {
-			return
-		}
+	for item, ok := ch.outQueue.Pop(); ok; item, ok = ch.outQueue.Pop() {
 		switch item.op {
 		case protocol.SSHOpReply:
 			if req, doneCh := ch.takePendingReq(item.replyReqID); req != nil {

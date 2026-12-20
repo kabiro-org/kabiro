@@ -116,9 +116,9 @@ async function stopRevokedWork(
         ),
       ),
   ]);
-  for (const work of [...humanWork, ...personalWork])
-    if (work.attemptID && (disabled || !devProjects.has(work.projectId)))
-      await stopRuntime?.(work.attemptID);
+  for (const w of [...humanWork, ...personalWork])
+    if (w.attemptID && (disabled || !devProjects.has(w.projectId)))
+      await stopRuntime?.(w.attemptID);
   for (const item of changes)
     if (disabled || !memberProjects.has(item.projectId)) await stopAgent?.(item.id);
 }
@@ -134,15 +134,13 @@ export function createAccessRevocation(options: {
 }) {
   let closed = false;
   const { db } = options.database;
-
-  async function revokeAccount(userID: string, disabled: boolean): Promise<void> {
+  const revokeAccount = async (userID: string, disabled: boolean): Promise<void> => {
     if (options.onRevoke) return options.onRevoke(userID, disabled);
     await options.revokeRuntime?.(userID);
     await options.reconcileEditor?.(userID);
     await options.reconcileSources?.(userID);
     await stopRevokedWork(db, userID, disabled, options.stopRuntime, options.stopAgent);
-  }
-
+  };
   return {
     revokeAccount,
     async drainUser(userID: string): Promise<boolean> {
@@ -161,15 +159,6 @@ export function createAccessRevocation(options: {
       return Promise.resolve();
     },
   };
-}
-
-async function requireExistingAccount(db: DbExecutor, userID: string) {
-  const [account] = await db
-    .select({ userId: authUser.id, disabledAt: authUser.disabledAt })
-    .from(authUser)
-    .where(eq(authUser.id, userID));
-  if (!account) throw new CommandError("not-found", "Account not found");
-  return account;
 }
 
 async function changeMembershipIn(
@@ -247,18 +236,16 @@ async function changeMembershipIn(
 
 const membershipLocks = createKeyedQueue();
 
-export function createMembershipCommands(database: Database) {
-  return {
-    change: (input: {
-      projectID: string;
-      actorID: string;
-      target: MembershipSetting | { userID: string };
-    }): Promise<Membership | null> =>
-      membershipLocks.run(input.projectID, () =>
-        database.db.transaction((db) => changeMembershipIn(db, input)),
-      ),
-  };
-}
+export const createMembershipCommands = (database: Database) => ({
+  change: (input: {
+    projectID: string;
+    actorID: string;
+    target: MembershipSetting | { userID: string };
+  }) =>
+    membershipLocks.run(input.projectID, () =>
+      database.db.transaction((db) => changeMembershipIn(db, input)),
+    ),
+});
 
 export function createAccessService(options: {
   database: Database;
@@ -275,26 +262,32 @@ export function createAccessService(options: {
   revokeAccount(userID: string, disabled: boolean): Promise<void>;
   onRevocationEnqueued?: (userID?: string) => unknown;
 }) {
-  const { database, identity } = options;
-  const { db } = database;
-  const memberships = createMembershipCommands(database);
+  const { db } = options.database;
+  const { identity } = options;
+  const memberships = createMembershipCommands(options.database);
 
-  const withActiveAccount = async <T>(userID: string, fn: () => Promise<T>) => {
+  const requireExisting = async (tx: DbExecutor, userID: string) => {
+    const [account] = await tx
+      .select({ userId: authUser.id, disabledAt: authUser.disabledAt })
+      .from(authUser)
+      .where(eq(authUser.id, userID));
+    if (!account) throw new CommandError("not-found", "Account not found");
+    return account;
+  };
+  const withActive = async <T>(userID: string, fn: () => Promise<T>) => {
     await requireActiveAccountIn(db, userID);
     return fn();
   };
-
   const endSessions = async (actorID: string, userID: string, requireManager: boolean) => {
     await db.transaction(async (tx) => {
       await (requireManager
         ? requireSystemManagerIn(tx, actorID)
         : requireActiveAccountIn(tx, actorID));
-      await requireExistingAccount(tx, userID);
+      await requireExisting(tx, userID);
       await tx.delete(authSession).where(eq(authSession.userId, userID));
     });
     await options.revokeAccount(userID, false);
   };
-
   const enqueueMemberRevocation = async (projectID: string, targetID: string) => {
     void Promise.resolve(options.onRevocationEnqueued?.(targetID)).catch(
       reportFailure("Access revocation remains pending"),
@@ -304,7 +297,7 @@ export function createAccessService(options: {
 
   return {
     listAccessTokens: (userID: string) =>
-      withActiveAccount(userID, () => identity.listPersonalAccessTokens(userID)),
+      withActive(userID, () => identity.listPersonalAccessTokens(userID)),
     createAccessToken: (
       userID: string,
       input: {
@@ -312,18 +305,15 @@ export function createAccessService(options: {
         scopes?: readonly string[] | undefined;
         expiresInDays?: number | undefined;
       },
-    ) =>
-      withActiveAccount(userID, () =>
-        identity.createPersonalAccessToken({ userId: userID, ...input }),
-      ),
+    ) => withActive(userID, () => identity.createPersonalAccessToken({ userId: userID, ...input })),
     revokeAccessToken: (userID: string, tokenID: string) =>
-      withActiveAccount(userID, async () => {
+      withActive(userID, async () => {
         if (!(await identity.revokePersonalAccessToken(userID, tokenID)))
           throw new CommandError("not-found", "Access token not found");
       }),
     policy: async () => ({ ...identity.policy }),
     async passwordChange(userID: string) {
-      const [credential] = await db
+      const [cred] = await db
         .select({ id: authAccount.id })
         .from(authAccount)
         .where(
@@ -335,8 +325,7 @@ export function createAccessService(options: {
         );
       return {
         available:
-          Boolean(credential) &&
-          !(identity.policy.companySignIn && userID !== emergencyAdministratorID),
+          Boolean(cred) && !(identity.policy.companySignIn && userID !== emergencyAdministratorID),
       };
     },
     async changePassword(
@@ -417,7 +406,7 @@ export function createAccessService(options: {
             "conflict",
             "The emergency administrator and your own account must remain available",
           );
-        const previous = await requireExistingAccount(tx, userID);
+        const previous = await requireExisting(tx, userID);
         if (disabled) {
           const other = alias(projectMembership, "other");
           const [stranded] = await tx
@@ -454,10 +443,7 @@ export function createAccessService(options: {
         if (disabled) await tx.delete(authSession).where(eq(authSession.userId, userID));
         const changed = disabled || previous.disabledAt !== null;
         if (changed)
-          await notifyUserInboxInvalidation(tx, userID, {
-            includeAuth: true,
-            includeShared: true,
-          });
+          await notifyUserInboxInvalidation(tx, userID, { includeAuth: true, includeShared: true });
         return changed;
       });
       if (!enqueued) return;

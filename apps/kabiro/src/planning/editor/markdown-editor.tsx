@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { VoiceInputButton, type VoiceInputHandle } from "../../integrations/voice/client";
 import { createChangeEffect } from "../../shared/change-effect";
 import { AttachmentPicker, type AttachmentPickerHandle } from "../attachments/ui";
 import { createDocumentEditor } from "./document-editor";
@@ -12,7 +11,6 @@ import {
   EditorBlockGutter,
   handleSlashMenuKeyDown,
   isLinkShortcut,
-  TableActionsMenu,
 } from "./document-editor-popovers";
 import {
   type BlockHandleInfo,
@@ -29,6 +27,7 @@ import {
   voiceSlashCommand,
 } from "./document-model";
 
+export { DocumentTitle } from "./document-title";
 export type { DocumentSlashItem };
 
 type DocumentEditorProps = {
@@ -57,12 +56,10 @@ type DocumentEditorProps = {
   slashMenuAriaLabel?: string | undefined;
 };
 
-export { DocumentTitle } from "./document-title";
+const BUILTIN_IDS = new Set<string>(documentBlocks.map((b) => b.id));
+const isBuiltinBlock = (id: string): id is DocumentBlock => BUILTIN_IDS.has(id);
 
-const BUILTIN_BLOCK_IDS = new Set<string>(documentBlocks.map((b) => b.id));
-const isBuiltinBlock = (id: string): id is DocumentBlock => BUILTIN_BLOCK_IDS.has(id);
-
-type PopoverMenuState = {
+type PopoverState = {
   range: EditorSelectionRange;
   rect: EditorRectangle;
   text: string;
@@ -75,19 +72,17 @@ export function DocumentEditor(props: DocumentEditorProps) {
   let root: HTMLDivElement | undefined;
   let host: HTMLDivElement | undefined;
   let attachments: AttachmentPickerHandle | undefined;
-  let voiceHandle: VoiceInputHandle | undefined;
   let controlEl: HTMLDivElement | undefined;
   let popoverBinding: { place: () => void; dispose: () => void } | undefined;
   const [editor, setEditor] = createSignal<DocumentEditorHandle>();
-  const [inTable, setInTable] = createSignal(false);
-  const [menu, setMenu] = createSignal<PopoverMenuState>();
+  const [menu, setMenu] = createSignal<PopoverState>();
   const [activeMarks, setActiveMarks] = createSignal<DocumentActiveMarks>();
   const [index, setIndex] = createSignal(0);
   const [linkEditing, setLinkEditing] = createSignal(false);
-  const [toolbarVoiceActive, setToolbarVoiceActive] = createSignal(false);
-  const [editorVoiceActive, setEditorVoiceActive] = createSignal(false);
-  const [gutterBlock, setGutterBlock] = createSignal<BlockHandleInfo>();
-  const [gutterMenuOpen, setGutterMenuOpen] = createSignal(false);
+  const [toolbarVoice, setToolbarVoice] = createSignal(false);
+  const [gutter, setGutter] = createSignal<{ block?: BlockHandleInfo | undefined; open: boolean }>({
+    open: false,
+  });
 
   const isEditable = () => props.editable !== false;
   const slashAllowed = () => props.slashEnabled !== false && isEditable();
@@ -102,38 +97,34 @@ export function DocumentEditor(props: DocumentEditorProps) {
 
   createChangeEffect(
     () => [editor(), props.value, isEditable(), label(), field(), props.placeholder] as const,
-    ([instance, value, editable, curLabel, curField, placeholder], prev) => {
-      if (!instance) return;
-      if (!prev || prev[0] !== instance || prev[1] !== value) instance.value(value);
-      if (!prev || prev[0] !== instance || prev[2] !== editable) instance.editable(editable);
+    ([inst, value, editable, curLabel, curField, placeholder], prev) => {
+      if (!inst) return;
+      if (!prev || prev[0] !== inst || prev[1] !== value) inst.value(value);
+      if (!prev || prev[0] !== inst || prev[2] !== editable) inst.editable(editable);
       if (
         !prev ||
-        prev[0] !== instance ||
+        prev[0] !== inst ||
         prev[3] !== curLabel ||
         prev[4] !== curField ||
         prev[5] !== placeholder
       ) {
-        instance.element.setAttribute("aria-label", curLabel);
-        instance.element.dataset["field"] = curField;
-        instance.element.dataset["placeholder"] = placeholder ?? "";
+        inst.element.setAttribute("aria-label", curLabel);
+        inst.element.dataset["field"] = curField;
+        inst.element.dataset["placeholder"] = placeholder ?? "";
       }
     },
   );
 
-  const initial = untrack(() => ({
-    value: props.value,
-    editable: isEditable(),
-    label: label(),
-    className: `${surfaceClass()}${isEditable() ? " inline-editor-surface" : ""}`,
-    field: field(),
-    ...(props.placeholder ? { placeholder: props.placeholder } : {}),
-  }));
-
-  let autoInsertedSlash = false;
+  let autoSlash = false;
   const clearAutoSlash = () => {
-    if (!autoInsertedSlash) return;
-    autoInsertedSlash = false;
+    if (!autoSlash) return;
+    autoSlash = false;
     untrack(editor)?.removeSlash(untrack(menu)?.length);
+  };
+  const detachPopover = () => {
+    popoverBinding?.dispose();
+    popoverBinding = undefined;
+    controlEl = undefined;
   };
   const attachPopover = (el: HTMLDivElement) => {
     controlEl = el;
@@ -144,7 +135,7 @@ export function DocumentEditor(props: DocumentEditorProps) {
           anchor: () => untrack(menu)?.rect,
           root,
           preferBelow: () => Boolean(untrack(menu)?.slash),
-          shouldKeepOpen: toolbarVoiceActive,
+          shouldKeepOpen: toolbarVoice,
           onDismiss: () => {
             clearAutoSlash();
             setMenu(undefined);
@@ -153,43 +144,34 @@ export function DocumentEditor(props: DocumentEditorProps) {
         })
       : undefined;
   };
-  const detachPopover = () => {
-    popoverBinding?.dispose();
-    popoverBinding = undefined;
-    controlEl = undefined;
-  };
   onCleanup(detachPopover);
 
   const filteredBlocks = () => {
     const extras = props.extraSlashItems ?? [];
-    const extraIds = new Set(extras.map((i) => i.id));
+    const ids = new Set(extras.map((i) => i.id));
     return filterDocumentBlocks(
-      [
-        ...extras,
-        ...localizedDocumentBlocks().filter((b) => !extraIds.has(b.id)),
-        voiceSlashCommand,
-      ],
+      [...extras, ...localizedDocumentBlocks().filter((b) => !ids.has(b.id)), voiceSlashCommand],
       menu()?.query ?? "",
     );
   };
-  const refreshActiveMarks = () => setActiveMarks(untrack(editor)?.activeMarks());
+  const refreshMarks = () => setActiveMarks(untrack(editor)?.activeMarks());
   const dismissMenu = (keepSlash = false) => {
     if (!keepSlash) clearAutoSlash();
-    else autoInsertedSlash = false;
+    else autoSlash = false;
     setMenu(undefined);
     setLinkEditing(false);
-    setToolbarVoiceActive(false);
+    setToolbarVoice(false);
   };
 
   function updateMenu() {
-    if (toolbarVoiceActive() || !isEditable()) return;
+    if (toolbarVoice() || !isEditable()) return;
     const ed = untrack(editor);
     const info = ed?.selectionInfo();
     if (!info) return setMenu(undefined);
     const range = { from: info.from, to: info.to };
     if (!info.empty) {
       setLinkEditing(false);
-      refreshActiveMarks();
+      refreshMarks();
       setMenu({ range, rect: info.rect, text: info.text, slash: false, query: "", length: 0 });
       popoverBinding?.place();
       return setIndex(0);
@@ -209,28 +191,27 @@ export function DocumentEditor(props: DocumentEditorProps) {
     setIndex(0);
   }
 
-  function format(command: DocumentFormat) {
+  function format(cmd: DocumentFormat) {
     const cur = menu();
     const ed = untrack(editor);
     if (cur?.slash) {
-      autoInsertedSlash = false;
+      autoSlash = false;
       ed?.removeSlash(cur.length);
       dismissMenu(true);
-      return ed?.format(command);
+      return ed?.format(cmd);
     }
     setLinkEditing(false);
-    setToolbarVoiceActive(false);
-    ed?.format(command, cur?.range);
-    refreshActiveMarks();
+    setToolbarVoice(false);
+    ed?.format(cmd, cur?.range);
+    refreshMarks();
   }
 
   function selectSlash(item: DocumentSlashItem) {
     if (isBuiltinBlock(item.id)) return format(item.id);
-    autoInsertedSlash = false;
+    autoSlash = false;
     untrack(editor)?.removeSlash(menu()?.length);
     dismissMenu(true);
-    if (item.id === "voice")
-      return props.onTriggerVoice ? props.onTriggerVoice() : voiceHandle?.toggle();
+    if (item.id === "voice") props.onTriggerVoice?.();
   }
 
   function handleKeyDown(event: KeyboardEvent, element: HTMLElement) {
@@ -255,7 +236,7 @@ export function DocumentEditor(props: DocumentEditorProps) {
       const info = ed?.selectionInfo();
       if (info && (!info.empty || Boolean(ed?.activeMarks().linkHref))) {
         event.preventDefault();
-        refreshActiveMarks();
+        refreshMarks();
         setMenu({
           range: { from: info.from, to: info.to },
           rect: info.rect,
@@ -269,12 +250,21 @@ export function DocumentEditor(props: DocumentEditorProps) {
         return;
       }
     }
-    if (event.key === "Escape" && !toolbarVoiceActive() && !editorVoiceActive() && menu()) {
+    if (event.key === "Escape" && !toolbarVoice() && menu()) {
       event.preventDefault();
       return dismissMenu();
     }
     props.onKeyDown?.(event, element);
   }
+
+  const initial = untrack(() => ({
+    value: props.value,
+    editable: isEditable(),
+    label: label(),
+    className: `${surfaceClass()}${isEditable() ? " inline-editor-surface" : ""}`,
+    field: field(),
+    ...(props.placeholder ? { placeholder: props.placeholder } : {}),
+  }));
 
   onSettled(() => {
     if (!host) return;
@@ -284,15 +274,11 @@ export function DocumentEditor(props: DocumentEditorProps) {
       emptyLineHint: slashAllowed() ? () => t("tickets.editorEmptyLineHint") : () => "",
       onFocus: (el) => props.onFocus?.(el),
       onInput: (v) => {
-        setInTable(instance.inTable());
         props.onChange(v);
         updateMenu();
       },
       onKeyDown: handleKeyDown,
-      onSelection: () => {
-        setInTable(instance.inTable());
-        updateMenu();
-      },
+      onSelection: () => updateMenu(),
       onChooseAttachment: (imagesOnly) => attachments?.choose(imagesOnly),
     });
     setEditor(instance);
@@ -318,13 +304,13 @@ export function DocumentEditor(props: DocumentEditorProps) {
       }
     };
     const onMouseMove = (e: MouseEvent) => {
-      if (!showGutter() || untrack(gutterMenuOpen)) return;
+      if (!showGutter() || untrack(gutter).open) return;
       if (e.target instanceof Element && e.target.closest(".editor-block-gutter")) return;
       const hit = instance.hoveredBlock(e.target);
-      if (hit) setGutterBlock(hit);
+      if (hit) setGutter((g) => ({ ...g, block: hit }));
     };
     const onMouseLeave = () => {
-      if (!untrack(gutterMenuOpen)) setGutterBlock(undefined);
+      if (!untrack(gutter).open) setGutter({ open: false });
     };
     el?.addEventListener("click", onClick);
     el?.addEventListener("mousemove", onMouseMove, { passive: true });
@@ -344,47 +330,22 @@ export function DocumentEditor(props: DocumentEditorProps) {
         props.class ? ` ${props.class}` : "",
       ]}
       ref={root}
-      onScroll={() => !toolbarVoiceActive() && setMenu(undefined)}
+      onScroll={() => !toolbarVoice() && setMenu(undefined)}
     >
-      <Show when={!props.onTriggerVoice && slashAllowed()}>
-        <div
-          class={[
-            "editor-voice-anchor pointer-events-none absolute top-1.5 right-1.5 z-4 inline-flex items-center rounded-pill opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard motion-reduce:transition-none not-has-[.voice-input-control]:hidden group-hover/editor:pointer-events-auto group-hover/editor:opacity-100 group-focus-within/editor:pointer-events-auto group-focus-within/editor:opacity-100 [&_.voice-error-toast]:top-[calc(100%+var(--space-1-5))] [&_.voice-error-toast]:bottom-auto",
-            {
-              "is-active pointer-events-auto bg-document-popover opacity-100 shadow-control":
-                Boolean(editorVoiceActive()),
-            },
-          ]}
-          role="toolbar"
-          aria-label={t("voice.ariaInput")}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          <VoiceInputButton
-            compact
-            hideTrigger
-            onHandle={(h) => {
-              voiceHandle = h;
-            }}
-            onStateChange={setEditorVoiceActive}
-            onTranscript={(text) => untrack(editor)?.insertText(text)}
-          />
-        </div>
-      </Show>
       <div class="rich-editor-host relative">
-        <Show when={showGutter() ? gutterBlock() : undefined}>
+        <Show when={showGutter() ? gutter().block : undefined}>
           {(block) => (
             <EditorBlockGutter
               block={block()}
-              menuOpen={gutterMenuOpen()}
-              onMenuOpenChange={(open) => {
-                setGutterMenuOpen(open);
-                if (!open) setGutterBlock(undefined);
-              }}
+              menuOpen={gutter().open}
+              onMenuOpenChange={(open) =>
+                setGutter((g) => ({ block: open ? g.block : undefined, open }))
+              }
               onAdd={() => {
                 const inserted = untrack(editor)?.prepareInsertAt(block().pos);
                 if (!inserted) return;
-                autoInsertedSlash = true;
-                setGutterBlock(undefined);
+                autoSlash = true;
+                setGutter({ open: false });
                 setLinkEditing(false);
                 setMenu({
                   range: inserted.range,
@@ -399,16 +360,12 @@ export function DocumentEditor(props: DocumentEditorProps) {
               }}
               onAction={(action) => {
                 untrack(editor)?.blockAction(block().pos, action);
-                setGutterMenuOpen(false);
-                setGutterBlock(undefined);
+                setGutter({ open: false });
               }}
             />
           )}
         </Show>
         <div ref={host} />
-        <Show when={isEditable() && inTable()}>
-          <TableActionsMenu onCommand={(cmd) => editor()?.table(cmd)} />
-        </Show>
         <Show when={isEditable()}>
           <AttachmentPicker
             compact
@@ -422,8 +379,8 @@ export function DocumentEditor(props: DocumentEditorProps) {
             }
             target={() => editor()?.element}
             prepare={() => editor()?.prepareAttachment() ?? (() => {})}
-            ref={(handle) => {
-              attachments = handle;
+            ref={(h) => {
+              attachments = h;
             }}
           />
         </Show>
@@ -440,24 +397,18 @@ export function DocumentEditor(props: DocumentEditorProps) {
                   ariaLabel={props.formattingAriaLabel ?? t("tickets.editorTextFormattingAria")}
                   linkEditing={linkEditing()}
                   activeMarks={activeMarks()}
-                  voiceActive={toolbarVoiceActive()}
+                  voiceActive={toolbarVoice()}
                   voiceDisabled={!isEditable()}
                   actions={{
                     format,
                     startLink: () => {
-                      refreshActiveMarks();
+                      refreshMarks();
                       setLinkEditing(true);
                       popoverBinding?.place();
                     },
                     applyLink: (href) => {
                       untrack(editor)?.link(href, menu()?.range);
                       dismissMenu();
-                    },
-                    openLink: (href) => {
-                      if (!href) return;
-                      dismissMenu();
-                      if (!props.onNavigate?.(href) && /^https?:\/\//i.test(href))
-                        window.open(href, "_blank", "noopener,noreferrer");
                     },
                     unlink: () => {
                       untrack(editor)?.unlink(menu()?.range);
@@ -468,8 +419,8 @@ export function DocumentEditor(props: DocumentEditorProps) {
                       dismissMenu();
                       untrack(editor)?.focusSelection(range);
                     },
-                    voiceState: (active) => {
-                      setToolbarVoiceActive(active);
+                    voiceState: (toolbar) => {
+                      setToolbarVoice(toolbar);
                       popoverBinding?.place();
                     },
                     voiceTranscript: (text) => {

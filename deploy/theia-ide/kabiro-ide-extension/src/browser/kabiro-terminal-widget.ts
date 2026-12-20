@@ -76,10 +76,10 @@ export class TerminalView {
     private opts?: ThemeOpts,
   ) {
     this.host = el("div", { class: "kabiro-terminal-host", hidden: true }, this.#screen);
-    const font =
+    void this.#init(
       styles.getPropertyValue("--theia-code-font-family").trim() ||
-      "IBM Plex Mono, ui-monospace, monospace";
-    void this.#init(font);
+        "IBM Plex Mono, ui-monospace, monospace",
+    );
   }
 
   async #init(fontFamily: string) {
@@ -160,9 +160,9 @@ export class TerminalView {
   }
   write = (data: string) => void (!this.#disposed && this.#term?.write(data));
   clear = () => this.#term?.clear();
-  cancelClose = () => {
+  cancelClose() {
     this.#closing = false;
-  };
+  }
   beginClose() {
     if (this.#disposed || this.#closing) return false;
     this.#closing = true;

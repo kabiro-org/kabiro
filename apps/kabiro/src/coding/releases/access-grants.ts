@@ -14,11 +14,7 @@ import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 
-export type ReleaseCredential = {
-  username: string;
-  password: string;
-  token?: string | undefined;
-};
+export type ReleaseCredential = { username: string; password: string; token?: string | undefined };
 export type ReleaseSecrets = {
   configured: boolean;
   read(key: string): Promise<ReleaseCredential | undefined>;
@@ -50,10 +46,10 @@ export const readProjectReleaseGrants = async (db: DbExecutor, projectID: string
       .from(projectReleaseGrant)
       .where(eq(projectReleaseGrant.projectId, projectID))
       .orderBy(asc(projectReleaseGrant.createdAt), asc(projectReleaseGrant.id))
-  ).map((row) => ({
-    ...row,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
+  ).map((r) => ({
+    ...r,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
   }));
 
 export type ReleaseControllerOptions = {
@@ -135,9 +131,8 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
 
   async function revoke(projectID: string, id: string) {
     const [ctx] = await database.client<{ repositoryURL: string; username: string }[]>`
-      SELECT p.repository_url AS "repositoryURL", g.username
-      FROM kabiro.project_release_grant g JOIN kabiro.project p ON p.id=g.project_id
-      WHERE g.id=${id} AND g.project_id=${projectID}`;
+      SELECT p.repository_url AS "repositoryURL", g.username FROM kabiro.project_release_grant g
+      JOIN kabiro.project p ON p.id=g.project_id WHERE g.id=${id} AND g.project_id=${projectID}`;
     if (!ctx) return false;
     await publication.revokeMachine(
       repoOf(ctx.repositoryURL),
@@ -163,10 +158,9 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       throw new CommandError("unavailable", "Release credential store is unavailable");
     const password = existing?.password ?? crypto.randomUUID() + crypto.randomUUID();
     if (persistToken) return { username: existing?.username ?? username, password };
-    const intended: ReleaseCredential = { username, password };
     const saved = await secrets
-      .create(secretKey, intended)
-      .then(() => intended)
+      .create(secretKey, { username, password })
+      .then(() => ({ username, password }))
       .catch(() => secrets.read(secretKey));
     if (!saved) throw new CommandError("unavailable", "Machine credential outcome is unconfirmed");
     return saved;
@@ -188,8 +182,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     const owner = releasePackageOwner(p.projectID);
     const existing = p.persistToken ? await secrets.read(p.secretKey) : undefined;
     try {
-      let username = existing?.username ?? p.username;
-      let token = existing?.token;
+      let [username, token] = [existing?.username ?? p.username, existing?.token];
       if (!token) {
         const base = await resolveBaseCred(
           p.secretKey,
@@ -290,12 +283,12 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
 
   return {
     project,
-    lock: <T>(id: string, fn: (db: DbExecutor) => Promise<T>) =>
-      releaseLocks.run(`release:${id}`, () => fn(database.db)),
     runProjectLock,
     authorize,
     provisionMachineGrant,
     revoke,
+    lock: <T>(id: string, fn: (db: DbExecutor) => Promise<T>) =>
+      releaseLocks.run(`release:${id}`, () => fn(database.db)),
     createAccess: (
       userID: string,
       projectID: string,

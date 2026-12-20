@@ -1,25 +1,19 @@
 export type RepositoryOrigins = { browser: string; transport: string };
 
+const validHttp = (u: URL) =>
+  ["http:", "https:"].includes(u.protocol) && !u.username && !u.password;
+
 export function repositoryBrowserURL(
   repositoryURL: string,
   origins?: RepositoryOrigins,
 ): string | undefined {
   try {
     const url = new URL(repositoryURL);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return;
+    if (!validHttp(url)) return;
     if (origins) {
-      const browser = new URL(origins.browser);
-      const transport = new URL(origins.transport);
-      for (const origin of [browser, transport])
-        if (
-          !["http:", "https:"].includes(origin.protocol) ||
-          origin.username ||
-          origin.password ||
-          origin.pathname !== "/" ||
-          origin.search ||
-          origin.hash
-        )
-          return;
+      const [browser, transport] = [new URL(origins.browser), new URL(origins.transport)];
+      for (const o of [browser, transport])
+        if (!validHttp(o) || o.pathname !== "/" || o.search || o.hash) return;
       if (url.origin === transport.origin) {
         url.protocol = browser.protocol;
         url.host = browser.host;
@@ -35,24 +29,17 @@ export function repositoryBrowserURL(
 export function repositoryLink(repositoryURL: string, commit: string, path?: string) {
   try {
     const url = new URL(repositoryURL);
-    if (
-      !["http:", "https:"].includes(url.protocol) ||
-      url.username ||
-      url.password ||
-      !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(commit)
-    )
-      return;
-    const repository = url.pathname.replace(/\.git\/?$/, "").replace(/\/$/, "");
+    if (!validHttp(url) || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(commit)) return;
     if (
       path !== undefined &&
-      (path.split("/").some((part) => !part || part === "." || part === "..") ||
-        path.includes("\\"))
+      (path.split("/").some((p) => !p || p === "." || p === "..") || path.includes("\\"))
     )
       return;
+    const repo = url.pathname.replace(/\.git\/?$/, "").replace(/\/$/, "");
     url.pathname =
       path === undefined
-        ? `${repository}/commit/${commit}`
-        : `${repository}/src/commit/${commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
+        ? `${repo}/commit/${commit}`
+        : `${repo}/src/commit/${commit}/${path.split("/").map(encodeURIComponent).join("/")}`;
     url.search = "";
     url.hash = "";
     return url.href;

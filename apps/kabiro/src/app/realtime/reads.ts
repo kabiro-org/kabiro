@@ -22,6 +22,7 @@ const RECONNECT_MAX_MS = 15_000;
 export type ReadConnectionState =
   | { readonly name: "connecting" | "connected" | "needs-auth" }
   | { readonly name: "disconnected" | "error"; readonly reason: string };
+
 export type ReadScope = {
   projectId: string;
   scope:
@@ -41,20 +42,25 @@ export type ReadScope = {
     | "environments";
   resourceId: string;
 };
+
 type ReadSource = ReadScope | "inbox" | null;
 type InvalidationPayload = { projectId: string; scope: string; resourceId: string };
-type Observer = { matches(p: InvalidationPayload): boolean; invalidate(): void; resync(): void };
-
-type PreloadEntry = {
-  readonly expiresAt: number;
-  readonly value?: unknown;
-  readonly hasValue?: boolean;
-  readonly promise?: Promise<unknown>;
-  readonly controller?: AbortController;
+type Observer = {
+  matches(p: InvalidationPayload): boolean;
+  invalidate(): void;
+  resync(): void;
+  flushHidden(): void;
 };
 
 export type PreloadTakeResult<T> =
   { readonly value: T } | { readonly promise: Promise<T>; readonly controller: AbortController };
+
+type PreloadEntry = {
+  readonly expiresAt: number;
+  readonly value?: unknown;
+  readonly promise?: Promise<unknown>;
+  readonly controller?: AbortController;
+};
 
 export interface PreloadStore {
   seed<T>(key: string, value: T, freshMs?: number): void;
@@ -66,96 +72,67 @@ export interface PreloadStore {
   ): Promise<void>;
   takeSync<T>(key: string | undefined): T | undefined;
   take<T>(key: string | undefined): PreloadTakeResult<T> | undefined;
-  delete(key: string): void;
   clear(): void;
 }
 
 export function createPreloadStore(): PreloadStore {
   const items = new Map<string, PreloadEntry>();
-  let epoch = 0;
-
-  const evictIfFull = () => {
-    while (items.size >= 16) {
-      const oldest = items.keys().next().value;
-      if (oldest === undefined) break;
-      items.get(oldest)?.controller?.abort();
-      items.delete(oldest);
-    }
+  const drop = (k: string) => {
+    items.get(k)?.controller?.abort();
+    items.delete(k);
+  };
+  const put = (k: string, entry: PreloadEntry) => {
+    drop(k);
+    while (items.size >= 16) drop(items.keys().next().value as string);
+    items.set(k, entry);
+  };
+  const fresh = (k: string) => {
+    const e = items.get(k);
+    if (!e) return undefined;
+    if (Date.now() <= e.expiresAt) return e;
+    drop(k);
+    return undefined;
   };
 
   return {
-    seed(key, value, freshMs = 10_000) {
-      items.get(key)?.controller?.abort();
-      items.delete(key);
-      evictIfFull();
-      items.set(key, { value, hasValue: true, expiresAt: Date.now() + freshMs });
-    },
-    has(key) {
-      const entry = items.get(key);
-      if (!entry) return false;
-      if (Date.now() > entry.expiresAt) {
-        entry.controller?.abort();
-        items.delete(key);
-        return false;
-      }
-      return true;
-    },
-    preload(key, run, freshMs = 10_000) {
-      if (typeof window === "undefined") return Promise.resolve();
-      const existing = items.get(key);
-      if (existing && Date.now() <= existing.expiresAt) return Promise.resolve();
-      existing?.controller?.abort();
-      items.delete(key);
-      evictIfFull();
-      const myEpoch = epoch;
+    seed: (k, value, ms = 10_000) => put(k, { value, expiresAt: Date.now() + ms }),
+    has: (k) => Boolean(fresh(k)),
+    preload(k, run, ms = 10_000) {
+      if (typeof window === "undefined" || fresh(k)) return Promise.resolve();
       const controller = new AbortController();
       const promise = run(controller.signal).then(
         (value) => {
-          if (myEpoch === epoch && items.get(key)?.controller === controller)
-            items.set(key, { value, hasValue: true, expiresAt: Date.now() + freshMs });
+          if (items.get(k)?.controller === controller)
+            items.set(k, { value, expiresAt: Date.now() + ms });
           return value;
         },
         (cause) => {
-          if (items.get(key)?.controller === controller) items.delete(key);
+          if (items.get(k)?.controller === controller) items.delete(k);
           throw cause;
         },
       );
-      items.set(key, { promise, controller, expiresAt: Date.now() + freshMs });
+      put(k, { promise, controller, expiresAt: Date.now() + ms });
       return promise.then(
         () => undefined,
         () => undefined,
       );
     },
-    takeSync<T>(key: string | undefined): T | undefined {
-      if (!key) return undefined;
-      const entry = items.get(key);
-      if (!entry?.hasValue) return undefined;
-      items.delete(key);
-      return Date.now() <= entry.expiresAt ? (entry.value as T) : undefined;
+    takeSync<T>(k: string | undefined): T | undefined {
+      const e = k ? fresh(k) : undefined;
+      if (!k || !e || e.promise) return undefined;
+      items.delete(k);
+      return e.value as T;
     },
-    take<T>(key: string | undefined): PreloadTakeResult<T> | undefined {
-      if (!key) return undefined;
-      const entry = items.get(key);
-      if (!entry) return undefined;
-      items.delete(key);
-      if (Date.now() > entry.expiresAt) {
-        entry.controller?.abort();
-        return undefined;
-      }
-      if (entry.hasValue) return { value: entry.value as T };
-      if (entry.promise && entry.controller)
-        return { promise: entry.promise as Promise<T>, controller: entry.controller };
-      return undefined;
-    },
-    delete(key) {
-      const entry = items.get(key);
-      if (!entry) return;
-      items.delete(key);
-      entry.controller?.abort();
+    take<T>(k: string | undefined): PreloadTakeResult<T> | undefined {
+      const e = k ? fresh(k) : undefined;
+      if (!k || !e) return undefined;
+      items.delete(k);
+      return e.promise && e.controller
+        ? { promise: e.promise as Promise<T>, controller: e.controller }
+        : { value: e.value as T };
     },
     clear() {
-      epoch += 1;
-      for (const entry of items.values()) entry.controller?.abort();
+      for (const e of items.values()) e.controller?.abort();
       items.clear();
     },
   };
@@ -194,224 +171,19 @@ export function matchesSource(current: ReadSource, payload: InvalidationPayload)
   return current.projectId === payload.projectId && current.resourceId === payload.resourceId;
 }
 
-const isUnauthorizedError = (cause: unknown): boolean => {
-  const r =
-    typeof cause === "object" && cause !== null
-      ? (cause as { status?: unknown; code?: unknown })
-      : undefined;
-  return r?.status === 401 || r?.code === "unauthenticated";
-};
-const readNavigatorOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
-const isOffline = () => !readNavigatorOnline();
-
+const isOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
 export const browserOnline: Accessor<boolean> = () =>
-  useContext(KabiroReads)?.online() ?? readNavigatorOnline();
+  useContext(KabiroReads)?.online() ?? isOnline();
 
-function parseJsonObject(raw: unknown): Record<string, unknown> | undefined {
+const parseJson = (raw: unknown): Record<string, unknown> | undefined => {
   if (typeof raw !== "string") return undefined;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
+    const p: unknown = JSON.parse(raw);
+    return p && typeof p === "object" ? (p as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
   }
-}
-
-async function probeSessionAuth(
-  signal: AbortSignal,
-): Promise<
-  { status: "authenticated"; userId?: string } | { status: "unauthenticated" | "unknown" }
-> {
-  if (typeof fetch !== "function") return { status: "unknown" };
-  try {
-    const res = await fetch("/api/auth/get-session", { credentials: "same-origin", signal });
-    if (res.status === 401 || res.status === 403) return { status: "unauthenticated" };
-    if (!res.ok) return { status: "unknown" };
-    const body = (await res.json()) as { user?: { id?: unknown } | null } | null;
-    if (!body?.user || typeof body !== "object") return { status: "unauthenticated" };
-    return typeof body.user.id === "string"
-      ? { status: "authenticated", userId: body.user.id }
-      : { status: "authenticated" };
-  } catch {
-    return { status: "unknown" };
-  }
-}
-
-function attachInvalidationStream(options: {
-  observers: ReadonlySet<Observer>;
-  resyncAll(): void;
-  onOnlineChange(online: boolean): void;
-  onConnectionChange(state: ReadConnectionState): void;
-  isNeedsAuth(): boolean;
-  onNeedsAuth(): void;
-  onAuthIdentity?(userId: string): void;
-}) {
-  let stream: EventSource | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let authProbe: AbortController | undefined;
-  let [delayMs, closed, everConnected, lastWakeAt] = [RECONNECT_MIN_MS, false, false, 0];
-
-  const open = () => typeof EventSource !== "undefined" && stream?.readyState === EventSource.OPEN;
-  const active = (s?: EventSource) =>
-    !closed && !options.isNeedsAuth() && (s === undefined || stream === s);
-  const clearTimers = () => {
-    clearTimeout(timer);
-    timer = undefined;
-    authProbe?.abort();
-    authProbe = undefined;
-  };
-  const closeStream = () => {
-    stream?.close();
-    stream = undefined;
-  };
-  const scheduleReconnect = () => {
-    if (!active() || document.hidden || isOffline()) return;
-    const next = nextReconnectDelayMs(delayMs);
-    delayMs = next.nextBaseMs;
-    clearTimeout(timer);
-    timer = setTimeout(connect, next.delayMs);
-  };
-  const handleClosedStream = () => {
-    closeStream();
-    if (isOffline()) {
-      options.onConnectionChange({ name: "disconnected", reason: "offline" });
-      return;
-    }
-    const probe = new AbortController();
-    authProbe?.abort();
-    authProbe = probe;
-    void probeSessionAuth(probe.signal).then((result) => {
-      if (authProbe === probe) authProbe = undefined;
-      if (!active() || probe.signal.aborted) return;
-      if (result.status === "unauthenticated") {
-        options.onNeedsAuth();
-        return;
-      }
-      if (result.status === "authenticated" && result.userId)
-        options.onAuthIdentity?.(result.userId);
-      options.onConnectionChange({ name: "error", reason: "stream-closed" });
-      scheduleReconnect();
-    });
-  };
-
-  const connect = () => {
-    if (!active() || typeof EventSource === "undefined") return;
-    clearTimers();
-    closeStream();
-    options.onConnectionChange({ name: "connecting" });
-    const cur = new EventSource("/api/events/invalidation", { withCredentials: true });
-    stream = cur;
-    let skipConnectResync = false;
-    let openedOnThisStream = false;
-    let sawEventIdOnStream = false;
-    cur.addEventListener("ready", (ev) => {
-      if (!active(cur)) return;
-      delayMs = RECONNECT_MIN_MS;
-      options.onConnectionChange({ name: "connected" });
-      const evId = (ev as { lastEventId?: unknown }).lastEventId;
-      const hasEventId = typeof evId === "string" && evId.length > 0;
-      const needsFreshResync = everConnected && (!openedOnThisStream || !sawEventIdOnStream);
-      if (hasEventId) sawEventIdOnStream = true;
-      skipConnectResync = needsFreshResync;
-      openedOnThisStream = true;
-      everConnected = true;
-      if (needsFreshResync) options.resyncAll();
-    });
-    cur.addEventListener("resync", (ev) => {
-      if (!active(cur)) return;
-      const evId = (ev as { lastEventId?: unknown }).lastEventId;
-      if (typeof evId === "string" && evId.length > 0) sawEventIdOnStream = true;
-      const skip =
-        skipConnectResync &&
-        parseJsonObject((ev as { data?: unknown }).data)?.["reason"] === "connect";
-      skipConnectResync = false;
-      if (!skip) options.resyncAll();
-    });
-    cur.addEventListener("invalidate", (ev) => {
-      if (!active(cur) || !(ev instanceof MessageEvent)) return;
-      if (ev.lastEventId) sawEventIdOnStream = true;
-      const p = parseJsonObject(ev.data);
-      if (
-        !p ||
-        typeof p["projectId"] !== "string" ||
-        typeof p["scope"] !== "string" ||
-        typeof p["resourceId"] !== "string"
-      )
-        return;
-      const payload: InvalidationPayload = {
-        projectId: p["projectId"],
-        scope: p["scope"],
-        resourceId: p["resourceId"],
-      };
-      for (const obs of options.observers) if (obs.matches(payload)) obs.invalidate();
-    });
-    cur.addEventListener("error", () => {
-      if (!active(cur)) return;
-      if (cur.readyState === EventSource.CLOSED) {
-        handleClosedStream();
-        return;
-      }
-      options.onConnectionChange(
-        isOffline()
-          ? { name: "disconnected", reason: "offline" }
-          : { name: "error", reason: "reconnecting" },
-      );
-    });
-  };
-
-  const reconnectFresh = () => {
-    delayMs = RECONNECT_MIN_MS;
-    connect();
-  };
-  const reconnectOrResync = () => (open() ? options.resyncAll() : reconnectFresh());
-  const wake = () => {
-    if (!active() || document.hidden || isOffline() || open()) return;
-    const now = Date.now();
-    if (now - lastWakeAt < 500) return;
-    lastWakeAt = now;
-    reconnectFresh();
-  };
-  const ac = new AbortController();
-  const { signal } = ac;
-  options.onOnlineChange(readNavigatorOnline());
-  connect();
-  window.addEventListener(
-    "online",
-    () => {
-      options.onOnlineChange(true);
-      if (active() && !document.hidden) reconnectOrResync();
-    },
-    { signal },
-  );
-  window.addEventListener(
-    "offline",
-    () => {
-      options.onOnlineChange(false);
-      if (!active()) return;
-      clearTimers();
-      options.onConnectionChange({ name: "disconnected", reason: "offline" });
-    },
-    { signal },
-  );
-  window.addEventListener("focus", wake, { signal });
-  document.addEventListener("visibilitychange", () => (document.hidden ? clearTimers() : wake()), {
-    signal,
-  });
-
-  return {
-    reconnectNow: () => active() && reconnectFresh(),
-    stopForNeedsAuth() {
-      clearTimers();
-      closeStream();
-    },
-    dispose() {
-      closed = true;
-      ac.abort();
-      clearTimers();
-      closeStream();
-    },
-  };
-}
+};
 
 export function createKabiroReadsContext(options: {
   userId?: string | Accessor<string | undefined>;
@@ -419,86 +191,203 @@ export function createKabiroReadsContext(options: {
 }): KabiroReadsContextValue {
   const preloads = options.preloads ?? createPreloadStore();
   const [connection, setConnection] = createSignal<ReadConnectionState>({ name: "connecting" });
-  const [online, setOnline] = createSignal(readNavigatorOnline());
+  const [online, setOnline] = createSignal(isOnline());
   const observers = new Set<Observer>();
-  let activeAuthIdentity =
-    typeof options.userId === "function" ? untrack(options.userId) : options.userId;
+  let authId = typeof options.userId === "function" ? untrack(options.userId) : options.userId;
   let needsAuth = false;
-  let controls: ReturnType<typeof attachInvalidationStream> | undefined;
+  let reconnectStream: (() => void) | undefined;
+  let stopStream: (() => void) | undefined;
 
   const resyncAll = () => {
-    if (needsAuth) return;
-    for (const obs of observers) obs.resync();
+    if (!needsAuth) for (const obs of observers) obs.resync();
   };
   const markNeedsAuth = () => {
     needsAuth = true;
-    activeAuthIdentity = undefined;
+    authId = undefined;
     preloads.clear();
-    controls?.stopForNeedsAuth();
+    stopStream?.();
     setConnection({ name: "needs-auth" });
   };
 
   onSettled(() => {
     if (typeof window === "undefined" || typeof document === "undefined") return;
-    const next = attachInvalidationStream({
-      observers,
-      resyncAll,
-      onOnlineChange: setOnline,
-      onConnectionChange: setConnection,
-      isNeedsAuth: () => needsAuth,
-      onNeedsAuth: markNeedsAuth,
-      onAuthIdentity: (userId) => {
-        if (activeAuthIdentity !== undefined && activeAuthIdentity !== userId) {
+    let stream: EventSource | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let authProbe: AbortController | undefined;
+    let [delayMs, closed, everConnected] = [RECONNECT_MIN_MS, false, false];
+
+    const isOpen = () =>
+      typeof EventSource !== "undefined" && stream?.readyState === EventSource.OPEN;
+    const active = (s?: EventSource) => !closed && !needsAuth && (s === undefined || stream === s);
+    const stop = (keepStream = false) => {
+      clearTimeout(timer);
+      timer = undefined;
+      authProbe?.abort();
+      authProbe = undefined;
+      if (!keepStream) {
+        stream?.close();
+        stream = undefined;
+      }
+    };
+
+    const connect = () => {
+      if (!active() || typeof EventSource === "undefined") return;
+      stop();
+      setConnection({ name: "connecting" });
+      const cur = new EventSource("/api/events/invalidation", { withCredentials: true });
+      stream = cur;
+      let [sawId, skipConnectResync] = [false, false];
+
+      cur.addEventListener("ready", (ev) => {
+        if (!active(cur)) return;
+        delayMs = RECONNECT_MIN_MS;
+        setConnection({ name: "connected" });
+        const needsResync = everConnected && !sawId;
+        if ((ev as MessageEvent).lastEventId) sawId = true;
+        skipConnectResync = needsResync;
+        everConnected = true;
+        if (needsResync) resyncAll();
+      });
+      cur.addEventListener("resync", (ev) => {
+        if (!active(cur)) return;
+        if ((ev as MessageEvent).lastEventId) sawId = true;
+        const skip =
+          skipConnectResync && parseJson((ev as MessageEvent).data)?.["reason"] === "connect";
+        skipConnectResync = false;
+        if (!skip) resyncAll();
+      });
+      cur.addEventListener("invalidate", (ev) => {
+        if (!active(cur) || !(ev instanceof MessageEvent)) return;
+        if (ev.lastEventId) sawId = true;
+        const p = parseJson(ev.data);
+        if (
+          !p ||
+          typeof p["projectId"] !== "string" ||
+          typeof p["scope"] !== "string" ||
+          typeof p["resourceId"] !== "string"
+        )
+          return;
+        const payload = {
+          projectId: p["projectId"],
+          scope: p["scope"],
+          resourceId: p["resourceId"],
+        };
+        for (const obs of observers) if (obs.matches(payload)) obs.invalidate();
+      });
+      const scheduleRetry = () => {
+        if (document.hidden || !isOnline()) return;
+        const next = nextReconnectDelayMs(delayMs);
+        delayMs = next.nextBaseMs;
+        timer = setTimeout(connect, next.delayMs);
+      };
+      const applyAuthIdentity = (res: string) => {
+        if (authId !== undefined && authId !== res) {
           preloads.clear();
           resyncAll();
         }
-        activeAuthIdentity = userId;
+        authId = res;
+      };
+      cur.addEventListener("error", () => {
+        if (!active(cur)) return;
+        if (cur.readyState !== EventSource.CLOSED)
+          return setConnection(
+            isOnline()
+              ? { name: "error", reason: "reconnecting" }
+              : { name: "disconnected", reason: "offline" },
+          );
+        stop();
+        if (!isOnline()) return setConnection({ name: "disconnected", reason: "offline" });
+        const probe = new AbortController();
+        authProbe = probe;
+        void fetch("/api/auth/get-session", { credentials: "same-origin", signal: probe.signal })
+          .then(async (r) => {
+            if (r.status === 401 || r.status === 403) return "unauth";
+            if (!r.ok) return undefined;
+            const b = (await r.json()) as { user?: { id?: unknown } | null } | null;
+            return !b?.user ? "unauth" : typeof b.user.id === "string" ? b.user.id : "";
+          })
+          .catch(() => undefined)
+          .then((res) => {
+            if (authProbe === probe) authProbe = undefined;
+            if (!active() || probe.signal.aborted) return;
+            if (res === "unauth") return markNeedsAuth();
+            if (res) applyAuthIdentity(res);
+            setConnection({ name: "error", reason: "stream-closed" });
+            scheduleRetry();
+          });
+      });
+    };
+
+    const reconnectFresh = () => {
+      delayMs = RECONNECT_MIN_MS;
+      connect();
+    };
+    const ac = new AbortController();
+    setOnline(isOnline());
+    connect();
+    window.addEventListener(
+      "online",
+      () => {
+        setOnline(true);
+        if (active() && !document.hidden) isOpen() ? resyncAll() : reconnectFresh();
       },
-    });
-    controls = next;
+      { signal: ac.signal },
+    );
+    window.addEventListener(
+      "offline",
+      () => {
+        setOnline(false);
+        if (!active()) return;
+        stop(true);
+        setConnection({ name: "disconnected", reason: "offline" });
+      },
+      { signal: ac.signal },
+    );
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.hidden) return stop(true);
+        for (const obs of observers) obs.flushHidden();
+        if (active() && isOnline() && !isOpen()) reconnectFresh();
+      },
+      { signal: ac.signal },
+    );
+
+    reconnectStream = () => active() && reconnectFresh();
+    stopStream = () => stop();
     return () => {
-      if (controls === next) controls = undefined;
-      next.dispose();
+      closed = true;
+      ac.abort();
+      stop();
+      reconnectStream = stopStream = undefined;
     };
   });
 
-  const subscribe: KabiroReadsContextValue["subscribe"] = (source, onInvalidate, opts) => {
-    let dirtyWhileHidden = false;
-    const fire = () => {
-      if (needsAuth) return;
-      if (opts?.shouldRefresh && !opts.shouldRefresh()) return;
-      if (typeof document !== "undefined" && document.hidden) {
-        dirtyWhileHidden = true;
-        return;
-      }
-      dirtyWhileHidden = false;
-      onInvalidate();
-    };
-    const onVisibility = () => {
-      if (!document.hidden && dirtyWhileHidden && untrack(() => Boolean(source()))) fire();
-    };
-    if (typeof document !== "undefined")
-      document.addEventListener("visibilitychange", onVisibility);
-    const reg: Observer = {
-      matches: (payload) => untrack(() => matchesSource(source(), payload)),
-      invalidate: fire,
-      resync: () => untrack(() => Boolean(source())) && fire(),
-    };
-    observers.add(reg);
-    const detach = () => {
-      observers.delete(reg);
-      if (typeof document !== "undefined")
-        document.removeEventListener("visibilitychange", onVisibility);
-    };
-    onCleanup(detach);
-    return detach;
-  };
-
   return {
-    subscribe,
-    retry() {
-      if (needsAuth) return;
-      for (const obs of observers) obs.invalidate();
+    subscribe(source, onInvalidate, opts) {
+      let dirty = false;
+      const fire = () => {
+        if (needsAuth || (opts?.shouldRefresh && !opts.shouldRefresh())) return;
+        if (typeof document !== "undefined" && document.hidden) {
+          dirty = true;
+          return;
+        }
+        dirty = false;
+        onInvalidate();
+      };
+      const reg: Observer = {
+        matches: (p) => untrack(() => matchesSource(source(), p)),
+        invalidate: fire,
+        resync: () => untrack(() => Boolean(source())) && fire(),
+        flushHidden: () => dirty && untrack(() => Boolean(source())) && fire(),
+      };
+      observers.add(reg);
+      const detach = () => void observers.delete(reg);
+      onCleanup(detach);
+      return detach;
+    },
+    retry: () => {
+      if (!needsAuth) for (const obs of observers) obs.invalidate();
     },
     connection,
     online,
@@ -506,7 +395,7 @@ export function createKabiroReadsContext(options: {
     markNeedsAuth,
     reconnectNow() {
       if (needsAuth) return;
-      controls?.reconnectNow();
+      reconnectStream?.();
       resyncAll();
     },
   };
@@ -531,14 +420,13 @@ export function toPlanningResult<TData, TResult>(
   const retry = () => void query.reload();
   return {
     data: () => {
-      const value = query.data();
-      return value !== undefined ? select(value) : undefined;
+      const v = query.data();
+      return v !== undefined ? select(v) : undefined;
     },
-    loading: () =>
-      !active() ? true : query.loading() || (query.data() === undefined && !query.error()),
+    loading: () => !active() || query.loading() || (query.data() === undefined && !query.error()),
     error: () => {
-      const message = active() ? query.error() : "";
-      return message ? { message, retry } : undefined;
+      const msg = active() ? query.error() : "";
+      return msg ? { message: msg, retry } : undefined;
     },
     retry,
   };
@@ -570,16 +458,10 @@ export type AsyncRead<T> = {
   optimistic: (next: T | undefined) => void;
 };
 
-type AsyncReadState<T, Scope> = {
-  readonly scope: Scope | undefined;
-  readonly value: T | undefined;
-};
-
 export function createAsyncRead<T, Scope = string>(
   options: AsyncReadOptions<T, Scope>,
 ): AsyncRead<T> {
   const owner = useKabiroReadStatus();
-  const preloads = owner?.preloads;
   const stableScope = createMemo(options.scope, { equals: shallowEqual });
   const isNeedsAuth = createMemo(() => owner?.connection().name === "needs-auth");
   const isActive = () => stableScope() !== undefined && !isNeedsAuth();
@@ -587,10 +469,13 @@ export function createAsyncRead<T, Scope = string>(
   const initialScope = untrack(stableScope);
   const initialSeed =
     initialScope !== undefined && !untrack(isNeedsAuth) && options.preloadKey
-      ? preloads?.takeSync<T>(options.preloadKey(initialScope))
+      ? owner?.preloads.takeSync<T>(options.preloadKey(initialScope))
       : undefined;
 
-  const [state, setState] = createSignal<AsyncReadState<T, Scope>>(
+  const [state, setState] = createSignal<{
+    readonly scope: Scope | undefined;
+    readonly value: T | undefined;
+  }>(
     initialSeed !== undefined
       ? { scope: initialScope, value: initialSeed }
       : { scope: undefined, value: undefined },
@@ -601,57 +486,52 @@ export function createAsyncRead<T, Scope = string>(
   );
   const [inFlight, setInFlight] = createSignal(false);
 
-  let disposed = false;
-  let flightGen = 0;
+  let [disposed, flightGen, skipInitial] = [false, 0, initialSeed !== undefined];
   let activeController: AbortController | undefined;
-  let skipInitialFetch = initialSeed !== undefined;
 
+  const setFlightLater = (active: boolean, gen: number, check?: () => boolean) =>
+    void Promise.resolve().then(
+      () => !disposed && gen === flightGen && (!check || check()) && setInFlight(active),
+    );
   const cancelFlight = () => {
-    flightGen += 1;
+    const gen = ++flightGen;
     activeController?.abort();
     activeController = undefined;
-    const gen = flightGen;
-    void Promise.resolve().then(() => {
-      if (!disposed && gen === flightGen) setInFlight(false);
-    });
+    setFlightLater(false, gen);
   };
-
   onCleanup(() => {
     disposed = true;
     cancelFlight();
   });
 
-  const formatFailure = (cause: unknown) =>
+  const formatError = (cause: unknown) =>
     options.formatError
       ? options.formatError(cause)
       : cause instanceof Error
         ? plainErrorMessage(cause.message)
         : options.fallbackError;
 
+  const startWork = (target: Scope, usePreload: boolean) => {
+    const key = usePreload ? untrack(() => options.preloadKey?.(target)) : undefined;
+    const handoff = key ? owner?.preloads.take<T>(key) : undefined;
+    if (handoff && "promise" in handoff) return handoff;
+    const controller = new AbortController();
+    const promise =
+      handoff && "value" in handoff
+        ? Promise.resolve(handoff.value)
+        : untrack(() => options.fetch(target, controller.signal));
+    return { controller, promise };
+  };
+
   async function runFetch(target: Scope, usePreload: boolean): Promise<void> {
     if (disposed || untrack(isNeedsAuth)) return;
     cancelFlight();
     const gen = flightGen;
-
-    let controller = new AbortController();
-    let work: Promise<T>;
-    const key = usePreload ? untrack(() => options.preloadKey?.(target)) : undefined;
-    const handedOff = key ? preloads?.take<T>(key) : undefined;
-    if (handedOff && "value" in handedOff) {
-      work = Promise.resolve(handedOff.value);
-    } else if (handedOff && "promise" in handedOff) {
-      controller = handedOff.controller;
-      work = handedOff.promise;
-    } else {
-      work = untrack(() => options.fetch(target, controller.signal));
-    }
+    const { controller, promise: work } = startWork(target, usePreload);
 
     activeController = controller;
-    // Defer setInFlight(true) off any synchronous owned effect tick so Solid 2.0 dev mode stays clean.
     let settled = false;
-    void Promise.resolve().then(() => {
-      if (!disposed && !settled && gen === flightGen) setInFlight(true);
-    });
+    setFlightLater(true, gen, () => !settled);
 
     try {
       const value = await work;
@@ -666,8 +546,9 @@ export function createAsyncRead<T, Scope = string>(
       settled = true;
       setInFlight(false);
       untrack(() => {
-        if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
-        setLastError({ scope: target, message: formatFailure(cause) });
+        const r = cause as { status?: unknown; code?: unknown } | null | undefined;
+        if (r?.status === 401 || r?.code === "unauthenticated") owner?.markNeedsAuth();
+        setLastError({ scope: target, message: formatError(cause) });
         options.onError?.(cause, target);
       });
     } finally {
@@ -678,26 +559,24 @@ export function createAsyncRead<T, Scope = string>(
   createChangeEffect(
     () => (isNeedsAuth() ? undefined : stableScope()),
     (target) => {
-      if (target === undefined) {
-        cancelFlight();
-        return;
-      }
-      if (skipInitialFetch && shallowEqual(target, initialScope)) {
-        skipInitialFetch = false;
+      if (target === undefined) return cancelFlight();
+      if (skipInitial && shallowEqual(target, initialScope)) {
+        skipInitial = false;
         if (options.onSuccess) {
           const gen = flightGen;
-          void Promise.resolve().then(() => {
-            if (!disposed && gen === flightGen && shallowEqual(untrack(stableScope), target))
-              untrack(() => options.onSuccess?.(initialSeed as T, target));
-          });
+          void Promise.resolve().then(
+            () =>
+              !disposed &&
+              gen === flightGen &&
+              shallowEqual(untrack(stableScope), target) &&
+              untrack(() => options.onSuccess?.(initialSeed as T, target)),
+          );
         }
         return;
       }
-      skipInitialFetch = false;
+      skipInitial = false;
       void runFetch(target, true);
-      return () => {
-        cancelFlight();
-      };
+      return cancelFlight;
     },
   );
 
@@ -716,29 +595,17 @@ export function createAsyncRead<T, Scope = string>(
     );
   }
 
-  const data: Accessor<T | undefined> = () => {
+  const matches = (candidate: Scope | undefined) => {
     const target = stableScope();
-    if (target === undefined || isNeedsAuth()) return undefined;
-    const current = view();
-    return current.scope !== undefined && shallowEqual(current.scope, target)
-      ? current.value
-      : undefined;
+    return target !== undefined && candidate !== undefined && shallowEqual(candidate, target);
   };
-
+  const data: Accessor<T | undefined> = () =>
+    isActive() && matches(view().scope) ? view().value : undefined;
   const error: Accessor<string> = () => {
-    const target = stableScope();
-    if (target === undefined || isNeedsAuth()) return "";
     const err = lastError();
-    return err && shallowEqual(err.scope, target) ? err.message : "";
+    return isActive() && err && matches(err.scope) ? err.message : "";
   };
-
-  const settled = () => {
-    const target = stableScope();
-    const cur = state();
-    return target !== undefined && cur.scope !== undefined && shallowEqual(cur.scope, target);
-  };
-
-  const loading: Accessor<boolean> = () => isActive() && !settled() && !error();
+  const loading: Accessor<boolean> = () => isActive() && !matches(state().scope) && !error();
   const pending: Accessor<boolean> = () => isActive() && (loading() || inFlight());
 
   return {
@@ -748,23 +615,19 @@ export function createAsyncRead<T, Scope = string>(
     error,
     async reload() {
       const target = untrack(stableScope);
-      if (disposed || target === undefined || untrack(isNeedsAuth)) return;
-      await runFetch(target, false);
+      if (!disposed && target !== undefined && !untrack(isNeedsAuth)) await runFetch(target, false);
     },
-    mutate(next: T | undefined) {
-      if (disposed) return;
+    mutate(next) {
       const target = untrack(stableScope);
-      if (target === undefined) return;
+      if (disposed || target === undefined) return;
       cancelFlight();
       setInFlight(false);
       setLastError(undefined);
       setState({ scope: target, value: next });
     },
-    optimistic(next: T | undefined) {
-      if (disposed) return;
+    optimistic(next) {
       const target = untrack(stableScope);
-      if (target === undefined) return;
-      setView({ scope: target, value: next });
+      if (!disposed && target !== undefined) setView({ scope: target, value: next });
     },
   };
 }

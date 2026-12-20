@@ -12,7 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
@@ -56,30 +55,15 @@ type browserToolDispatch struct {
 	Arguments           map[string]any
 }
 
-func NewBoundedOutput() *procutil.BoundedWriter {
-	return procutil.NewStrictBoundedBuffer(128<<10, errors.New("browser observation exceeds its bound"))
-}
-
-func normalizeBrowserRef(raw string) (string, bool) {
-	if raw == "" {
-		return "", false
-	}
-	if strings.HasPrefix(raw, "@") {
-		return raw, true
-	}
-	return "@" + raw, true
-}
-
 func decodeBrowserRuntimeRequest(msg protocol.Message, a protocol.Assignment, checkLease bool) (RuntimeRequest, error) {
-	invalid := errors.New("browser operation does not match its admitted execution scope")
 	if len(msg.Data) > 16384 {
-		return RuntimeRequest{}, invalid
+		return RuntimeRequest{}, errors.New("browser operation does not match its admitted execution scope")
 	}
 	req, err := protocol.DecodeStrictJSON[RuntimeRequest](strings.NewReader(msg.Data))
 	if err != nil || msg.OperationID == "" || msg.AttemptID != a.RuntimeAttemptID || msg.Generation != a.Generation ||
 		!protocol.IdentityPattern.MatchString(req.SessionID) || !protocol.IdentityPattern.MatchString(req.TurnID) ||
 		!browserOwnerPattern.MatchString(req.OwnerID) || !strings.HasPrefix(req.AgentSessionID, "ses") || len(req.AgentSessionID) > 200 {
-		return req, invalid
+		return req, errors.New("browser operation does not match its admitted execution scope")
 	}
 	if checkLease && (time.Until(req.ExpiresAt) <= 0 || time.Until(req.ExpiresAt) > 30*time.Second) {
 		return req, errors.New("browser execution lease is expired or exceeds its bound")
@@ -87,7 +71,6 @@ func decodeBrowserRuntimeRequest(msg protocol.Message, a protocol.Assignment, ch
 	return req, nil
 }
 
-// DecodeInspectionRequest decodes the private Parent operation carrying only the declared App.
 func DecodeInspectionRequest(msg protocol.Message, a protocol.Assignment) (RuntimeRequest, string, error) {
 	if msg.Type != "operation-request" || msg.Action != "browser-inspection" || a.RuntimeAttemptID == "" || a.Generation == 0 {
 		return RuntimeRequest{}, "", errors.New("browser inspection requires its exact Parent operation")
@@ -146,26 +129,20 @@ func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolC
 		App, Path, UID, Value, Text, Key string
 		Width, Height                    int
 	}
-	if len(call.Arguments) > 0 {
-		if !bytes.HasPrefix(bytes.TrimSpace(call.Arguments), []byte("{")) || json.Unmarshal(call.Arguments, &args) != nil {
-			return browserToolDispatch{}, denied
-		}
+	if len(call.Arguments) > 0 && (!bytes.HasPrefix(bytes.TrimSpace(call.Arguments), []byte("{")) || json.Unmarshal(call.Arguments, &args) != nil) {
+		return browserToolDispatch{}, denied
 	}
 	if call.Name == "browser_open" {
 		if args.Path == "" {
 			args.Path = "/"
 		}
 		parsed, pErr := url.ParseRequestURI(args.Path)
-		if !strings.HasPrefix(args.Path, "/") || strings.HasPrefix(args.Path, "//") ||
-			strings.ContainsAny(args.Path, "\\\r\n\x00") || pErr != nil || parsed.IsAbs() || parsed.Host != "" {
+		if !strings.HasPrefix(args.Path, "/") || strings.HasPrefix(args.Path, "//") || strings.ContainsAny(args.Path, "\\\r\n\x00") || pErr != nil || parsed.IsAbs() || parsed.Host != "" {
 			return browserToolDispatch{}, denied
 		}
 		for _, ch := range channels {
 			if ch.Kind == "app" && ch.Name == args.App {
-				return browserToolDispatch{
-					Name: "agent_browser_open", App: ch.Name, PagePath: args.Path,
-					Arguments: map[string]any{"url": "http://" + ch.Name + ".kabiro.invalid" + args.Path},
-				}, nil
+				return browserToolDispatch{Name: "agent_browser_open", App: ch.Name, PagePath: args.Path, Arguments: map[string]any{"url": "http://" + ch.Name + ".kabiro.invalid" + args.Path}}, nil
 			}
 		}
 		return browserToolDispatch{}, errors.New("browser App is not declared in this Workspace")
@@ -173,36 +150,36 @@ func resolveBrowserTool(channels []protocol.Channel, pageOpened bool, call ToolC
 	if !pageOpened {
 		return browserToolDispatch{}, errors.New("open a declared App before inspecting it")
 	}
-	d := browserToolDispatch{Arguments: map[string]any{}}
+	ref := args.UID
+	if ref != "" && !strings.HasPrefix(ref, "@") {
+		ref = "@" + ref
+	}
 	switch call.Name {
 	case "browser_snapshot":
-		d.Name, d.Arguments["interactive"], d.Arguments["compact"] = "agent_browser_snapshot", true, true
+		return browserToolDispatch{Name: "agent_browser_snapshot", Arguments: map[string]any{"interactive": true, "compact": true}}, nil
 	case "browser_console":
-		d.Name = "agent_browser_console"
+		return browserToolDispatch{Name: "agent_browser_console", Arguments: map[string]any{}}, nil
 	case "browser_screenshot":
-		d.Name, d.Arguments["format"], d.Arguments["quality"], d.Arguments["fullPage"] = "agent_browser_screenshot", "jpeg", 75, false
+		return browserToolDispatch{Name: "agent_browser_screenshot", Arguments: map[string]any{"format": "jpeg", "quality": 75, "fullPage": false}}, nil
 	case "browser_click":
-		ref, ok := normalizeBrowserRef(args.UID)
-		if !ok {
+		if ref == "" {
 			return browserToolDispatch{}, denied
 		}
-		d.Name, d.Arguments["selector"] = "agent_browser_click", ref
+		return browserToolDispatch{Name: "agent_browser_click", Arguments: map[string]any{"selector": ref}}, nil
 	case "browser_fill":
-		ref, ok := normalizeBrowserRef(args.UID)
-		if !ok {
+		if ref == "" {
 			return browserToolDispatch{}, denied
 		}
-		d.Name, d.Arguments["selector"], d.Arguments["text"] = "agent_browser_fill", ref, args.Value
+		return browserToolDispatch{Name: "agent_browser_fill", Arguments: map[string]any{"selector": ref, "text": args.Value}}, nil
 	case "browser_wait":
-		d.Name, d.Arguments["text"] = "agent_browser_wait_for_text", args.Text
+		return browserToolDispatch{Name: "agent_browser_wait_for_text", Arguments: map[string]any{"text": args.Text}}, nil
 	case "browser_resize":
-		d.Name, d.Arguments["width"], d.Arguments["height"] = "agent_browser_set_viewport", args.Width, args.Height
+		return browserToolDispatch{Name: "agent_browser_set_viewport", Arguments: map[string]any{"width": args.Width, "height": args.Height}}, nil
 	case "browser_press_key":
-		d.Name, d.Arguments["key"] = "agent_browser_press", args.Key
+		return browserToolDispatch{Name: "agent_browser_press", Arguments: map[string]any{"key": args.Key}}, nil
 	default:
 		return browserToolDispatch{}, denied
 	}
-	return d, nil
 }
 
 type browserMCPContent struct {
@@ -219,23 +196,6 @@ type browserMCPItem struct {
 	Data     string `json:"data,omitempty"`
 }
 
-func (r browserMCPContent) MarshalJSON() ([]byte, error) {
-	content := make([]map[string]string, len(r.Content))
-	for i, item := range r.Content {
-		if item.Type == "text" {
-			content[i] = map[string]string{"type": "text", "text": item.Text}
-		} else {
-			content[i] = map[string]string{"type": item.Type, "mimeType": item.MimeType, "data": item.Data}
-		}
-	}
-	return json.Marshal(struct {
-		IsError         bool                `json:"isError,omitempty"`
-		Content         []map[string]string `json:"content"`
-		Page            string              `json:"page,omitempty"`
-		RecordingTimeMS *int64              `json:"recordingTimeMs,omitempty"`
-	}{r.IsError, content, r.Page, r.RecordingTimeMS})
-}
-
 func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 	invalid := errors.New("browser observation exceeds its bounds or has unsupported content")
 	var result browserMCPContent
@@ -243,11 +203,10 @@ func boundBrowserResult(name string, raw []byte) (browserMCPContent, error) {
 		return browserMCPContent{}, invalid
 	}
 	result.Page, result.RecordingTimeMS = "", nil
-	remaining := 32 << 10
+	remaining, images := 32<<10, 0
 	if name == "browser_console" {
 		remaining = 8 << 10
 	}
-	images := 0
 	for i := range result.Content {
 		item := &result.Content[i]
 		switch item.Type {

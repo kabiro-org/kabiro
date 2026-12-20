@@ -8,14 +8,14 @@ import {
   projectRelease,
   runtimeAttempt,
 } from "#db/schema";
-import { synthesizeSystemTopology } from "#domain/system-topology";
 import {
   declaredAppsFromContract,
   parseActorTemplateContainers,
   parseSystemJsonSafe,
   type SystemRuntimeSummary,
   type SystemTopologySnapshot,
-} from "#domain/system-topology-discovery";
+  synthesizeSystemTopology,
+} from "#domain/system-topology";
 import type { createForgejoClient } from "#forge/forge";
 import type { createMCPConnections } from "../../integrations/mcp/api";
 import { projectAccessIn } from "../../platform/access/authority";
@@ -27,10 +27,8 @@ const EMPTY_SCAN = {
   repoPaths: [] as string[],
   repoFiles: [] as Array<{ path: string; content: string }>,
 };
-
 const isTopologyCandidate = (path: string, tplPath: string) =>
   path === ".kabiro/system.json" || path === ".kabiro/release.json" || path === tplPath;
-
 const summarizeEnvironments = (
   environments: typeof project.$inferSelect.environments | null | undefined,
 ): SystemRuntimeSummary["environments"] =>
@@ -44,7 +42,6 @@ const summarizeEnvironments = (
       configured: Boolean(entry && (entry.version > 0 || variableCount > 0 || entry.secretKey)),
     };
   });
-
 const mapStagingState = (state: string | undefined): SystemRuntimeSummary["stagingState"] =>
   !state
     ? "none"
@@ -106,15 +103,16 @@ export function createSystemTopologyController(dependencies: {
         .limit(1);
       if (attached) return attached;
     }
-    const [latest] = await database.db
-      .select(cols)
-      .from(runtimeAttempt)
-      .where(
-        and(eq(runtimeAttempt.projectId, projectID), eq(runtimeAttempt.isolatedKind, "staging")),
-      )
-      .orderBy(desc(runtimeAttempt.updatedAt))
-      .limit(1);
-    return latest;
+    return (
+      await database.db
+        .select(cols)
+        .from(runtimeAttempt)
+        .where(
+          and(eq(runtimeAttempt.projectId, projectID), eq(runtimeAttempt.isolatedKind, "staging")),
+        )
+        .orderBy(desc(runtimeAttempt.updatedAt))
+        .limit(1)
+    )[0];
   }
 
   const loadMcps = (userID: string, projectID: string) =>
@@ -227,10 +225,8 @@ export function createSystemTopologyController(dependencies: {
           fileMap.set(f.path, f.content);
           return f.path;
         }) ?? [];
-      const stagingConnected =
-        latestStaging?.state === "ready" && Boolean(runtimeHub?.connected(latestStaging.id));
       const stagingChannels = new Set(
-        latestStaging && stagingConnected && runtimeHub
+        latestStaging && latestStaging.state === "ready" && runtimeHub?.connected(latestStaging.id)
           ? runtimeHub.appChannels(latestStaging.id)
           : [],
       );

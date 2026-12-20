@@ -18,14 +18,13 @@ const TASK_ORDER: readonly SetupTask[] = [
   "wiki",
   "main-preview",
 ];
-
 type ReadinessMap = Record<string, ProjectSetupReadinessEntry>;
 type GenerationSummary = { id?: string; state?: string };
 
 function observeEntry(
   task: SetupTask,
   entry: ProjectSetupReadinessEntry,
-  generation: GenerationSummary | undefined,
+  gen: GenerationSummary | undefined,
   previewState: string | undefined,
 ): SetupTaskView {
   let [operationID, state, failure] = [
@@ -33,12 +32,11 @@ function observeEntry(
     entry.state,
     entry.failure ?? null,
   ];
-  if (task === "wiki" && generation?.id) {
-    operationID = generation.id;
-    if (generation.state === "succeeded") [state, failure] = ["ready", null];
-    else if (generation.state === "failed")
-      [state, failure] = ["failed", "Wiki generation needs retry."];
-    else if (generation.state === "pending" || generation.state === "running")
+  if (task === "wiki" && gen?.id) {
+    operationID = gen.id;
+    if (gen.state === "succeeded") [state, failure] = ["ready", null];
+    else if (gen.state === "failed") [state, failure] = ["failed", "Wiki generation needs retry."];
+    else if (gen.state === "pending" || gen.state === "running")
       [state, failure] = ["running", null];
   } else if (task === "main-preview" && entry.state === "running" && previewState) {
     if (previewState === "ready") [state, failure] = ["ready", null];
@@ -128,12 +126,12 @@ export function createSetupReadiness(input: {
           )
       : [];
     const rawGen = row?.knowledgeState?.["generation"];
-    const generation =
+    const gen =
       rawGen && typeof rawGen === "object" && !Array.isArray(rawGen)
         ? (rawGen as GenerationSummary)
         : undefined;
     return TASK_ORDER.flatMap((task) =>
-      readiness[task] ? [observeEntry(task, readiness[task], generation, attempt?.state)] : [],
+      readiness[task] ? [observeEntry(task, readiness[task], gen, attempt?.state)] : [],
     );
   }
 
@@ -200,17 +198,16 @@ export function createSetupReadiness(input: {
             .update(`starter:${projectID}:${environment}:${commandID}:${field}`)
             .digest("hex");
         const pw = derive("postgres");
-        const vars: ReadonlyArray<readonly [string, string]> = [
-          ["POSTGRES_PASSWORD", pw],
-          ["DATABASE_URL", `postgresql://app:${pw}@127.0.0.1:5432/app`],
-          ["BETTER_AUTH_SECRET", derive("auth")],
-        ];
         await input.environments.save(projectID, userID, environment, {
           commandID,
           version: 0,
-          variables: vars.map(([varName, value]) => ({
-            name: varName,
-            value,
+          variables: [
+            ["POSTGRES_PASSWORD", pw],
+            ["DATABASE_URL", `postgresql://app:${pw}@127.0.0.1:5432/app`],
+            ["BETTER_AUTH_SECRET", derive("auth")],
+          ].map(([varName, value]) => ({
+            name: varName as string,
+            value: value as string,
             runtime: true,
             verification: true,
           })),
@@ -233,24 +230,24 @@ export function createSetupReadiness(input: {
     const work = (async () => {
       await requireProject(userID, projectID, true);
       const seeded = await db.transaction(async (tx) => {
-        const current = await readMap(projectID, tx);
-        if (!current) return {};
+        const cur = await readMap(projectID, tx);
+        if (!cur) return {};
         let changed = false;
         for (const task of TASK_ORDER)
-          if (!(task in current)) {
-            current[task] = { state: "pending" };
+          if (!(task in cur)) {
+            cur[task] = { state: "pending" };
             changed = true;
           }
         if (changed) {
           await tx
             .update(project)
             .set({
-              setupReadiness: expression`${JSON.stringify(current)}::text::jsonb || COALESCE(${project.setupReadiness}, '{}'::jsonb)`,
+              setupReadiness: expression`${JSON.stringify(cur)}::text::jsonb || COALESCE(${project.setupReadiness}, '{}'::jsonb)`,
             })
             .where(eq(project.id, projectID));
           await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
         }
-        return current;
+        return cur;
       });
       if (starter && seeded["configuration"]?.state === "pending")
         await runStep(projectID, userID, "configuration", async () => {});
@@ -261,7 +258,6 @@ export function createSetupReadiness(input: {
         tplCheck ??= input.validateActorTemplate(projectID);
         return tplCheck;
       };
-
       const tasks: Promise<void>[] = [
         runStep(projectID, userID, "hook", () => input.hook(projectID)),
         runStep(projectID, userID, "wiki", () => input.wiki(projectID, userID, !retryWiki)),
@@ -338,8 +334,7 @@ export function createSetupReadiness(input: {
     },
     async markConfigurationReady(projectID: string, userID: string) {
       await mutateKey(projectID, "configuration", () => ({ state: "ready" }));
-      const inFlight = active.get(projectID);
-      if (inFlight) await inFlight.catch(() => {});
+      await active.get(projectID)?.catch(() => {});
       await ensureProjectReady(projectID, userID, false);
     },
     async close() {

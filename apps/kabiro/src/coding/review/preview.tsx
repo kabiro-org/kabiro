@@ -31,7 +31,6 @@ export function PreviewReview(props: {
     projectID: () => props.projectID,
     active: () => props.active,
   });
-
   const [bridgeMode, setBridgeMode] = createSignal<PreviewBridgeMode>({ kind: "idle" });
   const [popover, setPopover] = createSignal<PreviewPopoverState>({ kind: "unmounted" });
   const [previewDoc, setPreviewDoc] = createSignal<PreviewDocumentState>({ kind: "unloaded" });
@@ -51,7 +50,7 @@ export function PreviewReview(props: {
   };
   const selectedFeedback = createMemo(() => {
     const id = feedbackID();
-    return id ? review.feedback().find((item) => item.id === id) : undefined;
+    return id ? review.feedback().find((i) => i.id === id) : undefined;
   });
   const hasDraft = () => draft().dirty || Boolean(draft().capture);
   const send = (data: Record<string, unknown>) => {
@@ -103,32 +102,30 @@ export function PreviewReview(props: {
       });
   };
 
-  const openFeedback = (documentId: string, id: string) => {
+  function openFeedbackFromBridge(msg: { documentId: string; feedbackId: string }) {
     const doc = previewDoc();
-    if (doc.kind !== "loaded" || documentId !== doc.documentID) return;
+    if (doc.kind !== "loaded" || msg.documentId !== doc.documentID) return;
     if (hasDraft()) return void setError(t("workspace.previewFinishDraftFirst"));
-    if (!review.feedback().some((c) => c.id === id)) return;
+    if (!review.feedback().some((c) => c.id === msg.feedbackId)) return;
     setError("");
-    setPopover({ kind: "feedback", feedbackID: id });
+    setPopover({ kind: "feedback", feedbackID: msg.feedbackId });
     positionPopup();
-  };
+  }
 
-  const applySelection = (
-    payload: Extract<
-      NonNullable<ReturnType<typeof parsePreviewBridgeMessage>>,
-      { type: "selection" }
-    >["payload"],
-  ) => {
+  function applySelectionFromBridge(payload: Parameters<typeof createPreviewCapture>[0]) {
     if (!commenting() || !props.active) return;
     if (draft().dirty) return void setError(t("workspace.previewFinishDraftFirst"));
     clearTimeout(readiness);
     setError("");
     setPreviewDoc({ kind: "loaded", documentID: payload.documentId, page: payload.page });
     setBridgeMode({ kind: "selecting" });
-    setDraft((prev) => ({ ...prev, capture: createPreviewCapture(payload, props.attemptID) }));
+    setDraft((prev) => ({
+      ...prev,
+      capture: createPreviewCapture(payload, props.attemptID),
+    }));
     positionPopup();
     setPopover({ kind: "composer" });
-  };
+  }
 
   function receive(event: MessageEvent) {
     if (event.source !== props.frame()?.contentWindow || event.origin !== props.runtimeOrigin)
@@ -148,8 +145,11 @@ export function PreviewReview(props: {
     } else if (msg.type === "cancel") {
       stop();
       toggle?.focus({ preventScroll: true });
-    } else if (msg.type === "open-feedback") openFeedback(msg.documentId, msg.feedbackId);
-    else if (msg.type === "selection") applySelection(msg.payload);
+    } else if (msg.type === "open-feedback") {
+      openFeedbackFromBridge(msg);
+    } else if (msg.type === "selection") {
+      applySelectionFromBridge(msg.payload);
+    }
   }
 
   async function submitFeedback(event: SubmitEvent) {
@@ -289,10 +289,11 @@ export function PreviewReview(props: {
             "--review-popover-y": `${position().y}px`,
           }}
           onKeyDown={(e) => {
-            if (e.key !== "Escape" || !feedbackID()) return;
-            e.preventDefault();
-            e.stopPropagation();
-            closeFeedback();
+            if (e.key === "Escape" && feedbackID()) {
+              e.preventDefault();
+              e.stopPropagation();
+              closeFeedback();
+            }
           }}
         >
           <Show when={review.action.error()}>

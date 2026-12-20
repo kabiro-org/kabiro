@@ -23,26 +23,26 @@ import {
 } from "./client";
 import { Icon } from "./icon";
 
-const SAVE_FEEDBACK_STATE: Record<SaveFeedbackState, FeedbackState> = {
+const SAVE_STATE: Record<SaveFeedbackState, FeedbackState> = {
   idle: "idle",
   dirty: "idle",
   saving: "pending",
   saved: "success",
   error: "error",
 };
-const SAVE_FEEDBACK_KEYS: Partial<Record<SaveFeedbackState, Parameters<typeof t>[0]>> = {
+const SAVE_KEYS: Partial<Record<SaveFeedbackState, Parameters<typeof t>[0]>> = {
   dirty: "common.saveFeedbackDirty",
   saving: "common.saving",
   saved: "common.saved",
   error: "common.saveFeedbackError",
 };
-const COPY_FEEDBACK_KEYS: Record<Exclude<FeedbackState, "idle">, Parameters<typeof t>[0]> = {
+const COPY_KEYS: Record<Exclude<FeedbackState, "idle">, Parameters<typeof t>[0]> = {
   pending: "common.copying",
   success: "common.copied",
   error: "common.copyFailed",
 };
 const copyLabel = (state: FeedbackState, label?: string) =>
-  state === "idle" ? (label ?? t("common.copy")) : t(COPY_FEEDBACK_KEYS[state]);
+  state === "idle" ? (label ?? t("common.copy")) : t(COPY_KEYS[state]);
 
 const FeedbackMark = (props: { state: FeedbackState; copy?: boolean; hidden?: boolean }) => (
   <span
@@ -76,12 +76,12 @@ const FeedbackMark = (props: { state: FeedbackState; copy?: boolean; hidden?: bo
   </span>
 );
 
-export function Feedback(props: {
+export const Feedback = (props: {
   state: FeedbackState;
   message: string;
   class?: string;
   announce?: boolean;
-}) {
+}) => {
   const announce = () => props.announce !== false;
   return (
     <span
@@ -98,7 +98,7 @@ export function Feedback(props: {
       <span>{props.message}</span>
     </span>
   );
-}
+};
 
 export function SaveFeedback(props: { state: SaveFeedbackState }) {
   const [expired, setExpired] = createSignal(() => {
@@ -113,18 +113,13 @@ export function SaveFeedback(props: { state: SaveFeedbackState }) {
       return () => clearTimeout(timer);
     },
   );
-
-  const effective = () => (props.state === "saved" && expired() ? "idle" : props.state);
-  const message = () => {
-    const k = SAVE_FEEDBACK_KEYS[effective()];
+  const eff = () => (props.state === "saved" && expired() ? "idle" : props.state);
+  const msg = () => {
+    const k = SAVE_KEYS[eff()];
     return k ? t(k) : "";
   };
   return (
-    <Feedback
-      class="save-feedback min-w-[5.5rem]"
-      state={SAVE_FEEDBACK_STATE[effective()]}
-      message={message()}
-    />
+    <Feedback class="save-feedback min-w-[5.5rem]" state={SAVE_STATE[eff()]} message={msg()} />
   );
 }
 
@@ -192,14 +187,12 @@ export function tryChunkReload(err: unknown): boolean {
   if (typeof window === "undefined" || !isChunkLoadError(err)) return false;
   try {
     const key = "kabiro:chunk-reload";
-    if (Date.now() - Number(window.sessionStorage.getItem(key) ?? "0") > 15_000) {
-      window.sessionStorage.setItem(key, String(Date.now()));
-      window.location.reload();
+    if (Date.now() - Number(sessionStorage.getItem(key) ?? "0") > 15_000) {
+      sessionStorage.setItem(key, String(Date.now()));
+      location.reload();
       return true;
     }
-  } catch {
-    /* Fall back to timed retry if sessionStorage is unavailable. */
-  }
+  } catch {}
   return false;
 }
 
@@ -219,11 +212,7 @@ export const PaneBoundary = (props: {
           <p class="m-0 max-w-[36ch] [overflow-wrap:anywhere]">
             {stale() ? t("common.appUpdatedReload") : plainErrorFor(cause())}
           </p>
-          <Button
-            variant="quiet"
-            size="md"
-            onClick={() => (stale() ? window.location.reload() : reset())}
-          >
+          <Button variant="quiet" size="md" onClick={() => (stale() ? location.reload() : reset())}>
             {stale() ? t("common.reloadPage") : t("common.retry")}
           </Button>
         </div>

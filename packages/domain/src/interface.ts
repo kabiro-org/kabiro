@@ -10,7 +10,6 @@ export const desktopBackgroundKeys = [
   "grand-canal-venice",
   "keelmen-by-moonlight",
 ] as const;
-
 export type DesktopBackgroundKey = (typeof desktopBackgroundKeys)[number];
 export const defaultDesktopBackgroundKey: DesktopBackgroundKey = "seaport-at-sunrise";
 export const isDesktopBackgroundKey = (value: unknown): value is DesktopBackgroundKey =>
@@ -20,7 +19,6 @@ type EpicLabel = { id: string; title: string; parentId?: string | null };
 type BoardGroup<T> =
   { kind: "ticket"; ticket: T } | { kind: "epic"; epic: EpicLabel; tickets: T[] };
 
-/** Group one stage only, preserving the first occurrence and every member's order. */
 export function boardGroups<T extends { id: string; epicId?: string | null }>(
   tickets: readonly T[],
   epics: readonly EpicLabel[],
@@ -120,49 +118,47 @@ const VERIFICATION_CODES: Record<string, TicketBoardStatusCode> = {
 };
 
 function reviewTurnStatus(
-  input: TicketBoardInput,
+  i: TicketBoardInput,
   allowPreparing: boolean,
 ): TicketBoardStatusCode | undefined {
-  if (input.buildTurnPurpose !== "review" || input.buildTurnState === "completed") return undefined;
-  if (input.buildTurnState === "failed" || input.buildTurnState === "stopped")
+  if (i.buildTurnPurpose !== "review" || i.buildTurnState === "completed") return undefined;
+  if (i.buildTurnState === "failed" || i.buildTurnState === "stopped")
     return "review-needs-attention";
-  return allowPreparing && input.changeState === "starting"
-    ? "preparing-review"
-    : "independent-review";
+  return allowPreparing && i.changeState === "starting" ? "preparing-review" : "independent-review";
 }
 
-function activeImplementationStatus(input: TicketBoardInput): TicketBoardStatusCode | undefined {
-  if (input.buildTurnPurpose === "review" && ACTIVE_REVIEW_CHANGES.has(input.changeState ?? ""))
+function activeImplementationStatus(i: TicketBoardInput): TicketBoardStatusCode | undefined {
+  if (i.buildTurnPurpose === "review" && ACTIVE_REVIEW_CHANGES.has(i.changeState ?? ""))
     return undefined;
-  const [turn, impl] = [input.buildTurnState ?? "", input.implementationState ?? ""];
+  const [turn, impl] = [i.buildTurnState ?? "", i.implementationState ?? ""];
   if (ACTIVE_BUILD_TURNS.has(turn)) return "implementation";
   if (turn === "failed" || impl === "failed") return "implementation-paused";
   if (turn === "stopped" || impl === "stopped") return "stopped";
   return ACTIVE_IMPL_STATES.has(impl) ? "implementation" : undefined;
 }
 
-export function ticketBoardStatusCode(input: TicketBoardInput): TicketBoardStatusCode {
+export function ticketBoardStatusCode(i: TicketBoardInput): TicketBoardStatusCode {
   const terminal =
-    (input.changeState && TERMINAL_CHANGES[input.changeState]) ||
-    (input.ticketState === "cancelled"
+    (i.changeState && TERMINAL_CHANGES[i.changeState]) ||
+    (i.ticketState === "cancelled"
       ? "cancelled"
-      : input.ticketState === "done"
+      : i.ticketState === "done"
         ? "completed"
         : undefined);
   if (terminal) return terminal;
-  const activeReview = ACTIVE_REVIEW_CHANGES.has(input.changeState ?? "")
-    ? reviewTurnStatus(input, true)
+  const activeReview = ACTIVE_REVIEW_CHANGES.has(i.changeState ?? "")
+    ? reviewTurnStatus(i, true)
     : undefined;
   if (activeReview) return activeReview;
-  if (input.changeState === "starting") return "change-starting";
-  if (input.changeState === "failed") return "change-failed";
+  if (i.changeState === "starting") return "change-starting";
+  if (i.changeState === "failed") return "change-failed";
   return (
-    reviewTurnStatus(input, false) ??
-    activeImplementationStatus(input) ??
-    (input.verificationState ? VERIFICATION_CODES[input.verificationState] : undefined) ??
-    (input.changeState || input.ticketState === "in-progress"
+    reviewTurnStatus(i, false) ??
+    activeImplementationStatus(i) ??
+    (i.verificationState ? VERIFICATION_CODES[i.verificationState] : undefined) ??
+    (i.changeState || i.ticketState === "in-progress"
       ? "implementation"
-      : input.ticketState === "ready"
+      : i.ticketState === "ready"
         ? "requirements"
         : "idea")
   );
@@ -213,7 +209,6 @@ export function deliveryBlocker(
 
 const CLEANUP_PENDING =
   "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed.";
-
 export function deliveryCleanupProgress(cleanupError: string | undefined, cleanupPending = false) {
   if (!cleanupError) return cleanupPending ? CLEANUP_PENDING : undefined;
   return cleanupError === "Delivery cleanup pending"
@@ -233,27 +228,23 @@ const RUNTIME_LABELS: Record<string, string> = {
   failed: "Workspace failed",
 };
 
-export function workspacePresence(input: {
+export function workspacePresence(i: {
   changeState?: string | undefined;
   runtimeState?: string | undefined;
   implementationState?: string | undefined;
   connectionInterrupted?: boolean | undefined;
 }): string {
   const label =
-    (input.changeState && CHANGE_PREFIX_LABELS[input.changeState]) ||
-    (input.runtimeState && RUNTIME_LABELS[input.runtimeState]);
+    (i.changeState && CHANGE_PREFIX_LABELS[i.changeState]) ||
+    (i.runtimeState && RUNTIME_LABELS[i.runtimeState]);
   if (label) return label;
-  if (
-    input.connectionInterrupted &&
-    (input.runtimeState === "starting" || input.runtimeState === "ready")
-  )
+  if (i.connectionInterrupted && (i.runtimeState === "starting" || i.runtimeState === "ready"))
     return "Workspace reconnecting";
-  if (input.runtimeState === "starting" || input.changeState === "starting")
-    return "Workspace starting";
-  if (input.runtimeState === "ready")
-    return input.implementationState === "working" ? "Implementation running" : "Workspace ready";
-  if (input.changeState === "failed") return "Change failed";
-  return input.implementationState && input.implementationState !== "idle"
+  if (i.runtimeState === "starting" || i.changeState === "starting") return "Workspace starting";
+  if (i.runtimeState === "ready")
+    return i.implementationState === "working" ? "Implementation running" : "Workspace ready";
+  if (i.changeState === "failed") return "Change failed";
+  return i.implementationState && i.implementationState !== "idle"
     ? "Workspace status unavailable"
     : "Workspace starts with implementation";
 }

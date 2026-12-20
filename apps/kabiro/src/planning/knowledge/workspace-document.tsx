@@ -1,164 +1,29 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
-import { knowledgeIcons, pageSiblings, withoutRepeatedTitle } from "#domain/knowledge";
-import { hasParentCycle } from "#domain/schema-primitives";
+import { For, Show } from "solid-js";
+import { withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { SaveFeedback } from "../../app/ui/feedback";
 import { Icon, IconBox } from "../../app/ui/icon";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../../app/ui/menu";
-import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
-import { ChoiceSelect } from "../../app/ui/select";
 import {
   type StudioWindowChrome,
   WindowChromeBar,
   WindowControlCluster,
 } from "../../app/ui/workspace-chrome";
 import { VoiceInputButton, type VoiceInputHandle } from "../../integrations/voice/client";
-import { plainErrorMessage } from "../../shared/command-error";
 import { DocumentSaveAlert } from "../document-save-alert";
 import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
 import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { MarkdownReader } from "../editor/markdown-reader";
 import { endSentence, scopedSignal } from "../local-draft";
-import type { KnowledgePage, KnowledgePageOutline } from "./contracts";
 import type { KnowledgeDraft } from "./draft";
 import type { KnowledgeWorkspaceProps } from "./knowledge-workspace";
-import type { PageMove } from "./page-tree";
 import { repositoryLink } from "./source-link";
 
-const PAGE_MENU_ITEM_CLASS =
+const PAGE_MENU_ITEM =
   "flex w-full items-center gap-2 rounded-menu-item px-2 py-1.5 text-left text-sm hover:bg-chrome-hover [&>svg]:size-4! [&>svg]:flex-none";
-const ORDER_BUTTON_CLASS =
-  "flex-1 rounded-sm border border-line-subtle bg-transparent px-2.5 py-1.5 text-sm text-ink transition-colors hover:bg-chrome-hover disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent pointer-coarse:min-h-11 pointer-coarse:min-w-11";
-const ICON_LABEL_KEYS = {
-  knowledge: "knowledge.wikiIconKnowledge",
-  home: "knowledge.wikiIconHome",
-  ticket: "knowledge.wikiIconTicket",
-  ide: "common.code",
-  preview: "common.preview",
-  settings: "common.settings",
-} as const satisfies Record<(typeof knowledgeIcons)[number], string>;
-
-function PageOrganization(props: {
-  page: KnowledgePage;
-  pages: KnowledgePageOutline[];
-  onMove(move: PageMove): Promise<void>;
-  onIcon(icon: (typeof knowledgeIcons)[number]): Promise<void>;
-}) {
-  const [error, setError] = createSignal("");
-  const [pending, setPending] = createSignal(false);
-  async function change(action: () => Promise<void>) {
-    setPending(true);
-    setError("");
-    try {
-      await action();
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("knowledge.wikiPageUpdateFailed"),
-      );
-    } finally {
-      setPending(false);
-    }
-  }
-  const siblings = () => pageSiblings(props.pages, props.page.parentId ?? null);
-  const position = () => siblings().findIndex((page) => page.id === props.page.id);
-  const reorder = (direction: -1 | 1) => {
-    const [list, index] = [siblings(), position()];
-    void change(() =>
-      props.onMove({
-        pageId: props.page.id,
-        parentId: props.page.parentId ?? null,
-        beforeId: direction === -1 ? (list[index - 1]?.id ?? null) : (list[index + 2]?.id ?? null),
-      }),
-    );
-  };
-  return (
-    <div class="page-organization relative mt-0.5 flex-none">
-      <Popover>
-        <PopoverTrigger
-          class="flex min-h-0 cursor-pointer rounded-sm border-0 bg-transparent p-1 shadow-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center [&_svg]:size-5!"
-          aria-label={t("knowledge.wikiOrganizePage")}
-          data-tip={t("knowledge.wikiOrganizePage")}
-        >
-          <Icon name={props.page.icon} />
-        </PopoverTrigger>
-        <PopoverContent
-          class="page-organization-menu glass-document-popover w-64 rounded-menu p-[var(--popover-padding)] text-sm pointer-coarse:w-[min(20rem,calc(100vw-2.5rem))]"
-          align="start"
-          aria-label={t("knowledge.wikiOrganizePage")}
-        >
-          <fieldset
-            class="page-icon-options m-0 flex gap-1 border-0 p-0 [&_svg]:size-5!"
-            aria-label={t("knowledge.wikiPageIcon")}
-          >
-            <For each={knowledgeIcons}>
-              {(icon) => (
-                <button
-                  type="button"
-                  class="rounded-sm p-2 transition-colors hover:bg-chrome-hover aria-[pressed=true]:bg-accent aria-[pressed=true]:text-river-deep pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                  aria-label={t("knowledge.wikiUseIcon", { icon: t(ICON_LABEL_KEYS[icon]) })}
-                  data-tip={t(ICON_LABEL_KEYS[icon])}
-                  aria-pressed={props.page.icon === icon ? "true" : "false"}
-                  disabled={pending()}
-                  onClick={() => void change(() => props.onIcon(icon))}
-                >
-                  <Icon name={icon} />
-                </button>
-              )}
-            </For>
-          </fieldset>
-          <div class="grid gap-1 p-2">
-            <span class="text-sm font-medium">{t("knowledge.wikiMovePage")}</span>
-            <ChoiceSelect
-              class="w-full pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-              aria-label={t("knowledge.wikiParentPage")}
-              disabled={pending()}
-              value={props.page.parentId ?? ""}
-              options={[
-                { value: "", label: t("knowledge.wikiRoot") },
-                ...props.pages
-                  .filter((page) => !hasParentCycle(props.pages, props.page.id, page.id))
-                  .map((page) => ({ value: page.id, label: page.title })),
-              ]}
-              onChange={(value) =>
-                void change(() =>
-                  props.onMove({ pageId: props.page.id, parentId: value || null, beforeId: null }),
-                )
-              }
-            />
-          </div>
-          <div class="page-order-actions flex gap-1.5 px-2 pb-1">
-            <button
-              type="button"
-              class={ORDER_BUTTON_CLASS}
-              disabled={pending() || position() <= 0}
-              onClick={() => reorder(-1)}
-            >
-              {t("knowledge.wikiMoveUp")}
-            </button>
-            <button
-              type="button"
-              class={ORDER_BUTTON_CLASS}
-              disabled={pending() || position() < 0 || position() >= siblings().length - 1}
-              onClick={() => reorder(1)}
-            >
-              {t("knowledge.wikiMoveDown")}
-            </button>
-          </div>
-          <Show when={error()}>
-            <p class="m-2 text-danger" role="alert">
-              {error()}
-            </p>
-          </Show>
-        </PopoverContent>
-      </Popover>
-    </div>
-  );
-}
 
 export function WikiChromeBar(props: {
   workspace: KnowledgeWorkspaceProps;
@@ -169,12 +34,13 @@ export function WikiChromeBar(props: {
   saveState: "idle" | "saving" | "saved" | "failed";
   saveError: string;
   leading: JSX.Element;
-  onToggleCompare: () => void;
   onVoiceHandle: (handle: VoiceInputHandle | undefined) => void;
   onInsertTranscript: (text: string) => void;
 }) {
-  const docKey = () => props.documentKey;
-  const [pageMenuOpen, setPageMenuOpen] = scopedSignal(docKey, () => false);
+  const [pageMenuOpen, setPageMenuOpen] = scopedSignal(
+    () => props.documentKey,
+    () => false,
+  );
   const [sourcesOpen, setSourcesOpen] = scopedSignal(
     () => (props.workspace.canDevelop ? props.documentKey : ""),
     () => false,
@@ -187,9 +53,7 @@ export function WikiChromeBar(props: {
     fetch: (pageID) => props.workspace.onSources(pageID),
     fallbackError: t("knowledge.wikiSourcesLoadFailed"),
   });
-  const chrome = () => props.windowChrome;
-  const isEditableWikiPage = () =>
-    Boolean(!props.workspace.openDocument && props.workspace.selectedPage);
+  const isEditable = () => Boolean(!props.workspace.openDocument && props.workspace.selectedPage);
   const activeTitle = () =>
     props.workspace.openDocument?.title ??
     props.draft?.title ??
@@ -213,19 +77,12 @@ export function WikiChromeBar(props: {
           props.workspace.openDocument.path,
         )
       : undefined;
-  const hasActions = () =>
-    Boolean(
-      isEditableWikiPage() ||
-        props.draft?.conflict ||
-        gitHref() ||
-        (props.workspace.openDocument && props.workspace.canDevelop),
-    );
 
   return (
     <WindowChromeBar
-      draggable={chrome()?.draggable}
-      onDragStart={chrome()?.onDragStart}
-      onContextMenu={chrome()?.onContextMenu}
+      draggable={props.windowChrome?.draggable}
+      onDragStart={props.windowChrome?.onDragStart}
+      onContextMenu={props.windowChrome?.onContextMenu}
       start={
         <>
           <span class="hidden max-[760px]:inline-flex">{props.leading}</span>
@@ -248,7 +105,7 @@ export function WikiChromeBar(props: {
               </>
             )}
           </Show>
-          <Show when={isEditableWikiPage()}>
+          <Show when={isEditable()}>
             <SaveFeedback state={saveFeedbackState()} />
           </Show>
         </>
@@ -259,7 +116,7 @@ export function WikiChromeBar(props: {
           role="toolbar"
           aria-label={t("knowledge.wikiActions")}
         >
-          <Show when={isEditableWikiPage()}>
+          <Show when={isEditable()}>
             <span class="inline-flex items-center not-has-[.voice-input-control]:hidden">
               <VoiceInputButton
                 compact
@@ -267,16 +124,6 @@ export function WikiChromeBar(props: {
                 onTranscript={props.onInsertTranscript}
               />
             </span>
-          </Show>
-          <Show when={props.draft?.conflict}>
-            <Button
-              variant="ghost"
-              size="xs"
-              class="workspace-action"
-              onClick={props.onToggleCompare}
-            >
-              {t("knowledge.wikiCompareChanges")}
-            </Button>
           </Show>
           <Show when={gitHref()}>
             {(href) => (
@@ -295,7 +142,7 @@ export function WikiChromeBar(props: {
               {t("knowledge.wikiOpenProjectIde")}
             </Button>
           </Show>
-          <Show when={isEditableWikiPage()}>
+          <Show when={isEditable()}>
             <div class="knowledge-page-actions relative">
               <Menu open={pageMenuOpen()} onOpenChange={setPageMenuOpen}>
                 <MenuTrigger
@@ -312,7 +159,7 @@ export function WikiChromeBar(props: {
                 >
                   <MenuItem
                     value="generate"
-                    class={PAGE_MENU_ITEM_CLASS}
+                    class={PAGE_MENU_ITEM}
                     disabled={
                       props.workspace.pending ||
                       ["pending", "running"].includes(props.workspace.generation?.state ?? "")
@@ -328,7 +175,7 @@ export function WikiChromeBar(props: {
                   <Show when={props.workspace.canDevelop}>
                     <MenuItem
                       value="sources"
-                      class={PAGE_MENU_ITEM_CLASS}
+                      class={PAGE_MENU_ITEM}
                       closeOnSelect={false}
                       disabled={sourcesQuery.loading()}
                       onSelect={() => {
@@ -357,7 +204,7 @@ export function WikiChromeBar(props: {
                               <For each={items()} keyed={(c) => `${c.commitSha}:${c.path}`}>
                                 {(c) => (
                                   <a
-                                    class="text-river-deep underline-offset-[0.16em] [overflow-wrap:anywhere] pointer-coarse:flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+                                    class="text-river-deep underline-offset-[0.16em] [overflow-wrap:anywhere]"
                                     href={repositoryLink(
                                       props.workspace.repositoryURL,
                                       c().commitSha,
@@ -384,7 +231,7 @@ export function WikiChromeBar(props: {
                   </Show>
                   <MenuItem
                     value="archive"
-                    class={PAGE_MENU_ITEM_CLASS}
+                    class={PAGE_MENU_ITEM}
                     disabled={props.workspace.pending || props.dirty}
                     title={props.dirty ? t("knowledge.wikiSaveBeforeArchive") : undefined}
                     onSelect={() => props.workspace.onArchive()}
@@ -401,10 +248,14 @@ export function WikiChromeBar(props: {
         </div>
       }
       windowControls={
-        <Show when={chrome()}>
+        <Show when={props.windowChrome}>
           {(c) => (
             <WindowControlCluster
-              hasActions={hasActions()}
+              hasActions={Boolean(
+                isEditable() ||
+                  gitHref() ||
+                  (props.workspace.openDocument && props.workspace.canDevelop),
+              )}
               onSwap={c().onSwap}
               onClose={c().onClose}
               closeLabel={c().closeLabel}
@@ -423,8 +274,6 @@ export function WorkspaceDocument(props: {
   validationHint?: string | undefined;
   saveState: "idle" | "saving" | "saved" | "failed";
   saveError: string;
-  compareOpen: boolean;
-  onCompareOpenChange: (open: boolean) => void;
   onBodyEditor: (handle: DocumentEditorHandle | undefined) => void;
   onTriggerVoice: () => void;
   onChangeDraft(field: "title" | "body", value: string): void;
@@ -435,11 +284,9 @@ export function WorkspaceDocument(props: {
 }) {
   let documentRoot: HTMLDivElement | undefined;
   let bodyEditor: DocumentEditorHandle | undefined;
-
   const draftTitle = () => props.draft?.title ?? props.workspace.selectedPage?.title ?? "";
   const draftBody = () => props.draft?.body ?? "";
-  const isEditableWikiPage = () =>
-    Boolean(!props.workspace.openDocument && props.workspace.selectedPage);
+  const isEditable = () => Boolean(!props.workspace.openDocument && props.workspace.selectedPage);
 
   return (
     <div ref={documentRoot} class="knowledge-document pt-4! pb-6!">
@@ -450,32 +297,24 @@ export function WorkspaceDocument(props: {
             (props.workspace.openDocument?.title ?? draftTitle()).length > 20 ? "true" : undefined
           }
         >
-          <Show
-            when={!props.workspace.openDocument && props.workspace.selectedPage}
-            fallback={<Icon name="code" />}
-          >
-            {(page) => (
-              <PageOrganization
-                page={page()}
-                pages={props.workspace.pages}
-                onMove={props.workspace.onMove}
-                onIcon={props.workspace.onIcon}
-              />
-            )}
-          </Show>
+          <Icon
+            name={
+              props.workspace.openDocument
+                ? "code"
+                : (props.workspace.selectedPage?.icon ?? "knowledge")
+            }
+          />
           <DocumentTitle
-            class={isEditableWikiPage() ? "flex-1" : undefined}
+            class={isEditable() ? "flex-1" : undefined}
             label={
-              isEditableWikiPage()
+              isEditable()
                 ? t("knowledge.wikiPageTitle")
                 : (props.workspace.openDocument?.title ?? draftTitle())
             }
             value={
-              isEditableWikiPage()
-                ? draftTitle()
-                : (props.workspace.openDocument?.title ?? draftTitle())
+              isEditable() ? draftTitle() : (props.workspace.openDocument?.title ?? draftTitle())
             }
-            editable={isEditableWikiPage()}
+            editable={isEditable()}
             onChange={(value) => props.onChangeDraft("title", value)}
             onEnter={() =>
               (
@@ -488,15 +327,13 @@ export function WorkspaceDocument(props: {
           />
         </div>
         <Show when={!props.workspace.openDocument && props.validationHint}>
-          <div class="workspace-heading-meta knowledge-heading-meta mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5">
-            <span
-              class="knowledge-validation-hint text-sm leading-[1.35] text-ink-muted"
-              role="status"
-              aria-live="polite"
-            >
-              {props.validationHint}
-            </span>
-          </div>
+          <span
+            class="knowledge-validation-hint mt-1 block text-sm leading-[1.35] text-ink-muted"
+            role="status"
+            aria-live="polite"
+          >
+            {props.validationHint}
+          </span>
         </Show>
       </header>
       <Show when={props.saveState === "failed" || props.saveError}>
@@ -509,22 +346,7 @@ export function WorkspaceDocument(props: {
           onRetry={props.onSave}
         />
       </Show>
-      <Show when={props.draft?.conflict && !props.compareOpen}>
-        <div
-          class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-accent bg-subpane px-3 py-2 text-xs text-ink"
-          role="alert"
-        >
-          <span>{t("knowledge.wikiConflictNotice")}</span>
-          <button
-            type="button"
-            class="quiet-button h-7 min-h-7 px-2.5 py-0 text-xs"
-            onClick={() => props.onCompareOpenChange(true)}
-          >
-            {t("knowledge.wikiCompareChanges")}
-          </button>
-        </div>
-      </Show>
-      <Show when={props.compareOpen && props.draft?.conflict}>
+      <Show when={props.draft?.conflict}>
         <section
           class="knowledge-compare mb-2 rounded-sm border border-line-subtle p-3 text-sm"
           aria-label={t("knowledge.wikiCompareChanges")}
@@ -535,14 +357,8 @@ export function WorkspaceDocument(props: {
             message={t("knowledge.wikiConflictNotice")}
             keepLabel={t("knowledge.wikiKeepDraft")}
             discardLabel={t("knowledge.wikiUseSavedPage")}
-            onKeep={() => {
-              props.onKeepDraft();
-              props.onCompareOpenChange(false);
-            }}
-            onDiscard={() => {
-              props.onUseSavedPage();
-              props.onCompareOpenChange(false);
-            }}
+            onKeep={props.onKeepDraft}
+            onDiscard={props.onUseSavedPage}
           >
             <div class="grid grid-cols-2 gap-3 @max-[601px]/workspace:grid-cols-1">
               <article>
@@ -563,7 +379,7 @@ export function WorkspaceDocument(props: {
         </section>
       </Show>
       <Show
-        when={isEditableWikiPage()}
+        when={isEditable()}
         fallback={
           <MarkdownReader
             class="knowledge-article markdown-body w-full p-0 text-md leading-[var(--leading-body)] text-ink [&>:first-child]:mt-0"

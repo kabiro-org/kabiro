@@ -5,7 +5,7 @@ export function waitAbortable(
 ): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
-    const onlineTarget =
+    const online =
       options?.wakeOnOnline &&
       typeof window !== "undefined" &&
       typeof window.addEventListener === "function"
@@ -14,12 +14,12 @@ export function waitAbortable(
     const finish = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", finish);
-      onlineTarget?.removeEventListener("online", finish);
+      online?.removeEventListener("online", finish);
       resolve();
     };
     const timer = setTimeout(finish, ms);
     signal.addEventListener("abort", finish, { once: true });
-    onlineTarget?.addEventListener("online", finish, { once: true });
+    online?.addEventListener("online", finish, { once: true });
   });
 }
 
@@ -45,10 +45,7 @@ export function createManagedEventStream<T>(
     closed = true;
     signal.removeEventListener("abort", onAbort);
     for (const fn of closeHandlers) fn();
-    if (closeSink) {
-      if (cause) sink.error(cause);
-      else sink.close();
-    }
+    if (closeSink) cause ? sink.error(cause) : sink.close();
   };
   const onAbort = () => finish(true);
 
@@ -56,32 +53,23 @@ export function createManagedEventStream<T>(
     {
       start(controller) {
         sink = controller;
-        if (signal.aborted) {
-          finish(true);
-          return;
-        }
+        if (signal.aborted) return finish(true);
         signal.addEventListener("abort", onAbort, { once: true });
         start({
-          enqueue: (event) => {
-            if (!closed) sink.enqueue(event);
-          },
+          enqueue: (event) => !closed && sink.enqueue(event),
           desiredSize: () => sink.desiredSize ?? 0,
           isClosed: () => closed,
           close: (error) => finish(true, error),
-          onPull: (handler) => {
-            pullHandler = handler;
+          onPull: (h) => {
+            pullHandler = h;
           },
-          onClose: (handler) => {
-            closeHandlers.push(handler);
+          onClose: (h) => {
+            closeHandlers.push(h);
           },
         });
       },
-      pull() {
-        pullHandler?.();
-      },
-      cancel() {
-        finish(false);
-      },
+      pull: () => pullHandler?.(),
+      cancel: () => finish(false),
     },
     highWaterMark !== undefined ? { highWaterMark } : undefined,
   );

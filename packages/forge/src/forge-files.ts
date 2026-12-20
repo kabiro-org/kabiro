@@ -12,105 +12,99 @@ import {
   segment,
 } from "./forge-http";
 
-type ContentResponse = { content: string; encoding: string; sha: string };
+type ContentRes = { content: string; encoding: string; sha: string };
 type TreeEntry = { path: string; type: string; size?: number; sha: string };
-type TreeResponse = { truncated?: boolean; total_count?: number; tree: TreeEntry[] };
-type BranchResponse = { name: string; commit: { id: string } };
+type TreeRes = { truncated?: boolean; total_count?: number; tree: TreeEntry[] };
+type BranchRes = { name: string; commit: { id: string } };
 type ListedFile = { path: string; sha: string; size: number };
 
-const MAXIMUM_TREE_ENTRIES = 100_000;
-const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
+const MAX_TREE = 100_000;
+const SHA_RE = /^[0-9a-f]{40}$/;
 const repoKey = (repo: ForgeRepository) => `${repo.owner}\0${repo.name}`;
 
-function createCoalescedLru<T>(opts: {
-  maxEntries: number;
-  maxItemWeight: number;
-  maxTotalWeight?: number;
-  weight: (value: T) => number;
-  clone: (value: T) => T;
-}) {
+function createCoalescedLru<T>(
+  maxEntries: number,
+  maxItemWeight: number,
+  maxTotalWeight: number,
+  weight: (v: T) => number,
+  clone: (v: T) => T,
+) {
   const cache = new Map<string, { value: T; weight: number }>();
   const inFlight = new Map<string, Promise<T>>();
-  let totalWeight = 0;
+  let total = 0;
 
   return async (key: string, load: () => Promise<T>): Promise<T> => {
     const hit = cache.get(key);
     if (hit) {
       cache.delete(key);
       cache.set(key, hit);
-      return opts.clone(hit.value);
+      return clone(hit.value);
     }
-    const value = await coalesce(inFlight, key, async () => {
-      const loaded = await load();
-      const weight = opts.weight(loaded);
-      if (weight <= opts.maxItemWeight) {
-        while (
-          cache.size >= opts.maxEntries ||
-          (opts.maxTotalWeight !== undefined &&
-            cache.size > 0 &&
-            totalWeight + weight > opts.maxTotalWeight)
-        ) {
-          const oldest = cache.keys().next().value;
-          if (oldest === undefined) break;
-          totalWeight -= cache.get(oldest)?.weight ?? 0;
-          cache.delete(oldest);
+    return clone(
+      await coalesce(inFlight, key, async () => {
+        const loaded = await load();
+        const w = weight(loaded);
+        if (w <= maxItemWeight) {
+          while (cache.size >= maxEntries || (cache.size > 0 && total + w > maxTotalWeight)) {
+            const oldest = cache.keys().next().value as string;
+            total -= cache.get(oldest)?.weight ?? 0;
+            cache.delete(oldest);
+          }
+          cache.set(key, { value: loaded, weight: w });
+          total += w;
         }
-        cache.set(key, { value: loaded, weight });
-        totalWeight += weight;
-      }
-      return loaded;
-    });
-    return opts.clone(value);
+        return loaded;
+      }),
+    );
   };
 }
 
-const isLastTreePage = (res: Response, value: TreeResponse, size: number) =>
-  !/rel="next"/.test(res.headers.get("link") ?? "") &&
-  (value.total_count !== undefined ? size >= value.total_count : value.tree.length < 1000);
-
 export function createForgeFiles(transport: ForgeTransport) {
-  const fileCache = createCoalescedLru<{ content: string; sha: string }>({
-    maxEntries: 256,
-    maxItemWeight: 512 * 1024,
-    maxTotalWeight: 8 * 1024 * 1024,
-    weight: (r) => Buffer.byteLength(r.content),
-    clone: (r) => ({ ...r }),
-  });
-  const treeCache = createCoalescedLru<ListedFile[]>({
-    maxEntries: 32,
-    maxItemWeight: 100_000,
-    maxTotalWeight: 100_000,
-    weight: (r) => r.length,
-    clone: (r) => r,
-  });
-
-  const cachedByCommit = <T>(
+  const fileCache = createCoalescedLru<{ content: string; sha: string }>(
+    256,
+    512 * 1024,
+    8 * 1024 * 1024,
+    (r) => Buffer.byteLength(r.content),
+    (r) => ({ ...r }),
+  );
+  const treeCache = createCoalescedLru<ListedFile[]>(
+    32,
+    MAX_TREE,
+    MAX_TREE,
+    (r) => r.length,
+    (r) => r,
+  );
+  const byCommit = <T>(
     ref: string,
     key: string,
     cache: (k: string, fn: () => Promise<T>) => Promise<T>,
     load: () => Promise<T>,
-  ) => (COMMIT_SHA_PATTERN.test(ref) ? cache(key, load) : load());
+  ) => (SHA_RE.test(ref) ? cache(key, load) : load());
 
   const getFileInfo = (repo: ForgeRepository, path: string, ref: string) =>
-    cachedByCommit(ref, `${repoKey(repo)}\0${ref}\0${path}`, fileCache, async () => {
-      const v = await transport.json<ContentResponse>(
+    byCommit(ref, `${repoKey(repo)}\0${ref}\0${path}`, fileCache, async () => {
+      const v = await transport.json<ContentRes>(
         `${repositoryPath(repo)}/contents/${encodeRepoFilePath(path)}?ref=${encodeURIComponent(ref)}`,
       );
       return { content: Buffer.from(v.content, "base64").toString(), sha: v.sha };
     });
 
+  const isLastTreePage = (res: Response, value: TreeRes, size: number) =>
+    !/rel="next"/.test(res.headers.get("link") ?? "") &&
+    (value.total_count !== undefined ? size >= value.total_count : value.tree.length < 1000);
+
   const listFiles = (repo: ForgeRepository, commitSha: string): Promise<ListedFile[]> =>
-    cachedByCommit(commitSha, `${repoKey(repo)}\0${commitSha}`, treeCache, async () => {
+    byCommit(commitSha, `${repoKey(repo)}\0${commitSha}`, treeCache, async () => {
       const entries = new Map<string, TreeEntry>();
       for (let page = 1; page <= 1000; page++) {
         const res = await transport.response(
           `${repositoryPath(repo)}/git/trees/${segment(commitSha)}?recursive=true&page=${page}&per_page=1000`,
         );
-        const value = (await res.json()) as TreeResponse;
+        const value = (await res.json()) as TreeRes;
         if (value.truncated) throw new Error("Forge repository inventory exceeds its bound");
         const before = entries.size;
-        for (const entry of value.tree) entries.set(entry.path, entry);
-        if (entries.size > MAXIMUM_TREE_ENTRIES)
+        for (const e of value.tree) entries.set(e.path, e);
+        if (entries.size > MAX_TREE)
           throw new Error("Forge repository inventory exceeds its bound");
         if (isLastTreePage(res, value, entries.size))
           return [...entries.values()]
@@ -139,10 +133,14 @@ export function createForgeFiles(transport: ForgeTransport) {
     }): Promise<{ commitSha: string }> {
       if (!input.files.length || input.files.length > 50)
         throw new Error("Invalid file batch size");
-      for (const file of input.files)
-        if (hasInvalidRelativePath(file.path)) throw new Error(`Invalid file path: ${file.path}`);
-      const existing = await nullOnNotFound(() => listFiles(input.repository, input.branch));
-      const shaByPath = new Map<string, string>(existing?.map((e) => [e.path, e.sha]));
+      for (const f of input.files)
+        if (hasInvalidRelativePath(f.path)) throw new Error(`Invalid file path: ${f.path}`);
+      const shaByPath = new Map(
+        (await nullOnNotFound(() => listFiles(input.repository, input.branch)))?.map((e) => [
+          e.path,
+          e.sha,
+        ]),
+      );
       const batch: Array<
         | { operation: "delete"; path: string; sha: string }
         | { operation: "update"; path: string; sha: string; content: string }
@@ -165,7 +163,11 @@ export function createForgeFiles(transport: ForgeTransport) {
       const res = await transport.jsonBody<{ commit: { sha: string } }>(
         `${repositoryPath(input.repository)}/contents`,
         "POST",
-        { branch: input.branch, message: input.message, files: batch },
+        {
+          branch: input.branch,
+          message: input.message,
+          files: batch,
+        },
       );
       return { commitSha: res.commit.sha };
     },
@@ -173,19 +175,20 @@ export function createForgeFiles(transport: ForgeTransport) {
 }
 
 export function createForgeBranches(transport: ForgeTransport) {
-  const inFlightDefaultBranch = new Map<string, Promise<BranchState>>();
-  const toBranch = (v: BranchResponse): BranchState => ({ name: v.name, headSha: v.commit.id });
-
-  const getBranch = (repo: ForgeRepository, branch: string): Promise<BranchState | null> =>
+  const inFlight = new Map<string, Promise<BranchState>>();
+  const toBranch = (v: BranchRes): BranchState => ({ name: v.name, headSha: v.commit.id });
+  const getBranch = (repo: ForgeRepository, branch: string) =>
     nullOnNotFound(async () =>
       toBranch(
-        await transport.json<BranchResponse>(`${repositoryPath(repo)}/branches/${segment(branch)}`),
+        await transport.json<BranchRes>(`${repositoryPath(repo)}/branches/${segment(branch)}`),
       ),
     );
 
   async function getDefaultBranch(repo: ForgeRepository): Promise<BranchState> {
-    const value = await transport.json<{ default_branch: string }>(repositoryPath(repo));
-    const branch = await getBranch(repo, value.default_branch);
+    const { default_branch } = await transport.json<{ default_branch: string }>(
+      repositoryPath(repo),
+    );
+    const branch = await getBranch(repo, default_branch);
     if (!branch) throw new Error("Forge default branch does not exist");
     return branch;
   }
@@ -194,14 +197,14 @@ export function createForgeBranches(transport: ForgeTransport) {
     getBranch,
     getDefaultBranch,
     getDefaultBranchCached: (repo: ForgeRepository) =>
-      coalesce(inFlightDefaultBranch, repoKey(repo), () => getDefaultBranch(repo)),
+      coalesce(inFlight, repoKey(repo), () => getDefaultBranch(repo)),
     ensureBranch: (repo: ForgeRepository, branch: string, startSha: string) =>
       ensureIdempotent({
         find: () => getBranch(repo, branch),
         matches: (existing) => existing.headSha === startSha,
         create: async () =>
           toBranch(
-            await transport.jsonBody<BranchResponse>(`${repositoryPath(repo)}/branches`, "POST", {
+            await transport.jsonBody<BranchRes>(`${repositoryPath(repo)}/branches`, "POST", {
               new_branch_name: branch,
               old_ref_name: startSha,
             }),

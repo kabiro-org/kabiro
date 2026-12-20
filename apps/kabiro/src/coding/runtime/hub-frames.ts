@@ -17,7 +17,6 @@ export type RuntimeProcessSnapshot = {
   startedAt?: string;
   exitCode?: number;
 };
-
 type RuntimeProcessPatch = {
   name: string;
   label?: string | null;
@@ -27,20 +26,6 @@ type RuntimeProcessPatch = {
   startedAt?: string | null;
   exitCode?: number | null;
 };
-
-type RuntimeProcessDelta = {
-  removed?: string[];
-  updated?: RuntimeProcessPatch[];
-};
-
-const MAX_PROCESS_OUTPUT_CHARS = 32 << 10;
-
-export function trimProcessOutput(name: string, combined: string): string {
-  if (combined.length <= MAX_PROCESS_OUTPUT_CHARS) return combined;
-  const tail = combined.slice(-MAX_PROCESS_OUTPUT_CHARS);
-  return name === "setup" ? tail.replace(/^[^\n]*\n?/, "") : tail;
-}
-
 type ProcessSub = {
   attemptID: string;
   accessToken: string;
@@ -48,28 +33,32 @@ type ProcessSub = {
   appendOutput(name: string, chunk: string): void;
   close(): void;
 };
+
+const MAX_PROCESS_OUTPUT_CHARS = 32 << 10;
 const enc = new TextEncoder();
 
+export function trimProcessOutput(name: string, combined: string): string {
+  if (combined.length <= MAX_PROCESS_OUTPUT_CHARS) return combined;
+  const tail = combined.slice(-MAX_PROCESS_OUTPUT_CHARS);
+  return name === "setup" ? tail.replace(/^[^\n]*\n?/, "") : tail;
+}
+
 function diffProcessOutput(
-  proc: RuntimeProcessSnapshot,
-  prev: RuntimeProcessSnapshot,
-  appends: ReadonlyMap<string, string>,
-  overflowed: ReadonlySet<string>,
+  prevOutput: string,
+  curOutput: string,
+  pending: string | undefined,
 ): Pick<RuntimeProcessPatch, "output" | "outputAppend"> {
-  const pending = overflowed.has(proc.name) ? undefined : appends.get(proc.name);
-  if (pending && proc.output.endsWith(pending)) return { outputAppend: pending };
-  if (proc.output.startsWith(prev.output)) {
-    return { outputAppend: proc.output.slice(prev.output.length) };
-  }
-  return { output: proc.output };
+  if (curOutput === prevOutput) return {};
+  if (pending && curOutput.endsWith(pending)) return { outputAppend: pending };
+  if (curOutput.startsWith(prevOutput)) return { outputAppend: curOutput.slice(prevOutput.length) };
+  return { output: curOutput };
 }
 
 function diffSingleProcess(
   prev: RuntimeProcessSnapshot | undefined,
   proc: RuntimeProcessSnapshot,
-  appends: ReadonlyMap<string, string>,
-  overflowed: ReadonlySet<string>,
-): RuntimeProcessPatch | undefined {
+  pending: string | undefined,
+): RuntimeProcessPatch | null {
   if (!prev) {
     return {
       name: proc.name,
@@ -86,9 +75,9 @@ function diffSingleProcess(
     ...(proc.state !== prev.state ? { state: proc.state } : {}),
     ...(proc.startedAt !== prev.startedAt ? { startedAt: proc.startedAt ?? null } : {}),
     ...(proc.exitCode !== prev.exitCode ? { exitCode: proc.exitCode ?? null } : {}),
-    ...(proc.output !== prev.output ? diffProcessOutput(proc, prev, appends, overflowed) : {}),
+    ...diffProcessOutput(prev.output, proc.output, pending),
   };
-  return Object.keys(patch).length > 1 ? patch : undefined;
+  return Object.keys(patch).length > 1 ? patch : null;
 }
 
 function diffProcesses(
@@ -96,18 +85,20 @@ function diffProcesses(
   current: readonly RuntimeProcessSnapshot[],
   appends: ReadonlyMap<string, string>,
   overflowed: ReadonlySet<string>,
-): RuntimeProcessDelta | null {
+) {
   const currentNames = new Set(current.map((p) => p.name));
   const removed = [...previous.keys()].filter((name) => !currentNames.has(name));
   const updated = current.flatMap((proc) => {
-    const patch = diffSingleProcess(previous.get(proc.name), proc, appends, overflowed);
+    const patch = diffSingleProcess(
+      previous.get(proc.name),
+      proc,
+      overflowed.has(proc.name) ? undefined : appends.get(proc.name),
+    );
     return patch ? [patch] : [];
   });
-  if (removed.length === 0 && updated.length === 0) return null;
-  return {
-    ...(removed.length > 0 ? { removed } : {}),
-    ...(updated.length > 0 ? { updated } : {}),
-  };
+  return removed.length || updated.length
+    ? { ...(removed.length ? { removed } : {}), ...(updated.length ? { updated } : {}) }
+    : null;
 }
 
 export class RuntimeProcessEvents {
@@ -142,10 +133,9 @@ export class RuntimeProcessEvents {
         lastSent = new Map(current.map((p) => [p.name, { ...p }]));
         pendingAppends.clear();
         overflowed.clear();
-        ctrl.enqueue(
+        return ctrl.enqueue(
           enc.encode(`event: snapshot\ndata: ${JSON.stringify({ processes: current })}\n\n`),
         );
-        return;
       }
       const delta = diffProcesses(lastSent, current, pendingAppends, overflowed);
       lastSent = new Map(current.map((p) => [p.name, { ...p }]));
@@ -161,9 +151,10 @@ export class RuntimeProcessEvents {
       if (sub) this.#subs.delete(sub);
     };
     const close = () => {
-      if (ended) return;
-      cleanup();
-      ctrl.close();
+      if (!ended) {
+        cleanup();
+        ctrl.close();
+      }
     };
     const body = new ReadableStream<Uint8Array>({
       start: (target) => {
@@ -179,9 +170,7 @@ export class RuntimeProcessEvents {
               if (next.length > MAX_PROCESS_OUTPUT_CHARS) {
                 pendingAppends.delete(name);
                 overflowed.add(name);
-              } else {
-                pendingAppends.set(name, next);
-              }
+              } else pendingAppends.set(name, next);
             }
             schedule();
           },
@@ -241,7 +230,6 @@ export const encodeBinaryWebSocketMessage = (
   messageType: 1 | 2,
   payload: Uint8Array,
 ) => encodeBinarySocketFrame(0x02, streamId, messageType, payload);
-
 export const encodeBinaryStreamChunk = (streamId: string, payload: Uint8Array) =>
   encodeBinaryStreamFrame(0x01, streamId, payload);
 
@@ -492,7 +480,6 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
 
 export const validateBrowserAppSocketPath = (path: string) =>
   validateLocalAppPath(path, "Browser App WebSocket path is invalid");
-
 export function parseBrowserAppSocketProtocol(headers: Headers): string {
   const protocols = headers.get("sec-websocket-protocol")?.split(",") ?? [];
   if (protocols.length > 16 || protocols.some((v) => !WS_PROTO.test(v.trim())))

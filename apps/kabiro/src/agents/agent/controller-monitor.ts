@@ -65,7 +65,7 @@ type ObserveContext = {
   recovery?: { owned: AgentTurnRecord; intent: AgentIntent };
 };
 
-const OBSERVATION_WINDOW_EXPIRED =
+const WINDOW_EXPIRED =
   "OpenCode execution could not be observed within the recovery window. Send a new message to retry.";
 
 export function createAgentMonitor(deps: AgentMonitorDeps): {
@@ -97,23 +97,19 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     const { changeID, turnID, signal } = ctx;
     await usageJournal.settle(turnID);
     const reviewTurn = await turns.get(turnID);
-    const reviewAuthority =
-      reviewTurn?.authority.mode === "build" ? reviewTurn.authority.review : undefined;
+    const review = reviewTurn?.authority.mode === "build" ? reviewTurn.authority.review : undefined;
     let summary =
       "OpenCode ended this Build turn. Source submission and independent Verification are separate steps; Delivery still requires approval.";
     let reviewResult: ReturnType<typeof candidateReviewResultInput.parse> | null = null;
-    if (reviewAuthority) {
+    if (review) {
       await browser?.finishTurnRecording(turnID, signal);
-      const [review] = await database.db
+      const [row] = await database.db
         .select({ result: verification.reviewResult })
         .from(verification)
         .where(
-          and(
-            eq(verification.reviewId, reviewAuthority.reviewId),
-            eq(verification.reviewTurnId, turnID),
-          ),
+          and(eq(verification.reviewId, review.reviewId), eq(verification.reviewTurnId, turnID)),
         );
-      const parsed = candidateReviewResultInput.safeParse(review?.result);
+      const parsed = candidateReviewResultInput.safeParse(row?.result);
       reviewResult = parsed.success ? parsed.data : null;
       summary = bounded(
         reviewResult?.summary ??
@@ -122,7 +118,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       );
     }
     const settled = await turns.settle(turnID, "completed", summary, async (tx) => {
-      if (reviewAuthority)
+      if (review)
         await tx
           .update(verification)
           .set({
@@ -131,7 +127,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           })
           .where(
             and(
-              eq(verification.reviewId, reviewAuthority.reviewId),
+              eq(verification.reviewId, review.reviewId),
               eq(verification.reviewTurnId, turnID),
               inArray(verification.reviewState, ["pending", "running"]),
             ),
@@ -139,24 +135,20 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       const [accepted] = await tx
         .update(change)
         .set({
-          sessionState: reviewAuthority ? "committed" : "waiting",
-          ...(reviewAuthority
-            ? {
-                sessionLastError: null,
-              }
-            : {}),
+          sessionState: review ? "committed" : "waiting",
+          ...(review ? { sessionLastError: null } : {}),
           sessionUpdatedAt: expression`now()`,
         })
         .where(workingWhere(changeID, turnID))
         .returning({ id: change.id });
-      if (!reviewAuthority && !accepted)
+      if (!review && !accepted)
         throw new CommandError("conflict", "Build outcome no longer owns this session");
       await notifyChangeById(tx, changeID);
     });
     if (!settled)
       throw new CommandError(
         "conflict",
-        reviewAuthority
+        review
           ? "Review no longer owns this exact candidate"
           : "Build outcome no longer owns its current authority",
       );
@@ -170,7 +162,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           sessionID: session.sessionID,
         }),
       );
-    if (!reviewAuthority) await candidates.commitTurn(turnID);
+    if (!review) await candidates.commitTurn(turnID);
   }
 
   async function handleObservedMessages(
@@ -202,9 +194,9 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       classifyAgentTurn(messages.data, ctx.promptID, false).state !== "pending"
     ) {
       await Promise.all(
-        work.shells.map((shell) =>
+        work.shells.map((s) =>
           ctx.client.shell.remove(
-            { id: shell.id, location: work.location },
+            { id: s.id, location: work.location },
             { signal: AbortSignal.timeout(5_000) },
           ),
         ),
@@ -215,26 +207,25 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   }
 
   async function checkRecoverStep(ctx: ObserveContext, lastObservedAt: number) {
-    if (!ctx.recovery) return { status: "stop" as const };
-    const { owned, intent } = ctx.recovery;
+    if (ctx.recovery?.owned.authority.mode !== "build") return { status: "stop" as const };
+    const { intent } = ctx.recovery;
     const [session, current] = await Promise.all([
       readAgentRow(database, ctx.changeID),
       readCurrentChange(database, ctx.changeID),
     ]);
-    const ownedRuntime =
+    const owned =
       session?.activeTurnID === ctx.turnID &&
       session.state !== "stopped" &&
       session.sessionID === intent.sessionID &&
       Boolean(intent.attemptID) &&
       session.runtimeAttemptID === intent.attemptID &&
       current.runtimeAttemptID === intent.attemptID;
-    if (!ownedRuntime || !session || !intent.attemptID)
+    if (!owned || !session || !intent.attemptID)
       throw new Error("Recorded OpenCode work no longer owns this session and runtime generation");
     if (["failed", "stopped"].includes(current.runtimeState ?? ""))
       throw new Error("Recorded OpenCode runtime is no longer running");
     if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS)
-      throw new Error(OBSERVATION_WINDOW_EXPIRED);
-    if (owned.authority.mode !== "build") return { status: "stop" as const };
+      throw new Error(WINDOW_EXPIRED);
     return current.runtimeState === "ready" && hub.connected(intent.attemptID)
       ? { status: "observe" as const, session, sessionID: intent.sessionID }
       : { status: "wait" as const };
@@ -253,16 +244,15 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
       );
       return { status: "stop" as const };
     }
-    if (session.state !== "working") return { status: "stop" as const };
+    if (session.state !== "working" || session.runtimeAttemptID !== ctx.attemptID)
+      return { status: "stop" as const };
     if (["failed", "stopped"].includes(session.runtimeState))
       throw new Error("The Ticket Workspace stopped during implementation");
     if (performance.now() - lastObservedAt >= nativeLifecycleWindowMS)
-      throw new Error(OBSERVATION_WINDOW_EXPIRED);
-    if (!hub.connected(session.runtimeAttemptID) || session.runtimeState !== "ready")
-      return { status: "wait" as const };
-    return session.runtimeAttemptID === ctx.attemptID
+      throw new Error(WINDOW_EXPIRED);
+    return hub.connected(session.runtimeAttemptID) && session.runtimeState === "ready"
       ? { status: "observe" as const, session, sessionID: session.sessionID }
-      : { status: "stop" as const };
+      : { status: "wait" as const };
   }
 
   async function observeRecoverStep(
@@ -273,15 +263,17 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     markObserved: () => void,
   ): Promise<"continue" | "done" | "sleep"> {
     const recovery = ctx.recovery;
-    if (!recovery) return "done";
+    if (recovery?.owned.authority.mode !== "build") return "done";
     const { owned, intent } = recovery;
-    if (owned.authority.mode !== "build") return "done";
+    const isReview = Boolean(
+      (owned.authority as Extract<typeof owned.authority, { mode: "build" }>).review,
+    );
     await prepareOpenCodeTurnSession({
       client: ctx.client,
       intent,
       browser,
       turnID: ctx.turnID,
-      isReview: Boolean(owned.authority.review),
+      isReview,
       afterConfirm: () => usageJournal.drain(ctx.turnID, ctx.client, sessionID),
     });
     const [work, messages] = await Promise.all([
@@ -360,7 +352,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     markObserved();
     if (messages) {
       const decision = await handleObservedMessages(ctx, work, orphanedShells, messages, session);
-      if (decision === "done" || decision === "continue") return decision;
+      if (decision) return decision;
     }
     if (activity.isClosed() || ctx.signal.aborted) return "done";
     ctx.inactiveObservations = work.running ? 0 : ctx.inactiveObservations + 1;
@@ -371,30 +363,30 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     return "sleep";
   }
 
-  async function runObservationStep(
+  async function runStep(
     ctx: ObserveContext,
     session: AgentRow,
     sessionID: string,
-    attachEvents: (attemptID: string) => void,
+    attach: (id: string) => void,
     markObserved: () => void,
   ): Promise<"continue" | "done" | "sleep"> {
     try {
       return ctx.phase === "recover"
-        ? await observeRecoverStep(ctx, session, sessionID, attachEvents, markObserved)
+        ? await observeRecoverStep(ctx, session, sessionID, attach, markObserved)
         : await observeMonitorStep(ctx, session, sessionID, markObserved);
     } catch (cause) {
       if (ctx.signal.aborted) return "done";
-      const msg = cause instanceof Error ? cause.message : "";
       const transient =
         isOpenCodeObservationTransportError(cause) ||
         (ctx.phase === "monitor" &&
-          (!hub.connected(session.runtimeAttemptID) || msg.includes("timed out")));
+          (!hub.connected(session.runtimeAttemptID) ||
+            (cause instanceof Error && cause.message.includes("timed out"))));
       if (!transient) throw cause;
       return "sleep";
     }
   }
 
-  async function waitNext(
+  async function waitTurn(
     ctx: ObserveContext,
     wake: ReturnType<typeof createActivityWake>,
     rev: number,
@@ -407,13 +399,13 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
   async function runObservation(ctx: ObserveContext) {
     const wake = createActivityWake(ctx.signal);
     let detach: (() => void) | undefined;
-    const attachEvents = (attemptID: string) => {
-      if (detach) return;
-      detach = activity.subscribeAttemptEvents(attemptID, (type) => {
-        if (!type.endsWith(".delta") && type !== "session.tool.progress") wake.notify();
-      });
+    const attach = (attemptID: string) => {
+      if (!detach)
+        detach = activity.subscribeAttemptEvents(attemptID, (type) => {
+          if (!type.endsWith(".delta") && type !== "session.tool.progress") wake.notify();
+        });
     };
-    if (ctx.phase === "monitor") attachEvents(ctx.attemptID);
+    if (ctx.phase === "monitor") attach(ctx.attemptID);
     let lastObservedAt = performance.now();
     const markObserved = () => {
       lastObservedAt = performance.now();
@@ -430,16 +422,10 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           await Bun.sleep(1_000);
           continue;
         }
-        const next = await runObservationStep(
-          ctx,
-          check.session,
-          check.sessionID,
-          attachEvents,
-          markObserved,
-        );
+        const next = await runStep(ctx, check.session, check.sessionID, attach, markObserved);
         if (next === "done") return;
         if (next === "continue") continue;
-        await waitNext(ctx, wake, rev);
+        await waitTurn(ctx, wake, rev);
       }
     } finally {
       detach?.();
@@ -487,9 +473,8 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
             .where(eq(agentTurn.id, turnID))
             .limit(1)
             .then((rows) => {
-              const id = rows[0]?.promptID;
-              if (!id) throw new Error("Coding turn prompt identity is unavailable");
-              return id;
+              if (!rows[0]?.promptID) throw new Error("Coding turn prompt identity is unavailable");
+              return rows[0].promptID;
             }),
       readAgentRow(database, options.changeID),
     ]);
@@ -507,31 +492,32 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     };
   }
 
-  async function observeTurn(turnID: string, options: ObserveTurnOptions) {
-    if (activity.isClosed() || monitors.has(turnID)) return;
-    monitors.add(turnID);
-    const state: { owned: AgentTurnRecord | null; changeID: string | undefined } = {
-      owned: null,
-      changeID: options.recover ? undefined : options.changeID,
-    };
-    try {
-      const ctx = await buildContext(turnID, options, state);
-      if (ctx) await runObservation(ctx);
-    } catch (cause) {
-      if (options.recover)
-        await failTurnSession(
-          { database, turns, isClosed: activity.isClosed },
-          turnID,
-          state.owned,
-          cause,
-        );
-      else throw cause;
-    } finally {
-      await browser?.closeTurn(turnID);
-      monitors.delete(turnID);
-      if (state.changeID) activity.notifyActivity(state.changeID);
-    }
-  }
-
-  return { observeTurn, isMonitoring: (turnID: string) => monitors.has(turnID) };
+  return {
+    isMonitoring: (turnID: string) => monitors.has(turnID),
+    async observeTurn(turnID: string, options: ObserveTurnOptions) {
+      if (activity.isClosed() || monitors.has(turnID)) return;
+      monitors.add(turnID);
+      const state: { owned: AgentTurnRecord | null; changeID: string | undefined } = {
+        owned: null,
+        changeID: options.recover ? undefined : options.changeID,
+      };
+      try {
+        const ctx = await buildContext(turnID, options, state);
+        if (ctx) await runObservation(ctx);
+      } catch (cause) {
+        if (options.recover)
+          await failTurnSession(
+            { database, turns, isClosed: activity.isClosed },
+            turnID,
+            state.owned,
+            cause,
+          );
+        else throw cause;
+      } finally {
+        await browser?.closeTurn(turnID);
+        monitors.delete(turnID);
+        if (state.changeID) activity.notifyActivity(state.changeID);
+      }
+    },
+  };
 }

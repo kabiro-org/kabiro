@@ -7,7 +7,9 @@ import type { NodeProps } from "@theia/core/lib/browser/tree/tree-widget";
 import { Emitter } from "@theia/core/lib/common/event";
 import URI from "@theia/core/lib/common/uri";
 import { inject, injectable } from "@theia/core/shared/inversify";
+
 import type React = require("@theia/core/shared/react");
+
 import { FileNode } from "@theia/filesystem/lib/browser/file-tree";
 import { FileStat } from "@theia/filesystem/lib/common/files";
 import { FileNavigatorModel } from "@theia/navigator/lib/browser/navigator-model";
@@ -170,10 +172,8 @@ export class KabiroWorkspaceWidget extends FileNavigatorWidget {
         }
         orig.onPointerUp?.(e);
       },
-      onClick: (e: React.MouseEvent<HTMLElement>) => {
-        if (isTreeTouchClick(e.nativeEvent)) e.stopPropagation();
-        else orig.onClick?.(e);
-      },
+      onClick: (e: React.MouseEvent<HTMLElement>) =>
+        isTreeTouchClick(e.nativeEvent) ? e.stopPropagation() : orig.onClick?.(e),
     };
   }
 }

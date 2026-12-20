@@ -146,11 +146,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   const candidate = async (projectID: string) =>
     (
       await database.client<{ sha: string }[]>`
-        SELECT a.revision AS sha FROM kabiro.project p
-        JOIN kabiro.runtime_attempt a ON a.id=p.staging_attempt_id AND a.state='ready'
-        WHERE p.id=${projectID}
-          AND EXISTS(SELECT 1 FROM kabiro.change c WHERE c.project_id=${projectID}
-            AND c.staging_promotion->>'commitSha'=a.revision AND c.staging_promotion->>'state'='succeeded')`
+      SELECT a.revision AS sha FROM kabiro.project p JOIN kabiro.runtime_attempt a ON a.id=p.staging_attempt_id AND a.state='ready'
+      WHERE p.id=${projectID} AND EXISTS(SELECT 1 FROM kabiro.change c WHERE c.project_id=${projectID}
+        AND c.staging_promotion->>'commitSha'=a.revision AND c.staging_promotion->>'state'='succeeded')`
     )[0]?.sha ?? null;
 
   async function advanceRun(repository: ForgeRepository, row: ReleaseRow) {
@@ -213,8 +211,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     if (!row.contract || row.artifacts.length) return;
     const cred = await secrets.read(`release-publish/${row.projectId}/${row.id}`);
     if (!cred?.token) throw new Error("Publication credential receipt is unavailable");
-    const owner = releasePackageOwner(row.projectId);
-    const token = cred.token;
+    const [owner, token] = [releasePackageOwner(row.projectId), cred.token];
     const targets = [
       ...row.contract.images.map((n) => ["image", n] as const),
       ...(row.contract.chart ? [["chart", row.contract.chart] as const] : []),
@@ -315,11 +312,19 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     await cleanup(row);
   }
 
-  async function failReconcile(row: ReleaseRow, cause: unknown) {
+  const watch = createWorkWatch<string>(
+    (id) => void reconcileOne(id).catch(reportFailure("Release reconciliation")),
+    { baseRetryMs: 15_000 },
+  );
+  const isAuthRevocationError = (cause: unknown) =>
+    cause instanceof CommandError && ["forbidden", "not-found"].includes(cause.code);
+
+  async function handleReconcileFailure(id: string, row: ReleaseRow, cause: unknown) {
     if (row.state === "published") return;
-    if (cause instanceof CommandError && ["forbidden", "not-found"].includes(cause.code)) {
+    if (isAuthRevocationError(cause)) {
       await patchRelease(row, {}, { state: "failed", failure: "Publication authority ended" });
-      return cleanup(row);
+      await cleanup(row);
+      return;
     }
     const failure =
       cause instanceof Error && cause.message
@@ -330,22 +335,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       .set({ failure })
       .where(and(eq(projectRelease.id, row.id), ne(projectRelease.state, "published")));
     await notifyReleaseInvalidation(database.db, row.projectId);
-  }
-
-  const watch = createWorkWatch<string>(
-    (id) => void reconcileOne(id).catch(reportFailure("Release reconciliation")),
-    { baseRetryMs: 15_000 },
-  );
-  const isAuthRevocationError = (cause: unknown) =>
-    cause instanceof CommandError && ["forbidden", "not-found"].includes(cause.code);
-
-  async function cleanupTerminalRelease(id: string, row: ReleaseRow) {
-    try {
-      await cleanup(row);
-      watch.reset(id);
-    } catch {
-      watch.retry(id);
-    }
+    watch.retry(id);
   }
 
   const reconcileOne = (id: string) => {
@@ -353,8 +343,13 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     return lock(id, async (db) => {
       const row = await record(id);
       if (!row) return;
-      if (row.endedAt !== null || ["published", "failed"].includes(row.state))
-        return cleanupTerminalRelease(id, row);
+      if (row.endedAt !== null || ["published", "failed"].includes(row.state)) {
+        await cleanup(row).then(
+          () => watch.reset(id),
+          () => watch.retry(id),
+        );
+        return;
+      }
       try {
         await authorize(db, row.createdBy, row.projectId);
         const { repository } = await project(row.projectId);
@@ -367,8 +362,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         await publishTag(repository, row);
         watch.reset(id);
       } catch (cause) {
-        await failReconcile(row, cause);
-        if (!isAuthRevocationError(cause)) watch.retry(id);
+        await handleReconcileFailure(id, row, cause);
       }
     });
   };
@@ -549,10 +543,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           throw new CommandError("not-found", "Release not found");
         if (row.state === "published")
           throw new CommandError("conflict", "A published release cannot be withdrawn");
-        await db.execute(query`
-          UPDATE kabiro.project_release SET ended_at=COALESCE(ended_at, now()),
-            failure='Publication ended by a human. Previously published content has not been rolled back.'
-          WHERE id=${id} AND state<>'published'`);
+        await db.execute(
+          query`UPDATE kabiro.project_release SET ended_at=COALESCE(ended_at, now()), failure='Publication ended by a human. Previously published content has not been rolled back.' WHERE id=${id} AND state<>'published'`,
+        );
         await notifyReleaseInvalidation(db, projectID);
         await cleanup(row);
       });
@@ -585,8 +578,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         )
           return new Response(null, { status: 409 });
         await authorize(db, row.createdBy, row.projectId);
-        const [rt] = await db.execute<{ id: string }>(query`
-          SELECT id FROM kabiro.runtime_attempt WHERE id=${row.runtimeAttemptId} AND state IN ('starting','ready') AND isolated_kind='publication'`);
+        const [rt] = await db.execute<{ id: string }>(
+          query`SELECT id FROM kabiro.runtime_attempt WHERE id=${row.runtimeAttemptId} AND state IN ('starting','ready') AND isolated_kind='publication'`,
+        );
         if (!rt) return new Response(null, { status: 403 });
         const [{ repository }, [existing]] = await Promise.all([
           project(row.projectId),

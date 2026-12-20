@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -31,13 +30,6 @@ var (
 	errProcessAlreadyActive = errors.New("process is already active")
 )
 
-type processStartKind uint8
-
-const (
-	explicitProcessStart processStartKind = iota
-	scheduledProcessRestart
-)
-
 type managedProcess struct {
 	opMu, emitMu    sync.Mutex
 	spec            protocol.Process
@@ -50,6 +42,7 @@ type managedProcess struct {
 	generation      uint64
 	restarts        int
 	startError      string
+	recent          procutil.TailBuffer
 }
 
 type Manager struct {
@@ -59,21 +52,14 @@ type Manager struct {
 	control                              *control.Connection
 	processes                            map[string]*managedProcess
 	order                                []string
-	recent                               map[string][]byte
 	fatal                                chan error
 	development, supervised, supervising bool
 	environment                          map[string]string
 }
 
-type managedProcessWriter struct {
-	name    string
-	manager *Manager
-}
+type outputWriter func([]byte) (int, error)
 
-func (w managedProcessWriter) Write(data []byte) (int, error) {
-	w.manager.WriteOutput(w.name, data)
-	return len(data), nil
-}
+func (f outputWriter) Write(p []byte) (int, error) { return f(p) }
 
 func NewManager(ctx context.Context, assignment protocol.Assignment) *Manager {
 	m := &Manager{ctx: ctx, fatal: make(chan error, max(len(assignment.Processes), 1))}
@@ -85,16 +71,11 @@ func (m *Manager) applyAssignmentLocked(a protocol.Assignment) {
 	m.workspace, m.environment = a.WorkspaceFolder, a.RuntimeEnvironment
 	m.development, m.supervised, m.supervising = false, len(a.Channels) > 0, false
 	for _, ch := range a.Channels {
-		if ch.Kind == "ide" {
-			m.development = true
-		}
-		if ch.Kind != "app" {
-			m.supervised = false
-		}
+		m.development = m.development || ch.Kind == "ide"
+		m.supervised = m.supervised && ch.Kind == "app"
 	}
 	m.processes = make(map[string]*managedProcess, len(a.Processes))
 	m.order = make([]string, 0, len(a.Processes))
-	m.recent = make(map[string][]byte, len(a.Processes))
 	for _, spec := range a.Processes {
 		m.processes[spec.Name] = &managedProcess{spec: spec, state: "stopped"}
 		m.order = append(m.order, spec.Name)
@@ -115,21 +96,14 @@ func (m *Manager) Reconfigure(a protocol.Assignment) {
 	}
 }
 
-func (m *Manager) Supervise() { m.mutex.Lock(); m.supervising = m.supervised; m.mutex.Unlock() }
-
+func (m *Manager) Supervise()        { m.mutex.Lock(); m.supervising = m.supervised; m.mutex.Unlock() }
+func (m *Manager) Fatal() <-chan error { return m.fatal }
+func (m *Manager) Development() bool { m.mutex.Lock(); defer m.mutex.Unlock(); return m.development }
 func (m *Manager) process(name string) *managedProcess {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 	return m.processes[name]
 }
-
-func (m *Manager) Development() bool {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	return m.development
-}
-
-func (m *Manager) Fatal() <-chan error { return m.fatal }
 
 func (m *Manager) State(name string) (state string, exitCode *int, done <-chan struct{}) {
 	m.mutex.Lock()
@@ -149,16 +123,15 @@ func (m *Manager) WriteOutput(name string, data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	if p := m.process(name); p != nil {
+	p := m.process(name)
+	if p != nil {
 		p.emitMu.Lock()
 		defer p.emitMu.Unlock()
 	}
 	m.mutex.Lock()
-	recent := append(m.recent[name], data...)
-	if len(recent) > processRecentLimitBytes {
-		recent = append([]byte(nil), recent[len(recent)-processRecentLimitBytes:]...)
+	if p != nil {
+		p.recent.Append(data, processRecentLimitBytes)
 	}
-	m.recent[name] = recent
 	conn := m.control
 	m.mutex.Unlock()
 	if conn != nil {
@@ -171,7 +144,7 @@ func (m *Manager) WriteOutput(name string, data []byte) {
 
 func (m *Manager) StartAll() error {
 	m.mutex.Lock()
-	names := make([]string, 0, len(m.order))
+	var names []string
 	for _, name := range m.order {
 		if p := m.processes[name]; p != nil && p.spec.ShouldAutoStart() {
 			names = append(names, name)
@@ -187,7 +160,7 @@ func (m *Manager) StartAll() error {
 }
 
 func (m *Manager) EnsureRunning(name string) error {
-	if err := m.startProcess(name, explicitProcessStart, 0); !errors.Is(err, errProcessAlreadyActive) {
+	if err := m.startProcess(name, false, 0); !errors.Is(err, errProcessAlreadyActive) {
 		return err
 	}
 	return nil
@@ -219,7 +192,10 @@ func (m *Manager) StartupFailure(a protocol.Assignment) error {
 
 func (m *Manager) StartupDiagnostic(name string, a protocol.Assignment) string {
 	m.mutex.Lock()
-	raw := m.recent[name]
+	var raw []byte
+	if p := m.processes[name]; p != nil {
+		raw = slices.Clone(p.recent.Data)
+	}
 	m.mutex.Unlock()
 	output := string(raw)
 	if len(raw) >= processRecentLimitBytes {
@@ -257,9 +233,9 @@ func (m *Manager) Action(name, action string) error {
 	}
 }
 
-func (m *Manager) Start(name string) error { return m.startProcess(name, explicitProcessStart, 0) }
+func (m *Manager) Start(name string) error { return m.startProcess(name, false, 0) }
 
-func (m *Manager) startProcess(name string, kind processStartKind, failedGen uint64) error {
+func (m *Manager) startProcess(name string, scheduled bool, failedGen uint64) error {
 	p := m.process(name)
 	if p == nil {
 		return errors.New("declared process does not exist")
@@ -270,12 +246,12 @@ func (m *Manager) startProcess(name string, kind processStartKind, failedGen uin
 	m.mutex.Lock()
 	if m.processes[name] != p {
 		m.mutex.Unlock()
-		if kind == scheduledProcessRestart {
+		if scheduled {
 			return nil
 		}
 		return errors.New("declared process does not exist")
 	}
-	if kind == scheduledProcessRestart && (m.ctx.Err() != nil || p.generation != failedGen || p.state != "failed") {
+	if scheduled && (m.ctx.Err() != nil || p.generation != failedGen || p.state != "failed") {
 		m.mutex.Unlock()
 		return nil
 	}
@@ -292,11 +268,8 @@ func (m *Manager) startProcess(name string, kind processStartKind, failedGen uin
 
 	cmd := procutil.OwnedCommand(m.ctx, procutil.ResolveWorkspaceExecutable(workspace, spec.Command[0]), spec.Command[1:]...)
 	cmd.Dir, cmd.WaitDelay = workspace, 3*time.Second
-	cmd.Env = procutil.AppendWorkspaceToolPath(workspace, procutil.AssignedEnvironment(os.Environ(), env))
-	for k, v := range spec.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	out := managedProcessWriter{name: name, manager: m}
+	cmd.Env = procutil.WorkspaceEnvironment(workspace, env, spec.Env, "")
+	out := outputWriter(func(b []byte) (int, error) { m.WriteOutput(name, b); return len(b), nil })
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		m.mutex.Lock()
@@ -330,17 +303,14 @@ func (m *Manager) wait(name string, gen uint64, cmd *exec.Cmd) {
 		return
 	}
 	intentional, ranFor := p.intentionalStop, time.Since(p.startedAt)
-	p.command, p.exitCode = nil, &exitCode
+	p.command, p.exitCode, p.state = nil, &exitCode, "failed"
 	if intentional || m.ctx.Err() != nil {
 		p.state = "stopped"
-	} else {
-		p.state = "failed"
 	}
 	shouldRestart := !intentional && m.ctx.Err() == nil && m.supervising && isAppProcess(name)
 	close(p.done)
 	m.mutex.Unlock()
 	m.emitState(name)
-
 	if intentional || m.ctx.Err() != nil {
 		return
 	}
@@ -384,7 +354,7 @@ func (m *Manager) restartAfterFailure(name string, gen uint64, ranFor time.Durat
 		return
 	case <-time.After(delay):
 	}
-	_ = m.startProcess(name, scheduledProcessRestart, gen)
+	_ = m.startProcess(name, true, gen)
 }
 
 func (m *Manager) retireFailedRestartLocked(p *managedProcess) {
@@ -489,8 +459,6 @@ func (m *Manager) Connect(conn *control.Connection) {
 		}
 	}
 	m.mutex.Unlock()
-	// Hold every process emitMu in deterministic order before publishing m.control
-	// so replayed history strictly precedes live output without duplicates.
 	for _, p := range procs {
 		p.emitMu.Lock()
 	}
@@ -501,16 +469,16 @@ func (m *Manager) Connect(conn *control.Connection) {
 	}()
 	m.mutex.Lock()
 	m.control = conn
-	replays := make([][]byte, len(names))
-	for i, name := range names {
-		replays[i] = slices.Clone(m.recent[name])
+	replays := make([][]byte, len(procs))
+	for i, p := range procs {
+		replays[i] = slices.Clone(p.recent.Data)
 	}
 	m.mutex.Unlock()
-	for i, name := range names {
-		m.emitState(name)
-		if output := replays[i]; len(output) > 0 {
-			_, _ = protocol.WriteChunks(output, processOutputMaxChunk, func(chunk []byte) error {
-				_ = conn.WriteBinary(protocol.BinaryOpProcessOutput, 0, name, chunk)
+	for i, p := range procs {
+		m.emitState(p.spec.Name)
+		if len(replays[i]) > 0 {
+			_, _ = protocol.WriteChunks(replays[i], processOutputMaxChunk, func(chunk []byte) error {
+				_ = conn.WriteBinary(protocol.BinaryOpProcessOutput, 0, p.spec.Name, chunk)
 				return nil
 			})
 		}
@@ -545,7 +513,7 @@ func (m *Manager) failureIsFatal(name string) bool {
 
 func ProcessFailureDiagnostic(output string, a protocol.Assignment) string {
 	var failures []string
-	for _, line := range strings.Split(ansiEscape.ReplaceAllString(strings.ReplaceAll(output, "\r", "\n"), ""), "\n") {
+	for line := range strings.SplitSeq(ansiEscape.ReplaceAllString(strings.ReplaceAll(output, "\r", "\n"), ""), "\n") {
 		lower := strings.ToLower(line)
 		if slices.ContainsFunc(failureTokens, func(tok string) bool { return strings.Contains(lower, tok) }) {
 			failures = append(failures, line)

@@ -9,7 +9,7 @@ import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
 import { MIN_SPLIT_PANE_PX, type SplitPaneSlot } from "./desktop-space-state";
 import { writeDockDragPayload } from "./top-dock";
 
-export function WindowHeader(props: {
+export const WindowHeader = (props: {
   slot: SplitPaneSlot;
   icon?: IconName | undefined;
   title: string;
@@ -22,50 +22,48 @@ export function WindowHeader(props: {
   onClose?: (() => void) | undefined;
   closeLabel?: string | undefined;
   onContextMenu?: ((event: MouseEvent) => void) | undefined;
-}) {
-  return (
-    <WindowChromeBar
-      draggable={Boolean(props.split) && props.draggable !== false}
-      onDragStart={(e) => writeDockDragPayload(e, { kind: "pane", slot: props.slot })}
-      onContextMenu={props.onContextMenu}
-      start={
-        <>
-          <Show when={props.icon}>
-            {(icon) => (
-              <IconBox
-                name={icon()}
-                class="desktop-pane-icon size-4 text-ink-muted [&_svg]:size-[15px]"
-              />
-            )}
-          </Show>
-          <div class="desktop-pane-title-group flex min-w-0 items-baseline gap-2">
-            <strong
-              class="desktop-pane-title min-w-0 truncate text-sm font-semibold text-ink"
-              title={props.title}
-            >
-              {props.title}
-            </strong>
-          </div>
-          <Show when={props.context}>
-            <span class="flex-none text-xs text-ink-faint/60 select-none" aria-hidden="true">
-              /
-            </span>
-            {props.context}
-          </Show>
-        </>
-      }
-      actions={props.actions}
-      windowControls={
-        <WindowControlCluster
-          hasActions={props.hasActions ?? Boolean(props.actions)}
-          onSwap={props.split && props.onSwap ? props.onSwap : undefined}
-          onClose={props.onClose}
-          closeLabel={props.closeLabel ?? t("desktop.closeTarget", { title: props.title })}
-        />
-      }
-    />
-  );
-}
+}) => (
+  <WindowChromeBar
+    draggable={Boolean(props.split) && props.draggable !== false}
+    onDragStart={(e) => writeDockDragPayload(e, { kind: "pane", slot: props.slot })}
+    onContextMenu={props.onContextMenu}
+    start={
+      <>
+        <Show when={props.icon}>
+          {(icon) => (
+            <IconBox
+              name={icon()}
+              class="desktop-pane-icon size-4 text-ink-muted [&_svg]:size-[15px]"
+            />
+          )}
+        </Show>
+        <div class="desktop-pane-title-group flex min-w-0 items-baseline gap-2">
+          <strong
+            class="desktop-pane-title min-w-0 truncate text-sm font-semibold text-ink"
+            title={props.title}
+          >
+            {props.title}
+          </strong>
+        </div>
+        <Show when={props.context}>
+          <span class="flex-none text-xs text-ink-faint/60 select-none" aria-hidden="true">
+            /
+          </span>
+          {props.context}
+        </Show>
+      </>
+    }
+    actions={props.actions}
+    windowControls={
+      <WindowControlCluster
+        hasActions={props.hasActions ?? Boolean(props.actions)}
+        onSwap={props.split && props.onSwap ? props.onSwap : undefined}
+        onClose={props.onClose}
+        closeLabel={props.closeLabel ?? t("desktop.closeTarget", { title: props.title })}
+      />
+    }
+  />
+);
 
 const NARROW_TAB_CLASS =
   "tiled-split-narrow-tab min-h-9 cursor-pointer truncate rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
@@ -101,10 +99,11 @@ export function TiledDesktopSplit(props: {
           aria-label={t("desktop.splitPanesAria")}
           deselectable={false}
           value={[props.activeNarrowPane]}
-          onValueChange={([next]) => {
-            if (next && next !== props.activeNarrowPane)
-              props.onNarrowPaneChange(next as "primary" | "secondary");
-          }}
+          onValueChange={([next]) =>
+            next &&
+            next !== props.activeNarrowPane &&
+            props.onNarrowPaneChange(next as "primary" | "secondary")
+          }
         >
           <Toggle value="primary" class={NARROW_TAB_CLASS}>
             {props.primaryLabel}
@@ -186,10 +185,7 @@ export interface FlatCodingThreadEntry {
   readonly updatedAt: string;
 }
 
-export const matchesSwitcherText = (
-  query: string,
-  ...fields: readonly (string | undefined)[]
-): boolean => {
+export const matchesSwitcherText = (query: string, ...fields: readonly (string | undefined)[]) => {
   const needle = query.trim().toLowerCase();
   return !needle || fields.some((f) => f?.toLowerCase().includes(needle));
 };

@@ -17,7 +17,7 @@ import {
   type SystemComponentCatalogItem,
   type SystemTopologyEdge,
   type SystemTopologySnapshot,
-} from "#domain/system-topology-discovery";
+} from "#domain/system-topology";
 import { formatTime, t } from "../../app/i18n/client";
 import { type AsyncRead, createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
@@ -59,7 +59,6 @@ const ReleaseSettings = lazy(() =>
 );
 
 export type SystemStudioTab = "topology" | "releases" | "signals";
-
 export type SystemStudioWorkspaceProps = {
   projectID: string;
   projectName: string;
@@ -254,8 +253,7 @@ function SystemCanvasWorkspace(props: {
   const [hoveredNodeId, setHoveredNodeId] = createSignal<string | null>(null);
 
   const filteredNodes = createMemo(() => {
-    const nodes = props.topology?.nodes ?? [];
-    const env = envFilter();
+    const [nodes, env] = [props.topology?.nodes ?? [], envFilter()];
     return env === "all"
       ? [...nodes]
       : nodes.filter(
@@ -335,8 +333,7 @@ function SystemCanvasWorkspace(props: {
   };
 
   const handleMapArchitecture = () => {
-    const hasArch = Boolean(props.topology?.architecture);
-    const name = props.workspace.projectName;
+    const [hasArch, name] = [Boolean(props.topology?.architecture), props.workspace.projectName];
     const prompt = `${hasArch ? "Audit and update" : "Inspect"} the ${name} repository and ${hasArch ? "refresh" : "author"} the \`architecture\` section in \`.kabiro/system.json\` (\`summary\`, \`components[]\` with \`id\`, \`name\`, \`kind\`, \`tier\`, \`role\`, \`tech\`, optional \`appId\`, and verified \`paths[]\`, plus \`connections[]\`). Ground every component, external API/CMS, datastore, and file path in real files in the checkout, preserve existing \`apps\` declarations, and validate with the repository's checks.`;
     runCodingOrTicket(
       prompt,
@@ -366,8 +363,7 @@ function SystemCanvasWorkspace(props: {
   };
 
   const handleGitOps = () => {
-    const snap = props.topology;
-    const name = props.workspace.projectName;
+    const [snap, name] = [props.topology, props.workspace.projectName];
     const artifacts = snap?.deliveryArtifacts ?? [];
     const stackLine = snap?.architecture?.summary
       ? `Declared stack: ${snap.architecture.summary}. `
@@ -432,7 +428,6 @@ function SystemCanvasWorkspace(props: {
                 </MenuContent>
               </Menu>
             </Show>
-
             <Show when={!props.topology?.architecture}>
               <Button
                 type="button"
@@ -445,7 +440,6 @@ function SystemCanvasWorkspace(props: {
                 <span>{t("desktop.systemMapArchitecture")}</span>
               </Button>
             </Show>
-
             <Menu>
               <MenuTrigger
                 aria-label={t("desktop.systemAddComponent")}
@@ -494,7 +488,6 @@ function SystemCanvasWorkspace(props: {
                 </For>
               </MenuContent>
             </Menu>
-
             <Menu>
               <MenuTrigger
                 class="inline-grid size-7 cursor-pointer place-items-center rounded-pill border-0 bg-transparent text-ink-muted transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
@@ -526,15 +519,8 @@ function SystemCanvasWorkspace(props: {
           </>
         }
       />
-
       <div
-        class={`grid min-h-0 flex-1 ${
-          selectedNode()
-            ? props.workspace.orchestratorOpen
-              ? "grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_340px]"
-              : "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_356px]"
-            : "grid-cols-1"
-        }`}
+        class={`grid min-h-0 flex-1 ${selectedNode() ? (props.workspace.orchestratorOpen ? "grid-cols-1 2xl:grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1 lg:grid-cols-[minmax(0,1fr)_356px]") : "grid-cols-1"}`}
       >
         <div class="min-h-0 overflow-y-auto">
           <Show
@@ -607,8 +593,8 @@ function SystemCanvasWorkspace(props: {
                       onOpenSignals: () => props.onNavigateTab("signals"),
                       onOpenEnvironments: () => props.workspace.onOpenSettings?.("environment"),
                       onFixFinding: (f) => {
-                        const draft = findingDraft(f);
-                        runCodingOrTicket(f.actionPrompt, draft.title, draft.body, {
+                        const d = findingDraft(f);
+                        runCodingOrTicket(f.actionPrompt, d.title, d.body, {
                           studio: "system",
                           kind: "topology",
                           id: `finding:${f.id}`,
@@ -636,7 +622,6 @@ function SystemCanvasWorkspace(props: {
             </div>
           </Show>
         </div>
-
         <Show when={selectedNode()}>
           {(node) => (
             <NodeInspectorDrawer
@@ -697,13 +682,16 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   const refresh = () => studioQuery.reload();
   const topology = () => studioQuery.data() ?? null;
   const loading = () => studioQuery.loading() || (isActive() && studioQuery.data() === undefined);
-
   const tabBadge = (id: SystemStudioTab) => {
-    const openIncidents = topology()?.summary.openIncidents ?? 0;
-    const releases = topology()?.releases.length ?? 0;
-    if (id === "signals" && openIncidents > 0) return { count: openIncidents, danger: true };
-    if (id === "releases" && releases > 0) return { count: releases, danger: false };
-    return null;
+    const [openIncidents, releases] = [
+      topology()?.summary.openIncidents ?? 0,
+      topology()?.releases.length ?? 0,
+    ];
+    return id === "signals" && openIncidents > 0
+      ? { count: openIncidents, danger: true }
+      : id === "releases" && releases > 0
+        ? { count: releases, danger: false }
+        : null;
   };
 
   const renderTabBar = () => (

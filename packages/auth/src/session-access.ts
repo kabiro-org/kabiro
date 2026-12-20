@@ -14,10 +14,7 @@ import {
 } from "./policy";
 import type { KabiroBetterAuth } from "./server";
 
-type SessionPolicyInput = {
-  readonly companySignIn?: boolean;
-  readonly provider?: unknown;
-};
+type SessionPolicyInput = { readonly companySignIn?: boolean; readonly provider?: unknown };
 
 export function activeSessionPolicyWhere(
   userId: string,
@@ -59,10 +56,10 @@ export async function hasActivePolicySession(
   return Boolean(row);
 }
 
-function authWriteFailure(cause: unknown): never {
+const authWriteFailure = (cause: unknown): never => {
   if (cause instanceof DrizzleQueryError && cause.cause) throw cause.cause;
   throw cause;
-}
+};
 
 export function createSessionAccessHelpers(deps: {
   database: AuthDatabase;
@@ -72,23 +69,21 @@ export function createSessionAccessHelpers(deps: {
   adminName: string | undefined;
   adminPassword: string | undefined;
 }) {
-  const { database, auth, policy, adminEmail, adminName, adminPassword } = deps;
-  const { db } = database;
-
-  async function readSession(request: Request) {
-    const resolved = await auth.api.getSession({ headers: request.headers });
-    if (!resolved || isSessionPolicyDisallowed(resolved.session, resolved.user.id, policy))
-      return null;
-    return {
-      ...resolved,
-      systemManager: Boolean(
-        (resolved.user as { administratorSince?: Date | null }).administratorSince,
-      ),
-    };
-  }
+  const { auth, policy, adminEmail, adminName, adminPassword } = deps;
+  const { db } = deps.database;
 
   return {
-    session: readSession,
+    async session(request: Request) {
+      const resolved = await auth.api.getSession({ headers: request.headers });
+      if (!resolved || isSessionPolicyDisallowed(resolved.session, resolved.user.id, policy))
+        return null;
+      return {
+        ...resolved,
+        systemManager: Boolean(
+          (resolved.user as { administratorSince?: Date | null }).administratorSince,
+        ),
+      };
+    },
     async bootstrap() {
       const email = (adminEmail ?? "admin@kabiro.local").toLowerCase();
       const name = adminName ?? "Local administrator";
@@ -100,6 +95,7 @@ export function createSessionAccessHelpers(deps: {
       if (existing && existing.user.id !== emergencyAdministratorID)
         throw new Error("The emergency administrator email belongs to another identity");
       if (!existing) {
+        const now = new Date();
         await context.adapter.create({
           model: "user",
           forceAllowId: true,
@@ -109,8 +105,8 @@ export function createSessionAccessHelpers(deps: {
             emailVerified: true,
             name,
             image: null,
-            createdAt: new Date(),
-            updatedAt: new Date(),
+            createdAt: now,
+            updatedAt: now,
           },
         });
         await context.internalAdapter.createAccount({
@@ -175,11 +171,7 @@ export function createSessionAccessHelpers(deps: {
       const refusal = checkPasswordChange(input);
       if (refusal) throw new PasswordChangeError("refused", passwordChangeMessage(refusal));
       const [session] = await db
-        .select({
-          loginMethod: authSession.loginMethod,
-          authenticatedAt: authSession.authenticatedAt,
-          expiresAt: authSession.expiresAt,
-        })
+        .select({ loginMethod: authSession.loginMethod, expiresAt: authSession.expiresAt })
         .from(authSession)
         .where(and(eq(authSession.id, sessionID), eq(authSession.userId, userID)));
       if (!session || new Date(session.expiresAt).getTime() <= Date.now())

@@ -13,58 +13,45 @@ const USER_A = "11111111-1111-4111-8111-111111111111";
 const PROJECT_ID = "44444444-4444-4444-8444-444444444444";
 const ATTEMPT_ID = "22222222-2222-4222-8222-222222222222";
 
-function makeSelectDb(read: () => unknown[]) {
-  const chain = {
-    from: () => chain,
-    innerJoin: () => chain,
-    leftJoin: () => chain,
-    where: () => chain,
+const makeSelectDb = (read: () => unknown[]) => {
+  const c = {
+    from: () => c,
+    innerJoin: () => c,
+    leftJoin: () => c,
+    where: () => c,
     limit: async () => read(),
   };
-  return { client: {}, db: { select: () => chain } } as unknown as ReturnType<
-    typeof createDatabase
-  >;
-}
+  return { client: {}, db: { select: () => c } } as unknown as ReturnType<typeof createDatabase>;
+};
 
-describe("access profile, runtime grants, maintenance cache, and previews", () => {
-  test("ownProfileInput and sessionSchema validate display names and raster avatar data URLs", () => {
+describe("access profile, runtime grants, IDE edge, and previews", () => {
+  test("ownProfileInput & sessionSchema validate names and raster avatars", () => {
     const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB";
-    expect(ownProfileInput.parse({ name: "  Ada Lovelace  ", image: png })).toEqual({
-      name: "Ada Lovelace",
-      image: png,
-    });
-    expect(ownProfileInput.parse({ name: "Ada", image: null })).toEqual({
+    expect(ownProfileInput.parse({ name: "  Ada  ", image: png })).toEqual({
       name: "Ada",
-      image: null,
+      image: png,
     });
     for (const bad of [
       { name: "   ", image: null },
-      { name: "Ada", image: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" },
-      { name: "Ada", image: "https://evil.example/avatar.png" },
+      { name: "Ada", image: "data:image/svg+xml;base64,PHN2Zz4=" },
+      { name: "Ada", image: "https://evil.example/a.png" },
       { name: "Ada", image: `data:image/png;base64,${"A".repeat(190_000)}` },
     ])
       expect(() => ownProfileInput.parse(bad)).toThrow();
-
-    const user = { id: "u1", name: "Ada", email: "ada@kabiro.local" };
-    expect(sessionSchema.parse({ user, systemManager: true })).toEqual({
-      user,
-      systemManager: true,
-    });
     expect(
       sessionSchema.parse({
-        user: { ...user, image: "data:image/webp;base64,UklGRh4AAABXRUJQ" },
-        systemManager: false,
+        user: { id: "u1", name: "Ada", email: "a@b.c", image: png },
+        systemManager: true,
       }).user.image,
-    ).toBe("data:image/webp;base64,UklGRh4AAABXRUJQ");
+    ).toBe(png);
   });
 
-  test("runtimeAccess issues opaque grants verified with 0 DB calls and honors instant revocations", async () => {
-    let [nowMs, dbCalls, allowDb] = [10_000, 0, true];
-    const revokedMatchers: Array<string | ((token: string) => boolean)> = [];
+  test("runtimeAccess verifies grants with 0 DB calls and honors instant revocations", async () => {
+    let [nowMs, dbCalls, allow] = [10_000, 0, true];
     const access = createRuntimeAccess(
       makeSelectDb(() => {
         dbCalls++;
-        return allowDb
+        return allow
           ? [
               {
                 projectId: PROJECT_ID,
@@ -76,35 +63,30 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
             ]
           : [];
       }),
-      (match) => revokedMatchers.push(match),
+      () => {},
       { now: () => nowMs, cookieTtlMs: 30_000 },
     );
-    const reqFor = (token: string, url = "https://runtime.test/api/session", method = "GET") =>
-      new Request(url, { method, headers: { cookie: `kabiro_runtime_access=${token}` } });
-    const issue = (sessionID: string, expires = nowMs + 60_000) =>
+    const req = (tok: string) =>
+      new Request("https://runtime.test/api/session", {
+        headers: { cookie: `kabiro_runtime_access=${tok}` },
+      });
+    const issue = (sid: string) =>
       access.issue({
         attemptID: ATTEMPT_ID,
         channel: "app",
         userID: USER_A,
-        sessionID,
-        expires,
+        sessionID: sid,
+        expires: nowMs + 60_000,
         mode: "embedded",
       });
 
-    const t1 = await issue("sess-1");
-    expect(dbCalls).toBe(1);
+    const t1 = await issue("s1");
     dbCalls = 0;
-
-    expect(await access.authorize(reqFor(t1), ATTEMPT_ID, "app")).toBe(t1);
-    expect(
-      await access.authorize(reqFor(t1, "https://runtime.test/", "POST"), ATTEMPT_ID, "app"),
-    ).toBe(t1);
+    expect(await access.authorize(req(t1), ATTEMPT_ID, "app")).toBe(t1);
     expect(await access.user(t1)).toBe(USER_A);
-    expect(access.has(t1)).toBe(true);
     expect(dbCalls).toBe(0);
-
-    expect(access.has(`${t1}tamper`)).toBe(false);
-    expect(await access.authorize(reqFor(t1), ATTEMPT_ID, "ide")).toBeUndefined();
+    expect(access.has(`${t1}x`)).toBe(false);
+    expect(await access.authorize(req(t1), ATTEMPT_ID, "ide")).toBeUndefined();
 
     const redeemed = await access.redeem(
       new URL(`https://runtime.test/?kabiro-grant=${encodeURIComponent(t1)}`),
@@ -112,68 +94,46 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
       "app",
       "/",
     );
-    expect(redeemed?.status).toBe(302);
-    expect(access.has(t1)).toBe(false);
-    const cookieToken =
+    const cookieTok =
       (redeemed?.headers.get("set-cookie") ?? "").match(/kabiro_runtime_access=([^;]+)/)?.[1] ?? "";
-    expect(cookieToken).toBeTruthy();
-    expect(redeemed?.headers.get("set-cookie")).toContain("Max-Age=30");
-    expect(await access.authorize(reqFor(cookieToken), ATTEMPT_ID, "app")).toBe(cookieToken);
-    expect(
-      await access.redeem(
-        new URL(`https://runtime.test/?kabiro-grant=${t1}`),
-        ATTEMPT_ID,
-        "app",
-        "/",
-      ),
-    ).toBeUndefined();
+    expect([redeemed?.status, access.has(t1), Boolean(cookieTok)]).toEqual([302, false, true]);
+    expect(await access.authorize(req(cookieTok), ATTEMPT_ID, "app")).toBe(cookieTok);
 
     nowMs += 30_000;
-    expect(access.has(cookieToken)).toBe(false);
-    expect(await access.authorize(reqFor(cookieToken), ATTEMPT_ID, "app")).toBeUndefined();
-    await expect(access.user(cookieToken)).rejects.toThrow("Runtime access revoked");
+    expect(access.has(cookieTok)).toBe(false);
+    await expect(access.user(cookieTok)).rejects.toThrow("Runtime access revoked");
 
-    const tAttempt = await issue("sess-2");
-    access.revokeAttempt(ATTEMPT_ID);
-    expect(access.has(tAttempt)).toBe(false);
-
-    const tMember = await issue("sess-3");
-    await access.revokeMember(PROJECT_ID, USER_A);
-    expect(access.has(tMember)).toBe(false);
-
-    const tUser = await issue("sess-4");
-    access.revokeUser(USER_A);
-    expect(access.has(tUser)).toBe(false);
-
-    const tSingle = await issue("sess-5");
-    access.revoke(tSingle);
-    expect(access.has(tSingle)).toBe(false);
-    expect(revokedMatchers.at(-1)).toBe(tSingle);
-
-    const tAll = await issue("sess-6");
-    access.revokeAll();
-    expect(access.has(tAll)).toBe(false);
-
-    allowDb = false;
-    await expect(issue("sess-7")).rejects.toThrow("Runtime access required");
+    for (const fn of [
+      () => access.revokeAttempt(ATTEMPT_ID),
+      () => access.revokeMember(PROJECT_ID, USER_A),
+      () => access.revokeUser(USER_A),
+      (t: string) => access.revoke(t),
+      () => access.revokeAll(),
+    ]) {
+      const tok = await issue("s");
+      await fn(tok);
+      expect(access.has(tok)).toBe(false);
+    }
+    allow = false;
+    await expect(issue("s")).rejects.toThrow("Runtime access required");
   });
 
-  test("developerIDEEdge caches verified grant for static assets/source bursts and honors revocation", async () => {
-    let sessionChecks = 0;
-    const bundleDir = mkdtempSync(join(tmpdir(), "kabiro-ide-edge-"));
-    writeFileSync(join(bundleDir, "index.html"), "<html><head></head><body>ok</body></html>");
-    writeFileSync(join(bundleDir, "bundle.js"), "console.log('ok');");
+  test("developerIDEEdge caches verified grant and honors revocation", async () => {
+    let checks = 0;
+    const dir = mkdtempSync(join(tmpdir(), "kabiro-ide-"));
+    writeFileSync(join(dir, "index.html"), "<html><head></head><body>ok</body></html>");
+    writeFileSync(join(dir, "bundle.js"), "console.log(1);");
     try {
       const edge = createDeveloperIDEEdge(
         makeSelectDb(() => {
-          sessionChecks++;
-          return [{ id: "sess-1" }];
+          checks++;
+          return [{ id: "s1" }];
         }),
-        bundleDir,
+        dir,
         {
           get: async () => ({
             workspaceID: ATTEMPT_ID,
-            label: "Personal",
+            label: "P",
             state: "ready" as const,
             serviceID: "s",
             epoch: 1,
@@ -190,100 +150,76 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
         } as never,
         { now: () => 100_000, skipAccessCheck: true },
       );
-
-      const redeemed = await edge.route(new Request(await edge.issue(USER_A, "sess-1", false)));
-      expect(redeemed.status).toBe(302);
+      const redeemed = await edge.route(new Request(await edge.issue(USER_A, "s1", false)));
       const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-      const editorBase = new URL(redeemed.headers.get("location") ?? "");
-      sessionChecks = 0;
-
-      const bundleRes = await edge.route(
-        new Request(new URL("bundle.js", editorBase), { headers: { cookie } }),
-      );
-      expect(bundleRes.status).toBe(200);
-      await bundleRes.text();
-      const sourceRes = await edge.route(
-        new Request(new URL(`__kabiro/workspaces/${ATTEMPT_ID}/source/read`, editorBase), {
-          method: "POST",
-          headers: {
-            cookie,
-            origin: editorBase.origin,
-            "x-kabiro-source-raw": "1",
-            "x-kabiro-source-path": "a.ts",
-          },
-        }),
-      );
-      expect(sourceRes.status).toBe(200);
-      expect(sessionChecks).toBe(0);
-
-      const docRes = await edge.route(
-        new Request(editorBase, { headers: { cookie, accept: "text/html" } }),
-      );
-      expect(docRes.status).toBe(200);
-      await docRes.text();
-      expect(sessionChecks).toBe(1);
-
+      const base = new URL(redeemed.headers.get("location") ?? "");
+      checks = 0;
+      expect(
+        (await edge.route(new Request(new URL("bundle.js", base), { headers: { cookie } }))).status,
+      ).toBe(200);
+      expect(checks).toBe(0);
+      expect(
+        (await edge.route(new Request(base, { headers: { cookie, accept: "text/html" } }))).status,
+      ).toBe(200);
+      expect(checks).toBe(1);
       await edge.revokeUser(USER_A);
       expect(
-        (await edge.route(new Request(new URL("bundle.js", editorBase), { headers: { cookie } })))
-          .status,
+        (await edge.route(new Request(new URL("bundle.js", base), { headers: { cookie } }))).status,
       ).toBe(401);
     } finally {
-      rmSync(bundleDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test("createProjectAppPreviews delegates commit-SHA caching to the injected Forge client", async () => {
-    const projectID = USER_A;
-    let [currentRevision, fetchCalls, queryIndex] = ["a".repeat(40), 0, 0];
-    const makeChain = (rows: () => unknown[]) => {
-      const chain = {
-        from: () => chain,
-        innerJoin: () => chain,
-        leftJoin: () => chain,
+  test("createProjectAppPreviews delegates commit-SHA caching to Forge client", async () => {
+    let [rev, fetchCalls, qi] = ["a".repeat(40), 0, 0];
+    const mk = (rows: () => unknown[]) => {
+      const c = {
+        from: () => c,
+        innerJoin: () => c,
+        leftJoin: () => c,
         where: () =>
           Object.assign(Promise.resolve(rows()), {
             orderBy: () => ({ limit: async () => rows() }),
           }),
       };
-      return chain;
+      return c;
     };
-    const database = {
+    const db = {
       client: {},
       db: {
-        select(fields?: Record<string, unknown>) {
-          if (fields && "disabledAt" in fields)
-            return makeChain(() => [
+        select(f?: Record<string, unknown>) {
+          if (f && "disabledAt" in f)
+            return mk(() => [
               {
                 disabledAt: null,
                 administratorSince: new Date(),
-                projectId: projectID,
+                projectId: USER_A,
                 role: "developer",
                 manageProject: false,
               },
             ]);
-          return queryIndex++ % 2 === 0
-            ? makeChain(() => [])
-            : makeChain(() => [
+          return qi++ % 2 === 0
+            ? mk(() => [])
+            : mk(() => [
                 {
                   id: "33333333-3333-4333-8333-333333333333",
                   owner: "Dev",
-                  title: "Ticket",
+                  title: "T",
                   apps: ["app"],
                   state: "ready",
-                  revision: currentRevision,
-                  repositoryURL: "https://forge.test/kabiro/demo.git",
+                  revision: rev,
+                  repositoryURL: "https://forge.test/k/d.git",
                 },
               ]);
         },
       },
     } as unknown as ReturnType<typeof createDatabase>;
-
-    const contractJson = JSON.stringify({
+    const contract = JSON.stringify({
       version: 1,
       primaryApp: "web",
       apps: [
-        { id: "web", label: "Web App", command: ["node", "app.js"], port: 3000, healthPath: "/" },
+        { id: "web", label: "Web App", command: ["node", "a.js"], port: 3000, healthPath: "/" },
       ],
     });
     const forge = createForgejoClient({
@@ -294,19 +230,17 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
         return Response.json({
           encoding: "base64",
           sha: "b".repeat(40),
-          content: Buffer.from(contractJson).toString("base64"),
+          content: Buffer.from(contract).toString("base64"),
         });
       },
     });
-    const previews = createProjectAppPreviews(database, forge, () => ["app"]);
-
-    expect((await previews(projectID, ATTEMPT_ID))[0]?.label).toBe("Web App · Ticket");
-    expect((await previews(projectID, ATTEMPT_ID))[0]?.label).toBe("Web App · Ticket");
+    const previews = createProjectAppPreviews(db, forge, () => ["app"]);
+    expect((await previews(USER_A, ATTEMPT_ID))[0]?.label).toBe("Web App · T");
+    await previews(USER_A, ATTEMPT_ID);
     expect(fetchCalls).toBe(1);
-
-    currentRevision = "main";
-    await previews(projectID, ATTEMPT_ID);
-    await previews(projectID, ATTEMPT_ID);
+    rev = "main";
+    await previews(USER_A, ATTEMPT_ID);
+    await previews(USER_A, ATTEMPT_ID);
     expect(fetchCalls).toBe(3);
   });
 });

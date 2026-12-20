@@ -2,85 +2,17 @@ package connector
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
-	"sync"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/browser"
-	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/gitops"
-	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/skills"
 )
-
-const parentReadConcurrency = 4
-
-type parentOperations struct {
-	queue, readQueue chan parentOperation
-	cancel           context.CancelFunc
-	wg               sync.WaitGroup
-}
-
-type parentOperation struct {
-	control *control.Connection
-	message protocol.Message
-}
-
-func isReadOnlyParentOperation(msg protocol.Message) bool {
-	if msg.Action != "workspace-git" || len(msg.Data) == 0 {
-		return false
-	}
-	var probe struct {
-		Action string `json:"action"`
-	}
-	return json.Unmarshal([]byte(msg.Data), &probe) == nil && (probe.Action == "status" || probe.Action == "diff" || probe.Action == "show")
-}
-
-func startParentOperations(ctx context.Context, handle func(context.Context, protocol.Message) protocol.Message) *parentOperations {
-	ctx, cancel := context.WithCancel(ctx)
-	ops := &parentOperations{
-		queue:     make(chan parentOperation, procutil.ParentOperationQueueLimit),
-		readQueue: make(chan parentOperation, procutil.ParentOperationQueueLimit),
-		cancel:    cancel,
-	}
-	runWorker := func(src <-chan parentOperation) {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case op := <-src:
-				if op.control.Write(handle(ctx, op.message)) != nil {
-					op.control.Close()
-				}
-			}
-		}
-	}
-	ops.wg.Go(func() { runWorker(ops.queue) })
-	for range parentReadConcurrency {
-		ops.wg.Go(func() { runWorker(ops.readQueue) })
-	}
-	return ops
-}
-
-func (o *parentOperations) submit(ctrl *control.Connection, msg protocol.Message) bool {
-	target := o.queue
-	if isReadOnlyParentOperation(msg) {
-		target = o.readQueue
-	}
-	select {
-	case target <- parentOperation{ctrl, msg}:
-		return true
-	default:
-		return false
-	}
-}
-
-func (o *parentOperations) stop() { o.cancel(); o.wg.Wait() }
 
 func handleParentOperation(ctx context.Context, a protocol.Assignment, msg protocol.Message) protocol.Message {
 	resp := protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action}

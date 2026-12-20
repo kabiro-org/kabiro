@@ -105,11 +105,11 @@ export default new ContainerModule((bind, _unbind, isBound, rebind) => {
     getRecentWorkspaces: async () => [],
   });
   setConst(FileSystemProvider, disabledLocalFileProvider);
-
   rebind(ApplicationShellOptions).toConstantValue({
     leftPanel: { initialSizeRatio: 0.24 },
     bottomPanel: { initialSizeRatio: 0.28 },
   });
+
   for (const [impl, iface] of [
     [KabiroLanguageGrammars, LanguageGrammarDefinitionContribution],
     [KabiroWorkspaceLabels, LabelProviderContribution],

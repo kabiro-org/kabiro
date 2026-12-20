@@ -19,16 +19,12 @@ import type { ChatTarget } from "./desktop-space-state";
 import { buildAgentNeedsStart, type createKabiroAgentState } from "./kabiro-agent-state";
 import type { DesktopCore } from "./kabiro-workspace-state";
 
-export const nextReviewTicketID = (
-  item: { target?: string; ticketId?: string | null } | undefined,
-): string | undefined => (item?.target === "review" && item.ticketId ? item.ticketId : undefined);
-
-export const interviewReplyLabel = (ticketID: string | undefined): string =>
+export const interviewReplyLabel = (ticketID: string | undefined) =>
   ticketID
     ? t("desktop.replyingToTicketQuestion", { ref: ticketReference(ticketID) })
     : t("desktop.replyingToQuestion");
 
-export function createAssistantPresentation(dependencies: {
+export function createAssistantPresentation(deps: {
   core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
 }) {
@@ -41,8 +37,8 @@ export function createAssistantPresentation(dependencies: {
     conversationSelection,
     conversationState,
     assistantPending,
-  } = dependencies.core;
-  const { agentState } = dependencies;
+  } = deps.core;
+  const { agentState } = deps;
   const conversation = conversationState.current;
   const assistantKey = conversationSelection.key;
 
@@ -73,16 +69,13 @@ export function createAssistantPresentation(dependencies: {
     }
     return answers;
   });
-  const pendingAnswerFor = (questionID: string) => {
-    const pending = store.pendingInterviewAnswer;
-    return pending?.key === assistantKey() && pending.questionID === questionID
-      ? pending
-      : undefined;
+  const pendingAnswerFor = (qid: string) => {
+    const p = store.pendingInterviewAnswer;
+    return p?.key === assistantKey() && p.questionID === qid ? p : undefined;
   };
   const currentInterviewQuestion = createMemo(() =>
     unansweredClarification(conversation()?.entries ?? []),
   );
-  const historicalCoding = () => false;
   const agentCanRun = () => {
     const change = threadChange();
     if (!change || (detail()?.ticket.id === assistantTicketID() && detail()?.ticket.trashedAt))
@@ -104,7 +97,8 @@ export function createAssistantPresentation(dependencies: {
     threadChange,
     latestRevision,
     conversationMode,
-    historicalCoding,
+    agentCanRun,
+    currentInterviewQuestion,
     canPromptBuild: () =>
       conversationMode() === "build" && agentCanRun() && !buildAgentNeedsStart(agentState.agent()),
     pendingInterview: () =>
@@ -147,7 +141,6 @@ export function createAssistantPresentation(dependencies: {
       const id = threadChange()?.id ?? selectedChange()?.id;
       return Boolean(id && agentState.observedAgentChangeID() === id);
     },
-    agentCanRun,
     visibleConversation: createMemo(() =>
       groupConversationActivities(
         conversationTimeline(
@@ -163,13 +156,6 @@ export function createAssistantPresentation(dependencies: {
       interviewAnswers().get(id)?.summary ?? pendingAnswerFor(id)?.text,
     selectedOptionIds: (id: string) =>
       interviewAnswers().get(id)?.selectedOptionIds ?? pendingAnswerFor(id)?.selectedOptionIds,
-    currentInterviewQuestion,
-    retainedCodingDraft: () =>
-      historicalCoding()
-        ? agentState.readMessageDraft(
-            agentState.agentCommandScope("change-prompt", threadChange()?.id),
-          )
-        : "",
     conversationPlaceholder: () =>
       t(
         assistantTicketID() ? "desktop.placeholderClarifyTicket" : "desktop.placeholderPlanProject",
@@ -177,82 +163,22 @@ export function createAssistantPresentation(dependencies: {
   };
 }
 
-export type WorkerBroadcastGate = "needs-reply" | "ready-for-review" | "blocked" | "delivered";
-
-export function resolveWorkerBroadcastState(
-  payload: { readonly ticketId: string; readonly gate: WorkerBroadcastGate },
-  ticketState: string | undefined,
-  needsYouItems: readonly {
-    readonly id: string;
-    readonly ticketId: string | null;
-    readonly target: string;
-  }[],
-) {
-  if (payload.gate === "delivered" || ticketState === "done")
-    return {
-      resolved: true,
-      showCta: false,
-      tone: "is-done",
-      dot: "is-ready",
-      tagKey: "common.published" as const,
-      ctaKey: undefined,
-    };
-  const ticketInbox = needsYouItems.filter((i) => i.ticketId === payload.ticketId);
-  if (payload.gate === "ready-for-review") {
-    const active = ticketInbox.some((i) => i.target === "review");
-    return {
-      resolved: !active,
-      showCta: active,
-      tone: active ? "is-ready" : "is-done",
-      dot: "is-ready",
-      tagKey: active
-        ? ("desktop.statusReadyForReview" as const)
-        : ("desktop.statusReviewed" as const),
-      ...(active ? { ctaKey: "common.ctaReview" as const } : {}),
-    };
-  }
-  const blocked = payload.gate === "blocked";
-  const active = ticketInbox.some((i) =>
-    blocked
-      ? i.id.startsWith("turn:") || i.target === "coding"
-      : i.id.startsWith("question:") || i.target === "coding",
-  );
-  return {
-    resolved: !active,
-    showCta: active,
-    tone: active ? "is-attention" : "is-done",
-    dot: active ? "is-amber" : "is-ready",
-    tagKey: blocked
-      ? active
-        ? ("common.actionNeeded" as const)
-        : ("common.resolved" as const)
-      : active
-        ? ("desktop.statusNeedsYourReply" as const)
-        : ("desktop.statusAnswered" as const),
-    ...(active
-      ? { ctaKey: blocked ? ("common.ctaCheckBuild" as const) : ("common.ctaReply" as const) }
-      : {}),
-  };
-}
-
 const VALID_TOOL_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
-
-export type PersonalThreadDisplayItem =
+type PersonalThreadItem =
   | { kind: "message"; id: string; message: PersonalCodingMessage; grouped: boolean }
   | { kind: "activity-group"; id: string; messages: AgentMessage[] };
 
 export function buildPersonalThreadItems(
   messages: readonly PersonalCodingMessage[],
-): PersonalThreadDisplayItem[] {
-  const items: PersonalThreadDisplayItem[] = [];
+): PersonalThreadItem[] {
+  const items: PersonalThreadItem[] = [];
   let pendingTools: AgentMessage[] = [];
   let lastRole: PersonalCodingMessage["role"] | undefined;
   const flush = () => {
-    const first = pendingTools[0];
-    if (!first) return;
+    if (!pendingTools[0]) return;
     items.push({
       kind: "activity-group",
-      id: `activity-group:${first.id}`,
+      id: `activity-group:${pendingTools[0].id}`,
       messages: pendingTools,
     });
     pendingTools = [];
@@ -302,27 +228,27 @@ export function buildPersonalThreadItems(
   return items;
 }
 
-function resolveCodingIdentity(
+function codingHeaderIdentity(
   companionVisible: boolean,
   sessionTitle?: string | null,
   rawBranch?: string | null,
 ) {
-  const spaceLabel = t("desktop.ide");
+  const space = t("desktop.ide");
   const raw = sessionTitle?.trim();
-  const title = raw && raw.toLowerCase() !== spaceLabel.toLowerCase() ? raw : undefined;
+  const title = raw && raw.toLowerCase() !== space.toLowerCase() ? raw : undefined;
   const branch = rawBranch?.trim() || undefined;
   if (title)
     return {
       icon: "ide" as const,
       title,
-      subtitle: companionVisible ? branch : branch ? `${spaceLabel} · ${branch}` : spaceLabel,
+      subtitle: companionVisible ? branch : branch ? `${space} · ${branch}` : space,
       subtitleMono: companionVisible ? Boolean(branch) : false,
     };
   return {
     icon: "ide" as const,
     title: companionVisible
       ? t("desktop.workspaceNewSession")
-      : t("desktop.spaceChatTitle", { space: spaceLabel }),
+      : t("desktop.spaceChatTitle", { space }),
     subtitle: companionVisible ? branch : (branch ?? t("desktop.liveWorkspace")),
     subtitleMono: Boolean(branch),
   };
@@ -345,12 +271,9 @@ export function resolveChatHeaderIdentity(input: {
   readonly subtitleMono?: boolean | undefined;
 } {
   if (input.target.kind === "orchestrator")
-    return {
-      icon: "agent",
-      title: input.projectName?.trim() || t("desktop.projectAssistant"),
-    };
+    return { icon: "agent", title: input.projectName?.trim() || t("desktop.projectAssistant") };
   if (input.target.kind === "coding")
-    return resolveCodingIdentity(input.companionVisible, input.sessionTitle, input.branch);
+    return codingHeaderIdentity(input.companionVisible, input.sessionTitle, input.branch);
   const roleTitle = t(
     input.ticketImplementationSelected ? "desktop.codingAgent" : "desktop.ticketChat",
   );

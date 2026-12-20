@@ -29,7 +29,7 @@ const unavailable = () =>
     "The secret store is unavailable. Ask a System Manager to check OpenBao.",
   );
 
-function createCachedFile<T>(filePath: string | undefined, parse: (raw: string) => T) {
+function cachedFile<T>(filePath: string | undefined, parse: (raw: string) => T) {
   let cached: { mtimeMs: number; size: number; value: T; checkedAt: number } | null = null;
   return {
     async read(): Promise<T> {
@@ -87,12 +87,14 @@ export function createTypedOpenBaoStore<T>(
   const mount = input.mount ?? "kabiro";
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(mount)) throw new Error("Invalid OpenBao KV mount");
 
-  const tokenFile = createCachedFile(input.tokenFile, (raw) => {
-    const value = raw.trim();
-    if (!value || /[\r\n]/.test(value)) throw unavailable();
-    return value;
+  const tokenFile = cachedFile(input.tokenFile, (raw) => {
+    const v = raw.trim();
+    if (!v || /[\r\n]/.test(v)) throw unavailable();
+    return v;
   });
-  const tlsFile = createCachedFile(input.caFile, (ca) => ({ ca }));
+  const tlsFile = cachedFile(input.caFile, (ca) => ({ ca }));
+  let reloginInFlight: Promise<string | null> | null = null;
+  let lastReloginAt = 0;
 
   async function fetchVault(
     path: string,
@@ -115,53 +117,43 @@ export function createTypedOpenBaoStore<T>(
     return input.fetch ? input.fetch(url, opts) : fetch(url, { ...opts, ...(tls ? { tls } : {}) });
   }
 
-  let reloginInFlight: Promise<string | null> | null = null;
-  let lastReloginAt = 0;
-
-  async function performAppRoleLogin(loginPath: string): Promise<string | null> {
-    if (!address || !input.tokenFile) return null;
-    const creds = JSON.parse(await readFile(loginPath, "utf8")) as {
-      role_id?: unknown;
-      secret_id?: unknown;
-    };
-    if (typeof creds.role_id !== "string" || typeof creds.secret_id !== "string") return null;
-    const res = await fetchVault("/v1/auth/approle/login", "POST", {
-      role_id: creds.role_id,
-      secret_id: creds.secret_id,
-    });
-    if (!res.ok) {
-      await res.body?.cancel();
-      return null;
-    }
-    const parsed = await readBoundedJSON(res, { maxBytes: 65_536 });
-    const raw =
-      parsed.ok && parsed.value && typeof parsed.value === "object"
-        ? (parsed.value as { auth?: { client_token?: unknown } }).auth?.client_token
-        : undefined;
-    if (typeof raw !== "string" || !raw.trim() || /[\r\n]/.test(raw)) return null;
-    const nextToken = raw.trim();
-    const tempPath = `${input.tokenFile}.${crypto.randomUUID()}.tmp`;
-    await writeFile(tempPath, `${nextToken}\n`, { mode: 0o600 });
-    try {
-      await rename(tempPath, input.tokenFile);
-    } catch (cause) {
-      await unlink(tempPath).catch(() => {});
-      throw cause;
-    }
-    tokenFile.seed(nextToken, await stat(input.tokenFile).catch(() => null));
-    return nextToken;
-  }
-
   function reloginWithAppRole(): Promise<string | null> {
     if (!address || !input.tokenFile || Date.now() - lastReloginAt < 30_000)
       return Promise.resolve(null);
     if (reloginInFlight) return reloginInFlight;
     const loginPath = input.loginFile ?? resolve(dirname(input.tokenFile), "kabiro-login.json");
-    reloginInFlight = performAppRoleLogin(loginPath)
-      .then((refreshed) => {
-        if (refreshed) lastReloginAt = Date.now();
-        return refreshed;
-      })
+    const tokenPath = input.tokenFile;
+    reloginInFlight = (async () => {
+      const creds = JSON.parse(await readFile(loginPath, "utf8")) as {
+        role_id?: unknown;
+        secret_id?: unknown;
+      };
+      if (typeof creds.role_id !== "string" || typeof creds.secret_id !== "string") return null;
+      const res = await fetchVault("/v1/auth/approle/login", "POST", {
+        role_id: creds.role_id,
+        secret_id: creds.secret_id,
+      });
+      if (!res.ok) {
+        await res.body?.cancel();
+        return null;
+      }
+      const parsed = await readBoundedJSON(res, { maxBytes: 65_536 });
+      const raw =
+        parsed.ok && parsed.value && typeof parsed.value === "object"
+          ? (parsed.value as { auth?: { client_token?: unknown } }).auth?.client_token
+          : undefined;
+      if (typeof raw !== "string" || !raw.trim() || /[\r\n]/.test(raw)) return null;
+      const nextToken = raw.trim();
+      const tmp = `${tokenPath}.${crypto.randomUUID()}.tmp`;
+      await writeFile(tmp, `${nextToken}\n`, { mode: 0o600 });
+      await rename(tmp, tokenPath).catch(async (cause) => {
+        await unlink(tmp).catch(() => {});
+        throw cause;
+      });
+      tokenFile.seed(nextToken, await stat(tokenPath).catch(() => null));
+      lastReloginAt = Date.now();
+      return nextToken;
+    })()
       .catch(() => null)
       .finally(() => {
         reloginInFlight = null;
@@ -175,10 +167,10 @@ export function createTypedOpenBaoStore<T>(
     body?: unknown,
     signal?: AbortSignal,
   ) {
-    const response = await fetchVault(path, method, body, await tokenFile.read(), signal);
-    if (!isAuthError(response.status)) return response;
+    const res = await fetchVault(path, method, body, await tokenFile.read(), signal);
+    if (!isAuthError(res.status)) return res;
     tokenFile.clear();
-    await response.body?.cancel();
+    await res.body?.cancel();
     const refreshed = await reloginWithAppRole();
     if (!refreshed) throw unavailable();
     return path === "/v1/auth/token/renew-self"
@@ -194,22 +186,22 @@ export function createTypedOpenBaoStore<T>(
   ) {
     if (!configured || !address) throw unavailable();
     try {
-      const response = await sendWithRelogin(path, method, body, signal);
-      if (!response) return undefined;
-      if ((method === "GET" || method === "DELETE") && response.status === 404) {
-        await response.body?.cancel();
+      const res = await sendWithRelogin(path, method, body, signal);
+      if (!res) return undefined;
+      if ((method === "GET" || method === "DELETE") && res.status === 404) {
+        await res.body?.cancel();
         return undefined;
       }
-      if (!response.ok) {
-        if (isAuthError(response.status)) tokenFile.clear();
-        await response.body?.cancel();
+      if (!res.ok) {
+        if (isAuthError(res.status)) tokenFile.clear();
+        await res.body?.cancel();
         throw unavailable();
       }
       if (method !== "GET") {
-        await response.body?.cancel();
+        await res.body?.cancel();
         return undefined;
       }
-      const parsed = await readBoundedJSON(response, { maxBytes: 2_097_152 });
+      const parsed = await readBoundedJSON(res, { maxBytes: 2_097_152 });
       if (!parsed.ok) throw unavailable();
       return parsed.value;
     } catch {

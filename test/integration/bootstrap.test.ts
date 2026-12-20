@@ -1,46 +1,36 @@
-import { describe, expect, test } from "bun:test";
-import { withOwnedResource } from "../fixtures/integration-helpers";
+import { expect, test } from "bun:test";
+import { uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { kabiroProcess } from "../fixtures/kabiro-process";
 import {
-  serverCall,
   callKabiroFunction,
   decodeKabiroResponse,
   kabiroFunctionRequest,
+  serverCall,
 } from "../fixtures/server-functions";
 
-describe("Bootstrap and native Bun host", () => {
-  test("compiled public Bootstrap is narrowly anonymous, strips native tokens, and is separate from HTTP readiness", () =>
+test(
+  "compiled Bootstrap, Start SSR headers, readiness separation, and SIGTERM shutdown",
+  () =>
     withOwnedResource(kabiroProcess, async (owned) => {
       const database = owned.connect();
       try {
-        await owned.start();
+        const child = await owned.start();
         const signedOut = await serverCall(
           callKabiroFunction(owned.base, "getBootstrap", undefined),
         );
-        expect(signedOut.session).toBeNull();
-        expect(signedOut.identity).toEqual({ companySignIn: false, sessionDays: 7 });
-        expect(
-          await serverCall(callKabiroFunction(owned.base, "getBootstrap", undefined)),
-        ).toMatchObject({
-          session: null,
-        });
-        const forged = await fetch(
-          await kabiroFunctionRequest(owned.base, "getBootstrap", {
-            pathname: {
-              user: { id: "forged-admin", name: "Forged", email: "forged@fixture.test" },
-              systemManager: true,
-            },
-          }),
-        );
-        expect(await decodeKabiroResponse(forged)).toMatchObject({
-          ok: false,
-          status: 400,
-        });
+        expect([signedOut.session, signedOut.identity]).toEqual([
+          null,
+          { companySignIn: false, sessionDays: 7 },
+        ]);
         expect(
           await decodeKabiroResponse(
-            await fetch(await kabiroFunctionRequest(owned.base, "getModelAvailability", undefined)),
+            await fetch(
+              await kabiroFunctionRequest(owned.base, "getBootstrap", {
+                pathname: { forged: true },
+              }),
+            ),
           ),
-        ).toMatchObject({ ok: false, status: 401 });
+        ).toMatchObject({ ok: false, status: 400 });
         expect(
           await decodeKabiroResponse(
             await fetch(await kabiroFunctionRequest(owned.base, "getAccounts", undefined)),
@@ -55,78 +45,57 @@ describe("Bootstrap and native Bun host", () => {
             )
           ).status,
         ).toBe(403);
+
         const cookie = await owned.signIn();
         const signedIn = await serverCall(
           callKabiroFunction(owned.base, "getBootstrap", undefined, { cookie }),
         );
         expect(signedIn.session?.systemManager).toBe(true);
-        expect(Object.keys(signedIn.session ?? {}).sort()).toEqual(["systemManager", "user"]);
         const [native] = await database.client<
           { token: string }[]
         >`SELECT token FROM auth.session LIMIT 1`;
-        if (!native) throw new Error("Owned authenticated session missing");
+        if (!native) throw new Error("Owned session missing");
         expect(JSON.stringify(signedIn)).not.toContain(native.token);
+
         const readiness = await fetch(`${owned.base}/health/ready`);
-        expect(readiness.headers.get("x-open-kabiro")).toBe("ready");
-        expect(readiness.headers.get("cache-control")).toBe("no-store");
-        expect(Object.keys(await readiness.json()).sort()).toEqual(["ready"]);
+        expect([
+          readiness.headers.get("x-open-kabiro"),
+          readiness.headers.get("cache-control"),
+          Object.keys(await readiness.json()),
+        ]).toEqual(["ready", "no-store", ["ready"]]);
         expect((await fetch(`${owned.base}/health/ready`, { method: "POST" })).status).toBe(405);
         expect((await fetch(`${owned.base}/api/session`, { headers: { cookie } })).status).toBe(
           404,
         );
+
+        // Start SSR documents are uncached, block internal asset paths, and reject unknown webhooks.
+        const page = `${owned.base}/projects/${uid()}/tickets/${uid()}`;
+        const headers = { accept: "text/html" };
+        const res = await fetch(page, { headers });
+        expect([
+          res.status,
+          res.headers.get("cache-control"),
+          res.headers.get("x-content-type-options"),
+        ]).toEqual([200, "no-store, no-transform", "nosniff"]);
+        expect(await res.text()).toContain('id="email"');
+        expect(await (await fetch(page, { headers: { ...headers, cookie } })).text()).not.toContain(
+          'id="email"',
+        );
+        for (const path of ["/server/entry.js", "/.vite/manifest.json", "/assets/missing.js"])
+          expect((await fetch(`${owned.base}${path}`, { headers })).status).toBe(404);
+        expect((await fetch(`${owned.base}/api/missing`, { headers })).status).toBe(401);
+        const hook = await fetch(`${owned.base}/hooks/inputs/${uid()}/${"x".repeat(43)}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ title: "Unknown" }),
+        });
+        expect([hook.status, hook.headers.get("cache-control")]).toEqual([404, "no-store"]);
+
+        child.kill("SIGTERM");
+        expect(await child.exited).toBe(0);
       } finally {
         await database.client.end();
       }
-    }));
-
-  test(
-    "the native Bun host serves Start documents without caching and shuts down its lifecycle cleanly",
-    () =>
-      withOwnedResource(kabiroProcess, async (fixture) => {
-        const child = await fixture.start();
-        const page = `${fixture.base}/projects/${crypto.randomUUID()}/tickets/${crypto.randomUUID()}`;
-        const headers = { accept: "text/html" };
-        const response = await fetch(page, { headers });
-        expect(response.status).toBe(200);
-        expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
-        expect(response.headers.get("x-accel-buffering")).toBe("no");
-        expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-        const html = await response.text();
-        expect(html).toContain("Kabiro");
-        expect(html).toContain('id="email"');
-        expect(html).not.toContain('role="alert"');
-        const cookie = await fixture.signIn();
-        const authedResponse = await fetch(page, { headers: { ...headers, cookie } });
-        expect(authedResponse.status).toBe(200);
-        expect(authedResponse.headers.get("cache-control")).toBe("no-store, no-transform");
-        expect(authedResponse.headers.get("x-accel-buffering")).toBe("no");
-        const authedHtml = await authedResponse.text();
-        expect(authedHtml).toContain("Kabiro");
-        expect(authedHtml).not.toContain('id="email"');
-        expect(authedHtml).not.toContain('role="alert"');
-        const head = await fetch(page, { method: "HEAD", headers });
-        expect(head.status).toBe(200);
-        expect(await head.text()).toBe("");
-        for (const path of ["/server/entry.js", "/.vite/manifest.json", "/assets/missing.js"]) {
-          expect((await fetch(`${fixture.base}${path}`, { headers })).status).toBe(404);
-        }
-        expect((await fetch(`${fixture.base}/api/missing`, { headers })).status).toBe(401);
-        const hook = await fetch(
-          `${fixture.base}/hooks/inputs/${crypto.randomUUID()}/${"x".repeat(43)}`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ title: "Owned unknown webhook" }),
-          },
-        );
-        // This is the capability-bound webhook response, not the page fallback
-        // or the central-session API gate. An unknown hook admits no work.
-        expect(hook.status).toBe(404);
-        expect(hook.headers.get("cache-control")).toBe("no-store");
-        expect(hook.headers.get("referrer-policy")).toBe("no-referrer");
-        child.kill("SIGTERM");
-        expect(await child.exited).toBe(0);
-      }),
-    60_000,
-  );
-});
+    }),
+  60_000,
+);

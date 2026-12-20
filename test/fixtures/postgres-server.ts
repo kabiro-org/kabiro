@@ -2,8 +2,6 @@ import postgres from "postgres";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
 import { runCommand } from "../../scripts/kubernetes/command";
 
-const image = imagePins.postgres;
-const label = "kabiro.test-postgres";
 type PostgresIdentity = { owner: string; url: string };
 
 async function docker(args: string[]) {
@@ -24,48 +22,20 @@ async function withAdmin<T>(url: string, fn: (admin: postgres.Sql) => Promise<T>
   }
 }
 
-function assertValidIdentity(identity: PostgresIdentity) {
-  if (
-    !/^[a-f0-9-]{36}$/.test(identity.owner) ||
-    !/^postgresql:\/\/kabiro:owned-test-password@127\.0\.0\.1:\d+\/kabiro$/.test(identity.url)
-  )
-    throw new Error("Invalid owned test PostgreSQL identity");
-}
-
 export async function ownedPostgresServer() {
   const owner = crypto.randomUUID();
   const name = `kabiro-test-postgres-${owner}`;
-  await docker([
-    "run",
-    "--detach",
-    "--rm",
-    "--name",
-    name,
-    "--label",
-    `${label}=${owner}`,
-    "--env",
-    "POSTGRES_USER=kabiro",
-    "--env",
-    "POSTGRES_PASSWORD=owned-test-password",
-    "--env",
-    "POSTGRES_DB=kabiro",
-    "--tmpfs",
-    "/var/lib/postgresql",
-    "--publish",
-    "127.0.0.1::5432",
-    image,
-    "postgres",
-    "-c",
-    "max_connections=300",
-  ]);
+  await docker(
+    `run --detach --rm --name ${name} --label kabiro.test-postgres=${owner} --env POSTGRES_USER=kabiro --env POSTGRES_PASSWORD=owned-test-password --env POSTGRES_DB=kabiro --tmpfs /var/lib/postgresql --publish 127.0.0.1::5432 ${imagePins.postgres} postgres -c max_connections=300`.split(
+      " ",
+    ),
+  );
   const port = (await docker(["port", name, "5432/tcp"])).split(":").at(-1);
   const identity = {
     owner,
     url: `postgresql://kabiro:owned-test-password@127.0.0.1:${port}/kabiro`,
   };
-  const dispose = async () => {
-    await docker(["rm", "--force", name]).catch(() => {});
-  };
+  const dispose = async () => void (await docker(["rm", "--force", name]).catch(() => {}));
   try {
     const migration = Bun.spawn([process.execPath, "--no-env-file", "packages/db/src/migrate.ts"], {
       env: { ...process.env, DATABASE_URL: identity.url },
@@ -85,8 +55,9 @@ export async function resolveTestPostgres(): Promise<{
   dispose: () => Promise<void>;
 }> {
   const inherited = process.env["KABIRO_TEST_POSTGRES"];
-  if (inherited) return { identity: JSON.parse(inherited), dispose: async () => {} };
-  return ownedPostgresServer();
+  return inherited
+    ? { identity: JSON.parse(inherited), dispose: async () => {} }
+    : ownedPostgresServer();
 }
 
 export async function ownedTestDatabase(
@@ -94,7 +65,11 @@ export async function ownedTestDatabase(
   id: string,
   template: "kabiro" | "template0" = "kabiro",
 ) {
-  assertValidIdentity(identity);
+  if (
+    !/^[a-f0-9-]{36}$/.test(identity.owner) ||
+    !/^postgresql:\/\/kabiro:owned-test-password@127\.0\.0\.1:\d+\/kabiro$/.test(identity.url)
+  )
+    throw new Error("Invalid owned test PostgreSQL identity");
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid test database identity");
   const name = `owned_${id.replaceAll("-", "")}`;
   await withAdmin(identity.url, async (admin) => {
@@ -108,8 +83,7 @@ export async function ownedTestDatabase(
   });
   return {
     url: identity.url.replace(/\/kabiro$/, `/${name}`),
-    async dispose() {
-      await withAdmin(identity.url, (admin) => admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`));
-    },
+    dispose: () =>
+      withAdmin(identity.url, (admin) => admin.unsafe(`DROP DATABASE ${name} WITH (FORCE)`)),
   };
 }

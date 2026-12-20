@@ -31,14 +31,14 @@ export function RepositoryMirrorSettings(props: {
     draft: EMPTY,
   });
 
-  const projectsQuery = createAsyncRead<RepositoryMirrorProject[], string | null>({
+  const projectsQ = createAsyncRead<RepositoryMirrorProject[], string | null>({
     scope: () => (props.active ? (props.projectID ?? null) : undefined),
     fetch: (_id, signal) => getRepositoryMirrorProjects({ ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.mirrorProjectsLoadError"),
     formatError: () => t("settingsOps.mirrorProjectsLoadError"),
   });
   const selectedID = createMemo(() => {
-    const list = projectsQuery.data();
+    const list = projectsQ.data();
     return list
       ? (list.find((i) => i.id === selectedOverride())?.id ??
           list.find((i) => i.id === props.projectID)?.id ??
@@ -50,7 +50,7 @@ export function RepositoryMirrorSettings(props: {
     fallbackError: t("settingsOps.mirrorOperationUnconfirmed"),
     scope: selectedID,
   });
-  const mirrorsQuery = createAsyncRead<RepositoryMirrorView>({
+  const mirrorsQ = createAsyncRead<RepositoryMirrorView>({
     scope: () => (props.active && selectedID() ? selectedID() : undefined),
     fetch: (id, signal) => getRepositoryMirrors({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.mirrorStatusUnavailable"),
@@ -73,9 +73,9 @@ export function RepositoryMirrorSettings(props: {
       return { id, draft: typeof patch === "function" ? patch(base) : { ...base, ...patch } };
     });
   };
-  const busy = () => action.busy() || mirrorsQuery.loading();
-  const error = () => action.error() || mirrorsQuery.error();
-  const loadError = () => (projectsQuery.data() === undefined ? (projectsQuery.error() ?? "") : "");
+  const busy = () => action.busy() || mirrorsQ.loading();
+  const error = () => action.error() || mirrorsQ.error();
+  const loadError = () => (projectsQ.data() === undefined ? (projectsQ.error() ?? "") : "");
 
   async function runCmd(
     run: () => Promise<RepositoryMirrorView>,
@@ -88,9 +88,9 @@ export function RepositoryMirrorSettings(props: {
     setConfirmRemote(opts.remote);
     await action.run(
       async () => {
-        const result = await run();
+        const res = await run();
         if (!action.disposed() && untrack(selectedID) === pid) {
-          mirrorsQuery.mutate(result);
+          mirrorsQ.mutate(res);
           setConfirmRemote(undefined);
           opts.onOk?.();
         }
@@ -116,13 +116,13 @@ export function RepositoryMirrorSettings(props: {
         <button
           type="button"
           class="quiet-button justify-self-start"
-          onClick={() => void projectsQuery.reload()}
+          onClick={() => void projectsQ.reload()}
         >
           {t("settingsOps.mirrorReloadProjectsBtn")}
         </button>
       </Show>
       <Show
-        when={projectsQuery.data()}
+        when={projectsQ.data()}
         fallback={
           <Show when={!loadError()}>
             <SettingsCardSkeleton rows={3} label={t("settingsOps.mirrorLoadingProjects")} />
@@ -148,7 +148,7 @@ export function RepositoryMirrorSettings(props: {
                     class="m-0 flex flex-wrap items-center justify-end gap-2 border-0 p-0"
                     aria-label={t("settingsOps.mirrorActionsAria")}
                   >
-                    <Show when={mirrorsQuery.data()?.mirrors.length && !draft().open}>
+                    <Show when={mirrorsQ.data()?.mirrors.length && !draft().open}>
                       <button
                         type="button"
                         class="quiet-button"
@@ -165,12 +165,12 @@ export function RepositoryMirrorSettings(props: {
                       onClick={() => {
                         action.reset();
                         setConfirmRemote(undefined);
-                        void mirrorsQuery.reload();
+                        void mirrorsQ.reload();
                       }}
                     >
                       {t("settingsOps.mcpRefreshStatus")}
                     </button>
-                    <Show when={mirrorsQuery.data()?.mirrors.length}>
+                    <Show when={mirrorsQ.data()?.mirrors.length}>
                       <button
                         type="button"
                         class={!draft().open ? "primary-button" : "quiet-button"}
@@ -196,7 +196,7 @@ export function RepositoryMirrorSettings(props: {
                     <p role="status">{action.notice()}</p>
                   </Show>
                   <Show
-                    when={mirrorsQuery.data()}
+                    when={mirrorsQ.data()}
                     fallback={
                       <p role="status">
                         {t(
@@ -215,97 +215,113 @@ export function RepositoryMirrorSettings(props: {
                         >
                           <div class="repository-mirror-list grid min-w-0 gap-3">
                             <For each={current().mirrors} keyed={(m) => m.remoteName}>
-                              {(m) => (
-                                <section
-                                  class="repository-mirror-target grid min-w-0 gap-3 border-t border-line-subtle pt-4 [&>button]:justify-self-start"
-                                  aria-label={t("settingsOps.mirrorTargetAria", {
-                                    url: m().targetURL,
-                                  })}
-                                >
-                                  <p class="font-medium">{m().targetURL}</p>
-                                  <p role="status">
-                                    {t(
-                                      !m().lastAttempt
-                                        ? "settingsOps.mirrorStatusNone"
-                                        : m().failed
-                                          ? "settingsOps.mirrorStatusFailed"
-                                          : "settingsOps.mirrorStatusSucceeded",
-                                    )}
-                                  </p>
-                                  <dl class="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2 [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere]">
-                                    <dt>{t("settingsOps.mirrorFactLastAttempt")}</dt>
-                                    <dd class="tabular-nums">
-                                      {m().lastAttempt
+                              {(m) => {
+                                const facts = () =>
+                                  [
+                                    [
+                                      t("settingsOps.mirrorFactLastAttempt"),
+                                      m().lastAttempt
                                         ? formatDateTime(m().lastAttempt ?? "")
-                                        : t("settingsOps.mirrorNoAttempt")}
-                                    </dd>
-                                    <dt>{t("settingsOps.mirrorFactAfterPushes")}</dt>
-                                    <dd>
-                                      {t(m().syncOnCommit ? "common.enabled" : "common.disabled")}
-                                    </dd>
-                                    <dt>{t("settingsOps.mirrorFactInterval")}</dt>
-                                    <dd>
-                                      {m().interval === "1h0m0s"
+                                        : t("settingsOps.mirrorNoAttempt"),
+                                      "tabular-nums",
+                                    ],
+                                    [
+                                      t("settingsOps.mirrorFactAfterPushes"),
+                                      t(m().syncOnCommit ? "common.enabled" : "common.disabled"),
+                                      "",
+                                    ],
+                                    [
+                                      t("settingsOps.mirrorFactInterval"),
+                                      m().interval === "1h0m0s"
                                         ? t("settingsOps.mirrorIntervalHourly")
-                                        : m().interval}
-                                    </dd>
-                                    <dt>{t("settingsOps.mirrorFactBranches")}</dt>
-                                    <dd>
-                                      {m().branchFilter ||
-                                        t("settingsOps.mirrorAllBranchesAndTags")}
-                                    </dd>
-                                  </dl>
-                                  <Show
-                                    when={confirmRemote() === m().remoteName}
-                                    fallback={
-                                      <button
-                                        type="button"
-                                        class="quiet-button justify-self-start"
-                                        disabled={busy()}
-                                        onClick={() => setConfirmRemote(m().remoteName)}
-                                      >
-                                        {t("settingsOps.mirrorRemoveBtn")}
-                                      </button>
-                                    }
+                                        : m().interval,
+                                      "",
+                                    ],
+                                    [
+                                      t("settingsOps.mirrorFactBranches"),
+                                      m().branchFilter || t("settingsOps.mirrorAllBranchesAndTags"),
+                                      "",
+                                    ],
+                                  ] as const;
+                                return (
+                                  <section
+                                    class="repository-mirror-target grid min-w-0 gap-3 border-t border-line-subtle pt-4 [&>button]:justify-self-start"
+                                    aria-label={t("settingsOps.mirrorTargetAria", {
+                                      url: m().targetURL,
+                                    })}
                                   >
-                                    <p>{t("settingsOps.mirrorRemoveWarning")}</p>
-                                    <div class="control-actions">
-                                      <button
-                                        type="button"
-                                        class="quiet-button"
-                                        disabled={busy()}
-                                        onClick={() => setConfirmRemote(undefined)}
-                                      >
-                                        {t("settingsOps.mirrorKeepBtn")}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        class="danger-button"
-                                        disabled={busy()}
-                                        onClick={() =>
-                                          void runCmd(
-                                            () =>
-                                              removeRepositoryMirror({
-                                                data: {
-                                                  id: selectedID(),
-                                                  input: {
-                                                    commandID: crypto.randomUUID(),
-                                                    remoteName: m().remoteName,
-                                                    targetURL: m().targetURL,
+                                    <p class="font-medium">{m().targetURL}</p>
+                                    <p role="status">
+                                      {t(
+                                        !m().lastAttempt
+                                          ? "settingsOps.mirrorStatusNone"
+                                          : m().failed
+                                            ? "settingsOps.mirrorStatusFailed"
+                                            : "settingsOps.mirrorStatusSucceeded",
+                                      )}
+                                    </p>
+                                    <dl class="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2 [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere]">
+                                      <For each={facts()}>
+                                        {([k, v, cls]) => (
+                                          <>
+                                            <dt>{k}</dt>
+                                            <dd class={cls || undefined}>{v}</dd>
+                                          </>
+                                        )}
+                                      </For>
+                                    </dl>
+                                    <Show
+                                      when={confirmRemote() === m().remoteName}
+                                      fallback={
+                                        <button
+                                          type="button"
+                                          class="quiet-button justify-self-start"
+                                          disabled={busy()}
+                                          onClick={() => setConfirmRemote(m().remoteName)}
+                                        >
+                                          {t("settingsOps.mirrorRemoveBtn")}
+                                        </button>
+                                      }
+                                    >
+                                      <p>{t("settingsOps.mirrorRemoveWarning")}</p>
+                                      <div class="control-actions">
+                                        <button
+                                          type="button"
+                                          class="quiet-button"
+                                          disabled={busy()}
+                                          onClick={() => setConfirmRemote(undefined)}
+                                        >
+                                          {t("settingsOps.mirrorKeepBtn")}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          class="danger-button"
+                                          disabled={busy()}
+                                          onClick={() =>
+                                            void runCmd(
+                                              () =>
+                                                removeRepositoryMirror({
+                                                  data: {
+                                                    id: selectedID(),
+                                                    input: {
+                                                      commandID: crypto.randomUUID(),
+                                                      remoteName: m().remoteName,
+                                                      targetURL: m().targetURL,
+                                                    },
                                                   },
-                                                },
-                                              }),
-                                            t("settingsOps.mirrorRemovedNotice"),
-                                            { remote: m().remoteName },
-                                          )
-                                        }
-                                      >
-                                        {t("common.confirmRemoval")}
-                                      </button>
-                                    </div>
-                                  </Show>
-                                </section>
-                              )}
+                                                }),
+                                              t("settingsOps.mirrorRemovedNotice"),
+                                              { remote: m().remoteName },
+                                            )
+                                          }
+                                        >
+                                          {t("common.confirmRemoval")}
+                                        </button>
+                                      </div>
+                                    </Show>
+                                  </section>
+                                );
+                              }}
                             </For>
                           </div>
                         </Show>

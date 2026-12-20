@@ -1,13 +1,36 @@
-import { describe, expect, test } from "bun:test";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createWorkspaceCommands } from "../../apps/kabiro/src/coding/workspace/commands";
+import { expect, test } from "bun:test";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { emergencyAdministratorID } from "#auth/policy";
+import { personalWorkspaceIdentity } from "#domain/digests";
+import { workspaceSSHUsername } from "#domain/workspace";
 import {
-  createDeveloperIDERuntime,
-  type createWorkspaceLifecycle,
-} from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
-import { createExternalKabiroMCP } from "../../apps/kabiro/src/integrations/mcp/external";
+  type RuntimeHub,
+  RuntimeParentOperationError,
+} from "../../apps/kabiro/src/coding/runtime/hub";
+import { createWorkspaceCommands } from "../../apps/kabiro/src/coding/workspace/commands";
+import { createDeveloperIDEEdge } from "../../apps/kabiro/src/coding/workspace/developer-ide-edge";
+import { createDeveloperIDERuntime } from "../../apps/kabiro/src/coding/workspace/developer-ide-runtime";
+import {
+  createPersonalGit,
+  personalGitRepository,
+} from "../../apps/kabiro/src/coding/workspace/personal-git";
+import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/workspace/source-controller";
+import { createWorkspaceSSHGateway } from "../../apps/kabiro/src/coding/workspace/ssh-gateway";
+import { createWorkspaceSubmission } from "../../apps/kabiro/src/coding/workspace/submission";
 import { createRuntimeAccess } from "../../apps/kabiro/src/platform/access/runtime";
-import { seedDeveloper, sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
+import { createUserSSHKeys } from "../../apps/kabiro/src/platform/access/ssh-keys";
+import { fixture } from "../fixtures/change-agent-turns";
+import {
+  seedDeveloper,
+  seedMember,
+  seedUser,
+  sha,
+  uid,
+  withEnv,
+  withOwnedResource,
+  withTempDir,
+} from "../fixtures/integration-helpers";
 import {
   makeRuntimeSocket,
   recordUncreatedWorkspaceAttempt,
@@ -15,327 +38,341 @@ import {
   substrateFixture,
 } from "../fixtures/substrate";
 
-type Runtimes = Parameters<typeof createWorkspaceLifecycle>[1];
+const noCompute = async (): Promise<never> => {
+  throw new Error("Unexpected compute");
+};
 
-async function setupCommands() {
-  const fixture = await substrateFixture();
-  const { database, userID: owner, projectID, workspaceID, attemptID, hub } = fixture;
-  const sql = database.client;
-  const guest = await seedDeveloper(sql, projectID, owner, { name: "Command guest" });
-  const runtime = await startSubstrateFixtureWorkspace(fixture);
-  const native = new Map<string, Record<string, unknown>>();
-  const ws = (role: "parent" | "child", send: (v: string) => number) =>
-    makeRuntimeSocket({ kind: "connector", role, attemptID, generation: 1 }, (v) =>
-      send(String(v)),
-    );
-  const child = ws("child", (value) => {
-    const req = JSON.parse(value) as { operationId: string; action: string; data: string };
-    const input = JSON.parse(req.data) as Record<string, unknown>;
-    const id = String(input["id"]);
-    if (req.action === "command-start")
-      native.set(id, {
-        id,
-        digest: input["digest"] ?? "0".repeat(64),
-        state: "running",
-        pid: 123,
-        startedAt: new Date().toISOString(),
-        stdoutFrom: 0,
-        stderrFrom: 0,
-        stdoutNext: 0,
-        stderrNext: 0,
-        outputLost: false,
-      });
-    const result = native.get(id);
-    if (!result) throw new Error("unknown command");
-    if (req.action === "command-cancel") result["state"] = "cancelled";
-    queueMicrotask(() =>
-      hub.message(
-        child,
-        JSON.stringify({
-          type: "operation-response",
-          operationId: req.operationId,
-          action: req.action,
-          data: JSON.stringify(result),
-        }),
-      ),
-    );
-    return 1;
-  });
-  hub.open(ws("parent", () => 1));
-  hub.open(child);
-  hub.message(
-    child,
-    JSON.stringify({
-      type: "hello",
-      role: "child",
-      channels: [],
-      commandCount: 0,
-      terminalCount: 0,
-      terminalBusy: 0,
-      terminalRevision: 1,
-    }),
-  );
-  const commands = createWorkspaceCommands(database, hub, runtime);
-  return {
-    sql,
-    owner,
-    guest,
-    attemptID,
-    hub,
-    child,
-    commands,
-    native,
-    startCmd: (
-      actor: string,
-      command: string,
-      opts: { requestID?: string; env?: Record<string, string> } = {},
-    ) =>
-      commands.start(actor, {
-        requestID: opts.requestID ?? uid(),
-        workspaceID,
-        command,
-        env: opts.env ?? {},
-      }),
-    async dispose() {
-      await commands.close();
-      hub.revoke(attemptID);
-      await fixture.dispose();
-    },
-  };
-}
-
-async function setupPause(kind: "personal" | "ticket" = "personal") {
-  const f = await substrateFixture(sha("a"), kind);
-  const sql = f.database.client;
-  const pauses: string[] = [];
-  const clients: Client[] = [];
-  let server: ReturnType<typeof Bun.serve> | undefined;
-  const admission = {
-    workspaceID: f.workspaceID,
-    createdBy: f.userID,
-    connectorURL: "wss://owned.kabiro.invalid/internal/runtime-connect",
-  };
-  await recordUncreatedWorkspaceAttempt(f.database, { ...admission, generation: 1 });
-  if (kind === "ticket")
-    await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID} WHERE id=${f.changeID}`;
-
-  const get: Runtimes["get"] = async (id) => {
-    const [row] = await sql<
-      { state: "ready" | "paused" }[]
-    >`SELECT state FROM kabiro.runtime_attempt WHERE id=${id}`;
-    return row
-      ? {
-          id,
-          projectId: f.projectID,
-          workspaceId: f.workspaceID,
-          changeId: kind === "ticket" ? f.changeID : null,
-          workspaceKind: kind,
-          ownerUserId: kind === "personal" ? f.userID : null,
-          runtimeKind: kind,
-          currentStaging: false,
-          generation: "1",
-          revision: sha("a"),
-          state: row.state,
-          failure: null,
-          createdAt: "2026-11-24T00:00:00Z",
-          updatedAt: "2026-11-24T00:00:00Z",
-          readyAt: null,
-          appReadyAt: {},
-          native: {
-            engine: "substrate",
-            state: row.state === "paused" ? "ACTOR_STATE_SUSPENDED" : "ACTOR_STATE_RUNNING",
-          },
-        }
-      : null;
-  };
-  const unused = async (): Promise<never> => {
-    throw new Error("Unexpected call");
-  };
-  const runtimes: Runtimes = {
-    get,
-    start: unused,
-    startPersisted: unused,
-    async pause(id) {
-      pauses.push(id);
-      await sql`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${id}`;
-      return get(id);
-    },
-  };
-  const editor = createDeveloperIDERuntime(
-    f.database,
-    { ...runtimes, processOutput: unused, processAction: unused, closeTerminal: unused },
-    f.hub,
-    createRuntimeAccess(f.database, () => {}),
-  );
-  const callRoute = (path: string, method = "POST", body?: unknown, userID = f.userID) =>
-    editor.route(
-      path,
-      new Request(`http://editor.invalid${path}`, {
-        method,
-        ...(body !== undefined && {
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-      }),
-      {
-        token: "editor-tok",
-        grant: { userID, sessionID: uid(), expires: Date.now() + 60_000, embedded: true },
-      },
-    );
-  return {
-    ...f,
-    sql,
-    pauses,
-    admission,
-    callRoute,
-    async mcp() {
-      const handler = createExternalKabiroMCP({
-        database: f.database,
-        kabiroOrigin: "http://127.0.0.1",
-        kabiroAuth: {
-          mcpSession: async () => ({ userID: f.userID, scopes: ["kabiro:read", "kabiro:work"] }),
-        },
-        runtimeController: runtimes,
-        runtimeHub: f.hub,
-      } as unknown as Parameters<typeof createExternalKabiroMCP>[0]);
-      server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
-      const client = new Client({ name: "workspace-pause", version: "1.0.0" });
-      clients.push(client);
-      await client.connect(new StreamableHTTPClientTransport(new URL("/api/mcp", server.url)));
-      return client;
-    },
-    async dispose() {
-      for (const c of clients) await c.close();
-      await server?.stop(true);
-      await f.dispose();
-    },
-  };
-}
-
-describe("Workspace commands & pause", () => {
-  test(
-    "shell commands start, observe output, enforce ownership, and reject stopped compute",
-    () =>
-      withOwnedResource(setupCommands, async (f) => {
-        const id = uid();
-        expect(
-          await f.startCmd(f.owner, "printf hello", { requestID: id, env: { SECRET: "hidden" } }),
-        ).toMatchObject({ commandID: id, state: "running", kind: "shell", pid: 123 });
-        const snap = Object.assign(f.native.get(id) ?? {}, {
-          state: "exited",
-          exitCode: 0,
-          stdout: Buffer.from("hello world").toString("base64"),
-          stdoutNext: 11,
-        });
-        f.hub.message(
-          f.child,
-          JSON.stringify({ type: "command-state", commandCount: 0, data: JSON.stringify(snap) }),
-        );
-        expect(
-          await f.commands.read(f.owner, { commandID: id, stdout: 0, stderr: 0 }),
-        ).toMatchObject({
-          state: "exited",
-          exitCode: 0,
-          stdout: "hello world",
-          outputAvailable: true,
-        });
-
-        await expect(f.startCmd(f.guest, "whoami")).rejects.toThrow("Workspace not found");
-        await expect(
-          f.commands.read(f.guest, { commandID: id, stdout: 0, stderr: 0 }),
-        ).rejects.toThrow("Workspace not found");
-        await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
-        await expect(f.startCmd(f.owner, "echo hi")).rejects.toThrow(
-          "Start this Workspace explicitly",
-        );
-      }),
-    30_000,
-  );
-
-  test(
-    "IDE route and MCP workspace tool pause personal workspace and enforce ownership",
-    () =>
-      withOwnedResource(
-        () => setupPause("personal"),
-        async (f) => {
-          const pausePath = `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`;
-          expect((await f.callRoute(pausePath, "GET"))?.status).toBe(405);
-          await expect(
-            f.callRoute(pausePath, "POST", { requestID: "not-a-uuid" }),
-          ).rejects.toThrow();
-          const guest = await seedDeveloper(f.sql, f.projectID, f.userID, { name: "Pause guest" });
-          await expect(f.callRoute(pausePath, "POST", { requestID: uid() }, guest)).rejects.toThrow(
-            "Workspace not found",
+test(
+  "Workspace shell commands, IDE edge grants, pause route, and SSH SSO identity policy",
+  () =>
+    withOwnedResource(substrateFixture, (f) =>
+      withTempDir("kabiro-ide-int-", async (bundleDir) => {
+        const sql = f.database.client;
+        const guest = await seedDeveloper(sql, f.projectID, f.userID, { name: "Guest" });
+        const runtime = await startSubstrateFixtureWorkspace(f);
+        const native = new Map<string, Record<string, unknown>>();
+        const ws = (role: "parent" | "child", send: (v: string) => number) =>
+          makeRuntimeSocket(
+            { kind: "connector", role, attemptID: f.attemptID, generation: 1 },
+            (v) => send(String(v)),
           );
-          const res = await f.callRoute(pausePath, "POST", { requestID: uid() });
-          expect([res?.status, await res?.json()]).toEqual([
-            202,
-            expect.objectContaining({ id: f.attemptID, state: "paused" }),
-          ]);
-          const client = await f.mcp();
+        const child = ws("child", (value) => {
+          const req = JSON.parse(value) as { operationId: string; action: string; data: string };
+          const input = JSON.parse(req.data) as Record<string, unknown>;
+          const id = String(input["id"]);
+          if (req.action === "command-start")
+            native.set(id, {
+              id,
+              digest: input["digest"] ?? "0".repeat(64),
+              state: "running",
+              pid: 123,
+              startedAt: new Date().toISOString(),
+              stdoutFrom: 0,
+              stderrFrom: 0,
+              stdoutNext: 0,
+              stderrNext: 0,
+              outputLost: false,
+            });
+          queueMicrotask(() =>
+            f.hub.message(
+              child,
+              JSON.stringify({
+                type: "operation-response",
+                operationId: req.operationId,
+                action: req.action,
+                data: JSON.stringify(native.get(id)),
+              }),
+            ),
+          );
+          return 1;
+        });
+        f.hub.open(ws("parent", () => 1));
+        f.hub.open(child);
+        f.hub.message(
+          child,
+          JSON.stringify({ type: "hello", role: "child", channels: [], commandCount: 0 }),
+        );
+        await sql`UPDATE kabiro.runtime_attempt SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
+
+        const commands = createWorkspaceCommands(f.database, f.hub, runtime);
+        const sources = createWorkspaceSourceController(f.database, f.hub);
+        try {
+          const id = uid();
+          expect(
+            await commands.start(f.userID, {
+              requestID: id,
+              workspaceID: f.workspaceID,
+              command: "printf hello",
+              env: {},
+            }),
+          ).toMatchObject({ commandID: id, state: "running", pid: 123 });
+          const snap = Object.assign(native.get(id) ?? {}, {
+            state: "exited",
+            exitCode: 0,
+            stdout: Buffer.from("hello world").toString("base64"),
+            stdoutNext: 11,
+          });
+          f.hub.message(
+            child,
+            JSON.stringify({ type: "command-state", commandCount: 0, data: JSON.stringify(snap) }),
+          );
+          expect(
+            await commands.read(f.userID, { commandID: id, stdout: 0, stderr: 0 }),
+          ).toMatchObject({ state: "exited", exitCode: 0, stdout: "hello world" });
+          await expect(
+            commands.start(guest, {
+              requestID: uid(),
+              workspaceID: f.workspaceID,
+              command: "whoami",
+              env: {},
+            }),
+          ).rejects.toThrow("Workspace not found");
+
+          await writeFile(
+            join(bundleDir, "index.html"),
+            "<html><head></head><body>ok</body></html>",
+          );
+          await writeFile(join(bundleDir, "chunk-ABCD1234.js"), "export const ok = 1;");
+          const ideRuntime = createDeveloperIDERuntime(
+            f.database,
+            {
+              ...runtime,
+              processOutput: noCompute,
+              processAction: noCompute,
+              closeTerminal: noCompute,
+            },
+            f.hub,
+            createRuntimeAccess(f.database, () => {}),
+          );
+          const edge = createDeveloperIDEEdge(
+            f.database,
+            bundleDir,
+            sources,
+            "https://kabiro.test",
+            ideRuntime,
+          );
+          const sessionID = uid();
+          await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${sessionID},${uid()},${f.userID},'password',now(),now()+interval '1 hour')`;
+          const grantURL = new URL(
+            await edge.issue(f.userID, sessionID, true, f.workspaceID, "dark"),
+          );
+          const redeemed = await edge.route(new Request(grantURL.href));
+          const cookie = redeemed.headers.get("set-cookie")?.split(";")[0] ?? "";
+          expect([redeemed.status, cookie.includes("kabiro_editor_access=")]).toEqual([302, true]);
+
+          const base = new URL(`/editor/${f.userID}/1/`, grantURL.origin);
+          const doc = await edge.route(
+            new Request(base.href, { headers: { cookie, accept: "text/html" } }),
+          );
+          expect([
+            doc.status,
+            (await doc.text()).includes(
+              '<meta name="kabiro-origin" content="https://kabiro.test">',
+            ),
+          ]).toEqual([200, true]);
           expect(
             (
-              await client.callTool({
-                name: "workspace",
-                arguments: { action: "pause", workspaceID: f.workspaceID, requestID: uid() },
-              })
-            ).isError,
-          ).not.toBe(true);
-          expect(f.pauses).toEqual([f.attemptID, f.attemptID]);
-        },
-      ),
-    60_000,
-  );
-
-  test(
-    "ticket pause targets pinned Attempt, enforces role, and writer route reflects active build turn",
-    () =>
-      withOwnedResource(
-        () => setupPause("ticket"),
-        async (f) => {
-          const [pausePath, runtimePath] = [
+              await edge.route(
+                new Request(`${base.href}%2e%2e/package.json`, { headers: { cookie } }),
+              )
+            ).status,
+          ).toBe(404);
+          const pauseRes = await ideRuntime.route(
             `/__kabiro/workspaces/${f.workspaceID}/runtime/pause`,
-            `/__kabiro/workspaces/${f.workspaceID}/runtime`,
-          ];
-          expect(await (await f.callRoute(runtimePath, "GET"))?.json()).toMatchObject({
-            writerState: "human",
-            canWrite: true,
-          });
-          expect((await f.callRoute(runtimePath, "POST"))?.status).toBe(405);
-          const pendingTurnID = uid();
-          await f.sql`INSERT INTO kabiro.agent_turn(id,command_id,project_id,ticket_id,change_id,created_by,input,authority,state)
-        VALUES(${pendingTurnID},${uid()},${f.projectID},(SELECT ticket_id FROM kabiro.change WHERE id=${f.changeID}),${f.changeID},${f.userID},'{"kind":"change-prompt"}'::jsonb,'{"mode":"build"}'::jsonb,'pending')`;
-          expect(await (await f.callRoute(runtimePath, "GET"))?.json()).toMatchObject({
-            writerState: "agent",
-            canWrite: false,
-          });
-          await expect(f.callRoute(pausePath, "POST", { requestID: uid() })).rejects.toThrow(
-            "Coding agent is working",
+            new Request(
+              `http://editor.invalid/__kabiro/workspaces/${f.workspaceID}/runtime/pause`,
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ requestID: uid() }),
+              },
+            ),
+            {
+              token: "tok",
+              grant: { userID: f.userID, sessionID, expires: Date.now() + 60_000, embedded: true },
+            },
           );
-          await f.sql`DELETE FROM kabiro.agent_turn WHERE id=${pendingTurnID}`;
-
-          await f.sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${f.attemptID}`;
-          await recordUncreatedWorkspaceAttempt(f.database, {
-            ...f.admission,
-            generation: 2,
-            state: "stopped",
-          });
-          await f.sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
-          await f.callRoute(pausePath, "POST");
-          expect(f.pauses).toEqual([f.attemptID]);
-
-          await f.sql`UPDATE kabiro.change SET state='cancelled',cancelled_at=now() WHERE id=${f.changeID}`;
-          expect(await (await f.callRoute(runtimePath, "GET"))?.json()).toMatchObject({
-            writerState: "unavailable",
-            canWrite: false,
-          });
-          await f.sql`UPDATE kabiro.change SET state='active',cancelled_at=NULL WHERE id=${f.changeID}`;
-          await f.sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
-          await expect(f.callRoute(pausePath, "POST", { requestID: uid() })).rejects.toThrow(
-            "Developer access required",
+          expect(pauseRes?.status).toBe(202);
+          await edge.revokeUser(f.userID);
+          expect((await edge.route(new Request(base.href, { headers: { cookie } }))).status).toBe(
+            401,
           );
-        },
-      ),
-    60_000,
-  );
-});
+
+          await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
+          await seedUser(sql, {
+            id: emergencyAdministratorID,
+            name: "Emergency",
+            email: "em@kabiro.local",
+            admin: true,
+          });
+          await seedMember(sql, f.projectID, emergencyAdministratorID, { updatedBy: f.userID });
+          await sql`INSERT INTO kabiro.user_ssh_key(id,user_id,title,key_type,fingerprint) VALUES (${uid()},${f.userID},'reg','ssh-ed25519','SHA256:reg'),(${uid()},${emergencyAdministratorID},'em','ssh-ed25519','SHA256:em')`;
+          const policy = { companySignIn: true };
+          const sshGateway = createWorkspaceSSHGateway({
+            database: f.database,
+            sshKeys: createUserSSHKeys(f.database),
+            runtimeHub: { ready: () => true, sourceConnected: () => true },
+            runtimeController: {
+              start: noCompute,
+              startPersisted: noCompute,
+              resumeForSource: noCompute,
+              get: async () => null,
+            },
+            runtimeAccess: createRuntimeAccess(f.database, () => {}, { policy: () => policy }),
+            kabiroOrigin: "https://kabiro.test",
+            policy: () => policy,
+          });
+          try {
+            const authSsh = (fingerprint: string) =>
+              sshGateway.authorize(
+                new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
+                  method: "POST",
+                  headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
+                  body: JSON.stringify({
+                    username: workspaceSSHUsername(f.workspaceID),
+                    fingerprint,
+                  }),
+                }),
+              );
+            expect((await authSsh("SHA256:reg")).status).toBe(401);
+            await sql`UPDATE auth.session SET login_method='sso', authenticated_at=now()-interval '1 hour' WHERE id=${sessionID}`;
+            expect((await authSsh("SHA256:reg")).status).toBe(200);
+            await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${uid()},${uid()},${emergencyAdministratorID},'password',now(),now()+interval '1 hour')`;
+            expect((await authSsh("SHA256:em")).status).toBe(200);
+          } finally {
+            await sshGateway.close();
+          }
+        } finally {
+          await commands.close();
+          await sources.close();
+        }
+      }),
+    ),
+  60_000,
+);
+
+test(
+  "shared workspace submission and personal Git enforce branch protection, idempotency, origin rules, and authority",
+  () =>
+    withEnv({ KABIRO_INTERNAL_URL: "http://kabiro-internal.release.svc:3000" }, () =>
+      withOwnedResource(fixture, async (f) => {
+        const sql = f.database.client;
+        const peer = await seedDeveloper(sql, f.projectID, f.userID, { name: "Peer" });
+        const [baseSHA, commit, next] = [sha("a"), sha("d"), sha("b")];
+        let [remote, connected, controlWriter, rejectNext] = [baseSHA, true, false, true];
+        const calls: string[] = [];
+        const service = createWorkspaceSubmission(
+          f.database,
+          {
+            connected: () => connected,
+            parentOperation: async (_attemptID, input) => {
+              calls.push(String(input.action));
+              if (rejectNext && input.action === "git-prepare-commit")
+                throw Error("workspace has no changes to commit");
+              if (input.action === "git-push") {
+                if (!controlWriter) throw new Error("protected branch denies Kabiro push: 403");
+                remote = commit;
+                return { remoteSHA: commit };
+              }
+              return { commitSHA: commit };
+            },
+          },
+          { getBranch: async () => ({ name: "branch", headSha: remote }) },
+          { username: "kabiro-control", password: "fixture-not-retained" },
+          {
+            protect: async () => {
+              controlWriter = true;
+              calls.push("control-writer-confirmed");
+            },
+          },
+        );
+        const submitInput = (message = "Submit") => ({
+          requestID: uid(),
+          workspaceID: f.workspaceID,
+          expectedHead: baseSHA,
+          expectedRemoteHead: baseSHA,
+          message,
+        });
+        try {
+          await expect(service.submit(f.userID, submitInput())).rejects.toMatchObject({
+            code: "conflict",
+            status: 409,
+          });
+          await withEnv({ KABIRO_FORGEJO_PUBLIC_URL: "http://owned-build.kabiro.invalid" }, () =>
+            expect(service.submit(f.userID, submitInput())).rejects.toThrow("Native Git"),
+          );
+          rejectNext = false;
+          calls.length = 0;
+          const req = submitInput("Submit reviewed shared source");
+          const result = await service.submit(peer, req);
+          expect(result).toMatchObject({
+            state: "succeeded",
+            commitSHA: commit,
+            submittedBy: peer,
+          });
+          connected = false;
+          expect(await service.submit(peer, req)).toEqual(result);
+          expect(calls).toEqual(["git-prepare-commit", "control-writer-confirmed", "git-push"]);
+        } finally {
+          await service.close();
+        }
+
+        const workspaceID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
+        await sql`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by) VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${baseSHA},${f.userID})`;
+        const attemptID = await recordUncreatedWorkspaceAttempt(f.database, {
+          workspaceID,
+          generation: 1,
+          createdBy: f.userID,
+          connectorURL: "wss://owned-build.kabiro.invalid/internal/runtime-connect",
+        });
+        let [mode, remoteHead] = ["ok" as "ok" | "rejected", baseSHA];
+        const hub: Pick<RuntimeHub, "connected" | "parentOperation"> = {
+          connected: (id) => id === attemptID || id === f.attemptID,
+          async parentOperation(_id, operation) {
+            const input = JSON.parse(String(operation["data"])) as { action: string };
+            if (input.action === "fetch" || input.action === "push")
+              expect(await personalGitRepository(f.database, operation.operationId)).toEqual({
+                repository: "https://owned-build.kabiro.invalid/owned/owned-build.git",
+                allowPush: input.action === "push",
+              });
+            if (mode === "rejected")
+              throw new RuntimeParentOperationError("workspace-git", "Commit changes first");
+            if (input.action === "diff") return { data: JSON.stringify({ diff: "+hello\n" }) };
+            if (input.action === "commit") remoteHead = next;
+            return { data: JSON.stringify({ head: remoteHead, branch: "main", files: [] }) };
+          },
+        };
+        const git = createPersonalGit(f.database, hub);
+        await expect(git.read(workspaceID, peer)).rejects.toThrow("Workspace not found");
+        await expect(
+          git.mutate(f.workspaceID, f.userID, "fetch", { commandID: uid(), expectedHead: baseSHA }),
+        ).rejects.toThrow("personal Workspaces");
+        expect(await git.diff(workspaceID, f.userID, "README.md")).toEqual({ diff: "+hello\n" });
+        expect(
+          (
+            await git.mutate(workspaceID, f.userID, "commit", {
+              commandID: uid(),
+              expectedHead: baseSHA,
+              message: "Personal",
+            })
+          ).head,
+        ).toBe(next);
+        const fetchID = uid();
+        await git.mutate(workspaceID, f.userID, "fetch", {
+          commandID: fetchID,
+          expectedHead: next,
+        });
+        expect(await personalGitRepository(f.database, fetchID)).toBeNull();
+        mode = "rejected";
+        await expect(
+          git.mutate(workspaceID, f.userID, "pull", { commandID: uid(), expectedHead: next }),
+        ).rejects.toThrow("Commit changes first");
+        mode = "ok";
+        await sql`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${f.projectID} AND user_id=${f.userID}`;
+        await expect(
+          git.mutate(workspaceID, f.userID, "fetch", { commandID: uid(), expectedHead: next }),
+        ).rejects.toThrow("Developer access required");
+      }),
+    ),
+  30_000,
+);

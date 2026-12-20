@@ -84,22 +84,18 @@ export const timedScenarios = (scenarios: readonly Scenario[]) =>
   scenarios
     .filter((i) => i.observationKind !== "source" && i.hasRecordingPosition !== false)
     .toSorted((a, b) => a.startedMs - b.startedMs);
-
 export const scenarioAt = (scenarios: readonly Scenario[], seconds: number) =>
   timedScenarios(scenarios).findLast((i) => i.startedMs <= seconds * 1000);
-
 export const adjacentScenario = (
   scenarios: readonly Scenario[],
   seconds: number,
   direction: -1 | 1,
 ) => {
-  const chapters = timedScenarios(scenarios);
-  const ms = seconds * 1000;
+  const [chapters, ms] = [timedScenarios(scenarios), seconds * 1000];
   return direction === 1
     ? chapters.find((i) => i.startedMs > ms + 50)
     : chapters.findLast((i) => i.startedMs < ms - 50);
 };
-
 export const shouldPreservePausedScenario = (selected: Scenario | undefined, seconds: number) =>
   Boolean(
     selected &&
@@ -113,23 +109,20 @@ export type ChapterOverlayBadge = {
   readonly total: number;
   readonly scenario: Scenario;
 };
-
 export function chapterBadgeAt(
   scenarios: readonly Scenario[],
   playheadSeconds: number,
 ): ChapterOverlayBadge | undefined {
-  const chapters = timedScenarios(scenarios);
-  const ms = playheadSeconds * 1000;
+  const [chapters, ms] = [timedScenarios(scenarios), playheadSeconds * 1000];
   for (let i = chapters.length - 1; i >= 0; i--) {
-    const chapter = chapters[i];
-    if (chapter && ms >= chapter.startedMs && ms <= chapter.startedMs + 1_800)
-      return { index: i + 1, total: chapters.length, scenario: chapter };
+    const c = chapters[i];
+    if (c && ms >= c.startedMs && ms <= c.startedMs + 1_800)
+      return { index: i + 1, total: chapters.length, scenario: c };
   }
   return undefined;
 }
 
 export type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
-
 export function resolveReviewStagePresentation(input: {
   recording: VisualReview["recording"] | undefined;
   scenarios: VisualReview["scenarios"];
@@ -148,7 +141,6 @@ export function resolveReviewStagePresentation(input: {
     ? "preview"
     : "collapsed";
 }
-
 export const defaultReviewStageTab = (
   presentation: ReviewStagePresentation,
   hasLivePreview: boolean,
@@ -246,13 +238,8 @@ export function buildCriteriaMatrix(
     }));
   const byNumber = new Map((reviewCriteria ?? []).map((e) => [e.criterion, e]));
   return acceptanceCriteria.map((text, idx) => {
-    const match = byNumber.get(idx + 1);
-    return {
-      index: idx + 1,
-      text,
-      status: match?.status ?? "unverified",
-      evidence: match?.evidence,
-    };
+    const m = byNumber.get(idx + 1);
+    return { index: idx + 1, text, status: m?.status ?? "unverified", evidence: m?.evidence };
   });
 }
 
@@ -485,7 +472,6 @@ export function parseUnifiedPatch(patch: string): DiffHunk[] {
 
 export const formatCodeCommentBody = (filename: string, text: string, line?: number) =>
   `\`${line ? `${filename}:L${line}` : filename}\`: ${text}`;
-
 export function codeLanguageForPath(filename: string): string | undefined {
   const base = filename.slice(filename.lastIndexOf("/") + 1);
   const dot = base.lastIndexOf(".");

@@ -19,11 +19,12 @@ export const requiredConfiguration = [
 export const configurationPath = (path: string) => setupFile.shape.path.safeParse(path).success;
 
 export class SetupConfigurationError extends Error {
-  readonly kind: "required" | "workflow" | "proposal";
-  constructor(kind: "required" | "workflow" | "proposal", message: string) {
+  constructor(
+    readonly kind: "required" | "workflow" | "proposal",
+    message: string,
+  ) {
     super(message);
     this.name = "SetupConfigurationError";
-    this.kind = kind;
   }
 }
 
@@ -176,38 +177,37 @@ export function scanRepositoryAdoption(rawPaths: readonly string[]): RepositoryA
   }
   const deliveryArtifacts = detectRepoDeliveryArtifacts(paths);
   const boundedEnv = envTemplates.slice(0, 10);
-  const recommendations = [
-    ...(missing.length
-      ? [
-          `Add missing Kabiro Factory files (${missing.join(", ")}) via Kabiro's Orchestrator and validate them with setup({ action: "validate" }).`,
-        ]
-      : []),
-    ...(deliveryArtifacts.some((a) => a.tool === "GitHub Actions") &&
-    missing.includes(".forgejo/workflows/kabiro-verification.yml")
-      ? [
-          "Translate existing CI test/lint checks into .forgejo/workflows/kabiro-verification.yml (runs-on: kabiro-verification).",
-        ]
-      : []),
-    ...(deliveryArtifacts.some(
-      (a) => a.kind === "iac" || a.kind === "hosting" || a.kind === "compose",
-    )
-      ? [
-          "Existing infrastructure/hosting config detected. Author production IaC and CI/CD delivery workflows through Kabiro's Orchestrator for GitOps handover from immutable Releases.",
-        ]
-      : []),
-    ...(boundedEnv.length
-      ? [
-          `Environment template detected (${boundedEnv.slice(0, 3).join(", ")}). Configure secrets in Kabiro Project Environments instead of committing credentials.`,
-        ]
-      : []),
-  ];
   return {
     ready: missing.length === 0,
     factoryFiles: { present, missing },
     runtimes: [...runtimes].sort(),
     deliveryArtifacts,
     envTemplates: boundedEnv,
-    recommendations,
+    recommendations: [
+      ...(missing.length
+        ? [
+            `Add missing Kabiro Factory files (${missing.join(", ")}) via Kabiro's Orchestrator and validate them with setup({ action: "validate" }).`,
+          ]
+        : []),
+      ...(deliveryArtifacts.some((a) => a.tool === "GitHub Actions") &&
+      missing.includes(".forgejo/workflows/kabiro-verification.yml")
+        ? [
+            "Translate existing CI test/lint checks into .forgejo/workflows/kabiro-verification.yml (runs-on: kabiro-verification).",
+          ]
+        : []),
+      ...(deliveryArtifacts.some(
+        (a) => a.kind === "iac" || a.kind === "hosting" || a.kind === "compose",
+      )
+        ? [
+            "Existing infrastructure/hosting config detected. Author production IaC and CI/CD delivery workflows through Kabiro's Orchestrator for GitOps handover from immutable Releases.",
+          ]
+        : []),
+      ...(boundedEnv.length
+        ? [
+            `Environment template detected (${boundedEnv.slice(0, 3).join(", ")}). Configure secrets in Kabiro Project Environments instead of committing credentials.`,
+          ]
+        : []),
+    ],
   };
 }
 

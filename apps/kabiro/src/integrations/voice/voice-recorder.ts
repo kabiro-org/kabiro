@@ -109,20 +109,22 @@ export function useVoiceDictation(opts: {
     setLocalInterim(text);
     opts.onInterim?.(text);
   };
-  const showError = (message: string) => {
-    setNotice(message);
+  const showError = (msg: string) => {
+    setNotice(msg);
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => setNotice(""), 5_000);
   };
+
   const setPhase = (next: "idle" | "recording" | "transcribing") => {
     const prevActive = phase() !== "idle";
     stopEsc?.();
     if (next === "recording" && typeof window !== "undefined") {
       const onKey = (e: KeyboardEvent) => {
-        if (e.key !== "Escape") return;
-        e.preventDefault();
-        e.stopPropagation();
-        cancel();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancel();
+        }
       };
       window.addEventListener("keydown", onKey, true);
       stopEsc = () => {
@@ -133,6 +135,7 @@ export function useVoiceDictation(opts: {
     setPhaseRaw(next);
     if (prevActive !== (next !== "idle")) opts.onStateChange?.(next !== "idle");
   };
+
   const stopAudio = () => {
     clearTimeout(maxTimer);
     maxTimer = undefined;
@@ -144,6 +147,7 @@ export function useVoiceDictation(opts: {
     for (const tr of stream?.getTracks() ?? []) tr.stop();
     stream = undefined;
   };
+
   const startMeter = (s: MediaStream) => {
     setLevels(DEFAULT_LEVELS);
     if (
@@ -162,18 +166,19 @@ export function useVoiceDictation(opts: {
       const tick = () => {
         if (phase() !== "recording") return;
         analyser.getByteFrequencyData(bins);
-        const bar = (idx: number) => Math.max(0.2, Math.min(1, (bins[idx] ?? 0) / 180));
+        const bar = (i: number) => Math.max(0.2, Math.min(1, (bins[i] ?? 0) / 180));
         setLevels([bar(2), bar(5), bar(9), bar(13)]);
         rafID = requestAnimationFrame(tick);
       };
       rafID = requestAnimationFrame(tick);
     } catch {}
   };
-  const resetToIdle = (errorMessage?: string) => {
+
+  const resetToIdle = (msg?: string) => {
     stopAudio();
     emitInterim("");
     setPhase("idle");
-    if (errorMessage && !cancelled) showError(errorMessage);
+    if (msg && !cancelled) showError(msg);
   };
 
   async function upload(blob: Blob) {
@@ -227,7 +232,7 @@ export function useVoiceDictation(opts: {
     rec.onresult = (ev) => {
       if (cancelled) return;
       let interim = "";
-      for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
         const r = ev.results[i];
         const piece = r?.[0]?.transcript ?? "";
         if (!piece) continue;
@@ -323,11 +328,10 @@ export function useVoiceDictation(opts: {
                 (c) => MediaRecorder.isTypeSupported(c),
               ) ?? "")
             : "audio/webm";
-        const recOptions: MediaRecorderOptions = {
+        const rec = new MediaRecorder(s, {
           audioBitsPerSecond: 24_000,
           ...(mimeType ? { mimeType } : {}),
-        };
-        const rec = new MediaRecorder(s, recOptions);
+        });
         recorder = rec;
         rec.ondataavailable = (e) => {
           if (e.data.size > 0) chunks.push(e.data);

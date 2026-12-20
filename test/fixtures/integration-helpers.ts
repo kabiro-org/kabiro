@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import type postgres from "postgres";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import type { TicketState } from "#domain/ticket";
-import type { createAttachmentStore } from "../../apps/kabiro/src/planning/attachments/store";
 import type {
   createReadInvalidationHub,
   ReadInvalidationEvent,
@@ -25,7 +24,7 @@ type MemberOpts = {
 type UserOpts = { id?: string; name?: string; email?: string; admin?: boolean; disabled?: boolean };
 type ServeOpts = { hostname?: string; idleTimeout?: number };
 
-export type SqlExecutor = postgres.Sql | postgres.TransactionSql | postgres.ReservedSql;
+type SqlExecutor = postgres.Sql | postgres.TransactionSql | postgres.ReservedSql;
 type TestHost = Awaited<ReturnType<typeof kabiroProcess>>;
 export type TestDb = ReturnType<TestHost["connect"]>;
 export type SeedTicketInput = {
@@ -57,8 +56,6 @@ export type SeedProjectGraphOptions = {
 
 const defaultUsage: OpenAIUsage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
 const textEncoder = new TextEncoder();
-const FIXTURE_CA_PEM =
-  "-----BEGIN CERTIFICATE-----\nowned-controller-fixture\n-----END CERTIFICATE-----\n";
 
 export const uid = (): string => crypto.randomUUID();
 export const sha = (ch: string) => ch.repeat(40);
@@ -66,7 +63,11 @@ export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex"
 
 export async function writeFixtureCa(dir: string, filename = "fixture-ca.pem") {
   const path = join(dir, filename);
-  await writeFile(path, FIXTURE_CA_PEM, { mode: 0o600 });
+  await writeFile(
+    path,
+    "-----BEGIN CERTIFICATE-----\nowned-controller-fixture\n-----END CERTIFICATE-----\n",
+    { mode: 0o600 },
+  );
   return path;
 }
 
@@ -97,8 +98,7 @@ export async function initGitRepo(repo: string, files: Record<string, string>): 
     await mkdir(dirname(join(repo, rel)), { recursive: true });
     await writeFile(join(repo, rel), content);
   }
-  await Bun.$`git -C ${repo} add .`.quiet();
-  await Bun.$`git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m initial`.quiet();
+  await Bun.$`git -C ${repo} add . && git -C ${repo} -c user.name=Owned -c user.email=owned@example.invalid commit -m initial`.quiet();
   return (await Bun.$`git -C ${repo} rev-parse HEAD`.text()).trim();
 }
 
@@ -117,24 +117,6 @@ export function spawnText(
     ...(opts.cwd && { cwd: opts.cwd }),
     ...(opts.stderr && { stderr: opts.stderr }),
   });
-}
-
-export async function dockerRun(
-  args: string[],
-  opts: { label?: string; suppressStderr?: boolean; mergeLogs?: boolean } = {},
-) {
-  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args], {
-    stderr: opts.suppressStderr ? "ignore" : "pipe",
-  });
-  if (exitCode !== 0) {
-    const prefix = opts.label ?? "Docker command";
-    throw new Error(
-      opts.suppressStderr
-        ? `${prefix} ${args[0]} failed. Sensitive output suppressed.`
-        : `${prefix} ${args[0]} failed: ${stderr.slice(-1000)}`,
-    );
-  }
-  return (opts.mergeLogs && args[0] === "logs" ? stdout + stderr : stdout).trim();
 }
 
 export async function approveTicketRequirement(
@@ -183,7 +165,6 @@ export async function subscribeInvalidationSse(
         }
       }
     } catch {
-      /* Stream aborted on cleanup. */
     } finally {
       onClose?.();
     }
@@ -199,8 +180,7 @@ export async function waitForInvalidation(
   predicate: (event: ReadInvalidationEvent) => boolean,
   timeoutMs = 3_000,
 ) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; ) {
     const found = events.find(predicate);
     if (found) return found;
     await Bun.sleep(20);
@@ -208,33 +188,17 @@ export async function waitForInvalidation(
   return undefined;
 }
 
-export async function seedChangePullRequest(
-  sql: SqlExecutor,
-  changeId: string,
-  _commitSha: string,
-  opts: { repositoryName?: string; title?: string; url?: string } = {},
-) {
-  await sql`UPDATE kabiro.change
-    SET pull_request_number = 1,
-        pull_request_url = ${opts.url ?? "https://forge.invalid/owned/review/pulls/1"}::text
-    WHERE id=${changeId}`;
-}
-
-async function withDisposable<R extends Disposable, T>(
-  resource: R,
+export const withOwnedResource = async <R extends Disposable, T>(
+  create: () => Promise<R> | R,
   fn: (resource: R) => Promise<T> | T,
-): Promise<T> {
+): Promise<T> => {
+  const resource = await create();
   try {
     return await fn(resource);
   } finally {
     await resource.dispose();
   }
-}
-
-export const withOwnedResource = async <R extends Disposable, T>(
-  create: () => Promise<R> | R,
-  fn: (resource: R) => Promise<T> | T,
-): Promise<T> => withDisposable(await create(), fn);
+};
 
 export const withMockHttpServer = <T>(
   handler: (request: Request) => Response | Promise<Response>,
@@ -242,7 +206,10 @@ export const withMockHttpServer = <T>(
   options?: ServeOpts,
 ): Promise<T> => {
   const server = serveLocal(handler, options);
-  return withDisposable({ url: server.url.origin, server, dispose: () => server.stop(true) }, fn);
+  return withOwnedResource(
+    () => ({ url: server.url.origin, server, dispose: () => server.stop(true) }),
+    fn,
+  );
 };
 
 const setEnv = (entries: Iterable<[string, string | undefined]>) => {
@@ -364,7 +331,7 @@ export async function signInCookie(
     throw new Error(`Sign-in for ${email} failed (${res.status}): ${await res.text()}`);
   return res.headers
     .getSetCookie()
-    .map((item) => item.split(";")[0])
+    .map((i) => i.split(";")[0])
     .join("; ");
 }
 
@@ -399,13 +366,15 @@ export function chatCompletionResponse(
   common: { id: string; created?: number; model: string },
   opts: { content?: string; toolCalls?: Array<Record<string, unknown>>; usage?: OpenAIUsage },
 ): Response {
-  const finish = opts.toolCalls ? "tool_calls" : "stop";
-  const usage = opts.usage ?? defaultUsage;
-  const created = common.created ?? 1;
+  const [finish, usage, created] = [
+    opts.toolCalls ? "tool_calls" : "stop",
+    opts.usage ?? defaultUsage,
+    common.created ?? 1,
+  ];
   const msg = opts.toolCalls
     ? { role: "assistant", content: null, tool_calls: opts.toolCalls }
     : { role: "assistant", content: opts.content ?? "" };
-  if (!stream) {
+  if (!stream)
     return Response.json({
       created,
       ...common,
@@ -413,7 +382,6 @@ export function chatCompletionResponse(
       choices: [{ index: 0, message: msg, finish_reason: finish }],
       usage,
     });
-  }
   const delta = opts.toolCalls
     ? {
         role: "assistant",
@@ -441,12 +409,11 @@ export function createMockOpenAIServer(
     const raw = await request.text();
     return onChatCompletion(JSON.parse(raw), request, raw);
   }, options);
-  const origin = server.url.origin;
   return {
     server,
     port: server.port,
-    origin,
-    baseURL: `${origin}/v1`,
+    origin: server.url.origin,
+    baseURL: `${server.url.origin}/v1`,
     dispose: () => server.stop(true),
   };
 }
@@ -455,12 +422,11 @@ export async function withTestDb<T>(
   run: (db: TestDb, host: TestHost) => Promise<T>,
   opts: { maxConnections?: number; endTimeout?: number; env?: Record<string, string> } = {},
 ): Promise<T> {
-  if (run.length <= 1 && !opts.env) {
+  if (run.length <= 1 && !opts.env)
     return withOwnedResource(
       () => openOwnedDatabase(opts.maxConnections ?? 10, opts.endTimeout),
       ({ database }) => (run as (db: TestDb) => Promise<T>)(database),
     );
-  }
   const { kabiroProcess } = await import("./kabiro-process");
   return withOwnedResource(
     () => (opts.env ? kabiroProcess(opts.env) : kabiroProcess()),
@@ -501,10 +467,6 @@ export async function admitTestTurn(
     ticketId?: string | null;
     intent?: "requirements-interview";
     skillRevisionIds?: string[];
-    resolveSkills?: (
-      tx: Parameters<Parameters<TestDb["db"]["transaction"]>[0]>[0],
-    ) => Promise<string[]>;
-    recordUserMessage?: boolean;
     claimAndDispatch?: boolean;
   },
 ) {
@@ -528,7 +490,7 @@ export async function admitTestTurn(
     ...(opts.intent && { intent: opts.intent }),
   };
   const turns = createAgentTurnStore(db);
-  const admitted = await db.db.transaction(async (tx) =>
+  const admitted = await db.db.transaction((tx) =>
     turns.admitIn(
       tx,
       command,
@@ -536,25 +498,21 @@ export async function admitTestTurn(
         mode: "plan",
         conversationVersion: conversation.version,
         modelId: opts.modelId,
-        ...(opts.resolveSkills
-          ? { skillRevisionIds: await opts.resolveSkills(tx) }
-          : opts.skillRevisionIds && { skillRevisionIds: opts.skillRevisionIds }),
+        ...(opts.skillRevisionIds && { skillRevisionIds: opts.skillRevisionIds }),
       },
-      opts.recordUserMessage === false
-        ? async () => {}
-        : async (sql, turn) => {
-            await appendConversationEntry(sql, conversation.id, {
-              kind: "user-message",
-              actor: "user",
-              mode: "plan",
-              body: command.text,
-              payload: { commandId: command.commandId, turnId: turn.id },
-              citations: [],
-              inReplyToEntryId: null,
-              requirementRevisionId: null,
-              createdBy: opts.userId,
-            });
-          },
+      async (sql, turn) => {
+        await appendConversationEntry(sql, conversation.id, {
+          kind: "user-message",
+          actor: "user",
+          mode: "plan",
+          body: command.text,
+          payload: { commandId: command.commandId, turnId: turn.id },
+          citations: [],
+          inReplyToEntryId: null,
+          requirementRevisionId: null,
+          createdBy: opts.userId,
+        });
+      },
     ),
   );
   const owner = opts.claimAndDispatch
@@ -573,44 +531,40 @@ export async function seedProjectGraph(sql: SqlExecutor, opts: SeedProjectGraphO
     opts.email ?? `fixture-${userId.slice(0, 8)}@kabiro.local`,
   ];
   const projectSlug = opts.projectSlug ?? `project-${suffix}`;
-  if (!opts.existingUserId) {
+  if (!opts.existingUserId)
     await seedUser(sql, {
       id: userId,
       email,
       ...(opts.userName !== undefined && { name: opts.userName }),
       ...(opts.admin && { admin: true }),
     });
-  }
   await sql`INSERT INTO kabiro.project(id, slug, name, repository_url, default_branch, actor_template_path, created_by, desktop_background_key)
     VALUES(${projectId}, ${projectSlug}, ${opts.projectName ?? `Fixture Project ${suffix}`}, ${opts.repositoryUrl ?? `https://example.invalid/${projectSlug}.git`},
       ${opts.defaultBranch ?? "main"}, ${opts.actorTemplatePath ?? ".kabiro/actor-template.json"}, ${userId}, ${opts.desktopBackgroundKey ?? "seaport-at-sunrise"})`;
-  if (opts.membership !== false) {
+  if (opts.membership !== false)
     await seedMember(sql, projectId, userId, {
       role: opts.membership?.role ?? "developer",
       manageProject: opts.membership?.manageProject ?? true,
       updatedBy: opts.membership?.updatedBy ?? userId,
     });
-  }
   let epicId: string | undefined;
   if (opts.epic) {
     const e = opts.epic === true ? {} : opts.epic;
     epicId = e.id ?? uid();
-    await sql`INSERT INTO kabiro.epic(id, project_id, title, description, created_by)
-      VALUES(${epicId}, ${projectId}, ${e.title ?? "Fixture Epic"}, ${e.description ?? ""}, ${userId})`;
+    await sql`INSERT INTO kabiro.epic(id, project_id, title, description, created_by) VALUES(${epicId}, ${projectId}, ${e.title ?? "Fixture Epic"}, ${e.description ?? ""}, ${userId})`;
   }
   const specs = [
     ...(opts.ticket ? [opts.ticket === true ? {} : opts.ticket] : []),
     ...(opts.tickets ?? []),
   ];
   const ticketIds: string[] = [];
-  for (const s of specs) {
+  for (const s of specs)
     ticketIds.push(
       await seedTicket(sql, projectId, userId, {
         ...s,
         epicId: s.epicId === undefined ? (epicId ?? null) : s.epicId,
       }),
     );
-  }
   return {
     userId,
     email,
@@ -647,16 +601,6 @@ export async function seedKnowledgePage(
   return id;
 }
 
-export const seedSetupReadinessTask = (
-  sql: SqlExecutor,
-  projectId: string,
-  _createdBy: string,
-  task: string,
-  state: string,
-  operationId?: string | null,
-) =>
-  sql`UPDATE kabiro.project SET setup_readiness = jsonb_set(setup_readiness, ${`{${task}}`}::text[], ${JSON.stringify({ state, ...(operationId ? { operationId } : {}) })}::text::jsonb) WHERE id=${projectId}`;
-
 export async function seedVerification(
   sql: SqlExecutor,
   changeId: string,
@@ -668,17 +612,14 @@ export async function seedVerification(
     pullRequestNumber?: number;
     actionRunId?: number;
     summary?: string | null;
-    runnerId?: number | null;
     runnerUuid?: string | null;
     runnerToken?: string | null;
     runnerJobHandle?: string | null;
-    diagnosis?: Record<string, unknown> | null;
   } = {},
 ): Promise<string> {
   const [id, state] = [opts.id ?? uid(), opts.state ?? "succeeded"];
-  const done = state === "succeeded" || state === "failed";
-  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,runner_id,runner_uuid,runner_token,runner_job_handle,diagnosis)
-    VALUES(${id},${changeId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${done ? sql`now()` : null},${opts.runnerId ?? null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null},${opts.diagnosis ? JSON.stringify(opts.diagnosis) : null}::text::jsonb)`;
+  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,runner_uuid,runner_token,runner_job_handle)
+    VALUES(${id},${changeId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${state === "succeeded" || state === "failed" ? sql`now()` : null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null})`;
   return id;
 }
 
@@ -729,15 +670,7 @@ export async function seedApprovalAndMerge(
     approvedAt: new Date().toISOString(),
     candidateReviewId: opts.candidateReviewID ?? null,
   });
-  await sql`UPDATE kabiro.change
-    SET delivery_approval = ${approval}::text::jsonb,
-      state = COALESCE(${opts.changeState ?? null}::text, state),
-      staging_promotion = COALESCE(${opts.stagingPromotion ?? null}::text::jsonb, staging_promotion),
-      pull_request_number = COALESCE(pull_request_number, 1),
-      merge_id = ${uid()}::uuid,
-      merge_state = ${opts.mergeState}::text,
-      merge_sha = CASE WHEN ${opts.mergeState}='succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END
-    WHERE id=${opts.changeID}`;
+  await sql`UPDATE kabiro.change SET delivery_approval = ${approval}::text::jsonb, state = COALESCE(${opts.changeState ?? null}::text, state), staging_promotion = COALESCE(${opts.stagingPromotion ?? null}::text::jsonb, staging_promotion), pull_request_number = COALESCE(pull_request_number, 1), merge_id = ${uid()}::uuid, merge_state = ${opts.mergeState}::text, merge_sha = CASE WHEN ${opts.mergeState}='succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END WHERE id=${opts.changeID}`;
   return approvalID;
 }
 
@@ -750,12 +683,19 @@ export async function createNativeServerCaller(
     "./server-functions"
   );
   const invoke = await makeCaller(options);
-  return async (name: string, data?: unknown, actor = defaultActor) => {
-    const hdr = actor !== undefined ? { "x-owned-actor": actor } : undefined;
-    return unwrap(
-      Promise.resolve(fixtureValue(await invoke<unknown>(name, data, hdr), resultLabel)),
+  return async (name: string, data?: unknown, actor = defaultActor) =>
+    unwrap(
+      Promise.resolve(
+        fixtureValue(
+          await invoke<unknown>(
+            name,
+            data,
+            actor !== undefined ? { "x-owned-actor": actor } : undefined,
+          ),
+          resultLabel,
+        ),
+      ),
     );
-  };
 }
 
 export function createMemorySecrets<T>(
@@ -774,48 +714,9 @@ export function createMemorySecrets<T>(
     },
     create: write,
     put: write,
-    delete: async (k: string) => {
-      stored.delete(k);
-    },
+    delete: async (k: string) => void stored.delete(k),
   };
 }
-
-export async function signInWithAdminPassword(
-  sql: SqlExecutor,
-  base: string,
-  userId: string,
-  email: string,
-  adminId = "01994a7d-0000-7000-8000-000000000001",
-): Promise<string> {
-  await sql`INSERT INTO auth.account(id, account_id, provider_id, user_id, password)
-    SELECT ${uid()}, ${userId}, 'credential', ${userId}, password FROM auth.account WHERE user_id = ${adminId} AND provider_id = 'credential'`;
-  return signInCookie(base, email, "owned-process-password-not-a-secret");
-}
-
-export const reservedAttachmentBytes = async (
-  sql: SqlExecutor,
-  projectID: string,
-): Promise<number> => {
-  const rows =
-    await sql`SELECT COALESCE(sum(byte_length),0)::float8 AS used FROM kabiro.attachment WHERE project_id=${projectID} AND state<>'deleted'`;
-  return Number(rows[0]?.["used"] ?? 0);
-};
-
-export const makeAttachmentInput = (
-  projectId: string,
-  name: string,
-  bytes: Uint8Array,
-  mediaType: "text/plain" | "image/jpeg" = "text/plain",
-  extra: { id?: string; draftId?: string } = {},
-) => ({
-  id: extra.id ?? uid(),
-  projectId,
-  name,
-  mediaType,
-  bytes: bytes.byteLength,
-  sha256: createHash("sha256").update(bytes).digest("hex"),
-  ...(extra.draftId && { draftId: extra.draftId }),
-});
 
 export const mockForge = (over: Record<string, unknown> = {}) =>
   ({
@@ -832,43 +733,6 @@ export const mockForge = (over: Record<string, unknown> = {}) =>
     deleteRunner: async () => {},
     ...over,
   }) as unknown as ReturnType<typeof import("#forge/forge").createForgejoClient>;
-
-export async function mockDelivery(
-  database: TestDb,
-  forge: Record<string, unknown>,
-  opts: {
-    runtime?: Partial<
-      Parameters<
-        typeof import("../../apps/kabiro/src/coding/delivery/controller").createDeliveryController
-      >[1]
-    >;
-    agent?: Parameters<
-      typeof import("../../apps/kabiro/src/coding/delivery/controller").createDeliveryController
-    >[2];
-    retireBranch?: (changeID: string) => Promise<void>;
-    integration?: Parameters<
-      typeof import("../../apps/kabiro/src/coding/delivery/controller").createDeliveryController
-    >[5];
-  } = {},
-) {
-  const { createDeliveryController } = await import(
-    "../../apps/kabiro/src/coding/delivery/controller"
-  );
-  return createDeliveryController(
-    database,
-    {
-      startVerification: async () => null,
-      startStagingReplacement: async () => null,
-      pause: async () => null,
-      stop: async () => null,
-      ...opts.runtime,
-    },
-    opts.agent ?? { prompt: async () => {} },
-    opts.retireBranch ?? (async () => {}),
-    { owner: "owned", client: mockForge(forge) },
-    opts.integration,
-  );
-}
 
 export async function createMockMcpToolHandler(
   name: string,
@@ -963,18 +827,4 @@ export async function seedMcpSource(
   const tool = normalizeMCPTools(full.tools)[0];
   if (opts.reviewFirst !== false && tool) await conns.library.review(id, userId, [tool.name]);
   return { id, revisionId, full, tool };
-}
-
-export async function uploadAttachment(
-  store: ReturnType<typeof createAttachmentStore>,
-  projectId: string,
-  userId: string,
-  name: string,
-  bytes: Uint8Array,
-  mediaType: "text/plain" | "image/jpeg" = "text/plain",
-) {
-  const input = makeAttachmentInput(projectId, name, bytes, mediaType);
-  await store.begin(userId, input);
-  await store.upload(userId, input.id, bytes);
-  return input;
 }

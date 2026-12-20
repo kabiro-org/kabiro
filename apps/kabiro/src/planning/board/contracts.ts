@@ -140,10 +140,6 @@ export interface PlanningProjectBoardSnapshot {
   }>;
 }
 
-export interface PlanningTrashSnapshot {
-  tickets: PlanningTicket[];
-}
-
 export interface PlanningKnowledgeOutlineSnapshot {
   pages: PlanningKnowledgePageOutline[];
 }

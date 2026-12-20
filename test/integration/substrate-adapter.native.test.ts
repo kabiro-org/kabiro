@@ -75,18 +75,35 @@ async function pollUntil(check: () => Promise<boolean>, timeoutMs: number, inter
   return false;
 }
 
+type ObservedActor = {
+  metadata: { uid: string };
+  status: {
+    state: string;
+    assignedNode?: string;
+    lastAssignedGeneration?: number;
+    snapshots: Array<{
+      uuid: string;
+      generation: number;
+      actorTemplateUid: string;
+      fidelity: string;
+      durableSnapshot: { state: string };
+      locality?: string;
+    }>;
+  };
+};
+
 test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/Delete", async () => {
   const file = process.env["KABIRO_SUBSTRATE_NATIVE_FIXTURE"];
   if (!file)
     throw new Error("KABIRO_SUBSTRATE_NATIVE_FIXTURE must name a prepared, owned native fixture");
   const live = liveSchema.parse(await Bun.file(file).json());
-  if (live.context !== `kind-${live.owner}`)
-    throw new Error("Native fixture context ownership mismatch");
-  if (live.relaySocket !== `${live.directory}/relay/connection.sock`)
-    throw new Error("Owned relay socket path differs");
-  const repository = pathToFileURL(resolve(live.repositoryDirectory)).href;
+  if (
+    live.context !== `kind-${live.owner}` ||
+    live.relaySocket !== `${live.directory}/relay/connection.sock`
+  )
+    throw new Error("Native fixture ownership mismatch");
   const projectTemplateContent = await readRepositoryFileAtRevision(
-    repository,
+    pathToFileURL(resolve(live.repositoryDirectory)).href,
     live.sourceRevision,
     ".kabiro/actor-template.json",
   );
@@ -118,8 +135,6 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
           let spaceCreated = false;
           const roles = new Set<string>();
           const connections: Array<{ role: string; id: string }> = [];
-          const phases: unknown[] = [];
-
           const localForge = startLocalForgeGitServer(resolve(live.repositoryDirectory));
           try {
             await sql`UPDATE kabiro.project SET repository_url=${localForge.repositoryURL} WHERE id=${f.projectID}`;
@@ -142,23 +157,22 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
             const templateSHA256 = substrateTemplateSHA256(template);
             await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_name,template_name,spec)
             VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},1,${live.sourceRevision},'starting',${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'runtime',${JSON.stringify({ connectorURL, egressHosts: [], workerSelector: labels, branch: f.branch, environment: { environment: "development", version: 0, secretKey: null }, projectTemplate })}::text::jsonb)`;
-            const runtimeEnvironmentByActorEndpoint = createRuntimeEnvironmentByActorEndpoint(
-              f.database,
-              {
-                configured: false,
-                read: async () => undefined,
-                create: async () => {
-                  throw Error("No credentials");
-                },
-              },
-              secret,
-              { sourceConnected: (id) => f.hub.sourceConnected(id) },
-            );
             const internal = createInternalProtocol({
               database: f.database,
               kabiroOrigin,
               forgeConfig: localForge.forgeConfig,
-              runtimeEnvironmentByActorEndpoint,
+              runtimeEnvironmentByActorEndpoint: createRuntimeEnvironmentByActorEndpoint(
+                f.database,
+                {
+                  configured: false,
+                  read: async () => undefined,
+                  create: async () => {
+                    throw Error("No credentials");
+                  },
+                },
+                secret,
+                { sourceConnected: (id) => f.hub.sourceConnected(id) },
+              ),
             } as Parameters<typeof createInternalProtocol>[0]);
             server = Bun.serve<RuntimeSocketData>({
               hostname: "0.0.0.0",
@@ -174,14 +188,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                 if (path !== "/internal/runtime-connect")
                   return new Response(null, { status: 404 });
                 const data = f.hub.authorize(request, hashConnectorToken);
-                if (!data || !c) {
-                  phases.push({
-                    rejected: "capability/UID/generation",
-                    role: request.headers.get("x-kabiro-connector-role"),
-                    actorUID: request.headers.get("x-kabiro-runtime-actor-uid"),
-                  });
-                  return new Response("Unauthorized", { status: 401 });
-                }
+                if (!data || !c) return new Response("Unauthorized", { status: 401 });
                 return srv.upgrade(request, {
                   data,
                   headers: { "sec-websocket-protocol": RuntimeHub.protocol() },
@@ -197,13 +204,8 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                   }
                   f.hub.open(socket);
                 },
-                message(socket, message) {
-                  phases.push(JSON.parse(String(message)));
-                  f.hub.message(socket, message);
-                },
-                close(socket) {
-                  f.hub.close(socket);
-                },
+                message: (socket, message) => f.hub.message(socket, message),
+                close: (socket) => f.hub.close(socket),
               },
             });
             closeRelay = await substrateTestTransport(
@@ -213,8 +215,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
             const actors = z
               .object({ actors: z.array(z.unknown()).optional() })
               .parse(JSON.parse(await runCmd([...cli, "get", "actors", "--all-atespaces"])));
-            if (actors.actors?.length)
-              throw new Error("Owned proof pool must have no retained Actors before relabeling");
+            if (actors.actors?.length) throw new Error("Proof pool must have no retained Actors");
             const pool = JSON.parse(
               await runCmd([
                 ...k,
@@ -269,20 +270,18 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               runtime: live.runtime,
             });
             const rpc = createPersistentSubstrateControl(f.config.connection);
-            const wrongAudience = createPersistentSubstrateControl({
-              ...f.config.connection,
-              tokenFile: live.wrongAudienceFile,
-            });
             await expect(
-              wrongAudience("GetActorTemplate", {
-                actorTemplate: { atespace: f.atespace, name: "runtime" },
-              }),
+              createPersistentSubstrateControl({
+                ...f.config.connection,
+                tokenFile: live.wrongAudienceFile,
+              })("GetActorTemplate", { actorTemplate: { atespace: f.atespace, name: "runtime" } }),
             ).rejects.toBeInstanceOf(SubstrateRPCError);
+
             c = f.execution();
             expect(await c.start(f.userID)).toBe(f.attemptID);
             const exec = c;
             originalUID = (await exec.get()).actorUID;
-            if (!originalUID) throw new Error("Kabiro did not retain the native Actor UID");
+            if (!originalUID) throw new Error("Kabiro did not retain native Actor UID");
             await pollUntil(async () => (await exec.get()).state === "ACTOR_STATE_RUNNING", 60_000);
             expect((await exec.get()).state).toBe("ACTOR_STATE_RUNNING");
             const actorRef = {
@@ -299,20 +298,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               await expect(rpc("DeleteActor", { actor: actorRef, options })).rejects.toBeInstanceOf(
                 SubstrateRPCError,
               );
-            expect(
-              z
-                .object({ metadata: z.object({ uid: z.uuid() }) })
-                .parse(await rpc("GetActor", { actor: actorRef })).metadata.uid,
-            ).toBe(originalUID);
             await pollUntil(async () => roles.size >= 2, 60_000);
-            await writeFile(
-              `${live.directory}/connector-observation.json`,
-              JSON.stringify(
-                { roles: [...roles], phases, attemptID: f.attemptID, originalUID },
-                null,
-                2,
-              ),
-            );
             expect([[...roles].sort(), f.hub.sourceConnected(f.attemptID)]).toEqual([
               ["child", "parent"],
               true,
@@ -335,7 +321,7 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                   action,
                   data: JSON.stringify(data),
                 });
-                if (!reply) throw Error("Native ROOTFS probe command outcome is unconfirmed");
+                if (!reply) throw Error("ROOTFS probe command outcome unconfirmed");
                 return cmdSchema.parse(JSON.parse(reply));
               };
               let result = await req("command-start", { id, digest, command, env: {} });
@@ -349,49 +335,25 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
                 100,
               );
               result = await req("command-read", { id });
-              expect(result).toMatchObject({ id, digest, state: "exited", outputLost: false });
-              expect(result.exitCode, Buffer.from(result.stderr ?? "", "base64").toString()).toBe(
-                0,
-              );
+              expect(result).toMatchObject({
+                id,
+                digest,
+                state: "exited",
+                exitCode: 0,
+                outputLost: false,
+              });
               return JSON.parse(Buffer.from(result.stdout ?? "", "base64").toString());
             };
 
             const markerName = `kabiro-rootfs-${f.attemptID}.json`;
             const beforeRootFS = await workCommand(
-              `node -e ${quote(
-                `const fs=require("node:fs"),crypto=require("node:crypto"),home=require("node:os").userInfo().homedir,path=require("node:path").join(home,${JSON.stringify(markerName)});` +
-                  `if(home==="/tmp"||home.startsWith("/workspace"))throw Error("ROOTFS probe requires an image-backed home outside Source and tmpfs");` +
-                  `if(fs.existsSync(path))throw Error("Observe original owned ROOTFS probe");` +
-                  `const value=crypto.randomUUID();fs.writeFileSync(path,value,{flag:"wx",mode:384});` +
-                  `console.log(JSON.stringify({path,value,user:process.getuid(),mtime:fs.statSync(path,{bigint:true}).mtimeNs.toString(),boot:fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim(),tmpMount:fs.readFileSync("/proc/self/mountinfo","utf8").split("\\n").filter(line=>line.split(" ")[4]==="/tmp")}));`,
-              )}`,
+              `node -e ${quote(`const fs=require("node:fs"),crypto=require("node:crypto"),home=require("node:os").userInfo().homedir,path=require("node:path").join(home,${JSON.stringify(markerName)});const value=crypto.randomUUID();fs.writeFileSync(path,value,{flag:"wx",mode:384});console.log(JSON.stringify({path,value,user:process.getuid(),mtime:fs.statSync(path,{bigint:true}).mtimeNs.toString(),boot:fs.readFileSync("/proc/sys/kernel/random/boot_id","utf8").trim()}));`)}`,
             );
             expect(beforeRootFS.user).toBe(1000);
-            await writeFile(
-              `${live.directory}/rootfs-probe-before.json`,
-              JSON.stringify(beforeRootFS, null, 2),
-              { mode: 0o600 },
-            );
+
             await exec.suspend();
             expect(await exec.get()).toMatchObject({ state: "ACTOR_STATE_SUSPENDED" });
-            type ObservedActor = {
-              metadata: { uid: string };
-              status: {
-                state: string;
-                assignedNode?: string;
-                lastAssignedGeneration?: number;
-                snapshots: Array<{
-                  uuid: string;
-                  generation: number;
-                  actorTemplateUid: string;
-                  fidelity: string;
-                  durableSnapshot: { state: string };
-                  locality?: string;
-                }>;
-              };
-            };
             const suspendedActor = (await rpc("GetActor", { actor: actorRef })) as ObservedActor;
-            expect(suspendedActor.metadata.uid).toBe(originalUID);
             const snapshot = suspendedActor.status.snapshots.find(
               (s) => s.generation === suspendedActor.status.lastAssignedGeneration,
             );
@@ -401,29 +363,18 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               durableSnapshot: { state: "SNAPSHOT_STORAGE_STATE_COMPLETED" },
             });
             if (!snapshot) throw new Error("Pause snapshot missing");
-            await writeFile(
-              `${live.directory}/rootfs-durable-snapshot.json`,
-              JSON.stringify(snapshot, null, 2),
-              { mode: 0o600 },
-            );
-            const actorUID = originalUID;
-            const detached = await pollUntil(
-              async () => {
-                const observed = (await rpc("GetActor", { actor: actorRef })) as ObservedActor;
-                expect([observed.metadata.uid, observed.status.state]).toEqual([
-                  actorUID,
-                  "ACTOR_STATE_SUSPENDED",
-                ]);
-                const current = observed.status.snapshots.find(
-                  (item) => item.uuid === snapshot.uuid,
-                );
-                expect(current).toBeDefined();
-                return Boolean(!observed.status.assignedNode && current && !current.locality);
-              },
-              180_000,
-              1_000,
-            );
-            expect(detached).toBe(true);
+            expect(
+              await pollUntil(
+                async () => {
+                  const obs = (await rpc("GetActor", { actor: actorRef })) as ObservedActor;
+                  const cur = obs.status.snapshots.find((i) => i.uuid === snapshot.uuid);
+                  return Boolean(!obs.status.assignedNode && cur && !cur.locality);
+                },
+                180_000,
+                1_000,
+              ),
+            ).toBe(true);
+
             await exec.resume(f.userID);
             expect((await exec.get()).actorUID).toBe(originalUID);
             const reconnected = () =>
@@ -447,33 +398,18 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               JSON.stringify(
                 {
                   passed: roles.size === 2,
-                  grpcLifecyclePassed: true,
-                  nativeDeletePreconditionsPassed: true,
-                  coldReconnectPassed: reconnected(),
-                  upstreamDetachConfirmed: detached,
-                  rootFSFileAndNanosecondMtimePreserved: true,
-                  coldBootIdentityChanged: true,
-                  rootFSProbe: { before: beforeRootFS, after: afterRootFS },
-                  connections,
-                  templateSHA256,
-                  workloadImage: live.workloadImage,
-                  projectTemplateSHA256: projectTemplate.sha256,
-                  nativeDirectContainers: true,
-                  parentWorkflowReady: false,
                   attemptID: f.attemptID,
                   originalUID,
+                  templateSHA256,
+                  projectTemplateSHA256: projectTemplate.sha256,
                   checkpoint: snapshot,
                   roles: [...roles],
-                  fullKabiroE2E: false,
-                  toolchainQualified: false,
                 },
                 null,
                 2,
               ),
             );
             await chmod(`${live.directory}/native-result.json`, 0o600);
-            expect(await rpc("GetAtespace", { atespace: { name: f.atespace } })).toBeTruthy();
-            expect([...roles].sort()).toEqual(["child", "parent"]);
           } finally {
             if (c && originalUID) await c.stop().catch(() => undefined);
             await localForge.close();

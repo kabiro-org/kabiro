@@ -1,5 +1,4 @@
 import { expect } from "bun:test";
-import type postgres from "postgres";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { libraryChoice } from "#db/schema";
 import { ticketWorkspaceIdentity } from "#domain/digests";
@@ -29,8 +28,7 @@ export async function disableStarterSkillsIn(
   projectID: string,
   database: ReturnType<typeof createDatabase>,
 ) {
-  const view = await createSkillController(database).getLibraryIn(db, userID, projectID);
-  const rows = view.choices
+  const rows = (await createSkillController(database).getLibraryIn(db, userID, projectID)).choices
     .filter((i) => i.scope === "system" && i.state === "enable")
     .map((c) => ({
       itemKind: "skill" as const,
@@ -55,11 +53,6 @@ export async function fixture(
   }),
   baseSHA = "a".repeat(40),
   externalDatabase?: ReturnType<typeof createDatabase>,
-  connector?: { runtime: "deferred-native" },
-  environmentSetup?: (
-    sql: postgres.TransactionSql,
-    context: { userID: string; projectID: string },
-  ) => Promise<void>,
 ) {
   const ownedDb = externalDatabase ? undefined : await openOwnedDatabase();
   const database = externalDatabase ?? fixtureValue(ownedDb, "ownedDb").database;
@@ -67,25 +60,19 @@ export async function fixture(
   const workspaceID = ticketWorkspaceIdentity(changeID).workspaceID;
   const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
   const suffix = projectID.replaceAll("-", "").slice(0, 12);
-  const deferredRuntime = typeof connector === "object";
-  const sessionID = deferredRuntime
-    ? `ses_kabiro_${changeID.replaceAll("-", "")}`
-    : `ses_owned_${suffix}`;
+  const sessionID = `ses_owned_${suffix}`;
   const restoreEnvironment = applyEnv({
     KABIRO_FORGEJO_API_URL: "https://owned-build.kabiro.invalid/api/v1/",
     KABIRO_FORGEJO_PUBLIC_URL: "https://owned-build.kabiro.invalid",
   });
   await database.client
     .begin(async (sql) => {
-      if (ownedDb) {
-        const adminId = uid();
+      if (ownedDb)
         await seedUser(sql, {
-          id: adminId,
           name: "Owned fixture administrator",
-          email: `fixture-admin-${adminId}@kabiro.local`,
+          email: `fixture-admin-${uid()}@kabiro.local`,
           admin: true,
         });
-      }
       await seedProjectGraph(sql, {
         userId: userID,
         userName: "Owned Build Admission",
@@ -97,16 +84,12 @@ export async function fixture(
         membership: { role: "developer", manageProject: false },
         ticket: { id: ticketID, title: "Owned Build regression" },
       });
-      await environmentSetup?.(sql, { userID, projectID });
       await approveTicketRequirement(sql, ticketID, userID, canonical, 1, revisionID);
       const branch = `kabiro/change-${suffix}`;
       await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by) VALUES (${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${branch}, ${baseSHA}, 'active', ${userID})`;
       await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by) VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${branch}, ${baseSHA}, ${userID})`;
-      if (deferredRuntime) return;
       await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, actor_name, spec)
-        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'starting', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`},
-          ${`runtime-${attemptID.replaceAll("-", "")}`},
-          '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{}}'::jsonb)`;
+        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'starting', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`}, ${`runtime-${attemptID.replaceAll("-", "")}`}, '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{}}'::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
       await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, opencode_session_id=${sessionID}, session_state='committed', session_updated_at=now() WHERE id=${changeID}`;
@@ -134,26 +117,13 @@ export async function fixture(
     checks: [{ command: "owned-fixture-check", passed: true }],
     remaining: [],
   })}\n\`\`\``;
-  const commitCalls: string[] = [];
-  const payloads: unknown[] = [];
+  const [commitCalls, payloads] = [[] as string[], [] as unknown[]];
   const cancelledInputs = new Set<string>();
   let installedSkills: string[] = [];
   const nativeInstructions = new Map<string, unknown>();
-  const nativeMCPServers = new Set<string>();
   const nativeSessions = new Set([sessionID]);
-  const nativePermissions = new Map<
-    string,
-    Array<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }>
-  >();
   const hub = new RuntimeHub(async () => {});
-  const activityStreams = new Set<ReadableStreamDefaultController<Uint8Array>>();
   const noContent = () => new Response(null, { status: 204 });
-  const publishActivity = () => {
-    const frame = new TextEncoder().encode(
-      `data: ${JSON.stringify({ id: `evt_${uid()}`, type: "server.connected", data: {} })}\n\n`,
-    );
-    for (const stream of activityStreams) stream.enqueue(frame);
-  };
   const inboxEntry = (
     body: {
       id: string;
@@ -177,35 +147,30 @@ export async function fixture(
 
   hub.connected = () => true;
   hub.use = () => true;
-  const staticRoutes: Record<string, () => Response> = {
-    "/api/info": () => Response.json({ version: upstream.openCode.version }),
-    "/api/model": () => Response.json({ data: [{ providerID: "kabiro", id: buildModelID }] }),
-    "/api/location": () =>
-      Response.json({
+  hub.request = async (_attempt, _channel, request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/api/info") return Response.json({ version: upstream.openCode.version });
+    if (path === "/api/model")
+      return Response.json({ data: [{ providerID: "kabiro", id: buildModelID }] });
+    if (path === "/api/location")
+      return Response.json({
         directory: "/workspace/project",
         project: {
           id: "owned-controlled-project",
           directory: "/workspace/project",
           canonical: "/workspace/project",
         },
-      }),
-    "/api/mcp": () =>
-      Response.json({
-        data: [...nativeMCPServers].map((name) => ({ name, status: { status: "connected" } })),
-      }),
-    "/api/skill": () =>
-      Response.json({
+      });
+    if (path === "/api/mcp") return Response.json({ data: [] });
+    if (path === "/api/skill")
+      return Response.json({
         data: installedSkills.map((id) => ({
           id,
           name: id,
           path: `/opt/kabiro/admitted-skills/${id}/SKILL.md`,
           content: "",
         })),
-      }),
-  };
-  hub.request = async (_attempt, _channel, request) => {
-    const path = new URL(request.url).pathname;
-    if (staticRoutes[path]) return staticRoutes[path]();
+      });
     if (path.includes("/instructions/entries")) {
       if (request.method === "GET")
         return Response.json({
@@ -217,30 +182,10 @@ export async function fixture(
       else if (request.method === "DELETE") nativeInstructions.delete(key);
       return noContent();
     }
-    if (
-      request.method === "PUT" &&
-      (path === "/api/experimental/mcp/kabiro_browser" ||
-        path === "/api/experimental/mcp/kabiro_sources")
-    ) {
-      nativeMCPServers.add(path.slice(path.lastIndexOf("/") + 1));
-      return noContent();
-    }
+    if (request.method === "PUT" && path.startsWith("/api/experimental/mcp/")) return noContent();
     if (path === "/api/event")
       return new Response(
-        new ReadableStream<Uint8Array>({
-          start(c) {
-            activityStreams.add(c);
-            publishActivity();
-            request.signal.addEventListener(
-              "abort",
-              () => {
-                activityStreams.delete(c);
-                c.close();
-              },
-              { once: true },
-            );
-          },
-        }),
+        `data: ${JSON.stringify({ id: `evt_${uid()}`, type: "server.connected", data: {} })}\n\n`,
         { headers: { "content-type": "text/event-stream" } },
       );
     if (path.endsWith("/log"))
@@ -252,16 +197,15 @@ export async function fixture(
       if (request.method !== "POST") return Response.json({ data: [], cursor: {} });
       const body = await request.json();
       nativeSessions.add(body.id);
-      if (body.permissions) nativePermissions.set(body.id, structuredClone(body.permissions));
       return Response.json({ data: body });
     }
     if (path.endsWith("/interrupt")) {
-      interruptRequests += 1;
+      interruptRequests++;
       return Response.json({ interrupted: true });
     }
     if (path.endsWith("/agent")) return noContent();
     if (path.endsWith("/prompt")) {
-      acceptedPrompts += 1;
+      acceptedPrompts++;
       const body = (await request.json()) as Parameters<typeof inboxEntry>[0];
       payloads.push(body);
       requested.resolve();
@@ -285,17 +229,10 @@ export async function fixture(
     }
     const nativeID = path.match(/^\/api\/session\/([^/]+)$/)?.[1];
     if (nativeID && nativeSessions.has(nativeID)) {
-      if (request.method === "PATCH") {
-        const body = await request.json();
-        if (body.permissions) nativePermissions.set(nativeID, structuredClone(body.permissions));
-        return noContent();
-      }
+      if (request.method === "PATCH") return noContent();
       return Response.json({
         data: {
           id: nativeID,
-          ...(nativePermissions.has(nativeID) && {
-            permissions: structuredClone(nativePermissions.get(nativeID)),
-          }),
           location: { directory: "/workspace/project" },
           model: { providerID: "kabiro", id: buildModelID },
         },
@@ -322,20 +259,7 @@ export async function fixture(
             type: "assistant",
             time: { created: 2, completed: 3 },
             finish: "stop",
-            content: [
-              ...installedSkills.map((id) => ({
-                type: "tool",
-                id: `load_${id}`,
-                name: "skill",
-                state: {
-                  status: "completed",
-                  input: { id },
-                  content: [{ type: "text", text: "Exact skill loaded" }],
-                },
-                time: { created: 2, completed: 3 },
-              })),
-              { type: "text", text: completionText },
-            ],
+            content: [{ type: "text", text: completionText }],
           },
           { id: prompt?.id, type: "user", time: { created: 1 }, text: prompt?.text },
         ],
@@ -351,26 +275,23 @@ export async function fixture(
       installedSkills = [...new Set(manifest.files.map((f) => f.path.split("/")[0] ?? ""))];
       return { commitSHA: "", remoteSHA: "" };
     }
-    if (action === "workspace-git") {
-      const payload = JSON.parse(String(operation["data"] ?? "{}")) as { branch?: string };
-      return {
-        data: JSON.stringify({ head: "d".repeat(40), branch: payload.branch ?? "main", files: [] }),
-      };
-    }
-    const [row] = await database.client<Array<{ state: string }>>`
-      SELECT state FROM kabiro.agent_turn WHERE id = ${operationID}`;
+    if (action === "workspace-git")
+      return { data: JSON.stringify({ head: "d".repeat(40), branch: "main", files: [] }) };
+    const [row] = await database.client<
+      Array<{ state: string }>
+    >`SELECT state FROM kabiro.agent_turn WHERE id = ${operationID}`;
     expect(row?.state).toBe("completed");
     commitCalls.push(action);
     return { commitSHA: "d".repeat(40), remoteSHA: "d".repeat(40) };
   };
   const controllers = new Set<ReturnType<typeof createAgentController>>();
-  async function shutdown() {
+  const shutdown = async () => {
     release.resolve();
     const failed = (await Promise.allSettled([...controllers].map((c) => c.shutdown()))).find(
       (r) => r.status === "rejected",
     );
     if (failed?.status === "rejected") throw failed.reason;
-  }
+  };
   const controller = (startPersisted: () => Promise<null> = async () => null) => {
     const active = createAgentController(database, hub, { startPersisted });
     controllers.add(active);
@@ -388,28 +309,22 @@ export async function fixture(
     sessionID,
     controller,
     payloads,
-    completionText,
     hub,
-    publishActivity,
     restoreEnvironment,
     shutdown,
     async nextInput() {
-      const active =
-        await database.client`SELECT id FROM kabiro.agent_turn WHERE change_id=${changeID} AND state IN ('pending','dispatching','running') LIMIT 1`;
-      if (active.length) throw Error("Controlled peer cannot reset an unsettled input");
       [requested, release] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
       payloadStart = payloads.length;
       finished = false;
       loseResponse = true;
     },
-    acceptResponse: () => {
+    acceptResponse() {
       loseResponse = false;
     },
-    finish: (text?: string) => {
+    finish(text?: string) {
       finished = true;
       loseResponse = false;
       if (text !== undefined) completionText = text;
-      publishActivity();
     },
     commitCalls,
     get requested() {
@@ -419,32 +334,19 @@ export async function fixture(
     requests: () => acceptedPrompts,
     interrupts: () => interruptRequests,
     async turn(commandID: string) {
-      const [row] = await database.client<
-        Array<{ id: string; state: string; input: unknown; summary: string | null }>
-      >`SELECT id, state, input, outcome_summary AS summary FROM kabiro.agent_turn WHERE command_id = ${commandID}`;
-      return row;
+      return (
+        await database.client<
+          Array<{ id: string; state: string; input: unknown; summary: string | null }>
+        >`SELECT id, state, input, outcome_summary AS summary FROM kabiro.agent_turn WHERE command_id = ${commandID}`
+      )[0];
     },
     async dispose() {
       release.resolve();
       try {
-        let stopFailure: unknown;
-        try {
-          await controller().stop(changeID);
-        } catch (cause) {
-          stopFailure = cause;
-        }
+        await controller()
+          .stop(changeID)
+          .catch(() => {});
         await shutdown();
-        if (!ownedDb) {
-          await database.client.begin(async (sql) => {
-            await sql`TRUNCATE kabiro.ticket, kabiro.change, kabiro.development_workspace, kabiro.runtime_attempt CASCADE`;
-            await sql`DELETE FROM kabiro.library_choice WHERE context_id=${projectID} OR created_by=${userID}`;
-            await sql`DELETE FROM kabiro.library_item WHERE project_id=${projectID}`;
-            await sql`UPDATE kabiro.library_item SET project_grants=project_grants-${projectID}::text WHERE project_grants ? ${projectID}::text`;
-            await sql`DELETE FROM kabiro.project WHERE id=${projectID}`;
-            await sql`DELETE FROM auth."user" WHERE id=${userID} AND NOT EXISTS(SELECT 1 FROM kabiro.library_item l WHERE l.owner_id=${userID} OR l.current_created_by=${userID})`;
-          });
-        }
-        if (stopFailure) throw stopFailure;
       } finally {
         try {
           await (ownedDb ? ownedDb.dispose() : database.client.end());

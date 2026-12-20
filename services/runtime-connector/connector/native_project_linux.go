@@ -21,7 +21,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/control"
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/trust"
 )
 
 func newControlHTTPClient(tlsConfig *tls.Config) *http.Client {
@@ -45,12 +44,9 @@ func readNativeActorUID() (string, error) {
 }
 
 func nativeProjectTrust() ([]byte, error) {
-	content, err := os.ReadFile(trust.ProjectTrustFile)
-	if err != nil {
+	content, err := os.ReadFile(procutil.ProjectTrustFile)
+	if err != nil || !procutil.ValidCertificates(content) {
 		return nil, errors.New("native Project public trust is unavailable")
-	}
-	if !trust.ValidCertificates(content) {
-		return nil, errors.New("native Project public trust is invalid")
 	}
 	return content, nil
 }
@@ -60,27 +56,24 @@ func waitForNativeProjectTrust(ctx context.Context, readTrust func() ([]byte, er
 		if bundle, err := readTrust(); err == nil {
 			return bundle, nil
 		}
-		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return nil, errors.New("native Project trust preparation is unconfirmed")
 			}
 			return nil, ctx.Err()
-		case <-timer.C:
+		case <-time.After(delay):
 		}
 	}
 }
 
 func applyNativeProjectEnvironment(previous map[string]struct{}, environment procutil.RuntimeEnvironment) (map[string]string, map[string]struct{}, error) {
 	values := map[string]string{
-		"SSL_CERT_FILE": trust.ProjectTrustFile, "GIT_SSL_CAINFO": trust.ProjectTrustFile, "NODE_EXTRA_CA_CERTS": trust.ProjectTrustFile,
+		"SSL_CERT_FILE": procutil.ProjectTrustFile, "GIT_SSL_CAINFO": procutil.ProjectTrustFile, "NODE_EXTRA_CA_CERTS": procutil.ProjectTrustFile,
 	}
 	nextKeys := make(map[string]struct{}, len(environment.Bundle.Variables))
 	for _, v := range environment.Bundle.Variables {
-		values[v.Name] = v.Value
-		nextKeys[v.Name] = struct{}{}
+		values[v.Name], nextKeys[v.Name] = v.Value, struct{}{}
 	}
 	if previous == nil {
 		for _, entry := range os.Environ() {

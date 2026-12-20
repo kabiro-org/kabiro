@@ -182,18 +182,17 @@ export async function assertInstallationAdmittingIn(db: AuthorityDb): Promise<vo
     throw new CommandError("unavailable", "Kabiro is in maintenance; new work was not admitted");
 }
 
-export async function assertUntrashedTicketIn(db: AuthorityDb, ticketId: string): Promise<void> {
+export const assertUntrashedTicketIn = async (db: AuthorityDb, ticketId: string): Promise<void> =>
   assertNotTrashed(
     (
       await db.select({ trashedAt: ticket.trashedAt }).from(ticket).where(eq(ticket.id, ticketId))
     )[0],
   );
-}
 
-export async function assertUntrashedChangeTicketIn(
+export const assertUntrashedChangeTicketIn = async (
   db: AuthorityDb,
   changeId: string,
-): Promise<void> {
+): Promise<void> =>
   assertNotTrashed(
     (
       await db
@@ -203,13 +202,8 @@ export async function assertUntrashedChangeTicketIn(
         .where(eq(change.id, changeId))
     )[0],
   );
-}
 
-export async function libraryCapabilitiesIn(
-  db: DbExecutor,
-  userId: string,
-  projectId?: string,
-): Promise<{ canManageSystem: boolean; canManageProject: boolean }> {
+export async function libraryCapabilitiesIn(db: DbExecutor, userId: string, projectId?: string) {
   const { systemManager } = await requireActiveAccountIn(db, userId);
   return {
     canManageSystem: systemManager,

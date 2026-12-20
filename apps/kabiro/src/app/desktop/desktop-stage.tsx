@@ -7,7 +7,6 @@ import type { WorkspaceView } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
-import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
 import type { StudioWindowChrome } from "../ui/workspace-chrome";
 import { hasDockDragType } from "./chat-primitives";
 import { DesktopRuntimePanes } from "./desktop-runtime-panes";
@@ -19,7 +18,6 @@ import {
   resolvePaneLayout,
   type SplitPaneSlot,
   StudioWindowChromeContext,
-  useDesktopAssistant,
   useDesktopShell,
   useStudioWindowChrome,
 } from "./desktop-space-state";
@@ -56,14 +54,6 @@ function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "l
   return event.clientX < mid ? "left" : "right";
 }
 
-function hasRouterContext(): boolean {
-  try {
-    return Boolean(useRouter({ warn: false }));
-  } catch {
-    return false;
-  }
-}
-
 function DocumentWindowPanels() {
   const {
     bootstrap,
@@ -75,7 +65,7 @@ function DocumentWindowPanels() {
     workspaces,
     windowState,
     pending,
-    controllers: { workspaceActions },
+    workspaceActions,
     commands: { projectCommands, ticketCommands, conversationCommands },
   } = useDesktopShell();
   const windowChrome = useStudioWindowChrome();
@@ -135,12 +125,11 @@ function DocumentWindowPanels() {
                     projectID,
                     tabID,
                   );
-                  if (ok && mode === "refine") {
+                  if (ok && mode === "refine")
                     void conversationCommands.beginRequirementsInterview(
                       permissions.canDevelopProject() ? "full-planning" : "requirements-interview",
                       draft.id,
                     );
-                  }
                   return ok;
                 }}
                 onChange={(draft) => {
@@ -171,7 +160,7 @@ function DocumentWindowPanels() {
           onOpen={workspaceActions.selectTicket}
           onRestore={(id) => void ticketCommands.ticketTrashCommand(id, "restore")}
           hasMore={(trashTickets.data()?.length ?? 0) > planning.trashLimit()}
-          onShowMore={() => planning.setTrashLimit((limit) => limit + 50)}
+          onShowMore={() => planning.setTrashLimit((l) => l + 50)}
         />
       </Match>
     </Switch>
@@ -179,34 +168,34 @@ function DocumentWindowPanels() {
 }
 
 export function DesktopStage() {
+  const shell = useDesktopShell();
   const {
     permissions,
     detail,
     ticketDrafts,
+    studio,
     windowState,
-    controllers: { workspaceActions },
+    workspaceActions,
+    presentation,
     commands: { runtimeNavigation, spaceActions, openWikiSpace },
-    derived,
-  } = useDesktopShell();
-  const { presentation } = useDesktopAssistant();
-  const routed = hasRouterContext();
-  const headerMenu = createContextMenu();
+  } = shell;
+  let routed = false;
+  try {
+    routed = Boolean(useRouter({ warn: false }));
+  } catch {}
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
   const [dockDragActive, setDockDragActive] = createSignal(false);
   let dragLeaveTimer: ReturnType<typeof setTimeout> | undefined;
-  const clearDragLeaveTimer = () => {
+  const resetDrag = () => {
     clearTimeout(dragLeaveTimer);
     dragLeaveTimer = undefined;
-  };
-  const resetDrag = () => {
-    clearDragLeaveTimer();
     setDockDragActive(false);
     setDropSide(null);
   };
 
   onSettled(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
+    const ac = new AbortController();
+    const { signal } = ac;
     window.addEventListener("dragstart", (e) => hasDockDragType(e) && setDockDragActive(true), {
       capture: true,
       signal,
@@ -224,8 +213,8 @@ export function DesktopStage() {
       { capture: true, signal },
     );
     return () => {
-      controller.abort();
-      clearDragLeaveTimer();
+      ac.abort();
+      clearTimeout(dragLeaveTimer);
     };
   });
 
@@ -235,15 +224,16 @@ export function DesktopStage() {
     return id ? ticketReference(id) : t("desktop.ticket");
   };
   const sparseInterviewMode = createMemo(() => {
-    const curDetail = detail();
-    if (space() !== "ticket" || !curDetail) return false;
-    return isSparseInterviewMode({
-      hasRevision: Boolean(presentation.latestRevision()),
-      hasProposal: curDetail.proposal?.base.version === curDetail.ticket.version,
-      hasChange: Boolean(presentation.selectedChange()),
-      interviewActive: presentation.isInterviewActive(curDetail.ticket.id),
-      body: ticketDrafts.get(curDetail.ticket.id)?.description ?? curDetail.ticket.description,
-    });
+    const cur = detail();
+    return space() === "ticket" && cur
+      ? isSparseInterviewMode({
+          hasRevision: Boolean(presentation.latestRevision()),
+          hasProposal: cur.proposal?.base.version === cur.ticket.version,
+          hasChange: Boolean(presentation.selectedChange()),
+          interviewActive: presentation.isInterviewActive(cur.ticket.id),
+          body: ticketDrafts.get(cur.ticket.id)?.description ?? cur.ticket.description,
+        })
+      : false;
   });
   const layout = createMemo(() =>
     resolvePaneLayout(windowState.layoutState(), space(), ticketRef(), sparseInterviewMode()),
@@ -264,7 +254,7 @@ export function DesktopStage() {
   function expandPane(slot: SplitPaneSlot) {
     if (slot === "board") {
       windowState.openSolo("board", { workspaceVisible: false });
-      return spaceActions.openHome();
+      return workspaceActions.openBoard();
     }
     if (slot === "chat") return void spaceActions.openOrchestrator(false, { full: true });
     if (slot === "ide")
@@ -300,47 +290,13 @@ export function DesktopStage() {
     if (slot === "document" && remaining === "chat")
       windowState.openBeside("chat", "board", { workspaceVisible: false });
     else if (remaining) expandPane(remaining);
-    else if (!closable) spaceActions.openHome();
-  }
-
-  function openHeaderContextMenu(event: MouseEvent, slot: SplitPaneSlot) {
-    const items: ContextMenuItem[] = [
-      ...(layout().split && canSwapSplit()
-        ? [
-            {
-              kind: "action" as const,
-              id: "swap",
-              label: t("desktop.swapLeftRight"),
-              onSelect: windowState.swapPanes,
-            },
-          ]
-        : []),
-      ...(layout().split
-        ? [
-            {
-              kind: "action" as const,
-              id: "expand",
-              label: t("desktop.expandToFullWidth"),
-              onSelect: () => expandPane(slot),
-            },
-            { kind: "separator" as const, id: "sep-close" },
-          ]
-        : []),
-      {
-        kind: "action",
-        id: "close",
-        label: t("desktop.closeWindow"),
-        icon: "close",
-        onSelect: () => closePane(slot),
-      },
-    ];
-    headerMenu.open(event, t("desktop.windowActionsAria"), items);
+    else if (!closable) workspaceActions.openBoard();
   }
 
   const updateDragHover = (e: DragEvent, setEffect: boolean) => {
     if (!hasDockDragType(e) && !dockDragActive()) return;
     e.preventDefault();
-    clearDragLeaveTimer();
+    clearTimeout(dragLeaveTimer);
     if (setEffect && e.dataTransfer) e.dataTransfer.dropEffect = "move";
     else setDockDragActive(true);
     setDropSide(sideFromPointer(e, dropSide()));
@@ -348,13 +304,12 @@ export function DesktopStage() {
 
   function handleDragLeave(e: DragEvent) {
     if (!hasDockDragType(e) && !dockDragActive()) return;
-    const container = e.currentTarget as HTMLElement;
-    const rel = e.relatedTarget as Node | null;
-    if (rel && container.contains(rel)) return;
-    const r = container.getBoundingClientRect();
+    const el = e.currentTarget as HTMLElement;
+    if (e.relatedTarget instanceof Node && el.contains(e.relatedTarget)) return;
+    const r = el.getBoundingClientRect();
     if (e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom)
       return;
-    clearDragLeaveTimer();
+    clearTimeout(dragLeaveTimer);
     dragLeaveTimer = setTimeout(resetDrag, 90);
   }
 
@@ -379,7 +334,7 @@ export function DesktopStage() {
     const drop = async (
       slot: SplitPaneSlot,
       alreadyVisible: boolean,
-      open: (companion: SplitPaneSlot | null, desiredLeft: SplitPaneSlot) => void | Promise<void>,
+      open: (c: SplitPaneSlot | null, l: SplitPaneSlot) => void | Promise<void>,
     ) => {
       if (alreadyVisible && positionExistingPane(slot, side)) return;
       const plan = planSplitDrop(before, slot, side);
@@ -395,7 +350,7 @@ export function DesktopStage() {
         return drop("preview", true, (c, l) => spaceActions.openLiveApp(true, c, l));
       case "system":
         return drop("document", space() === "system", (c, l) =>
-          derived.openSystemSpace(true, c, undefined, l),
+          shell.openSystemSpace(true, c, undefined, l),
         );
       case "wiki":
         return drop("document", space() === "wiki", (c, l) => openWikiSpace(true, c, l));
@@ -403,13 +358,13 @@ export function DesktopStage() {
         return drop(
           "document",
           space() === "ticket" && windowState.activeWorkspaceTab()?.ticketID === payload.ticketID,
-          (c, l) => derived.openTicketBeside(payload.ticketID, c, l),
+          (c, l) => shell.openTicketBeside(payload.ticketID, c, l),
         );
       case "draft":
         return drop(
           "document",
           space() === "ticket-draft" && windowState.activeWorkspaceTab()?.id === payload.tabID,
-          (c, l) => derived.openDraftBeside(payload.tabID, c, l),
+          (c, l) => shell.openDraftBeside(payload.tabID, c, l),
         );
     }
   }
@@ -428,7 +383,6 @@ export function DesktopStage() {
   const studioWindowChrome = (): StudioWindowChrome => ({
     draggable: canSwapSplit(),
     onDragStart: (e) => writeDockDragPayload(e, { kind: "pane", slot: "document" }),
-    onContextMenu: (e) => openHeaderContextMenu(e, "document"),
     onSwap: canSwapSplit() ? windowState.swapPanes : undefined,
     onClose: () => closePane("document"),
     closeLabel: t("desktop.closeWindow"),
@@ -438,12 +392,7 @@ export function DesktopStage() {
     draggable: canSwapSplit(),
     onSwap: canSwapSplit() ? windowState.swapPanes : undefined,
     onClose: () => closePane(slot),
-    onContextMenu: (e: MouseEvent) => openHeaderContextMenu(e, slot),
   });
-  const showingEphemeral = () => {
-    const view = windowState.workspaceView();
-    return Boolean(view && EPHEMERAL_VIEWS.has(view));
-  };
 
   return (
     /* biome-ignore lint/a11y/noStaticElementInteractions: Desktop stage acts as a drop target for drag-to-split tiles; keyboard users split via actions and shortcuts. */
@@ -515,9 +464,6 @@ export function DesktopStage() {
         </div>
 
         <section
-          ref={(el) => {
-            windowState.refs.workspaceElement = el;
-          }}
           class={`tiled-split-pane workspace-window workspace-window-${windowState.workspaceView() ?? "minimized"}`}
           data-slot={slotFor("document")}
           aria-label={documentTitle()}
@@ -526,11 +472,9 @@ export function DesktopStage() {
         >
           <Show
             when={
-              windowState.workspaceView() !== "system" &&
-              windowState.workspaceView() !== "knowledge" &&
-              windowState.workspaceView() !== "ticket-draft" &&
-              windowState.workspaceView() !== "epic-proposal" &&
-              !(windowState.workspaceView() === "ticket" && detail())
+              !["system", "knowledge", "ticket-draft", "epic-proposal"].includes(
+                windowState.workspaceView() ?? "",
+              ) && !(windowState.workspaceView() === "ticket" && detail())
             }
           >
             <WindowHeader
@@ -552,7 +496,10 @@ export function DesktopStage() {
                 }
               >
                 <Show
-                  when={showingEphemeral()}
+                  when={(() => {
+                    const v = windowState.workspaceView();
+                    return Boolean(v && EPHEMERAL_VIEWS.has(v));
+                  })()}
                   fallback={
                     <Show when={routed}>
                       <Outlet />
@@ -571,7 +518,6 @@ export function DesktopStage() {
           paneVisible={paneVisible}
           isSplit={canSwapSplit}
           onClosePane={closePane}
-          onHeaderContextMenu={openHeaderContextMenu}
         />
 
         <section
@@ -588,7 +534,7 @@ export function DesktopStage() {
               paneVisible("chat") ||
               windowState.agentOpen() ||
               space() === "ticket" ||
-              derived.hasBackgroundStudioWork()
+              Boolean(studio.activeStudioFocus())
             }
           >
             <PaneBoundary>
@@ -597,14 +543,11 @@ export function DesktopStage() {
                 onExpand={() => expandPane("chat")}
                 onReturnToStage={() => void spaceActions.openOrchestrator(true)}
                 onCloseWindow={() => closePane("chat")}
-                onHeaderContextMenu={(e) => openHeaderContextMenu(e, "chat")}
               />
             </PaneBoundary>
           </Show>
         </section>
       </TiledDesktopSplit>
-
-      <ContextMenuPopover state={headerMenu.state} onClose={headerMenu.close} />
     </div>
   );
 }

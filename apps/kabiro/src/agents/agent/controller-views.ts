@@ -44,73 +44,50 @@ export function createAgentViews(deps: {
 }) {
   const { database, hub, archives, activity } = deps;
   const inFlightViews = new Map<string, Promise<Awaited<ReturnType<typeof loadView>>>>();
-  const checkoutDirectories = new Map<string, string>();
+  const checkoutDirs = new Map<string, string>();
 
-  async function resolveCheckoutDirectory(
+  async function resolveCheckoutDir(
     attemptID: string,
     client: ReturnType<typeof createAttemptOpenCodeClient>,
   ) {
-    const cached = checkoutDirectories.get(attemptID);
+    const cached = checkoutDirs.get(attemptID);
     if (cached !== undefined) return cached;
     const dir = await readOpenCodeWorkspace(client)
       .then((w) => w.checkoutDirectory)
       .catch(() => undefined);
-    if (dir !== undefined) {
-      if (checkoutDirectories.size >= 128) {
-        const oldest = checkoutDirectories.keys().next().value;
-        if (oldest !== undefined) checkoutDirectories.delete(oldest);
-      }
-      checkoutDirectories.set(attemptID, dir);
-    }
+    if (dir !== undefined) checkoutDirs.set(attemptID, dir);
     return dir;
   }
 
-  async function resolveWorkspaceAttempt(changeID: string, originalAttemptID?: string) {
-    if (!originalAttemptID)
-      return (
-        (
-          await database.db
-            .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
-            .from(changeTable)
-            .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-            .where(and(eq(changeTable.id, changeID), eq(runtimeAttempt.state, "ready")))
-            .limit(1)
-        )[0] ?? null
-      );
-    const [current, original] = [
-      alias(runtimeAttempt, "current"),
-      alias(runtimeAttempt, "original"),
-    ];
-    return (
-      (
-        await database.db
-          .select({ id: current.id, state: current.state })
-          .from(changeTable)
-          .innerJoin(current, eq(current.id, changeTable.runtimeAttemptId))
-          .innerJoin(original, eq(original.id, originalAttemptID))
-          .where(
-            and(
-              eq(changeTable.id, changeID),
-              inArray(changeTable.state, ["starting", "active"]),
-              eq(current.changeId, changeTable.id),
-              eq(original.changeId, changeTable.id),
-              eq(current.workspaceId, original.workspaceId),
-              isNotNull(current.workspaceId),
-              gt(current.generation, original.generation),
-            ),
-          )
-          .limit(1)
-      )[0] ?? null
-    );
+  async function resolveRetainedAttempt(changeID: string, originalAttemptID: string) {
+    const [cur, orig] = [alias(runtimeAttempt, "current"), alias(runtimeAttempt, "original")];
+    const [row] = await database.db
+      .select({ id: cur.id, state: cur.state })
+      .from(changeTable)
+      .innerJoin(cur, eq(cur.id, changeTable.runtimeAttemptId))
+      .innerJoin(orig, eq(orig.id, originalAttemptID))
+      .where(
+        and(
+          eq(changeTable.id, changeID),
+          inArray(changeTable.state, ["starting", "active"]),
+          eq(cur.changeId, changeTable.id),
+          eq(orig.changeId, changeTable.id),
+          eq(cur.workspaceId, orig.workspaceId),
+          isNotNull(cur.workspaceId),
+          gt(cur.generation, orig.generation),
+        ),
+      )
+      .limit(1);
+    return row ?? null;
   }
 
-  async function loadLiveSessionMessages(
+  async function loadLiveMessages(
     attemptID: string,
     session: SessionRow & { sessionID: string },
     intents: TurnIntentRow[],
     includeNavigation: boolean,
   ) {
-    const promptInputsFor = (sid: string) =>
+    const inputsFor = (sid: string) =>
       new Map(
         intents
           .filter((i) => i.sessionID === sid)
@@ -118,32 +95,22 @@ export function createAgentViews(deps: {
       );
     try {
       const client = createAttemptOpenCodeClient(hub, attemptID);
-      const checkoutDirectoryPromise = includeNavigation
-        ? resolveCheckoutDirectory(attemptID, client)
+      const dirPromise = includeNavigation
+        ? resolveCheckoutDir(attemptID, client)
         : Promise.resolve(undefined);
-      const checkoutOption = includeNavigation
-        ? { checkoutDirectory: () => checkoutDirectoryPromise }
-        : undefined;
-      const implSessionID =
+      const opts = includeNavigation ? { checkoutDirectory: () => dirPromise } : undefined;
+      const implSid =
         session.implementationSessionConfirmed &&
         session.implementationSessionID &&
         session.implementationSessionID !== session.sessionID
           ? session.implementationSessionID
           : null;
       const [primary, impl] = await Promise.all([
-        listOpenCodeSessionMessages(
-          client,
-          session.sessionID,
-          promptInputsFor(session.sessionID),
-          checkoutOption,
-        ),
-        implSessionID
-          ? listOpenCodeSessionMessages(
-              client,
-              implSessionID,
-              promptInputsFor(implSessionID),
-              checkoutOption ?? {},
-            ).catch(() => null)
+        listOpenCodeSessionMessages(client, session.sessionID, inputsFor(session.sessionID), opts),
+        implSid
+          ? listOpenCodeSessionMessages(client, implSid, inputsFor(implSid), opts ?? {}).catch(
+              () => null,
+            )
           : Promise.resolve(null),
       ]);
       return {
@@ -166,12 +133,12 @@ export function createAgentViews(deps: {
     }
   }
 
-  async function resolveSessionMessages(
+  async function resolveMessages(
     changeID: string,
     history: boolean,
     includeNavigation: boolean,
-    activityAttemptID: string,
-    activityRuntimeState: string,
+    attemptID: string,
+    runtimeState: string,
     session: SessionRow,
     intents: TurnIntentRow[],
     turn: Awaited<ReturnType<typeof readTurnObservation>>,
@@ -182,9 +149,9 @@ export function createAgentViews(deps: {
       messagesAvailable: false,
     };
     if (!history || !session.sessionConfirmed || !session.sessionID) return empty;
-    if (activityRuntimeState === "ready") {
-      const live = await loadLiveSessionMessages(
-        activityAttemptID,
+    if (runtimeState === "ready") {
+      const live = await loadLiveMessages(
+        attemptID,
         { ...session, sessionID: session.sessionID },
         intents,
         includeNavigation,
@@ -205,7 +172,63 @@ export function createAgentViews(deps: {
     return empty;
   }
 
-  const readTurnIntents = (changeID: string) =>
+  function formatSessionView(
+    session: SessionRow,
+    turn: Awaited<ReturnType<typeof readTurnObservation>>,
+    displayRuntimeState: string,
+    activityAttemptID: string,
+    computeWait: "compute-capacity" | null,
+    resolved: {
+      messages: ReturnType<typeof projectMessages>;
+      todos: AgentTodoItem[];
+      messagesAvailable: boolean;
+    },
+    admittedMessages: Array<{
+      id: string;
+      commandId: string;
+      role: "user";
+      text: string;
+      at: number;
+    }>,
+    includeNavigation: boolean,
+  ) {
+    const failed = turn?.state === "failed";
+    const preparing = Boolean(
+      turn &&
+        turn.id !== session.activeTurnID &&
+        (turn.state === "pending" || turn.state === "dispatching"),
+    );
+    const seen = new Set(resolved.messages.map((m) => m.id));
+    const pendingAdmitted = admittedMessages.filter((m) => !seen.has(m.id));
+    const state =
+      preparing || turn?.state === "pending" || turn?.state === "dispatching"
+        ? ("starting" as const)
+        : session.state === "stopped"
+          ? ("stopped" as const)
+          : failed
+            ? ("failed" as const)
+            : session.state;
+    return {
+      computeWait,
+      state,
+      turn,
+      runtimeState: displayRuntimeState,
+      lastError:
+        (failed ? (turn?.summary ?? session.lastError) : preparing ? null : session.lastError) ??
+        null,
+      commitSHA: session.headSHA,
+      messages: navigationMessages(resolved.messages, includeNavigation),
+      ...(pendingAdmitted.length ? { admittedMessages: pendingAdmitted } : {}),
+      ...(resolved.todos.length ? { todos: resolved.todos } : {}),
+      messagesAvailable: resolved.messagesAvailable,
+      sessionAvailable: Boolean(
+        session.implementationSessionID && session.implementationSessionConfirmed,
+      ),
+      runtimeConnected: hub.connected(activityAttemptID),
+    };
+  }
+
+  const readIntents = (changeID: string) =>
     database.db
       .select({
         turnID: agentTurn.id,
@@ -221,118 +244,63 @@ export function createAgentViews(deps: {
       .orderBy(desc(agentTurn.codingIntentCreatedAt), desc(agentTurn.id))
       .limit(100);
 
-  async function resolveDisplayRuntime(changeID: string, session: SessionRow) {
-    let [activityAttemptID, activityRuntimeState, displayRuntimeState] = [
-      session.runtimeAttemptID,
-      session.runtimeState,
-      session.runtimeState,
-    ];
-    if (session.sessionID && ["failed", "stopped"].includes(session.runtimeState)) {
-      const retained = await resolveWorkspaceAttempt(changeID, session.runtimeAttemptID);
-      if (retained) {
-        displayRuntimeState = retained.state;
-        if (retained.state === "ready") {
-          activityAttemptID = retained.id;
-          activityRuntimeState = retained.state;
-        }
-      }
-    }
-    return { activityAttemptID, activityRuntimeState, displayRuntimeState };
-  }
-
-  const resolveState = (
-    session: SessionRow,
-    turn: Awaited<ReturnType<typeof readTurnObservation>>,
-    preparing: boolean,
-    failed: boolean,
-  ) =>
-    preparing
-      ? ("starting" as const)
-      : session.state === "stopped"
-        ? ("stopped" as const)
-        : failed
-          ? ("failed" as const)
-          : turn?.state === "pending" || turn?.state === "dispatching"
-            ? ("starting" as const)
-            : session.state;
-
-  const formatAdmitted = (intents: readonly TurnIntentRow[]) =>
-    intents.toReversed().flatMap((i) =>
-      !i.bootstrap && i.text !== null
-        ? [
-            {
-              id: i.promptID,
-              commandId: i.commandID,
-              role: "user" as const,
-              text: bounded(i.text, 8_000),
-              at: i.at,
-            },
-          ]
-        : [],
-    );
-
-  function buildSessionView(
-    session: SessionRow,
-    turn: Awaited<ReturnType<typeof readTurnObservation>>,
-    displayRuntimeState: string,
-    runtimeConnected: boolean,
-    computeWait: "compute-capacity" | null,
-    resolved: {
-      messages: ReturnType<typeof projectMessages>;
-      todos: AgentTodoItem[];
-      messagesAvailable: boolean;
-    },
-    admittedMessages: ReturnType<typeof formatAdmitted>,
-    includeNavigation: boolean,
-  ) {
-    const failed = turn?.state === "failed";
-    const preparing = Boolean(
-      turn &&
-        turn.id !== session.activeTurnID &&
-        (turn.state === "pending" || turn.state === "dispatching"),
-    );
-    const seenIds = new Set(resolved.messages.map((m) => m.id));
-    const pendingAdmitted = admittedMessages.filter((m) => !seenIds.has(m.id));
+  async function resolveDisplay(changeID: string, session: SessionRow) {
+    const retained =
+      session.sessionID && ["failed", "stopped"].includes(session.runtimeState)
+        ? await resolveRetainedAttempt(changeID, session.runtimeAttemptID)
+        : null;
     return {
-      computeWait,
-      state: resolveState(session, turn, preparing, failed),
-      turn,
-      runtimeState: displayRuntimeState,
-      lastError:
-        (failed ? (turn?.summary ?? session.lastError) : preparing ? null : session.lastError) ??
-        null,
-      commitSHA: session.headSHA,
-      messages: navigationMessages(resolved.messages, includeNavigation),
-      ...(pendingAdmitted.length ? { admittedMessages: pendingAdmitted } : {}),
-      ...(resolved.todos.length ? { todos: resolved.todos } : {}),
-      messagesAvailable: resolved.messagesAvailable,
-      sessionAvailable: Boolean(
-        session.implementationSessionID && session.implementationSessionConfirmed,
-      ),
-      runtimeConnected,
+      activityAttemptID: retained?.state === "ready" ? retained.id : session.runtimeAttemptID,
+      activityRuntimeState: retained?.state === "ready" ? retained.state : session.runtimeState,
+      displayRuntimeState: retained?.state ?? session.runtimeState,
     };
   }
 
-  const readEmptyCommit = async (
+  const readEmptySummary = async (changeID: string, turnID: string) =>
+    (
+      await database.db
+        .select({ summary: agentTurn.emptyCommitSummary })
+        .from(agentTurn)
+        .where(
+          and(
+            eq(agentTurn.id, turnID),
+            eq(agentTurn.changeId, changeID),
+            isNotNull(agentTurn.emptyCommitSummary),
+          ),
+        )
+    )[0]?.summary ?? null;
+
+  const admittedFromIntents = (intents: readonly TurnIntentRow[]) =>
+    intents
+      .toReversed()
+      .filter((i): i is TurnIntentRow & { text: string } => !i.bootstrap && i.text !== null)
+      .map((i) => ({
+        id: i.promptID,
+        commandId: i.commandID,
+        role: "user" as const,
+        text: bounded(i.text, 8_000),
+        at: i.at,
+      }));
+
+  const emptyView = (
     changeID: string,
     turn: Awaited<ReturnType<typeof readTurnObservation>>,
-  ) =>
-    turn?.state === "completed"
-      ? ((
-          await database.db
-            .select({
-              summary: agentTurn.emptyCommitSummary,
-            })
-            .from(agentTurn)
-            .where(
-              and(
-                eq(agentTurn.id, turn.id),
-                eq(agentTurn.changeId, changeID),
-                isNotNull(agentTurn.emptyCommitSummary),
-              ),
-            )
-        )[0]?.summary ?? null)
-      : null;
+    admittedMessages: ReturnType<typeof admittedFromIntents>,
+    computeWait: "compute-capacity" | null,
+  ) => {
+    activity.bindActivity(changeID);
+    return {
+      state: turn ? (NO_SESSION_STATE[turn.state] ?? ("starting" as const)) : ("idle" as const),
+      turn,
+      lastError: turn?.summary ?? null,
+      messages: [],
+      ...(admittedMessages.length ? { admittedMessages } : {}),
+      messagesAvailable: true,
+      sessionAvailable: false,
+      runtimeConnected: false,
+      computeWait,
+    };
+  };
 
   async function loadView(
     changeID: string,
@@ -340,44 +308,34 @@ export function createAgentViews(deps: {
     history = true,
     includeNavigation = true,
   ) {
-    const [[waiting], turn, intents] = await Promise.all([
+    const [[waiting], turn, intents, session] = await Promise.all([
       database.db
         .select({ reason: runtimeAttempt.computeWaitReason })
         .from(runtimeAttempt)
         .innerJoin(changeTable, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
         .where(eq(changeTable.id, changeID)),
       readTurnObservation(database, { changeID, ...(turnID ? { turnID } : {}) }),
-      history ? readTurnIntents(changeID) : Promise.resolve<TurnIntentRow[]>([]),
+      history ? readIntents(changeID) : Promise.resolve<TurnIntentRow[]>([]),
+      readAgentRow(database, changeID),
     ]);
+    const emptySummary =
+      turn?.state === "completed" ? await readEmptySummary(changeID, turn.id) : null;
+    if (turn && emptySummary) turn.summary = emptySummary;
     const computeWait =
       turn?.state === "pending" || turn?.state === "dispatching" ? (waiting?.reason ?? null) : null;
-    const admittedMessages = formatAdmitted(intents);
-    const session = await readAgentRow(database, changeID);
-    const emptySummary = await readEmptyCommit(changeID, turn);
-    if (turn && emptySummary) turn.summary = emptySummary;
-    if (!session) {
-      activity.bindActivity(changeID);
-      return {
-        state: turn ? (NO_SESSION_STATE[turn.state] ?? ("starting" as const)) : ("idle" as const),
-        turn,
-        lastError: turn?.summary ?? null,
-        messages: [],
-        ...(admittedMessages.length ? { admittedMessages } : {}),
-        messagesAvailable: true,
-        sessionAvailable: false,
-        runtimeConnected: false,
-        computeWait,
-      };
-    }
-    const { activityAttemptID, activityRuntimeState, displayRuntimeState } =
-      await resolveDisplayRuntime(changeID, session);
+    const admittedMessages = admittedFromIntents(intents);
+    if (!session) return emptyView(changeID, turn, admittedMessages, computeWait);
+    const { activityAttemptID, activityRuntimeState, displayRuntimeState } = await resolveDisplay(
+      changeID,
+      session,
+    );
     activity.bindActivity(
       changeID,
       session.sessionConfirmed && session.sessionID && activityRuntimeState === "ready"
         ? activityAttemptID
         : undefined,
     );
-    const resolved = await resolveSessionMessages(
+    const resolved = await resolveMessages(
       changeID,
       history,
       includeNavigation,
@@ -387,11 +345,11 @@ export function createAgentViews(deps: {
       intents,
       turn,
     );
-    return buildSessionView(
+    return formatSessionView(
       session,
       turn,
       displayRuntimeState,
-      hub.connected(activityAttemptID),
+      activityAttemptID,
       computeWait,
       resolved,
       admittedMessages,
@@ -399,28 +357,20 @@ export function createAgentViews(deps: {
     );
   }
 
-  function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
-    if (turnID !== undefined) return loadView(changeID, turnID, history, includeNavigation);
-    const key = `${changeID}:${history ? 1 : 0}`;
-    const existing = inFlightViews.get(key);
-    const shared =
-      existing ??
-      (() => {
-        const pending = loadView(changeID, undefined, history, true).finally(() => {
-          if (inFlightViews.get(key) === pending) inFlightViews.delete(key);
-        });
-        inFlightViews.set(key, pending);
-        return pending;
-      })();
-    return includeNavigation
-      ? shared
-      : shared.then((view) => ({
-          ...view,
-          messages: navigationMessages(view.messages, false),
-        }));
-  }
-
   return {
-    get,
+    get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
+      if (turnID !== undefined) return loadView(changeID, turnID, history, includeNavigation);
+      const key = `${changeID}:${history ? 1 : 0}`;
+      let shared = inFlightViews.get(key);
+      if (!shared) {
+        shared = loadView(changeID, undefined, history, true).finally(() => {
+          if (inFlightViews.get(key) === shared) inFlightViews.delete(key);
+        });
+        inFlightViews.set(key, shared);
+      }
+      return includeNavigation
+        ? shared
+        : shared.then((v) => ({ ...v, messages: navigationMessages(v.messages, false) }));
+    },
   };
 }

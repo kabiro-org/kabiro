@@ -60,7 +60,6 @@ const wireScope = ({ id, turnID, agentSessionID, ownerID }: BrowserExecutionScop
   agentSessionId: agentSessionID,
   ownerId: ownerID,
 });
-
 const assertDeclaredApp = (apps: readonly BrowserAppSpec[], app: string) => {
   if (!apps.some((v) => v.name === app)) throw new Error("Native Browser App is not declared");
 };
@@ -130,8 +129,8 @@ export function createSubstrateBrowsers(
       projectID: string;
       uid: string | null;
       spec: RuntimeAttemptSpec | null;
-    }>(expression`SELECT id, workspace_id AS "workspaceId", generation::int AS generation, atespace,
-        project_id AS "projectID", actor_uid AS uid, spec
+    }>(expression`
+      SELECT id, workspace_id AS "workspaceId", generation::int AS generation, atespace, project_id AS "projectID", actor_uid AS uid, spec
       FROM kabiro.runtime_attempt WHERE id=${scope.attemptID} AND state='ready'`);
     const parsed = a?.uid ? systemContract.safeParse(a.spec?.systemContract) : undefined;
     const apps = parsed?.success ? buildAppChannels(parsed.data) : undefined;
@@ -148,7 +147,7 @@ export function createSubstrateBrowsers(
       apps,
     };
     const { effective } = await policyIn(tx, a.projectID);
-    const allocated: ComputeSize =
+    const resources: ComputeSize =
       effective.computeTier !== "small"
         ? computeTierResources(effective.computeTier, "browser")
         : (installation.browserResources ?? substrateBrowserResources);
@@ -161,7 +160,7 @@ export function createSubstrateBrowsers(
       connected: false,
     });
     await notifyRuntimeAttemptById(tx, scope.attemptID);
-    return { atespace: a.atespace, actorName, resources: allocated, parent };
+    return { atespace: a.atespace, actorName, resources, parent };
   }
 
   const requireLive = (scope: BrowserExecutionScope, action: string) => {
@@ -205,6 +204,8 @@ export function createSubstrateBrowsers(
           const actor = await ensureAndResumeActor({
             control,
             ref: { atespace, name: actorName },
+            workerSelector: parent.actorSelector,
+            signal,
             template: renderSubstrateBrowserTemplate({
               atespace,
               actorName,
@@ -217,8 +218,6 @@ export function createSubstrateBrowsers(
               token: token(scope.id),
               apps: parent.apps,
             }),
-            workerSelector: parent.actorSelector,
-            signal,
           });
           const tracked = provisionedActors.get(scope.id);
           if (tracked) tracked.connected = true;

@@ -1,8 +1,6 @@
-// Package workspacefiles provides source access without starting an execution runtime.
 package workspacefiles
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -118,7 +116,7 @@ func validPath(name string) bool {
 	if path.Clean(name) != name || name == "." || name == ".." || strings.HasPrefix(name, "../") {
 		return false
 	}
-	for _, part := range strings.Split(name, "/") {
+	for part := range strings.SplitSeq(name, "/") {
 		if part == ".git" || strings.HasPrefix(part, savePrefix) {
 			return false
 		}
@@ -178,24 +176,22 @@ func (s *Source) descriptor(name string) (*os.File, unix.Stat_t, error) {
 		return nil, unix.Stat_t{}, mapRootErr(err)
 	}
 	var st unix.Stat_t
-	if err := unix.Fstat(int(file.Fd()), &st); err != nil {
+	if err := unix.Fstat(int(file.Fd()), &st); err != nil || s.checkStat(st) != nil {
 		file.Close()
-		return nil, st, err
-	}
-	if err := s.checkStat(st); err != nil {
-		file.Close()
-		return nil, st, err
+		if err != nil {
+			return nil, st, err
+		}
+		return nil, st, ErrPath
 	}
 	return file, st, nil
 }
 
 func (s *Source) statPath(name string) (unix.Stat_t, error) {
 	f, st, err := s.descriptor(name)
-	if err != nil {
-		return unix.Stat_t{}, err
+	if err == nil {
+		f.Close()
 	}
-	f.Close()
-	return st, nil
+	return st, err
 }
 
 func metadata(st unix.Stat_t) Metadata {
@@ -224,79 +220,78 @@ func (s *Source) Stat(name string) (Metadata, error) {
 	return metadata(st), nil
 }
 
-func (s *Source) Read(name string) (File, error) {
-	s.life.RLock()
-	defer s.life.RUnlock()
-	f, _, err := s.read(name)
-	return f, err
-}
-
-// OpenRead opens a regular file beneath root, computes its streaming SHA-256 version,
-// and rewinds the descriptor to offset 0 so callers can stream up to MaxFileBytes without buffering.
-func (s *Source) OpenRead(name string) (*os.File, Metadata, string, error) {
-	s.life.RLock()
-	defer s.life.RUnlock()
+func (s *Source) openRegular(name string) (*os.File, unix.Stat_t, error) {
 	f, st, err := s.descriptor(name)
 	if err != nil {
-		return nil, Metadata{}, "", err
+		return nil, unix.Stat_t{}, err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		_ = f.Close()
-		return nil, Metadata{}, "", unix.EISDIR
+		return nil, unix.Stat_t{}, unix.EISDIR
 	}
 	if st.Size > MaxFileBytes {
 		_ = f.Close()
-		return nil, Metadata{}, "", ErrTooLarge
+		return nil, unix.Stat_t{}, ErrTooLarge
 	}
+	return f, st, nil
+}
+
+func hashFile(f *os.File) (int64, string, error) {
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(f, MaxFileBytes+1))
 	if err != nil {
-		_ = f.Close()
-		return nil, Metadata{}, "", err
+		return 0, "", err
 	}
 	if n > MaxFileBytes {
-		_ = f.Close()
-		return nil, Metadata{}, "", ErrTooLarge
+		return 0, "", ErrTooLarge
 	}
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (s *Source) OpenRead(name string) (*os.File, Metadata, string, error) {
+	s.life.RLock()
+	defer s.life.RUnlock()
+	f, st, err := s.openRegular(name)
+	if err != nil {
+		return nil, Metadata{}, "", err
+	}
+	n, ver, err := hashFile(f)
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
 		_ = f.Close()
 		return nil, Metadata{}, "", err
 	}
 	meta := metadata(st)
 	meta.Size = n
-	return f, meta, hex.EncodeToString(h.Sum(nil)), nil
+	return f, meta, ver, nil
 }
 
 func (s *Source) readBytes(name string) ([]byte, unix.Stat_t, error) {
-	f, st, err := s.descriptor(name)
+	f, st, err := s.openRegular(name)
 	if err != nil {
 		return nil, unix.Stat_t{}, err
 	}
 	defer f.Close()
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, unix.Stat_t{}, unix.EISDIR
-	}
-	if st.Size > MaxFileBytes {
-		return nil, unix.Stat_t{}, ErrTooLarge
-	}
-	var buf bytes.Buffer
-	buf.Grow(int(st.Size) + 1)
-	if _, err := io.Copy(&buf, io.LimitReader(f, MaxFileBytes+1)); err != nil {
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil {
 		return nil, unix.Stat_t{}, err
 	}
-	if buf.Len() > MaxFileBytes {
+	if len(data) > MaxFileBytes {
 		return nil, unix.Stat_t{}, ErrTooLarge
 	}
-	return buf.Bytes(), st, nil
+	return data, st, nil
 }
 
-func (s *Source) read(name string) (File, unix.Stat_t, error) {
-	content, st, err := s.readBytes(name)
+func (s *Source) readVersion(name string) (Metadata, unix.Stat_t, string, error) {
+	f, st, err := s.openRegular(name)
 	if err != nil {
-		return File{}, unix.Stat_t{}, err
+		return Metadata{}, unix.Stat_t{}, "", err
 	}
-	sum := sha256.Sum256(content)
-	return File{Metadata: metadata(st), Content: content, Version: hex.EncodeToString(sum[:])}, st, nil
+	defer f.Close()
+	_, ver, err := hashFile(f)
+	return metadata(st), st, ver, err
 }
 
 func (s *Source) List(name string) ([]Metadata, error) {
@@ -331,36 +326,6 @@ func (s *Source) List(name string) ([]Metadata, error) {
 	return res, nil
 }
 
-func (s *Source) readVersion(name string) (Metadata, unix.Stat_t, string, error) {
-	f, st, err := s.descriptor(name)
-	if err != nil {
-		return Metadata{}, unix.Stat_t{}, "", err
-	}
-	defer f.Close()
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return Metadata{}, unix.Stat_t{}, "", unix.EISDIR
-	}
-	if st.Size > MaxFileBytes {
-		return Metadata{}, unix.Stat_t{}, "", ErrTooLarge
-	}
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, MaxFileBytes+1))
-	if err != nil {
-		return Metadata{}, unix.Stat_t{}, "", err
-	}
-	if n > MaxFileBytes {
-		return Metadata{}, unix.Stat_t{}, "", ErrTooLarge
-	}
-	return metadata(st), st, hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func (s *Source) Write(name string, content []byte, observed string) (File, error) {
-	if len(content) > MaxFileBytes {
-		return File{}, ErrTooLarge
-	}
-	return s.WriteStream(name, bytes.NewReader(content), observed)
-}
-
 func (s *Source) WriteStream(name string, body io.Reader, observed string) (File, error) {
 	s.life.RLock()
 	defer s.life.RUnlock()
@@ -387,7 +352,6 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 		}
 	}()
 	defer out.Close()
-	// Stream upload and compute SHA-256 outside s.writes.Lock() so concurrent uploads never block each other.
 	h := sha256.New()
 	n, err := io.Copy(out, io.TeeReader(io.LimitReader(body, MaxFileBytes+1), h))
 	if err != nil {
@@ -406,19 +370,19 @@ func (s *Source) WriteStream(name string, body io.Reader, observed string) (File
 	mode := os.FileMode(0644)
 	if observed != "" {
 		curMeta, st, curVer, err := s.readVersion(name)
-		if err == nil {
-			if curVer == reqVer {
-				return File{Metadata: curMeta, Version: curVer}, nil
-			}
-			if curVer != observed {
+		if err != nil {
+			if errors.Is(err, unix.ENOENT) {
 				return File{}, ErrConflict
 			}
-			mode = os.FileMode(st.Mode & 0777)
-		} else if errors.Is(err, unix.ENOENT) {
-			return File{}, ErrConflict
-		} else {
 			return File{}, err
 		}
+		if curVer == reqVer {
+			return File{Metadata: curMeta, Version: curVer}, nil
+		}
+		if curVer != observed {
+			return File{}, ErrConflict
+		}
+		mode = os.FileMode(st.Mode & 0777)
 	}
 	if err := out.Chmod(mode); err != nil {
 		return File{}, err
@@ -494,11 +458,9 @@ func (s *Source) Rename(name, dst string, overwrite bool) error {
 		if _, err := s.statPath(parentPath(dst)); err != nil {
 			return err
 		}
-		if _, err := s.statPath(dst); err == nil {
-			if !overwrite {
-				return ErrConflict
-			}
-		} else if !errors.Is(err, unix.ENOENT) {
+		if _, err := s.statPath(dst); err == nil && !overwrite {
+			return ErrConflict
+		} else if err != nil && !errors.Is(err, unix.ENOENT) {
 			return err
 		}
 		if err := s.root.Rename(name, dst); err != nil {
@@ -531,9 +493,10 @@ func (s *Source) Delete(name string, recursive bool) error {
 				if count++; count > maxDirectoryEntries || strings.Count(p, "/") > 64 {
 					return ErrTooLarge
 				}
-				if ok, err := s.checkDirEntry(d); err != nil {
-					return err
-				} else if !ok {
+				if ok, err := s.checkDirEntry(d); err != nil || !ok {
+					if err != nil {
+						return err
+					}
 					return ErrPath
 				}
 				return nil

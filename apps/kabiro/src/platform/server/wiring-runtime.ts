@@ -152,28 +152,22 @@ export async function wireRuntime({
   nativeSetup,
   platform,
   refs,
-}: WiringBase & {
-  nativeSetup: SubstrateInstallationConfiguration;
-  platform: PlatformSubsystem;
-}) {
-  const { kabiroOrigin } = config;
-  const { apiURL, owner, token, adminToken, publicOrigin } = config.forge;
+}: WiringBase & { nativeSetup: SubstrateInstallationConfiguration; platform: PlatformSubsystem }) {
+  const { kabiroOrigin, forge } = config;
+  const { apiURL, owner, token, adminToken, publicOrigin } = forge;
   const { kabiroAuth, forgeClient, forgeAccess, modelConnections } = platform;
 
   let runtimeControllerRef: ReturnType<typeof createRuntimeController> | undefined;
-  let buildBrowserControllerRef: ReturnType<typeof createBuildBrowserController> | undefined;
+  let browserRef: ReturnType<typeof createBuildBrowserController> | undefined;
   const runtimeHub = new RuntimeHub(async (attemptID, phase, error) => {
     if (!runtimeControllerRef)
       throw new Error("Kabiro runtime controller was invoked before wiring completed");
     await runtimeControllerRef.status(attemptID, phase, error);
     try {
       refs.onRuntimeActivity();
-      if (phase === "ready") {
+      if (phase === "ready" || phase === "failed" || phase === "stopped")
         await refs.onRuntimeReady(attemptID);
-        await buildBrowserControllerRef?.recover(attemptID);
-      } else if (phase === "failed" || phase === "stopped") {
-        await refs.onRuntimeReady(attemptID);
-      }
+      if (phase === "ready") await browserRef?.recover(attemptID);
     } catch (cause) {
       logFailure("Runtime work reconciliation needs another observation", cause, {
         component: "runtime-hub",
@@ -195,7 +189,7 @@ export async function wireRuntime({
     );
   });
 
-  const recordedOpenCodeUsage = createRecordedOpenCodeUsage(database);
+  const recordedUsage = createRecordedOpenCodeUsage(database);
   const relayDrain = new Set<string>();
   const relayModel = createModelRelay(
     database,
@@ -204,7 +198,7 @@ export async function wireRuntime({
     async (turnID, attemptID, sessionID) => {
       if (relayDrain.has(turnID)) return;
       relayDrain.add(turnID);
-      void recordedOpenCodeUsage
+      void recordedUsage
         .drain(turnID, createAttemptOpenCodeClient(runtimeHub, attemptID), sessionID)
         .catch((cause) =>
           logFailure("Background OpenCode usage drain failed", cause, {
@@ -226,7 +220,7 @@ export async function wireRuntime({
     runtimeSecret,
     createSubstrateBrowsers(database, runtimeHub, runtimeSecret, nativeSetup),
   );
-  buildBrowserControllerRef = buildBrowserController;
+  browserRef = buildBrowserController;
 
   const policy = () => kabiroAuth.policy;
   const runtimeAccess = createRuntimeAccess(database, (match) => runtimeHub.revokeAccess(match), {
@@ -347,8 +341,8 @@ export async function wireRuntime({
       database,
       forgeClient,
       (id) => runtimeHub.appChannels(id),
-      (id, channel) => {
-        const p = runtimeHub.processes(id).find((c) => c.name === channel);
+      (id, ch) => {
+        const p = runtimeHub.processes(id).find((c) => c.name === ch);
         return p
           ? { state: p.state, ...(p.exitCode === undefined ? {} : { exitCode: p.exitCode }) }
           : undefined;

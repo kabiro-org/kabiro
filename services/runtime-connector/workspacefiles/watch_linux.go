@@ -80,16 +80,11 @@ func excludedWatchPath(name string) bool {
 	if !validPath(name) {
 		return true
 	}
-	for len(name) > 0 {
-		part, rest, found := strings.Cut(name, "/")
+	for part := range strings.SplitSeq(name, "/") {
 		switch part {
 		case "node_modules", ".next", ".turbo", "dist", "build", "target", ".venv", "__pycache__", ".cache", "coverage":
 			return true
 		}
-		if !found {
-			break
-		}
-		name = rest
 	}
 	return false
 }

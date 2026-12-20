@@ -4,22 +4,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { objectDigest, type PrivateObjects } from "../../apps/kabiro/src/platform/storage/objects";
 import imagePins from "../../deploy/helm/kabiro/image-pins.json";
-import { applyEnv, dockerRun } from "./integration-helpers";
+import { applyEnv, spawnText } from "./integration-helpers";
 import { eventually } from "./kabiro-process";
 
 export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Uint8Array> } {
-  const blobs = new Map<string, Uint8Array>();
-  const modified = new Map<string, Date>();
+  const [blobs, modified] = [new Map<string, Uint8Array>(), new Map<string, Date>()];
   const listEntries = (prefix: string) =>
     [...blobs.keys()]
-      .filter((key) => key.startsWith(prefix))
+      .filter((k) => k.startsWith(prefix))
       .sort()
       .map((key) => ({ key, lastModified: modified.get(key) ?? new Date() }));
   return {
     blobs,
     async put(key, data) {
-      const previous = blobs.get(key);
-      if (previous && objectDigest(previous) !== objectDigest(data))
+      const prev = blobs.get(key);
+      if (prev && objectDigest(prev) !== objectDigest(data))
         throw new Error("Stored object does not match its immutable content");
       blobs.set(key, data.slice());
       if (!modified.has(key)) modified.set(key, new Date());
@@ -41,58 +40,56 @@ export function memoryPrivateObjects(): PrivateObjects & { blobs: Map<string, Ui
     async open(key, range) {
       const data = blobs.get(key);
       if (!data) return new Response(null, { status: 404 });
-      if (range)
-        return new Response(data.slice(range.start, range.end + 1), {
-          status: 206,
-          headers: {
-            "content-length": String(range.end - range.start + 1),
-            "content-range": `bytes ${range.start}-${range.end}/${data.length}`,
-          },
-        });
-      return new Response(data.slice(), { headers: { "content-length": String(data.length) } });
+      return range
+        ? new Response(data.slice(range.start, range.end + 1), {
+            status: 206,
+            headers: {
+              "content-length": String(range.end - range.start + 1),
+              "content-range": `bytes ${range.start}-${range.end}/${data.length}`,
+            },
+          })
+        : new Response(data.slice(), { headers: { "content-length": String(data.length) } });
     },
     list: async (prefix) => listEntries(prefix),
     async listPage(prefix, continuationToken) {
       const all = listEntries(prefix);
       const offset = continuationToken ? Number.parseInt(continuationToken, 10) : 0;
       const entries = all.slice(offset, offset + 1000);
-      const nextOffset = offset + entries.length;
       return {
         entries,
-        ...(nextOffset < all.length ? { nextContinuationToken: String(nextOffset) } : {}),
+        ...(offset + entries.length < all.length
+          ? { nextContinuationToken: String(offset + entries.length) }
+          : {}),
       };
     },
   };
 }
 
-const attachmentS3Image = imagePins.garage;
-const docker = (...args: string[]) => dockerRun(args, { label: "Owned attachment S3" });
+const docker = async (...args: string[]) => {
+  const { stdout, stderr, exitCode } = await spawnText(["docker", ...args]);
+  if (exitCode !== 0)
+    throw new Error(`Owned attachment S3 ${args[0]} failed: ${stderr.slice(-1000)}`);
+  return stdout.trim();
+};
 
 export async function ownedAttachmentS3() {
   const id = crypto.randomUUID();
   const name = `kabiro-attachment-proof-${id}`;
   const directory = join(tmpdir(), name);
-  console.info(`Owned attachment S3 intended: ${name}`);
-  const key = `GK${randomBytes(16).toString("hex")}`;
-  const secret = randomBytes(32).toString("hex");
+  const [key, secret] = [`GK${randomBytes(16).toString("hex")}`, randomBytes(32).toString("hex")];
   let restoreEnv: (() => void) | undefined;
   let [created, networkCreated] = [false, false];
-
   const removeOwned = async (kind: "container" | "network") => {
-    const isNet = kind === "network";
-    const fmt = isNet
+    const net = kind === "network";
+    const fmt = net
       ? '{{index .Labels "kabiro.attachment-proof"}}'
       : '{{index .Config.Labels "kabiro.attachment-proof"}}';
-    const owner = await docker(
-      ...(isNet ? ["network", "inspect"] : ["inspect"]),
-      "--format",
-      fmt,
-      name,
-    );
-    if (owner !== id) throw new Error(`Refusing to remove an unowned S3 proof ${kind}`);
-    await docker(...(isNet ? ["network", "rm"] : ["rm", "-f"]), name);
+    if (
+      (await docker(...(net ? ["network", "inspect"] : ["inspect"]), "--format", fmt, name)) !== id
+    )
+      throw new Error(`Refusing to remove an unowned S3 proof ${kind}`);
+    await docker(...(net ? ["network", "rm"] : ["rm", "-f"]), name);
   };
-
   async function dispose() {
     restoreEnv?.();
     restoreEnv = undefined;
@@ -104,40 +101,20 @@ export async function ownedAttachmentS3() {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     await docker("network", "create", "--label", `kabiro.attachment-proof=${id}`, name);
     networkCreated = true;
-    const configuration = join(directory, "garage.toml");
+    const cfg = join(directory, "garage.toml");
     await writeFile(
-      configuration,
+      cfg,
       `metadata_dir="/tmp/meta"\ndata_dir="/tmp/data"\ndb_engine="sqlite"\nreplication_factor=1\nrpc_bind_addr="127.0.0.1:3901"\nrpc_public_addr="127.0.0.1:3901"\nrpc_secret="${randomBytes(32).toString("hex")}"\n[s3_api]\ns3_region="garage"\napi_bind_addr="0.0.0.0:3900"\nroot_domain=".s3.garage.localhost"\n`,
       { mode: 0o600 },
     );
     await docker(
-      "create",
-      "--name",
-      name,
-      "--network",
-      name,
-      "--label",
-      `kabiro.attachment-proof=${id}`,
-      "-p",
-      "127.0.0.1::3900",
-      "-v",
-      `${configuration}:/etc/garage.toml:ro`,
-      "-e",
-      `GARAGE_DEFAULT_ACCESS_KEY=${key}`,
-      "-e",
-      `GARAGE_DEFAULT_SECRET_KEY=${secret}`,
-      "-e",
-      "GARAGE_DEFAULT_BUCKET=kabiro-attachments",
-      attachmentS3Image,
-      "/garage",
-      "server",
-      "--single-node",
-      "--default-bucket",
+      ...`create --name ${name} --network ${name} --label kabiro.attachment-proof=${id} -p 127.0.0.1::3900 -v ${cfg}:/etc/garage.toml:ro -e GARAGE_DEFAULT_ACCESS_KEY=${key} -e GARAGE_DEFAULT_SECRET_KEY=${secret} -e GARAGE_DEFAULT_BUCKET=kabiro-attachments ${imagePins.garage} /garage server --single-node --default-bucket`.split(
+        " ",
+      ),
     );
     created = true;
     await docker("start", name);
-    const port = (await docker("port", name, "3900/tcp")).split(":").at(-1);
-    const endpoint = `http://127.0.0.1:${port}`;
+    const endpoint = `http://127.0.0.1:${(await docker("port", name, "3900/tcp")).split(":").at(-1)}`;
     restoreEnv = applyEnv({
       KABIRO_OBJECT_S3_ENDPOINT: endpoint,
       KABIRO_OBJECT_S3_BUCKET: "kabiro-attachments",
@@ -155,7 +132,7 @@ export async function ownedAttachmentS3() {
       "Owned attachment S3 did not start",
       30_000,
     );
-    return { owner: id, endpoint, image: attachmentS3Image, dispose };
+    return { owner: id, endpoint, image: imagePins.garage, dispose };
   } catch (cause) {
     await dispose();
     throw cause;

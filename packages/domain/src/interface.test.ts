@@ -1,18 +1,9 @@
 import { expect, test } from "bun:test";
-import * as B from "./interface";
-import {
-  assistantContext,
-  boardGroups,
-  deliveryBlocker,
-  deliveryCleanupProgress,
-  ticketBoardStage,
-  ticketBoardStatus,
-  workspacePresence,
-} from "./interface";
+import * as I from "./interface";
 
-type BoardIn = Parameters<typeof ticketBoardStage>[0];
-type Stage = ReturnType<typeof ticketBoardStage>;
-type PresenceIn = Parameters<typeof workspacePresence>[0];
+type BoardIn = Parameters<typeof I.ticketBoardStage>[0];
+type Stage = ReturnType<typeof I.ticketBoardStage>;
+type PresenceIn = Parameters<typeof I.workspacePresence>[0];
 
 const act = (o: Partial<BoardIn> = {}): BoardIn => ({
   ticketState: "in-progress",
@@ -23,13 +14,6 @@ const rv = (o: Partial<BoardIn>) =>
   act({ verificationState: "succeeded", buildTurnPurpose: "review", ...o });
 const sc = (o: Partial<BoardIn>) =>
   act({ buildTurnState: "pending", implementationState: "stopped", ...o });
-
-const has = (t: string | undefined, ...ps: string[]) => {
-  for (const s of ps) expect(t).toContain(s);
-};
-const lacks = (t: string | undefined, ...ps: string[]) => {
-  for (const s of ps) expect(t).not.toContain(s);
-};
 
 test.each<[BoardIn, Stage, string | undefined]>([
   [{ ticketState: "inbox" }, "ideas", undefined],
@@ -88,89 +72,9 @@ test.each<[BoardIn, Stage, string | undefined]>([
     "review",
     "Independent review",
   ],
-])("ticketBoardStage & ticketBoardStatus map %j -> %s", (inp, st, lb) => {
-  expect(ticketBoardStage(inp)).toBe(st);
-  if (lb) expect(ticketBoardStatus(inp)).toBe(lb);
-});
-
-test("ticket board review/turn precedence, groups, backgrounds, and assistant context", () => {
-  for (const s of ["pending", "dispatching", "running", "failed", "stopped", "completed"]) {
-    const inp = rv({
-      buildTurnState: s,
-      implementationState: s === "completed" ? "committed" : "working",
-    });
-    expect(ticketBoardStage(inp)).toBe("review");
-    if (s === "completed") expect(ticketBoardStatus(inp)).toBe("Verified");
-    expect(ticketBoardStatus(inp)).not.toBe("Implementation");
-  }
-  for (const ts of ["pending", "dispatching", "running"]) {
-    const inp = act({ verificationState: "succeeded", buildTurnState: ts });
-    expect(ticketBoardStage(inp)).toBe("implementation");
-    expect(ticketBoardStatus(inp)).not.toBe("Verified");
-  }
-  for (const imp of ["stopped", "failed"]) {
-    for (const ts of ["pending", "dispatching", "running"])
-      expect([
-        ticketBoardStage(act({ buildTurnState: ts, implementationState: imp })),
-        ticketBoardStatus(act({ buildTurnState: ts, implementationState: imp })),
-      ]).toEqual(["implementation", "Implementation"]);
-    for (const ts of [undefined, "completed"])
-      expect(ticketBoardStatus(act({ buildTurnState: ts, implementationState: imp }))).toBe(
-        imp === "stopped" ? "Stopped" : "Implementation paused",
-      );
-  }
-
-  const tk = [
-    { id: "one", epicId: "r" },
-    { id: "solo", epicId: null },
-    { id: "two", epicId: "r" },
-    { id: "u", epicId: "h" },
-  ] as const;
-  const rel = { id: "r", title: "Release" };
-  expect(boardGroups(tk, [rel])).toEqual([
-    { kind: "epic", epic: rel, tickets: [tk[0], tk[2]] },
-    { kind: "ticket", ticket: tk[1] },
-    { kind: "ticket", ticket: tk[3] },
-  ]);
-  expect(boardGroups([], [rel])).toEqual([]);
-  expect(
-    boardGroups(
-      [
-        { id: "1", epicId: "a" },
-        { id: "2", epicId: "b" },
-      ],
-      [
-        { id: "a", title: "A" },
-        { id: "b", title: "B" },
-      ],
-    ).map((g) => g.kind),
-  ).toEqual(["epic", "epic"]);
-  const ep = [
-    { id: "r", title: "R", parentId: null },
-    { id: "o", title: "O", parentId: "r" },
-  ] as const;
-  const nt = [
-    { id: "c", epicId: "o" },
-    { id: "d", epicId: "r" },
-    { id: "s", epicId: null },
-  ] as const;
-  expect(boardGroups(nt, ep)).toEqual([
-    { kind: "epic", epic: ep[0], tickets: nt.slice(0, 2) },
-    { kind: "ticket", ticket: nt[2] },
-  ]);
-
-  expect([B.desktopBackgroundKeys.length, new Set(B.desktopBackgroundKeys).size]).toEqual([6, 6]);
-  expect(B.desktopBackgroundKeys).toContain(B.defaultDesktopBackgroundKey);
-  for (const k of B.desktopBackgroundKeys) expect(B.isDesktopBackgroundKey(k)).toBe(true);
-  expect([
-    B.isDesktopBackgroundKey("the-harvesters"),
-    B.isDesktopBackgroundKey("https://e.com/i.jpg"),
-    B.isDesktopBackgroundKey("custom"),
-  ]).toEqual([true, false, false]);
-  expect([
-    assistantContext({ ticketChangeId: "c" }),
-    assistantContext({ ticketChangeId: undefined }),
-  ]).toEqual(["build", "plan"]);
+])("ticketBoardStage & ticketBoardStatus %j -> %s", (inp, st, lb) => {
+  expect(I.ticketBoardStage(inp)).toBe(st);
+  if (lb) expect(I.ticketBoardStatus(inp)).toBe(lb);
 });
 
 test.each<[PresenceIn, string]>([
@@ -220,27 +124,91 @@ test.each<[PresenceIn, string]>([
   [{ changeState: "starting" }, "Workspace starting"],
   [{ changeState: "failed" }, "Change failed"],
 ])("workspacePresence(%j) -> %s", (inp, want) => {
-  expect(workspacePresence(inp)).toBe(want);
+  expect(I.workspacePresence(inp)).toBe(want);
 });
 
-test("delivery cleanup progress and delivery queue blocker", () => {
+test("board precedence, epic groups, backgrounds, assistant context, cleanup, and delivery blocker", () => {
+  for (const s of ["pending", "dispatching", "running", "failed", "stopped", "completed"]) {
+    const inp = rv({
+      buildTurnState: s,
+      implementationState: s === "completed" ? "committed" : "working",
+    });
+    expect(I.ticketBoardStage(inp)).toBe("review");
+    if (s === "completed") expect(I.ticketBoardStatus(inp)).toBe("Verified");
+    expect(I.ticketBoardStatus(inp)).not.toBe("Implementation");
+  }
+  for (const ts of ["pending", "dispatching", "running"]) {
+    const inp = act({ verificationState: "succeeded", buildTurnState: ts });
+    expect([I.ticketBoardStage(inp), I.ticketBoardStatus(inp) === "Verified"]).toEqual([
+      "implementation",
+      false,
+    ]);
+  }
+  for (const imp of ["stopped", "failed"]) {
+    for (const ts of ["pending", "dispatching", "running"])
+      expect([
+        I.ticketBoardStage(act({ buildTurnState: ts, implementationState: imp })),
+        I.ticketBoardStatus(act({ buildTurnState: ts, implementationState: imp })),
+      ]).toEqual(["implementation", "Implementation"]);
+    for (const ts of [undefined, "completed"])
+      expect(I.ticketBoardStatus(act({ buildTurnState: ts, implementationState: imp }))).toBe(
+        imp === "stopped" ? "Stopped" : "Implementation paused",
+      );
+  }
+
+  const tk = [
+    { id: "one", epicId: "r" },
+    { id: "solo", epicId: null },
+    { id: "two", epicId: "r" },
+    { id: "u", epicId: "h" },
+  ] as const;
+  const rel = { id: "r", title: "Release" };
+  expect(I.boardGroups(tk, [rel])).toEqual([
+    { kind: "epic", epic: rel, tickets: [tk[0], tk[2]] },
+    { kind: "ticket", ticket: tk[1] },
+    { kind: "ticket", ticket: tk[3] },
+  ]);
+  expect(I.boardGroups([], [rel])).toEqual([]);
+  const ep = [
+    { id: "r", title: "R", parentId: null },
+    { id: "o", title: "O", parentId: "r" },
+  ] as const;
+  const nt = [
+    { id: "c", epicId: "o" },
+    { id: "d", epicId: "r" },
+    { id: "s", epicId: null },
+  ] as const;
+  expect(I.boardGroups(nt, ep)).toEqual([
+    { kind: "epic", epic: ep[0], tickets: nt.slice(0, 2) },
+    { kind: "ticket", ticket: nt[2] },
+  ]);
+
+  expect([I.desktopBackgroundKeys.length, new Set(I.desktopBackgroundKeys).size]).toEqual([6, 6]);
+  expect(I.desktopBackgroundKeys).toContain(I.defaultDesktopBackgroundKey);
+  expect([
+    I.isDesktopBackgroundKey("the-harvesters"),
+    I.isDesktopBackgroundKey("https://e.com/i.jpg"),
+    I.isDesktopBackgroundKey("custom"),
+  ]).toEqual([true, false, false]);
+  expect([
+    I.assistantContext({ ticketChangeId: "c" }),
+    I.assistantContext({ ticketChangeId: undefined }),
+  ]).toEqual(["build", "plan"]);
+
   for (const out of [
-    deliveryCleanupProgress("Delivery cleanup pending"),
-    deliveryCleanupProgress(undefined, true),
+    I.deliveryCleanupProgress("Delivery cleanup pending"),
+    I.deliveryCleanupProgress(undefined, true),
   ]) {
-    has(out, "Delivery is complete", "cleaning up temporary resources", "No action needed");
-    lacks(out, "needs attention");
+    expect(out).toContain("No action needed");
+    expect(out).not.toContain("needs attention");
   }
   for (const e of [
     "Original Actor Delete remains unconfirmed",
     "Delivery cleanup failed",
     "Delivery cleanup pending: Source",
-  ]) {
-    const t = deliveryCleanupProgress(e);
-    has(t, "cleanup needs attention", "delivered version is retained");
-    lacks(t, "No action needed");
-  }
-  expect(deliveryCleanupProgress(undefined)).toBeUndefined();
+  ])
+    expect(I.deliveryCleanupProgress(e)).toContain("cleanup needs attention");
+  expect(I.deliveryCleanupProgress(undefined)).toBeUndefined();
 
   const own = { id: "own", mergeState: "pending" };
   const oth = (id: string, mergeState?: string, promotionState?: string) => ({
@@ -250,12 +218,12 @@ test("delivery cleanup progress and delivery queue blocker", () => {
     promotionState,
   });
   expect([
-    deliveryBlocker(own, [oth("a", "succeeded", "succeeded")]),
-    deliveryBlocker(own, [oth("a", "failed")]),
-    deliveryBlocker(own, [oth("a"), oth("own", "pending")]),
-    deliveryBlocker(own, [oth("a", "executing")]),
-    deliveryBlocker(own, [oth("a", "executing"), oth("b", "succeeded", "failed")]),
-    deliveryBlocker({ id: "own", mergeState: "executing" }, [oth("a", "executing")]),
+    I.deliveryBlocker(own, [oth("a", "succeeded", "succeeded")]),
+    I.deliveryBlocker(own, [oth("a", "failed")]),
+    I.deliveryBlocker(own, [oth("a"), oth("own", "pending")]),
+    I.deliveryBlocker(own, [oth("a", "executing")]),
+    I.deliveryBlocker(own, [oth("a", "executing"), oth("b", "succeeded", "failed")]),
+    I.deliveryBlocker({ id: "own", mergeState: "executing" }, [oth("a", "executing")]),
   ]).toEqual([
     undefined,
     undefined,

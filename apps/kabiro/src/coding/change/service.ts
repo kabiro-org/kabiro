@@ -25,23 +25,6 @@ import { isoOpt, latestTicketRevisionIn } from "./dependencies";
 import type { createTicketDocumentController } from "./document";
 import type { createTicketTrashController } from "./trash";
 
-const revisionRow = <
-  T extends {
-    createdAt?: Date | null;
-    approvedAt?: Date | null;
-    author?: string | null;
-    ordinal: number;
-  },
->(
-  r: T,
-) => ({
-  ...r,
-  ordinal: Number(r.ordinal),
-  createdAt: isoOpt(r.createdAt),
-  approvedAt: isoOpt(r.approvedAt),
-  author: r.author ?? undefined,
-});
-
 export function createTicketService(options: {
   database: ReturnType<typeof createDatabase>;
   documents: Pick<ReturnType<typeof createTicketDocumentController>, "save" | "followUp">;
@@ -50,19 +33,18 @@ export function createTicketService(options: {
   agent: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
   planning?: Pick<ReturnType<typeof createProjectAgentController>, "recover">;
 }) {
-  const { database } = options;
+  const db = options.database.db;
   const requireTicketDevelopment = async (userID: string, ticketID: string) => {
-    const [saved] = await database.db
+    const [saved] = await db
       .select({ projectID: ticket.projectId })
       .from(ticket)
       .where(eq(ticket.id, ticketID));
     if (!saved) throw new CommandError("not-found", "Ticket not found");
-    await projectDevelopmentAuthorityIn(database.db, userID, saved.projectID);
+    await projectDevelopmentAuthorityIn(db, userID, saved.projectID);
   };
 
   return {
     async detail(userID: string, ticketID: string): Promise<TicketDetail> {
-      const db = database.db;
       const [savedTicket] = await db
         .select({
           id: ticket.id,
@@ -85,6 +67,10 @@ export function createTicketService(options: {
       const reqRevIdExpr = sql<
         string | null
       >`CASE WHEN ${ticketRevision.kind} = 'requirement' THEN ${ticketRevision.id} ELSE ${ticketRevision.requirementRevisionId} END`;
+      const techWhere = and(
+        eq(ticketRevision.ticketId, ticketID),
+        eq(ticketRevision.kind, "technical_design"),
+      );
 
       const [
         { documentRevisions, technicalPlanningPending },
@@ -114,26 +100,16 @@ export function createTicketService(options: {
           .leftJoin(
             ticket,
             sql`${ticket.approvedRequirementRevisionId} = ${reqRevIdExpr}
-              AND EXISTS (SELECT 1 FROM kabiro.ticket_revision rr WHERE rr.id = ${reqRevIdExpr}
-                AND rr.kind = 'requirement' AND rr.canonical_content = ${ticketRevision.canonicalContent})`,
+            AND EXISTS (SELECT 1 FROM kabiro.ticket_revision rr WHERE rr.id = ${reqRevIdExpr}
+              AND rr.kind = 'requirement' AND rr.canonical_content = ${ticketRevision.canonicalContent})`,
           )
           .where(
             and(
               eq(ticketRevision.ticketId, ticketID),
               inArray(ticketRevision.kind, ["requirement", "document"]),
-              sql`(
-                ${ticketRevision.id} IN (
-                  SELECT id FROM kabiro.ticket_revision
-                  WHERE ticket_id = ${ticketID} AND kind IN ('requirement', 'document')
-                  ORDER BY ordinal DESC LIMIT 20
-                )
-                OR ${ticketRevision.id} = (
-                  SELECT id FROM kabiro.ticket_revision
-                  WHERE ticket_id = ${ticketID} AND kind = 'requirement'
-                  ORDER BY ordinal DESC LIMIT 1
-                )
-                OR (${savedTicket.approvedRequirementRevisionId}::uuid IS NOT NULL AND ${ticketRevision.id} = ${savedTicket.approvedRequirementRevisionId}::uuid)
-              )`,
+              sql`(${ticketRevision.id} IN (SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind IN ('requirement','document') ORDER BY ordinal DESC LIMIT 20)
+              OR ${ticketRevision.id} = (SELECT id FROM kabiro.ticket_revision WHERE ticket_id=${ticketID} AND kind='requirement' ORDER BY ordinal DESC LIMIT 1)
+              OR (${savedTicket.approvedRequirementRevisionId}::uuid IS NOT NULL AND ${ticketRevision.id} = ${savedTicket.approvedRequirementRevisionId}::uuid))`,
             ),
           )
           .orderBy(desc(ticketRevision.ordinal))
@@ -156,11 +132,10 @@ export function createTicketService(options: {
           .from(ticket)
           .where(eq(ticket.sourceTicketId, ticketID)),
         db.execute<{ id: string; payload: Record<string, unknown> }>(sql`
-          SELECT e.id, e.payload FROM kabiro.conversation_entry e
-          JOIN kabiro.ticket_conversation tc ON tc.id = e.conversation_id
-          WHERE tc.ticket_id = ${ticketID} AND e.kind = 'requirement'
-            AND NOT EXISTS (SELECT 1 FROM kabiro.ticket_revision tr WHERE tr.kind IN ('requirement','document') AND tr.proposal_entry_id = e.id)
-            AND NOT EXISTS (SELECT 1 FROM kabiro.conversation_entry n WHERE n.conversation_id = e.conversation_id AND n.kind = 'requirement' AND n.ordinal > e.ordinal)
+          SELECT e.id, e.payload FROM kabiro.conversation_entry e JOIN kabiro.ticket_conversation tc ON tc.id=e.conversation_id
+          WHERE tc.ticket_id=${ticketID} AND e.kind='requirement'
+            AND NOT EXISTS (SELECT 1 FROM kabiro.ticket_revision tr WHERE tr.kind IN ('requirement','document') AND tr.proposal_entry_id=e.id)
+            AND NOT EXISTS (SELECT 1 FROM kabiro.conversation_entry n WHERE n.conversation_id=e.conversation_id AND n.kind='requirement' AND n.ordinal>e.ordinal)
           ORDER BY e.ordinal DESC LIMIT 1`),
         developer
           ? db
@@ -173,15 +148,10 @@ export function createTicketService(options: {
                 citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
                 authorKind: ticketRevision.authorKind,
                 createdAt: ticketRevision.createdAt,
-                approved: sql<boolean>`EXISTS (SELECT 1 FROM kabiro.ticket t WHERE t.id = ${ticketID} AND t.approved_technical_design_revision_id = ${ticketRevision.id})`,
+                approved: sql<boolean>`EXISTS (SELECT 1 FROM kabiro.ticket t WHERE t.id=${ticketID} AND t.approved_technical_design_revision_id=${ticketRevision.id})`,
               })
               .from(ticketRevision)
-              .where(
-                and(
-                  eq(ticketRevision.ticketId, ticketID),
-                  eq(ticketRevision.kind, "technical_design"),
-                ),
-              )
+              .where(techWhere)
               .orderBy(desc(ticketRevision.ordinal))
               .limit(1)
               .then((rows) => ({
@@ -203,12 +173,7 @@ export function createTicketService(options: {
           : db
               .select({ id: ticketRevision.id })
               .from(ticketRevision)
-              .where(
-                and(
-                  eq(ticketRevision.ticketId, ticketID),
-                  eq(ticketRevision.kind, "technical_design"),
-                ),
-              )
+              .where(techWhere)
               .limit(1)
               .then((rows) => ({ present: rows.length > 0, designs: [] })),
       ]);
@@ -224,7 +189,11 @@ export function createTicketService(options: {
           trashedAt: isoOpt(savedTicket.trashedAt),
         },
         documentRevisions: documentRevisions.map((r) => ({
-          ...revisionRow(r),
+          ...r,
+          ordinal: Number(r.ordinal),
+          createdAt: isoOpt(r.createdAt),
+          approvedAt: isoOpt(r.approvedAt),
+          author: r.author ?? undefined,
           kind: r.kind === "requirement" ? ("requirement" as const) : ("document" as const),
         })),
         proposal:
@@ -245,7 +214,7 @@ export function createTicketService(options: {
     ) {
       await requireTicketDevelopment(userID, ticketID);
       const [[previous], latestRequirement, document] = await Promise.all([
-        database.db
+        db
           .select({
             requirementRevisionId: ticketRevision.requirementRevisionId,
             sourceCommit: sql<string>`${ticketRevision.meta}->>'sourceCommit'`,
@@ -260,13 +229,13 @@ export function createTicketService(options: {
               eq(ticketRevision.kind, "technical_design"),
             ),
           ),
-        latestTicketRevisionIn(database.db, ticketID, "requirement"),
-        latestTicketRevisionIn(database.db, ticketID, "authoring"),
+        latestTicketRevisionIn(db, ticketID, "requirement"),
+        latestTicketRevisionIn(db, ticketID, "authoring"),
       ]);
       const requirementRevisionId = latestRequirement?.id ?? previous?.requirementRevisionId;
       if (!previous || !requirementRevisionId)
         throw new CommandError("conflict", "The technical design is unavailable.");
-      await database.db.transaction((tx) =>
+      await db.transaction((tx) =>
         saveTechnicalDesignIn(tx, {
           id: input.commandId,
           ticketID,

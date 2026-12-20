@@ -27,7 +27,6 @@ export const CODE_STATUS_BADGE: Record<
   deleted: { short: "D", cls: "text-danger" },
   renamed: { short: "R", cls: "text-ink-muted" },
 };
-
 const LINE_STYLE: Record<DiffLine["kind"], { row: string; markerCls: string; marker: string }> = {
   add: {
     row: "bg-[color-mix(in_srgb,var(--color-success)_10%,transparent)] text-ink",
@@ -42,7 +41,6 @@ const LINE_STYLE: Record<DiffLine["kind"], { row: string; markerCls: string; mar
   context: { row: "text-ink", markerCls: "text-ink-faint/50", marker: " " },
   meta: { row: "text-ink-faint italic", markerCls: "text-ink-faint", marker: "" },
 };
-
 const CARD_CLS =
   "grid gap-1 rounded-md bg-[color-mix(in_srgb,var(--color-ink)_3.5%,transparent)] px-3 py-2 font-sans text-xs";
 const LINE_ANNEX_CLS = "grid gap-1.5 border-y border-line-subtle/50 bg-transparent px-3 py-2";
@@ -232,8 +230,8 @@ function CodeCommentBox(props: {
   const [body, setBody] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal("");
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
+  async function submit(e: SubmitEvent) {
+    e.preventDefault();
     const text = body().trim();
     if (!text || saving()) return;
     setSaving(true);
@@ -303,25 +301,21 @@ export function CodeDiffFileBlock(props: {
   });
 
   const anchoredFindings = createMemo(() => {
-    const byLine = new Map<number, ReviewFinding[]>();
-    const unanchored: ReviewFinding[] = [];
+    const [byLine, unanchored] = [new Map<number, ReviewFinding[]>(), [] as ReviewFinding[]];
     const visibleNew = new Set(
       hunks().flatMap((h) => h.lines.flatMap((l) => (l.newLine !== undefined ? [l.newLine] : []))),
     );
-    for (const f of props.findings) {
+    for (const f of props.findings)
       if (f.line && visibleNew.has(f.line)) pushGrouped(byLine, f.line, f);
       else unanchored.push(f);
-    }
     return { byLine, unanchored };
   });
 
   const anchoredComments = createMemo(() => {
-    const byLine = new Map<number, PostedCodeComment[]>();
-    const fileLevel: PostedCodeComment[] = [];
-    for (const c of props.postedComments) {
+    const [byLine, fileLevel] = [new Map<number, PostedCodeComment[]>(), [] as PostedCodeComment[]];
+    for (const c of props.postedComments)
       if (c.line !== undefined) pushGrouped(byLine, c.line, c);
       else fileLevel.push(c);
-    }
     return { byLine, fileLevel };
   });
 
@@ -400,7 +394,6 @@ export function CodeDiffFileBlock(props: {
           </button>
         </div>
       </div>
-
       <Show when={fileCommentOpen()}>
         <div class="mt-2">
           <CodeCommentBox
@@ -411,13 +404,11 @@ export function CodeDiffFileBlock(props: {
           />
         </div>
       </Show>
-
       <CommentList
         items={anchoredComments().fileLevel}
         class="mt-2 grid gap-1.5"
         onOpenReview={props.onOpenReview}
       />
-
       <Show when={props.open}>
         <FindingList
           items={anchoredFindings().unanchored}
@@ -500,9 +491,7 @@ export function CodeDiffFileBlock(props: {
                                 <span class="whitespace-pre pe-3">{line().content || " "}</span>
                               }
                             >
-                              {(markup) => (
-                                <span class="whitespace-pre pe-3" innerHTML={markup()} />
-                              )}
+                              {(m) => <span class="whitespace-pre pe-3" innerHTML={m()} />}
                             </Show>
                           </div>
                           <FindingList

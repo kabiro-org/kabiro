@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -94,12 +95,7 @@ func compileGlobs(patterns []string) ([]*regexp.Regexp, error) {
 }
 
 func matchesGlobs(globs []*regexp.Regexp, name string) bool {
-	for _, re := range globs {
-		if re.MatchString(name) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(globs, func(re *regexp.Regexp) bool { return re.MatchString(name) })
 }
 
 func (s *Source) walk(ctx context.Context, exclude []*regexp.Regexp, ignoreAccess bool, truncated *bool, onFile func(string) error) error {
@@ -166,10 +162,10 @@ func (s *Source) Search(ctx context.Context, in Search) (SearchResult, error) {
 		return res, ErrPath
 	}
 	include, err := compileGlobs(in.Include)
-	if err != nil {
-		return res, err
+	var exclude []*regexp.Regexp
+	if err == nil {
+		exclude, err = compileGlobs(in.Exclude)
 	}
-	exclude, err := compileGlobs(in.Exclude)
 	if err != nil {
 		return res, err
 	}

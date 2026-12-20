@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -41,12 +42,12 @@ var commonChromeFlags = []string{
 }
 
 func validateBrowserChannels(channels []protocol.Channel) ([]string, error) {
-	if len(channels) == 0 || len(channels) > 8 {
+	if len(channels) == 0 || len(channels) > browserMaxApps {
 		return nil, errors.New("browser requires between one and eight declared Apps")
 	}
 	seen, domains := make(map[string]bool, len(channels)), make([]string, 0, len(channels))
 	for _, ch := range channels {
-		if ch.Kind != "app" || !protocol.ChannelPattern.MatchString(ch.Name) || protocol.ValidateTarget(ch.Target) != nil || seen[ch.Name] {
+		if _, err := parseBrowserAppTarget(ch); err != nil || seen[ch.Name] {
 			return nil, errors.New("browser accepts only unique declared App channels")
 		}
 		seen[ch.Name] = true
@@ -71,7 +72,6 @@ func browserWorkerEnv(channels []protocol.Channel) ([]string, error) {
 	}, nil
 }
 
-// RunBrowserWorker applies unprivileged process restrictions and execs agent-browser in place.
 func RunBrowserWorker(_ context.Context) error {
 	if err := restrictNativeBrowserWorker(); err != nil {
 		return err
@@ -88,18 +88,17 @@ type nativeBrowserWorker struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	mu               sync.Mutex
-	recordingMu      sync.RWMutex
 	input            io.WriteCloser
 	responses        chan browserMCPReply
 	process          *exec.Cmd
-	wait             chan error
+	wait             chan struct{}
 	sequence         int
 	pageOpened       bool
 	app, pagePath    string
-	closed           bool
+	closed           atomic.Bool
 	recordingStarted time.Time
 	recordingEnded   time.Time
-	recordingBytes   int64
+	recordingBytes   atomic.Int64
 	recordingDir     string
 	startProxy       func(context.Context) (func(), error)
 	proxyStop        func()
@@ -111,11 +110,10 @@ func newNativeBrowserWorker(ctx context.Context, assignment protocol.Assignment,
 }
 
 func (w *nativeBrowserWorker) recordingPath() string {
-	dir := w.recordingDir
-	if dir == "" {
-		dir = "/tmp"
+	if w.recordingDir != "" {
+		return filepath.Join(w.recordingDir, browserRecordingFile)
 	}
-	return filepath.Join(dir, browserRecordingFile)
+	return filepath.Join("/tmp", browserRecordingFile)
 }
 
 func (w *nativeBrowserWorker) activeRecordingPosMS() *int64 {
@@ -126,16 +124,11 @@ func (w *nativeBrowserWorker) activeRecordingPosMS() *int64 {
 	return &ms
 }
 
-func (w *nativeBrowserWorker) abort() {
-	w.cancel()
-	go func() { _ = w.close() }()
-}
+func (w *nativeBrowserWorker) abort() { w.cancel(); go func() { _ = w.close() }() }
 
 func (w *nativeBrowserWorker) rpc(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	w.sequence++
-	if err := json.NewEncoder(w.input).Encode(map[string]any{
-		"jsonrpc": "2.0", "id": w.sequence, "method": method, "params": params,
-	}); err != nil {
+	if json.NewEncoder(w.input).Encode(map[string]any{"jsonrpc": "2.0", "id": w.sequence, "method": method, "params": params}) != nil {
 		return nil, errors.New("browser tool dispatch was not confirmed")
 	}
 	select {
@@ -167,9 +160,7 @@ func (w *nativeBrowserWorker) handle(ctx context.Context, msg protocol.Message) 
 			err = errors.New("unsupported browser operation")
 		}
 	}
-	if err != nil {
-		resp.Error = err.Error()
-	}
+	resp.Error = protocol.ErrorText(err)
 	return resp
 }
 
@@ -189,31 +180,30 @@ func (w *nativeBrowserWorker) start() error {
 		return err
 	}
 	cmd.Env, cmd.Dir, cmd.Stderr = env, "/tmp", io.Discard
-	if w.input, err = cmd.StdinPipe(); err != nil {
-		return errors.New("browser tool input unavailable")
+	var output io.ReadCloser
+	if w.input, err = cmd.StdinPipe(); err == nil {
+		output, err = cmd.StdoutPipe()
 	}
-	output, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
 	if err != nil {
-		return errors.New("browser tool output unavailable")
-	}
-	if cmd.Start() != nil {
 		return errors.New("browser tool process failed to start")
 	}
-	w.process, w.wait, w.responses = cmd, make(chan error, 1), make(chan browserMCPReply, 4)
-	go func() { w.wait <- cmd.Wait() }()
+	w.process, w.wait, w.responses = cmd, make(chan struct{}), make(chan browserMCPReply, 4)
+	go func() { _ = cmd.Wait(); close(w.wait) }()
 	go func() {
 		defer close(w.responses)
 		sc := bufio.NewScanner(output)
 		sc.Buffer(make([]byte, 65536), 3<<20)
 		for sc.Scan() {
 			var reply browserMCPReply
-			if json.Unmarshal(sc.Bytes(), &reply) != nil || reply.ID == 0 {
-				continue
-			}
-			select {
-			case w.responses <- reply:
-			case <-w.ctx.Done():
-				return
+			if json.Unmarshal(sc.Bytes(), &reply) == nil && reply.ID != 0 {
+				select {
+				case w.responses <- reply:
+				case <-w.ctx.Done():
+					return
+				}
 			}
 		}
 	}()
@@ -241,7 +231,7 @@ func (w *nativeBrowserWorker) start() error {
 func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || w.ctx.Err() != nil {
+	if w.closed.Load() || w.ctx.Err() != nil {
 		return "", errors.New("browser session is no longer active")
 	}
 	if w.process == nil {
@@ -272,7 +262,6 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 		w.abort()
 		return "", err
 	}
-	completedPos := w.activeRecordingPosMS()
 	result, err := boundBrowserResult(scope.Call.Name, raw)
 	if err != nil {
 		w.abort()
@@ -295,11 +284,9 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 	if page := browserObservedPage(raw, w.app); page != "" {
 		w.pagePath = page
 	}
-	result.Page = w.pagePath
-	if startPos != nil {
-		result.RecordingTimeMS = startPos
-	} else {
-		result.RecordingTimeMS = completedPos
+	result.Page, result.RecordingTimeMS = w.pagePath, startPos
+	if result.RecordingTimeMS == nil {
+		result.RecordingTimeMS = w.activeRecordingPosMS()
 	}
 	encoded, err := json.Marshal(result)
 	return string(encoded), err
@@ -308,32 +295,29 @@ func (w *nativeBrowserWorker) call(scope RuntimeRequest) (string, error) {
 func (w *nativeBrowserWorker) runRecordingOperation(action string) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || w.ctx.Err() != nil {
+	if w.closed.Load() || w.ctx.Err() != nil {
 		return "", errors.New("recording browser authority ended")
 	}
 	if w.process == nil || !w.pageOpened {
 		return "", errors.New("recording browser is unavailable")
 	}
 	recPath := w.recordingPath()
-	callRecord := func(timeout time.Duration, name, label string, args map[string]any) error {
+	callRecord := func(timeout time.Duration, name string, args map[string]any) error {
 		bounded, end := context.WithTimeout(w.ctx, timeout)
 		raw, err := w.rpc(bounded, "tools/call", map[string]any{"name": name, "arguments": args})
 		end()
-		if err != nil {
-			return err
-		}
 		var reply struct {
 			IsError bool `json:"isError"`
 		}
-		if json.Unmarshal(raw, &reply) == nil && reply.IsError {
-			return fmt.Errorf("%s failed in agent-browser", label)
+		if err != nil || (json.Unmarshal(raw, &reply) == nil && reply.IsError) {
+			return fmt.Errorf("%s failed", name)
 		}
 		return nil
 	}
 	switch action {
 	case "browser-recording-start":
 		if w.recordingStarted.IsZero() {
-			if err := callRecord(procutil.BrowserCallTimeout, "agent_browser_record_start", "recording start", map[string]any{"path": recPath, "fps": recordingFPS, "cursor": true}); err != nil {
+			if err := callRecord(procutil.BrowserCallTimeout, "agent_browser_record_start", map[string]any{"path": recPath, "fps": recordingFPS, "cursor": true}); err != nil {
 				return "", err
 			}
 			w.recordingStarted = time.Now()
@@ -345,8 +329,8 @@ func (w *nativeBrowserWorker) runRecordingOperation(action string) (string, erro
 			return "", errors.New("recording was not started")
 		}
 		if w.recordingEnded.IsZero() {
-			if err := callRecord(procutil.BrowserOpenTimeout, "agent_browser_record_stop", "recording stop", map[string]any{}); err != nil {
-				return "", fmt.Errorf("recording stop failed: %w", err)
+			if err := callRecord(procutil.BrowserOpenTimeout, "agent_browser_record_stop", map[string]any{}); err != nil {
+				return "", err
 			}
 			w.recordingEnded = time.Now()
 		}
@@ -354,9 +338,7 @@ func (w *nativeBrowserWorker) runRecordingOperation(action string) (string, erro
 		if err != nil || info.Size() <= 0 || info.Size() > browserRecordingLimit {
 			return "", errors.New("recording file exceeds its bound or is unavailable")
 		}
-		w.recordingMu.Lock()
-		w.recordingBytes = info.Size()
-		w.recordingMu.Unlock()
+		w.recordingBytes.Store(info.Size())
 		data, _ := json.Marshal(map[string]any{"bytes": info.Size(), "durationMs": max(int64(1), w.recordingEnded.Sub(w.recordingStarted).Milliseconds())})
 		return string(data), nil
 	}
@@ -364,10 +346,8 @@ func (w *nativeBrowserWorker) runRecordingOperation(action string) (string, erro
 }
 
 func (w *nativeBrowserWorker) serveRecording(resp http.ResponseWriter, _ *http.Request) {
-	w.recordingMu.RLock()
-	available, size := !w.closed && w.ctx.Err() == nil && w.recordingBytes > 0, w.recordingBytes
-	w.recordingMu.RUnlock()
-	if !available {
+	size := w.recordingBytes.Load()
+	if w.closed.Load() || w.ctx.Err() != nil || size <= 0 {
 		http.Error(resp, "recording is unavailable", http.StatusNotFound)
 		return
 	}
@@ -382,24 +362,11 @@ func (w *nativeBrowserWorker) serveRecording(resp http.ResponseWriter, _ *http.R
 	_, _ = io.CopyN(resp, file, size)
 }
 
-func waitErrChan(ch <-chan error, timeout time.Duration) bool {
-	if ch == nil {
-		return true
-	}
-	select {
-	case err := <-ch:
-		_ = err
-		return true
-	case <-time.After(timeout):
-		return false
-	}
-}
-
 func (w *nativeBrowserWorker) close() error {
 	w.cancel()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed {
+	if w.closed.Swap(true) {
 		return nil
 	}
 	if w.input != nil {
@@ -413,16 +380,17 @@ func (w *nativeBrowserWorker) close() error {
 		w.proxyStop = nil
 	}
 	if w.wait != nil {
-		if !waitErrChan(w.wait, 8*time.Second) {
+		select {
+		case <-w.wait:
+		case <-time.After(8 * time.Second):
 			procutil.StopAssignedProcess(w.process)
-			if !waitErrChan(w.wait, 2*time.Second) {
+			select {
+			case <-w.wait:
+			case <-time.After(2 * time.Second):
 				return errors.New("browser process cleanup was not confirmed")
 			}
 		}
 		w.wait = nil
 	}
-	w.recordingMu.Lock()
-	w.closed = true
-	w.recordingMu.Unlock()
 	return nil
 }

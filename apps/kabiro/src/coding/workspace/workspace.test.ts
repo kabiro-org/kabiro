@@ -8,8 +8,7 @@ import {
   sourceWaitDetailMessage,
 } from "./ide-messages";
 import { createPersonalCoding } from "./personal-coding";
-import { boundedSourceBody } from "./source-controller";
-import { createWorkspaceSourceProtocol } from "./source-controller";
+import { boundedSourceBody, createWorkspaceSourceProtocol } from "./source-controller";
 
 describe("developer IDE state, session, origin, and workspace ID derivation", () => {
   test("editor/source phase machines, session slots, wait timers, selection messages, origin, and workspace IDs", async () => {

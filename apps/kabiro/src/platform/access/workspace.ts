@@ -58,7 +58,6 @@ function attemptJoinCondition(mode: "none" | "latest" | "ready" | "active-change
   );
 }
 
-/** Single-query resolver for workspace lookup, developer/owner authority, write conflict check, and RuntimeAttempt. */
 export async function resolveAuthorizedWorkspaceIn(
   sql: WorkspaceDb,
   target:
@@ -163,7 +162,12 @@ const pickAuthority = ({
   kind,
   ownerID,
   changeID,
-}: AuthorizedWorkspaceRow): WorkspaceAuthority => ({ projectID, kind, ownerID, changeID });
+}: AuthorizedWorkspaceRow): WorkspaceAuthority => ({
+  projectID,
+  kind,
+  ownerID,
+  changeID,
+});
 
 export const workspaceAuthorityIn = async (sql: WorkspaceDb, workspaceID: string, userID: string) =>
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }));

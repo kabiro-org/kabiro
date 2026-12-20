@@ -25,16 +25,14 @@ export function SettingsRouteView(props: {
     store,
     planning,
     windowState,
-    controllers: { workspaceActions },
+    workspaceActions,
   } = useDesktopShell();
   const project = () => {
-    const id = props.projectId;
-    if (!id) return undefined;
-    const found = planning.projects.data()?.find((p) => p.id === id);
+    const found = props.projectId
+      ? planning.projects.data()?.find((p) => p.id === props.projectId)
+      : undefined;
     return found ? { id: found.id, name: found.name } : undefined;
   };
-  const initialSelection = () =>
-    props.scope && props.category ? { scope: props.scope, category: props.category } : undefined;
 
   return (
     <div class="settings-tab-panel col-span-full h-full min-h-0 overflow-auto">
@@ -43,7 +41,11 @@ export function SettingsRouteView(props: {
         userID={bootstrap.session.user.id}
         userProfile={userProfile()}
         onProfileSaved={onProfileSaved}
-        initialSelection={initialSelection()}
+        initialSelection={
+          props.scope && props.category
+            ? { scope: props.scope, category: props.category }
+            : undefined
+        }
         project={project()}
         systemManager={bootstrap.session.systemManager}
         projectManager={permissions.canManageSettingsProject(project()?.id)}
@@ -58,14 +60,12 @@ export function SettingsRouteView(props: {
   );
 }
 
-function GlobalSettingsRoute() {
-  const search = Route.useSearch();
-  return <SettingsRouteView scope={search().scope} category={search().category} />;
-}
-
 export const Route = createFileRoute("/settings")({
   staticData: { view: "settings" },
   validateSearch: (search) => settingsSearchSchema.parse(search),
   head: () => ({ meta: [{ title: "Settings · Kabiro" }] }),
-  component: GlobalSettingsRoute,
+  component: () => {
+    const search = Route.useSearch();
+    return <SettingsRouteView scope={search().scope} category={search().category} />;
+  },
 });

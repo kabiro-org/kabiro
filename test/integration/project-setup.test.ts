@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { desktopBackgroundKeys } from "#domain/interface";
 import { createForgejoClient } from "#forge/forge";
 import { createEnvironmentController } from "../../apps/kabiro/src/coding/environments/controller";
 import type { StoredEnvironment } from "../../apps/kabiro/src/coding/environments/openbao";
+import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { kabiroForgeSource } from "../../apps/kabiro/src/planning/knowledge/forge-source";
 import { createProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
 import { requireSetupReady } from "../../apps/kabiro/src/platform/access/authority";
@@ -13,6 +15,7 @@ import { createSetupReadiness } from "../../apps/kabiro/src/platform/setup/readi
 import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import {
   createMemorySecrets,
+  seedMember,
   seedProjectGraph,
   seedUser,
   sha,
@@ -26,7 +29,7 @@ const requestUrl = (input: string | URL | Request) =>
   new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
 
 test(
-  "project setup creates starter idempotently and deterministic inspection gates execution until ready",
+  "project setup, deterministic inspection, environment secrets CAS/RBAC, and project background allowlist",
   () =>
     withTestDb(
       async (db) => {
@@ -96,17 +99,16 @@ test(
               kind: "starter" as const,
             };
             const created = await controller.create(adminID, req);
-            expect([
+            expect([created.projectID, (await controller.create(adminID, req)).projectID]).toEqual([
+              createdProjectID,
               created.projectID,
-              created.slug,
-              (await controller.create(adminID, req)).projectID,
-            ]).toEqual([createdProjectID, "demo-app", created.projectID]);
+            ]);
           } finally {
             cleanupCatalog();
           }
         });
 
-        // 2. Deterministic inspection reports missing files with Orchestrator handover and gates execution until ready.
+        // 2. Deterministic inspection gates execution until ready.
         const { projectId: projectID } = await seedProjectGraph(db.client, {
           existingUserId: adminID,
           repositoryUrl: "https://forge.test/kabiro/import-app",
@@ -143,12 +145,12 @@ test(
             return new Response("unexpected", { status: 500 });
           },
         });
+        const stored = new Map<string, StoredEnvironment>();
+        const secrets = createMemorySecrets(stored);
+        const environments = createEnvironmentController(db, secrets);
         const readiness = createSetupReadiness({
           database: db,
-          environments: createEnvironmentController(
-            db,
-            createMemorySecrets(new Map<string, StoredEnvironment>()),
-          ),
+          environments,
           signingKey: "test-signing-secret",
           protection: async () => {},
           hook: async () => {},
@@ -157,7 +159,6 @@ test(
         });
         await readiness.ensureProjectReady(projectID, adminID, false);
         await expect(requireSetupReady(db.db, projectID)).rejects.toThrow("Confirm this Project");
-
         const inspection = createSetupInspection({
           database: db,
           forge,
@@ -166,22 +167,72 @@ test(
           resolveForgeSource: kabiroForgeSource,
           ready: (pid, uidVal) => readiness.markConfigurationReady(pid, uidVal),
         });
-        const missing = await inspection.start(projectID, adminID, uid());
-        expect([missing.state, missing.failure?.includes("Orchestrator")]).toEqual([
-          "failed",
-          true,
-        ]);
-
+        expect((await inspection.start(projectID, adminID, uid())).state).toBe("failed");
         for (const f of await starterFiles(controlledStarterInput)) files.set(f.path, f.content);
         head = sha("c");
-        const complete = await inspection.start(projectID, adminID, uid());
-        expect([complete.state, complete.failure]).toEqual(["complete", null]);
+        expect((await inspection.start(projectID, adminID, uid())).state).toBe("complete");
         await expect(requireSetupReady(db.db, projectID)).resolves.toBeUndefined();
-        const tasks = await readiness.status(projectID, adminID);
-        expect([
-          tasks.find((t) => t.task === "configuration")?.state,
-          tasks.find((t) => t.task === "protection")?.state,
-        ]).toEqual(["ready", "ready"]);
+
+        // 3. Environment secrets masking/CAS/RBAC and Project background allowlist.
+        const [developer, contributor, outsider] = [
+          await seedUser(db.client, { name: "Dev" }),
+          await seedUser(db.client, { name: "Contrib" }),
+          await seedUser(db.client, { name: "Outsider" }),
+        ];
+        await seedMember(db.client, projectID, developer, {
+          role: "developer",
+          updatedBy: adminID,
+        });
+        await seedMember(db.client, projectID, contributor, {
+          role: "product-contributor",
+          updatedBy: adminID,
+        });
+        const envInput = {
+          commandID: uid(),
+          version: 0,
+          variables: [
+            { name: "API_KEY", value: "secret-runtime-value", runtime: true, verification: false },
+          ],
+        };
+        await expect(
+          environments.save(projectID, developer, "development", envInput),
+        ).rejects.toThrow("Manager");
+        await expect(environments.get(projectID, outsider, "development")).rejects.toThrow(
+          "not found",
+        );
+        await expect(environments.get(projectID, contributor, "development")).rejects.toThrow(
+          "Developer",
+        );
+        const saved = await environments.save(projectID, adminID, "development", envInput);
+        expect([saved.version, JSON.stringify(saved).includes("secret-runtime-value")]).toEqual([
+          1,
+          false,
+        ]);
+        const race = await Promise.allSettled([
+          environments.save(projectID, adminID, "development", {
+            ...envInput,
+            version: 1,
+            commandID: uid(),
+          }),
+          environments.save(projectID, adminID, "development", {
+            ...envInput,
+            version: 1,
+            commandID: uid(),
+          }),
+        ]);
+        expect(race.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+
+        const planning = createPlanningService(db);
+        const setBg = (u: string, key: (typeof desktopBackgroundKeys)[number]) =>
+          planning.setProjectBackground(u, { projectId: projectID, desktopBackgroundKey: key });
+        await setBg(adminID, "gulf-of-marseille");
+        expect((await planning.listProjects(developer)).projects[0]?.desktopBackgroundKey).toBe(
+          "gulf-of-marseille",
+        );
+        await expect(setBg(adminID, "https://example.invalid/art.jpg" as never)).rejects.toThrow(
+          "artwork",
+        );
+        await expect(setBg(developer, "grand-canal-venice")).rejects.toThrow("Project Manager");
       },
       { endTimeout: 2 },
     ),

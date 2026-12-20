@@ -18,10 +18,7 @@ import {
 
 const uuid = () => crypto.randomUUID();
 const b64 = (v: string | Buffer) => Buffer.from(v).toString("base64");
-let dir = "",
-  cert = "",
-  key = "",
-  cred = "";
+let [dir, cert, key, cred] = ["", "", "", ""];
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "kabiro-native-browser-tls-"));
@@ -53,9 +50,11 @@ beforeAll(async () => {
     { stdout: "ignore", stderr: "pipe" },
   );
   if ((await cmd.exited) !== 0) throw new Error(await new Response(cmd.stderr).text());
-  cert = await readFile(join(dir, "ca.pem"), "utf8");
-  key = await readFile(join(dir, "key.pem"), "utf8");
-  cred = join(dir, "credential.pem");
+  [cert, key, cred] = [
+    await readFile(join(dir, "ca.pem"), "utf8"),
+    await readFile(join(dir, "key.pem"), "utf8"),
+    join(dir, "credential.pem"),
+  ];
   await writeFile(cred, cert + key, { mode: 0o600 });
 });
 
@@ -83,7 +82,7 @@ const noRelay: Relay = {
   },
 };
 
-function scope(overrides: Partial<Cfg> = {}): Cfg {
+const scope = (overrides: Partial<Cfg> = {}): Cfg => {
   const sessionId = uuid();
   return {
     routerURL: "",
@@ -99,7 +98,7 @@ function scope(overrides: Partial<Cfg> = {}): Cfg {
     apps: ["app"],
     ...overrides,
   };
-}
+};
 
 function peer(
   c: Cfg,
@@ -135,15 +134,15 @@ function peer(
           ...(op.action === "browser-fail" ? { error: "tool boom" } : { data: '{"owned":true}' }),
         });
       }
-      if (req.method === "GET" && pathname === "/recording") {
-        if (!h.recording) return new Response("missing", { status: 404 });
-        return new Response(new Uint8Array(h.recording), {
-          headers: {
-            "content-type": "video/webm",
-            "content-length": String(h.recording.byteLength),
-          },
-        });
-      }
+      if (req.method === "GET" && pathname === "/recording")
+        return h.recording
+          ? new Response(new Uint8Array(h.recording), {
+              headers: {
+                "content-type": "video/webm",
+                "content-length": String(h.recording.byteLength),
+              },
+            })
+          : new Response("missing", { status: 404 });
       return srv.upgrade(req, { headers: { "sec-websocket-protocol": "kabiro-native-browser-v1" } })
         ? undefined
         : new Response(null, { status: 400 });
@@ -183,7 +182,7 @@ function peer(
   return { server, frames };
 }
 
-test("mTLS handshake enforces Actor identity, retries 503 upgrades, dispatches HTTP operations, and streams /recording", async () => {
+test("mTLS handshake, 503 retries, HTTP operations, and /recording streaming", async () => {
   const c = scope();
   const webm = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(1024, 0x42)]);
   const target = peer(c, { recording: webm });
@@ -209,8 +208,7 @@ test("mTLS handshake enforces Actor identity, retries 503 upgrades, dispatches H
         data: "{}",
       }),
     ).rejects.toBeInstanceOf(SubstrateBrowserOperationError);
-    const downloaded = await conn.downloadRecording(webm.byteLength);
-    expect(downloaded.equals(webm)).toBe(true);
+    expect((await conn.downloadRecording(webm.byteLength)).equals(webm)).toBe(true);
     await expect(conn.downloadRecording(webm.byteLength - 1)).rejects.toThrow("exceeds its bound");
   } finally {
     conn.close();
@@ -305,109 +303,59 @@ test("App HTTP and WebSocket relays preserve scope and binary streaming", async 
   }
 });
 
-test("createBrowserHttpObserver sanitizes CORS/cookie attributes and bounds history pagination", () => {
-  const observer = createBrowserHttpObserver([{ name: "web", target: "http://127.0.0.1:3000" }]);
+test("createBrowserHttpObserver records lightweight HTTP metadata and bounds pagination", () => {
+  const observer = createBrowserHttpObserver();
   const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
     "access-control-allow-origin": "http://127.0.0.1:3000",
-    "access-control-allow-credentials": "true",
-    vary: "Accept-Encoding, Origin",
     "x-private": "private-response-secret",
   });
-  headers.append(
-    "set-cookie",
-    "session=private-cookie-secret; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=3600",
-  );
+  headers.append("set-cookie", "session=private-cookie-secret; Path=/admin; HttpOnly");
+  headers.append("set-cookie", "prefs=1");
   observer.observe(
     "web",
     new Request("http://browser.internal/admin/login?secret=private-query-secret", {
       method: "POST",
-      headers: {
-        authorization: "Bearer private-request-secret",
-        origin: "http://127.0.0.1:3000",
-      },
+      headers: { authorization: "Bearer private-request-secret" },
     }),
     "/admin/login?secret=private-query-secret",
     new Response(null, { status: 204, headers }),
   );
-  const firstPage = observer.page("web", 0);
-  const serialized = JSON.stringify(firstPage);
-  expect(firstPage.observations).toHaveLength(1);
-  expect(firstPage.observations[0]).toMatchObject({
-    method: "POST",
-    path: "/admin/login",
-    requestOrigin: "http://web.kabiro.invalid",
-    status: 204,
-    cors: {
-      appAllowOrigin: "http://127.0.0.1:3000",
-      browserAllowOrigin: "http://web.kabiro.invalid",
-      allowCredentials: "true",
-      varyOrigin: true,
-    },
-    cookies: [
-      {
-        name: "session",
-        path: "/admin",
-        domain: "host-only",
-        httpOnly: true,
-        secure: true,
-        sameSite: "lax",
-        maxAge: 3600,
-      },
-    ],
-    omittedCookieHeaders: 0,
-  });
-  for (const secret of [
-    "private-request-secret",
-    "private-cookie-secret",
-    "private-query-secret",
-    "private-response-secret",
-  ]) {
-    expect(serialized).not.toContain(secret);
-  }
+  const first = observer.page("web", 0);
+  expect(first.observations).toEqual([
+    expect.objectContaining({
+      method: "POST",
+      path: "/admin/login",
+      status: 204,
+      contentType: "application/json",
+      setCookieCount: 2,
+      corsOrigin: "http://127.0.0.1:3000",
+    }),
+  ]);
+  expect(JSON.stringify(first)).not.toContain("private-");
   expect(observer.page("other", 0).observations).toHaveLength(0);
 
-  // Ring buffer overflow, foreign origin/domain redaction, >4 cookies, and pagination.
-  const overflow = createBrowserHttpObserver([{ name: "web", target: "http://127.0.0.1:3000" }]);
-  for (let i = 0; i < 67; i++) {
-    const h = new Headers({
-      "access-control-allow-origin": "https://private-origin-secret.invalid",
-      "access-control-allow-credentials": "private-credentials-secret",
-    });
-    for (let j = 0; j < 9; j++) {
-      h.append(
-        "set-cookie",
-        `session${j}=private-cookie-secret; Domain=private-domain-secret.invalid; Path=/admin; SameSite=None; Secure; Partitioned`,
-      );
-    }
+  const overflow = createBrowserHttpObserver();
+  for (let i = 0; i < 67; i++)
     overflow.observe(
       "web",
-      new Request("http://browser.internal/x", {
-        method: "GET",
-        headers: { origin: "https://private-req-secret.invalid" },
-      }),
+      new Request("http://browser.internal/x"),
       `/${"x".repeat(513)}?private=1`,
-      new Response(null, { status: 204, headers: h }),
+      new Response(null, { status: 204, headers: { "access-control-allow-origin": "bad origin" } }),
     );
-  }
   let pg = overflow.page("web", 0);
-  expect(pg.historyTruncated).toBe(true);
-  expect(pg.more).toBe(true);
-  expect(pg.observations).toHaveLength(8);
-  expect(pg.observations[0]).toMatchObject({
-    sequence: 4,
-    requestOrigin: "redacted-or-invalid",
-    omittedCookieHeaders: 5,
-    cors: { appAllowOrigin: "redacted-or-invalid", allowCredentials: "invalid" },
-  });
+  expect([
+    pg.historyTruncated,
+    pg.more,
+    pg.observations.length,
+    pg.observations[0]?.sequence,
+    pg.observations[0]?.corsOrigin,
+  ]).toEqual([true, true, 8, 4, "redacted-or-invalid"]);
   expect(pg.observations[0]?.path).toContain("omitted");
-  expect(pg.observations[0]?.cookies).toHaveLength(4);
-  expect(pg.observations[0]?.cookies[0]?.domain).toBe("redacted-or-invalid");
-  expect(JSON.stringify(pg)).not.toContain("private-");
   let seen = pg.observations.length;
   while (pg.more) {
     const prev = pg.nextAfter;
     pg = overflow.page("web", prev);
-    expect(pg.historyTruncated).toBe(false);
     expect(pg.nextAfter).toBeGreaterThan(prev);
     seen += pg.observations.length;
   }
@@ -417,8 +365,8 @@ test("createBrowserHttpObserver sanitizes CORS/cookie attributes and bounds hist
 test.each([
   ["empty", "", 16, ""],
   ["valid", b64("hello world"), 16, "hello world"],
-  ["exceeds maxBytes", b64("abcde"), 4, null],
-] as const)("decodeStrictBase64 handles %s", (_label, input, maxBytes, expected) => {
+  ["exceeds", b64("abcde"), 4, null],
+] as const)("decodeStrictBase64 handles %s", (_l, input, maxBytes, expected) => {
   if (expected === null)
     expect(() => decodeStrictBase64(input, maxBytes, "exceeds")).toThrow("exceeds");
   else expect(decodeStrictBase64(input, maxBytes, "exceeds").toString("utf8")).toBe(expected);

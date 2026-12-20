@@ -90,7 +90,7 @@ export async function stopKabiroServers(
     await Promise.allSettled(servers.map((s) => s.stop(true)));
     throw cause;
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimeout(timer);
   }
   if (timedOut) {
     await Promise.all(servers.map((s) => s.stop(true)));
@@ -105,93 +105,6 @@ type UpgradeReq = {
   server: Server<RuntimeSocketData>;
   originApp: { attemptID: string; channel: string } | undefined;
 };
-
-const finishUpgrade = (
-  req: UpgradeReq,
-  options: { data: RuntimeSocketData; headers?: Record<string, string> },
-  failure: Response,
-): true | Response => (req.server.upgrade(req.connectionRequest, options) ? true : failure);
-
-function createWebSocketUpgradeDispatcher(app: KabiroApplication) {
-  const { developerIDEEdge, runtimeAccess, runtimeHub, runtimeReady, workspaceSSHGateway } = app;
-
-  function upgradeSSH(req: UpgradeReq): true | Response {
-    if (!workspaceSSHGateway) return json({ error: "Workspace SSH gateway is unavailable" }, 404);
-    const authorized = workspaceSSHGateway.authorizeStream(req.request);
-    if (authorized instanceof Response) return authorized;
-    if (!req.server.upgrade(req.connectionRequest, { data: authorized })) {
-      if (authorized.kind === "browser" && authorized.accessToken)
-        runtimeAccess.revoke(authorized.accessToken);
-      return json({ error: "Workspace SSH upgrade failed" }, 500);
-    }
-    return true;
-  }
-
-  async function upgradeEditor(req: UpgradeReq) {
-    if (!req.url.pathname.includes("/__kabiro/"))
-      return json({ error: "Editor socket is unavailable" }, 404);
-    try {
-      const data = await developerIDEEdge.executionSocketData(req.request);
-      return data instanceof Response
-        ? data
-        : finishUpgrade(req, { data }, json({ error: "Editor connection failed" }, 500));
-    } catch (cause) {
-      return cause instanceof CommandError
-        ? json({ error: cause.message }, cause.status)
-        : json({ error: "Editor connection unavailable" }, 503);
-    }
-  }
-
-  async function upgradeApp(req: UpgradeReq, match: RegExpMatchArray) {
-    const [, attemptID, directChannel, previewChannel, suffix] = match;
-    const channel = previewChannel ?? directChannel;
-    const accessToken =
-      attemptID && channel
-        ? await runtimeAccess.authorize(req.request, attemptID, "app", channel)
-        : undefined;
-    if (!attemptID || !channel || !accessToken)
-      return new Response("Runtime access required", { status: 401 });
-    if (!(await runtimeReady(attemptID)))
-      return new Response("Runtime is not ready", { status: 409 });
-    if (previewChannel && !runtimeHub.hasAppChannel(attemptID, channel))
-      return new Response("Declared App is not available", { status: 404 });
-    const path = `${suffix || "/"}${req.url.search}`;
-    const socketCtx = appRuntimeSocketContext(
-      req.request,
-      path,
-      req.originApp?.attemptID === attemptID && req.originApp.channel === channel,
-    );
-    return finishUpgrade(
-      req,
-      {
-        ...(socketCtx.protocol
-          ? { headers: { "sec-websocket-protocol": socketCtx.protocol } }
-          : {}),
-        data: { kind: "browser", attemptID, channel, path, ...socketCtx, accessToken },
-      },
-      new Response("Upgrade failed", { status: 500 }),
-    );
-  }
-
-  return async (req: UpgradeReq): Promise<true | Response | undefined> => {
-    const { pathname } = req.url;
-    if (pathname === "/internal/runtime-connect") {
-      const data = runtimeHub.authorize(req.request, hashConnectorToken);
-      return data
-        ? finishUpgrade(
-            req,
-            { data, headers: { "sec-websocket-protocol": RuntimeHub.protocol() } },
-            new Response("Upgrade failed", { status: 500 }),
-          )
-        : new Response("Unauthorized", { status: 401 });
-    }
-    if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket") return undefined;
-    if (pathname === "/internal/ssh-gateway/stream") return upgradeSSH(req);
-    if (developerIDEEdge.matches(pathname)) return upgradeEditor(req);
-    const appSocket = pathname.match(RUNTIME_ROUTE_RE);
-    return appSocket ? upgradeApp(req, appSocket) : undefined;
-  };
-}
 
 function isInternalMetricsRequest(request: Request, publicHostname: string): boolean {
   if (request.headers.get("x-forwarded-host") || request.headers.get("x-forwarded-for"))
@@ -234,7 +147,6 @@ function renderMetrics(c: {
   return new Response(
     `${rows.map(([n, t, h, v]) => `# HELP ${n} ${h}\n# TYPE ${n} ${t}\n${n} ${v}`).join("\n")}\n`,
     {
-      status: 200,
       headers: {
         "content-type": "text/plain; version=0.0.4; charset=utf-8",
         "cache-control": "no-store",
@@ -243,15 +155,110 @@ function renderMetrics(c: {
   );
 }
 
+function createUpgradeDispatcher(app: KabiroApplication) {
+  const { developerIDEEdge, runtimeAccess, runtimeHub, runtimeReady, workspaceSSHGateway } = app;
+  const finish = (
+    req: UpgradeReq,
+    opts: { data: RuntimeSocketData; headers?: Record<string, string> },
+    fail: Response,
+  ): true | Response => (req.server.upgrade(req.connectionRequest, opts) ? true : fail);
+
+  function upgradeSSH(req: UpgradeReq): true | Response {
+    if (!workspaceSSHGateway) return json({ error: "Workspace SSH gateway is unavailable" }, 404);
+    const authorized = workspaceSSHGateway.authorizeStream(req.request);
+    if (authorized instanceof Response) return authorized;
+    if (req.server.upgrade(req.connectionRequest, { data: authorized })) return true;
+    if (authorized.kind === "browser" && authorized.accessToken)
+      runtimeAccess.revoke(authorized.accessToken);
+    return json({ error: "Workspace SSH upgrade failed" }, 500);
+  }
+
+  async function upgradeEditor(req: UpgradeReq) {
+    if (!req.url.pathname.includes("/__kabiro/"))
+      return json({ error: "Editor socket is unavailable" }, 404);
+    try {
+      const data = await developerIDEEdge.executionSocketData(req.request);
+      return data instanceof Response
+        ? data
+        : finish(req, { data }, json({ error: "Editor connection failed" }, 500));
+    } catch (cause) {
+      return cause instanceof CommandError
+        ? json({ error: cause.message }, cause.status)
+        : json({ error: "Editor connection unavailable" }, 503);
+    }
+  }
+
+  async function upgradeApp(req: UpgradeReq, match: RegExpMatchArray) {
+    const [, attemptID, directCh, previewCh, suffix] = match;
+    const channel = previewCh ?? directCh;
+    const accessToken =
+      attemptID && channel
+        ? await runtimeAccess.authorize(req.request, attemptID, "app", channel)
+        : undefined;
+    if (!attemptID || !channel || !accessToken)
+      return new Response("Runtime access required", { status: 401 });
+    if (!(await runtimeReady(attemptID)))
+      return new Response("Runtime is not ready", { status: 409 });
+    if (previewCh && !runtimeHub.hasAppChannel(attemptID, channel))
+      return new Response("Declared App is not available", { status: 404 });
+    const path = `${suffix || "/"}${req.url.search}`;
+    const socketCtx = appRuntimeSocketContext(
+      req.request,
+      path,
+      req.originApp?.attemptID === attemptID && req.originApp.channel === channel,
+    );
+    return finish(
+      req,
+      {
+        ...(socketCtx.protocol
+          ? { headers: { "sec-websocket-protocol": socketCtx.protocol } }
+          : {}),
+        data: { kind: "browser", attemptID, channel, path, ...socketCtx, accessToken },
+      },
+      new Response("Upgrade failed", { status: 500 }),
+    );
+  }
+
+  return async (req: UpgradeReq): Promise<true | Response | undefined> => {
+    const { pathname } = req.url;
+    if (pathname === "/internal/runtime-connect") {
+      const data = runtimeHub.authorize(req.request, hashConnectorToken);
+      return data
+        ? finish(
+            req,
+            { data, headers: { "sec-websocket-protocol": RuntimeHub.protocol() } },
+            new Response("Upgrade failed", { status: 500 }),
+          )
+        : new Response("Unauthorized", { status: 401 });
+    }
+    if (req.request.headers.get("upgrade")?.toLowerCase() !== "websocket") return undefined;
+    if (pathname === "/internal/ssh-gateway/stream") return upgradeSSH(req);
+    if (developerIDEEdge.matches(pathname)) return upgradeEditor(req);
+    const match = pathname.match(RUNTIME_ROUTE_RE);
+    return match ? upgradeApp(req, match) : undefined;
+  };
+}
+
 export function startKabiroTransport(app: KabiroApplication) {
-  const { database, helmRelease, kabiroHost, kabiroOrigin, kabiroPort, workspaceSSHGateway } = app;
+  const {
+    database,
+    helmRelease,
+    kabiroHost,
+    kabiroOrigin,
+    kabiroPort,
+    runtimeAccess,
+    runtimeHub,
+    workspaceSSHGateway,
+  } = app;
   const parsedOrigin = parseKabiroOrigin(kabiroOrigin);
-  void app.readInvalidationHub?.start().catch((cause) => {
-    logFailure("Read invalidation hub failed to start", cause, { component: "transport" });
-  });
+  void app.readInvalidationHub
+    ?.start()
+    .catch((cause) =>
+      logFailure("Read invalidation hub failed to start", cause, { component: "transport" }),
+    );
   const protocols = createKabiroProtocols(app);
   const counters = { httpRequestsTotal: 0, httpErrorsTotal: 0, activeWebSockets: 0 };
-  const tryUpgrade = createWebSocketUpgradeDispatcher(app);
+  const tryUpgrade = createUpgradeDispatcher(app);
   const protocolRoutes: ReadonlyArray<readonly [string, (req: Request) => Promise<Response>]> = [
     ["/_server", app.serverFunctionEndpoint],
     ["/api", protocols.api],
@@ -262,22 +269,23 @@ export function startKabiroTransport(app: KabiroApplication) {
     ["/hooks", protocols.hooks],
   ];
   const isRevoked = (d: RuntimeSocketData) =>
-    d.kind === "browser" && d.accessToken !== undefined && !app.runtimeAccess.has(d.accessToken);
-
-  async function tryDirectRoute(req: Request, connReq: Request, url: URL) {
+    d.kind === "browser" && d.accessToken !== undefined && !runtimeAccess.has(d.accessToken);
+  const tryDirect = async (req: Request, connReq: Request, url: URL) => {
     if (req.method === "GET" && url.pathname === "/metrics")
       return isInternalMetricsRequest(connReq, parsedOrigin.hostname)
         ? renderMetrics(counters)
         : new Response("Not found", { status: 404 });
     if (url.pathname === "/internal/ssh-gateway/authorize" && req.method === "POST") {
       const blocked = await requireNotInMaintenance(database, helmRelease);
-      if (blocked) return blocked;
-      return workspaceSSHGateway
-        ? workspaceSSHGateway.authorize(req)
-        : json({ error: "Workspace SSH gateway is unavailable" }, 404);
+      return (
+        blocked ??
+        (workspaceSSHGateway
+          ? workspaceSSHGateway.authorize(req)
+          : json({ error: "Workspace SSH gateway is unavailable" }, 404))
+      );
     }
     return undefined;
-  }
+  };
 
   const servers = serveKabiro<RuntimeSocketData>(kabiroHost, {
     port: Number(kabiroPort ?? process.env["KABIRO_PORT"] ?? 3000),
@@ -287,7 +295,7 @@ export function startKabiroTransport(app: KabiroApplication) {
       counters.httpRequestsTotal++;
       const { request, url, originApp } = resolveTransportRequest(connectionRequest, parsedOrigin);
       if (BUILD_BROWSER_RE.test(url.pathname)) server.timeout(request, 270);
-      const direct = await tryDirectRoute(request, connectionRequest, url);
+      const direct = await tryDirect(request, connectionRequest, url);
       if (direct) return compressResponse(request, direct);
       try {
         const up = await tryUpgrade({ request, connectionRequest, url, server, originApp });
@@ -317,20 +325,20 @@ export function startKabiroTransport(app: KabiroApplication) {
       open(s: ServerWebSocket<RuntimeSocketData>) {
         counters.activeWebSockets++;
         if (isRevoked(s.data)) return s.close(1008, "Runtime access revoked");
-        app.runtimeHub.open(s);
+        runtimeHub.open(s);
       },
       message(s: ServerWebSocket<RuntimeSocketData>, m: string | Buffer<ArrayBuffer>) {
         if (isRevoked(s.data)) {
           s.close(1008, "Runtime access revoked");
-          return app.runtimeHub.close(s);
+          return runtimeHub.close(s);
         }
-        app.runtimeHub.message(s, m);
+        runtimeHub.message(s, m);
       },
       close(s: ServerWebSocket<RuntimeSocketData>) {
         counters.activeWebSockets = Math.max(0, counters.activeWebSockets - 1);
-        app.runtimeHub.close(s);
+        runtimeHub.close(s);
         if (s.data.kind === "browser" && s.data.channel === "ssh" && s.data.accessToken)
-          app.runtimeAccess.revoke(s.data.accessToken);
+          runtimeAccess.revoke(s.data.accessToken);
       },
     },
   });

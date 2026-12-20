@@ -19,7 +19,6 @@ const proposedDocument = z.object({
   requirement: requirementContentInput,
   base: z.object({ id: z.uuid(), version: z.number() }),
 });
-
 type LockedTicket = {
   projectID: string;
   version: number;
@@ -39,11 +38,9 @@ async function verifyProposalEntryIn(
   if (ticket.approvedRevisionID)
     throw new CommandError("conflict", "These requirements already have implementation scope");
   const [entry] = await tx.execute<{ payload: Record<string, unknown> }>(query`
-    SELECT e.payload FROM kabiro.conversation_entry e
-    JOIN kabiro.ticket_conversation tc ON tc.id = e.conversation_id
-    WHERE e.id = ${proposalEntryId} AND tc.ticket_id = ${ticketID}
-      AND e.kind = 'requirement' AND e.actor = 'project-agent'
-      AND NOT EXISTS (SELECT 1 FROM kabiro.conversation_entry n WHERE n.conversation_id = e.conversation_id AND n.kind = 'requirement' AND n.ordinal > e.ordinal)`);
+    SELECT e.payload FROM kabiro.conversation_entry e JOIN kabiro.ticket_conversation tc ON tc.id=e.conversation_id
+    WHERE e.id=${proposalEntryId} AND tc.ticket_id=${ticketID} AND e.kind='requirement' AND e.actor='project-agent'
+      AND NOT EXISTS (SELECT 1 FROM kabiro.conversation_entry n WHERE n.conversation_id=e.conversation_id AND n.kind='requirement' AND n.ordinal>e.ordinal)`);
   const payload = entry?.payload;
   if (payload?.["visibility"] === "developer")
     await projectDevelopmentAuthorityIn(tx, userID, ticket.projectID);
@@ -99,11 +96,10 @@ async function writeDocumentSaveIn(
     throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
   const changed =
     !latest || requirementFormattingKey(latest.canonical) !== requirementFormattingKey(canonical);
-  const isNewRequirement = !ticket.approvedRevisionID && completeSuccess && changed;
+  const isNewReq = !ticket.approvedRevisionID && completeSuccess && changed;
   const revisionID =
     ticket.approvedRevisionID ??
-    (completeSuccess ? (isNewRequirement ? input.commandId : (latest?.id ?? null)) : null);
-
+    (completeSuccess ? (isNewReq ? input.commandId : (latest?.id ?? null)) : null);
   await appendTicketAuthoringIn(db, {
     ticketId: ticketID,
     createdBy: userID,
@@ -112,14 +108,14 @@ async function writeDocumentSaveIn(
     canonicalContent: canonical,
     revision: {
       id: input.commandId,
-      kind: isNewRequirement ? "requirement" : "document",
+      kind: isNewReq ? "requirement" : "document",
       ordinal: Math.max(current?.ordinal ?? 0, latest?.ordinal ?? 0) + 1,
-      requirementRevisionId: isNewRequirement ? null : revisionID,
+      requirementRevisionId: isNewReq ? null : revisionID,
       authorKind: input.proposalEntryId ? "ai" : "human",
       ...(input.proposalEntryId ? { proposalEntryId: input.proposalEntryId } : {}),
     },
   });
-  const [updatedTicket] = await db
+  const [updated] = await db
     .update(ticketTable)
     .set({
       title: input.title,
@@ -132,9 +128,9 @@ async function writeDocumentSaveIn(
     })
     .where(and(eq(ticketTable.id, ticketID), eq(ticketTable.version, input.expectedVersion)))
     .returning({ projectId: ticketTable.projectId });
-  if (!updatedTicket)
+  if (!updated)
     throw new CommandError("conflict", "The document changed elsewhere. Your draft is retained.");
-  await notifyTicketIn(db, updatedTicket.projectId, ticketID);
+  await notifyTicketIn(db, updated.projectId, ticketID);
   return revisionID;
 }
 
@@ -195,7 +191,6 @@ export function createTicketDocumentController(
         if (replay) return replay;
         if (input.commandId === ticketID)
           throw new CommandError("conflict", "This follow-up command belongs to different work");
-
         const [[delivered], document, [revision]] = await Promise.all([
           tx
             .select({ id: change.id })
@@ -235,7 +230,6 @@ export function createTicketDocumentController(
           );
         const canonical = document?.canonical ?? revision?.canonical;
         if (!canonical) throw new CommandError("conflict", "Requirements are unavailable");
-
         await insertInitialTicketIn(tx, {
           id: input.commandId,
           projectId: ticket.projectID,

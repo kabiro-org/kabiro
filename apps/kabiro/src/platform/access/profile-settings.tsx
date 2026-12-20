@@ -14,8 +14,9 @@ export interface UserProfileSnapshot {
 
 function initialsFor(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length <= 1) return (parts[0] ?? "?").slice(0, 2).toUpperCase();
-  return `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
+  return parts.length <= 1
+    ? (parts[0] ?? "?").slice(0, 2).toUpperCase()
+    : `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
 }
 
 async function encodeAvatarDataURL(file: File): Promise<string> {
@@ -36,11 +37,17 @@ async function encodeAvatarDataURL(file: File): Promise<string> {
     const [w, h] = [img.naturalWidth || img.width, img.naturalHeight || img.height];
     if (!w || !h) throw new Error(t("settingsCore.profileUnreadableImage"));
     const side = Math.min(w, h);
-    const [sx, sy] = [
+    ctx.drawImage(
+      img,
       Math.max(0, Math.floor((w - side) / 2)),
       Math.max(0, Math.floor((h - side) / 2)),
-    ];
-    ctx.drawImage(img, sx, sy, side, side, 0, 0, 96, 96);
+      side,
+      side,
+      0,
+      0,
+      96,
+      96,
+    );
     const webp = canvas.toDataURL("image/webp", 0.78);
     if (webp.startsWith("data:image/webp;base64,") && webp.length <= 24_000) return webp;
     ctx.globalCompositeOperation = "destination-over";
@@ -59,45 +66,25 @@ export function ProfileSettings(props: {
   const form = createSettingsDraftStore({
     source: () => props.profile,
     toDraft: (profile) => ({ name: profile?.name ?? "", image: profile?.image ?? null }),
-    isDirty: (draft, baseline) =>
+    isDirty: (draft, base) =>
       Boolean(
-        baseline &&
-          (draft.name.trim() !== baseline.name ||
-            (draft.image ?? null) !== (baseline.image ?? null)),
+        base && (draft.name.trim() !== base.name || (draft.image ?? null) !== (base.image ?? null)),
       ),
   });
   const saveAction = createSettingsAction({ fallbackError: t("settingsCore.profileSaveFailed") });
   let fileInput: HTMLInputElement | undefined;
 
-  async function handleFileChange(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    input.value = "";
-    if (!file) return;
-    saveAction.reset();
-    try {
-      const encoded = await encodeAvatarDataURL(file);
-      if (!saveAction.disposed()) form.patch({ image: encoded });
-    } catch (cause) {
-      saveAction.setError(
-        cause instanceof Error ? cause.message : t("settingsCore.profileProcessPhotoFailed"),
-      );
-    }
-  }
-
   return (
     <form
       class="access-profile-section grid gap-3 min-w-0"
       aria-label={t("settingsCore.profileSectionAria")}
-      onSubmit={(event) => {
-        event.preventDefault();
-        const trimmed = form.draft.name.trim();
-        if (!trimmed) return saveAction.setError(t("settingsCore.profileNameRequired"));
+      onSubmit={(e) => {
+        e.preventDefault();
+        const name = form.draft.name.trim();
+        if (!name) return saveAction.setError(t("settingsCore.profileNameRequired"));
         void saveAction.run(
           async () => {
-            const updated = await updateOwnProfile({
-              data: { name: trimmed, image: form.draft.image },
-            });
+            const updated = await updateOwnProfile({ data: { name, image: form.draft.image } });
             if (!saveAction.disposed()) {
               form.sync(updated);
               props.onProfileSaved?.(updated);
@@ -115,9 +102,9 @@ export function ProfileSettings(props: {
             when={saveAction.notice()}
             fallback={<span>{t("settingsCore.profilePhotoHint")}</span>}
           >
-            {(message) => (
+            {(msg) => (
               <span class="access-profile-saved text-sm text-success" role="status">
-                {message()}
+                {msg()}
               </span>
             )}
           </Show>
@@ -151,7 +138,22 @@ export function ProfileSettings(props: {
               accept="image/png,image/jpeg,image/webp"
               class="sr-only"
               aria-label={t("settingsCore.profileUploadPhotoAria")}
-              onChange={(event) => void handleFileChange(event)}
+              onChange={(e) => {
+                const input = e.currentTarget;
+                const file = input.files?.[0];
+                input.value = "";
+                if (!file) return;
+                saveAction.reset();
+                void encodeAvatarDataURL(file).then(
+                  (image) => !saveAction.disposed() && form.patch({ image }),
+                  (cause) =>
+                    saveAction.setError(
+                      cause instanceof Error
+                        ? cause.message
+                        : t("settingsCore.profileProcessPhotoFailed"),
+                    ),
+                );
+              }}
             />
             <button
               type="button"
@@ -191,16 +193,16 @@ export function ProfileSettings(props: {
             required
             value={form.draft.name}
             disabled={saveAction.busy()}
-            onValueChange={(next) => {
-              form.patch({ name: next });
+            onValueChange={(name) => {
+              form.patch({ name });
               saveAction.reset();
             }}
           />
         </label>
         <Show when={saveAction.error()}>
-          {(message) => (
+          {(msg) => (
             <p class="inline-error" role="alert">
-              {message()}
+              {msg()}
             </p>
           )}
         </Show>

@@ -6,7 +6,7 @@ import type { KnowledgeGeneration, KnowledgePageOutline, WikiFailureCode } from 
 
 export function defaultExpandedKeys(
   pages: readonly Pick<KnowledgePageOutline, "id" | "parentId">[],
-): string[] {
+) {
   const parents = new Set(pages.flatMap((p) => (p.parentId ? [p.parentId] : [])));
   return [
     "wiki",
@@ -14,61 +14,61 @@ export function defaultExpandedKeys(
   ];
 }
 
-const wikiElapsed = (ms: number) => {
-  const minutes = Math.floor(Math.max(0, ms) / 60_000);
-  return minutes < 1
-    ? t("knowledge.wikiElapsedUnderMinute")
-    : minutes === 1
-      ? t("knowledge.wikiElapsedOneMinute")
-      : t("knowledge.wikiElapsedMinutes", { count: minutes });
+const formatPhase = (
+  state: KnowledgeGeneration["state"],
+  published: number,
+  p: KnowledgeGeneration["progress"],
+) => {
+  if (state === "pending") return t("knowledge.wikiProgressQueued");
+  if (p?.phase === "planning") return t("knowledge.wikiProgressPlanning");
+  if (p?.phase === "writing" && p.topicsTotal > 0)
+    return t("knowledge.wikiProgressWriting", {
+      position: Math.min(p.topicsDone + 1, p.topicsTotal),
+      total: p.topicsTotal,
+      topicSuffix: p.currentTopic ? `: ${p.currentTopic}` : "",
+    });
+  if (p?.phase === "publishing")
+    return p.topicsTotal > 0
+      ? t("knowledge.wikiProgressPublishingTopic", {
+          position: Math.min(p.topicsDone + 1, p.topicsTotal),
+          total: p.topicsTotal,
+        })
+      : t("knowledge.wikiProgressPublishing");
+  if (p?.phase === "done") return t("knowledge.wikiProgressFinishing");
+  return t(published === 0 ? "knowledge.wikiProgressReading" : "knowledge.wikiProgressRemaining");
 };
 
 export function wikiGenerationProgress(
   generation: Pick<KnowledgeGeneration, "state" | "pageCount" | "progress">,
-  elapsedMilliseconds?: number,
+  elapsedMs?: number,
 ) {
   const published = generation.pageCount ?? 0;
-  const progress = generation.progress;
-  const parts: string[] = [];
-  if (generation.state === "pending") parts.push(t("knowledge.wikiProgressQueued"));
-  else if (progress?.phase === "planning") parts.push(t("knowledge.wikiProgressPlanning"));
-  else if (progress?.phase === "writing" && progress.topicsTotal > 0)
-    parts.push(
-      t("knowledge.wikiProgressWriting", {
-        position: Math.min(progress.topicsDone + 1, progress.topicsTotal),
-        total: progress.topicsTotal,
-        topicSuffix: progress.currentTopic ? `: ${progress.currentTopic}` : "",
-      }),
-    );
-  else if (progress?.phase === "publishing")
-    parts.push(
-      progress.topicsTotal > 0
-        ? t("knowledge.wikiProgressPublishingTopic", {
-            position: Math.min(progress.topicsDone + 1, progress.topicsTotal),
-            total: progress.topicsTotal,
-          })
-        : t("knowledge.wikiProgressPublishing"),
-    );
-  else if (progress?.phase === "done") parts.push(t("knowledge.wikiProgressFinishing"));
-  else
-    parts.push(
-      t(published === 0 ? "knowledge.wikiProgressReading" : "knowledge.wikiProgressRemaining"),
-    );
-  if (generation.state === "running" && published > 0)
-    parts.push(
-      published === 1
+  const p = generation.progress;
+  const running = generation.state === "running";
+  const mins = elapsedMs !== undefined ? Math.floor(Math.max(0, elapsedMs) / 60_000) : undefined;
+  const elapsed =
+    mins === undefined
+      ? ""
+      : mins < 1
+        ? t("knowledge.wikiElapsedUnderMinute")
+        : mins === 1
+          ? t("knowledge.wikiElapsedOneMinute")
+          : t("knowledge.wikiElapsedMinutes", { count: mins });
+  return [
+    formatPhase(generation.state, published, p),
+    running && published > 0
+      ? published === 1
         ? t("knowledge.wikiProgressPagesOne")
-        : t("knowledge.wikiProgressPagesOther", { count: published }),
-    );
-  if (generation.state === "running" && elapsedMilliseconds !== undefined)
-    parts.push(
-      t("knowledge.wikiProgressRunningFor", { elapsed: wikiElapsed(elapsedMilliseconds) }),
-    );
-  if (progress?.phase !== "done") parts.push(t("knowledge.wikiProgressEstimate"));
-  return parts.join(" ");
+        : t("knowledge.wikiProgressPagesOther", { count: published })
+      : "",
+    running && elapsed ? t("knowledge.wikiProgressRunningFor", { elapsed }) : "",
+    p?.phase !== "done" ? t("knowledge.wikiProgressEstimate") : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
-const WIKI_FAILURE_I18N: Readonly<Record<WikiFailureCode, TranslationKey>> = {
+const FAILURE_I18N: Readonly<Record<WikiFailureCode, TranslationKey>> = {
   "auth-or-model": "knowledge.wikiFailureModelUnavailable",
   source: "knowledge.wikiFailureSourceRead",
   conflict: "knowledge.wikiFailureHumanEditConflict",
@@ -76,18 +76,17 @@ const WIKI_FAILURE_I18N: Readonly<Record<WikiFailureCode, TranslationKey>> = {
 };
 
 export const localizeWikiGenerationFailure = (failure: string): string => {
-  const key = WIKI_FAILURE_I18N[failure.trim() as WikiFailureCode];
+  const key = FAILURE_I18N[failure.trim() as WikiFailureCode];
   return key ? t(key) : failure;
 };
 
 export type PageSnapshot = { id: string; version: number; title: string; body: string };
 export type KnowledgeDraft = { base: PageSnapshot; title: string; body: string; conflict: boolean };
 
-/** Advance the saved base without discarding work made after submission. */
-export const acknowledgeDraft = (current: KnowledgeDraft, saved: PageSnapshot): KnowledgeDraft =>
-  current.base.id !== saved.id || current.base.version > saved.version
-    ? current
-    : { ...current, base: saved, conflict: false };
+export const acknowledgeDraft = (cur: KnowledgeDraft, saved: PageSnapshot): KnowledgeDraft =>
+  cur.base.id !== saved.id || cur.base.version > saved.version
+    ? cur
+    : { ...cur, base: saved, conflict: false };
 
 export const pageSnapshot = (page: {
   id: string;
@@ -111,14 +110,11 @@ export const draftFrom = (base: PageSnapshot): KnowledgeDraft => ({
 export const draftDirty = (draft: KnowledgeDraft) =>
   draft.title !== draft.base.title || draft.body !== draft.base.body;
 
-/** Reconcile an incoming server snapshot against local edits: clean adopts, dirty flags conflict. */
 export function reconcileDraft(draft: KnowledgeDraft, next: PageSnapshot): KnowledgeDraft {
-  const sameVersionHydration =
-    next.version === draft.base.version && draft.base.body === "" && next.body !== "";
-  if (draft.base.id !== next.id || (next.version <= draft.base.version && !sameVersionHydration))
-    return draft;
+  const hydrate = next.version === draft.base.version && draft.base.body === "" && next.body !== "";
+  if (draft.base.id !== next.id || (next.version <= draft.base.version && !hydrate)) return draft;
   if (!draftDirty(draft)) return draftFrom(next);
-  return sameVersionHydration ? { ...draft, base: next } : { ...draft, conflict: true };
+  return hydrate ? { ...draft, base: next } : { ...draft, conflict: true };
 }
 
 const storedDraftSchema = z.object({

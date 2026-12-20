@@ -8,10 +8,10 @@ export function scopedSignal<T>(scope: () => unknown, initial: () => T) {
   });
 }
 
-export function endSentence(text: string): string {
-  const trimmed = text.trim();
-  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
-}
+export const endSentence = (text: string): string => {
+  const t = text.trim();
+  return /[.!?]$/.test(t) ? t : `${t}.`;
+};
 
 const tryStorage = <T>(run: () => T, fallback: T): T => {
   try {
@@ -22,42 +22,36 @@ const tryStorage = <T>(run: () => T, fallback: T): T => {
 };
 
 export const readLocalDraft = <T>(
-  storageKey: string,
+  key: string,
   parse: (raw: unknown) => T | undefined,
   storage?: Pick<Storage, "getItem">,
 ): T | undefined =>
   tryStorage(() => {
-    const stored = (storage ?? localStorage).getItem(storageKey);
-    return stored ? parse(JSON.parse(stored)) : undefined;
+    const raw = (storage ?? localStorage).getItem(key);
+    return raw ? parse(JSON.parse(raw)) : undefined;
   }, undefined);
 
-export function writeLocalDraft(storageKey: string, value: unknown, onError?: () => void): void {
+export const writeLocalDraft = (key: string, value: unknown, onError?: () => void): void => {
   try {
-    localStorage.setItem(storageKey, JSON.stringify(value));
+    localStorage.setItem(key, JSON.stringify(value));
   } catch {
     onError?.();
   }
-}
-
-export const removeLocalDraft = (storageKey: string): void =>
-  tryStorage(() => localStorage.removeItem(storageKey), undefined);
-
-export const readSessionText = (storageKey: string): string | null =>
-  tryStorage(() => sessionStorage.getItem(storageKey), null);
-
-export const writeSessionText = (storageKey: string, value: string): void =>
-  tryStorage(() => sessionStorage.setItem(storageKey, value), undefined);
-
-export const removeSessionText = (storageKey: string): void =>
-  tryStorage(() => sessionStorage.removeItem(storageKey), undefined);
+};
+export const removeLocalDraft = (key: string): void =>
+  tryStorage(() => localStorage.removeItem(key), undefined);
+export const readSessionText = (key: string): string | null =>
+  tryStorage(() => sessionStorage.getItem(key), null);
+export const writeSessionText = (key: string, value: string): void =>
+  tryStorage(() => sessionStorage.setItem(key, value), undefined);
+export const removeSessionText = (key: string): void =>
+  tryStorage(() => sessionStorage.removeItem(key), undefined);
 
 export function createAutosaveTimer(delayMs: number, save: () => void | Promise<void>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cancel = () => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    clearTimeout(timer);
+    timer = undefined;
   };
   onCleanup(cancel);
   return {
@@ -72,13 +66,18 @@ export function createAutosaveTimer(delayMs: number, save: () => void | Promise<
   };
 }
 
-const EDITABLE_SELECTOR =
+const EDITABLE_RE =
   "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']";
 
-const isEditableEventTarget = (target: EventTarget | null): boolean =>
-  target instanceof HTMLElement && Boolean(target.closest(EDITABLE_SELECTOR));
+const stepIndex = (idx: number, delta: -1 | 1, total: number, wrap: boolean) =>
+  wrap
+    ? idx < 0
+      ? delta > 0
+        ? 0
+        : total - 1
+      : (idx + delta + total) % total
+    : Math.max(0, Math.min(total - 1, idx + delta));
 
-/** Shared j/k (+ optional arrow) keyboard list navigator for Board and Inbox lists. */
 export function navigateKeyboardList(
   event: KeyboardEvent,
   options: {
@@ -96,45 +95,36 @@ export function navigateKeyboardList(
     event.ctrlKey ||
     event.altKey ||
     event.shiftKey ||
-    isEditableEventTarget(event.target)
+    (event.target instanceof HTMLElement && event.target.closest(EDITABLE_RE))
   )
     return false;
-  const lower = event.key.toLowerCase();
+  const k = event.key.toLowerCase();
   const delta =
-    lower === "j" || (options.allowArrows && lower === "arrowdown")
+    k === "j" || (options.allowArrows && k === "arrowdown")
       ? 1
-      : lower === "k" || (options.allowArrows && lower === "arrowup")
+      : k === "k" || (options.allowArrows && k === "arrowup")
         ? -1
         : undefined;
   if (delta === undefined && !(options.blurOnEscape && event.key === "Escape")) return false;
   const items = options.elements();
   if (!items.length) return false;
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const index = options.currentIndex
+  const idx = options.currentIndex
     ? options.currentIndex(items)
     : active
       ? items.indexOf(active)
       : -1;
   if (delta === undefined) {
-    if (index < 0) return false;
+    if (idx < 0) return false;
     event.preventDefault();
     active?.blur();
     return true;
   }
   event.preventDefault();
-  const next = items[stepListIndex(index, delta, items.length, Boolean(options.wrap))];
+  const next = items[stepIndex(idx, delta, items.length, Boolean(options.wrap))];
   if (next) {
     next.focus({ preventScroll: false });
     next.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   return true;
 }
-
-const stepListIndex = (index: number, delta: -1 | 1, total: number, wrap: boolean) =>
-  wrap
-    ? index < 0
-      ? delta > 0
-        ? 0
-        : total - 1
-      : (index + delta + total) % total
-    : Math.max(0, Math.min(total - 1, index + delta));

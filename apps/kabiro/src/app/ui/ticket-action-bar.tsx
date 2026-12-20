@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup } from "solid-js";
+import { For } from "solid-js";
 import { type TranslationKey, t } from "../i18n/client";
 import { useAttachmentPending, WorkspaceActionBar } from "./workspace-actions";
 
@@ -51,9 +51,6 @@ export function TicketActionBar(props: {
   collapsible?: boolean;
 }) {
   const uploading = useAttachmentPending();
-  const [impact, setImpact] = createSignal<{ id: string; tone: "success" | "accent" | "danger" }>();
-  let impactTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => clearTimeout(impactTimer));
   const primary = () => props.actions.find((a) => a.primary)?.id;
   const ordered = () => [
     ...props.actions.filter((a) => a.id === primary()),
@@ -76,20 +73,10 @@ export function TicketActionBar(props: {
             data-primary={action().id === primary() ? "true" : undefined}
             data-persistent={action().persistent ? "true" : undefined}
             data-danger={action().danger ? "true" : undefined}
-            data-impact={impact()?.id === action().id ? impact()?.tone : undefined}
             disabled={action().disabled || uploading()}
             title={uploading() ? t("tickets.waitFilePreparation") : action().title}
             aria-describedby={action().describedBy}
-            onClick={() => {
-              clearTimeout(impactTimer);
-              const a = action();
-              setImpact({
-                id: a.id,
-                tone: a.danger ? "danger" : a.id === primary() ? "success" : "accent",
-              });
-              impactTimer = setTimeout(() => setImpact(undefined), 300);
-              a.run();
-            }}
+            onClick={() => action().run()}
           >
             {localizeTicketActionLabel(action().label)}
           </button>

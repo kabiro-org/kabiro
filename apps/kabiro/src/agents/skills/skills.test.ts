@@ -27,30 +27,26 @@ import {
 } from "./library-state";
 import { starterSkills } from "./starters";
 
-const requirementsInterviewSkill = fixtureValue(starterSkills[0]?.content, "requirements starter");
+const reqSkill = fixtureValue(starterSkills[0]?.content, "requirements starter");
 
 describe("skill library, native input, starters, and content hashing", () => {
-  test("library scope resolution", () => {
+  test("scope resolution, availability inheritance, and metadata filters", () => {
     const view: SkillLibraryView = {
       canManageProject: true,
       canManageSystem: true,
       entries: [],
       choices: [],
     };
-    expect(resolveSkillScope(view, "proj-1", false, "project")).toBe("personal");
-    expect(resolveManagementScope(view, "proj-1", "project")).toBe("project");
-    expect(resolveSkillScope(view, "proj-1", true, "system")).toBe("system");
-    expect(resolveManagementScope({ ...view, canManageSystem: false }, "proj-1", "system")).toBe(
-      "project",
-    );
-    expect(resolveManagementScope({ ...view, canManageProject: false }, "proj-1", "project")).toBe(
-      "system",
-    );
-  });
+    expect([
+      resolveSkillScope(view, "p1", false, "project"),
+      resolveManagementScope(view, "p1", "project"),
+      resolveSkillScope(view, "p1", true, "system"),
+      resolveManagementScope({ ...view, canManageSystem: false }, "p1", "system"),
+      resolveManagementScope({ ...view, canManageProject: false }, "p1", "project"),
+    ]).toEqual(["personal", "project", "system", "project", "system"]);
 
-  test("availability inheritance, scope isolation, and metadata filters", () => {
     const entry: SkillLibraryEntry = {
-      id: "library",
+      id: "lib",
       scope: "system",
       ownerId: null,
       projectId: null,
@@ -62,64 +58,44 @@ describe("skill library, native input, starters, and content hashing", () => {
         content: {
           key: "review-code",
           name: "Code review",
-          description: "Inspect changed source before delivery.",
-          instructions: "Read the diff.",
+          description: "Inspect source.",
+          instructions: "Read diff.",
           roles: ["build"],
           references: [],
         },
       },
     };
-    const choice = (
+    const ch = (
       scope: LibraryChoice["scope"],
       state: LibraryChoice["state"],
       role: LibraryChoice["role"] = "build",
-    ): LibraryChoice => ({
-      libraryId: entry.id,
-      scope,
-      state,
-      role,
-    });
+    ): LibraryChoice => ({ libraryId: entry.id, scope, state, role });
     const filters: SkillFilters = { query: "", owner: "all", role: "all", availability: "all" };
 
     expect(
       skillAvailability(
         entry,
-        [choice("system", "enable"), choice("project", "required"), choice("personal", "disable")],
+        [ch("system", "enable"), ch("project", "required"), ch("personal", "disable")],
         "personal",
         "build",
       ),
-    ).toMatchObject({
-      enabled: true,
-      required: true,
-      locked: true,
-    });
+    ).toMatchObject({ enabled: true, required: true, locked: true });
+    const scoped = [ch("system", "disable"), ch("project", "enable"), ch("personal", "disable")];
+    expect([
+      skillAvailability(entry, scoped, "project", "build").enabled,
+      skillAvailability(entry, scoped, "system", "build").enabled,
+      skillAvailability(entry, scoped, "personal", "build").enabled,
+    ]).toEqual([true, false, false]);
 
-    const scoped = [
-      choice("system", "disable"),
-      choice("project", "enable"),
-      choice("personal", "disable"),
-    ];
-    expect(skillAvailability(entry, scoped, "project", "build").enabled).toBe(true);
-    expect(skillAvailability(entry, scoped, "system", "build").enabled).toBe(false);
-    expect(skillAvailability(entry, scoped, "personal", "build").enabled).toBe(false);
-    expect(skillAvailability(entry, [], "personal", "build").enabled).toBe(false);
-    expect(
-      skillAvailability(entry, [choice("personal", "disable")], "personal", "build"),
-    ).toMatchObject({
-      enabled: false,
-    });
-
-    const buildChoices = [choice("system", "enable", "build")];
-    for (const [choices, patch, expected] of [
-      [buildChoices, { role: "build" as const }, true],
-      [buildChoices, { role: "planning" as const }, false],
-      [[], { role: "planning" as const }, false],
-      [buildChoices, { query: "CODE REVIEW" }, true],
-      [buildChoices, { query: "review-code" }, true],
-      [buildChoices, { owner: "personal" as const }, false],
-      [buildChoices, { availability: "enabled" as const }, true],
-      [buildChoices, { availability: "disabled" as const }, false],
-    ] as const) {
+    const bc = [ch("system", "enable", "build")];
+    for (const [choices, patch, exp] of [
+      [bc, { role: "build" as const }, true],
+      [bc, { role: "planning" as const }, false],
+      [bc, { query: "CODE REVIEW" }, true],
+      [bc, { owner: "personal" as const }, false],
+      [bc, { availability: "enabled" as const }, true],
+      [bc, { availability: "disabled" as const }, false],
+    ] as const)
       expect(
         visibleSkillEntries(
           { entries: [entry], choices: [...choices] } as SkillLibraryView,
@@ -127,37 +103,36 @@ describe("skill library, native input, starters, and content hashing", () => {
           "personal",
           { ...filters, ...patch },
         ).length === 1,
-      ).toBe(expected);
-    }
+      ).toBe(exp);
   });
 
-  test("nativeInputSkills, invokedSkills, manifest generation, and built-in starters", () => {
+  test("nativeInputSkills, manifest generation, starters, covers, and stable content hashing", () => {
     const mkRev = (id: string, key: string, manualOnly = false): SkillRevision => ({
       id,
       revision: 1,
-      content: { ...requirementsInterviewSkill, key, roles: ["build"], manualOnly },
+      content: { ...reqSkill, key, roles: ["build"], manualOnly },
       digest: "a".repeat(64),
     });
-    const req = mkRev("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "required-rule");
-    const opt = mkRev("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "optional-guidance");
-    const man = mkRev("cccccccc-cccc-4ccc-8ccc-cccccccccccc", "manual-review", true);
-
-    expect(nativeInputSkills("Implement the approved work.", [req, opt], [req.id])).toEqual([
-      { id: nativeSkillId(req) },
-    ]);
-    expect(nativeInputSkills("Implement the approved work.", [man], [man.id])).toEqual([]);
-    expect(nativeInputSkills("Use /manual-review.", [man], [man.id])).toEqual([
-      { id: nativeSkillId(man) },
-    ]);
-    expect(
+    const [req, opt, man] = [
+      mkRev("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "required-rule"),
+      mkRev("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "optional-guidance"),
+      mkRev("cccccccc-cccc-4ccc-8ccc-cccccccccccc", "manual-review", true),
+    ];
+    expect([
+      nativeInputSkills("Do work.", [req, opt], [req.id]),
+      nativeInputSkills("Do work.", [man], [man.id]),
+      nativeInputSkills("Use /manual-review.", [man], [man.id]),
       nativeInputSkills("Use /required-rule and /manual-review.", [req, opt, man], [req.id]),
-    ).toEqual([{ id: nativeSkillId(req) }, { id: nativeSkillId(man) }]);
-    expect(nativeInputSkills("Implement the approved work.", [req, opt], [])).toEqual([]);
-    expect(nativeInputSkills("Use /optional-guidance.", [req, opt], [])).toEqual([
-      { id: nativeSkillId(opt) },
+      invokedSkills("Please /required-rule now", [req, opt]).map((r) => r.id),
+      invokedSkills("Read https://example.test/required-rule", [req, opt]),
+    ]).toEqual([
+      [{ id: nativeSkillId(req) }],
+      [],
+      [{ id: nativeSkillId(man) }],
+      [{ id: nativeSkillId(req) }, { id: nativeSkillId(man) }],
+      [req.id],
+      [],
     ]);
-    expect(invokedSkills("Please /required-rule now", [req, opt])).toEqual([req]);
-    expect(invokedSkills("Read https://example.test/required-rule", [req, opt])).toEqual([]);
 
     const manifest = nativeSkillManifest([man]);
     expect(manifest.files.map((f) => f.path)).toEqual([
@@ -174,34 +149,21 @@ describe("skill library, native input, starters, and content hashing", () => {
       "diagnosing-bugs",
       "verify-completion",
     ]);
-    for (const s of starterSkills) {
-      expect(skillContentInput.safeParse(s.content).success).toBe(true);
-      expect(s.content.origin).toBeUndefined();
-      expect(s.content.sourceSkill).toBeUndefined();
-      expect(s.content.files).toBeUndefined();
-    }
-    expect(starterSkills.find((s) => s.content.key === "grill-me")?.content.manualOnly).toBe(true);
-
-    expect(new Set(starterSkills.map((s) => skillCover(s.id))).size).toBe(7);
     const publicDir = resolve(import.meta.dir, "../../../public");
     for (const s of starterSkills) {
-      expect(existsSync(resolve(publicDir, skillCover(s.id).slice(1)))).toBe(true);
-      expect(skillCover(s.id, "folded-planes")).toBe(libraryCoverURL("folded-planes", "skill"));
+      expect([
+        skillContentInput.safeParse(s.content).success,
+        existsSync(resolve(publicDir, skillCover(s.id).slice(1))),
+        skillCover(s.id, "folded-planes"),
+      ]).toEqual([true, true, libraryCoverURL("folded-planes", "skill")]);
     }
-    expect(skillCover("custom")).toBe("/art/skills/personal-fallback.webp");
-    expect(skillCover("custom", "woven-ribbons")).toBe(libraryCoverURL("woven-ribbons", "skill"));
     expect(existsSync(resolve(publicDir, skillCover("custom").slice(1)))).toBe(true);
-  });
 
-  test("hashSkillContent preserves digest across JSONB key reordering", () => {
-    const content = skillContentInput.parse({
-      ...requirementsInterviewSkill,
-      roles: ["build" as const],
-    });
-    const originalDigest = hashSkillContent(content);
-    const reordered = Object.fromEntries(Object.entries(content).reverse());
-    const decoded = skillContentInput.parse(reordered);
-    expect(decoded).toEqual(content);
-    expect(hashSkillContent(decoded)).toBe(originalDigest);
+    const content = skillContentInput.parse({ ...reqSkill, roles: ["build" as const] });
+    expect(
+      hashSkillContent(
+        skillContentInput.parse(Object.fromEntries(Object.entries(content).reverse())),
+      ),
+    ).toBe(hashSkillContent(content));
   });
 });

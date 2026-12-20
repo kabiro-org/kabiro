@@ -25,7 +25,6 @@ import {
 } from "../ui/dialog";
 import { Icon, type IconName } from "../ui/icon";
 import { setThemePreference, themePreference } from "../ui/theme";
-import { searchTickets } from "./board-projection";
 import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
@@ -34,23 +33,23 @@ import {
 } from "./desktop-space-state";
 
 type PaletteGroup = "Tickets" | "Actions" | "Spaces" | "Projects";
-export type CommandPaletteEntry = {
+type Entry = {
   id: string;
   group: PaletteGroup;
   label: string;
-  meta?: string;
-  shortcut?: string;
+  meta?: string | undefined;
+  shortcut?: string | undefined;
   icon: IconName;
   keywords: string;
   run: () => void;
 };
-export interface CommandPaletteProps {
+type Props = {
   open: boolean;
   onClose: () => void;
   onOpenLocalConnect?: (() => void) | undefined;
   onCopyAgentPrompt?: (() => void) | undefined;
   onOpenShortcuts?: (() => void) | undefined;
-}
+};
 
 const GROUP_LABELS: Record<PaletteGroup, TranslationKey> = {
   Tickets: "common.tickets",
@@ -64,289 +63,238 @@ const LOCALE_OPTIONS: readonly [LocalePreference, TranslationKey, TranslationKey
   ["de", "desktop.paletteLanguageDe", "desktop.paletteKeywordsLanguageDe"],
 ];
 
-const entry = (
-  id: string,
-  group: PaletteGroup,
-  label: string,
-  icon: IconName,
-  keywords: string,
-  run: () => void,
-  meta?: string,
-  shortcut?: string,
-): CommandPaletteEntry => ({
-  id,
-  group,
-  label,
-  icon,
-  keywords,
-  run,
-  ...(meta ? { meta } : {}),
-  ...(shortcut ? { shortcut } : {}),
-});
-
 function buildProjectEntries(
-  props: CommandPaletteProps,
+  props: Props,
   shell: DesktopShellContextValue,
-  project: NonNullable<ReturnType<DesktopShellContextValue["board"]["selectedProject"]>>,
-  assistantShortcut: string,
-): CommandPaletteEntry[] {
-  const { permissions, store, setStore, windowState, controllers, commands } = shell;
-  const { workspaceActions } = controllers;
-  const { projectCommands, spaceActions } = commands;
+  projectName: string,
+): Entry[] {
+  const { permissions, store, setStore, windowState, workspaceActions, commands } = shell;
   const canDev = permissions.canDevelopProject();
-  const rows: Array<
-    [string, string, IconName, string, () => void, string?, string?] | false | undefined
-  > = [
-    [
-      "action:new-chat",
-      t("desktop.kabiroAssistant"),
-      "agent",
-      t("desktop.paletteKeywordsAssistant"),
-      () => void spaceActions.openOrchestrator(true, { toggle: true }),
-      project.name,
-      assistantShortcut,
-    ],
-    [
-      "action:new-ticket",
-      t("common.newTicket"),
-      "plus",
-      t("desktop.paletteKeywordsNewTicket"),
-      () => projectCommands.openTicketDraft(),
-      project.name,
-      "N",
-    ],
-    [
-      "action:toggle-history",
-      t(
+  return [
+    {
+      id: "action:new-chat",
+      group: "Actions",
+      label: t("desktop.kabiroAssistant"),
+      icon: "agent",
+      keywords: t("desktop.paletteKeywordsAssistant"),
+      meta: projectName,
+      shortcut: formatShortcut("mod+j"),
+      run: () => void commands.spaceActions.openOrchestrator(true, { toggle: true }),
+    },
+    {
+      id: "action:new-ticket",
+      group: "Actions",
+      label: t("common.newTicket"),
+      icon: "plus",
+      keywords: t("desktop.paletteKeywordsNewTicket"),
+      meta: projectName,
+      shortcut: "N",
+      run: () => commands.projectCommands.openTicketDraft(),
+    },
+    {
+      id: "action:toggle-history",
+      group: "Actions",
+      label: t(
         store.boardHistoryOpen
           ? "desktop.paletteShowActiveWork"
           : "desktop.paletteShowCompletedHistory",
       ),
-      "history",
-      t("desktop.paletteKeywordsHistory"),
-      () => {
-        spaceActions.openHome();
+      icon: "history",
+      keywords: t("desktop.paletteKeywordsHistory"),
+      meta: projectName,
+      run: () => {
+        workspaceActions.openBoard();
         setStore((s) => {
           s.boardHistoryOpen = !s.boardHistoryOpen;
         });
       },
-      project.name,
-    ],
-    permissions.canManageProject() && [
-      "action:wallpaper",
-      t("desktop.paletteChangeWallpaper"),
-      "preview",
-      t("desktop.paletteKeywordsWallpaper"),
-      () => {
-        spaceActions.openHome();
-        windowState.setActiveMenu("profile-menu");
-      },
-      t("common.appearance"),
-    ],
-    [
-      "action:trash",
-      t("desktop.paletteOpenTrash"),
-      "trash",
-      t("desktop.paletteKeywordsTrash"),
-      () =>
+    },
+    ...(permissions.canManageProject()
+      ? [
+          {
+            id: "action:wallpaper",
+            group: "Actions" as const,
+            label: t("desktop.paletteChangeWallpaper"),
+            icon: "preview" as const,
+            keywords: t("desktop.paletteKeywordsWallpaper"),
+            meta: t("common.appearance"),
+            run: () => {
+              workspaceActions.openBoard();
+              windowState.setActiveMenu("profile-menu");
+            },
+          },
+        ]
+      : []),
+    {
+      id: "action:trash",
+      group: "Actions",
+      label: t("desktop.paletteOpenTrash"),
+      icon: "trash",
+      keywords: t("desktop.paletteKeywordsTrash"),
+      meta: projectName,
+      run: () =>
         workspaceActions.openWorkspaceTab({ id: "trash", view: "trash", label: t("common.trash") }),
-      project.name,
-    ],
-    canDev &&
-      props.onOpenLocalConnect && [
-        "action:local-connect",
-        t("desktop.paletteLocalConnect"),
-        "agent",
-        t("desktop.paletteKeywordsLocalConnect"),
-        () => props.onOpenLocalConnect?.(),
-        project.name,
-      ],
-    canDev &&
-      props.onCopyAgentPrompt && [
-        "action:copy-agent-prompt",
-        t("desktop.paletteCopyAgentPrompt"),
-        "agent",
-        t("desktop.paletteKeywordsCopyAgentPrompt"),
-        () => props.onCopyAgentPrompt?.(),
-        project.name,
-      ],
-  ];
-  return [
-    ...rows
-      .filter((r): r is NonNullable<Exclude<typeof r, false>> => Boolean(r))
-      .map(([id, label, icon, kw, run, meta, shortcut]) =>
-        entry(id, "Actions", label, icon, kw, run, meta, shortcut),
-      ),
-    ...DESKTOP_SPACES.filter((s) => s.isAvailable(shell)).map((s) =>
-      entry(
-        s.paletteId,
-        "Spaces",
-        t(s.label),
-        s.icon,
-        t(s.keywords),
-        () => s.open(shell, false),
-        project.name,
-        `G ${s.chordKey.toUpperCase()}`,
-      ),
+    },
+    ...(canDev && props.onOpenLocalConnect
+      ? [
+          {
+            id: "action:local-connect",
+            group: "Actions" as const,
+            label: t("desktop.paletteLocalConnect"),
+            icon: "agent" as const,
+            keywords: t("desktop.paletteKeywordsLocalConnect"),
+            meta: projectName,
+            run: () => props.onOpenLocalConnect?.(),
+          },
+        ]
+      : []),
+    ...(canDev && props.onCopyAgentPrompt
+      ? [
+          {
+            id: "action:copy-agent-prompt",
+            group: "Actions" as const,
+            label: t("desktop.paletteCopyAgentPrompt"),
+            icon: "agent" as const,
+            keywords: t("desktop.paletteKeywordsCopyAgentPrompt"),
+            meta: projectName,
+            run: () => props.onCopyAgentPrompt?.(),
+          },
+        ]
+      : []),
+    ...DESKTOP_SPACES.filter((s) => s.isAvailable(shell)).map(
+      (s): Entry => ({
+        id: s.paletteId,
+        group: "Spaces",
+        label: t(s.label),
+        icon: s.icon,
+        keywords: t(s.keywords),
+        meta: projectName,
+        shortcut: `G ${s.chordKey.toUpperCase()}`,
+        run: () => s.open(shell, false),
+      }),
     ),
   ];
 }
 
-function buildPaletteEntries(
-  props: CommandPaletteProps,
-  shell: DesktopShellContextValue,
-  assistantShortcut: string,
-): CommandPaletteEntry[] {
-  const { board, planning, projectSetup, windowState, controllers } = shell;
-  const { workspaceActions } = controllers;
+function buildEntries(props: Props, shell: DesktopShellContextValue): Entry[] {
+  const { board, planning, projectSetup, windowState, workspaceActions } = shell;
   const project = board.selectedProject();
-  const globalActions: CommandPaletteEntry[] = [
+  return [
+    ...(project ? buildProjectEntries(props, shell, project.name) : []),
     ...(projectSetup
       ? [
-          entry(
-            "action:new-project",
-            "Actions",
-            t("common.createProject"),
-            "plus",
-            "project projekt create new neu",
-            () => {
+          {
+            id: "action:new-project",
+            group: "Actions" as const,
+            label: t("common.createProject"),
+            icon: "plus" as const,
+            keywords: "project projekt create new neu",
+            meta: t("common.projects"),
+            run: () => {
               windowState.closeMenus();
               projectSetup.open();
             },
-            t("common.projects"),
-          ),
+          },
         ]
       : []),
     ...(props.onOpenShortcuts
       ? [
-          entry(
-            "action:shortcuts",
-            "Actions",
-            t("desktop.keyboardShortcuts"),
-            "info",
-            t("desktop.paletteKeywordsShortcuts"),
-            props.onOpenShortcuts,
-            t("desktop.paletteMetaHelp"),
-            "?",
-          ),
+          {
+            id: "action:shortcuts",
+            group: "Actions" as const,
+            label: t("desktop.keyboardShortcuts"),
+            icon: "info" as const,
+            keywords: t("desktop.paletteKeywordsShortcuts"),
+            meta: t("desktop.paletteMetaHelp"),
+            shortcut: "?",
+            run: props.onOpenShortcuts,
+          },
         ]
       : []),
-  ];
-  const prefs = [
-    ...DESKTOP_THEME_OPTIONS.map((o) =>
-      entry(
-        `action:theme:${o.id}`,
-        "Actions",
-        t(o.paletteLabel),
-        "preview",
-        t(o.keywords),
-        () => setThemePreference(o.id),
-        t(themePreference() === o.id ? "common.active" : "common.appearance"),
-      ),
+    ...DESKTOP_THEME_OPTIONS.map(
+      (o): Entry => ({
+        id: `action:theme:${o.id}`,
+        group: "Actions",
+        label: t(o.paletteLabel),
+        icon: "preview",
+        keywords: t(o.keywords),
+        meta: t(themePreference() === o.id ? "common.active" : "common.appearance"),
+        run: () => setThemePreference(o.id),
+      }),
     ),
-    ...LOCALE_OPTIONS.map(([id, labelKey, kwKey]) =>
-      entry(
-        `action:locale:${id}`,
-        "Actions",
-        t(labelKey),
-        "settings",
-        t(kwKey),
-        () => void setLocalePreference(id),
-        t(localePreference() === id ? "common.active" : "common.languageLabel"),
-      ),
+    ...LOCALE_OPTIONS.map(
+      ([id, labelKey, kwKey]): Entry => ({
+        id: `action:locale:${id}`,
+        group: "Actions",
+        label: t(labelKey),
+        icon: "settings",
+        keywords: t(kwKey),
+        meta: t(localePreference() === id ? "common.active" : "common.languageLabel"),
+        run: () => void setLocalePreference(id),
+      }),
     ),
-  ];
-  return [
-    ...(project ? buildProjectEntries(props, shell, project, assistantShortcut) : []),
-    ...globalActions,
-    ...prefs,
-    entry(
-      "space:settings",
-      "Spaces",
-      t("common.settings"),
-      "settings",
-      t("desktop.paletteKeywordsSettings"),
-      () => workspaceActions.openSettings(),
-      t("desktop.paletteMetaSettings"),
-      formatShortcut("mod+,"),
-    ),
+    {
+      id: "space:settings",
+      group: "Spaces",
+      label: t("common.settings"),
+      icon: "settings",
+      keywords: t("desktop.paletteKeywordsSettings"),
+      meta: t("desktop.paletteMetaSettings"),
+      shortcut: formatShortcut("mod+,"),
+      run: () => workspaceActions.openSettings(),
+    },
     ...board
       .scopedTickets()
       .filter((tk) => !tk.trashedAt && !tk.convertedToEpicId)
-      .map((tk) => {
+      .map((tk): Entry => {
         const [ref, raw] = [ticketReference(tk.id), board.boardStatus(tk)];
         const status = localizeBoardStatus(raw);
-        return entry(
-          `ticket:${tk.id}`,
-          "Tickets",
-          tk.title,
-          "ticket",
-          `${ref} ${tk.title} ${status} ${raw} ticket`,
-          () => workspaceActions.selectTicket(tk.id, false, true, true),
-          `${ref} · ${status}`,
-        );
+        return {
+          id: `ticket:${tk.id}`,
+          group: "Tickets",
+          label: tk.title,
+          icon: "ticket",
+          keywords: `${ref} ${tk.title} ${status} ${raw} ticket`,
+          meta: `${ref} · ${status}`,
+          run: () => workspaceActions.selectTicket(tk.id, false, true, true),
+        };
       }),
     ...(planning.projects.data() ?? [])
       .filter((p) => p.id !== project?.id)
-      .map((p) =>
-        entry(
-          `project:${p.id}`,
-          "Projects",
-          t("desktop.paletteSwitchToProject", { name: p.name }),
-          "folder",
-          `project projekt switch wechseln ${p.name} ${p.slug}`,
-          () => workspaceActions.selectProject(p.id),
-          p.slug,
-        ),
+      .map(
+        (p): Entry => ({
+          id: `project:${p.id}`,
+          group: "Projects",
+          label: t("desktop.paletteSwitchToProject", { name: p.name }),
+          icon: "folder",
+          keywords: `project projekt switch wechseln ${p.name} ${p.slug}`,
+          meta: p.slug,
+          run: () => workspaceActions.selectProject(p.id),
+        }),
       ),
   ];
 }
 
-export function CommandPalette(props: CommandPaletteProps) {
+export function CommandPalette(props: Props) {
   const shell = useDesktopShell();
   const [query, setQuery] = createSignal<string>((prev) => (props.open ? "" : (prev ?? "")));
-  const quickJumpShortcut = () => formatShortcut("mod+k");
-  const assistantShortcut = () => formatShortcut("mod+j");
-  const allEntries = createMemo(() =>
-    props.open ? buildPaletteEntries(props, shell, assistantShortcut()) : [],
-  );
-
+  const allEntries = createMemo(() => (props.open ? buildEntries(props, shell) : []));
   const filtered = createMemo(() => {
-    if (!props.open) return [];
-    const q = query().trim();
-    const terms = q.toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const entries = allEntries();
+    const terms = query().trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     if (!terms.length)
       return [
         ...entries.filter((e) => e.group === "Actions" || e.group === "Spaces"),
         ...entries.filter((e) => e.group === "Tickets").slice(0, 5),
         ...entries.filter((e) => e.group === "Projects").slice(0, 3),
       ];
-    const nonTickets = entries.filter((e) => {
-      if (e.group === "Tickets") return false;
+    return entries.filter((e) => {
       const hay = `${e.label} ${e.meta ?? ""} ${e.keywords}`.toLocaleLowerCase();
       return terms.every((term) => hay.includes(term));
     });
-    const ticketEntries = new Map(
-      entries.filter((e) => e.group === "Tickets").map((e) => [e.id, e]),
-    );
-    const matchedTickets = searchTickets(
-      shell.board.scopedTickets().filter((tk) => !tk.convertedToEpicId),
-      q,
-      {
-        extraText: (tk) => {
-          const raw = shell.board.boardStatus(tk);
-          return `${raw} ${localizeBoardStatus(raw)} ticket`;
-        },
-      },
-    )
-      .map((tk) => ticketEntries.get(`ticket:${tk.id}`))
-      .filter((e): e is CommandPaletteEntry => Boolean(e));
-    return [...nonTickets, ...matchedTickets];
   });
-
   const grouped = createMemo(() => {
-    const groups: { group: PaletteGroup; items: CommandPaletteEntry[] }[] = [];
+    const groups: { group: PaletteGroup; items: Entry[] }[] = [];
     for (const item of filtered()) {
       const last = groups.at(-1);
       if (last?.group === item.group) last.items.push(item);
@@ -354,7 +302,6 @@ export function CommandPalette(props: CommandPaletteProps) {
     }
     return groups;
   });
-  const entryById = createMemo(() => new Map(filtered().map((e) => [e.id, e])));
 
   return (
     <Dialog open={props.open} onOpenChange={(next) => !next && props.onClose()}>
@@ -370,7 +317,7 @@ export function CommandPalette(props: CommandPaletteProps) {
           query={query()}
           onQueryChange={setQuery}
           onAction={(id) => {
-            const item = entryById().get(id);
+            const item = filtered().find((e) => e.id === id);
             if (!item) return;
             props.onClose();
             item.run();
@@ -437,15 +384,6 @@ export function CommandPalette(props: CommandPaletteProps) {
               )}
             </For>
           </CommandList>
-          <footer
-            class="command-palette-footer flex flex-wrap items-center gap-3 border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-chrome)_45%,transparent)] px-3.5 py-2 text-[11px] text-ink-faint"
-            aria-hidden="true"
-          >
-            <span>{t("desktop.paletteFooterNavigate")}</span>
-            <span>{t("desktop.paletteFooterOpen")}</span>
-            <span>{t("desktop.paletteFooterQuickJump", { modKey: quickJumpShortcut() })}</span>
-            <span>{t("desktop.paletteFooterAssistant", { modKey: assistantShortcut() })}</span>
-          </footer>
         </Command>
       </DialogContent>
     </Dialog>

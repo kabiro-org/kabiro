@@ -30,7 +30,6 @@ type MergeMetaRow = {
   commitSha: string;
   baseSha: string;
   pullRequestNumber: number | string;
-  mergeSha?: string | null;
   state: string;
 };
 
@@ -72,9 +71,7 @@ export async function ensurePullRequest(
   await notifyIf(
     db,
     await db.execute<{ id: string }>(
-      query`UPDATE kabiro.change
-        SET pull_request_number=${pullRequest.number}::bigint, pull_request_url=${pullRequest.url}::text
-        WHERE id=${change.id} RETURNING id`,
+      query`UPDATE kabiro.change SET pull_request_number=${pullRequest.number}::bigint, pull_request_url=${pullRequest.url}::text WHERE id=${change.id} RETURNING id`,
     ),
     change.id,
   );
@@ -96,8 +93,8 @@ async function ensurePromotionIn(tx: DbExecutor, change: DeliveryState, merge: M
   await notifyIf(
     tx,
     await tx.execute<{ id: string }>(query`
-      UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
-      WHERE id=${change.id} AND staging_promotion IS NULL AND merge_id=${merge.id}::uuid AND merge_state='succeeded' RETURNING id`),
+    UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
+    WHERE id=${change.id} AND staging_promotion IS NULL AND merge_id=${merge.id}::uuid AND merge_state='succeeded' RETURNING id`),
     change.id,
     { releases: true },
   );
@@ -119,12 +116,8 @@ export async function reconcileMerge(
       mergeState: string | null;
     }[]
   >`
-    SELECT merge_id AS "mergeId",
-      delivery_approval->>'id' AS "approvalId",
-      delivery_approval->>'commitSha' AS "commitSha",
-      COALESCE(integration_base_sha, base_sha) AS "baseSha",
-      pull_request_number AS "pullRequestNumber",
-      merge_state AS "mergeState"
+    SELECT merge_id AS "mergeId", delivery_approval->>'id' AS "approvalId", delivery_approval->>'commitSha' AS "commitSha",
+      COALESCE(integration_base_sha, base_sha) AS "baseSha", pull_request_number AS "pullRequestNumber", merge_state AS "mergeState"
     FROM kabiro.change WHERE id=${change.id} LIMIT 1`;
   const merge: MergeMetaRow | null =
     row?.mergeId &&
@@ -150,8 +143,8 @@ export async function reconcileMerge(
     notifyIf(
       database.db,
       await database.client<{ id: string }[]>`
-        UPDATE kabiro.change SET state='active', failure=${failure}, version=version+1, merge_state='failed'
-        WHERE id=${change.id} AND state='delivering' AND merge_id=${merge.id}::uuid AND merge_state='pending' RETURNING id`,
+    UPDATE kabiro.change SET state='active', failure=${failure}, version=version+1, merge_state='failed'
+    WHERE id=${change.id} AND state='delivering' AND merge_id=${merge.id}::uuid AND merge_state='pending' RETURNING id`,
       change.id,
     );
 
@@ -218,8 +211,7 @@ export function createDeliveryPromotion(
     preserveCompletedAt = false,
   ) {
     await database.client`
-      UPDATE kabiro.change
-      SET staging_promotion = CASE WHEN ${preserveCompletedAt}
+      UPDATE kabiro.change SET staging_promotion = CASE WHEN ${preserveCompletedAt}
         THEN staging_promotion || ${JSON.stringify(patch)}::text::jsonb || jsonb_build_object('completedAt', COALESCE(NULLIF(staging_promotion->>'completedAt','')::timestamptz, now()), 'updatedAt', now())
         ELSE staging_promotion || ${JSON.stringify(patch)}::text::jsonb || jsonb_build_object('updatedAt', now()) END
       WHERE id=${changeID} AND staging_promotion->>'id'=${promoID}`;
@@ -241,8 +233,9 @@ export function createDeliveryPromotion(
       );
       const [attemptRows, verRows] = await Promise.all([
         runtimeIDs.length
-          ? database.client<{ id: string; state: string }[]>`
-              SELECT id, state FROM kabiro.runtime_attempt WHERE id IN ${database.client(runtimeIDs)}`
+          ? database.client<
+              { id: string; state: string }[]
+            >`SELECT id, state FROM kabiro.runtime_attempt WHERE id IN ${database.client(runtimeIDs)}`
           : [],
         database.client<
           {
@@ -253,8 +246,7 @@ export function createDeliveryPromotion(
           }[]
         >`
           SELECT v.id, v.runtime_attempt_id AS "runtimeAttemptID", a.state AS "runtimeState", v.runner_id::text AS "runnerID"
-          FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
-          WHERE v.change_id=${change.id}`,
+          FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id WHERE v.change_id=${change.id}`,
       ]);
       const states = new Map(attemptRows.map((r) => [r.id, r.state]));
       const steps: Promise<unknown>[] = verRows.map((rec) =>
@@ -267,7 +259,7 @@ export function createDeliveryPromotion(
       const failed = [
         ...(await Promise.allSettled(steps)),
         ...(await Promise.allSettled([retireBranch(change.id)])),
-      ].find((item) => item.status === "rejected");
+      ].find((i) => i.status === "rejected");
       if (failed) throw failed.reason;
       await patchPromo(change.id, promo.id, { lastError: null }, true);
     } catch (cause) {
@@ -286,8 +278,7 @@ export function createDeliveryPromotion(
       { promotion: StagingPromotionRecord | null; replacementState: string | null }[]
     >`
       SELECT c.staging_promotion AS promotion, a.state AS "replacementState"
-      FROM kabiro.change c LEFT JOIN kabiro.runtime_attempt a ON a.id=(c.staging_promotion->>'replacementRuntimeAttemptId')::uuid
-      WHERE c.id=${change.id}`;
+      FROM kabiro.change c LEFT JOIN kabiro.runtime_attempt a ON a.id=(c.staging_promotion->>'replacementRuntimeAttemptId')::uuid WHERE c.id=${change.id}`;
     const cur = row?.promotion;
     if (!cur || cur.state === "failed") return;
     const target = {
@@ -327,11 +318,9 @@ export function createDeliveryPromotion(
       return;
     }
     if (row.replacementState !== "ready") return;
-
     const transitioned = await database.db.transaction(async (tx) => {
       const [delivered] = await tx.execute<{ id: string }>(query`
-        UPDATE kabiro.change
-        SET staging_promotion = staging_promotion || jsonb_build_object('state', 'succeeded', 'completedAt', NULL::timestamptz, 'updatedAt', now(), 'lastError', NULL::text),
+        UPDATE kabiro.change SET staging_promotion = staging_promotion || jsonb_build_object('state', 'succeeded', 'completedAt', NULL::timestamptz, 'updatedAt', now(), 'lastError', NULL::text),
             state='delivered', cancel_requested_at=now(), failure=NULL, version=version+1
         WHERE id=${change.id} AND state='delivering' AND staging_promotion->>'id'=${cur.id} RETURNING id`);
       if (!delivered) return false;

@@ -23,10 +23,9 @@ const pushPayload = z.object({
   after: z.string().regex(/^[a-f0-9]{40}$|^[a-f0-9]{64}$/),
   repository: z.object({ full_name: z.string().max(300), default_branch: z.string().max(200) }),
 });
-const repositoryEnvelope = z.object({ repository: z.object({ full_name: z.string().max(300) }) });
-
-const forgeHeader = (request: Request, name: string) =>
-  request.headers.get(`x-forgejo-${name}`) ?? request.headers.get(`x-gitea-${name}`) ?? "";
+const repoEnvelope = z.object({ repository: z.object({ full_name: z.string().max(300) }) });
+const forgeHeader = (req: Request, name: string) =>
+  req.headers.get(`x-forgejo-${name}`) ?? req.headers.get(`x-gitea-${name}`) ?? "";
 
 export const wikiHookSecret = (key: string, projectID: string) =>
   createHmac("sha256", key).update(`kabiro-wiki-push:${projectID}`).digest("hex");
@@ -58,7 +57,7 @@ export function createWikiSourceUpdates(options: {
   )
     throw new Error("Wiki webhook receiver and signing key must be configured securely");
   const targetPrefix = new URL("/api/wiki/source-events/", receiver).href;
-  const reconcileQueue = createKeyedQueue();
+  const queue = createKeyedQueue();
   const desiredEvents = [...new Set(options.hookEvents ?? ["push"])].sort();
 
   async function project(projectID: string) {
@@ -71,35 +70,35 @@ export function createWikiSourceUpdates(options: {
   }
 
   async function ensure(projectID: string) {
-    const current = await project(projectID);
+    const cur = await project(projectID);
     const target = `${targetPrefix}${projectID}`;
     try {
-      const matches = (await options.forge.listPushHooks(current.repository)).filter(
+      const matches = (await options.forge.listPushHooks(cur.repository)).filter(
         (h) => h.targetURL === target,
       );
       if (matches.length > 1) throw new Error("Multiple Kabiro hooks share one identity");
       const secret = wikiHookSecret(options.signingKey, projectID);
-      const branchFilter = desiredEvents.length > 1 ? "*" : current.branch;
-      const observed = matches[0];
+      const branchFilter = desiredEvents.length > 1 ? "*" : cur.branch;
+      const obs = matches[0];
       const matchesDesired =
-        observed?.active &&
-        observed.targetURL === target &&
-        observed.branchFilter === branchFilter &&
-        observed.events.length === desiredEvents.length &&
-        desiredEvents.every((e) => observed.events.includes(e));
-      const hookId = observed
+        obs?.active &&
+        obs.targetURL === target &&
+        obs.branchFilter === branchFilter &&
+        obs.events.length === desiredEvents.length &&
+        desiredEvents.every((e) => obs.events.includes(e));
+      const hookId = obs
         ? matchesDesired
-          ? observed.id
+          ? obs.id
           : await options.forge.configurePushHook(
-              current.repository,
-              observed.id,
+              cur.repository,
+              obs.id,
               target,
               secret,
               branchFilter,
               desiredEvents,
             )
         : await options.forge.createPushHook(
-            current.repository,
+            cur.repository,
             target,
             secret,
             branchFilter,
@@ -146,12 +145,12 @@ export function createWikiSourceUpdates(options: {
         return new Response(null, { status: 403 });
       if (parsed.data.ref !== `refs/heads/${cur.branch}` || /^0+$/.test(parsed.data.after))
         return new Response(null, { status: 204 });
-      void reconcileQueue
+      void queue
         .run(projectID, () => options.reconcile(projectID))
         .catch(reportFailure("Wiki event reconciliation needs retry"));
       return new Response(null, { status: 202 });
     }
-    const env = options.onRepositoryEvent ? repositoryEnvelope.safeParse(value) : undefined;
+    const env = options.onRepositoryEvent ? repoEnvelope.safeParse(value) : undefined;
     if (!env?.success) return new Response(null, { status: 400 });
     const cur = await project(projectID);
     if (env.data.repository.full_name !== `${cur.repository.owner}/${cur.repository.name}`)
@@ -177,13 +176,11 @@ export function createWikiSourceUpdates(options: {
       .digest("hex");
     if (!/^[a-f0-9]{64}$/i.test(sig) || !timingSafeEqualString(sig.toLowerCase(), expected))
       return new Response(null, { status: 403 });
-    let value: unknown;
     try {
-      value = JSON.parse(body.toString("utf8"));
+      return routeEvent(request, projectID, JSON.parse(body.toString("utf8")));
     } catch {
       return new Response(null, { status: 400 });
     }
-    return routeEvent(request, projectID, value);
   }
 
   async function repair(): Promise<boolean> {
@@ -203,7 +200,7 @@ export function createWikiSourceUpdates(options: {
       try {
         await ensure(row.id);
       } catch {
-        /* Unsupported source is rejected, never read through Forgejo. */
+        /* Unsupported source is rejected. */
       }
     });
     return pending.length > 0;

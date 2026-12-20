@@ -11,20 +11,13 @@ import { fixtureRuntime } from "./substrate";
 
 const ownedKabiroSigningSecret = "owned-process-auth-secret-not-a-production-credential";
 
-function kabiroProcessCommand(entrypoint: string, args: string[] = []) {
-  // Owned proofs pass their complete environment explicitly. Loading the
-  // repository's .env here would reintroduce live models and credentials.
-  return [process.execPath, "--no-env-file", entrypoint, ...args];
-}
-
 export async function eventually<T>(
   read: () => Promise<T>,
   accepts: (value: T) => boolean,
   message = "Owned process assertion did not become true",
   timeout = 15_000,
 ) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
+  for (const deadline = Date.now() + timeout; Date.now() < deadline; ) {
     const value = await read();
     if (accepts(value)) return value;
     await Bun.sleep(50);
@@ -33,31 +26,10 @@ export async function eventually<T>(
 }
 
 type KabiroProcessOverrides = {
-  KABIRO_MODEL_IDS?: string;
-  KABIRO_PROJECT_AGENT_MODEL?: string;
-  KABIRO_AGENT_MODEL_ID?: string;
-  KABIRO_MODEL_BASE_URL?: string;
-  KABIRO_MODEL_API_KEY?: string;
-  KABIRO_PLANNING_MODEL_BASE_URL?: string;
-  KABIRO_PLANNING_MODEL_API_KEY?: string;
-  KABIRO_BROWSER_TOOLS_IMAGE?: string;
-  KABIRO_EXECUTION_IDLE_MINUTES?: string;
-  KABIRO_OPENBAO_URL?: string;
-  KABIRO_OPENBAO_TOKEN_FILE?: string;
-  KABIRO_OPENBAO_CA_FILE?: string;
-  KABIRO_FORGEJO_API_URL?: string;
-  KABIRO_FORGEJO_PUBLIC_URL?: string;
-  KABIRO_FORGEJO_OWNER?: string;
-  KABIRO_FORGEJO_ADMIN_TOKEN?: string;
-  KABIRO_HOST?: string;
-  KABIRO_GIT_IMPORT_ORIGINS?: string;
-  KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION?: string;
-  KABIRO_STARTER_IMAGES?: string;
-  KABIRO_DEVELOPER_IDE_DIR?: string;
+  [key: string]: string | boolean | undefined;
   enableLocalRuntime?: boolean;
 };
 
-// Separate database and listener. Never restart the user's Kabiro or recover its runtimes.
 export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
   const id = crypto.randomUUID();
   const stateDirectory = resolve(".kabiro/test-results/kabiro-process", id);
@@ -65,13 +37,13 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
   let pg: Awaited<ReturnType<typeof resolveTestPostgres>> | undefined;
   let shared: Awaited<ReturnType<typeof ownedTestDatabase>> | undefined;
   let localForge: ReturnType<typeof startLocalForgeGitServer> | undefined;
-  async function shutdown() {
+  const shutdown = async () => {
     for (const child of processes) {
       if (child.exitCode === null) child.kill("SIGTERM");
       await child.exited;
     }
-  }
-  async function dispose() {
+  };
+  const dispose = async () => {
     await shutdown();
     await localForge?.close().catch(() => {});
     localForge = undefined;
@@ -83,7 +55,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       pg = undefined;
       await rm(stateDirectory, { recursive: true, force: true }).catch(() => {});
     }
-  }
+  };
   try {
     pg = await resolveTestPostgres();
     shared = await ownedTestDatabase(pg.identity, id);
@@ -93,19 +65,23 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
     await reservation.stop(true);
     if (!port) throw new Error("Owned Kabiro listener port missing");
     const base = `http://127.0.0.1:${port}`;
-    const { enableLocalRuntime, ...envOverrides } = modelOverrides ?? {};
+    const { enableLocalRuntime, ...rawOverrides } = modelOverrides ?? {};
+    const envOverrides = Object.fromEntries(
+      Object.entries(rawOverrides).filter((e): e is [string, string] => typeof e[1] === "string"),
+    );
     let forgeRepositoryURL: string | undefined;
     const runtimeForgeOverrides: Record<string, string> = {};
-    let nativeConfiguration = envOverrides.KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION;
+    let nativeConfiguration = envOverrides["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
     if (!nativeConfiguration) {
-      const directory = stateDirectory;
-      await mkdir(directory, { recursive: true });
-      const caFile = await writeFixtureCa(directory, "fixture-native-ca.pem");
-      nativeConfiguration = resolve(directory, "substrate.json");
-      let bridgePath = resolve(directory, "unavailable-native-control");
+      await mkdir(stateDirectory, { recursive: true });
+      const caFile = await writeFixtureCa(stateDirectory, "fixture-native-ca.pem");
+      nativeConfiguration = resolve(stateDirectory, "substrate.json");
+      let bridgePath = resolve(stateDirectory, "unavailable-native-control");
       if (enableLocalRuntime) {
-        const repoDir = resolve(directory, "seed-repo");
-        const workRoot = resolve(directory, "workspaces");
+        const [repoDir, workRoot] = [
+          resolve(stateDirectory, "seed-repo"),
+          resolve(stateDirectory, "workspaces"),
+        ];
         await mkdir(workRoot, { recursive: true });
         await initGitRepo(repoDir, {
           "README.md": "# Kabiro E2E Workspace\n\nLive Static Theia workspace repository.\n",
@@ -128,10 +104,12 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
         });
         localForge = startLocalForgeGitServer(repoDir);
         forgeRepositoryURL = localForge.repositoryURL;
-        runtimeForgeOverrides["KABIRO_FORGEJO_API_URL"] = localForge.apiURL;
-        runtimeForgeOverrides["KABIRO_FORGEJO_PUBLIC_URL"] = localForge.origin;
-        runtimeForgeOverrides["KABIRO_FORGEJO_OWNER"] = "owned";
-        bridgePath = resolve(directory, "local-substrate-bridge.sh");
+        Object.assign(runtimeForgeOverrides, {
+          KABIRO_FORGEJO_API_URL: localForge.apiURL,
+          KABIRO_FORGEJO_PUBLIC_URL: localForge.origin,
+          KABIRO_FORGEJO_OWNER: "owned",
+        });
+        bridgePath = resolve(stateDirectory, "local-substrate-bridge.sh");
         await writeFile(
           bridgePath,
           `#!/bin/sh\nexec "${process.execPath}" --no-env-file "${LOCAL_RUNTIME_BRIDGE_PATH}" "${base}" "${workRoot}" "${ownedKabiroSigningSecret}" "${repoDir}"\n`,
@@ -143,10 +121,8 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
         bridge: bridgePath,
         endpoint: enableLocalRuntime ? `127.0.0.1:${port}` : "127.0.0.1:1",
         caFile,
-        tokenFile: resolve(directory, "unavailable-native-token"),
+        tokenFile: resolve(stateDirectory, "unavailable-native-token"),
       };
-      // Planning/controller fixtures have no runtime server. Any accidental
-      // native dispatch fails closed rather than contacting a retained cluster.
       await writeFile(
         nativeConfiguration,
         JSON.stringify({
@@ -170,7 +146,7 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
     const environment = {
       ...verificationEnvironment(process.env),
       DATABASE_URL: databaseURL,
-      KABIRO_HOST: "127.0.0.1",
+      KABIRO_HOST: envOverrides["KABIRO_FORGEJO_ADMIN_TOKEN"] ? "0.0.0.0" : "127.0.0.1",
       KABIRO_PORT: String(port),
       KABIRO_BASE_URL: base,
       KABIRO_STATE_DIRECTORY: `.kabiro/test-results/kabiro-process/${id}`,
@@ -184,17 +160,13 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       KABIRO_MODEL_API_KEY: "owned-unused-model-token",
       KABIRO_PLANNING_MODEL_BASE_URL: "",
       KABIRO_PLANNING_MODEL_API_KEY: "",
-      ...(process.env["KABIRO_DEVELOPER_IDE_DIR"]
-        ? { KABIRO_DEVELOPER_IDE_DIR: process.env["KABIRO_DEVELOPER_IDE_DIR"] }
-        : {}),
+      ...(process.env["KABIRO_DEVELOPER_IDE_DIR"] && {
+        KABIRO_DEVELOPER_IDE_DIR: process.env["KABIRO_DEVELOPER_IDE_DIR"],
+      }),
       ...runtimeForgeOverrides,
       ...envOverrides,
-      // An operator template must not overwrite this fixture's fresh database attribution.
       KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: nativeConfiguration,
     };
-    if (envOverrides.KABIRO_FORGEJO_ADMIN_TOKEN) {
-      environment.KABIRO_HOST = "0.0.0.0";
-    }
     return {
       base,
       id,
@@ -205,13 +177,12 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
       shutdown,
       connect: (max = 10) => withEnvSync({ DATABASE_URL: databaseURL }, () => createDatabase(max)),
       async start(entrypoint = "apps/kabiro/src/server.ts", args: string[] = []) {
-        const child = Bun.spawn(kabiroProcessCommand(entrypoint, args), {
+        const child = Bun.spawn([process.execPath, "--no-env-file", entrypoint, ...args], {
           env: environment,
           stdout: "pipe",
           stderr: "pipe",
         });
         processes.push(child);
-        // Drain without publishing credentials or raw auth/provider diagnostics.
         void new Response(child.stdout).text();
         void new Response(child.stderr).text();
         await eventually(
@@ -221,10 +192,8 @@ export async function kabiroProcess(modelOverrides?: KabiroProcessOverrides) {
               () => null,
             );
           },
-          (response) => response?.ok === true,
+          (r) => r?.ok === true,
           "Owned Kabiro did not start",
-          // Cold TypeScript/module preparation can exceed ten seconds under
-          // concurrent proof load. Observe this same process, never replace it.
           30_000,
         );
         return child;

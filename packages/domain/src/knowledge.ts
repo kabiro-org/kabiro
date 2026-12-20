@@ -12,7 +12,6 @@ export const knowledgeIcons = [
   "settings",
 ] as const;
 export type KnowledgeIcon = (typeof knowledgeIcons)[number];
-
 export const knowledgeEditInput = z.strictObject({
   expectedVersion: posInt,
   title: trimmed(200),
@@ -43,7 +42,6 @@ export type WikiGenerationProgress = {
   currentTopic: string | null;
   stats?: { modelSteps: number; toolRounds: number; pausedMs: number };
 };
-
 export type WikiPageSnapshot = {
   id: string;
   slug: string;
@@ -56,15 +54,39 @@ export type WikiPageSnapshot = {
   citations: Array<{ path: string; commitSha: string }>;
 };
 
-function assertValidParent(
-  slug: string,
-  parentSlug: string,
-  outputNodes: readonly { id: string; parentId: string | null }[],
-  activeSlugs: ReadonlySet<string>,
+function validateWikiPage(
+  page: WikiGenerationOutput["pages"][number],
+  ctx: {
+    pagesById: ReadonlyMap<string, WikiPageSnapshot>;
+    activeSlugs: ReadonlySet<string>;
+    allSlugs: ReadonlySet<string>;
+    slugs: Set<string>;
+    ids: Set<string>;
+    outputNodes: ReadonlyArray<{ id: string; parentId: string | null }>;
+    readPaths: ReadonlySet<string>;
+  },
 ) {
-  if (!outputNodes.some((n) => n.id === parentSlug) && !activeSlugs.has(parentSlug))
+  if (ctx.slugs.has(page.slug) || (page.id && ctx.ids.has(page.id)))
+    throw new Error("Wiki update repeats a page");
+  ctx.slugs.add(page.slug);
+  if (page.id) {
+    ctx.ids.add(page.id);
+    const cur = ctx.pagesById.get(page.id);
+    if (cur?.state !== "active") throw new Error("Wiki update references an unavailable page");
+    if (cur.slug !== page.slug || page.parentSlug !== null)
+      throw new Error("Wiki updates cannot change human organization");
+  } else if (ctx.allSlugs.has(page.slug)) {
+    throw new Error("Wiki update duplicates an existing or archived page");
+  }
+  if (!page.sources.length || page.sources.some((p) => !ctx.readPaths.has(p)))
+    throw new Error("Wiki update must cite sources actually read");
+  if (!page.parentSlug) return;
+  if (
+    !ctx.outputNodes.some((n) => n.id === page.parentSlug) &&
+    !ctx.activeSlugs.has(page.parentSlug)
+  )
     throw new Error("Wiki parent is unavailable");
-  if (hasParentCycle(outputNodes, slug, parentSlug))
+  if (hasParentCycle(ctx.outputNodes, page.slug, page.parentSlug))
     throw new Error("Wiki update contains a parent cycle");
 }
 
@@ -73,30 +95,16 @@ export function validateWikiGeneration(
   pages: readonly WikiPageSnapshot[],
   readPaths: ReadonlySet<string>,
 ) {
-  const pagesById = new Map(pages.map((p) => [p.id, p]));
-  const activeSlugs = new Set(pages.filter((p) => p.state === "active").map((p) => p.slug));
-  const allSlugs = new Set(pages.map((p) => p.slug));
-  const [slugs, ids] = [new Set<string>(), new Set<string>()];
-  const outputNodes = output.pages.map((p) => ({ id: p.slug, parentId: p.parentSlug }));
-
-  for (const page of output.pages) {
-    if (slugs.has(page.slug) || (page.id && ids.has(page.id)))
-      throw new Error("Wiki update repeats a page");
-    slugs.add(page.slug);
-    if (page.id) {
-      ids.add(page.id);
-      const current = pagesById.get(page.id);
-      if (current?.state !== "active")
-        throw new Error("Wiki update references an unavailable page");
-      if (current.slug !== page.slug || page.parentSlug !== null)
-        throw new Error("Wiki updates cannot change human organization");
-    } else if (allSlugs.has(page.slug)) {
-      throw new Error("Wiki update duplicates an existing or archived page");
-    }
-    if (!page.sources.length || page.sources.some((p) => !readPaths.has(p)))
-      throw new Error("Wiki update must cite sources actually read");
-    if (page.parentSlug) assertValidParent(page.slug, page.parentSlug, outputNodes, activeSlugs);
-  }
+  const ctx = {
+    pagesById: new Map(pages.map((p) => [p.id, p])),
+    activeSlugs: new Set(pages.filter((p) => p.state === "active").map((p) => p.slug)),
+    allSlugs: new Set(pages.map((p) => p.slug)),
+    slugs: new Set<string>(),
+    ids: new Set<string>(),
+    outputNodes: output.pages.map((p) => ({ id: p.slug, parentId: p.parentSlug })),
+    readPaths,
+  };
+  for (const page of output.pages) validateWikiPage(page, ctx);
 }
 
 const DE_WORDS = new Set(
@@ -113,12 +121,12 @@ export function documentationLanguage(samples: readonly string[]): "de" | "en" |
     .replace(/```[\s\S]*?```/g, " ")
     .match(/[a-zäöüß]+/g);
   if (!words || words.length < 40) return undefined;
-  let [german, english] = [0, 0];
+  let [de, en] = [0, 0];
   for (const w of words) {
-    if (DE_WORDS.has(w)) german += 1;
-    if (EN_WORDS.has(w)) english += 1;
+    if (DE_WORDS.has(w)) de += 1;
+    if (EN_WORDS.has(w)) en += 1;
   }
-  return german > english * 1.5 ? "de" : english > german * 1.5 ? "en" : undefined;
+  return de > en * 1.5 ? "de" : en > de * 1.5 ? "en" : undefined;
 }
 
 const pageMetaBase = { projectId: z.uuid(), pageId: z.uuid(), expectedVersion: posInt };
@@ -135,7 +143,6 @@ type KnowledgeNode = {
   sortOrder: number;
   title: string;
 };
-
 export const pageSiblings = <T extends KnowledgeNode>(
   pages: readonly T[],
   parentId: string | null,
@@ -219,7 +226,6 @@ export function mergeGeneratedDocument(base: string, human: string, generated: s
       ? conflict()
       : { body, generatedBody, conflict: false };
   if (human === base) return result(generated, generated);
-
   const start = human.indexOf(base);
   if (
     base.length &&

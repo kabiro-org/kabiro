@@ -32,108 +32,92 @@ const conversation: ConversationView = {
   entries: [],
 };
 const turnId = crypto.randomUUID();
+const mkStream = (events: ConversationStreamEvent[], close = true) =>
+  new ReadableStream<ConversationStreamEvent>({
+    start(c) {
+      for (const e of events) c.enqueue(e);
+      if (close) c.close();
+    },
+  });
 
-describe("conversation stream & observation", () => {
-  test("streamConversation accumulates answer-deltas, respects heartbeats, and rejects invalid/error/timeout streams", async () => {
+describe("conversation stream, timeline, activity grouping & diagnostics", () => {
+  test("streamConversation accumulates deltas, handles heartbeats/errors/timeouts, and observeConversationStream reconnects", async () => {
     const answers: string[] = [];
-    const result = await streamConversation(
+    const res = await streamConversation(
       async () =>
-        new ReadableStream<ConversationStreamEvent>({
-          start(c) {
-            c.enqueue({ type: "admitted", turnId });
-            c.enqueue({ type: "heartbeat" });
-            c.enqueue({ type: "answer", turnId, text: "Hello" });
-            c.enqueue({ type: "answer-delta", turnId, delta: " 👋" });
-            c.enqueue({ type: "answer", turnId, text: "Rewritten" });
-            c.enqueue({ type: "complete", conversation });
-            c.close();
-          },
-        }),
+        mkStream([
+          { type: "admitted", turnId },
+          { type: "heartbeat" },
+          { type: "answer", turnId, text: "Hello" },
+          { type: "answer-delta", turnId, delta: " 👋" },
+          { type: "answer", turnId, text: "Rewritten" },
+          { type: "complete", conversation },
+        ]),
       {},
       (e) => {
         if (e.type === "answer") answers.push(e.text);
       },
     );
-    expect(result).toEqual(conversation);
-    expect(answers).toEqual(["Hello", "Hello 👋", "Rewritten"]);
+    expect([res, answers]).toEqual([conversation, ["Hello", "Hello 👋", "Rewritten"]]);
 
-    const alive = await streamConversation(
-      async (signal) =>
-        projectResponseStream(
-          async (obs) => {
-            obs.admitted(turnId);
-            await Bun.sleep(100);
-            obs.answerText(turnId, "Alive");
-            return conversation;
-          },
-          signal,
-          { heartbeatMs: 25 },
-        ),
-      { idleTimeoutMs: 65 },
-      () => {},
-    );
-    expect(alive).toEqual(conversation);
+    expect(
+      await streamConversation(
+        async (signal) =>
+          projectResponseStream(
+            async (obs) => {
+              obs.admitted(turnId);
+              await Bun.sleep(100);
+              obs.answerText(turnId, "Alive");
+              return conversation;
+            },
+            signal,
+            { heartbeatMs: 25 },
+          ),
+        { idleTimeoutMs: 65 },
+        () => {},
+      ),
+    ).toEqual(conversation);
 
     await expect(
       streamConversation(
-        async () =>
-          new ReadableStream<ConversationStreamEvent>({
-            start(c) {
-              c.enqueue({ type: "error", error: "Response failed" });
-              c.close();
-            },
-          }),
+        async () => mkStream([{ type: "error", error: "Response failed" }]),
         {},
         () => {},
       ),
     ).rejects.toThrow("Response failed");
-
     await expect(
       streamConversation(
-        async () =>
-          new ReadableStream<ConversationStreamEvent>({
-            start(c) {
-              c.enqueue({ type: "admitted", turnId });
-            },
-          }),
+        async () => mkStream([{ type: "admitted", turnId }], false),
         { idleTimeoutMs: 40 },
         () => {},
       ),
     ).rejects.toThrow("timed out");
-  });
 
-  test("observeConversationStream reconnects after stream drop and stops immediately on CommandError", async () => {
     const done = Promise.withResolvers<ConversationView>();
-    const answers: string[] = [];
+    const obsAnswers: string[] = [];
     let attempts = 0;
     const close = observeConversationStream(
       {
         signal: AbortSignal.timeout(5_000),
         reconnectDelayMs: 10,
-        onAnswer: (_id, text) => answers.push(text),
-        onComplete: (view) => done.resolve(view),
+        onAnswer: (_id, text) => obsAnswers.push(text),
+        onComplete: (v) => done.resolve(v),
       },
-      async () => {
-        attempts++;
-        return new ReadableStream<ConversationStreamEvent>({
-          start(c) {
-            if (attempts === 1) {
-              c.enqueue({ type: "answer", turnId, text: "Part 1" });
-              c.close();
-              return;
-            }
-            c.enqueue({ type: "answer", turnId, text: "Part 1" });
-            c.enqueue({ type: "answer-delta", turnId, delta: " + 2" });
-            c.enqueue({ type: "complete", conversation });
-            c.close();
-          },
-        });
-      },
+      async () =>
+        ++attempts === 1
+          ? mkStream([{ type: "answer", turnId, text: "Part 1" }])
+          : mkStream([
+              { type: "answer", turnId, text: "Part 1" },
+              { type: "answer-delta", turnId, delta: " + 2" },
+              { type: "complete", conversation },
+            ]),
     );
     try {
-      expect(await done.promise).toEqual(conversation);
-      expect(attempts).toBe(2);
-      expect(answers).toEqual(["Part 1", "Part 1", "Part 1 + 2"]);
+      expect([await done.promise, attempts, obsAnswers]).toEqual([
+        conversation,
+        2,
+        ["Part 1", "Part 1", "Part 1 + 2"],
+      ]);
     } finally {
       close();
     }
@@ -146,7 +130,7 @@ describe("conversation stream & observation", () => {
         reconnectDelayMs: 10,
         onAnswer: () => {},
         onComplete: () => {},
-        onError: (msg) => errored.resolve(msg),
+        onError: (m) => errored.resolve(m),
       },
       async () => {
         errAttempts++;
@@ -161,18 +145,15 @@ describe("conversation stream & observation", () => {
       closeErr();
     }
   });
-});
 
-describe("timeline, activity grouping & localization", () => {
-  const msg = (id: string, at: number, name?: string): AgentMessage => ({
-    id,
-    at,
-    text: id,
-    role: name ? "tool" : "assistant",
-    ...(name ? { activity: { name, status: "completed" } } : {}),
-  });
-
-  test("conversationTimeline deduplicates commands, orders mixed timestamps, and hides paired answers", () => {
+  test("timeline deduplication, activity grouping/localization, and proposal/design diagnostics", async () => {
+    const msg = (id: string, at: number, name?: string): AgentMessage => ({
+      id,
+      at,
+      text: id,
+      role: name ? "tool" : "assistant",
+      ...(name ? { activity: { name, status: "completed" } } : {}),
+    });
     expect(
       conversationTimeline(
         [
@@ -198,13 +179,11 @@ describe("timeline, activity grouping & localization", () => {
         ],
       ).map((i) => i.id),
     ).toEqual(["change-agent:n2", "journal", "q"]);
-  });
 
-  test("groups activities, formats summaries/states, and respects locale", async () => {
     const grouped = groupConversationActivities(
       conversationTimeline(
-        [{ id: "human", ordinal: 1, createdAt: new Date(4000).toISOString() }],
-        [msg("r1", 1, "read"), msg("r2", 2, "read"), msg("note", 3), msg("sh", 5, "shell")],
+        [{ id: "h", ordinal: 1, createdAt: new Date(4000).toISOString() }],
+        [msg("r1", 1, "read"), msg("r2", 2, "read"), msg("n", 3), msg("sh", 5, "shell")],
       ),
     );
     expect(grouped.map((i) => i.kind)).toEqual([
@@ -216,61 +195,59 @@ describe("timeline, activity grouping & localization", () => {
     expect(activityGroupSummary([msg("1", 1, "read"), msg("2", 2, "shell")])).toBe(
       "1 file read · 1 command",
     );
+
     const statuses = (["pending", "running", "completed", "error"] as const).map((status, at) => ({
       ...msg(status, at, "shell"),
       activity: { name: "shell", status },
     }));
-    expect(activeActivity(statuses[1] as AgentMessage)).toBe(true);
-    expect(activeActivity(statuses[1] as AgentMessage, true)).toBe(false);
-    expect(statuses.map((m) => activityStatus(m, true))).toEqual([
-      "interrupted",
-      "interrupted",
-      "completed",
-      "error",
+    expect([
+      activeActivity(statuses[1] as AgentMessage),
+      activeActivity(statuses[1] as AgentMessage, true),
+      statuses.map((m) => activityStatus(m, true)),
+      activityGroupState(statuses, true),
+    ]).toEqual([
+      true,
+      false,
+      ["interrupted", "interrupted", "completed", "error"],
+      "2 interrupted · 1 failed",
     ]);
-    expect(activityGroupState(statuses, true)).toBe("2 interrupted · 1 failed");
 
     await loadLocaleDictionary("de");
     await setLocalePreference("de");
     try {
-      expect(activityGroupSummary([msg("1", 1, "read"), msg("2", 2, "shell")])).toBe(
-        "1 Datei gelesen · 1 Befehl",
-      );
-      expect(activityGroupState([msg("c", 1, "read")], true)).toBe("Abgeschlossen");
+      expect([
+        activityGroupSummary([msg("1", 1, "read"), msg("2", 2, "shell")]),
+        activityGroupState([msg("c", 1, "read")], true),
+      ]).toEqual(["1 Datei gelesen · 1 Befehl", "Abgeschlossen"]);
     } finally {
       await setLocalePreference("en");
     }
-  });
-});
 
-describe("proposal diagnostics & options", () => {
-  test("epicProposalProblem, technicalDesignProblem, and interviewOptions", () => {
     const m = (key: string, patch: Record<string, unknown> = {}) => ({
       key,
       existingTicketId: null,
       expectedVersion: null,
       title: `Ticket ${key}`,
       description: "",
-      requirement: { summary: "Outcome", acceptanceCriteria: ["Verifiable"], nonGoals: [] },
+      requirement: { summary: "Outcome", acceptanceCriteria: ["V"], nonGoals: [] },
       dependsOn: [],
       ...patch,
     });
     const prop = (epicTitle: string, ...members: ReturnType<typeof m>[]) =>
       ({ epic: { title: epicTitle, description: "" }, members }) as never;
-
-    expect(epicProposalProblem(prop(" ", m("a"), m("b")), "x")).toBe("Give the Epic a title.");
-    expect(epicProposalProblem(prop("Epic", m("a"), m("b", { title: "" })), "x")).toBe(
-      "Proposed Ticket 2 needs a title.",
-    );
-    expect(epicProposalInput.safeParse(prop("", m("a"), m("b"))).success).toBe(false);
+    expect([
+      epicProposalProblem(prop(" ", m("a"), m("b")), "x"),
+      epicProposalProblem(prop("Epic", m("a"), m("b", { title: "" })), "x"),
+      epicProposalInput.safeParse(prop("", m("a"), m("b"))).success,
+    ]).toEqual(["Give the Epic a title.", "Proposed Ticket 2 needs a title.", false]);
 
     const parsed = technicalDesignContentInput.safeParse({
       context: "",
-      proposedChanges: "Changes",
+      proposedChanges: "C",
       decisions: [],
       assumptions: [],
       risks: [],
-      validation: [{ criterion: 1, check: "Check" }],
+      validation: [{ criterion: 1, check: "C" }],
     });
     if (parsed.success || !parsed.error.issues[0]) throw new Error("Expected issue");
     expect(technicalDesignProblem(parsed.error.issues[0])).toBe("Current system cannot be empty.");
@@ -279,12 +256,14 @@ describe("proposal diagnostics & options", () => {
       type: "single-select",
       prompt: "Lifecycle?",
       options: [
-        { id: "open-resolved", label: "Open and resolved", description: "" },
-        { id: "custom-lifecycle", label: "Something else", description: "Describe yours" },
+        { id: "open", label: "Open", description: "" },
+        { id: "other", label: "Something else", description: "Custom" },
       ],
       allowCustom: true,
     });
-    expect(merged.options.map((o) => o.id)).toEqual(["open-resolved"]);
-    expect(merged.customOptionIds).toEqual(["custom-lifecycle"]);
+    expect([merged.options.map((o) => o.id), merged.customOptionIds]).toEqual([
+      ["open"],
+      ["other"],
+    ]);
   });
 });

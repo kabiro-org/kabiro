@@ -1,6 +1,7 @@
 package procutil
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -37,6 +38,12 @@ const (
 	ControlReconnectMin             = 50 * time.Millisecond
 	ControlReconnectMax             = 1 * time.Second
 	ParentOperationQueueLimit       = 8
+
+	ProjectTrustDirectory    = "/run/kabiro-public"
+	ProjectTrustFile         = "/run/kabiro-public/trust.pem"
+	BootstrapTrustProjection = "/run/ate/egress-trust-bundle/trust-bundle.pem"
+	BootstrapStateDirectory  = "/var/lib/kabiro/control"
+	BootstrapTrustLimit      = 2 << 20
 )
 
 var (
@@ -110,7 +117,7 @@ func (e RuntimeEnvironment) Validate(version uint64) error {
 	if e.Version != version || len(e.Bundle.Variables) > 256 {
 		return invalid
 	}
-	names := map[string]bool{}
+	names := make(map[string]bool, len(e.Bundle.Variables))
 	for _, v := range e.Bundle.Variables {
 		if !ValidateEnvironmentName(v.Name) || names[v.Name] || len(v.Value) > 65536 || strings.ContainsRune(v.Value, 0) {
 			return invalid
@@ -148,9 +155,10 @@ func RetryRuntimeEnvironmentRead(err error) bool {
 func AssignedEnvironment(base []string, values map[string]string) []string {
 	out := make([]string, 0, len(base)+len(values))
 	for _, entry := range base {
-		name, _, _ := strings.Cut(entry, "=")
-		if _, replace := values[name]; !replace {
-			out = append(out, entry)
+		if name, _, _ := strings.Cut(entry, "="); values[name] == "" {
+			if _, replace := values[name]; !replace {
+				out = append(out, entry)
+			}
 		}
 	}
 	for k, v := range values {
@@ -165,8 +173,7 @@ func WorkspaceToolDirs(workspace string) []string {
 	}
 	var dirs []string
 	for _, rel := range []string{".kabiro-tools/bin", ".venv/bin", "node_modules/.bin"} {
-		c := filepath.Join(workspace, rel)
-		if info, err := os.Stat(c); err == nil && info.IsDir() {
+		if c := filepath.Join(workspace, rel); func() bool { i, e := os.Stat(c); return e == nil && i.IsDir() }() {
 			dirs = append(dirs, c)
 		}
 	}
@@ -209,14 +216,11 @@ func ResolveWorkspaceExecutable(workspace, name string) string {
 }
 
 func DefaultShell() string {
-	if sh := os.Getenv("SHELL"); filepath.IsAbs(sh) {
-		if _, err := os.Stat(sh); err == nil {
-			return sh
-		}
-	}
-	for _, c := range []string{"/bin/bash", "/bin/sh"} {
-		if _, err := os.Stat(c); err == nil {
-			return c
+	for _, c := range []string{os.Getenv("SHELL"), "/bin/bash", "/bin/sh"} {
+		if filepath.IsAbs(c) {
+			if _, err := os.Stat(c); err == nil {
+				return c
+			}
 		}
 	}
 	return "/bin/sh"
@@ -259,4 +263,35 @@ func OwnedCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd.Cancel = func() error { StopAssignedProcess(cmd); return nil }
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
+}
+
+func ValidCertificates(data []byte) bool {
+	return len(data) > 0 && len(data) <= BootstrapTrustLimit &&
+		!bytes.Contains(data, []byte("PRIVATE KEY")) &&
+		x509.NewCertPool().AppendCertsFromPEM(data)
+}
+
+func PrepareBootstrapTrustBundle(directory string, native []byte, kabiro string) (string, []byte, error) {
+	denied := errors.New("native bootstrap public trust is unavailable")
+	if !ValidCertificates(native) {
+		return "", nil, denied
+	}
+	expected := bytes.Clone(native)
+	if kabiro != "" {
+		if !ValidCertificates([]byte(kabiro)) || len(native)+1+len(kabiro) > BootstrapTrustLimit {
+			return "", nil, denied
+		}
+		expected = append(append(expected, '\n'), kabiro...)
+	}
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return "", nil, denied
+	}
+	path := filepath.Join(directory, "trust.pem")
+	if current, err := os.ReadFile(path); err == nil && bytes.Equal(current, expected) {
+		return path, expected, nil
+	}
+	if err := WriteFileAtomic(path, expected, 0600); err != nil {
+		return "", nil, denied
+	}
+	return path, expected, nil
 }

@@ -94,6 +94,7 @@
   .danger-button {
     @apply border-line-danger bg-danger-surface text-danger hover:not-disabled:border-danger hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_18%,var(--material-chrome))];
   }
+
   @media (pointer: coarse) {
     :is(button, .workspace-action, .control-check) {
       min-height: var(--touch-target);
@@ -139,7 +140,6 @@
   .workspace-action-leading {
     @apply me-auto hidden min-w-0;
   }
-
   .copy-feedback > .feedback-mark:empty {
     @apply relative inline-block size-[1em] before:absolute before:inset-[0.15em] before:box-border before:rounded-xs before:border-[1.5px] before:border-current before:content-[""];
   }
@@ -160,16 +160,9 @@
 
   :where(.settings-section) {
     @apply grid min-w-0 max-w-[var(--settings-canvas-max,52rem)] gap-3;
-    + .settings-section {
-      margin-top: var(--space-7, 28px);
-      padding-top: var(--space-7, 28px);
-      border-top: 1px solid var(--line-subtle);
-    }
   }
-  .settings-card + .settings-section {
-    margin-top: var(--space-7, 28px);
-    padding-top: var(--space-7, 28px);
-    border-top: 1px solid var(--line-subtle);
+  :is(.settings-section, .settings-card) + .settings-section {
+    @apply mt-7 border-t border-line-subtle pt-7;
   }
   :where(.settings-section-header, .settings-scope-bar) {
     @apply flex min-w-0 flex-wrap items-center justify-between;

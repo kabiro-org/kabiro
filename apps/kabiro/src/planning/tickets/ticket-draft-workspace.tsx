@@ -1,4 +1,4 @@
-import { Show, untrack } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
@@ -9,7 +9,6 @@ import {
   WindowControlCluster,
 } from "../../app/ui/workspace-chrome";
 import type { PersonalTicketDraft } from "../../coding/change/contracts";
-import { createVersionedDraft } from "../document-draft";
 import {
   type DocumentEditor as DocumentEditorHandle,
   localizedDocumentBlocks,
@@ -18,7 +17,6 @@ import { DocumentEditor, DocumentTitle } from "../editor/markdown-editor";
 import { writeLocalDraft } from "../local-draft";
 
 type TicketDraftMode = "idea" | "refine";
-
 type TicketDraftWorkspaceProps = {
   windowChrome?: StudioWindowChrome | undefined;
   storageKey: string;
@@ -28,53 +26,57 @@ type TicketDraftWorkspaceProps = {
   onCreate(draft: PersonalTicketDraft, mode: TicketDraftMode): Promise<boolean>;
 };
 
-export function TicketDraftWorkspace(props: TicketDraftWorkspaceProps) {
-  return (
-    <Show when={`${props.storageKey}\0${props.initial.id}`} keyed>
-      {(scope) => <TicketDraftWorkspaceBody {...props} scope={scope} />}
-    </Show>
-  );
-}
+export const TicketDraftWorkspace = (props: TicketDraftWorkspaceProps) => (
+  <Show when={`${props.storageKey}\0${props.initial.id}`} keyed>
+    {(_scope) => <TicketDraftBody {...props} />}
+  </Show>
+);
 
-function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: string }) {
-  let pendingMode: TicketDraftMode = "refine";
+function TicketDraftBody(props: TicketDraftWorkspaceProps) {
   let editor: DocumentEditorHandle | undefined;
   const uploading = useAttachmentPending();
-  const draftState = createVersionedDraft<PersonalTicketDraft, string, boolean>({
-    activeKey: () => props.storageKey,
-    initialValue: untrack(() => props.initial),
-    initialBase: untrack(() => props.scope),
-    persistLocal: (key, val) => writeLocalDraft(key, val),
-    validate: (val) => (!val.title.trim() ? t("tickets.draftTitleRequired") : undefined),
-    save: (val) => props.onCreate({ ...val, title: val.title.trim() }, pendingMode),
-    onSaved: (ok) => (ok ? undefined : { error: t("tickets.draftCreateFailed"), phase: "dirty" }),
-  });
-  const draft = draftState.value;
+  const [draft, setDraft] = createSignal(untrack(() => props.initial));
+  const [error, setError] = createSignal("");
+  const [saving, setSaving] = createSignal(false);
 
-  const retain = (update: Partial<PersonalTicketDraft>) => {
-    const value = {
+  const retain = (patch: Partial<PersonalTicketDraft>) => {
+    const next = {
       ...draft(),
-      ...update,
+      ...patch,
       attachmentSequence: Math.max((draft().attachmentSequence ?? 0) + 1, Date.now() * 1000),
     };
-    draftState.setValue(value);
-    props.onChange(value);
+    setDraft(next);
+    setError("");
+    writeLocalDraft(props.storageKey, next);
+    props.onChange(next);
   };
-  const create = (mode: TicketDraftMode) => {
-    pendingMode = mode;
-    void draftState.save();
-  };
-  const canSubmit = () => !props.pending && !uploading() && Boolean(draft().title.trim());
+
+  async function create(mode: TicketDraftMode) {
+    if (saving() || props.pending || uploading()) return;
+    const title = draft().title.trim();
+    if (!title) return setError(t("tickets.draftTitleRequired"));
+    setSaving(true);
+    setError("");
+    try {
+      if (!(await props.onCreate({ ...draft(), title }, mode)))
+        setError(t("tickets.draftCreateFailed"));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const canSubmit = () =>
+    !props.pending && !saving() && !uploading() && Boolean(draft().title.trim());
   const disabledReason = () =>
     uploading()
       ? t("tickets.waitFilePreparation")
       : !draft().title.trim()
         ? t("tickets.draftTitleRequired")
         : undefined;
-  const onShortcut = (event: KeyboardEvent) => {
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit()) {
-      event.preventDefault();
-      create("refine");
+  const onShortcut = (e: KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && canSubmit()) {
+      e.preventDefault();
+      void create("refine");
     }
   };
 
@@ -89,12 +91,7 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
         onContextMenu={props.windowChrome?.onContextMenu}
         start={
           <span class="inline-flex min-w-0 items-center gap-1.5">
-            <span
-              class="desktop-pane-icon inline-grid size-4 flex-none place-items-center text-ink-muted [&_svg]:size-[15px]"
-              aria-hidden="true"
-            >
-              <Icon name="ticket" />
-            </span>
+            <Icon name="ticket" />
             <strong class="desktop-pane-title min-w-0 truncate text-sm font-semibold text-ink">
               {draft().title.trim() || t("common.newTicket")}
             </strong>
@@ -108,7 +105,7 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
               class="h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
               data-tip={disabledReason() ?? t("tickets.draftCreateAsIdeaTip")}
               disabled={!canSubmit()}
-              onClick={() => create("idea")}
+              onClick={() => void create("idea")}
             >
               {t("tickets.draftCreateAsIdea")}
             </Button>
@@ -118,7 +115,7 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
               class="h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
               data-tip={disabledReason() ?? t("tickets.draftWriteRequirementsTip")}
               disabled={!canSubmit()}
-              onClick={() => create("refine")}
+              onClick={() => void create("refine")}
             >
               {t("tickets.draftWriteRequirements")}
             </Button>
@@ -134,7 +131,7 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
         }
       />
       <div class="ticket-editor-frame relative flex min-h-0 min-w-0 flex-1 flex-col overflow-auto bg-transparent">
-        <div class="ticket-document relative mx-auto w-[min(var(--document-width),100%)] pt-4 pb-[var(--document-tail-space)] outline-none max-[760px]:px-4 max-[760px]:pt-4 max-[760px]:pb-8 [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-4">
+        <div class="ticket-document relative mx-auto w-[min(var(--document-width),100%)] pt-4 pb-[var(--document-tail-space)] outline-none max-[760px]:px-4">
           <header class="ticket-document-heading mb-3 grid gap-1.5 border-b border-line-subtle pb-4">
             <DocumentTitle
               class="ticket-draft-title w-full"
@@ -149,9 +146,9 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
             <small class="ticket-draft-status text-xs text-ink-muted">
               {t("tickets.draftPersonalStatus")}
             </small>
-            <Show when={draftState.error()}>
+            <Show when={error()}>
               <p class="m-0 text-xs text-danger" role="alert">
-                {draftState.error()}
+                {error()}
               </p>
             </Show>
           </header>
@@ -166,8 +163,8 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
             placeholder={t("tickets.draftDescriptionPlaceholder")}
             extraSlashItems={localizedDocumentBlocks("ticket")}
             slashMenuAriaLabel={t("tickets.specBlocksAria")}
-            onHandle={(handle) => {
-              editor = handle;
+            onHandle={(h) => {
+              editor = h;
             }}
             onKeyDown={onShortcut}
             onChange={(description) => retain({ description })}

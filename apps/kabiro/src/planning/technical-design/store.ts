@@ -50,7 +50,7 @@ export async function technicalPlanningOutstandingIn(
   ticketID: string,
   requirementRevisionID: string | null,
 ) {
-  const request = db
+  const req = db
     .select({ id: agentTurn.id })
     .from(agentTurn)
     .where(
@@ -63,8 +63,8 @@ export async function technicalPlanningOutstandingIn(
     .limit(1)
     .as("request");
   const [outstanding] = await db
-    .select({ id: request.id })
-    .from(request)
+    .select({ id: req.id })
+    .from(req)
     .where(
       notExists(
         db
@@ -77,7 +77,7 @@ export async function technicalPlanningOutstandingIn(
               requirementRevisionID
                 ? eq(ticketRevision.requirementRevisionId, requirementRevisionID)
                 : expression`false`,
-              eq(ticketRevision.planningTurnId, request.id),
+              eq(ticketRevision.planningTurnId, req.id),
             ),
           ),
       ),
@@ -136,10 +136,12 @@ export async function saveTechnicalDesignIn(
     )
     .orderBy(asc(ticketRevision.kind), desc(ticketRevision.ordinal));
   const byKind = new Map(latestRows.map((row) => [row.kind, row]));
-  const revision = byKind.get("requirement");
-  const docRow = byKind.get("document");
+  const [revision, docRow, previous] = [
+    byKind.get("requirement"),
+    byKind.get("document"),
+    byKind.get("technical_design"),
+  ];
   const doc = docRow && (!revision || docRow.ordinal >= revision.ordinal) ? docRow : revision;
-  const previous = byKind.get("technical_design");
   if (
     savedTicket.admitted ||
     savedTicket.trashed ||

@@ -15,17 +15,6 @@ export function monthLocalBounds(month: string): { startLocal: string; endLocal:
   };
 }
 
-function buildAvailableMonths(currentMonth: string, selectedMonth: string, count = 13): string[] {
-  let [year, month] = currentMonth.split("-").map(Number) as [number, number];
-  const months: string[] = [];
-  for (let i = 0; i < count; i++) {
-    months.push(fmtMonth(year, month));
-    if (--month === 0) [month, year] = [12, year - 1];
-  }
-  if (!months.includes(selectedMonth)) months.push(selectedMonth);
-  return months.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
-}
-
 export async function readUsageSettingsView(input: {
   db: DbExecutor;
   actorID: string;
@@ -35,26 +24,19 @@ export async function readUsageSettingsView(input: {
   month?: string | undefined;
 }): Promise<UsageSettingsView> {
   const { db, actorID, projectID, rights, policy } = input;
-  const requestedMonth = input.month ? usageMonth.parse(input.month) : null;
-  const boundsSql = requestedMonth
-    ? (() => {
-        const { startLocal, endLocal } = monthLocalBounds(requestedMonth);
-        return query`
-          SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth",
-                 (${startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts,
-                 (${endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`;
-      })()
-    : query`
-        SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth",
-               date_trunc('month', now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
-               (date_trunc('month', now() AT TIME ZONE ${policy.timezone}) + interval '1 month') AT TIME ZONE ${policy.timezone} AS ends`;
+  const reqMonth = input.month ? usageMonth.parse(input.month) : null;
+  const bounds = reqMonth ? monthLocalBounds(reqMonth) : null;
   const [period] = await db.execute<{
     currentMonth: string;
     starts: Date | string;
     ends: Date | string;
-  }>(boundsSql);
+  }>(
+    bounds
+      ? query`SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth", (${bounds.startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts, (${bounds.endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`
+      : query`SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth", date_trunc('month', now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts, (date_trunc('month', now() AT TIME ZONE ${policy.timezone}) + interval '1 month') AT TIME ZONE ${policy.timezone} AS ends`,
+  );
   const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
-  const selectedMonth = requestedMonth ?? currentMonth;
+  const selectedMonth = reqMonth ?? currentMonth;
   const summary: UsageSummaryRow[] = await db
     .select({
       provider: usageOperation.provider,
@@ -87,11 +69,19 @@ export async function readUsageSettingsView(input: {
     writeTok += BigInt(r.cacheWrite);
     steps += r.steps;
   }
+  let [y, m] = currentMonth.split("-").map(Number) as [number, number];
+  const months: string[] = [];
+  for (let i = 0; i < 13; i++) {
+    months.push(fmtMonth(y, m));
+    if (--m === 0) [m, y] = [12, y - 1];
+  }
+  if (!months.includes(selectedMonth)) months.push(selectedMonth);
+  months.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
 
   return {
     selectedMonth,
     currentMonth,
-    availableMonths: buildAvailableMonths(currentMonth, selectedMonth),
+    availableMonths: months,
     isCurrentMonth: selectedMonth === currentMonth,
     totalTokens: {
       input: inTok.toString(),

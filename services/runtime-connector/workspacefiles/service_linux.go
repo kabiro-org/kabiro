@@ -56,10 +56,24 @@ func headerValue(headers map[string]string, name string) string {
 	return ""
 }
 
-func (s *Service) handleRawRead(req protocol.SourceRequest, w http.ResponseWriter) {
+func (s *Service) handleRaw(op string, req protocol.SourceRequest, w http.ResponseWriter) {
 	rawPath, err := url.PathUnescape(headerValue(req.Headers, "x-kabiro-source-path"))
 	if err != nil {
 		sourceError(w, http.StatusBadRequest, "Invalid source path")
+		return
+	}
+	if op == "write" {
+		body := req.Body
+		if body == nil {
+			body = bytes.NewReader(nil)
+		}
+		value, err := s.source.WriteStream(rawPath, body, headerValue(req.Headers, "x-kabiro-source-version"))
+		if err != nil {
+			s.error(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(value)
 		return
 	}
 	f, meta, version, err := s.source.OpenRead(rawPath)
@@ -77,8 +91,7 @@ func (s *Service) handleRawRead(req protocol.SourceRequest, w http.ResponseWrite
 	w.Header().Set("X-Kabiro-Source-Ctime", strconv.FormatInt(meta.Ctime, 10))
 	if inm := headerValue(req.Headers, "if-none-match"); inm != "" {
 		for part := range strings.SplitSeq(inm, ",") {
-			trimmed := strings.TrimPrefix(strings.TrimSpace(part), "W/")
-			if trimmed == "*" || trimmed == etag {
+			if trimmed := strings.TrimPrefix(strings.TrimSpace(part), "W/"); trimmed == "*" || trimmed == etag {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
@@ -88,25 +101,6 @@ func (s *Service) handleRawRead(req protocol.SourceRequest, w http.ResponseWrite
 	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.CopyN(w, f, meta.Size)
-}
-
-func (s *Service) handleRawWrite(req protocol.SourceRequest, w http.ResponseWriter) {
-	rawPath, err := url.PathUnescape(headerValue(req.Headers, "x-kabiro-source-path"))
-	if err != nil {
-		sourceError(w, http.StatusBadRequest, "Invalid source path")
-		return
-	}
-	body := req.Body
-	if body == nil {
-		body = bytes.NewReader(nil)
-	}
-	value, err := s.source.WriteStream(rawPath, body, headerValue(req.Headers, "x-kabiro-source-version"))
-	if err != nil {
-		s.error(w, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(value)
 }
 
 func (s *Service) Handle(ctx context.Context, req protocol.SourceRequest, w http.ResponseWriter) {
@@ -129,12 +123,8 @@ func (s *Service) Handle(ctx context.Context, req protocol.SourceRequest, w http
 		sourceError(w, http.StatusMethodNotAllowed, "Source operation requires POST")
 		return
 	}
-	if op == "read" {
-		s.handleRawRead(req, w)
-		return
-	}
-	if op == "write" {
-		s.handleRawWrite(req, w)
+	if op == "read" || op == "write" {
+		s.handleRaw(op, req, w)
 		return
 	}
 	var body []byte

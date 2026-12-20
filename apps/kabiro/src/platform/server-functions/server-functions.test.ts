@@ -40,9 +40,11 @@ describe("server function endpoint", () => {
       async handle(r, { context: { kabiro } }) {
         handled++;
         if (kabiro.actorID === "one") await Bun.sleep(5);
-        expect(r.url.startsWith(origin)).toBe(true);
-        expect(kabiro.usage).toBe(usage);
-        expect(kabiro.signal).toBeInstanceOf(AbortSignal);
+        expect([
+          r.url.startsWith(origin),
+          kabiro.usage === usage,
+          kabiro.signal instanceof AbortSignal,
+        ]).toEqual([true, true, true]);
         return Response.json({ actorID: kabiro.actorID });
       },
     });
@@ -64,7 +66,7 @@ describe("server function endpoint", () => {
       handled,
     ]).toEqual([403, 405, 2]);
 
-    let [maintenance, effects] = [false, 0];
+    let [maintenance, effects] = [true, 0];
     const writeEp = makeEndpoint({
       maintenance: async () => maintenance,
       async handle(_r, { context: { kabiro } }) {
@@ -78,23 +80,21 @@ describe("server function endpoint", () => {
         }
       },
     });
-    maintenance = true;
-    expect(await (await writeEp(req())).json()).toMatchObject({ status: 503 });
-    expect(effects).toBe(0);
+    expect([await (await writeEp(req())).json(), effects]).toEqual([
+      expect.objectContaining({ status: 503 }),
+      0,
+    ]);
     maintenance = false;
-    expect(await (await writeEp(req())).json()).toEqual({
-      status: 409,
-      message: "This request no longer matches what was saved. Reload and try again.",
-    });
-    expect(effects).toBe(1);
+    expect([await (await writeEp(req())).json(), effects]).toEqual([
+      {
+        status: 409,
+        message: "This request no longer matches what was saved. Reload and try again.",
+      },
+      1,
+    ]);
 
-    let schemaCause: unknown;
-    try {
-      z.uuid().parse("bad");
-    } catch (e) {
-      schemaCause = e;
-    }
-    expect(toSafeServerError(schemaCause)).toMatchObject({
+    const zodErr = z.uuid().safeParse("bad").error;
+    expect(toSafeServerError(zodErr)).toMatchObject({
       status: 400,
       message: "Invalid command. Check the entered values.",
     });
@@ -109,7 +109,7 @@ describe("server function endpoint", () => {
       },
     });
     await sessEp(req("one"));
-    if (!assertSession) throw new Error("Missing observation context");
+    if (!assertSession) throw new Error("Missing assertSession");
     await expect(assertSession()).resolves.toBeUndefined();
     for (const next of ["two", null]) {
       actor = next;
@@ -120,14 +120,13 @@ describe("server function endpoint", () => {
       session: async () => null,
       async handle(input, { context: { kabiro } }) {
         try {
-          const probe = input.headers.get("x-owned-probe");
-          if (probe === "write") await kabiro.beforeWrite();
-          else if (probe === "auth") kabiro.requireAuth();
+          const p = input.headers.get("x-owned-probe");
+          if (p === "write") await kabiro.beforeWrite();
+          else if (p === "auth") kabiro.requireAuth();
           else void kabiro.actorID;
           return Response.json({ ok: true });
         } catch (cause) {
-          const { status, message } = kabiro.toSafeError(cause);
-          return Response.json({ status, message });
+          return Response.json({ status: kabiro.toSafeError(cause).status });
         }
       },
     });
@@ -141,25 +140,24 @@ describe("server function endpoint", () => {
             }),
           )
         ).json(),
-      ).toMatchObject({ status: 401 });
+      ).toEqual({ status: 401 });
   });
 
   test("active authenticated HTTP handlers outlast socket idleTimeout", async () => {
-    const [lifecycleID, readID] = ["owned-native-stop", "owned-native-read"];
     let effects = 0;
     const ep = makeEndpoint({
       session: async (r) =>
         r.headers.get("cookie") === "owned-session" ? { user: { id: "owner" } } : null,
-      functionIDs: new Set([lifecycleID, readID]),
+      functionIDs: new Set(["stop", "read"]),
       async handle(input, { context: { kabiro } }) {
-        const lifecycle = new URL(input.url).pathname.endsWith(lifecycleID);
-        if (lifecycle) {
+        const stop = new URL(input.url).pathname.endsWith("stop");
+        if (stop) {
           z.uuid().parse((await input.json()).attemptID);
           await kabiro.beforeWrite();
           effects++;
         }
         await Bun.sleep(2100);
-        return Response.json({ recorded: lifecycle ? "paused" : "read" });
+        return Response.json({ recorded: stop ? "paused" : "read" });
       },
     });
     const server = Bun.serve({
@@ -176,9 +174,11 @@ describe("server function endpoint", () => {
         signal: AbortSignal.timeout(6000),
       });
     try {
-      expect(await (await call(lifecycleID)).json()).toEqual({ recorded: "paused" });
-      expect(await (await call(readID)).json()).toEqual({ recorded: "read" });
-      expect(effects).toBe(1);
+      expect([
+        await (await call("stop")).json(),
+        await (await call("read")).json(),
+        effects,
+      ]).toEqual([{ recorded: "paused" }, { recorded: "read" }, 1]);
     } finally {
       await server.stop(true);
     }
@@ -221,7 +221,7 @@ describe("result normalization", () => {
       Object.assign(new Error("Server function call failed with status 500"), { status: 500 }),
       { message: "Kabiro could not complete that action. Try again." },
     ],
-  ])("normalizeServerError maps wire errors cleanly without replay", (input, expected) => {
+  ])("normalizeServerError maps wire errors cleanly", (input, expected) => {
     expect(normalizeServerError(input)).toMatchObject(expected);
   });
 });

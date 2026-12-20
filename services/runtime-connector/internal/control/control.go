@@ -93,8 +93,7 @@ func watchWake(ctx context.Context, done <-chan struct{}, onJump func()) func() 
 	go func() {
 		ticker := time.NewTicker(wallClockWatchInterval)
 		defer ticker.Stop()
-		prev := time.Now()
-		for {
+		for prev := time.Now(); ; {
 			select {
 			case <-watchCtx.Done():
 				return
@@ -128,8 +127,7 @@ func SleepWithWakeDetection(ctx context.Context, delay time.Duration, fatal <-ch
 	deadline, ticker := time.NewTimer(delay), time.NewTicker(min(delay, 150*time.Millisecond))
 	defer deadline.Stop()
 	defer ticker.Stop()
-	prev := time.Now()
-	for {
+	for prev := time.Now(); ; {
 		select {
 		case <-ctx.Done():
 			return false, nil

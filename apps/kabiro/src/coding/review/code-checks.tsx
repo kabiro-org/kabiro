@@ -79,8 +79,7 @@ function ciBadge(delivery: ChangeGuideDelivery | undefined): {
   label: string;
   tone: keyof typeof DOT_TONE;
 } {
-  const state = delivery?.verificationState;
-  const jobs = delivery?.verificationJobs ?? [];
+  const [state, jobs] = [delivery?.verificationState, delivery?.verificationJobs ?? []];
   const failed = jobs.filter((j) => j.status === "failure").length;
   if (state === "failed" || failed > 0)
     return {
@@ -316,14 +315,14 @@ function ChecksContent(props: {
             </ul>
           </Show>
           <Show when={props.delivery?.verificationSummary}>
-            {(summary) => (
+            {(s) => (
               <p
                 class={[
                   "m-0 text-xs leading-[1.55] text-ink-muted [overflow-wrap:anywhere]",
                   { "border-t border-line-subtle/70 pt-2.5": props.showHeader },
                 ]}
               >
-                {summary()}
+                {s()}
               </p>
             )}
           </Show>
@@ -578,14 +577,11 @@ export function CodeChecksDrawer(props: {
   const criteria = useCriteria(props);
   onSettled(() => {
     if (!panel?.isConnected) return;
-    const element = panel;
-    return bindLayer(element, {
+    const el = panel;
+    return bindLayer(el, {
       contains: () => true,
-      onDismiss: (reason) => {
-        if (
-          reason === "escape-key" &&
-          element.closest(".workspace-window")?.contains(document.activeElement)
-        )
+      onDismiss: (r) => {
+        if (r === "escape-key" && el.closest(".workspace-window")?.contains(document.activeElement))
           props.onClose();
       },
     });

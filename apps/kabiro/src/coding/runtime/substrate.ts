@@ -83,9 +83,8 @@ const STAGING_CAPACITY_FAILURE =
   "Staging could not start because native execution capacity was exhausted. Its original resources are retained; stop them before explicitly retrying.";
 const ATTEMPT_SELECT = expression`
   SELECT a.id, a.project_id AS "projectID", a.workspace_id AS "workspaceID", a.change_id AS "changeID",
-    a.verification_id AS "verificationID", a.isolated_owner_id AS "isolatedOwnerID",
-    a.isolated_kind AS "isolatedKind", a.generation::int AS generation, a.revision, a.state,
-    a.ready_at AS "readyAt", a.atespace, a.actor_name AS "actorName",
+    a.verification_id AS "verificationID", a.isolated_owner_id AS "isolatedOwnerID", a.isolated_kind AS "isolatedKind",
+    a.generation::int AS generation, a.revision, a.state, a.ready_at AS "readyAt", a.atespace, a.actor_name AS "actorName",
     a.actor_uid AS "actorUID", a.template_name AS "templateName", a.spec, w.kind AS "workspaceKind"
   FROM kabiro.runtime_attempt a LEFT JOIN kabiro.development_workspace w ON w.id=a.workspace_id`;
 
@@ -140,10 +139,10 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
   const withAttemptLock = async <T>(
     id: string,
     action: (db: DbExecutor, row: AttemptRow) => Promise<T>,
-  ) => {
-    const initial = await loadAttempt(database.db, id);
-    return lockOwner(attemptOwnerID(initial), async (db) => action(db, await loadAttempt(db, id)));
-  };
+  ) =>
+    lockOwner(attemptOwnerID(await loadAttempt(database.db, id)), async (db) =>
+      action(db, await loadAttempt(db, id)),
+    );
   const updateAttempt = async (db: DbExecutor, id: string, query: SQL) => {
     if ((await db.execute<{ id: string }>(query)).length) await notifyRuntimeAttemptById(db, id);
   };
@@ -195,8 +194,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
       await updateAttempt(
         db,
         row.id,
-        expression`UPDATE kabiro.runtime_attempt SET compute_wait_reason = NULL, updated_at = now()
-          WHERE id=${row.id} AND compute_wait_reason = 'compute-capacity' AND state IN ('starting','ready') RETURNING id`,
+        expression`UPDATE kabiro.runtime_attempt SET compute_wait_reason = NULL, updated_at = now() WHERE id=${row.id} AND compute_wait_reason = 'compute-capacity' AND state IN ('starting','ready') RETURNING id`,
       );
     return actor;
   }
@@ -216,9 +214,9 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await updateAttempt(
       db,
       row.id,
-      expression`UPDATE kabiro.runtime_attempt SET state='failed', failure=${failure}, updated_at=now()
-        WHERE id=${row.id} AND state IN ('starting','ready','paused','failed')
-          AND (state <> 'failed' OR failure IS DISTINCT FROM ${failure}) RETURNING id`,
+      expression`
+      UPDATE kabiro.runtime_attempt SET state='failed', failure=${failure}, updated_at=now()
+      WHERE id=${row.id} AND state IN ('starting','ready','paused','failed') AND (state <> 'failed' OR failure IS DISTINCT FROM ${failure}) RETURNING id`,
     );
   }
 
@@ -256,9 +254,9 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await updateAttempt(
       db,
       row.id,
-      expression`UPDATE kabiro.runtime_attempt
-        SET state='paused', failure = CASE WHEN ready_at IS NULL THEN failure ELSE NULL END, updated_at = now()
-        WHERE id=${row.id} AND state <> 'stopped' RETURNING id`,
+      expression`
+      UPDATE kabiro.runtime_attempt SET state='paused', failure = CASE WHEN ready_at IS NULL THEN failure ELSE NULL END, updated_at = now()
+      WHERE id=${row.id} AND state <> 'stopped' RETURNING id`,
     );
   }
 
@@ -268,11 +266,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await shutdownCoding(row.id);
     hub.suspend(row.id);
     hub.revoke(row.id);
-    await editor.deleteActor(refOf(row), {
-      uid: row.actorUID ?? undefined,
-      onObserved: (v) => remember(db, row, v).then(() => {}),
-      throwOnError: true,
-    });
+    await editor.deleteActor(refOf(row), { uid: row.actorUID ?? undefined, throwOnError: true });
     await updateAttempt(
       db,
       row.id,
@@ -291,8 +285,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
         await updateAttempt(
           db,
           row.id,
-          expression`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity', updated_at=now()
-            WHERE id=${row.id} AND state='starting' RETURNING id`,
+          expression`UPDATE kabiro.runtime_attempt SET compute_wait_reason='compute-capacity', updated_at=now() WHERE id=${row.id} AND state='starting' RETURNING id`,
         ).catch(() => {});
         if (row.workspaceID)
           throw new CommandError(
@@ -304,8 +297,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
         await updateAttempt(
           db,
           row.id,
-          expression`UPDATE kabiro.runtime_attempt SET state='failed', failure=${STAGING_CAPACITY_FAILURE}, updated_at=now()
-            WHERE id=${row.id} AND state='starting' AND ready_at IS NULL RETURNING id`,
+          expression`UPDATE kabiro.runtime_attempt SET state='failed', failure=${STAGING_CAPACITY_FAILURE}, updated_at=now() WHERE id=${row.id} AND state='starting' AND ready_at IS NULL RETURNING id`,
         ).catch(() => {});
     }
     try {
@@ -347,9 +339,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     await updateAttempt(
       db,
       row.id,
-      expression`UPDATE kabiro.runtime_attempt
-        SET state='starting', failure=NULL, compute_wait_reason=NULL, updated_at=now()
-        WHERE id=${row.id} AND state <> 'stopped' RETURNING id`,
+      expression`UPDATE kabiro.runtime_attempt SET state='starting', failure=NULL, compute_wait_reason=NULL, updated_at=now() WHERE id=${row.id} AND state <> 'stopped' RETURNING id`,
     );
     allow(row, before.metadata.uid);
     let res: NativeActor | null = null;
@@ -454,10 +444,8 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
     recoverAttempt: (attemptID: string) => withAttemptLock(attemptID, recoverIn),
     async recoverAll(onUncreatedIsolated?: (row: AttemptRow) => Promise<void>) {
       const rows = await database.db.execute<AttemptRow>(expression`
-        ${ATTEMPT_SELECT}
-        WHERE a.state IN ('starting','ready','paused')
-           OR (a.workspace_id IS NOT NULL AND a.state='failed' AND a.ready_at IS NULL AND a.failure IS NOT NULL)
-        ORDER BY a.created_at, a.id`);
+        ${ATTEMPT_SELECT} WHERE a.state IN ('starting','ready','paused')
+          OR (a.workspace_id IS NOT NULL AND a.state='failed' AND a.ready_at IS NULL AND a.failure IS NOT NULL) ORDER BY a.created_at, a.id`);
       await runBounded(rows, 8, async (row) => {
         try {
           if (

@@ -45,6 +45,17 @@ const PANELS = {
   people: definePanel(async () => (await import("../../platform/access/settings")).AccessSettings),
 };
 
+const KEEP_ALIVE = new Set<Category>([
+  "repositories",
+  "models",
+  "skills",
+  "mcp",
+  "monitoring",
+  "limits",
+  "setup",
+]);
+const HOST_PANELS = new Set<Category>(["models", "skills", "mcp", "monitoring"]);
+
 export function SettingsWorkspace(props: {
   active?: boolean;
   userID: string;
@@ -71,12 +82,12 @@ export function SettingsWorkspace(props: {
   const canManage = () => props.projectManager || props.systemManager;
   const canSeeModels = () =>
     props.systemManager || (Boolean(props.project) && (props.developer || props.projectManager));
-  const initialSelection = untrack<{ scope: Scope; category: Category }>(() =>
-    props.initialSelection
-      ? props.initialSelection
-      : canSeeModels()
+  const initialSelection = untrack<{ scope: Scope; category: Category }>(
+    () =>
+      props.initialSelection ??
+      (canSeeModels()
         ? { scope: props.systemManager ? "system" : "project", category: "models" }
-        : { scope: "personal", category: "security" },
+        : { scope: "personal", category: "security" }),
   );
   const incomingSelection = createMemo(() => props.initialSelection, {
     equals: (a, b) => a?.scope === b?.scope && a?.category === b?.category,
@@ -93,181 +104,33 @@ export function SettingsWorkspace(props: {
   const tabActive = (id: Category) => props.active !== false && category() === id;
   const navSelection = () => latest(selection);
   const hasProjectDev = () => Boolean((props.developer || canManage()) && props.project);
-  const always = () => true;
 
-  type RegEntry = {
-    readonly id: Category;
-    readonly hostClass?: string;
-    readonly supportsActive?: boolean;
-    readonly label: (scope: Scope) => string;
-    readonly available: () => boolean;
-    readonly render: () => JSX.Element;
+  const label = (value: Category, scope: Scope = selection().scope) => {
+    if (value === "security")
+      return t(
+        scope === "system" ? "settingsCore.navCompanySignIn" : "settingsCore.navProfileSecurity",
+      );
+    if (value === "people")
+      return t(scope === "system" ? "settingsCore.navAccounts" : "settingsCore.navMembers");
+    if (value === "limits")
+      return t(canManage() ? "settingsCore.navUsageLimits" : "settingsCore.navMyUsage");
+    return t(
+      (
+        {
+          repositories: "common.repositoryMirrors",
+          models: "settingsCore.navModels",
+          skills: "common.skills",
+          mcp: "common.mcpConnections",
+          monitoring: "common.inputsAndPublishing",
+          usage: "settingsCore.navSelfLearning",
+          environment: "settingsCore.navEnvironments",
+          setup: "settingsCore.navSetup",
+        } as const
+      )[value],
+    );
   };
-  const reg = (
-    id: Category,
-    label: (scope: Scope) => string,
-    available: () => boolean,
-    render: () => JSX.Element,
-    supportsActive = false,
-    host = false,
-  ): RegEntry => ({
-    id,
-    label,
-    available,
-    render,
-    ...(supportsActive ? { supportsActive: true } : {}),
-    ...(host ? { hostClass: "settings-configuration-host" } : {}),
-  });
 
-  const registry: readonly RegEntry[] = [
-    reg(
-      "repositories",
-      () => t("common.repositoryMirrors"),
-      () => props.systemManager,
-      () => (
-        <PANELS.repositories active={tabActive("repositories")} projectID={props.project?.id} />
-      ),
-      true,
-    ),
-    reg(
-      "models",
-      () => t("settingsCore.navModels"),
-      canSeeModels,
-      () => (
-        <PANELS.models
-          active={tabActive("models")}
-          project={props.project}
-          systemManager={props.systemManager}
-          projectManager={canManage()}
-          developer={props.developer}
-          onModelsChanged={props.onModelsChanged}
-        />
-      ),
-      true,
-      true,
-    ),
-    reg(
-      "skills",
-      () => t("common.skills"),
-      always,
-      () => (
-        <PANELS.skills
-          navigation={navigationTitle()}
-          projectId={props.project?.id}
-          projectName={props.project?.name}
-          canManageHint={canManage()}
-          active={tabActive("skills")}
-        />
-      ),
-      true,
-      true,
-    ),
-    reg(
-      "mcp",
-      () => t("common.mcpConnections"),
-      always,
-      () => (
-        <PANELS.mcp
-          navigation={navigationTitle()}
-          active={tabActive("mcp")}
-          projectId={props.project?.id}
-          projectName={props.project?.name}
-          canManageHint={canManage()}
-        />
-      ),
-      true,
-      true,
-    ),
-    reg(
-      "monitoring",
-      () => t("common.inputsAndPublishing"),
-      always,
-      () => (
-        <PANELS.monitoring
-          navigation={navigationTitle()}
-          active={tabActive("monitoring")}
-          project={props.project}
-          onOpenTicket={props.onOpenTicket}
-        />
-      ),
-      true,
-      true,
-    ),
-    reg(
-      "security",
-      (s) =>
-        t(s === "system" ? "settingsCore.navCompanySignIn" : "settingsCore.navProfileSecurity"),
-      always,
-      () => (
-        <PANELS.security
-          company={selection().scope === "system"}
-          profile={props.userProfile}
-          onProfileSaved={props.onProfileSaved}
-        />
-      ),
-    ),
-    reg(
-      "usage",
-      () => t("settingsCore.navSelfLearning"),
-      canSeeModels,
-      () => (
-        <PANELS.usage
-          project={props.project}
-          systemManager={props.systemManager}
-          onOpenTicket={props.onOpenTicket}
-        />
-      ),
-    ),
-    reg(
-      "limits",
-      () => t(canManage() ? "settingsCore.navUsageLimits" : "settingsCore.navMyUsage"),
-      () => Boolean(props.project || props.systemManager),
-      () => (
-        <PANELS.limits
-          active={tabActive("limits")}
-          project={props.project}
-          systemManager={props.systemManager}
-        />
-      ),
-      true,
-    ),
-    reg(
-      "environment",
-      () => t("settingsCore.navEnvironments"),
-      hasProjectDev,
-      () => (
-        <PANELS.environment projectID={props.project?.id ?? ""} navigation={navigationTitle()} />
-      ),
-    ),
-    reg(
-      "setup",
-      () => t("settingsCore.navSetup"),
-      hasProjectDev,
-      () => (
-        <PANELS.setup
-          active={tabActive("setup")}
-          projectID={props.project?.id ?? ""}
-          canManage={canManage()}
-        />
-      ),
-      true,
-    ),
-    reg(
-      "people",
-      (s) => t(s === "system" ? "settingsCore.navAccounts" : "settingsCore.navMembers"),
-      canManage,
-      () => (
-        <PANELS.people
-          userID={props.userID}
-          project={selection().scope === "project" ? props.project : undefined}
-          systemManager={props.systemManager}
-        />
-      ),
-    ),
-  ];
-  const byId = Object.fromEntries(registry.map((e) => [e.id, e])) as Record<Category, RegEntry>;
-  const label = (value: Category, scope: Scope = selection().scope) => byId[value].label(scope);
-  const navigationTitle = () => (
+  const navTitle = () => (
     <h2
       class="settings-navigation-title m-0 hidden text-xl font-semibold tracking-[var(--tracking-tight)] text-ink @max-[760px]/workspace:block"
       aria-label={label(navSelection().category, navSelection().scope)}
@@ -279,6 +142,128 @@ export function SettingsWorkspace(props: {
       />
     </h2>
   );
+
+  const panelSpecs: readonly [Category, () => boolean, () => JSX.Element][] = [
+    [
+      "repositories",
+      () => props.systemManager,
+      () => (
+        <PANELS.repositories active={tabActive("repositories")} projectID={props.project?.id} />
+      ),
+    ],
+    [
+      "models",
+      canSeeModels,
+      () => (
+        <PANELS.models
+          active={tabActive("models")}
+          project={props.project}
+          systemManager={props.systemManager}
+          projectManager={canManage()}
+          developer={props.developer}
+          onModelsChanged={props.onModelsChanged}
+        />
+      ),
+    ],
+    [
+      "skills",
+      () => true,
+      () => (
+        <PANELS.skills
+          navigation={navTitle()}
+          projectId={props.project?.id}
+          projectName={props.project?.name}
+          canManageHint={canManage()}
+          active={tabActive("skills")}
+        />
+      ),
+    ],
+    [
+      "mcp",
+      () => true,
+      () => (
+        <PANELS.mcp
+          navigation={navTitle()}
+          active={tabActive("mcp")}
+          projectId={props.project?.id}
+          projectName={props.project?.name}
+          canManageHint={canManage()}
+        />
+      ),
+    ],
+    [
+      "monitoring",
+      () => true,
+      () => (
+        <PANELS.monitoring
+          navigation={navTitle()}
+          active={tabActive("monitoring")}
+          project={props.project}
+          onOpenTicket={props.onOpenTicket}
+        />
+      ),
+    ],
+    [
+      "security",
+      () => true,
+      () => (
+        <PANELS.security
+          company={selection().scope === "system"}
+          profile={props.userProfile}
+          onProfileSaved={props.onProfileSaved}
+        />
+      ),
+    ],
+    [
+      "usage",
+      canSeeModels,
+      () => (
+        <PANELS.usage
+          project={props.project}
+          systemManager={props.systemManager}
+          onOpenTicket={props.onOpenTicket}
+        />
+      ),
+    ],
+    [
+      "limits",
+      () => Boolean(props.project || props.systemManager),
+      () => (
+        <PANELS.limits
+          active={tabActive("limits")}
+          project={props.project}
+          systemManager={props.systemManager}
+        />
+      ),
+    ],
+    [
+      "environment",
+      hasProjectDev,
+      () => <PANELS.environment projectID={props.project?.id ?? ""} navigation={navTitle()} />,
+    ],
+    [
+      "setup",
+      hasProjectDev,
+      () => (
+        <PANELS.setup
+          active={tabActive("setup")}
+          projectID={props.project?.id ?? ""}
+          canManage={canManage()}
+        />
+      ),
+    ],
+    [
+      "people",
+      canManage,
+      () => (
+        <PANELS.people
+          userID={props.userID}
+          project={selection().scope === "project" ? props.project : undefined}
+          systemManager={props.systemManager}
+        />
+      ),
+    ],
+  ];
 
   const groups = () => [
     ...(props.project
@@ -335,11 +320,6 @@ export function SettingsWorkspace(props: {
           ? t("settingsCore.scopePersonalAccount")
           : (props.project?.name ?? "");
   };
-  const panelLoading = () => (
-    <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 @max-[760px]/workspace:px-4">
-      <SettingsCardSkeleton rows={3} hasFooter label={t("settingsCore.openingSettings")} />
-    </div>
-  );
 
   return (
     <section
@@ -350,7 +330,7 @@ export function SettingsWorkspace(props: {
       <div class="settings-layout [--settings-canvas-max:52rem] [--settings-gallery-max:76rem] [--settings-canvas-inline:calc(var(--space-6)+var(--space-1))] grid h-full min-h-0 grid-cols-[var(--history-panel-width)_minmax(0,1fr)] overflow-hidden @max-[760px]/workspace:[--settings-canvas-inline:var(--space-4)] @max-[760px]/workspace:grid-cols-[minmax(0,1fr)]">
         <nav
           ref={sidebar}
-          class="settings-sidebar min-h-0 overflow-y-auto border-r border-line-subtle bg-subpane px-3 py-4 @max-[760px]/workspace:absolute @max-[760px]/workspace:top-[var(--navigation-menu-top,var(--space-12))] @max-[760px]/workspace:left-[var(--navigation-menu-left,var(--space-3))] @max-[760px]/workspace:z-[var(--layer-menu)] @max-[760px]/workspace:hidden @max-[760px]/workspace:max-h-[var(--navigation-menu-height,calc(100%-var(--space-12)))] @max-[760px]/workspace:w-[min(20rem,calc(100%-var(--space-4)))] @max-[760px]/workspace:min-w-0 @max-[760px]/workspace:overflow-auto @max-[760px]/workspace:overscroll-contain @max-[760px]/workspace:rounded-[var(--popover-radius)] @max-[760px]/workspace:border @max-[760px]/workspace:border-glass-border @max-[760px]/workspace:bg-popover @max-[760px]/workspace:[background-image:var(--glass-sheen)] @max-[760px]/workspace:p-3 @max-[760px]/workspace:shadow-float @max-[760px]/workspace:[backdrop-filter:var(--backdrop-popover)] @max-[760px]/workspace:[scrollbar-color:var(--line-strong)_transparent] @max-[760px]/workspace:data-[navigation-open=true]:block"
+          class="settings-sidebar min-h-0 overflow-y-auto border-r border-line-subtle bg-subpane px-3 py-4 @max-[760px]/workspace:absolute @max-[760px]/workspace:top-[var(--navigation-menu-top,var(--space-12))] @max-[760px]/workspace:left-[var(--navigation-menu-left,var(--space-3))] @max-[760px]/workspace:z-[var(--layer-menu)] @max-[760px]/workspace:hidden @max-[760px]/workspace:max-h-[var(--navigation-menu-height,calc(100%-var(--space-12)))] @max-[760px]/workspace:w-[min(20rem,calc(100%-var(--space-4)))] @max-[760px]/workspace:min-w-0 @max-[760px]/workspace:overflow-auto @max-[760px]/workspace:overscroll-contain @max-[760px]/workspace:rounded-[var(--popover-radius)] @max-[760px]/workspace:border @max-[760px]/workspace:border-glass-border @max-[760px]/workspace:bg-popover @max-[760px]/workspace:[background-image:var(--glass-sheen)] @max-[760px]/workspace:p-3 @max-[760px]/workspace:shadow-float @max-[760px]/workspace:[backdrop-filter:var(--backdrop-popover)] @max-[760px]/workspace:data-[navigation-open=true]:block"
           id={navigation.id}
           data-navigation-open={navigation.open() ? "true" : "false"}
           aria-label={t("settingsCore.settingsNavigationAria")}
@@ -413,7 +393,7 @@ export function SettingsWorkspace(props: {
               <h2 class="settings-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink @max-[760px]/workspace:hidden">
                 {label(category())}
               </h2>
-              {navigationTitle()}
+              {navTitle()}
               <Show when={scopeCaption()}>
                 {(caption) => (
                   <small class="basis-full text-xs font-medium text-ink-faint @max-[760px]/workspace:hidden">
@@ -423,16 +403,27 @@ export function SettingsWorkspace(props: {
               </Show>
             </header>
           </Show>
-          <For each={registry} keyed={(e) => e.id}>
-            {(entry) => (
+          <For each={panelSpecs} keyed={([id]) => id}>
+            {(spec) => (
               <Show
                 when={
-                  entry().available() &&
-                  (entry().supportsActive ? visited().has(entry().id) : tabActive(entry().id))
+                  spec()[1]() &&
+                  (KEEP_ALIVE.has(spec()[0]) ? visited().has(spec()[0]) : tabActive(spec()[0]))
                 }
               >
-                <div class={entry().hostClass} hidden={category() !== entry().id}>
-                  <PaneBoundary loading={panelLoading()}>{entry().render()}</PaneBoundary>
+                <div
+                  class={HOST_PANELS.has(spec()[0]) ? "settings-configuration-host" : undefined}
+                  hidden={category() !== spec()[0]}
+                >
+                  <PaneBoundary
+                    loading={
+                      <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 @max-[760px]/workspace:px-4">
+                        <SettingsCardSkeleton rows={3} label={t("settingsCore.openingSettings")} />
+                      </div>
+                    }
+                  >
+                    {spec()[2]()}
+                  </PaneBoundary>
                 </div>
               </Show>
             )}

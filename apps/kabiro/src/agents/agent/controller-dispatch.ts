@@ -71,58 +71,8 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     isMonitoring,
   } = deps;
   const starters = new Set<string>();
-  const installedSkillDigests = new Map<string, string>();
-  const capacityRetries = new Map<
-    string,
-    { timer?: ReturnType<typeof setTimeout> | undefined; attempts: number }
-  >();
-  const unsubscribeHub =
-    typeof hub.onConnectivityChange === "function"
-      ? hub.onConnectivityChange((attemptID, event) => {
-          if (event === "disconnected" || event === "connected")
-            installedSkillDigests.delete(attemptID);
-        })
-      : undefined;
 
-  const clearCapacityRetry = (turnID: string) => {
-    const entry = capacityRetries.get(turnID);
-    if (entry?.timer !== undefined) clearTimeout(entry.timer);
-    capacityRetries.delete(turnID);
-  };
-  const releaseForComputeWait = (turnID: string, reason: string) => {
-    if (reason !== "compute-capacity") clearCapacityRetry(turnID);
-    else {
-      const existing = capacityRetries.get(turnID);
-      if (!activity.isClosed() && existing?.timer === undefined) {
-        const attempts = (existing?.attempts ?? 0) + 1;
-        const timer = setTimeout(
-          () => {
-            const current = capacityRetries.get(turnID);
-            if (current) current.timer = undefined;
-            if (!activity.isClosed()) activity.run(execute(turnID));
-          },
-          Math.min(5_000 * attempts, 15_000),
-        );
-        timer.unref?.();
-        capacityRetries.set(turnID, { timer, attempts });
-      }
-    }
-    return null;
-  };
-
-  activity.signal.addEventListener(
-    "abort",
-    () => {
-      unsubscribeHub?.();
-      installedSkillDigests.clear();
-      for (const { timer } of capacityRetries.values())
-        if (timer !== undefined) clearTimeout(timer);
-      capacityRetries.clear();
-    },
-    { once: true },
-  );
-
-  const readAttemptComputeWait = async (attemptID: string) =>
+  const readComputeWait = async (attemptID: string) =>
     (
       await database.db
         .select({ state: runtimeAttempt.state, reason: runtimeAttempt.computeWaitReason })
@@ -131,24 +81,12 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     )[0] ?? null;
 
   async function installNativeSkills(attemptID: string, intent: AgentIntent) {
-    const manifest = intent.skillManifest;
-    if (
-      !manifest.files.length ||
-      (installedSkillDigests.get(attemptID) === manifest.digest &&
-        (typeof hub.ready !== "function" || hub.ready(attemptID)))
-    )
-      return;
-    try {
-      await hub.parentOperation(attemptID, {
-        operationId: `${attemptID}-skills-${manifest.digest}`,
-        action: "skills-install",
-        data: JSON.stringify(manifest),
-      });
-      installedSkillDigests.set(attemptID, manifest.digest);
-    } catch (cause) {
-      installedSkillDigests.delete(attemptID);
-      throw cause;
-    }
+    if (!intent.skillManifest.files.length) return;
+    await hub.parentOperation(attemptID, {
+      operationId: `${attemptID}-skills-${intent.skillManifest.digest}`,
+      action: "skills-install",
+      data: JSON.stringify(intent.skillManifest),
+    });
   }
 
   async function prepareReviewApps(
@@ -159,7 +97,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
   ) {
     const apps = current.declaredApps;
     const advertised = hub.appChannels(attemptID);
-    if (apps.length !== advertised.length || apps.some((app) => !advertised.includes(app)))
+    if (apps.length !== advertised.length || apps.some((a) => !advertised.includes(a)))
       throw new CommandError("unavailable", "Review declared Apps are not connected");
     if (!apps.length) return;
     const runAction = runtime.processAction;
@@ -180,18 +118,18 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
 
   async function ensureRuntimeStarted(changeID: string, userID: string, initial: CurrentChange) {
     if (initial.runtimeAttemptID && initial.runtimeState === "ready")
-      return { current: initial, capacityWaiting: false };
+      return { current: initial, waiting: false };
     try {
       await runtime.startPersisted(changeID, userID);
-      return { current: await readCurrentChange(database, changeID), capacityWaiting: false };
+      return { current: await readCurrentChange(database, changeID), waiting: false };
     } catch (cause) {
       if (cause instanceof CommandError && cause.code === "unavailable") {
         const updated = await readCurrentChange(database, changeID);
         const wait = updated.runtimeAttemptID
-          ? await readAttemptComputeWait(updated.runtimeAttemptID)
+          ? await readComputeWait(updated.runtimeAttemptID)
           : null;
         if (wait?.state === "starting" && wait.reason === "compute-capacity")
-          return { current: updated, capacityWaiting: true };
+          return { current: updated, waiting: true };
       }
       throw cause;
     }
@@ -200,17 +138,10 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
   async function prepareRuntimeAttempt(ctx: TurnContext, turnSignal: AbortSignal) {
     turnSignal.throwIfAborted();
     const initial = await readCurrentChange(database, ctx.changeID);
-    if (initial.changeState === "starting" && !initial.runtimeAttemptID) {
-      clearCapacityRetry(ctx.turnID);
-      return null;
-    }
+    if (initial.changeState === "starting" && !initial.runtimeAttemptID) return null;
     if (ctx.intent.attemptID && ctx.intent.attemptID !== initial.runtimeAttemptID)
       throw new Error("The recorded runtime generation changed before Build dispatch");
-    const { current, capacityWaiting } = await ensureRuntimeStarted(
-      ctx.changeID,
-      ctx.userID,
-      initial,
-    );
+    const { current, waiting } = await ensureRuntimeStarted(ctx.changeID, ctx.userID, initial);
     turnSignal.throwIfAborted();
     if (!current.runtimeAttemptID) throw new Error("Ticket Sandbox was not created");
     const attemptID = current.runtimeAttemptID;
@@ -236,14 +167,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       await notifyChangeById(tx, ctx.changeID);
       return true;
     });
-    if (!prepared) {
-      clearCapacityRetry(ctx.turnID);
-      return null;
-    }
-    if (capacityWaiting) return releaseForComputeWait(ctx.turnID, "compute-capacity");
-    const wait = await readAttemptComputeWait(attemptID);
-    if (wait?.reason) return releaseForComputeWait(ctx.turnID, wait.reason);
-    clearCapacityRetry(ctx.turnID);
+    if (!prepared || waiting || (await readComputeWait(attemptID))?.reason) return null;
     return { attemptID, current };
   }
 
@@ -256,7 +180,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
   ) {
     const { owned, intent, changeID, turnID } = ctx;
     if (owned.authority.mode !== "build") return;
-    const { skillRevisionIds, review: reviewAuthority, modelId } = owned.authority;
+    const { skillRevisionIds, review, modelId } = owned.authority;
     const readyChange = await awaitReadyChange(
       database,
       changeID,
@@ -276,16 +200,15 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         signal: turnSignal,
         authorized: async () => !activity.isClosed() && !turnSignal.aborted,
       }),
-      reviewAuthority ? Promise.resolve() : installNativeSkills(attemptID, intent),
+      review ? Promise.resolve() : installNativeSkills(attemptID, intent),
     ]);
     if (!(await turns.beginDispatch(turnID)))
       throw new CommandError("conflict", "Build authority changed before dispatch");
     flags.dispatched = true;
-    if (reviewAuthority)
-      await prepareReviewApps(attemptID, current, reviewAuthority.commitSha, turnSignal);
+    if (review) await prepareReviewApps(attemptID, current, review.commitSha, turnSignal);
     if (intent.bootstrap) {
       const permissions = [
-        ...(reviewAuthority
+        ...(review
           ? candidateReviewPermissions
           : [
               { action: "*", resource: "*", effect: "allow" as const },
@@ -311,7 +234,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       intent,
       browser,
       turnID,
-      isReview: Boolean(reviewAuthority),
+      isReview: Boolean(review),
       afterConfirm: async () => {
         await Promise.all([
           ...(intent.bootstrap
@@ -337,13 +260,13 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
         .returning({ id: changeTable.id });
       if (!row)
         throw new CommandError("conflict", "Build ownership changed before recording dispatch");
-      if (reviewAuthority?.reviewId)
+      if (review?.reviewId)
         await tx
           .update(verification)
           .set({ reviewState: "running" })
           .where(
             and(
-              eq(verification.reviewId, reviewAuthority.reviewId),
+              eq(verification.reviewId, review.reviewId),
               eq(verification.reviewTurnId, turnID),
               eq(verification.reviewState, "pending"),
             ),
@@ -362,8 +285,7 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
     let owned: AgentTurnRecord | null = null;
     try {
       owned = await turns.getPending(turnID);
-      if (owned?.authority.mode !== "build" || !("changeId" in owned.command))
-        return clearCapacityRetry(turnID);
+      if (owned?.authority.mode !== "build" || !("changeId" in owned.command)) return;
       const ctx: TurnContext = {
         owned,
         intent: await admission.intent(turnID),
@@ -375,13 +297,14 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       if (ready)
         await submitPromptForTurn(ctx, ready.attemptID, ready.current, flags, activity.signal);
     } catch (cause) {
-      clearCapacityRetry(turnID);
       await failTurnSession(
         { database, turns, isClosed: activity.isClosed },
         turnID,
         owned,
         cause,
-        { dispatchFlags: flags },
+        {
+          dispatchFlags: flags,
+        },
       );
     } finally {
       await browser?.closeTurn(turnID);

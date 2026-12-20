@@ -9,9 +9,8 @@ import {
   MenuTrigger as PrimitiveMenuTrigger,
 } from "@ui-sdk/solid/menu";
 import type { ComponentProps } from "solid-js";
-import { createSignal, For, omit, Show } from "solid-js";
+import { omit } from "solid-js";
 import { FLOATING_MENU_ITEM_CLASS, FLOATING_SURFACE_CLASS, mergePartClass } from "./client";
-import { Icon, type IconName } from "./icon";
 
 export const Menu = PrimitiveMenu;
 export const MenuTrigger = PrimitiveMenuTrigger;
@@ -62,103 +61,4 @@ export const MenuSeparator = (props: ComponentProps<typeof PrimitiveMenuSeparato
     {...omit(props, "class")}
     class={mergePartClass("mx-1 my-1 h-px border-0 bg-line-subtle", props.class)}
   />
-);
-
-export type ContextMenuItem =
-  | {
-      kind: "action";
-      id: string;
-      label: string;
-      icon?: IconName;
-      shortcut?: string;
-      danger?: boolean;
-      disabled?: boolean;
-      onSelect: () => void;
-    }
-  | { kind: "separator"; id: string };
-
-interface ContextMenuState {
-  x: number;
-  y: number;
-  label: string;
-  items: readonly ContextMenuItem[];
-}
-
-export function createContextMenu() {
-  const [state, setState] = createSignal<ContextMenuState | null>(null);
-  return {
-    state,
-    open(event: MouseEvent, label: string, items: readonly ContextMenuItem[]) {
-      if (!items.length) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setState({ x: event.clientX, y: event.clientY, label, items });
-    },
-    close: () => setState(null),
-  };
-}
-
-export const ContextMenuPopover = (props: {
-  state: () => ContextMenuState | null;
-  onClose: () => void;
-}) => (
-  <Show when={props.state()} keyed>
-    {(current) => (
-      <Menu open onOpenChange={(next) => !next && props.onClose()}>
-        <MenuContent
-          class="kabiro-context-menu min-w-[196px] max-w-[min(260px,calc(100vw-16px))] border-glass-border-strong"
-          anchor={{ x: current.x, y: current.y }}
-          side="bottom"
-          align="start"
-          sideOffset={0}
-          aria-label={current.label}
-        >
-          <For each={current.items} keyed={(item) => item.id}>
-            {(item) => (
-              <Show
-                when={
-                  item().kind === "action"
-                    ? (item() as Extract<ContextMenuItem, { kind: "action" }>)
-                    : undefined
-                }
-                fallback={<MenuSeparator class="kabiro-context-separator" />}
-              >
-                {(action) => (
-                  <MenuItem
-                    value={action().id}
-                    class="kabiro-context-item px-2 pointer-coarse:min-h-11"
-                    data-danger={action().danger ? "true" : undefined}
-                    destructive={Boolean(action().danger)}
-                    disabled={Boolean(action().disabled)}
-                    onSelect={() => {
-                      props.onClose();
-                      action().onSelect();
-                    }}
-                  >
-                    <Show when={action().icon}>
-                      {(icon) => (
-                        <MenuItemIcon class="kabiro-context-icon inline-grid size-3.5 flex-none place-items-center text-ink-muted group-data-[highlighted]:text-inherit group-focus-visible:text-inherit [&_svg]:size-3.5">
-                          <Icon name={icon()} />
-                        </MenuItemIcon>
-                      )}
-                    </Show>
-                    <span class="kabiro-context-label min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-                      {action().label}
-                    </span>
-                    <Show when={action().shortcut}>
-                      {(shortcut) => (
-                        <kbd class="kabiro-context-shortcut flex-none font-mono text-[11px] font-medium leading-none text-ink-faint">
-                          {shortcut()}
-                        </kbd>
-                      )}
-                    </Show>
-                  </MenuItem>
-                )}
-              </Show>
-            )}
-          </For>
-        </MenuContent>
-      </Menu>
-    )}
-  </Show>
 );

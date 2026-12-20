@@ -1,160 +1,36 @@
 import {
-  type Editor,
   type MarkdownLexerConfiguration,
   type MarkdownToken,
   mergeAttributes,
   Node as TipTapNode,
 } from "@tiptap/core";
 import { CodeBlockLowlight } from "@tiptap/extension-code-block-lowlight";
-import type { Node as PMNode } from "@tiptap/pm/model";
-import { type TranslationKey, t } from "../../app/i18n/client";
-import { iconSvgMarkup } from "../../app/ui/icon-glyphs";
+import { t } from "../../app/i18n/client";
 import {
   CALLOUT_START_RE,
-  type CalloutKind,
   codeBlockHighlighter,
-  codeLanguages,
   normalizeCalloutKind,
   TOGGLE_START_RE,
   tokenizeCalloutBlock,
   tokenizeToggleBlock,
 } from "./markdown";
 
-const CALLOUT_KINDS: readonly CalloutKind[] = ["note", "tip", "warning"];
-const CALLOUT_LABEL_KEYS: Record<CalloutKind, TranslationKey> = {
-  note: "tickets.editorCalloutNote",
-  tip: "tickets.editorCalloutTip",
-  warning: "tickets.editorCalloutWarning",
-};
-
-const mkEl = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className: string,
-  attrs?: Record<string, string>,
-) => {
-  const el = document.createElement(tag);
-  el.className = className;
-  if (attrs) for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-  return el;
-};
-const mkOpt = (value: string, textContent: string) =>
-  Object.assign(document.createElement("option"), { value, textContent });
-
-const createBlockTokenizer = (
+const createTokenizer = (
   name: string,
   startRe: RegExp,
-  tokenizeBlock: (
-    src: string,
-    lexer: MarkdownLexerConfiguration,
-    type: string,
-  ) => MarkdownToken | undefined,
+  fn: (src: string, lexer: MarkdownLexerConfiguration, type: string) => MarkdownToken | undefined,
 ) => ({
   name,
   level: "block" as const,
   start: (src: string) => src.search(startRe),
   tokenize: (src: string, _tokens: MarkdownToken[], lexer: MarkdownLexerConfiguration) =>
-    tokenizeBlock(src, lexer, name),
+    fn(src, lexer, name),
 });
 
-function setNodeAttrs(
-  editor: Editor,
-  getPos: unknown,
-  node: PMNode,
-  patch: Record<string, unknown>,
-) {
-  const pos = typeof getPos === "function" ? (getPos as () => number | undefined)() : undefined;
-  if (typeof pos !== "number") return false;
-  editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...patch }));
-  return true;
-}
-
-function makeWrapperView(
-  initial: PMNode,
-  dom: HTMLElement,
-  contentDOM: HTMLElement,
-  stopTarget: HTMLElement,
-  sync: (node: PMNode) => void,
-) {
-  let current = initial;
-  sync(current);
-  return {
-    dom,
-    contentDOM,
-    update(next: PMNode) {
-      if (next.type !== current.type) return false;
-      current = next;
-      sync(current);
-      return true;
-    },
-    stopEvent: (event: Event) =>
-      event.target instanceof globalThis.Node && stopTarget.contains(event.target),
-  };
-}
-
-export const CodeBlockNode = CodeBlockLowlight.extend({
-  addNodeView() {
-    return ({ node, editor, getPos }) => {
-      let current = node;
-      let resetTimer: ReturnType<typeof setTimeout> | undefined;
-      const dom = mkEl(
-        "div",
-        "document-code-block relative my-2 overflow-hidden rounded-sm border border-line-subtle bg-code",
-      );
-      const header = mkEl(
-        "div",
-        "document-code-header flex h-7 items-center justify-between gap-2 border-b border-line-subtle bg-subpane px-2 text-xs text-ink-muted",
-        { contenteditable: "false" },
-      );
-      const select = mkEl(
-        "select",
-        "h-6 cursor-pointer rounded-xs border-0 bg-transparent px-1 text-xs text-ink-muted focus-visible:outline-2 focus-visible:outline-focus",
-        { "aria-label": t("tickets.editorCodeLanguageAria") },
-      );
-      for (const lang of codeLanguages)
-        select.append(mkOpt(lang, lang === "plaintext" ? t("tickets.editorPlainText") : lang));
-      select.addEventListener("change", () => {
-        if (editor.isEditable) setNodeAttrs(editor, getPos, current, { language: select.value });
-      });
-      const copyBtn = mkEl(
-        "button",
-        "cursor-pointer rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-xs text-ink-muted hover:bg-accent hover:text-ink",
-        { type: "button", "aria-label": t("tickets.editorCopyCode") },
-      );
-      copyBtn.textContent = t("common.copy");
-      copyBtn.addEventListener("click", (e) => {
-        e.preventDefault();
-        void navigator.clipboard?.writeText(current.textContent).then(
-          () => {
-            copyBtn.textContent = t("common.copied");
-            clearTimeout(resetTimer);
-            resetTimer = setTimeout(() => {
-              copyBtn.textContent = t("common.copy");
-            }, 1500);
-          },
-          () => {
-            copyBtn.textContent = t("tickets.editorCopyCodeError");
-          },
-        );
-      });
-      header.append(select, copyBtn);
-      const pre = document.createElement("pre");
-      const contentDOM = document.createElement("code");
-      pre.append(contentDOM);
-      dom.append(header, pre);
-      return {
-        ...makeWrapperView(node, dom, contentDOM, header, (n) => {
-          current = n;
-          const lang = String(n.attrs["language"] ?? "plaintext") || "plaintext";
-          if (![...select.options].some((o) => o.value === lang)) select.append(mkOpt(lang, lang));
-          select.value = lang;
-          select.disabled = !editor.isEditable;
-          contentDOM.className = `language-${lang}`;
-        }),
-        destroy: () => clearTimeout(resetTimer),
-      };
-    };
-  },
-}).configure({ lowlight: codeBlockHighlighter, defaultLanguage: "plaintext" });
+export const CodeBlockNode = CodeBlockLowlight.configure({
+  lowlight: codeBlockHighlighter,
+  defaultLanguage: "plaintext",
+});
 
 export const CalloutNode = TipTapNode.create({
   name: "callout",
@@ -177,36 +53,7 @@ export const CalloutNode = TipTapNode.create({
     }),
     0,
   ],
-  addNodeView() {
-    return ({ node, editor, getPos }) => {
-      let current = node;
-      let kind = normalizeCalloutKind(node.attrs["kind"]);
-      const dom = mkEl("div", "document-callout");
-      const badge = Object.assign(mkEl("button", "document-callout-badge"), {
-        type: "button",
-        contentEditable: "false",
-        title: "Click to change callout tone",
-      });
-      badge.addEventListener("click", (e) => {
-        e.preventDefault();
-        if (!editor.isEditable) return;
-        const nextKind =
-          CALLOUT_KINDS[(CALLOUT_KINDS.indexOf(kind) + 1) % CALLOUT_KINDS.length] ?? "note";
-        setNodeAttrs(editor, getPos, current, { kind: nextKind });
-      });
-      const contentDOM = mkEl("div", "document-callout-body");
-      dom.append(badge, contentDOM);
-      return makeWrapperView(node, dom, contentDOM, badge, (n) => {
-        current = n;
-        kind = normalizeCalloutKind(n.attrs["kind"]);
-        const label = t(CALLOUT_LABEL_KEYS[kind]);
-        dom.setAttribute("data-callout", kind);
-        badge.textContent = label;
-        badge.setAttribute("aria-label", `${label} — Click to change callout tone`);
-      });
-    };
-  },
-  markdownTokenizer: createBlockTokenizer("callout", CALLOUT_START_RE, tokenizeCalloutBlock),
+  markdownTokenizer: createTokenizer("callout", CALLOUT_START_RE, tokenizeCalloutBlock),
   parseMarkdown: (token, h) =>
     h.createNode(
       "callout",
@@ -275,36 +122,7 @@ export const ToggleNode = TipTapNode.create({
     }),
     0,
   ],
-  addNodeView() {
-    return ({ node, editor, getPos }) => {
-      let current = node;
-      let isOpen = Boolean(node.attrs["open"]);
-      const dom = mkEl("div", "document-toggle");
-      const trigger = Object.assign(
-        mkEl("button", "document-toggle-trigger", {
-          "aria-label": t("tickets.editorToggleExpandAria"),
-        }),
-        { type: "button", contentEditable: "false", innerHTML: iconSvgMarkup("toggle") },
-      );
-      const syncOpen = (open: boolean) => {
-        isOpen = open;
-        dom.setAttribute("data-open", String(open));
-        trigger.setAttribute("aria-expanded", String(open));
-      };
-      trigger.addEventListener("click", (e) => {
-        e.preventDefault();
-        if (!editor.isEditable || !setNodeAttrs(editor, getPos, current, { open: !isOpen }))
-          syncOpen(!isOpen);
-      });
-      const contentDOM = mkEl("div", "document-toggle-inner");
-      dom.append(trigger, contentDOM);
-      return makeWrapperView(node, dom, contentDOM, trigger, (n) => {
-        current = n;
-        syncOpen(Boolean(n.attrs["open"]));
-      });
-    };
-  },
-  markdownTokenizer: createBlockTokenizer("toggle", TOGGLE_START_RE, tokenizeToggleBlock),
+  markdownTokenizer: createTokenizer("toggle", TOGGLE_START_RE, tokenizeToggleBlock),
   parseMarkdown(token, h) {
     const summaryTokens = (token["summaryTokens"] as MarkdownToken[] | undefined) ?? [];
     const summary = h.createNode(

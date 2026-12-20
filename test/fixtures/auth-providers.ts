@@ -4,23 +4,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callKabiroFunction, serverCall } from "./server-functions";
 
-/** Mints a user-scoped Personal Access Token via Kabiro's authenticated server function. */
 export async function ownedMCPAuthorization(base: string, cookie: string, work = true) {
   const created = await serverCall(
     callKabiroFunction(
       base,
       "createAccessToken",
-      {
-        name: "Owned MCP proof",
-        scopes: work ? ["kabiro:read", "kabiro:work"] : ["kabiro:read"],
-      },
+      { name: "Owned MCP proof", scopes: work ? ["kabiro:read", "kabiro:work"] : ["kabiro:read"] },
       { cookie },
     ),
   );
-  return {
-    tokenID: created.id,
-    accessToken: created.token,
-  };
+  return { tokenID: created.id, accessToken: created.token };
 }
 
 type Identity = {
@@ -32,11 +25,11 @@ type Identity = {
   badState?: boolean | undefined;
 };
 
-type OidcOptions = { tls?: boolean; clientID?: string; clientSecret?: string; kid?: string };
 const b64url = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 
-// An owned RS256 OIDC IdP (TLS by default, optional HTTP) with one-use codes and PKCE.
-export async function oidcProviderFixture(options: OidcOptions = {}) {
+export async function oidcProviderFixture(
+  options: { tls?: boolean; clientID?: string; clientSecret?: string; kid?: string } = {},
+) {
   const {
     tls = true,
     clientID = "owned-kabiro",
@@ -50,19 +43,23 @@ export async function oidcProviderFixture(options: OidcOptions = {}) {
   if (tls) {
     directory = await mkdtemp(join(tmpdir(), "kabiro-owned-oidc-"));
     const [cert, key] = [join(directory, "cert.pem"), join(directory, "key.pem")];
-    const cmd = [
-      "mise",
-      "exec",
-      "--",
-      "mkcert",
-      "-cert-file",
-      cert,
-      "-key-file",
-      key,
-      "localhost",
-      "127.0.0.1",
-    ];
-    if ((await Bun.spawn(cmd, { stdout: "ignore", stderr: "ignore" }).exited) !== 0) {
+    if (
+      (await Bun.spawn(
+        [
+          "mise",
+          "exec",
+          "--",
+          "mkcert",
+          "-cert-file",
+          cert,
+          "-key-file",
+          key,
+          "localhost",
+          "127.0.0.1",
+        ],
+        { stdout: "ignore", stderr: "ignore" },
+      ).exited) !== 0
+    ) {
       await rm(directory, { recursive: true });
       throw new Error("Owned OIDC TLS certificate unavailable");
     }
@@ -74,7 +71,7 @@ export async function oidcProviderFixture(options: OidcOptions = {}) {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    ...(tlsConfig ? { tls: tlsConfig } : {}),
+    ...(tlsConfig && { tls: tlsConfig }),
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === "/.well-known/openid-configuration")
@@ -103,18 +100,20 @@ export async function oidcProviderFixture(options: OidcOptions = {}) {
         return Response.json({ error: "invalid_grant" }, { status: 400 });
       exchanges++;
       const now = Math.floor(Date.now() / 1000);
-      const header = b64url({ alg: "RS256", kid });
-      const payload = b64url({
-        iss: url.origin,
-        aud: clientID,
-        sub: code.subject,
-        email: code.email,
-        name: "Owned company member",
-        nonce: code.nonce,
-        auth_time: now - (code.oldAuthentication ? 600 : 0),
-        iat: now,
-        exp: now + 300,
-      });
+      const [header, payload] = [
+        b64url({ alg: "RS256", kid }),
+        b64url({
+          iss: url.origin,
+          aud: clientID,
+          sub: code.subject,
+          email: code.email,
+          name: "Owned company member",
+          nonce: code.nonce,
+          auth_time: now - (code.oldAuthentication ? 600 : 0),
+          iat: now,
+          exp: now + 300,
+        }),
+      ];
       const signingKey = code.wrongSignature
         ? generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
         : keys.privateKey;

@@ -66,12 +66,10 @@ export const parseLibraryCoverKey = (raw: string | null | undefined): LibraryCov
 
 export const skillRoleInput = z.enum(["planning", "build"]);
 export type SkillRole = z.infer<typeof skillRoleInput>;
-
 export const skillRevisionIDsInput = z
   .array(z.uuid())
   .max(16)
   .refine((ids) => hasUnique(ids), "Duplicate Skill revision");
-
 const referencePath = z
   .string()
   .max(200)
@@ -121,38 +119,31 @@ export const skillContentInput = z
       .optional(),
     review: z.strictObject({ trigger: trimmed(1_000), adaptations: trimmed(2_000) }).optional(),
   })
-  .superRefine((value, ctx) => {
+  .superRefine((v, ctx) => {
     const issue = (message: string, path?: string[]) =>
       ctx.addIssue({ code: "custom", message, ...(path ? { path } : {}) });
-    if (utf8Bytes(JSON.stringify(value)) > 2_000_000) issue("Skill package exceeds 2000000 bytes");
-    const { files: _f, sourceSkill: _s, ...instructions } = value;
+    if (utf8Bytes(JSON.stringify(v)) > 2_000_000) issue("Skill package exceeds 2000000 bytes");
+    const { files: _f, sourceSkill: _s, ...instructions } = v;
     if (utf8Bytes(JSON.stringify(instructions)) > 100_000)
       issue("Skill instruction text exceeds 100000 bytes");
     if (
-      value.files?.some(
+      v.files?.some(
         (f) =>
           f.encoding === "base64" &&
           !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(f.body),
       )
     )
       issue("Binary resources need valid base64");
-    const paths = [
-      ...value.references.map((f) => f.path),
-      ...(value.files ?? []).map((f) => f.path),
-    ];
-    if (!hasUnique(paths)) issue("Duplicate package path");
+    if (!hasUnique([...v.references.map((f) => f.path), ...(v.files ?? []).map((f) => f.path)]))
+      issue("Duplicate package path");
     if (
-      value.roles.includes("planning") &&
-      value.files?.some((f) => f.executable || f.path.startsWith("scripts/"))
+      v.roles.includes("planning") &&
+      v.files?.some((f) => f.executable || f.path.startsWith("scripts/"))
     )
       issue("Skills requiring scripts are Build-only");
-    if (!hasUnique(value.roles)) issue("Duplicate role", ["roles"]);
-    if (!hasUnique(value.references, (r) => r.path))
-      issue("Duplicate reference path", ["references"]);
-    if (
-      value.instructions.length + value.references.reduce((s, r) => s + r.body.length, 0) >
-      48_000
-    )
+    if (!hasUnique(v.roles)) issue("Duplicate role", ["roles"]);
+    if (!hasUnique(v.references, (r) => r.path)) issue("Duplicate reference path", ["references"]);
+    if (v.instructions.length + v.references.reduce((s, r) => s + r.body.length, 0) > 48_000)
       issue("Skill instructions and references exceed 48000 characters");
   });
 export type SkillContent = z.infer<typeof skillContentInput>;
@@ -164,10 +155,8 @@ export const skillRevisionInput = z.object({
   digest: sha256Hex,
 });
 export type SkillRevision = z.infer<typeof skillRevisionInput>;
-
 export const skillScopeInput = z.enum(["system", "project", "personal"]);
 export type SkillScope = z.infer<typeof skillScopeInput>;
-
 export const NIL_UUID = "00000000-0000-0000-0000-000000000000";
 export type LibraryCapabilities = { canManageSystem: boolean; canManageProject: boolean };
 
@@ -181,7 +170,6 @@ export const canManageLibraryScope = (
     : scope === "project"
       ? Boolean(projectId) && access.canManageProject
       : true;
-
 export const canEditLibraryEntry = (
   entry: { scope: string; ownerId: string | null },
   userId: string,
@@ -223,7 +211,6 @@ type LibraryEntryBase = {
   editable: boolean;
   coverKey?: LibraryCoverKey | null;
 };
-
 export type LibraryChoice = {
   libraryId: string;
   scope: SkillScope;
@@ -296,8 +283,9 @@ function publicMCPHost(value: string) {
   if (url.port) return false;
   const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (!host) return false;
-  if (/^[\d.]+$/.test(host) || host.includes(":")) return publicMCPAddress(host);
-  return host.includes(".") && !/\.(localhost|local|localdomain|internal|home\.arpa)$/i.test(host);
+  return /^[\d.]+$/.test(host) || host.includes(":")
+    ? publicMCPAddress(host)
+    : host.includes(".") && !/\.(localhost|local|localdomain|internal|home\.arpa)$/i.test(host);
 }
 
 export const mcpEndpoint = z
@@ -342,7 +330,6 @@ const mcpRevision = z.object({
   content: mcpDefinition,
   digest: z.string(),
 });
-
 export const mcpSaveContent = mcpDefinition.refine((d) => publicMCPHost(d.endpoint), {
   path: ["endpoint"],
   message: "Use a public HTTPS endpoint on port 443, not a local or private network address",

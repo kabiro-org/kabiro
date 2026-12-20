@@ -1,9 +1,8 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 import {
   type LibraryCoverKey,
   libraryCoverCatalog,
-  libraryCoverURL,
   type SkillRole,
   type SkillScope,
 } from "#domain/skills-and-mcp";
@@ -91,16 +90,11 @@ export const libraryScopeOptions = (opts: {
     : []),
 ];
 
-const LibraryCoverImg = (props: {
-  variant: "skill" | "mcp";
-  src: string;
-  lazy?: boolean;
-  detail?: boolean;
-}) => (
+const LibraryCoverImg = (props: { variant: "skill" | "mcp"; src: string; lazy?: boolean }) => (
   <img
     class={[
       props.variant === "mcp"
-        ? `mcp-cover aspect-[3/2] rounded-sm${props.detail ? " @max-[540px]/skill-library:w-[min(100%,240px)]" : ""}`
+        ? "mcp-cover aspect-[3/2] rounded-sm"
         : "skill-cover aspect-[3/4] rounded-xs",
       "block h-auto w-full object-cover shadow-[0_5px_12px_color-mix(in_srgb,var(--color-ink)_13%,transparent)]",
     ]}
@@ -113,140 +107,21 @@ const LibraryCoverImg = (props: {
   />
 );
 
-function LibraryCoverPicker(props: {
-  kind: "skill" | "mcp";
+const LibraryCoverPicker = (props: {
   coverKey?: LibraryCoverKey | null | undefined;
   busy: boolean;
   onSave: (key: LibraryCoverKey) => Promise<boolean>;
-}) {
-  const [open, setOpen] = createSignal(false);
-  const [selected, setSelected] = createSignal<LibraryCoverKey>();
-  const [error, setError] = createSignal("");
-  const identity = `library-cover-${createUniqueId()}`;
-  let trigger: HTMLButtonElement | undefined;
-  let panel: HTMLElement | undefined;
-  const selectedName = () => libraryCoverCatalog.find((c) => c.key === selected())?.name;
-  const close = () => {
-    setOpen(false);
-    setError("");
-    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
-  };
-
-  return (
-    <section
-      class="library-cover-picker -mt-4 mb-6 min-w-0"
-      data-kind={props.kind}
+}) => (
+  <div class="library-cover-picker -mt-4 mb-6 flex max-w-xs items-center gap-2">
+    <ChoiceSelect
       aria-label={t("knowledge.coverAppearance")}
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && open()) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (!props.busy) close();
-        }
-      }}
-    >
-      <button
-        ref={(el) => {
-          trigger = el;
-        }}
-        type="button"
-        class="quiet-button"
-        aria-expanded={open() ? "true" : "false"}
-        aria-controls={identity}
-        disabled={props.busy}
-        onClick={() => {
-          if (open()) return close();
-          setSelected(props.coverKey ?? undefined);
-          setError("");
-          setOpen(true);
-          requestAnimationFrame(() =>
-            (
-              panel?.querySelector<HTMLInputElement>("input:checked") ??
-              panel?.querySelector<HTMLInputElement>("input")
-            )?.focus(),
-          );
-        }}
-      >
-        {t("knowledge.coverChange")}
-      </button>
-      <Show when={open()}>
-        <section
-          id={identity}
-          class="library-cover-panel mt-4 grid gap-3 border-y border-line-subtle py-4"
-          aria-label={t("knowledge.coverSelection")}
-          ref={(el) => {
-            panel = el;
-          }}
-        >
-          <fieldset class="m-0 min-w-0 border-0 p-0" disabled={props.busy}>
-            <legend class="mb-3 font-medium">{t("knowledge.coverChoose")}</legend>
-            <div class="library-cover-options grid max-h-96 grid-cols-[repeat(auto-fill,minmax(100px,1fr))] items-start gap-4 overflow-auto overscroll-contain p-1 [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] @max-[440px]/skill-library:grid-cols-[repeat(3,minmax(0,1fr))] @max-[440px]/skill-library:gap-3">
-              <For each={libraryCoverCatalog} keyed={(c) => c.key}>
-                {(cover) => (
-                  <label class="library-cover-option group grid cursor-pointer gap-2! font-normal! has-[input:disabled]:cursor-default">
-                    <img
-                      class={[
-                        "block h-auto w-full rounded-xs object-cover group-hover:outline-1 group-hover:outline-offset-2 group-hover:outline-ink-muted group-has-[input:checked]:outline-2 group-has-[input:checked]:outline-offset-2 group-has-[input:checked]:outline-river-deep group-has-[input:focus-visible]:outline-2 group-has-[input:focus-visible]:outline-offset-2 group-has-[input:focus-visible]:outline-focus",
-                        props.kind === "mcp" ? "aspect-[3/2]" : "aspect-[3/4]",
-                      ]}
-                      src={libraryCoverURL(cover().key, props.kind)}
-                      width={props.kind === "skill" ? 384 : 768}
-                      height="512"
-                      alt=""
-                      loading="lazy"
-                      decoding="async"
-                    />
-                    <span class="flex items-baseline gap-1 text-xs [overflow-wrap:anywhere]">
-                      <input
-                        class="m-0 h-[14px] min-h-[14px]! w-[14px] flex-[0_0_14px] accent-river-deep"
-                        type="radio"
-                        name={identity}
-                        value={cover().key}
-                        checked={selected() === cover().key}
-                        onChange={() => {
-                          setSelected(cover().key);
-                          setError("");
-                        }}
-                      />
-                      {cover().name}
-                    </span>
-                  </label>
-                )}
-              </For>
-            </div>
-          </fieldset>
-          <p class="library-cover-selection text-xs text-ink-muted" aria-live="polite">
-            {selectedName()
-              ? t("knowledge.coverSelected", { name: selectedName() })
-              : t("knowledge.coverSelectHint")}
-          </p>
-          <Show when={error()}>
-            <p role="alert">{error()}</p>
-          </Show>
-          <div class="model-settings-actions flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4">
-            <button type="button" class="quiet-button" disabled={props.busy} onClick={close}>
-              {t("common.cancel")}
-            </button>
-            <button
-              type="button"
-              class="primary-button"
-              disabled={props.busy || !selected() || selected() === props.coverKey}
-              onClick={async () => {
-                const key = selected();
-                if (!key || props.busy) return;
-                setError("");
-                if (await props.onSave(key)) close();
-                else setError(t("knowledge.coverSaveFailed"));
-              }}
-            >
-              {props.busy ? t("common.saving") : t("knowledge.coverSave")}
-            </button>
-          </div>
-        </section>
-      </Show>
-    </section>
-  );
-}
+      value={props.coverKey ?? ""}
+      disabled={props.busy}
+      options={libraryCoverCatalog.map((c) => ({ value: c.key, label: c.name }))}
+      onChange={(key) => void props.onSave(key as LibraryCoverKey)}
+    />
+  </div>
+);
 
 export const LibraryFilterSelect = (props: {
   label: string;
@@ -344,12 +219,12 @@ export const LibraryHeader = (props: {
     <Show when={props.subtitle}>
       {(text) => <p class="mcp-library-subtitle workspace-heading-meta text-ink-muted">{text()}</p>}
     </Show>
-    <div class="skill-library-tools workspace-heading-meta flex min-w-0 items-center justify-end gap-2 @max-[760px]/skill-library:grid @max-[760px]/skill-library:grid-cols-[minmax(0,1fr)_auto] @max-[760px]/skill-library:justify-stretch">
-      <label class="skill-search relative w-[clamp(150px,16vw,200px)] shrink @max-[760px]/skill-library:w-full [&_svg]:pointer-events-none [&_svg]:absolute [&_svg]:top-1/2 [&_svg]:left-3 [&_svg]:size-4! [&_svg]:shrink-0 [&_svg]:-translate-y-1/2 [&_svg]:text-ink-muted">
+    <div class="skill-library-tools workspace-heading-meta flex min-w-0 items-center justify-end gap-2 @max-[760px]/skill-library:grid @max-[760px]/skill-library:grid-cols-[minmax(0,1fr)_auto]">
+      <label class="skill-search relative w-[clamp(150px,16vw,200px)] shrink @max-[760px]/skill-library:w-full [&_svg]:pointer-events-none [&_svg]:absolute [&_svg]:top-1/2 [&_svg]:left-3 [&_svg]:size-4! [&_svg]:-translate-y-1/2 [&_svg]:text-ink-muted">
         <Icon name="search" />
         <Input
           type="search"
-          class="h-[34px] min-h-[34px]! w-full pl-9 font-normal placeholder:text-ink-muted @max-[440px]/skill-library:h-[38px] @max-[440px]/skill-library:text-lg pointer-coarse:min-h-11!"
+          class="h-[34px] min-h-[34px]! w-full pl-9 font-normal placeholder:text-ink-muted pointer-coarse:min-h-11!"
           aria-label={props.searchLabel}
           placeholder={props.searchPlaceholder}
           value={props.query}
@@ -456,17 +331,15 @@ export const LibraryDetailShell = (props: {
   children: JSX.Element;
 }) => (
   <section
-    class="skill-gallery-detail min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [overflow-wrap:anywhere] [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] animate-[window-in_var(--duration-normal)_var(--ease-enter)] motion-reduce:animate-none"
+    class="skill-gallery-detail min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [overflow-wrap:anywhere] [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin]"
     aria-label={props.ariaLabel}
     onKeyDown={(e) => {
       if (
         e.key === "Escape" &&
         !e.defaultPrevented &&
-        !(e.target instanceof HTMLSelectElement) &&
         !document.querySelector('[role="listbox"], [role="menu"]')
       ) {
         e.preventDefault();
-        e.stopPropagation();
         props.onClose();
       }
     }}
@@ -484,15 +357,15 @@ export const LibraryDetailShell = (props: {
     <header
       class={
         props.variant === "mcp"
-          ? "skill-detail-heading mcp-detail-heading mb-6 grid grid-cols-[210px_minmax(0,1fr)] items-center gap-5 @max-[680px]/skill-library:grid-cols-[160px_minmax(0,1fr)] @max-[540px]/skill-library:grid-cols-1"
-          : "skill-detail-heading mb-6 grid grid-cols-[150px_minmax(0,1fr)] items-center gap-6 @max-[680px]/skill-library:grid-cols-[110px_minmax(0,1fr)] @max-[440px]/skill-library:grid-cols-[90px_minmax(0,1fr)] @max-[440px]/skill-library:gap-5"
+          ? "skill-detail-heading mcp-detail-heading mb-6 grid grid-cols-[210px_minmax(0,1fr)] items-center gap-5 @max-[540px]/skill-library:grid-cols-1"
+          : "skill-detail-heading mb-6 grid grid-cols-[150px_minmax(0,1fr)] items-center gap-6 @max-[440px]/skill-library:grid-cols-[90px_minmax(0,1fr)]"
       }
     >
-      <LibraryCoverImg variant={props.variant} src={props.coverSrc} detail />
-      <div class="skill-detail-introduction [&>p]:mt-3 [&>p]:max-w-[48ch] [&>p]:text-md @max-[440px]/skill-library:[&>p]:text-sm">
+      <LibraryCoverImg variant={props.variant} src={props.coverSrc} />
+      <div class="skill-detail-introduction [&>p]:mt-3 [&>p]:max-w-[48ch] [&>p]:text-md">
         <div class="workspace-heading">
           <h3
-            class="workspace-heading-title w-fit max-w-full text-2xl! leading-[var(--leading-label)] tracking-[var(--tracking-tight)] @max-[440px]/skill-library:text-xl!"
+            class="workspace-heading-title w-fit max-w-full text-2xl! leading-[var(--leading-label)] tracking-[var(--tracking-tight)]"
             tabindex="-1"
             ref={(el) => el.focus({ preventScroll: true })}
           >
@@ -518,7 +391,6 @@ export const LibraryDetailShell = (props: {
     </header>
     <Show when={props.canEdit && props.onSaveCover}>
       <LibraryCoverPicker
-        kind={props.variant}
         coverKey={props.coverKey}
         busy={Boolean(props.busy)}
         onSave={(key) => props.onSaveCover?.(key) ?? Promise.resolve(false)}
@@ -537,7 +409,7 @@ export const LibraryAvailabilitySelect = (props: {
   onChange: (value: string) => void;
   below?: JSX.Element | undefined;
 }) => (
-  <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @max-[440px]/skill-library:grid-cols-1 @max-[440px]/skill-library:justify-items-start [&>label]:col-span-full @max-[440px]/skill-library:[&>label]:w-full [&_select]:w-full [&>small]:text-xs [&>small]:text-ink-muted">
+  <div class="skill-choice mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 [&>small]:text-xs [&>small]:text-ink-muted">
     <LibraryFilterSelect class="col-span-full" {...props} />
   </div>
 );
@@ -597,7 +469,7 @@ export function LibraryBrowserShell(props: {
         }
       >
         <Show when={props.scopeOptions.length > 1}>
-          <div class="skill-library-context mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3 [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-center [&>label]:gap-2 [&>p]:text-ink-muted [&>p]:[overflow-wrap:anywhere]">
+          <div class="skill-library-context mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3">
             <SettingsScopeTabs
               label={props.scopeLabel}
               options={props.scopeOptions}

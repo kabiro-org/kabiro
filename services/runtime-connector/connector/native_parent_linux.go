@@ -1,4 +1,3 @@
-// The concrete native cold entrypoint. No saved commands or model work are read.
 package connector
 
 import (
@@ -21,7 +20,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/skills"
-	"kabiro.dev/services/runtime-connector/internal/trust"
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
@@ -46,7 +44,7 @@ type runtimeBootstrapResponse struct {
 func decodeSubstrateBootstrap(text string) (dynamicBootstrap, error) {
 	b, err := protocol.DecodeStrictJSON[dynamicBootstrap](strings.NewReader(text))
 	if err != nil || b.Version != 2 || b.ProjectID == "" || b.BootstrapToken == "" ||
-		b.WorkspaceFolder != "/var/lib/kabiro/source/project" || b.ConnectorStateDir != trust.BootstrapStateDirectory {
+		b.WorkspaceFolder != "/var/lib/kabiro/source/project" || b.ConnectorStateDir != procutil.BootstrapStateDirectory {
 		return dynamicBootstrap{}, errors.New("invalid native bootstrap assignment")
 	}
 	if _, err := controlHTTPOrigin(b.ControlURL); err != nil {
@@ -71,19 +69,6 @@ func fetchRuntimeBootstrap(ctx context.Context, cfg dynamicBootstrap, actorUID s
 	return res, nil
 }
 
-func readSavedActorUID(stateDir string) string {
-	b, err := os.ReadFile(filepath.Join(stateDir, "active-actor-uid"))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-
-func writeSavedActorUID(stateDir, uid string) error {
-	return procutil.WriteFileAtomic(filepath.Join(stateDir, "active-actor-uid"), []byte(uid+"\n"), 0600)
-}
-
-// nativeSourceOwner serves the canonical checkout in-process inside kabiro-control.
 type nativeSourceOwner struct {
 	mu          sync.RWMutex
 	service     protocol.SourceHandler
@@ -161,17 +146,6 @@ type nativeControllerOptions struct {
 	recordUID    func(uid string) error
 }
 
-func selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA string) (string, []byte, error) {
-	if workspaceFolder != "/var/lib/kabiro/source/project" || connectorStateDir != trust.BootstrapStateDirectory {
-		return "", nil, errors.New("native bootstrap trust requires its fixed private paths")
-	}
-	bundle, err := os.ReadFile(trust.BootstrapTrustProjection)
-	if err != nil {
-		return "", nil, errors.New("native trust projection is unavailable")
-	}
-	return trust.PrepareBootstrapTrustBundle(trust.BootstrapStateDirectory, bundle, kabiroCA)
-}
-
 func RunSubstrateParent(ctx context.Context) error {
 	text := os.Getenv("KABIRO_SUBSTRATE_BOOTSTRAP")
 	if err := os.Unsetenv("KABIRO_SUBSTRATE_BOOTSTRAP"); err != nil {
@@ -193,8 +167,8 @@ func RunSubstrateParent(ctx context.Context) error {
 		return err
 	}
 	for p, mode := range map[string]os.FileMode{
-		trust.BootstrapStateDirectory: 0700, "/var/lib/kabiro/source": 0755,
-		trust.ProjectTrustDirectory: 0755, skills.ControlDirectory: 0755,
+		procutil.BootstrapStateDirectory: 0700, "/var/lib/kabiro/source": 0755,
+		procutil.ProjectTrustDirectory: 0755, skills.ControlDirectory: 0755,
 	} {
 		var st unix.Stat_t
 		if unix.Lstat(p, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Gid != 0 {
@@ -204,7 +178,11 @@ func RunSubstrateParent(ctx context.Context) error {
 			return err
 		}
 	}
-	ca, caBytes, err := selectNativeBootstrapTrust(cfg.WorkspaceFolder, cfg.ConnectorStateDir, cfg.KabiroCA)
+	bundle, err := os.ReadFile(procutil.BootstrapTrustProjection)
+	if err != nil {
+		return errors.New("native trust projection is unavailable")
+	}
+	ca, caBytes, err := procutil.PrepareBootstrapTrustBundle(procutil.BootstrapStateDirectory, bundle, cfg.KabiroCA)
 	if err != nil {
 		return err
 	}
@@ -214,13 +192,10 @@ func RunSubstrateParent(ctx context.Context) error {
 		}
 	}
 	var dirSt unix.Stat_t
-	if unix.Lstat(trust.ProjectTrustDirectory, &dirSt) != nil || dirSt.Mode&unix.S_IFMT != unix.S_IFDIR || dirSt.Uid != 0 || dirSt.Gid != 0 || dirSt.Mode&0022 != 0 {
-		return errors.New("native public trust volume owner is invalid")
+	if unix.Lstat(procutil.ProjectTrustDirectory, &dirSt) != nil || dirSt.Mode&unix.S_IFMT != unix.S_IFDIR || dirSt.Uid != 0 || dirSt.Gid != 0 || dirSt.Mode&0022 != 0 || len(caBytes) == 0 {
+		return errors.New("native public trust volume is invalid")
 	}
-	if len(caBytes) == 0 {
-		return errors.New("native public trust bytes are invalid")
-	}
-	if err := procutil.WriteFileAtomic(trust.ProjectTrustFile, caBytes, 0644); err != nil {
+	if err := procutil.WriteFileAtomic(procutil.ProjectTrustFile, caBytes, 0644); err != nil {
 		return err
 	}
 	tlsConfig, err := control.TLSConfig()
@@ -235,10 +210,11 @@ func RunSubstrateParent(ctx context.Context) error {
 		return err
 	}
 	assignment, sourceInit, parentToken := resp.Assignment, resp.Source, resp.ParentToken
+	uidFile := filepath.Join(cfg.ConnectorStateDir, "active-actor-uid")
+	savedRaw, _ := os.ReadFile(uidFile)
 	initCtx, cancelInit := context.WithTimeout(ctx, 120*time.Second)
 	_, checkoutStatErr := os.Lstat("/var/lib/kabiro/source/project")
-	savedUID := readSavedActorUID(cfg.ConnectorStateDir)
-	if checkoutStatErr == nil && savedUID != "" && savedUID != actorUID {
+	if checkoutStatErr == nil && strings.TrimSpace(string(savedRaw)) != "" && strings.TrimSpace(string(savedRaw)) != actorUID {
 		err = workspacefiles.ReconcileForkedCheckout(initCtx, "/var/lib/kabiro/source/project", sourceInit)
 	} else {
 		err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit)
@@ -247,7 +223,7 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := writeSavedActorUID(cfg.ConnectorStateDir, actorUID); err != nil {
+	if err := procutil.WriteFileAtomic(uidFile, []byte(actorUID+"\n"), 0600); err != nil {
 		return err
 	}
 	handler, closeSource, err := startNativeSource(sourceInit.WorkspaceID, assignment.Generation)
@@ -273,7 +249,7 @@ func RunSubstrateParent(ctx context.Context) error {
 			return r, err
 		},
 		reconcile: workspacefiles.ReconcileForkedCheckout,
-		recordUID: func(uid string) error { return writeSavedActorUID(cfg.ConnectorStateDir, uid) },
+		recordUID: func(uid string) error { return procutil.WriteFileAtomic(uidFile, []byte(uid+"\n"), 0600) },
 	})
 }
 
@@ -283,14 +259,13 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 	if addr == "" {
 		addr = ":18081"
 	}
-	server := &http.Server{Addr: addr, ReadHeaderTimeout: time.Second,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet || r.URL.Path != "/readyz" || !ready.Load() || source == nil || !source.ready.Load() {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				return
-			}
-			w.WriteHeader(http.StatusOK)
-		})}
+	server := &http.Server{Addr: addr, ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/readyz" || !ready.Load() || source == nil || !source.ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})}
 	listener, err := net.Listen("tcp4", server.Addr)
 	if err != nil {
 		return errors.New("native controller readiness listener is unavailable")
@@ -303,20 +278,18 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 	aCopy := assignment
 	currentAssignment.Store(&aCopy)
 
-	handle := func(ctx context.Context, msg protocol.Message) protocol.Message {
+	opCtx, cancelOps := context.WithCancel(ctx)
+	defer cancelOps()
+	operations := startParentOperations(opCtx, func(ctx context.Context, msg protocol.Message) protocol.Message {
 		switch msg.Action {
+		case "browser-inspection":
+			return handleNativeBrowserInspection(ctx, *currentAssignment.Load(), source, msg)
 		case "skills-install", "workspace-git", "git-prepare-commit", "git-prepare-integration", "git-push":
 			return handleParentOperation(ctx, *currentAssignment.Load(), msg)
 		default:
-			return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action,
-				Error: "operation requires its native Work or isolated browser owner"}
+			return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "operation requires its native Work or isolated browser owner"}
 		}
-	}
-	opCtx, cancelOps := context.WithCancel(ctx)
-	var inspectionWG sync.WaitGroup
-	inspectionSlots := make(chan struct{}, procutil.ParentOperationQueueLimit)
-	defer func() { cancelOps(); inspectionWG.Wait() }()
-	operations := startParentOperations(opCtx, handle)
+	})
 	defer operations.stop()
 
 	activeUID, reconcile := assignment.NativeActorUID(), opts.reconcile
@@ -414,20 +387,6 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 					sourceStreams.Close(msg.StreamID)
 				}
 			case "operation-request":
-				if msg.Action == "browser-inspection" {
-					select {
-					case inspectionSlots <- struct{}{}:
-						inspectionWG.Go(func() {
-							defer func() { <-inspectionSlots }()
-							if controlConn.Write(handleNativeBrowserInspection(opCtx, *currentAssignment.Load(), source, msg)) != nil {
-								controlConn.Close()
-							}
-						})
-					default:
-						_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "native controller operation queue is full"})
-					}
-					break
-				}
 				if !operations.submit(controlConn, msg) {
 					_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "native controller operation queue is full"})
 				}
@@ -447,16 +406,8 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 func handleNativeBrowserInspection(ctx context.Context, assignment protocol.Assignment, source *nativeSourceOwner, msg protocol.Message) protocol.Message {
 	resp := protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action}
 	scope, app, err := browser.DecodeInspectionRequest(msg, assignment)
-	if err == nil && source == nil {
+	if err == nil && (source == nil || !source.ready.Load()) {
 		err = errors.New("browser inspection native Source is unavailable")
-	}
-	if err == nil {
-		source.mu.RLock()
-		ready := source.ready.Load()
-		source.mu.RUnlock()
-		if !ready {
-			err = errors.New("browser inspection native Source is unavailable")
-		}
 	}
 	if err == nil {
 		bounded, cancel := context.WithDeadline(ctx, scope.ExpiresAt)
@@ -472,3 +423,66 @@ func handleNativeBrowserInspection(ctx context.Context, assignment protocol.Assi
 	resp.Error = protocol.ErrorText(err)
 	return resp
 }
+
+type parentOperation struct {
+	control *control.Connection
+	message protocol.Message
+}
+
+type parentOperations struct {
+	queue, readQueue chan parentOperation
+	cancel           context.CancelFunc
+	wg               sync.WaitGroup
+}
+
+func isReadOnlyParentOperation(msg protocol.Message) bool {
+	if msg.Action == "browser-inspection" {
+		return true
+	}
+	if msg.Action != "workspace-git" || len(msg.Data) == 0 {
+		return false
+	}
+	var probe struct{ Action string }
+	return json.Unmarshal([]byte(msg.Data), &probe) == nil && (probe.Action == "status" || probe.Action == "diff" || probe.Action == "show")
+}
+
+func startParentOperations(ctx context.Context, handle func(context.Context, protocol.Message) protocol.Message) *parentOperations {
+	ctx, cancel := context.WithCancel(ctx)
+	ops := &parentOperations{
+		queue:     make(chan parentOperation, procutil.ParentOperationQueueLimit),
+		readQueue: make(chan parentOperation, procutil.ParentOperationQueueLimit),
+		cancel:    cancel,
+	}
+	runWorker := func(src <-chan parentOperation) {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case op := <-src:
+				if op.control.Write(handle(ctx, op.message)) != nil {
+					op.control.Close()
+				}
+			}
+		}
+	}
+	ops.wg.Go(func() { runWorker(ops.queue) })
+	for range 4 {
+		ops.wg.Go(func() { runWorker(ops.readQueue) })
+	}
+	return ops
+}
+
+func (o *parentOperations) submit(ctrl *control.Connection, msg protocol.Message) bool {
+	target := o.queue
+	if isReadOnlyParentOperation(msg) {
+		target = o.readQueue
+	}
+	select {
+	case target <- parentOperation{ctrl, msg}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (o *parentOperations) stop() { o.cancel(); o.wg.Wait() }

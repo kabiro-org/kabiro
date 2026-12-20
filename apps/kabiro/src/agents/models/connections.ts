@@ -156,13 +156,6 @@ export function createModelConnections(
 ) {
   const endpointOrigins = [...new Set(allowedOrigins)];
   const discoveredCache = new Map<string, string[]>();
-  const setBounded = <V>(map: Map<string, V>, key: string, value: V) => {
-    if (map.size >= 256 && !map.has(key)) {
-      const oldest = map.keys().next().value;
-      if (oldest !== undefined) map.delete(oldest);
-    }
-    map.set(key, value);
-  };
 
   async function resolve(connectionID: string, version?: number): Promise<ResolvedModelConnection> {
     const row = await readConnection(database.db, connectionID, version);
@@ -267,7 +260,7 @@ export function createModelConnections(
         discover(connection, signal).catch(() => []),
       ]);
       const cacheKey = `${input.connectionID}:${connectionVersion}`;
-      if (discovered.length) setBounded(discoveredCache, cacheKey, [...discovered]);
+      if (discovered.length) discoveredCache.set(cacheKey, [...discovered]);
       const effectiveDiscovered = discovered.length
         ? discovered
         : (discoveredCache.get(cacheKey) ?? []);
@@ -396,7 +389,7 @@ export function createModelConnections(
       const prefix = `${input.connectionID}:`;
       for (const key of discoveredCache.keys())
         if (key.startsWith(prefix)) discoveredCache.delete(key);
-      setBounded(discoveredCache, `${input.connectionID}:${nextVersion}`, [...effectiveDiscovered]);
+      discoveredCache.set(`${input.connectionID}:${nextVersion}`, [...effectiveDiscovered]);
       return toConnectionView(input.connectionID, {
         version: nextVersion,
         provider: input.provider,

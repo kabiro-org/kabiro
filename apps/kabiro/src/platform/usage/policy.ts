@@ -8,7 +8,6 @@ import {
 } from "#db/schema";
 import {
   defaultExecutionPolicy,
-  type ExecutionPolicy,
   effectiveExecutionPolicy,
   executionPolicyCommand,
   parseStoredExecutionPolicy,
@@ -21,7 +20,6 @@ import { readUsageSettingsView } from "./policy-views";
 
 const EXECUTION_POLICY_KEY = "execution_policy";
 const STALE_POLICY = "Usage settings changed; reload before saving";
-
 type GlobalExecutionPolicyPayload = ProjectExecutionPolicyRecord & { timezone: string };
 
 export class ComputeCapacityError extends CommandError {
@@ -81,75 +79,22 @@ export async function activeSandboxesIn(
   projectID: string | null,
 ): Promise<number> {
   const scope = projectID ? query`project_id = ${projectID}::uuid AND ` : query``;
-  const [row] = await sql.execute<{ count: number }>(query`SELECT (
-    SELECT count(*) FROM kabiro.runtime_attempt WHERE ${scope} state NOT IN ('paused', 'stopped', 'failed')
-  )::int AS count`);
+  const [row] = await sql.execute<{ count: number }>(
+    query`SELECT (SELECT count(*) FROM kabiro.runtime_attempt WHERE ${scope} state NOT IN ('paused', 'stopped', 'failed'))::int AS count`,
+  );
   return row?.count ?? 0;
 }
 
 export async function admitComputeIn(sql: DbExecutor, projectID: string | null): Promise<void> {
   const policy = await policyIn(sql, projectID);
-  const kabiroLimit = policy.kabiro.sandboxes;
-  const projectLimit = projectID ? policy.effective.sandboxes : null;
-  if (kabiroLimit === null && projectLimit === null) return;
-  const [kabiroUsed, projectUsed] = await Promise.all([
-    kabiroLimit !== null ? activeSandboxesIn(sql, null) : 0,
-    projectLimit !== null && projectID ? activeSandboxesIn(sql, projectID) : 0,
+  const [kLim, pLim] = [policy.kabiro.sandboxes, projectID ? policy.effective.sandboxes : null];
+  if (kLim === null && pLim === null) return;
+  const [kUsed, pUsed] = await Promise.all([
+    kLim !== null ? activeSandboxesIn(sql, null) : 0,
+    pLim !== null && projectID ? activeSandboxesIn(sql, projectID) : 0,
   ]);
-  if (
-    (kabiroLimit !== null && kabiroUsed + 1 > kabiroLimit) ||
-    (projectLimit !== null && projectUsed + 1 > projectLimit)
-  )
+  if ((kLim !== null && kUsed + 1 > kLim) || (pLim !== null && pUsed + 1 > pLim))
     throw new ComputeCapacityError();
-}
-
-async function persistExecutionPolicyIn(
-  db: DbExecutor,
-  input: {
-    projectID: string | null;
-    actorID: string;
-    expectedVersion: number;
-    policy: ExecutionPolicy;
-    timezone: string;
-  },
-) {
-  const record: ProjectExecutionPolicyRecord = {
-    version: input.expectedVersion + 1,
-    policy: input.policy,
-    updatedBy: input.actorID,
-    updatedAt: new Date().toISOString(),
-  };
-  const [updated] = input.projectID
-    ? await db
-        .update(projectTable)
-        .set({ executionPolicy: record, updatedAt: query`now()` })
-        .where(
-          and(
-            eq(projectTable.id, input.projectID),
-            query`COALESCE((${projectTable.executionPolicy}->>'version')::int, 0) = ${input.expectedVersion}`,
-          ),
-        )
-        .returning({ key: projectTable.id })
-    : await db
-        .insert(installationSetting)
-        .values({
-          key: EXECUTION_POLICY_KEY,
-          state: "ready",
-          payload: { ...record, timezone: input.timezone } satisfies GlobalExecutionPolicyPayload,
-          updatedBy: input.actorID,
-        })
-        .onConflictDoUpdate({
-          target: installationSetting.key,
-          set: {
-            state: "ready",
-            payload: { ...record, timezone: input.timezone } satisfies GlobalExecutionPolicyPayload,
-            updatedBy: input.actorID,
-            updatedAt: query`now()`,
-          },
-          where: query`COALESCE((${installationSetting.payload}->>'version')::int, 0) = ${input.expectedVersion}`,
-        })
-        .returning({ key: installationSetting.key });
-  if (!updated) throw new CommandError("conflict", STALE_POLICY);
 }
 
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
@@ -169,23 +114,57 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
       const input = executionPolicyCommand.parse(raw);
       const saved = await database.db.transaction(async (db) => {
         const rights = await authorizeUsageScopeIn(db, actorID, projectID, true);
-        const current = await policyIn(db, projectID);
-        if (current.version !== input.version) throw new CommandError("conflict", STALE_POLICY);
+        const cur = await policyIn(db, projectID);
+        if (cur.version !== input.version) throw new CommandError("conflict", STALE_POLICY);
         if (
           projectID &&
-          (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
+          (input.timezone !== undefined || !tighterExecutionPolicy(cur.kabiro, input.policy))
         )
           throw new CommandError(
             "forbidden",
             "Project settings may only tighten Kabiro restrictions",
           );
-        await persistExecutionPolicyIn(db, {
-          projectID,
-          actorID,
-          expectedVersion: current.version,
+        const record: ProjectExecutionPolicyRecord = {
+          version: cur.version + 1,
           policy: input.policy,
-          timezone: projectID ? current.timezone : (input.timezone ?? current.timezone),
-        });
+          updatedBy: actorID,
+          updatedAt: new Date().toISOString(),
+        };
+        const globalPayload: GlobalExecutionPolicyPayload = {
+          ...record,
+          timezone: projectID ? cur.timezone : (input.timezone ?? cur.timezone),
+        };
+        const [updated] = projectID
+          ? await db
+              .update(projectTable)
+              .set({ executionPolicy: record, updatedAt: query`now()` })
+              .where(
+                and(
+                  eq(projectTable.id, projectID),
+                  query`COALESCE((${projectTable.executionPolicy}->>'version')::int, 0) = ${cur.version}`,
+                ),
+              )
+              .returning({ key: projectTable.id })
+          : await db
+              .insert(installationSetting)
+              .values({
+                key: EXECUTION_POLICY_KEY,
+                state: "ready",
+                payload: globalPayload,
+                updatedBy: actorID,
+              })
+              .onConflictDoUpdate({
+                target: installationSetting.key,
+                set: {
+                  state: "ready",
+                  payload: globalPayload,
+                  updatedBy: actorID,
+                  updatedAt: query`now()`,
+                },
+                where: query`COALESCE((${installationSetting.payload}->>'version')::int, 0) = ${cur.version}`,
+              })
+              .returning({ key: installationSetting.key });
+        if (!updated) throw new CommandError("conflict", STALE_POLICY);
         await notifyInvalidation(db, [
           { projectId: projectID ?? SYSTEM_PROJECT_ID, scope: "usage" },
           ...(projectID ? [{ projectId: SYSTEM_PROJECT_ID, scope: "usage" as const }] : []),

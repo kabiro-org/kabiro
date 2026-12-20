@@ -23,7 +23,7 @@ export type AttachmentConverter = (
 ) => Promise<ConvertedAttachment>;
 
 export const ATTACHMENT_STORAGE_SETTING_KEY = "attachment_storage";
-const attachmentMetaFields = {
+const metaFields = {
   id: attachment.id,
   projectId: attachment.projectId,
   ownerId: attachment.ownerId,
@@ -38,10 +38,7 @@ const attachmentMetaFields = {
   textCharacters: attachment.textCharacters,
   objects: attachment.objects,
 };
-export const attachmentFields = {
-  ...attachmentMetaFields,
-  text: attachment.textContent,
-};
+export const attachmentFields = { ...metaFields, text: attachment.textContent };
 export type AttachmentRow = {
   id: string;
   projectId: string;
@@ -60,7 +57,7 @@ export type AttachmentRow = {
 };
 
 export function configuredAttachmentLimits() {
-  const value = (name: keyof typeof attachmentLimits) => {
+  const read = (name: keyof typeof attachmentLimits) => {
     const env = `KABIRO_ATTACHMENT_${name.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`;
     const raw = process.env[env];
     const bytes = raw === undefined ? attachmentLimits[name] : Number(raw);
@@ -68,7 +65,7 @@ export function configuredAttachmentLimits() {
       throw new Error(`${env} must be a positive safe integer number of bytes`);
     return bytes;
   };
-  return { fileBytes: value("fileBytes"), messageBytes: value("messageBytes") };
+  return { fileBytes: read("fileBytes"), messageBytes: read("messageBytes") };
 }
 
 export const attachmentSummaryFromRow = (row: AttachmentRow): AttachmentSummary => ({
@@ -89,7 +86,7 @@ export async function readableAttachmentIn(
   options?: { readonly includeText?: boolean },
 ): Promise<AttachmentRow> {
   const [row] = await db
-    .select(options?.includeText ? attachmentFields : attachmentMetaFields)
+    .select(options?.includeText ? attachmentFields : metaFields)
     .from(attachment)
     .where(eq(attachment.id, z.uuid().parse(id)));
   if (!row) throw new CommandError("not-found", "Attachment not found");

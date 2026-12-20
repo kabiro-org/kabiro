@@ -26,46 +26,18 @@ const SUR = [...PAIRS, ...Q_SUR, { open: "`", close: "`" }, { open: "<", close: 
 const C: LangCfg = {
   comments: { lineComment: "//", blockComment: ["/*", "*/"] },
   brackets: BRACKETS,
-  autoClosingPairs: [
-    ...PAIRS,
-    ...Q_CLOSE,
-    { open: "`", close: "`", notIn: ["string", "comment"] },
-    { open: "/**", close: " */", notIn: ["string"] },
-  ],
+  autoClosingPairs: [...PAIRS, ...Q_CLOSE, { open: "`", close: "`", notIn: ["string", "comment"] }],
   surroundingPairs: SUR,
   indentationRules: {
     increaseIndentPattern: /^((?!\/\/).)*(\{[^}"'`]*|\([^)"'`]*|\[[^\]"'`]*)$/,
     decreaseIndentPattern: /^\s*[}\])]/,
   },
-  onEnterRules: [
-    {
-      beforeText: /^\s*\/\*\*(?!\/)([^*]|\*(?!\/))*$/,
-      afterText: /^\s*\*\/$/,
-      action: { indentAction: 2 as monaco.languages.IndentAction, appendText: " * " },
-    },
-    {
-      beforeText: /^\s*\/\*\*(?!\/)([^*]|\*(?!\/))*$/,
-      action: { indentAction: 0 as monaco.languages.IndentAction, appendText: " * " },
-    },
-    {
-      beforeText: /^(\t|[ ])*[ ]\*([ ]([^*]|\*(?!\/))*)?$/,
-      action: { indentAction: 0 as monaco.languages.IndentAction, appendText: "* " },
-    },
-  ],
 };
 const H: LangCfg = {
   comments: { lineComment: "#" },
   brackets: BRACKETS,
   autoClosingPairs: [...PAIRS, ...Q_CLOSE],
   surroundingPairs: SUR,
-};
-const PY: LangCfg = {
-  ...H,
-  indentationRules: {
-    increaseIndentPattern:
-      /^\s*(?:def|class|for|if|elif|else|while|try|with|finally|except|async|match|case)\b.*:\s*$/,
-    decreaseIndentPattern: /^\s*(?:elif|else|except|finally)\b.*:\s*$/,
-  },
 };
 const J: LangCfg = {
   brackets: BRACKETS.slice(0, 2),
@@ -84,61 +56,13 @@ const M: LangCfg = {
   autoClosingPairs: [...PAIRS, ...Q_SUR],
   surroundingPairs: [...Q_SUR, ...PAIRS, { open: "<", close: ">" }],
 };
-const CSS: LangCfg = { ...C, comments: { blockComment: ["/*", "*/"] } };
-const JC: LangCfg = { ...J, comments: C.comments };
-const MD: LangCfg = {
-  surroundingPairs: ["**", "__", "``", "[]", "()"].map(([open = "", close = ""]) => ({
-    open,
-    close,
-  })),
-};
-const SQL: LangCfg = { ...C, comments: { lineComment: "--", blockComment: ["/*", "*/"] } };
-
-const loadCpp: Loader = () => import("@shikijs/langs/cpp");
-const loadSvelte: Loader = () => import("@shikijs/langs/svelte");
-const loadRuby: Loader = () => import("@shikijs/langs/ruby");
-const LOADERS: Record<string, Loader> = {
-  python: () => import("@shikijs/langs/python"),
-  typescript: () => import("@shikijs/langs/typescript"),
-  typescriptreact: () => import("@shikijs/langs/tsx"),
-  javascript: () => import("@shikijs/langs/javascript"),
-  javascriptreact: () => import("@shikijs/langs/jsx"),
-  go: () => import("@shikijs/langs/go"),
-  rust: () => import("@shikijs/langs/rust"),
-  css: () => import("@shikijs/langs/css"),
-  scss: () => import("@shikijs/langs/scss"),
-  less: () => import("@shikijs/langs/less"),
-  html: () => import("@shikijs/langs/html"),
-  xml: () => import("@shikijs/langs/xml"),
-  svelte: loadSvelte,
-  json: () => import("@shikijs/langs/json"),
-  jsonc: () => import("@shikijs/langs/jsonc"),
-  markdown: () => import("@shikijs/langs/markdown"),
-  yaml: () => import("@shikijs/langs/yaml"),
-  toml: () => import("@shikijs/langs/toml"),
-  dotenv: () => import("@shikijs/langs/dotenv"),
-  sql: () => import("@shikijs/langs/sql"),
-  graphql: () => import("@shikijs/langs/graphql"),
-  prisma: () => import("@shikijs/langs/prisma"),
-  proto: () => import("@shikijs/langs/proto"),
-  shellscript: () => import("@shikijs/langs/shellscript"),
-  dockerfile: () => import("@shikijs/langs/dockerfile"),
-  makefile: () => import("@shikijs/langs/makefile"),
-  hcl: () => import("@shikijs/langs/hcl"),
-  diff: () => import("@shikijs/langs/diff"),
-  java: () => import("@shikijs/langs/java"),
-  c: () => import("@shikijs/langs/c"),
-  cpp: loadCpp,
-  csharp: () => import("@shikijs/langs/csharp"),
-  ruby: loadRuby,
-  php: () => import("@shikijs/langs/php"),
-};
 
 const s = (
   id: string,
   label: string,
   ext: string,
   scopeName: string,
+  load: Loader,
   configuration: LangCfg = C,
   files?: string,
 ) => ({
@@ -147,69 +71,93 @@ const s = (
   extensions: ext.split(" "),
   scopeName,
   grammars: [{ scopeName }] as readonly { readonly scopeName: string }[],
-  load: LOADERS[id] as Loader,
+  load,
   configuration,
   ...(files ? { filenames: files.split(" ") } : {}),
 });
 
 export const kabiroLanguages = [
-  s("python", "Python", ".py .pyi", "source.python", PY),
-  s("typescript", "TypeScript", ".ts .mts .cts", "source.ts"),
-  s("typescriptreact", "TypeScript JSX", ".tsx", "source.tsx"),
-  s("javascript", "JavaScript", ".js .mjs .cjs", "source.js"),
-  s("javascriptreact", "JavaScript JSX", ".jsx", "source.js.jsx"),
-  s("go", "Go", ".go", "source.go"),
-  s("rust", "Rust", ".rs", "source.rust"),
-  s("css", "CSS", ".css", "source.css", CSS),
-  s("scss", "SCSS", ".scss", "source.css.scss"),
-  s("less", "Less", ".less", "source.css.less"),
-  s("html", "HTML", ".html .htm", "text.html.basic", M),
-  s("xml", "XML", ".xml .svg .plist .xsd", "text.xml", M),
-  s("svelte", "Svelte", ".svelte", "source.svelte", M),
-  s("json", "JSON", ".json", "source.json", J),
+  s("python", "Python", ".py .pyi", "source.python", () => import("@shikijs/langs/python"), H),
+  s(
+    "typescript",
+    "TypeScript",
+    ".ts .mts .cts",
+    "source.ts",
+    () => import("@shikijs/langs/typescript"),
+  ),
+  s("typescriptreact", "TypeScript JSX", ".tsx", "source.tsx", () => import("@shikijs/langs/tsx")),
+  s(
+    "javascript",
+    "JavaScript",
+    ".js .mjs .cjs",
+    "source.js",
+    () => import("@shikijs/langs/javascript"),
+  ),
+  s(
+    "javascriptreact",
+    "JavaScript JSX",
+    ".jsx",
+    "source.js.jsx",
+    () => import("@shikijs/langs/jsx"),
+  ),
+  s("go", "Go", ".go", "source.go", () => import("@shikijs/langs/go")),
+  s("rust", "Rust", ".rs", "source.rust", () => import("@shikijs/langs/rust")),
+  s("css", "CSS", ".css", "source.css", () => import("@shikijs/langs/css"), {
+    ...C,
+    comments: { blockComment: ["/*", "*/"] },
+  }),
+  s("html", "HTML", ".html .htm", "text.html.basic", () => import("@shikijs/langs/html"), M),
+  s("xml", "XML", ".xml .svg .plist", "text.xml", () => import("@shikijs/langs/xml"), M),
+  s("json", "JSON", ".json", "source.json", () => import("@shikijs/langs/json"), J),
   s(
     "jsonc",
     "JSON with Comments",
     ".jsonc",
     "source.json.comments",
-    JC,
+    () => import("@shikijs/langs/jsonc"),
+    { ...J, comments: C.comments },
     "tsconfig.json jsconfig.json",
   ),
-  s("markdown", "Markdown", ".md .markdown .mdx", "text.html.markdown", MD),
-  s("yaml", "YAML", ".yml .yaml", "source.yaml", H),
-  s("toml", "TOML", ".toml", "source.toml", H),
   s(
-    "dotenv",
-    "Environment",
-    ".env",
-    "source.dotenv",
-    H,
-    ".env .env.local .env.example .env.development .env.production",
+    "markdown",
+    "Markdown",
+    ".md .markdown .mdx",
+    "text.html.markdown",
+    () => import("@shikijs/langs/markdown"),
+    {},
   ),
-  s("sql", "SQL", ".sql", "source.sql", SQL),
-  s("graphql", "GraphQL", ".graphql .gql", "source.graphql", H),
-  s("prisma", "Prisma", ".prisma", "source.prisma"),
-  s("proto", "Protocol Buffers", ".proto", "source.proto"),
-  s("shellscript", "Shell Script", ".sh .bash .zsh", "source.shell", H),
-  s("dockerfile", "Dockerfile", ".dockerfile", "source.dockerfile", H, "Dockerfile Containerfile"),
-  s("makefile", "Makefile", ".mk", "source.makefile", H, "Makefile GNUmakefile"),
-  s("hcl", "HCL / Terraform", ".hcl .tf .tfvars", "source.hcl", H),
-  s("diff", "Diff", ".diff .patch", "source.diff", {}),
-  s("java", "Java", ".java", "source.java"),
-  s("c", "C", ".c .h", "source.c"),
-  s("cpp", "C++", ".cc .cpp .cxx .hpp .hh", "source.cpp"),
-  s("csharp", "C#", ".cs", "source.cs"),
-  s("ruby", "Ruby", ".rb .rake", "source.ruby", H, "Gemfile Rakefile"),
-  s("php", "PHP", ".php", "source.php"),
-];
-
-const EMBEDDED: ReadonlyArray<readonly [string, Loader]> = [
-  ["source.regexp.python", loadCpp],
-  ["source.glsl", loadCpp],
-  ["source.cpp.embedded.macro", loadCpp],
-  ["source.css.postcss", loadSvelte],
-  ["text.haml", loadRuby],
-  ["source.lua", loadRuby],
+  s("yaml", "YAML", ".yml .yaml", "source.yaml", () => import("@shikijs/langs/yaml"), H),
+  s("toml", "TOML", ".toml", "source.toml", () => import("@shikijs/langs/toml"), H),
+  s("sql", "SQL", ".sql", "source.sql", () => import("@shikijs/langs/sql"), {
+    ...C,
+    comments: { lineComment: "--", blockComment: ["/*", "*/"] },
+  }),
+  s(
+    "shellscript",
+    "Shell Script",
+    ".sh .bash .zsh",
+    "source.shell",
+    () => import("@shikijs/langs/shellscript"),
+    H,
+  ),
+  s(
+    "dockerfile",
+    "Dockerfile",
+    ".dockerfile",
+    "source.dockerfile",
+    () => import("@shikijs/langs/dockerfile"),
+    H,
+    "Dockerfile Containerfile",
+  ),
+  s(
+    "hcl",
+    "HCL / Terraform",
+    ".hcl .tf .tfvars",
+    "source.hcl",
+    () => import("@shikijs/langs/hcl"),
+    H,
+  ),
+  s("diff", "Diff", ".diff .patch", "source.diff", () => import("@shikijs/langs/diff"), {}),
 ];
 
 const loadedScopes = new Map<string, GrammarEntry>();
@@ -242,16 +190,6 @@ async function resolveScopeGrammar(scopeName: string, load: Loader): Promise<Gra
 export class KabiroLanguageGrammars implements LanguageGrammarDefinitionContribution {
   registerTextmateLanguage(registry: TextmateRegistry): void {
     const registered = new Set<string>();
-    const addScope = (scopeName: string, load: Loader) => {
-      if (registered.has(scopeName)) return;
-      registered.add(scopeName);
-      registry.registerTextmateGrammarScope(scopeName, {
-        getGrammarDefinition: async () => ({
-          format: "json",
-          content: await resolveScopeGrammar(scopeName, load),
-        }),
-      });
-    };
     for (const lang of kabiroLanguages) {
       monaco.languages.register({
         id: lang.id,
@@ -260,9 +198,16 @@ export class KabiroLanguageGrammars implements LanguageGrammarDefinitionContribu
         filenames: "filenames" in lang ? lang.filenames : undefined,
       });
       monaco.languages.setLanguageConfiguration(lang.id, lang.configuration);
-      addScope(lang.scopeName, lang.load);
+      if (!registered.has(lang.scopeName)) {
+        registered.add(lang.scopeName);
+        registry.registerTextmateGrammarScope(lang.scopeName, {
+          getGrammarDefinition: async () => ({
+            format: "json",
+            content: await resolveScopeGrammar(lang.scopeName, lang.load),
+          }),
+        });
+      }
       registry.mapLanguageIdToTextmateGrammar(lang.id, lang.scopeName);
     }
-    for (const [scopeName, load] of EMBEDDED) addScope(scopeName, load);
   }
 }

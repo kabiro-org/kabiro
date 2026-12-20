@@ -117,41 +117,27 @@ class KabiroScmProvider implements scm.ScmProvider {
     this.statusBarCommands = [
       btn(ticket ? "refresh" : "switchBranch", `$(git-branch) ${br}${n ? `* (${n})` : ""}`),
     ];
-    const row = (pairs: ReadonlyArray<readonly [string, string]>) =>
-      pairs.map(([i, t]) => btn(i, t));
     this.actionButton = {
       enabled: Boolean(st),
       command: ticket
         ? btn("submitTicket", n ? "$(rocket) Commit & Submit" : "$(rocket) Submit & Verify")
-        : n
-          ? btn("commit", "$(check) Commit")
-          : btn("push", "$(cloud-upload) Push"),
+        : btn(n ? "commit" : "push", n ? "$(check) Commit" : "$(cloud-upload) Push"),
       secondaryCommands: [
-        ...(ticket
+        (ticket
           ? [
-              row([
-                ["commit", "Commit Locally"],
-                ["stageAll", "Stage All"],
-                ["unstageAll", "Unstage All"],
-              ]),
+              ["commit", "Commit Locally"],
+              ["stageAll", "Stage All"],
+              ["unstageAll", "Unstage All"],
             ]
           : [
-              row([
-                ["commit", "Commit"],
-                ["push", "Push"],
-                ["pull", "Pull"],
-                ["fetch", "Fetch"],
-              ]),
-              row([
-                ["createBranch", "New Branch…"],
-                ["switchBranch", "Switch Branch…"],
-              ]),
-            ]),
-        [
-          btn("stashPush", "Stash Changes"),
-          ...(st?.stashes?.length ? [btn("stashPop", "Pop Stash")] : []),
-          btn("refresh", "Refresh"),
-        ],
+              ["commit", "Commit"],
+              ["push", "Push"],
+              ["pull", "Pull"],
+              ["fetch", "Fetch"],
+              ["switchBranch", "Switch Branch…"],
+            ]
+        ).map(([id, title]) => btn(id, title)),
+        [btn("refresh", "Refresh")],
       ],
     };
   }
@@ -316,8 +302,7 @@ export class KabiroScmContribution
   async #refresh(light = false) {
     const rt = rtCtx.readyRuntime(this.#runtime);
     if (!rt || !this.#provider || this.#busy) return;
-    const serial = this.#serial;
-    const prev = this.#provider.status;
+    const [serial, prev] = [this.#serial, this.#provider.status];
     const skipEnrich = light && Boolean(prev);
     try {
       const next = await this.resolver.client.request(
@@ -325,18 +310,12 @@ export class KabiroScmContribution
         "status",
         skipEnrich ? { skipEnrich: true } : {},
       );
-      if (serial === this.#serial && this.#provider) {
-        const merged =
+      if (serial === this.#serial && this.#provider)
+        this.#apply(
           skipEnrich && prev && next.head === prev.head
-            ? {
-                ...next,
-                branches: prev.branches,
-                baseFiles: prev.baseFiles,
-                stashes: prev.stashes,
-              }
-            : next;
-        this.#apply(merged);
-      }
+            ? { ...next, branches: prev.branches, baseFiles: prev.baseFiles, stashes: prev.stashes }
+            : next,
+        );
     } catch {}
   }
 
@@ -378,11 +357,6 @@ export class KabiroScmContribution
     return next;
   }
 
-  async #createBranch(prompt: string, placeHolder: string) {
-    const name = (await this.qi.input({ prompt, placeHolder }))?.trim();
-    return name ? this.#mutate("branch-create", { targetBranch: name }) : undefined;
-  }
-
   registerCommands(commands: core.CommandRegistry) {
     const reg = (id: string, label: string, icon: string, execute: (...a: unknown[]) => unknown) =>
       commands.registerCommand(
@@ -398,16 +372,7 @@ export class KabiroScmContribution
             : undefined;
       return u?.scheme === workspaceScheme ? stripSlash(u) : undefined;
     };
-    const simple: ReadonlyArray<
-      readonly [
-        string,
-        string,
-        string,
-        git.KabiroGitAction,
-        ((s: git.KabiroGitStatus) => string)?,
-        boolean?,
-      ]
-    > = [
+    for (const [id, label, icon, action, info, save] of [
       ["stageAll", "Stage All Changes", "add", "stage"],
       ["unstageAll", "Unstage All Changes", "remove", "unstage"],
       ["fetch", "Fetch", "cloud-download", "fetch", () => "Fetched latest remote changes."],
@@ -416,12 +381,17 @@ export class KabiroScmContribution
         "Pull",
         "repo-pull",
         "pull",
-        (s) => `Pulled ${s.branch} (${s.head.slice(0, 7)}).`,
+        (s: git.KabiroGitStatus) => `Pulled ${s.branch} (${s.head.slice(0, 7)}).`,
         true,
       ],
-      ["stashPop", "Pop Stash", "inbox", "stash-pop", () => "Stash applied."],
-    ];
-    for (const [id, label, icon, action, info, save] of simple)
+      [
+        "push",
+        "Push",
+        "cloud-upload",
+        "push",
+        (s: git.KabiroGitStatus) => `Pushed ${s.branch} to remote.`,
+      ],
+    ] as const)
       reg(id, label, icon, async () => {
         const next = await this.#mutate(action, {}, save);
         if (next && info) void this.msg.info(info(next));
@@ -453,46 +423,6 @@ export class KabiroScmContribution
       );
       if (n) void this.msg.info(`Committed ${n.head.slice(0, 7)}`);
     });
-    reg("createBranch", "New Branch…", "git-branch-create", async () => {
-      const n = await this.#createBranch(
-        "Create new branch from current HEAD",
-        "feat/quick-experiment",
-      );
-      if (n) void this.msg.info(`Switched to new branch ${n.branch}.`);
-    });
-    reg("stashPush", "Stash Changes", "archive", async () => {
-      const t = await this.qi.input({
-        prompt: "Stash message (optional)",
-        placeHolder: "Work in progress",
-      });
-      if (
-        t !== undefined &&
-        (await this.#mutate("stash-push", { message: t.trim() || "Workspace stash" }, true))
-      )
-        void this.msg.info("Changes stashed.");
-    });
-    reg("push", "Push", "cloud-upload", async () => {
-      const st = this.#provider?.status;
-      if (!st) return;
-      const push = async (extra: Record<string, unknown> = {}) => {
-        const n = await this.#mutate("push", extra);
-        if (n) void this.msg.info(`Pushed ${n.branch} to remote.`);
-      };
-      if (st.defaultBranch && st.branch === st.defaultBranch) {
-        const pick = await this.qi.showQuickPick(
-          [
-            { label: "$(git-branch-create) Create a new branch & push (Recommended)", id: "new" },
-            { label: `$(warning) Push directly to ${st.branch}`, id: "direct" },
-          ],
-          { placeholder: `On default branch (${st.branch}). How would you like to push?` },
-        );
-        if (!pick) return;
-        return pick.id === "new"
-          ? void ((await this.#createBranch("New branch name", "feat/my-change")) && (await push()))
-          : push({ allowDefaultBranch: true });
-      }
-      await push();
-    });
     reg("switchBranch", "Switch Branch…", "git-branch", async () => {
       const st = this.#provider?.status;
       if (!st) return;
@@ -508,9 +438,17 @@ export class KabiroScmContribution
       );
       if (!pick || pick.id === st.branch) return;
       const creating = pick.id === "__create__";
-      const n = creating
-        ? await this.#createBranch("New branch name", "feat/quick-experiment")
-        : await this.#mutate("branch-switch", { targetBranch: pick.id }, true);
+      const targetBranch = creating
+        ? (
+            await this.qi.input({ prompt: "New branch name", placeHolder: "feat/quick-experiment" })
+          )?.trim()
+        : pick.id;
+      if (!targetBranch) return;
+      const n = await this.#mutate(
+        creating ? "branch-create" : "branch-switch",
+        { targetBranch },
+        !creating,
+      );
       if (n) void this.msg.info(`Switched to ${creating ? "new " : ""}branch ${n.branch}.`);
     });
     reg("submitTicket", "Submit & Verify", "rocket", async () => {

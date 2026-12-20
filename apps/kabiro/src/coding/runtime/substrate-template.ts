@@ -41,7 +41,6 @@ const actorIdentityVolume = (name: string) => ({
   },
 });
 const capDropAll = (add: string[]) => ({ capabilities: { drop: ["ALL"], add } });
-
 const caFileCache = new Map<string, string>();
 
 export function substrateBootstrapCA(kabiroCAFile?: string) {
@@ -381,7 +380,6 @@ export const VERIFICATION_CHANNEL: SubstrateAssignmentChannel[] = [
     healthPath: "/health",
   },
 ];
-
 export const declaredAppName = (id: string, primaryApp: string | undefined) =>
   id === primaryApp ? "app" : `app-${id}`;
 

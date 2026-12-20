@@ -3,13 +3,12 @@ import {
   Toast,
   ToastAction,
   ToastClose,
-  type ToastData,
   ToastDescription,
   ToastRegion,
   ToastTitle,
   type ToastType,
 } from "@ui-sdk/solid/toast";
-import { Match, onCleanup, Show, Switch } from "solid-js";
+import { onCleanup, Show } from "solid-js";
 import { t } from "../i18n/client";
 import { joinClass } from "./client";
 import { Icon, type IconName } from "./icon";
@@ -72,26 +71,6 @@ const iconForToast = (type: ToastType, icon?: IconName): IconName =>
 
 const TOAST_CLASS =
   "kabiro-toast glass-document-popover [--y:calc(var(--toast-index,0)*-10px)] pointer-events-auto absolute inset-x-0 bottom-0 z-[calc(100-var(--toast-index,0))] flex h-[var(--toast-height)] origin-bottom select-none items-start gap-2.5 overflow-hidden rounded-md border-glass-border-strong bg-popover px-3 py-[11px] text-ink [translate:var(--toast-swipe-x,0px)_calc(var(--y)+var(--toast-swipe-y,0px))] [scale:calc(1-var(--toast-index,0)*0.045)] transition-[translate,scale,opacity,height] duration-[280ms] ease-enter data-[type=error]:border-line-danger data-[type=warning]:border-[color-mix(in_srgb,var(--color-warning)_36%,var(--glass-border))] data-[type=success]:border-[color-mix(in_srgb,var(--color-success)_34%,var(--glass-border))] [&:not([data-front],[data-expanded])]:h-[var(--toast-front-height)] [&:not([data-front],[data-expanded])]:opacity-[calc(1-var(--toast-index,0)*0.14)] data-[expanded]:[--y:calc(-1*(var(--toast-offset,0px)+var(--toast-index,0)*10px))] data-[expanded]:scale-100 data-[expanded]:opacity-100 data-[starting-style]:transition-none data-[swiping]:transition-none [&[data-starting-style][data-front]]:[--y:100%] [&[data-starting-style][data-front]]:opacity-0 [&[data-starting-style]:not([data-front])]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-opacity motion-reduce:duration-[var(--duration-reduced)]";
-const TOAST_BODY_CLASS =
-  "kabiro-toast-body flex min-w-0 flex-1 select-text flex-col gap-0.5 pt-0.5";
-
-const ToastBodyContent = (props: { toastItem: ToastData<unknown>; badge?: string | undefined }) => (
-  <>
-    <div class="flex min-w-0 flex-col items-start gap-0.5">
-      <Show when={props.badge}>
-        {(b) => (
-          <span class="max-w-full truncate rounded-pill bg-river-soft px-1.5 py-px font-mono text-[10.5px] font-semibold leading-[1.35] text-river-deep">
-            {b()}
-          </span>
-        )}
-      </Show>
-      <ToastTitle class="min-w-0 font-sans text-sm font-medium leading-[1.35] text-ink [overflow-wrap:anywhere]" />
-    </div>
-    <Show when={props.toastItem.description}>
-      <ToastDescription class="line-clamp-2 text-xs leading-[1.45] text-ink-muted [overflow-wrap:anywhere]" />
-    </Show>
-  </>
-);
 
 export function KabiroToastHost() {
   onCleanup(() => kabiroToaster.dismiss());
@@ -109,6 +88,23 @@ export function KabiroToastHost() {
           toastItem.data && typeof toastItem.data === "object"
             ? (toastItem.data as KabiroToastMeta)
             : undefined;
+        const body = () => (
+          <>
+            <div class="flex min-w-0 flex-col items-start gap-0.5">
+              <Show when={meta()?.badge}>
+                {(b) => (
+                  <span class="max-w-full truncate rounded-pill bg-river-soft px-1.5 py-px font-mono text-[10.5px] font-semibold leading-[1.35] text-river-deep">
+                    {b()}
+                  </span>
+                )}
+              </Show>
+              <ToastTitle class="min-w-0 font-sans text-sm font-medium leading-[1.35] text-ink [overflow-wrap:anywhere]" />
+            </div>
+            <Show when={toastItem.description}>
+              <ToastDescription class="line-clamp-2 text-xs leading-[1.45] text-ink-muted [overflow-wrap:anywhere]" />
+            </Show>
+          </>
+        );
         return (
           <Toast class={joinClass(TOAST_CLASS, meta()?.className)}>
             <span
@@ -125,24 +121,25 @@ export function KabiroToastHost() {
                 </span>
               </Show>
             </span>
-            <Switch
+            <Show
+              when={meta()?.role === "alert"}
               fallback={
-                <div class={TOAST_BODY_CLASS}>
-                  <ToastBodyContent toastItem={toastItem} badge={meta()?.badge} />
-                </div>
+                <output
+                  class="kabiro-toast-body flex min-w-0 flex-1 select-text flex-col gap-0.5 pt-0.5"
+                  aria-label={meta()?.ariaLabel}
+                >
+                  {body()}
+                </output>
               }
             >
-              <Match when={meta()?.role === "status"}>
-                <output class={TOAST_BODY_CLASS} aria-label={meta()?.ariaLabel}>
-                  <ToastBodyContent toastItem={toastItem} badge={meta()?.badge} />
-                </output>
-              </Match>
-              <Match when={meta()?.role === "alert"}>
-                <div class={TOAST_BODY_CLASS} role="alert" aria-label={meta()?.ariaLabel}>
-                  <ToastBodyContent toastItem={toastItem} badge={meta()?.badge} />
-                </div>
-              </Match>
-            </Switch>
+              <div
+                class="kabiro-toast-body flex min-w-0 flex-1 select-text flex-col gap-0.5 pt-0.5"
+                role="alert"
+                aria-label={meta()?.ariaLabel}
+              >
+                {body()}
+              </div>
+            </Show>
             <Show when={toastItem.action || toastItem.dismissible !== false}>
               <div class="ml-0.5 inline-flex flex-none items-center gap-1">
                 <Show when={toastItem.action}>

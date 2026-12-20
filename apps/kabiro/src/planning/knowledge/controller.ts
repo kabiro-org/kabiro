@@ -65,52 +65,16 @@ export function createKnowledgeController(
             l.id.localeCompare(r.id),
         )
         .slice(0, 2);
-      for (const pending of next) void runGeneration(pending.id);
+      for (const p of next) void runGeneration(p.id);
     }
   }
 
   function runGeneration(generationID: string) {
     if (lifetime.signal.aborted) return Promise.resolve();
-    const execution = executeGeneration(generationID);
-    executions.add(execution);
-    void execution
-      .finally(() => executions.delete(execution))
-      .catch(reportFailure("Wiki generation"));
-    return execution;
-  }
-
-  async function resetRunningGenerations(
-    runningIds: readonly string[],
-    projectIDs: readonly string[],
-  ) {
-    const abandoned = await database.db
-      .select({ id: usageOperation.id })
-      .from(usageOperation)
-      .where(
-        and(
-          eq(usageOperation.purpose, "wiki"),
-          isNull(usageOperation.settledAt),
-          inArray(expression<string>`split_part(${usageOperation.id},':',2)`, [...runningIds]),
-        ),
-      );
-    for (const op of abandoned) await createUsageJournal(database).settle(op.id);
-    for (const projectID of projectIDs)
-      await mutateProjectKnowledgeState(database, projectID, (state) =>
-        state.generation?.state !== "running"
-          ? { skip: true, result: undefined }
-          : {
-              state: {
-                ...state,
-                generation: {
-                  ...state.generation,
-                  state: "pending",
-                  attemptId: null,
-                  updatedAt: new Date().toISOString(),
-                },
-              },
-              result: undefined,
-            },
-      );
+    const exec = executeGeneration(generationID);
+    executions.add(exec);
+    void exec.finally(() => executions.delete(exec)).catch(reportFailure("Wiki generation"));
+    return exec;
   }
 
   return {
@@ -127,26 +91,57 @@ export function createKnowledgeController(
       while (executions.size) await Promise.allSettled([...executions]);
     },
     async recover() {
-      const activeProjects = await database.db
+      const rows = await database.db
         .select({ id: projectTable.id, knowledgeState: projectTable.knowledgeState })
         .from(projectTable)
         .where(
           expression`${projectTable.knowledgeState}->'generation'->>'state' IN ('pending', 'running')`,
         );
-      const runningIds: string[] = [];
-      const projectsWithRunning: string[] = [];
-      const generationIds: string[] = [];
-      for (const row of activeProjects) {
+      const [runningIds, runningProjects, allIds] = [
+        [] as string[],
+        [] as string[],
+        [] as string[],
+      ];
+      for (const row of rows) {
         const gen = parseKnowledgeState(row.knowledgeState).generation;
         if (!gen || (gen.state !== "pending" && gen.state !== "running")) continue;
         if (gen.state === "running") {
-          projectsWithRunning.push(row.id);
+          runningProjects.push(row.id);
           runningIds.push(gen.id);
         }
-        generationIds.push(gen.id);
+        allIds.push(gen.id);
       }
-      if (runningIds.length > 0) await resetRunningGenerations(runningIds, projectsWithRunning);
-      for (const generationID of generationIds) void runGeneration(generationID);
+      if (runningIds.length) {
+        const abandoned = await database.db
+          .select({ id: usageOperation.id })
+          .from(usageOperation)
+          .where(
+            and(
+              eq(usageOperation.purpose, "wiki"),
+              isNull(usageOperation.settledAt),
+              inArray(expression<string>`split_part(${usageOperation.id},':',2)`, runningIds),
+            ),
+          );
+        for (const op of abandoned) await createUsageJournal(database).settle(op.id);
+        for (const projectID of runningProjects)
+          await mutateProjectKnowledgeState(database, projectID, (state) =>
+            state.generation?.state !== "running"
+              ? { skip: true, result: undefined }
+              : {
+                  state: {
+                    ...state,
+                    generation: {
+                      ...state.generation,
+                      state: "pending",
+                      attemptId: null,
+                      updatedAt: new Date().toISOString(),
+                    },
+                  },
+                  result: undefined,
+                },
+          );
+      }
+      for (const id of allIds) void runGeneration(id);
     },
     async generate(projectID: string, userID: string, automatic = false, commitSha?: string) {
       lifetime.signal.throwIfAborted();
@@ -162,38 +157,43 @@ export function createKnowledgeController(
           async (state, db) => {
             const prev = state.generation;
             if (
-              (prev && (prev.state === "pending" || prev.state === "running")) ||
+              prev?.state === "pending" ||
+              prev?.state === "running" ||
               (automatic &&
                 (prev?.sourceCommitSha === current.commitSha ||
                   state.lastSucceededCommitSha === current.commitSha))
             )
               return { skip: true, result: undefined };
-            const id = crypto.randomUUID();
             await assertInstallationAdmittingIn(db);
-            const now = new Date().toISOString();
-            const resumableCount =
+            const [nextId, now] = [crypto.randomUUID(), new Date().toISOString()];
+            const resumable =
               prev?.state === "failed" && prev.sourceCommitSha === current.commitSha
                 ? (prev.pageCount ?? 0)
                 : 0;
-            const nextEntry: KnowledgeGenerationRecord = {
-              id,
-              projectId: projectID,
-              state: "pending",
-              sourceCommitSha: current.commitSha,
-              pageCount: resumableCount > 0 ? resumableCount : null,
-              failure: null,
-              createdBy: userID,
-              ...(automatic ? { automatic: true } : {}),
-              modelId: settings.projectEffective.planning.modelId,
-              attemptId: null,
-              modelConnectionId: null,
-              modelConnectionVersion: null,
-              progress: null,
-              createdAt: now,
-              updatedAt: now,
-              completedAt: null,
+            return {
+              state: {
+                ...state,
+                generation: {
+                  id: nextId,
+                  projectId: projectID,
+                  state: "pending",
+                  sourceCommitSha: current.commitSha,
+                  pageCount: resumable > 0 ? resumable : null,
+                  failure: null,
+                  createdBy: userID,
+                  ...(automatic ? { automatic: true } : {}),
+                  modelId: settings.projectEffective.planning.modelId,
+                  attemptId: null,
+                  modelConnectionId: null,
+                  modelConnectionVersion: null,
+                  progress: null,
+                  createdAt: now,
+                  updatedAt: now,
+                  completedAt: null,
+                },
+              },
+              result: nextId,
             };
-            return { state: { ...state, generation: nextEntry }, result: id };
           },
           { tx },
         );
@@ -232,24 +232,24 @@ export function createKnowledgeController(
         )
         .orderBy(asc(projectTable.id));
       let worked = false;
-      await runBounded(projects, 6, async (project) => {
-        if (!project.userId) return;
-        const state = parseKnowledgeState(project.knowledgeState);
+      await runBounded(projects, 6, async (proj) => {
+        if (!proj.userId) return;
+        const state = parseKnowledgeState(proj.knowledgeState);
         if (state.generation?.state === "pending" || state.generation?.state === "running") return;
         try {
           const branch = await repositoryReader.getDefaultBranch(
-            kabiroForgeSource(project.repositoryUrl),
+            kabiroForgeSource(proj.repositoryUrl),
           );
           if (
-            branch.name !== project.defaultBranch ||
+            branch.name !== proj.defaultBranch ||
             state.generation?.sourceCommitSha === branch.headSha ||
             state.lastSucceededCommitSha === branch.headSha
           )
             return;
-          const after = await this.generate(project.id, project.userId, true, branch.headSha);
+          const after = await this.generate(proj.id, proj.userId, true, branch.headSha);
           if (after && after.id !== state.generation?.id) worked = true;
         } catch {
-          /* A repository/access failure is retried on the next bounded reconciliation. */
+          /* Retried on next bounded reconciliation. */
         }
       });
       return worked;

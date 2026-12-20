@@ -26,7 +26,7 @@ import {
 import { KabiroWorkspaceFiles, workspaceScheme } from "./kabiro-workspace-files";
 
 const MANIFEST_RE =
-  /^(package\.json|cargo\.toml|go\.mod|pyproject\.toml|gemfile|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|makefile|justfile|flake\.nix|deno\.json|bunfig\.toml)$/i;
+  /^(package\.json|cargo\.toml|go\.mod|pyproject\.toml|gemfile|composer\.json|pom\.xml|makefile|justfile|deno\.json)$/i;
 const SKIP_RE =
   /^(?:(?:package-lock|composer)\.json|(?:pnpm|yarn|bun|cargo|poetry|uv|gemfile)\.lockb?|go\.sum|\.ds_store)$|\.(png|jpe?g|gif|webp|ico|pdf|zip|tar|gz|woff2?|ttf|otf|mp4|webm|wasm|bin|exe|so|dylib)$/i;
 
@@ -35,84 +35,7 @@ const A11Y_REGIONS: ReadonlyArray<readonly [string, string, string]> = [
   ["#theia-main-content-panel", "main", "Editor"],
   ["#theia-bottom-content-panel", "region", "Panel"],
   ["#theia-statusBar", "region", "Status bar"],
-  ["#quick-input-container", "region", "Quick input"],
-  [".theia-notifications-container", "region", "Notifications"],
-  [".lm-Menu", "region", "Menu"],
 ];
-const A11Y_IGNORED =
-  ".monaco-editor .view-lines, .monaco-editor .cursors-layer, .monaco-editor .view-overlays, .monaco-editor .margin-view-overlays, .xterm, .kabiro-runtime-output";
-
-function installAccessibility(doc: Document): () => void {
-  const view = doc.defaultView;
-  if (!view) return () => {};
-  const set = (el: Element, n: string, v: string) =>
-    el.getAttribute(n) !== v && el.setAttribute(n, v);
-  const harden = () => {
-    for (const [sel, role, label] of A11Y_REGIONS)
-      for (const el of doc.querySelectorAll(sel)) {
-        set(el, "role", role);
-        set(el, "aria-label", label);
-      }
-    for (const tab of doc.querySelectorAll("ul[role='tablist'] > li")) {
-      set(tab, "role", "tab");
-      set(tab, "aria-selected", String(tab.classList.contains("lm-mod-current")));
-      if (tab.parentElement?.getAttribute("aria-orientation") === "vertical") {
-        const label = tab.querySelector(".lm-TabBar-tabLabel")?.textContent?.trim();
-        if (label) set(tab, "aria-label", label);
-      }
-    }
-    for (const entry of doc.querySelectorAll("#theia-statusBar .element")) {
-      const cmd = entry.classList.contains("hasCommand");
-      set(entry, "role", cmd ? "button" : "group");
-      if (cmd) set(entry, "tabindex", "0");
-      else entry.removeAttribute("tabindex");
-    }
-    for (const el of doc.querySelectorAll(".lm-Menu-item[data-type='separator']")) {
-      set(el, "role", "separator");
-      el.removeAttribute("tabindex");
-    }
-  };
-  harden();
-  let raf = 0;
-  const obs = new view.MutationObserver((recs) => {
-    if (
-      raf ||
-      !recs.some(
-        (r) =>
-          !(r.target instanceof view.Element ? r.target : r.target?.parentElement)?.closest(
-            A11Y_IGNORED,
-          ),
-      )
-    )
-      return;
-    raf = view.requestAnimationFrame(() => {
-      raf = 0;
-      harden();
-    });
-  });
-  obs.observe(doc.documentElement, {
-    childList: true,
-    subtree: true,
-    attributes: true,
-    attributeFilter: ["class"],
-  });
-  const activate = (e: KeyboardEvent) => {
-    if (
-      (e.key !== "Enter" && e.key !== " ") ||
-      !(e.target instanceof view.Element) ||
-      !e.target.matches("#theia-statusBar [role='button']")
-    )
-      return;
-    e.preventDefault();
-    (e.target as HTMLElement).click();
-  };
-  doc.addEventListener("keydown", activate);
-  return () => {
-    if (raf) view.cancelAnimationFrame(raf);
-    obs.disconnect();
-    doc.removeEventListener("keydown", activate);
-  };
-}
 
 function pickStarterFile(children: readonly FileStat[] | undefined): URI | undefined {
   const files = children?.filter((c) => !c.isDirectory);
@@ -192,6 +115,13 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
       },
       { capture: true, signal },
     );
+    for (const [sel, role, label] of A11Y_REGIONS) {
+      const el = document.querySelector(sel);
+      if (el) {
+        el.setAttribute("role", role);
+        el.setAttribute("aria-label", label);
+      }
+    }
 
     const initialSync = parseKabiroThemeQuery(window.location.search);
     this.#desiredThemeMode = initialSync.mode;
@@ -207,7 +137,6 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
     this.#toDispose.pushAll([
       Disposable.create(() => ac.abort()),
       Disposable.create(() => ro.disconnect()),
-      Disposable.create(installAccessibility(document)),
       kabiroRuntimeContext.subscribe((state) => {
         if (state?.writerState && typeof state.canWrite === "boolean") {
           const text = kabiroWriterLabel({ state: state.writerState, canWrite: state.canWrite });
@@ -284,9 +213,9 @@ export class KabiroChromeContribution implements FrontendApplicationContribution
     if (this.#autoOpened.has(wsID) || this.#hasWorkspaceEditor(wsID)) return;
     this.#autoOpened.add(wsID);
     try {
-      const children =
-        this.workspaces.workspace?.children ?? (await this.fileService.resolve(resource)).children;
-      const starter = pickStarterFile(children);
+      const starter = pickStarterFile(
+        this.workspaces.workspace?.children ?? (await this.fileService.resolve(resource)).children,
+      );
       if (
         starter &&
         this.workspaces.workspace?.resource.authority === wsID &&

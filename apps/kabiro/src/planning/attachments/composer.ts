@@ -1,8 +1,6 @@
 import { attachmentIDs } from "#domain/conversation";
 import { readableMentions, replaceOutsideCode, serializeMentions } from "./mention-text";
 
-// Markdown remains the persisted format. The prose field and file controls edit
-// separate parts of that value; callers must retain/submit the complete content.
 const references = new WeakMap<HTMLTextAreaElement, string[]>();
 const ATTACHMENT_LINK_RE = /(?:\n\n)?!?\[[^\]\n]*\]\(\/api\/attachments\/[a-f0-9-]{36}\)/gi;
 const joinParts = (text: string, files: readonly string[]) =>
@@ -22,13 +20,10 @@ function splitAttachmentContent(content: string) {
 
 export const attachmentText = (content: string) =>
   readableMentions(splitAttachmentContent(content).text);
-
 export const replaceAttachmentText = (content: string, input: HTMLTextAreaElement) =>
   joinParts(serializeMentions(input.value, input), splitAttachmentContent(content).files);
-
 export const appendAttachmentMarkdown = (content: string, markdown: string) =>
   !markdown ? content : content ? `${content}\n\n${markdown}` : markdown;
-
 export const removeAttachmentMarkdown = (content: string, id: string) => {
   const { text, files } = splitAttachmentContent(content);
   return joinParts(
@@ -36,7 +31,6 @@ export const removeAttachmentMarkdown = (content: string, id: string) => {
     files.filter((f) => !attachmentIDs(f).includes(id)),
   );
 };
-
 export const readAttachmentContent = (input: HTMLTextAreaElement) =>
   joinParts(serializeMentions(input.value, input), references.get(input) ?? []);
 
@@ -48,7 +42,7 @@ export function restoreAttachmentContent(input: HTMLTextAreaElement, content: st
   input.dispatchEvent(new Event("kabiro-attachment-content"));
 }
 
-function writeAttachmentContent(
+function writeAttachment(
   target: HTMLTextAreaElement,
   next: string,
   onChange?: (content: string) => void,
@@ -63,12 +57,12 @@ export function appendTextareaAttachment(
   markdown: string,
   onChange?: (content: string) => void,
 ) {
-  if (!markdown || !target?.isConnected) return;
-  writeAttachmentContent(
-    target,
-    appendAttachmentMarkdown(readAttachmentContent(target), markdown),
-    onChange,
-  );
+  if (markdown && target?.isConnected)
+    writeAttachment(
+      target,
+      appendAttachmentMarkdown(readAttachmentContent(target), markdown),
+      onChange,
+    );
 }
 
 export function removeTextareaAttachment(
@@ -77,10 +71,6 @@ export function removeTextareaAttachment(
   onChange?: (content: string) => void,
 ) {
   if (!target) return;
-  writeAttachmentContent(
-    target,
-    removeAttachmentMarkdown(readAttachmentContent(target), id),
-    onChange,
-  );
+  writeAttachment(target, removeAttachmentMarkdown(readAttachmentContent(target), id), onChange);
   target.focus({ preventScroll: true });
 }

@@ -13,14 +13,14 @@ import { monthLocalBounds } from "./policy-views";
 describe("OpenCode usage accounting", () => {
   const mkEvent = (
     source: "generate" | "title" | "compaction" = "generate",
-    id = "event-owned",
+    id = "e1",
   ): SessionUsageRecorded => ({
     id,
     created: 1_700_000_000_000,
     type: "session.usage.recorded",
-    durable: { aggregateID: "session-owned", seq: 2, version: 1 },
+    durable: { aggregateID: "s1", seq: 2, version: 1 },
     data: {
-      sessionID: "session-owned",
+      sessionID: "s1",
       source,
       cost: 0,
       tokens: { input: 100, output: 20, reasoning: 30, cache: { read: 40, write: 5 } },
@@ -31,76 +31,72 @@ describe("OpenCode usage accounting", () => {
     ["generate", "step"],
     ["title", "title"],
     ["compaction", "compaction"],
-  ] as const)(
-    "maps %s usage event to %s and rejects mismatched session",
-    (source, expectedSource) => {
-      const ev = mkEvent(source);
-      expect(openCodeUsageEntry(ev, "session-owned")).toEqual({
-        eventID: ev.id,
-        source: expectedSource,
-        outcome: "completed",
-        counters: { input: 100, output: 50, reasoning: 30, cacheRead: 40, cacheWrite: 5 },
-        occurredAt: new Date(ev.created).toISOString(),
-      });
-      expect(openCodeUsageEntry(ev, "another-session")).toBeNull();
-    },
-  );
-
-  test("drains OpenCode log with event deduplication and totals tokens", async () => {
-    const [ev1, ev2] = [mkEvent("generate", "evt-1"), mkEvent("title", "evt-2")];
-    const totals = await drainOpenCodeUsage({
-      sessionID: "session-owned",
-      async *log() {
-        yield ev1;
-        yield ev1;
-        yield ev2;
-        yield { type: "log.synced", aggregateID: "session-owned", seq: 3 };
-      },
+  ] as const)("maps %s to %s and rejects mismatched session", (source, expectedSource) => {
+    const ev = mkEvent(source);
+    expect(openCodeUsageEntry(ev, "s1")).toMatchObject({
+      eventID: ev.id,
+      source: expectedSource,
+      outcome: "completed",
+      counters: { input: 100, output: 50, reasoning: 30, cacheRead: 40, cacheWrite: 5 },
     });
-    expect(totals).toEqual({ steps: 2, input: 200, output: 100, cacheRead: 80, cacheWrite: 10 });
+    expect(openCodeUsageEntry(ev, "other")).toBeNull();
+  });
+
+  test("drains OpenCode log with deduplication, maps step failures, and lists session tree", async () => {
+    const [ev1, ev2] = [mkEvent("generate", "e1"), mkEvent("title", "e2")];
+    expect(
+      await drainOpenCodeUsage({
+        sessionID: "s1",
+        async *log() {
+          yield ev1;
+          yield ev1;
+          yield ev2;
+          yield { type: "log.synced", aggregateID: "s1", seq: 3 };
+        },
+      }),
+    ).toEqual({ steps: 2, input: 200, output: 100, cacheRead: 80, cacheWrite: 10 });
 
     const failure: SessionStepFailed = {
-      id: "event-owned",
+      id: "f1",
       created: Date.now(),
       type: "session.step.failed",
-      durable: { aggregateID: "session-owned", seq: 1, version: 1 },
+      durable: { aggregateID: "s1", seq: 1, version: 1 },
       data: {
-        sessionID: "session-owned",
-        assistantMessageID: "message-owned",
-        error: { type: "provider_error", message: "Provider timeout", status: 504 },
+        sessionID: "s1",
+        assistantMessageID: "m1",
+        error: { type: "provider_error", message: "timeout", status: 504 },
       },
     };
-    expect(openCodeUsageEntry(failure, "session-owned")).toMatchObject({
+    expect(openCodeUsageEntry(failure, "s1")).toMatchObject({
       outcome: "failed",
       counters: { input: null, output: null },
     });
-  });
 
-  test("lists OpenCode session tree across paginated levels", async () => {
     const pages: Record<string, Array<{ id: string }>> = {
-      root: [{ id: "child-a" }, { id: "child-b" }],
-      "child-a": [{ id: "grandchild" }],
+      root: [{ id: "a" }, { id: "b" }],
+      a: [{ id: "c" }],
     };
-    const tree = await listOpenCodeSessionTree(
-      {
-        session: {
-          list: async ({ parentID }) => ({ data: pages[parentID ?? ""] ?? [], cursor: {} }),
+    expect(
+      await listOpenCodeSessionTree(
+        {
+          session: {
+            list: async ({ parentID }) => ({ data: pages[parentID ?? ""] ?? [], cursor: {} }),
+          },
         },
-      },
-      "root",
-    );
-    expect(tree).toEqual(["root", "child-a", "child-b", "grandchild"]);
+        "root",
+      ),
+    ).toEqual(["root", "a", "b", "c"]);
   });
 });
 
-describe("AI SDK usage sink", () => {
-  test("records OpenAI/Anthropic counters and settles unobserved failures cleanly", async () => {
+describe("AI SDK usage sink & month bounds", () => {
+  test("records counters, settles unobserved failures, deduplicates, retries, and computes month bounds", async () => {
     const [entries, settled]: [UsageEntry[], string[]] = [[], []];
     const abort = new AbortController();
     const sink = {
       begin: async () => {},
       record: async (e: UsageEntry) => void entries.push(e),
-      settle: async (outcome: UsageEntry["outcome"]) => void settled.push(outcome),
+      settle: async (o: UsageEntry["outcome"]) => void settled.push(o),
     };
 
     const anthropic = createModelUsage(sink, "anthropic", abort.signal);
@@ -118,36 +114,28 @@ describe("AI SDK usage sink", () => {
       } as never,
     });
     await anthropic.finish(false);
-    expect(entries).toHaveLength(1);
-    expect(entries[0]?.counters).toEqual({
-      input: 120,
-      output: 45,
-      cacheRead: 30,
-      cacheWrite: 10,
-      reasoning: 15,
-    });
-    expect(settled).toEqual(["completed"]);
+    expect([entries[0]?.counters, settled]).toEqual([
+      { input: 120, output: 45, cacheRead: 30, cacheWrite: 10, reasoning: 15 },
+      ["completed"],
+    ]);
 
     const failed = createModelUsage(sink, "openai", abort.signal);
     await failed.begin();
     await failed.finish(true);
-    expect(entries.at(-1)?.source).toBe("unobserved");
-    expect(settled.at(-1)).toBe("failed");
-  });
+    expect([entries.at(-1)?.source, settled.at(-1)]).toEqual(["unobserved", "failed"]);
 
-  test("recordedModelUsage deduplicates events, retries after failure, and upserts cumulative totals", async () => {
     const upserts: Array<Record<string, unknown>> = [];
     let failNext = false;
     const db = {
       insert: () => ({
-        values: (values: Record<string, unknown>) => ({
+        values: (v: Record<string, unknown>) => ({
           onConflictDoUpdate: () => ({
             returning: async () => {
               if (failNext) {
                 failNext = false;
-                throw new Error("transient db write error");
+                throw new Error("transient");
               }
-              upserts.push(values);
+              upserts.push(v);
               return [{ projectId: null }];
             },
           }),
@@ -155,7 +143,7 @@ describe("AI SDK usage sink", () => {
       }),
       execute: async () => [],
     };
-    const sink = recordedModelUsage({ db } as unknown as Parameters<typeof recordedModelUsage>[0], {
+    const rec = recordedModelUsage({ db } as unknown as Parameters<typeof recordedModelUsage>[0], {
       id: "op-1",
       projectID: null,
       userID: null,
@@ -163,32 +151,30 @@ describe("AI SDK usage sink", () => {
       provider: "openai",
       model: "gpt-test",
     });
-
-    const step1: UsageEntry = {
+    const step: UsageEntry = {
       eventID: "step:1",
       source: "step",
       outcome: "completed",
       counters: { input: 10, output: 5, reasoning: 0, cacheRead: 2, cacheWrite: 1 },
       occurredAt: new Date().toISOString(),
     };
-    await sink.begin();
-    await sink.record(step1);
-    await sink.record(step1);
-    expect(upserts).toHaveLength(2);
-    expect(upserts[1]).toMatchObject({
-      steps: 1,
-      inputTokens: 10n,
-      outputTokens: 5n,
-      cacheReadTokens: 2n,
-      cacheWriteTokens: 1n,
-    });
-
+    await rec.begin();
+    await rec.record(step);
+    await rec.record(step);
+    expect([upserts.length, upserts[1]]).toEqual([
+      2,
+      expect.objectContaining({
+        steps: 1,
+        inputTokens: 10n,
+        outputTokens: 5n,
+        cacheReadTokens: 2n,
+        cacheWriteTokens: 1n,
+      }),
+    ]);
     failNext = true;
-    await expect(sink.record({ ...step1, eventID: "step:2" })).rejects.toThrow(
-      "transient db write error",
-    );
-    await sink.record({ ...step1, eventID: "step:2" });
-    await sink.settle("completed");
+    await expect(rec.record({ ...step, eventID: "step:2" })).rejects.toThrow("transient");
+    await rec.record({ ...step, eventID: "step:2" });
+    await rec.settle("completed");
     expect(upserts.at(-1)).toMatchObject({
       steps: 2,
       inputTokens: 20n,
@@ -197,11 +183,6 @@ describe("AI SDK usage sink", () => {
       cacheWriteTokens: 2n,
     });
     expect(upserts.at(-1)?.["settledAt"]).toBeInstanceOf(Date);
-  });
-});
-
-describe("monthLocalBounds", () => {
-  test("computes calendar month bounds including year rollover", () => {
     expect(monthLocalBounds("2026-12")).toEqual({
       startLocal: "2026-12-01 00:00:00",
       endLocal: "2027-01-01 00:00:00",

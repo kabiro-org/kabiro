@@ -12,9 +12,9 @@ import {
 } from "solid-js";
 import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../shared/change-effect";
 import { Button } from "../../app/ui/button";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
+import { createChangeEffect } from "../../shared/change-effect";
 import { FeedbackItem, ReviewComposer, useReviewFeedback } from "./feedback-item";
 import {
   type ComposerPhase,
@@ -79,7 +79,7 @@ export function ReviewPanel(props: {
     scope: viewKey,
   });
 
-  const [composerPhase, setComposerPhase] = createSignal<ComposerPhase>((): ComposerPhase => {
+  const [composerPhase, setComposerPhase] = createSignal((): ComposerPhase => {
     viewKey();
     return { kind: "closed", position: { x: 12, y: 12 } };
   });
@@ -179,7 +179,6 @@ export function ReviewPanel(props: {
   onSettled(() => {
     if (props.stageVisible === false) stageHandle?.pause();
   });
-
   createChangeEffect(review.query.data, (result) => {
     if (result)
       props.onThreadCount?.(
@@ -190,28 +189,28 @@ export function ReviewPanel(props: {
   onSettled(() => {
     const publish = untrack(() => props.onActions);
     publish?.(actions);
-    const onFullscreenChange = () => {
-      const active = Boolean(stageShell && document.fullscreenElement === stageShell);
-      setStageFullscreen(active);
-      if (!active) setPseudoFullscreen(false);
+    const onFs = () => {
+      const a = Boolean(stageShell && document.fullscreenElement === stageShell);
+      setStageFullscreen(a);
+      if (!a) setPseudoFullscreen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && pseudoFullscreen()) setPseudoFullscreen(false);
     };
-    document.addEventListener("fullscreenchange", onFullscreenChange);
-    window.addEventListener("keydown", onKeyDown);
-    const visibility =
+    document.addEventListener("fullscreenchange", onFs);
+    window.addEventListener("keydown", onKey);
+    const vis =
       typeof IntersectionObserver === "function" && surface
         ? new IntersectionObserver((entries) => {
             if (entries.some((e) => !e.isIntersecting) && props.active === false)
               stageHandle?.pause();
           })
         : undefined;
-    if (visibility && surface) visibility.observe(surface);
+    if (vis && surface) vis.observe(surface);
     return () => {
-      visibility?.disconnect();
-      document.removeEventListener("fullscreenchange", onFullscreenChange);
-      window.removeEventListener("keydown", onKeyDown);
+      vis?.disconnect();
+      document.removeEventListener("fullscreenchange", onFs);
+      window.removeEventListener("keydown", onKey);
       publish?.(undefined);
       stageHandle?.pause();
     };
@@ -234,7 +233,7 @@ export function ReviewPanel(props: {
         image={composerPhase().capture?.frame ? frameURL() || undefined : undefined}
         onBody={setBody}
         active={props.active !== false && showComposer()}
-        onSubmit={(event) => void submitFeedback(event)}
+        onSubmit={(e) => void submitFeedback(e)}
         onDismiss={() =>
           setComposerPhase((p) => ({ kind: "closed", position: p.position, capture: p.capture }))
         }
@@ -319,7 +318,7 @@ export function ReviewPanel(props: {
       )}
       pinLabel={String(currentView.feedback.findIndex((e) => e.id === item().id) + 1)}
       reply={review.replies()[item().id] ?? ""}
-      onReply={(value) => review.setReply(item().id, value)}
+      onReply={(v) => review.setReply(item().id, v)}
       canSeek={isFeedbackSeekable(item(), currentView)}
       onSeek={() => {
         const latest = review.view();
@@ -407,7 +406,6 @@ export function ReviewPanel(props: {
             showComposer() &&
             composerPhase().capture?.context.source === "recording";
           const runningTitle = () => currentView().scenarios.find((s) => s.status === null)?.title;
-
           return (
             <div
               class={`review-layout flex flex-col gap-4 ${props.onActions ? "border-t-0 pt-0" : "pt-1"}`}
@@ -417,9 +415,9 @@ export function ReviewPanel(props: {
                 fallback={
                   <div class="review-stage-collapsed flex min-w-0 flex-col gap-2">
                     <Show when={resolveRecordingNotice(currentView().recording)}>
-                      {(notice) => (
+                      {(n) => (
                         <p class="m-0 rounded-sm border border-line-subtle bg-subpane px-3 py-2 text-xs text-ink-muted">
-                          {notice()}
+                          {n()}
                         </p>
                       )}
                     </Show>
@@ -639,9 +637,9 @@ export function ReviewPanel(props: {
                     inlineBar
                     placeholder={t("workspace.reviewInlineGeneralPlaceholder")}
                     onBody={setBody}
-                    onSubmit={(event) => {
+                    onSubmit={(e) => {
                       setComposerPhase((prev) => ({ kind: "closed", position: prev.position }));
-                      void submitFeedback(event);
+                      void submitFeedback(e);
                     }}
                     onCancel={() => setBody("")}
                     onDismiss={() => setBody("")}

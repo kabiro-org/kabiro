@@ -2,11 +2,11 @@ package connector
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -21,11 +21,6 @@ import (
 const (
 	childWSWriteQueueSize = 32
 	childWSWriteTimeout   = 10 * time.Second
-	maxSSHSessions        = 8
-	maxSSHChannelsPerConn = 64
-	sshChildQueueCap      = 1056
-	sshChildRequestCap    = 64
-	sshDirectDialTimeout  = 10 * time.Second
 )
 
 var errStreamClosed = errors.New("stream closed")
@@ -80,11 +75,7 @@ func (s *wsStream) Write(msg protocol.Message) error {
 func (s *wsStream) Close() { s.closeOnce.Do(func() { s.queue.Close(); _ = s.conn.Close() }) }
 
 func (s *wsStream) writeLoop(onFailure func()) {
-	for {
-		fr, ok := s.queue.Pop()
-		if !ok {
-			return
-		}
+	for fr, ok := s.queue.Pop(); ok; fr, ok = s.queue.Pop() {
 		if s.conn.SetWriteDeadline(time.Now().Add(childWSWriteTimeout)) != nil || s.conn.WriteMessage(fr.messageType, fr.data) != nil {
 			onFailure()
 			return
@@ -300,190 +291,137 @@ func (rt *childRuntime) disconnectStreams() {
 	}
 }
 
-type sshMuxSession struct {
-	streamID  string
-	ctx       context.Context
-	cancel    context.CancelFunc
-	mu        sync.Mutex
-	channels  map[uint32]*sshChildChannel
-	closed    bool
-	closeOnce sync.Once
-}
-
-func (s *sshMuxSession) closeChannels() {
-	s.mu.Lock()
-	s.closed = true
-	chans := slices.Collect(maps.Values(s.channels))
-	clear(s.channels)
-	s.mu.Unlock()
-	s.cancel()
-	for _, ch := range chans {
-		ch.close()
+func runDecodedOperation[T any](raw string, fn func(T) (protocol.CommandView, error)) (protocol.CommandView, error) {
+	var in T
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return protocol.CommandView{}, err
 	}
+	return fn(in)
 }
 
-func (s *sshMuxSession) removeChannel(id uint32) *sshChildChannel {
-	s.mu.Lock()
-	ch := s.channels[id]
-	delete(s.channels, id)
-	s.mu.Unlock()
-	return ch
-}
-
-func (s *sshMuxSession) lookupChannel(id uint32) *sshChildChannel {
-	s.mu.Lock()
-	ch := s.channels[id]
-	s.mu.Unlock()
-	return ch
-}
-
-// SSHManager terminates multiplexed SSH channels directly inside the child connector.
-type SSHManager struct {
-	ctx        context.Context
-	assignment protocol.Assignment
-	send       func(protocol.Message) error
-	sendBinary protocol.BinarySender
-	mu         sync.Mutex
-	sessions   map[string]*sshMuxSession
-}
-
-func NewSSHManager(ctx context.Context, a protocol.Assignment, send func(protocol.Message) error, sendBinary protocol.BinarySender) *SSHManager {
-	return &SSHManager{ctx: ctx, assignment: a, send: send, sendBinary: sendBinary, sessions: map[string]*sshMuxSession{}}
-}
-
-func (m *SSHManager) sendFrame(id string, frame []byte) error {
-	if m.ctx.Err() != nil {
-		return m.ctx.Err()
+func (rt *childRuntime) handleOperation(msg protocol.Message) {
+	resp := protocol.Message{
+		Type: "operation-response", OperationID: msg.OperationID,
+		Action: msg.Action, Process: msg.Process, TerminalID: msg.TerminalID,
 	}
-	if m.sendBinary == nil {
-		return errors.New("binary sender is unavailable")
-	}
-	return m.sendBinary(protocol.BinaryOpWebSocketMessage, protocol.BinaryFlagWSBinary, id, frame)
-}
-
-func (m *SSHManager) sendOpenErr(id string, chanID, reason uint32, msg string) {
-	if fr, err := protocol.EncodeSSHJSON(protocol.SSHOpOpenErr, chanID, protocol.SSHErrorPayload{Reason: reason, Message: msg}); err == nil {
-		_ = m.sendFrame(id, fr)
-	}
-}
-
-func (m *SSHManager) sendReply(id string, chanID, reqID uint32, ok bool) {
-	if reqID != 0 {
-		if fr, err := protocol.EncodeSSHJSON(protocol.SSHOpReply, chanID, protocol.SSHReplyPayload{ReqID: reqID, OK: ok}); err == nil {
-			_ = m.sendFrame(id, fr)
-		}
-	}
-}
-
-func (m *SSHManager) closeSession(s *sshMuxSession) {
-	s.closeChannels()
-	s.closeOnce.Do(func() { _ = m.send(protocol.Message{Type: "stream-close", StreamID: s.streamID}) })
-}
-
-func (m *SSHManager) Attach(msg protocol.Message) bool {
-	if msg.StreamID == "" {
-		return false
-	}
-	m.mu.Lock()
-	var attachErr string
+	_, _, mgrs := rt.snapshot()
+	dev := mgrs.processes != nil && mgrs.processes.Development()
 	switch {
-	case m.ctx.Err() != nil:
-		attachErr = "SSH server is stopping"
-	case m.sessions[msg.StreamID] != nil:
-		attachErr = "SSH stream already exists"
-	case len(m.sessions) >= maxSSHSessions:
-		attachErr = "SSH session limit reached"
+	case msg.OperationID == "":
+		resp.Error = "operation identity is required"
+	case strings.HasPrefix(msg.Action, "process-"):
+		if mgrs.processes == nil {
+			resp.Error = "process manager is unavailable"
+		} else {
+			resp.Error = protocol.ErrorText(mgrs.processes.Action(msg.Process, msg.Action))
+		}
+	case msg.Action == "terminal-close":
+		if mgrs.terminals == nil {
+			resp.Error = "terminal is unavailable"
+		} else {
+			resp.Error = protocol.ErrorText(mgrs.terminals.Close(msg.TerminalID))
+		}
+	case strings.HasPrefix(msg.Action, "command-") && dev && mgrs.commands != nil:
+		var view protocol.CommandView
+		var err error
+		switch msg.Action {
+		case "command-start":
+			view, err = runDecodedOperation(msg.Data, mgrs.commands.Start)
+		case "command-read":
+			view, err = runDecodedOperation(msg.Data, mgrs.commands.Read)
+		case "command-cancel":
+			view, err = runDecodedOperation(msg.Data, func(in protocol.CommandRead) (protocol.CommandView, error) { return mgrs.commands.Cancel(in.ID) })
+		default:
+			err = errors.New("unsupported command operation")
+		}
+		if err == nil {
+			var data []byte
+			data, err = json.Marshal(view)
+			resp.Data = string(data)
+		}
+		resp.Error = protocol.ErrorText(err)
 	default:
-		sCtx, cancel := context.WithCancel(m.ctx)
-		m.sessions[msg.StreamID] = &sshMuxSession{streamID: msg.StreamID, ctx: sCtx, cancel: cancel, channels: map[uint32]*sshChildChannel{}}
+		resp.Error = "unsupported child operation"
 	}
-	m.mu.Unlock()
-	if attachErr != "" {
-		_ = m.send(protocol.Message{Type: "stream-error", StreamID: msg.StreamID, Error: attachErr})
-		return false
-	}
-	if m.send(protocol.Message{Type: "websocket-ready", StreamID: msg.StreamID}) != nil {
-		m.Detach(msg.StreamID)
-		return false
-	}
-	return true
+	_ = rt.send(resp)
 }
 
-func (m *SSHManager) Write(msg protocol.Message) (bool, error) {
-	m.mu.Lock()
-	session := m.sessions[msg.StreamID]
-	m.mu.Unlock()
-	if session == nil {
-		return false, nil
-	}
-	if msg.MessageType != websocket.BinaryMessage {
-		return true, errors.New("SSH stream requires binary frames")
-	}
-	data, err := msg.PayloadBytes()
-	if err != nil || len(data) > protocol.MaxMessageBytes {
-		return true, errors.New("invalid SSH stream frame")
-	}
-	op, chanID, payload, err := protocol.DecodeSSHFrame(data)
-	if err != nil {
-		return true, err
-	}
-	return true, m.dispatchSSHFrame(session, op, chanID, payload)
-}
-
-func (m *SSHManager) Detach(id string) bool {
-	m.mu.Lock()
-	s := m.sessions[id]
-	delete(m.sessions, id)
-	m.mu.Unlock()
-	if s == nil {
-		return false
-	}
-	m.closeSession(s)
-	return true
-}
-
-func (m *SSHManager) CloseAll() {
-	m.mu.Lock()
-	sessions := slices.Collect(maps.Values(m.sessions))
-	clear(m.sessions)
-	m.mu.Unlock()
-	for _, s := range sessions {
-		m.closeSession(s)
-	}
-}
-
-func (m *SSHManager) dispatchSSHFrame(s *sshMuxSession, op byte, chanID uint32, payload []byte) error {
-	switch op {
-	case protocol.SSHOpOpen:
-		var req protocol.SSHOpenPayload
-		if json.Unmarshal(payload, &req) != nil {
-			m.sendOpenErr(s.streamID, chanID, protocol.SSHReasonProhibited, "invalid channel open payload")
-			return nil
-		}
-		m.openSSHChannel(s, chanID, req)
-	case protocol.SSHOpRequest:
-		if ch := s.lookupChannel(chanID); ch != nil && ch.reqQueue != nil {
-			var req protocol.SSHRequestPayload
-			if json.Unmarshal(payload, &req) == nil && errors.Is(ch.reqQueue.Enqueue(req), procutil.ErrQueueFull) {
-				return errors.New("SSH request queue exceeded")
+func applyAppRequestHeaders(ch protocol.Channel, msg protocol.Message, headers http.Header) (string, error) {
+	var host string
+	if ch.Kind == "app" {
+		h, proto := msg.Headers["x-forwarded-host"], msg.Headers["x-forwarded-proto"]
+		if h != "" || proto != "" {
+			if proto != "http" && proto != "https" {
+				return "", errors.New("invalid App proxy authority")
 			}
-		}
-	case protocol.SSHOpData:
-		if ch := s.lookupChannel(chanID); ch != nil && len(payload) > 0 && errors.Is(ch.inQueue.Enqueue(sshInItem{data: append([]byte(nil), payload...)}), procutil.ErrQueueFull) {
-			return errors.New("SSH channel buffer exceeded")
-		}
-	case protocol.SSHOpEOF:
-		if ch := s.lookupChannel(chanID); ch != nil && errors.Is(ch.inQueue.Enqueue(sshInItem{eof: true}), procutil.ErrQueueFull) {
-			return errors.New("SSH channel buffer exceeded")
-		}
-	case protocol.SSHOpWindow:
-		if ch := s.lookupChannel(chanID); ch != nil && len(payload) == 4 {
-			ch.sendWin.Release(int(binary.BigEndian.Uint32(payload)))
-		}
-	case protocol.SSHOpClose:
-		if ch := s.removeChannel(chanID); ch != nil {
-			ch.close()
+			val, err := url.Parse(proto + "://" + h)
+			if err != nil || val.Hostname() == "" || val.Host != h || val.User != nil ||
+				val.Path != "" || val.RawQuery != "" || val.ForceQuery || val.Fragment != "" {
+				return "", errors.New("invalid App proxy authority")
+			}
+			host = h
 		}
 	}
-	return nil
+	if cookie := msg.Headers["cookie"]; cookie != "" {
+		headers.Set("Cookie", cookie)
+	}
+	if msg.AppAuthorization != "" {
+		headers.Set("Authorization", msg.AppAuthorization)
+	}
+	return host, nil
+}
+
+func authorizeAgentRequest(req *http.Request, ch protocol.Channel, a protocol.Assignment) {
+	if ch.Kind != "agent" {
+		return
+	}
+	for _, proc := range a.Processes {
+		if proc.Name == ch.Name {
+			if pw := proc.Env["OPENCODE_PASSWORD"]; pw != "" {
+				req.SetBasicAuth("opencode", pw)
+			}
+			return
+		}
+	}
+}
+
+func channelURL(ch protocol.Channel, p string, ws bool) (string, error) {
+	if ch.Kind == "ide" || protocol.ValidateTarget(ch.Target) != nil {
+		return "", errors.New("channel has no HTTP endpoint")
+	}
+	ref, err := url.Parse(p)
+	if p == "" || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || err != nil || ref.IsAbs() || ref.Host != "" {
+		return "", errors.New("invalid channel path")
+	}
+	base, _ := url.Parse(ch.Target)
+	base.Path, base.RawPath, base.RawQuery = ref.Path, ref.RawPath, ref.RawQuery
+	if ws {
+		base.Scheme = "ws"
+	}
+	return base.String(), nil
+}
+
+func copyRequestHeaders(dst http.Header, src map[string]string) {
+	for k, v := range src {
+		if allowedRequestHeader(k) {
+			dst.Set(k, v)
+		}
+	}
+}
+
+func (rt *childRuntime) sendBinary(op, flags byte, id string, payload []byte) error {
+	_, ctrl, _ := rt.snapshot()
+	if ctrl == nil {
+		return errors.New("Kabiro control connection is unavailable")
+	}
+	return ctrl.WriteBinary(op, flags, id, payload)
+}
+
+func allowedRequestHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "authorization", "cookie", "connection", "host", "proxy-authorization", "sec-websocket-key", "sec-websocket-version", "sec-websocket-protocol", "sec-websocket-extensions", "upgrade":
+		return false
+	default:
+		return true
+	}
 }

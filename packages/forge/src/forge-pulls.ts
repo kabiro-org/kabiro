@@ -16,7 +16,7 @@ import {
 } from "./forge-http";
 
 type RefSha = { ref: string; sha: string };
-type PullRequestResponse = {
+type PrRes = {
   number: number;
   html_url: string;
   state: string;
@@ -24,7 +24,7 @@ type PullRequestResponse = {
   base: RefSha;
   head: RefSha;
 };
-type PullRequestFileResponse = {
+type PrFileRes = {
   filename: string;
   previous_filename?: string | null | undefined;
   status?: string | null | undefined;
@@ -36,8 +36,7 @@ type PullRequestFileResponse = {
 
 const MAX_PR_FILES = 100;
 const MAX_PATCH_BYTES = 64 * 1024;
-const MERGE_RETRY_DELAYS_MS = [100, 150, 250, 400, 500] as const;
-const MERGE_RETRY_MAX_WAIT_MS = 10_000;
+const RETRY_DELAYS = [100, 150, 250, 400, 500] as const;
 const FILE_STATUS: Record<string, PullRequestFileStatus> = {
   added: "added",
   deleted: "deleted",
@@ -45,7 +44,7 @@ const FILE_STATUS: Record<string, PullRequestFileStatus> = {
   renamed: "renamed",
 };
 
-const toPullRequest = (p: PullRequestResponse): PullRequestState => ({
+const toPR = (p: PrRes): PullRequestState => ({
   number: p.number,
   url: p.html_url,
   state: p.state,
@@ -56,20 +55,20 @@ const toPullRequest = (p: PullRequestResponse): PullRequestState => ({
   headSha: p.head.sha,
 });
 
-function toPullRequestFile(raw: PullRequestFileResponse): PullRequestFile {
-  const rawPatch = typeof raw.patch === "string" ? raw.patch : "";
-  const truncated = rawPatch.length > MAX_PATCH_BYTES;
+function toPrFile(raw: PrFileRes): PullRequestFile {
+  const patch = typeof raw.patch === "string" ? raw.patch : "";
+  const truncated = patch.length > MAX_PATCH_BYTES;
   const additions = Math.max(0, Math.trunc(raw.additions ?? 0));
   const deletions = Math.max(0, Math.trunc(raw.deletions ?? 0));
-  const previous = raw.previous_filename?.trim() || undefined;
+  const prev = raw.previous_filename?.trim() || undefined;
   return {
     filename: raw.filename,
-    ...(previous && previous !== raw.filename ? { previousFilename: previous } : {}),
+    ...(prev && prev !== raw.filename ? { previousFilename: prev } : {}),
     status: FILE_STATUS[(raw.status ?? "").toLowerCase()] ?? "modified",
     additions,
     deletions,
     changes: Math.max(additions + deletions, Math.trunc(raw.changes ?? 0)),
-    patch: truncated ? rawPatch.slice(0, MAX_PATCH_BYTES) : rawPatch,
+    patch: truncated ? patch.slice(0, MAX_PATCH_BYTES) : patch,
     truncated,
   };
 }
@@ -78,70 +77,30 @@ export function createForgePullRequests(
   transport: ForgeTransport,
   branches: Pick<ForgeBranches, "getBranch">,
 ) {
-  const getPullRequest = (
-    repo: ForgeRepository,
-    base: string,
-    head: string,
-  ): Promise<PullRequestState | null> =>
+  const getPullRequest = (repo: ForgeRepository, base: string, head: string) =>
     nullOnNotFound(async () =>
-      toPullRequest(
-        await transport.json<PullRequestResponse>(
+      toPR(
+        await transport.json<PrRes>(
           `${repositoryPath(repo)}/pulls/${segment(base)}/${segment(head)}`,
         ),
       ),
     );
 
-  async function postFastForwardMerge(
-    repo: ForgeRepository,
-    pullRequestNumber: number,
-    expectedHeadSha: string,
-  ) {
-    // Forgejo answers 405 while it still computes whether the pull request can merge.
-    for (let attempt = 0, waitedMs = 0; ; attempt += 1) {
-      try {
-        await transport.sendBody(
-          `${repositoryPath(repo)}/pulls/${pullRequestNumber}/merge`,
-          "POST",
-          {
-            Do: "fast-forward-only",
-            head_commit_id: expectedHeadSha,
-            delete_branch_after_merge: false,
-          },
-        );
-        return;
-      } catch (error) {
-        const delayMs =
-          MERGE_RETRY_DELAYS_MS[Math.min(attempt, MERGE_RETRY_DELAYS_MS.length - 1)] ?? 500;
-        if (
-          !(error instanceof ForgeHttpError && error.status === 405) ||
-          waitedMs + delayMs > MERGE_RETRY_MAX_WAIT_MS
-        )
-          throw error;
-        waitedMs += delayMs;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-    }
-  }
-
   return {
     getPullRequest,
-    listPullRequestFiles: (
-      repo: ForgeRepository,
-      pullRequestNumber: number,
-    ): Promise<{ files: PullRequestFile[]; truncated: boolean } | null> =>
+    listPullRequestFiles: (repo: ForgeRepository, prNum: number) =>
       nullOnNotFound(async () => {
-        const pageSize = 50;
-        const collected: PullRequestFileResponse[] = [];
+        const collected: PrFileRes[] = [];
         for (let page = 1; page <= 3; page++) {
-          const items = await transport.json<PullRequestFileResponse[]>(
-            `${repositoryPath(repo)}/pulls/${pullRequestNumber}/files?limit=${pageSize}&page=${page}`,
+          const items = await transport.json<PrFileRes[]>(
+            `${repositoryPath(repo)}/pulls/${prNum}/files?limit=50&page=${page}`,
           );
           const list = Array.isArray(items) ? items : [];
           collected.push(...list);
-          if (collected.length > MAX_PR_FILES || list.length < pageSize) break;
+          if (collected.length > MAX_PR_FILES || list.length < 50) break;
         }
         return {
-          files: collected.slice(0, MAX_PR_FILES).map(toPullRequestFile),
+          files: collected.slice(0, MAX_PR_FILES).map(toPrFile),
           truncated: collected.length > MAX_PR_FILES,
         };
       }),
@@ -157,26 +116,22 @@ export function createForgePullRequests(
         find: () => getPullRequest(input.repository, input.baseBranch, input.headBranch),
         matches: (existing) => existing.headSha === input.expectedHeadSha,
         create: async () =>
-          toPullRequest(
-            await transport.jsonBody<PullRequestResponse>(
-              `${repositoryPath(input.repository)}/pulls`,
-              "POST",
-              {
-                base: input.baseBranch,
-                head: input.headBranch,
-                title: input.title,
-                body: input.body,
-              },
-            ),
+          toPR(
+            await transport.jsonBody<PrRes>(`${repositoryPath(input.repository)}/pulls`, "POST", {
+              base: input.baseBranch,
+              head: input.headBranch,
+              title: input.title,
+              body: input.body,
+            }),
           ),
-        conflictMessage: (_value, recovered) =>
+        conflictMessage: (_v, recovered) =>
           recovered
             ? "Recovered pull request has an unexpected head commit"
             : "Existing pull request does not match the Change commit",
       }),
     async mergeFastForward(
       repo: ForgeRepository,
-      pullRequestNumber: number,
+      prNum: number,
       expectedHeadSha: string,
       defaultBranch: string,
       knownBranch?: BranchState | null,
@@ -184,8 +139,25 @@ export function createForgePullRequests(
       const current =
         knownBranch !== undefined ? knownBranch : await branches.getBranch(repo, defaultBranch);
       if (current?.headSha === expectedHeadSha) return current;
-      await postFastForwardMerge(repo, pullRequestNumber, expectedHeadSha);
-      return { name: defaultBranch, headSha: expectedHeadSha };
+      for (let attempt = 0, waitedMs = 0; ; attempt += 1) {
+        try {
+          await transport.sendBody(`${repositoryPath(repo)}/pulls/${prNum}/merge`, "POST", {
+            Do: "fast-forward-only",
+            head_commit_id: expectedHeadSha,
+            delete_branch_after_merge: false,
+          });
+          return { name: defaultBranch, headSha: expectedHeadSha };
+        } catch (error) {
+          const delayMs = RETRY_DELAYS[Math.min(attempt, RETRY_DELAYS.length - 1)] ?? 500;
+          if (
+            !(error instanceof ForgeHttpError && error.status === 405) ||
+            waitedMs + delayMs > 10_000
+          )
+            throw error;
+          waitedMs += delayMs;
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
     },
   };
 }

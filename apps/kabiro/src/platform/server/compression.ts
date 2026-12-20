@@ -5,38 +5,11 @@ export type ContentEncoding = "zstd" | "br" | "gzip";
 
 const INCOMPRESSIBLE_EXT_RE =
   /\.(?:png|jpe?g|webp|gif|avif|ico|wasm|zip|gz|br|zst|tgz|bz2|xz|pdf|mp4|webm|mov|mp3|ogg|woff2?|ttf|otf|eot)$/i;
-
-export function acceptsEncoding(header: string | null, encoding: ContentEncoding): boolean {
-  if (!header) return false;
-  for (const part of header.toLowerCase().split(",")) {
-    const [rawName, ...params] = part.trim().split(";");
-    const name = rawName?.trim();
-    if (name !== encoding && name !== "*") continue;
-    let q = 1;
-    for (const p of params) {
-      const m = /^q\s*=\s*([0-9.]+)$/.exec(p.trim());
-      if (m?.[1]) q = Number.parseFloat(m[1]);
-    }
-    if (q > 0) return true;
-  }
-  return false;
-}
-
-function isCompressibleSourceRead(request: Pick<Request, "headers">, response: Response): boolean {
-  if (!response.headers.has("x-kabiro-source-version")) return false;
-  const rawPath = request.headers.get("x-kabiro-source-path") ?? "";
-  try {
-    return !INCOMPRESSIBLE_EXT_RE.test(decodeURIComponent(rawPath));
-  } catch {
-    return false;
-  }
-}
-const MIN_COMPRESS_BYTES = 1024;
-const MAX_BUFFERED_COMPRESS_BYTES = 512 * 1024;
+const MIN_BYTES = 1024;
+const MAX_BUFFERED = 512 * 1024;
 const brotliAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
-
-const COMPRESSIBLE_EXACT = new Set([
+const COMPRESSIBLE = new Set([
   "application/json",
   "application/javascript",
   "application/x-javascript",
@@ -45,24 +18,26 @@ const COMPRESSIBLE_EXACT = new Set([
   "application/wasm",
 ]);
 
-function parseAcceptedEncodings(acceptEncoding: string | null): Map<string, number> {
+function parseAcceptedEncodings(header: string | null): Map<string, number> {
   const accepted = new Map<string, number>();
-  if (!acceptEncoding) return accepted;
-  for (const part of acceptEncoding.split(",")) {
-    const segments = part.split(";").map((s) => s.trim().toLowerCase());
-    const token = segments[0];
-    if (!token) continue;
+  if (!header) return accepted;
+  for (const part of header.toLowerCase().split(",")) {
+    const [rawName, ...params] = part.trim().split(";");
+    const name = rawName?.trim();
+    if (!name) continue;
     let q = 1;
-    for (let i = 1; i < segments.length; i++) {
-      const seg = segments[i] ?? "";
-      if (seg.startsWith("q=")) {
-        const parsed = Number(seg.slice(2));
-        if (Number.isFinite(parsed)) q = parsed;
-      }
+    for (const p of params) {
+      const m = /^q\s*=\s*([0-9.]+)$/.exec(p.trim());
+      if (m?.[1] && Number.isFinite(Number(m[1]))) q = Number(m[1]);
     }
-    accepted.set(token, q);
+    accepted.set(name, q);
   }
   return accepted;
+}
+
+export function acceptsEncoding(header: string | null, encoding: ContentEncoding): boolean {
+  const accepted = parseAcceptedEncodings(header);
+  return ((accepted.has(encoding) ? accepted.get(encoding) : accepted.get("*")) ?? 0) > 0;
 }
 
 export function negotiateEncoding(
@@ -73,146 +48,128 @@ export function negotiateEncoding(
   const candidates: readonly ContentEncoding[] = allowZstd
     ? ["zstd", "br", "gzip"]
     : ["br", "gzip"];
-  for (const encoding of candidates) {
-    if ((accepted.get(encoding) ?? 0) > 0) return encoding;
-  }
-  return undefined;
+  return candidates.find((enc) => (accepted.get(enc) ?? 0) > 0);
 }
 
 export function isCompressibleContentType(contentType: string | null): boolean {
-  if (!contentType) return false;
-  const mime = (contentType.split(";", 1)[0] ?? "").trim().toLowerCase();
-  if (!mime || mime === "text/event-stream") return false;
-  if (mime.startsWith("text/")) return true;
-  if (COMPRESSIBLE_EXACT.has(mime)) return true;
-  return mime.endsWith("+json") || mime.endsWith("+xml");
+  const mime = (contentType?.split(";", 1)[0] ?? "").trim().toLowerCase();
+  return Boolean(
+    mime &&
+      mime !== "text/event-stream" &&
+      (mime.startsWith("text/") ||
+        COMPRESSIBLE.has(mime) ||
+        mime.endsWith("+json") ||
+        mime.endsWith("+xml")),
+  );
 }
 
-function appendVary(headers: Headers, value: string): void {
-  const existing = headers.get("vary");
-  if (!existing) {
-    headers.set("vary", value);
-    return;
+function isCompressibleSourceRead(request: Pick<Request, "headers">, response: Response): boolean {
+  if (!response.headers.has("x-kabiro-source-version")) return false;
+  try {
+    return !INCOMPRESSIBLE_EXT_RE.test(
+      decodeURIComponent(request.headers.get("x-kabiro-source-path") ?? ""),
+    );
+  } catch {
+    return false;
   }
-  const tokens = existing.split(",").map((v) => v.trim().toLowerCase());
-  if (tokens.includes("*") || tokens.includes(value.toLowerCase())) return;
-  headers.set("vary", `${existing}, ${value}`);
 }
 
-function weakenEtag(headers: Headers): void {
-  const etag = headers.get("etag");
-  if (etag && !etag.startsWith("W/")) headers.set("etag", `W/${etag}`);
+function withCompressionHeaders(
+  response: Response,
+  encoding?: ContentEncoding,
+  byteLength?: number,
+): Headers {
+  const headers = new Headers(response.headers);
+  const existing = headers.get("vary");
+  if (!existing) headers.set("vary", "Accept-Encoding");
+  else if (
+    !existing.split(",").some((v) => ["*", "accept-encoding"].includes(v.trim().toLowerCase()))
+  )
+    headers.set("vary", `${existing}, Accept-Encoding`);
+  if (encoding) {
+    headers.set("content-encoding", encoding);
+    if (byteLength === undefined) headers.delete("content-length");
+    else headers.set("content-length", String(byteLength));
+    const etag = headers.get("etag");
+    if (etag && !etag.startsWith("W/")) headers.set("etag", `W/${etag}`);
+  }
+  return headers;
 }
 
 function createFlushingCompressionStream(
   source: ReadableStream<Uint8Array>,
   encoding: "br" | "gzip",
-): ReadableStream<Uint8Array> {
-  const compressor =
+) {
+  const comp =
     encoding === "br"
       ? createBrotliCompress({ params: { [constants.BROTLI_PARAM_QUALITY]: 4 } })
       : createGzip({ level: 6 });
   const flushMode = encoding === "br" ? constants.BROTLI_OPERATION_FLUSH : constants.Z_SYNC_FLUSH;
   const reader = source.getReader();
   let [closed, readerDone] = [false, false];
-  let settlePending: (() => void) | undefined;
-
-  const failAndCleanup = (
-    controller: ReadableStreamDefaultController<Uint8Array>,
-    cause: unknown,
-  ) => {
+  let settle: (() => void) | undefined;
+  const wake = () => {
+    settle?.();
+    settle = undefined;
+  };
+  const abort = (ctrl?: ReadableStreamDefaultController<Uint8Array>, cause?: unknown) => {
     if (closed) return;
     closed = true;
-    settlePending?.();
-    settlePending = undefined;
-    compressor.destroy();
+    wake();
+    comp.destroy();
     void reader.cancel(cause).catch(() => {});
     try {
-      controller.error(cause);
+      if (ctrl) cause !== undefined ? ctrl.error(cause) : ctrl.close();
     } catch {}
   };
 
   return new ReadableStream<Uint8Array>({
-    start(controller) {
-      const safeClose = () => {
-        if (closed) return;
-        closed = true;
-        settlePending?.();
-        settlePending = undefined;
-        try {
-          controller.close();
-        } catch {}
-      };
-      compressor.on("data", (chunk: Buffer) => {
-        if (!closed && chunk.byteLength > 0) controller.enqueue(new Uint8Array(chunk));
-      });
-      compressor.on("end", safeClose);
-      compressor.on("close", () => {
-        settlePending?.();
-        settlePending = undefined;
-      });
-      compressor.on("error", (cause) => failAndCleanup(controller, cause));
+    start(ctrl) {
+      comp.on(
+        "data",
+        (chunk: Buffer) => !closed && chunk.byteLength > 0 && ctrl.enqueue(new Uint8Array(chunk)),
+      );
+      comp.on("end", () => abort(ctrl));
+      comp.on("close", wake);
+      comp.on("error", (cause) => abort(ctrl, cause));
     },
-    async pull(controller) {
+    async pull(ctrl) {
       if (closed || readerDone) return;
       try {
         const { done, value } = await reader.read();
         if (closed) return;
         if (done) {
           readerDone = true;
-          compressor.end();
+          comp.end();
           reader.releaseLock();
           return;
         }
         if (value.byteLength > 0) {
           await new Promise<void>((resolve, reject) => {
             if (closed) return resolve();
-            let settled = false;
+            let once = false;
             const finish = (err?: Error | null) => {
-              if (settled) return;
-              settled = true;
-              settlePending = undefined;
-              if (err && !closed) reject(err);
-              else resolve();
+              if (once) return;
+              once = true;
+              settle = undefined;
+              err && !closed ? reject(err) : resolve();
             };
-            settlePending = () => finish();
-            compressor.write(value, (err) => {
-              if (err || closed) return finish(err);
-              compressor.flush(flushMode, () => finish());
-            });
+            settle = () => finish();
+            comp.write(value, (err) =>
+              err || closed ? finish(err) : comp.flush(flushMode, () => finish()),
+            );
           });
         }
       } catch (cause) {
-        failAndCleanup(controller, cause);
+        abort(ctrl, cause);
         try {
           reader.releaseLock();
         } catch {}
       }
     },
     cancel(reason) {
-      closed = true;
-      settlePending?.();
-      settlePending = undefined;
-      compressor.destroy();
-      return reader.cancel(reason).catch(() => {});
+      abort(undefined, reason);
     },
-  });
-}
-
-function parseContentLength(headers: Headers): number | null {
-  const raw = headers.get("content-length");
-  if (raw === null) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? n : null;
-}
-
-function withVaryResponse(response: Response, body?: BodyInit | null): Response {
-  const headers = new Headers(response.headers);
-  appendVary(headers, "Accept-Encoding");
-  return new Response(body === undefined ? response.body : body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
   });
 }
 
@@ -223,10 +180,7 @@ export async function compressResponse(
 ): Promise<Response> {
   if (
     response.status < 200 ||
-    response.status === 204 ||
-    response.status === 205 ||
-    response.status === 206 ||
-    response.status === 304 ||
+    [204, 205, 206, 304].includes(response.status) ||
     response.headers.has("content-encoding") ||
     request.headers.has("range") ||
     (!isCompressibleContentType(response.headers.get("content-type")) &&
@@ -234,42 +188,43 @@ export async function compressResponse(
   )
     return response;
 
-  if (request.method === "HEAD" || !response.body) return withVaryResponse(response);
+  const init = { status: response.status, statusText: response.statusText };
+  const varyOnly = (body: BodyInit | null = response.body) =>
+    new Response(body, { ...init, headers: withCompressionHeaders(response) });
+  if (request.method === "HEAD" || !response.body) return varyOnly();
 
-  const declared = parseContentLength(response.headers);
-  if (declared !== null && declared < MIN_COMPRESS_BYTES) return withVaryResponse(response);
+  const rawLen = response.headers.get("content-length");
+  const declared =
+    rawLen !== null && Number.isFinite(Number(rawLen)) && Number(rawLen) >= 0
+      ? Number(rawLen)
+      : null;
+  if (declared !== null && declared < MIN_BYTES) return varyOnly();
 
-  const acceptHeader = request.headers.get("accept-encoding");
+  const accept = request.headers.get("accept-encoding");
   const isStreaming =
     options?.streaming === true ||
     response.headers.get("x-server-function-format") === "0" ||
-    (declared !== null && declared > MAX_BUFFERED_COMPRESS_BYTES);
+    (declared !== null && declared > MAX_BUFFERED);
 
   if (isStreaming) {
-    const streamEnc = negotiateEncoding(acceptHeader, false);
-    if (!streamEnc || streamEnc === "zstd") return withVaryResponse(response);
-    const headers = new Headers(response.headers);
-    headers.set("content-encoding", streamEnc);
-    headers.delete("content-length");
-    appendVary(headers, "Accept-Encoding");
-    weakenEtag(headers);
-    return new Response(createFlushingCompressionStream(response.body, streamEnc), {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
+    const enc = negotiateEncoding(accept, false);
+    return !enc || enc === "zstd"
+      ? varyOnly()
+      : new Response(createFlushingCompressionStream(response.body, enc), {
+          ...init,
+          headers: withCompressionHeaders(response, enc),
+        });
   }
 
-  const encoding = negotiateEncoding(acceptHeader, true);
-  if (!encoding) return withVaryResponse(response);
-
+  const enc = negotiateEncoding(accept, true);
+  if (!enc) return varyOnly();
   const raw = new Uint8Array(await response.arrayBuffer());
-  if (raw.byteLength < MIN_COMPRESS_BYTES) return withVaryResponse(response, raw);
+  if (raw.byteLength < MIN_BYTES) return varyOnly(raw);
 
   const compressed =
-    encoding === "zstd"
+    enc === "zstd"
       ? new Uint8Array(await Bun.zstdCompress(raw, { level: 3 }))
-      : encoding === "br"
+      : enc === "br"
         ? new Uint8Array(
             await brotliAsync(raw, {
               params: {
@@ -280,16 +235,10 @@ export async function compressResponse(
           )
         : new Uint8Array(await gzipAsync(raw, { level: 6 }));
 
-  if (compressed.byteLength >= raw.byteLength) return withVaryResponse(response, raw);
-
-  const headers = new Headers(response.headers);
-  headers.set("content-encoding", encoding);
-  headers.set("content-length", String(compressed.byteLength));
-  appendVary(headers, "Accept-Encoding");
-  weakenEtag(headers);
-  return new Response(compressed, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
+  return compressed.byteLength >= raw.byteLength
+    ? varyOnly(raw)
+    : new Response(compressed, {
+        ...init,
+        headers: withCompressionHeaders(response, enc, compressed.byteLength),
+      });
 }

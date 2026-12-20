@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 
@@ -18,8 +20,6 @@ const (
 	maxBodyStreamChunks    = 1088
 )
 
-// streamBodyReader decouples the single control WebSocket read loop from disk I/O.
-// Write never blocks the control loop; context cancellation or CloseWithError immediately unblocks Read.
 type streamBodyReader struct {
 	ch     chan []byte
 	done   chan struct{}
@@ -29,65 +29,39 @@ type streamBodyReader struct {
 	cur    []byte
 }
 
-func newStreamBodyReader() *streamBodyReader {
-	return &streamBodyReader{
-		ch:   make(chan []byte, maxBodyStreamChunks),
-		done: make(chan struct{}),
-	}
-}
-
 func (r *streamBodyReader) Push(chunk []byte) bool {
 	if len(chunk) == 0 {
 		return true
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.closed {
-		r.mu.Unlock()
 		return false
 	}
-	copied := append([]byte(nil), chunk...)
 	select {
-	case r.ch <- copied:
-		r.mu.Unlock()
+	case r.ch <- append([]byte(nil), chunk...):
 		return true
 	default:
-		r.closed = true
-		r.err = errors.New("source stream queue overflow")
+		r.closed, r.err = true, errors.New("source stream queue overflow")
 		close(r.done)
 		close(r.ch)
-		r.mu.Unlock()
 		return false
 	}
 }
 
-func (r *streamBodyReader) CloseEOF() {
+func (r *streamBodyReader) Close(err error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if !r.closed {
-		r.closed = true
-		close(r.ch)
-	}
-	r.mu.Unlock()
-}
-
-func (r *streamBodyReader) CloseWithError(err error) {
-	if err == nil {
-		err = errors.New("source stream closed")
-	}
-	r.mu.Lock()
-	if !r.closed {
-		r.closed = true
-		r.err = err
-		close(r.done)
-		close(r.ch)
-	} else if r.err == nil {
-		r.err = err
-		select {
-		case <-r.done:
-		default:
+		r.closed, r.err = true, err
+		if err != nil {
 			close(r.done)
 		}
+		close(r.ch)
+	} else if err != nil && r.err == nil {
+		r.err = err
+		close(r.done)
 	}
-	r.mu.Unlock()
 }
 
 func (r *streamBodyReader) Read(p []byte) (int, error) {
@@ -141,52 +115,43 @@ func ParentChannels(a protocol.Assignment) []protocol.Channel {
 	return []protocol.Channel{{Name: "source", Kind: "source"}}
 }
 
-func (s *ParentSourceStreams) Close(id string) {
+func (s *ParentSourceStreams) get(id string) *activeSourceStream {
 	s.mu.Lock()
-	entry := s.streams[id]
-	s.mu.Unlock()
-	if entry != nil {
-		if entry.body != nil {
-			entry.body.CloseWithError(errors.New("source stream closed"))
+	defer s.mu.Unlock()
+	return s.streams[id]
+}
+
+func (s *ParentSourceStreams) Close(id string) {
+	if e := s.get(id); e != nil {
+		if e.body != nil {
+			e.body.Close(errors.New("source stream closed"))
 		}
-		entry.cancel()
+		e.cancel()
 	}
 }
 
 func (s *ParentSourceStreams) CloseAll() {
 	s.mu.Lock()
-	entries := make([]*activeSourceStream, 0, len(s.streams))
-	for _, entry := range s.streams {
-		entries = append(entries, entry)
-	}
+	entries := slices.Collect(maps.Values(s.streams))
 	s.mu.Unlock()
 	err := errors.New("source control disconnected")
-	for _, entry := range entries {
-		if entry.body != nil {
-			entry.body.CloseWithError(err)
+	for _, e := range entries {
+		if e.body != nil {
+			e.body.Close(err)
 		}
-		entry.cancel()
+		e.cancel()
 	}
 }
 
 func (s *ParentSourceStreams) WriteBody(id string, chunk []byte) {
-	s.mu.Lock()
-	entry := s.streams[id]
-	s.mu.Unlock()
-	if entry == nil || entry.body == nil || len(chunk) == 0 {
-		return
-	}
-	if !entry.body.Push(chunk) {
-		entry.cancel()
+	if e := s.get(id); e != nil && e.body != nil && len(chunk) > 0 && !e.body.Push(chunk) {
+		e.cancel()
 	}
 }
 
 func (s *ParentSourceStreams) EndBody(id string) {
-	s.mu.Lock()
-	entry := s.streams[id]
-	s.mu.Unlock()
-	if entry != nil && entry.body != nil {
-		entry.body.CloseEOF()
+	if e := s.get(id); e != nil && e.body != nil {
+		e.body.Close(nil)
 	}
 }
 
@@ -195,10 +160,16 @@ func (s *ParentSourceStreams) Start(ctx context.Context, ctrl *Connection, msg p
 		_ = ctrl.Write(protocol.Message{Type: "stream-error", StreamID: msg.StreamID, Error: "Source request is unavailable"})
 	}
 	parsed, err := url.ParseRequestURI(msg.Path)
+	if s.handler == nil || msg.Channel != "source" || msg.StreamID == "" || len(msg.StreamID) > 64 ||
+		err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
+		!strings.HasPrefix(parsed.Path, "/v1/workspaces/") || (msg.Method != http.MethodPost && msg.Method != http.MethodGet) {
+		fail()
+		return
+	}
 	var bodyReader io.Reader
 	var streamBody *streamBodyReader
 	if msg.BodyStream {
-		streamBody = newStreamBodyReader()
+		streamBody = &streamBodyReader{ch: make(chan []byte, maxBodyStreamChunks), done: make(chan struct{})}
 		bodyReader = streamBody
 	} else {
 		body, bErr := msg.PayloadBytes()
@@ -208,39 +179,21 @@ func (s *ParentSourceStreams) Start(ctx context.Context, ctrl *Connection, msg p
 		}
 		bodyReader = bytes.NewReader(body)
 	}
-	if s.handler == nil || msg.Channel != "source" || msg.StreamID == "" || len(msg.StreamID) > 64 ||
-		err != nil || parsed.IsAbs() || parsed.Host != "" || parsed.RawQuery != "" || parsed.Fragment != "" ||
-		!strings.HasPrefix(parsed.Path, "/v1/workspaces/") || (msg.Method != http.MethodPost && msg.Method != http.MethodGet) {
-		if streamBody != nil {
-			streamBody.CloseEOF()
-		}
-		fail()
-		return
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
-	if s.streams == nil {
-		s.streams = map[string]*activeSourceStream{}
-	}
 	if _, dup := s.streams[msg.StreamID]; dup || len(s.streams) >= maxParentSourceStreams {
 		s.mu.Unlock()
-		if streamBody != nil {
-			streamBody.CloseEOF()
-		}
 		cancel()
 		fail()
 		return
 	}
-	entry := &activeSourceStream{cancel: cancel, body: streamBody}
-	s.streams[msg.StreamID] = entry
+	s.streams[msg.StreamID] = &activeSourceStream{cancel: cancel, body: streamBody}
 	s.mu.Unlock()
 
 	go func() {
 		var stopWatch func() bool
 		if streamBody != nil {
-			stopWatch = context.AfterFunc(ctx, func() {
-				streamBody.CloseWithError(ctx.Err())
-			})
+			stopWatch = context.AfterFunc(ctx, func() { streamBody.Close(ctx.Err()) })
 		}
 		defer func() {
 			if stopWatch != nil {
@@ -251,7 +204,7 @@ func (s *ParentSourceStreams) Start(ctx context.Context, ctrl *Connection, msg p
 			delete(s.streams, msg.StreamID)
 			s.mu.Unlock()
 			if streamBody != nil {
-				streamBody.CloseEOF()
+				streamBody.Close(nil)
 			}
 		}()
 		w := &sourceControlWriter{control: ctrl, streamID: msg.StreamID, header: http.Header{}, ctx: ctx}
@@ -282,10 +235,7 @@ func (w *sourceControlWriter) WriteHeader(status int) {
 func (w *sourceControlWriter) Write(data []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
 	return protocol.WriteChunks(data, 32<<10, func(chunk []byte) error {
-		if w.failed || w.ctx.Err() != nil {
-			return errors.New("Source stream closed")
-		}
-		if w.control.WriteBinary(protocol.BinaryOpStreamData, 0, w.streamID, chunk) != nil {
+		if w.failed || w.ctx.Err() != nil || w.control.WriteBinary(protocol.BinaryOpStreamData, 0, w.streamID, chunk) != nil {
 			w.failed = true
 			return errors.New("Source stream closed")
 		}

@@ -13,19 +13,20 @@ import { applyEnv, uid } from "./integration-helpers";
 export async function candidateReviewFixture(
   canonical?: string,
   database?: ReturnType<typeof createDatabase>,
-  environmentSetup?: Parameters<typeof fixture>[4],
 ) {
-  const owned = await fixture(canonical, undefined, database, undefined, environmentSetup);
+  const owned = await fixture(canonical, undefined, database);
   const sql = owned.database.client;
   await sql`UPDATE kabiro.project SET repository_url='https://owned-build.kabiro.invalid/owned/review.git' WHERE id=${owned.projectID}`;
   const turns = createAgentTurnStore(owned.database);
   const initial = await createChangeAdmission(owned.database, buildModelID).admit(
     owned.changeID,
     owned.userID,
-    { kind: "change-start", commandId: uid() },
+    {
+      kind: "change-start",
+      commandId: uid(),
+    },
   );
-  const owner = await turns.getPending(initial.turn.id);
-  if (!owner) throw new Error("Missing owned initial turn");
+  if (!(await turns.getPending(initial.turn.id))) throw new Error("Missing owned initial turn");
   await turns.beginDispatch(initial.turn.id);
   await turns.settle(initial.turn.id, "completed", "Owned implementation completed");
   const [commit, verificationID, reviewID] = ["d".repeat(40), uid(), uid()];
@@ -87,13 +88,6 @@ export async function candidateReviewFixture(
     verificationID,
     reviewID,
     activeReview,
-    async review(targetID: string = reviewID) {
-      return (
-        await sql<
-          { state: string; result: unknown; turnID: string | null }[]
-        >`SELECT review_state AS state,review_result AS result,review_turn_id AS "turnID" FROM kabiro.verification WHERE review_id=${targetID}`
-      )[0];
-    },
   };
 }
 
@@ -107,19 +101,22 @@ export function createBuildBrowserFixture(
     ReturnType<typeof createSubstrateBrowsers>,
     "prepare" | "operation" | "close" | "downloadRecording"
   > = {
-    async prepare(_scope, signal) {
-      signal?.throwIfAborted();
-    },
+    prepare: async (_scope, signal) => void signal?.throwIfAborted(),
     operation: (scope, operation) => hub.parentOperation(scope.attemptID, operation),
-    async downloadRecording(scope, maxBytes) {
-      const res = await hub.parentOperation(scope.attemptID, {
-        operationId: uid(),
-        action: "browser-recording-download",
-        data: JSON.stringify({ maxBytes }),
-      });
-      return Buffer.from(String(res["data"] ?? ""), "base64");
-    },
-    async close() {},
+    downloadRecording: async (scope, maxBytes) =>
+      Buffer.from(
+        String(
+          (
+            await hub.parentOperation(scope.attemptID, {
+              operationId: uid(),
+              action: "browser-recording-download",
+              data: JSON.stringify({ maxBytes }),
+            })
+          )["data"] ?? "",
+        ),
+        "base64",
+      ),
+    close: async () => {},
   };
   return Object.assign(createBuildBrowserController(database, secret, native, media), { native });
 }

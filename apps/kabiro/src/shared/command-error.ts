@@ -44,7 +44,6 @@ export type CommandErrorReason = keyof typeof reasonMessages;
 
 export class CommandError extends Error {
   readonly reason?: CommandErrorReason;
-
   constructor(
     readonly code: CommandErrorCode,
     message: string,
@@ -54,13 +53,11 @@ export class CommandError extends Error {
     this.name = "CommandError";
     if (options?.reason !== undefined) this.reason = options.reason;
   }
-
   get status() {
     return STATUS_BY_CODE[this.code];
   }
 }
 
-/** True when a call failed only because the network or server was briefly unreachable. */
 export const isUnreachable = (cause: unknown) =>
   (cause instanceof CommandError && cause.reason === "unreachable") ||
   (cause instanceof Error && cause.message === unreachableMessage);
@@ -114,20 +111,15 @@ const plainRules: ReadonlyArray<readonly [RegExp, string]> = [
   ],
 ];
 
-/** Replaces transport, runtime and bookkeeping error text with a sentence a person can act on. */
-export function plainErrorMessage(message: string, reason?: CommandErrorReason) {
-  return (
-    reasonText(reason) ??
-    plainRules.find(([re]) => re.test(message))?.[1] ??
-    redactSecrets(
-      message.replace(/\bruntime attempts?\b/gi, (m) =>
-        m.toLowerCase().endsWith("s") ? "workspaces" : "workspace",
-      ),
-    )
+export const plainErrorMessage = (message: string, reason?: CommandErrorReason) =>
+  reasonText(reason) ??
+  plainRules.find(([re]) => re.test(message))?.[1] ??
+  redactSecrets(
+    message.replace(/\bruntime attempts?\b/gi, (m) =>
+      m.toLowerCase().endsWith("s") ? "workspaces" : "workspace",
+    ),
   );
-}
 
-/** Plain wording for a stored failure, which can also carry provider codes. */
 export function plainFailureMessage(message: string, reason?: CommandErrorReason) {
   const mapped = reasonText(reason);
   if (mapped) return mapped;
@@ -137,14 +129,12 @@ export function plainFailureMessage(message: string, reason?: CommandErrorReason
   return plainErrorMessage(message);
 }
 
-const JS_RUNTIME_ERRORS = [TypeError, ReferenceError, SyntaxError, RangeError];
-
-/** Plain wording for a thrown error, preferring a typed CommandError reason over regex matching. */
+const JS_ERRORS = [TypeError, ReferenceError, SyntaxError, RangeError];
 export function plainErrorFor(cause: unknown): string {
   if (cause instanceof CommandError) {
     const mapped = reasonText(cause.reason);
     if (mapped) return mapped;
-  } else if (JS_RUNTIME_ERRORS.some((Ctor) => cause instanceof Ctor)) {
+  } else if (JS_ERRORS.some((C) => cause instanceof C)) {
     return NETWORK_FETCH_RE.test((cause as Error).message) ? unreachableMessage : genericFailure;
   }
   const msg = cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "";

@@ -1,5 +1,3 @@
-import { promisify } from "node:util";
-import { gzip } from "node:zlib";
 import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
@@ -18,26 +16,26 @@ import { providerAuthHeaders } from "./native";
 
 const GOOGLE_RELAY_SUFFIX = /^models\/([A-Za-z0-9._-]+):(streamGenerateContent|generateContent)$/;
 
-function extractSafeProviderError(raw: string, status: number, modelLabel?: string): string {
+function safeProviderError(raw: string, status: number, label?: string): string {
   if (status === 429) return "Model provider rate limit reached";
   let detail = "";
   try {
-    const parsed = JSON.parse(raw) as { error?: { message?: unknown } | string; message?: unknown };
-    const candidate =
-      typeof parsed.error === "string"
-        ? parsed.error
-        : typeof parsed.error?.message === "string"
-          ? parsed.error.message
-          : typeof parsed.message === "string"
-            ? parsed.message
+    const p = JSON.parse(raw) as { error?: { message?: unknown } | string; message?: unknown };
+    const cand =
+      typeof p.error === "string"
+        ? p.error
+        : typeof p.error?.message === "string"
+          ? p.error.message
+          : typeof p.message === "string"
+            ? p.message
             : "";
-    detail = candidate
+    detail = cand
       .replace(/(?:(?:sk|AIza)[A-Za-z0-9._-]{8,}|Bearer\s+[A-Za-z0-9._-]+)/g, "[redacted]")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 180);
   } catch {}
-  const prefix = modelLabel ? ` (${modelLabel})` : "";
+  const prefix = label ? ` (${label})` : "";
   return detail
     ? `Model provider rejected the request${prefix}: ${detail}`
     : `Model provider rejected the request${prefix}`;
@@ -45,12 +43,12 @@ function extractSafeProviderError(raw: string, status: number, modelLabel?: stri
 
 async function readModelRequest(request: Request) {
   try {
-    const result = await readBoundedRequestBody(request, {
+    const res = await readBoundedRequestBody(request, {
       maxBytes: maximumHTTPRequestBytes,
       signal: request.signal,
     });
-    if (!result.ok) {
-      const tooLarge = result.reason === "too-large";
+    if (!res.ok) {
+      const tooLarge = res.reason === "too-large";
       return {
         ok: false as const,
         response: json(
@@ -63,14 +61,12 @@ async function readModelRequest(request: Request) {
         ),
       };
     }
-    const body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes);
-    const parsed: unknown = JSON.parse(body);
+    const parsed: unknown = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(res.bytes),
+    );
     if (!isRecord(parsed))
       return { ok: false as const, response: json({ error: "Invalid model request" }, 400) };
-    return {
-      ok: true as const,
-      payload: { parsed, bytes: result.bytes },
-    };
+    return { ok: true as const, payload: { parsed, bytes: res.bytes } };
   } catch {
     return {
       ok: false as const,
@@ -79,17 +75,6 @@ async function readModelRequest(request: Request) {
         400,
       ),
     };
-  }
-}
-
-const gzipAsync = promisify(gzip);
-const GZIP_REQUEST_HOSTS = new Set(["generativelanguage.googleapis.com"]);
-
-function supportsGzipRequest(baseURL: string): boolean {
-  try {
-    return GZIP_REQUEST_HOSTS.has(new URL(baseURL).hostname.toLowerCase());
-  } catch {
-    return false;
   }
 }
 
@@ -110,8 +95,8 @@ async function executeRelay(params: {
       if (!params.modelConnection)
         return { ...params.fallbackConnection, provider: "openai" as ModelProvider };
       const ref = modelConnectionReference.parse(params.modelConnection);
-      const resolved = await params.connections.resolve(ref.connectionID, ref.version);
-      return { ...resolved, provider: (resolved.provider || "openai") as ModelProvider };
+      const r = await params.connections.resolve(ref.connectionID, ref.version);
+      return { ...r, provider: (r.provider || "openai") as ModelProvider };
     })().then(
       (value) => ({ ok: true as const, value }),
       () => ({ ok: false as const }),
@@ -119,7 +104,6 @@ async function executeRelay(params: {
   ]);
   if (!parsed.ok) return parsed.response;
   if (!resolvedOutcome.ok) return json({ error: "Model provider is unavailable" }, 502);
-  const { payload } = parsed;
   const resolved = resolvedOutcome.value;
   if (!resolved.baseURL || !resolved.apiKey)
     return json({ error: "Kabiro model relay is not configured" }, 503);
@@ -129,14 +113,10 @@ async function executeRelay(params: {
     googleModel && rewriteId && googleModel !== rewriteId
       ? params.suffix.replace(`models/${googleModel}:`, `models/${rewriteId}:`)
       : params.suffix;
-  const rawBytes =
-    !googleModel && payload.parsed && rewriteId && payload.parsed["model"] !== rewriteId
-      ? new TextEncoder().encode(JSON.stringify({ ...payload.parsed, model: rewriteId }))
-      : payload.bytes;
-  const gzipUpstream = rawBytes.byteLength >= 16_384 && supportsGzipRequest(resolved.baseURL);
-  const upstreamBody: BodyInit = gzipUpstream
-    ? new Uint8Array(await gzipAsync(rawBytes, { level: 6 }))
-    : rawBytes;
+  const body =
+    !googleModel && rewriteId && parsed.payload.parsed["model"] !== rewriteId
+      ? new TextEncoder().encode(JSON.stringify({ ...parsed.payload.parsed, model: rewriteId }))
+      : parsed.payload.bytes;
   const querySuffix =
     GOOGLE_RELAY_SUFFIX.test(effectiveSuffix) &&
     new URL(params.request.url).searchParams.get("alt") === "sse"
@@ -149,9 +129,8 @@ async function executeRelay(params: {
         headers: {
           ...providerAuthHeaders(resolved.provider, resolved.apiKey),
           "content-type": "application/json",
-          ...(gzipUpstream ? { "content-encoding": "gzip" } : {}),
         },
-        body: upstreamBody,
+        body,
         signal: params.request.signal,
         redirect: "error",
       }).catch(() => null),
@@ -165,7 +144,7 @@ async function executeRelay(params: {
           `[kabiro] Model relay ${response.status} (${effectiveSuffix}, model=${params.modelLabel}): ${errText.slice(0, 300)}`,
         );
       return json(
-        { error: extractSafeProviderError(errText, response.status, params.modelLabel) },
+        { error: safeProviderError(errText, response.status, params.modelLabel) },
         response.status,
       );
     }
@@ -218,7 +197,7 @@ export function createModelRelay(
 
     const shared = { request, connections, fallbackConnection: connection, suffix };
     if (runtime.changeId === null && runtime.workspaceId !== null) {
-      const [personalSession] = await database.db
+      const [personal] = await database.db
         .select({
           modelId: workspaceCodingSession.modelId,
           modelConnection: workspaceCodingSession.modelConnection,
@@ -233,12 +212,12 @@ export function createModelRelay(
         )
         .orderBy(desc(workspaceCodingSession.updatedAt))
         .limit(1);
-      if (!personalSession) return json({ error: "No active Personal Workspace coding turn" }, 403);
+      if (!personal) return json({ error: "No active Personal Workspace coding turn" }, 403);
       return executeRelay({
         ...shared,
-        modelConnection: personalSession.modelConnection as ModelConnectionReference | null,
-        rewriteModelId: personalSession.modelId,
-        modelLabel: personalSession.modelId ?? undefined,
+        modelConnection: personal.modelConnection as ModelConnectionReference | null,
+        rewriteModelId: personal.modelId,
+        modelLabel: personal.modelId ?? undefined,
       });
     }
 

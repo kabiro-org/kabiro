@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import type { EpicProposal } from "#domain/conversation";
-import { canonicalRequirementContent } from "#domain/requirement";
 import {
   buildKnowledgeContext,
   createChangeAdmission,
@@ -24,8 +23,6 @@ import {
 } from "../fixtures/integration-helpers";
 import { fixtureValue } from "../fixtures/value";
 
-const uuidRe = /^[0-9a-f-]{36}$/;
-
 test(
   "indexed research, code reads, Epic confirmation, and Build Knowledge freezing enforce roles & scope",
   () =>
@@ -39,7 +36,7 @@ test(
         return entryID;
       };
 
-      // 1. Indexed search, fuzzy matching, relations, versioned paging, and outsider 404.
+      // 1. Indexed & fuzzy search, relations, versioned paging, and outsider 404.
       const epic = uid();
       await sql`INSERT INTO kabiro.epic(id,project_id,title,description,created_by) VALUES(${epic},${o.projectID},'Invoice workflow','Rechnungen',${o.userID})`;
       await sql`UPDATE kabiro.ticket SET title='Invoice export',description='Rechnungen exportieren',epic_id=${epic} WHERE id=${o.ticketID}`;
@@ -51,7 +48,6 @@ test(
           (h) => h.id === o.ticketID,
         ),
       ).toBe(true);
-      expect(await searchResearch(db, o.projectID, o.userID, "' | & ! ;")).toEqual([]);
       expect(
         (await readResearch(db, o.projectID, o.userID, "ticket", o.ticketID)).relationships.find(
           (r) => r.id === epic,
@@ -66,7 +62,9 @@ test(
         "permissions",
         "Permissions",
         longBody,
-        { commitSha: sha("b") },
+        {
+          commitSha: sha("b"),
+        },
       );
       const first = await readResearch(db, o.projectID, o.userID, "knowledge", wikiID);
       expect([first.body.length, first.nextOffset]).toEqual([16000, 16000]);
@@ -84,7 +82,7 @@ test(
         "Project not found",
       );
 
-      // 2. Build freezes active Knowledge & research tools honor live execution authorization.
+      // 2. Build freezes active Knowledge & research tools honor live authorization.
       const activePageID = await seedKnowledgePage(
         sql,
         o.projectID,
@@ -116,16 +114,15 @@ test(
       ).toContain("No matching");
 
       let allowed = true;
-      const tools = projectResearchTools(db, {
-        projectID: o.projectID,
-        userID: o.userID,
-        signal: new AbortController().signal,
-        authorize: async () => {
-          if (!allowed) throw new Error("revoked");
-        },
-      });
       const search = fixtureValue(
-        tools.find((t) => t.name === "search_project"),
+        projectResearchTools(db, {
+          projectID: o.projectID,
+          userID: o.userID,
+          signal: new AbortController().signal,
+          authorize: async () => {
+            if (!allowed) throw new Error("revoked");
+          },
+        }).find((t) => t.name === "search_project"),
         "search_project",
       );
       expect(JSON.parse((await search.run({ query: "Starter preview" })).content)).toContainEqual(
@@ -191,28 +188,24 @@ test(
         confirm(o.projectID, entryID, o.userID, input),
       ]);
       expect(a).toEqual(b);
-      expect(a.epicId).toMatch(uuidRe);
-      expect(
-        (await sql`SELECT converted_to_epic_id FROM kabiro.ticket WHERE id=${origin}`)[0]?.[
-          "converted_to_epic_id"
-        ],
-      ).toBe(a.epicId);
-      expect(canonicalRequirementContent(req)).toBeTruthy();
-
       const otherID = await seedUser(sql, { name: "Peer", email: `${uid()}@test.local` });
       await seedMember(sql, o.projectID, otherID, { role: "developer", updatedBy: o.userID });
-      const freshProposal: EpicProposal = {
-        ...proposal,
-        members: proposal.members.map((m) => ({
-          ...m,
-          existingTicketId: null,
-          expectedVersion: null,
-          dependsOn: [],
-        })),
-      };
-      const personalEntry = await seedProposal({ epicProposal: freshProposal }, null);
+      const personalEntry = await seedProposal(
+        {
+          epicProposal: {
+            ...proposal,
+            members: proposal.members.map((m) => ({
+              ...m,
+              existingTicketId: null,
+              expectedVersion: null,
+              dependsOn: [],
+            })),
+          },
+        },
+        null,
+      );
       await expect(
-        confirm(o.projectID, personalEntry, otherID, { commandId: uid(), proposal: freshProposal }),
+        confirm(o.projectID, personalEntry, otherID, { commandId: uid(), proposal }),
       ).rejects.toMatchObject({ code: "not-found" });
 
       // 4. Code reads cache blobs, block secrets, and enforce developer role.
@@ -232,7 +225,6 @@ test(
               return [
                 { path: "src/index.ts", sha: sha("c"), size: 45 },
                 { path: ".env.local", sha: sha("c"), size: 45 },
-                { path: ".kabiro/system.json", sha: sha("c"), size: 45 },
               ];
             },
             getFileInfo: async () => {

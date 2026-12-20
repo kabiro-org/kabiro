@@ -30,9 +30,9 @@ import type { CodingReasoning } from "#domain/models";
 import { type createForgejoClient, ForgeConflictError, isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { createWorkWatch } from "../../shared/run-bounded";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
+import { createWorkWatch } from "../../shared/run-bounded";
 import type { RuntimeAttemptView } from "../runtime/contracts";
 import {
   deliveryApprovedAtSql,
@@ -341,12 +341,20 @@ export function createChangeController(
     });
   }
 
+  const activateWatch = createWorkWatch<string>(
+    (changeID) =>
+      void activateBranch(changeID)
+        .then((ok) => (ok ? onReady?.(changeID) : undefined))
+        .catch(reportFailure("Change branch retry")),
+    { baseRetryMs: 10_000 },
+  );
+
   async function ensureChangeBranch(
+    repository: ReturnType<typeof forgeRepositoryFromURL>,
+    row: { branchName: string; baseSha: string },
     changeID: string,
-    row: { repositoryURL: string; branchName: string; baseSha: string },
     defaultBranch?: { name: string; headSha: string },
   ) {
-    const repository = forgeRepositoryFromURL(row.repositoryURL);
     const existing = defaultBranch ? null : await forge.getBranch(repository, row.branchName);
     if (existing) {
       if (existing.headSha !== row.baseSha)
@@ -361,14 +369,6 @@ export function createChangeController(
       throw new ForgeConflictError("Project default branch moved before Change branch creation");
     await forge.ensureBranch(repository, row.branchName, row.baseSha);
   }
-
-  const activateWatch = createWorkWatch<string>(
-    (changeID) =>
-      void activateBranch(changeID)
-        .then((ok) => (ok ? onReady?.(changeID) : undefined))
-        .catch(reportFailure("Change branch retry")),
-    { baseRetryMs: 10_000 },
-  );
 
   async function activateBranch(
     changeID: string,
@@ -388,7 +388,12 @@ export function createChangeController(
       .where(eq(changeTable.id, changeID));
     if (row?.state !== "starting" || row.runtimeAttemptID) return false;
     try {
-      await ensureChangeBranch(changeID, row, defaultBranch);
+      await ensureChangeBranch(
+        forgeRepositoryFromURL(row.repositoryURL),
+        row,
+        changeID,
+        defaultBranch,
+      );
       const [activated] = await database.db
         .update(changeTable)
         .set({ state: "active", version: query`${changeTable.version} + 1` })

@@ -1,7 +1,7 @@
 import { redactSecrets } from "#domain/schema-primitives";
 
 const reservedKeys = new Set(["timestamp", "level", "event", "cause"]);
-const sensitiveKeyPattern =
+const sensitiveKey =
   /^(?:authorization|cookie|set[-_]?cookie|x[-_]?api[-_]?key|api[-_]?key|password|secret|token|signature|kabiro[-_]?grant)$/i;
 
 type StringField =
@@ -26,14 +26,14 @@ export type LogContext = Partial<Record<StringField, string | null | undefined>>
 };
 
 const bound = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
-const safeStringify = (value: unknown) => {
+const safeJson = (v: unknown) => {
   try {
-    return JSON.stringify(value) ?? String(value);
+    return JSON.stringify(v) ?? String(v);
   } catch {
-    return String(value);
+    return String(v);
   }
 };
-const sanitizeText = (text: string, max = 256) =>
+const sanitize = (text: string, max = 256) =>
   bound(redactSecrets(text).replace(/[\r\n]+/g, " "), max);
 
 function describeFailure(cause: unknown, depth = 0): string {
@@ -56,7 +56,7 @@ function describeFailure(cause: unknown, depth = 0): string {
         text += `\ncaused by ${describeFailure(cause.cause, depth + 1)}`;
     }
   } else {
-    text = typeof cause === "string" ? cause : safeStringify(cause);
+    text = typeof cause === "string" ? cause : safeJson(cause);
   }
   return bound(redactSecrets(text), 2000);
 }
@@ -70,28 +70,30 @@ function sanitizeFields(fields?: LogContext): Record<string, string | number | b
     if (value === undefined || value === null) continue;
     const key = bound(rawKey.trim().replace(/[\r\n]+/g, " "), 64);
     if (!key || reservedKeys.has(key)) continue;
-    if (sensitiveKeyPattern.test(key)) out[key] = "[redacted]";
-    else if (typeof value === "string") out[key] = sanitizeText(value);
+    if (sensitiveKey.test(key)) out[key] = "[redacted]";
+    else if (typeof value === "string") out[key] = sanitize(value);
     else if (typeof value === "number") {
       if (!Number.isFinite(value)) continue;
       out[key] = value;
     } else if (typeof value === "boolean") out[key] = value;
-    else if (value instanceof Error)
-      out[key] = bound(describeFailure(value).replace(/[\r\n]+/g, " "), 256);
-    else out[key] = sanitizeText(safeStringify(value));
+    else
+      out[key] =
+        value instanceof Error
+          ? bound(describeFailure(value).replace(/[\r\n]+/g, " "), 256)
+          : sanitize(safeJson(value));
     count++;
   }
   return out;
 }
 
 export function logFailure(context: string, cause: unknown, meta?: LogContext) {
-  const event = sanitizeText(context);
+  const event = sanitize(context);
   const sanitized = sanitizeFields(meta);
   const causeText = cause !== undefined ? describeFailure(cause) : undefined;
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
     ?.env;
-  if (env?.["KABIRO_LOG_FORMAT"]?.trim().toLowerCase() === "json") {
-    console.error(
+  if (env?.["KABIRO_LOG_FORMAT"]?.trim().toLowerCase() === "json")
+    return console.error(
       JSON.stringify({
         timestamp: new Date().toISOString(),
         level: "error",
@@ -100,8 +102,6 @@ export function logFailure(context: string, cause: unknown, meta?: LogContext) {
         ...(causeText !== undefined ? { cause: causeText } : {}),
       }),
     );
-    return;
-  }
   const pairs = Object.entries(sanitized).map(
     ([k, v]) =>
       `${k}=${typeof v === "string" && (!v.length || /[\s="]/.test(v)) ? JSON.stringify(v) : String(v)}`,

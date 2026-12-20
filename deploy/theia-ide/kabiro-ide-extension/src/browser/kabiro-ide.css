@@ -228,10 +228,6 @@
     opacity: 0.45;
     cursor: default;
   }
-  &:hover:not(:disabled) {
-    background: var(--theia-list-hoverBackground);
-    color: var(--theia-editor-foreground);
-  }
 }
 .kabiro-runtime-process {
   color: inherit;
@@ -295,6 +291,18 @@
   padding: 4px 8px;
   cursor: pointer;
 }
+#theia-statusBar .element[role="button"]:focus-visible,
+.kabiro-console-icon-btn:focus-visible,
+.kabiro-runtime-process:focus-visible,
+.kabiro-compute-status button:focus-visible {
+  outline: 1.5px solid var(--kabiro-ring);
+  outline-offset: -1px;
+}
+.kabiro-console-icon-btn:hover:not(:disabled),
+.kabiro-console-spawn:hover:not(:disabled) {
+  background: var(--theia-list-hoverBackground);
+  color: var(--theia-editor-foreground);
+}
 .kabiro-runtime-output {
   font: 12px / 1.55 var(--theia-code-font-family);
   margin: 0;
@@ -328,17 +336,6 @@
     background-color: var(--theia-terminal-background, var(--theia-editor-background));
   }
 }
-#theia-statusBar .element[role="button"]:focus-visible,
-.kabiro-console-icon-btn:focus-visible,
-.kabiro-runtime-process:focus-visible,
-.kabiro-compute-status button:focus-visible {
-  outline: 1.5px solid var(--kabiro-ring);
-  outline-offset: -1px;
-}
-.kabiro-console-icon-btn:hover:not(:disabled) {
-  background: var(--theia-list-hoverBackground);
-  color: var(--theia-editor-foreground);
-}
 .kabiro-agent-line {
   background: color-mix(in srgb, var(--kabiro-ring) 18%, transparent);
   animation: kabiro-agent-line-fade 4s ease-out forwards;
@@ -351,7 +348,6 @@
     background-color: transparent;
   }
 }
-
 @media (max-width: 1300px) {
   #status-bar-editor-status-encoding,
   #status-bar-editor-status-eol,
@@ -365,6 +361,19 @@
   }
 }
 @media (max-width: 640px) {
+  #theia-left-side-panel {
+    min-width: 140px;
+  }
+  #status-bar-kabiro-writing {
+    max-width: none;
+  }
+  #status-bar-problem-marker-status,
+  #status-bar-editor-language-status-items,
+  #status-bar-editor-status-language,
+  .kabiro-console-section-title,
+  .kabiro-console-row-actions {
+    display: none;
+  }
   .kabiro-console-body {
     grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   }
@@ -382,10 +391,6 @@
     overflow-x: auto;
     padding: 4px 8px;
   }
-  .kabiro-console-section-title,
-  .kabiro-console-row-actions {
-    display: none;
-  }
   .kabiro-runtime-processes,
   .kabiro-console-terminals {
     flex-wrap: nowrap;
@@ -396,19 +401,6 @@
   .kabiro-console-spawn {
     flex: none;
     width: auto;
-  }
-}
-@media (max-width: 600px) {
-  #theia-left-side-panel {
-    min-width: 140px;
-  }
-  #status-bar-problem-marker-status,
-  #status-bar-editor-language-status-items,
-  #status-bar-editor-status-language {
-    display: none;
-  }
-  #status-bar-kabiro-writing {
-    max-width: none;
   }
 }
 @media (pointer: coarse) {

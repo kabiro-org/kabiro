@@ -28,18 +28,17 @@ export type TurnObservationState = { codeRead: boolean; observedSources: Set<str
 
 async function resolveProposedTicket(
   db: DbExecutor,
-  output: ProjectAgentOutput,
+  output: Extract<ProjectAgentOutput, { kind: "requirement" }>,
   ticketId: string | null,
   projectId: string,
   inputPayload: JsonObject | undefined,
 ) {
-  if (output.kind !== "requirement") return null;
   if (!ticketId) return output.ticket;
   const base = z
     .object({ id: z.uuid(), version: z.number().int().positive() })
     .safeParse(inputPayload?.["ticketContext"]);
   if (!base.success || base.data.id !== ticketId) return output.ticket;
-  const [request] = await db
+  const [req] = await db
     .select({ description: ticket.description })
     .from(ticket)
     .where(
@@ -49,45 +48,10 @@ async function resolveProposedTicket(
         eq(ticket.version, base.data.version),
       ),
     );
-  return request?.description.trim()
-    ? { ...output.ticket, description: request.description }
+  return req?.description.trim()
+    ? { ...output.ticket, description: req.description }
     : output.ticket;
 }
-
-const buildStandardEntry = (
-  output: Exclude<ProjectAgentOutput, { kind: "technical-design" | "epic" | "round" }>,
-  ticketId: string | null,
-  proposedTicket: Extract<ProjectAgentOutput, { kind: "requirement" }>["ticket"] | null,
-  inputPayload: JsonObject | undefined,
-  visibility: Record<string, string>,
-  questionMeta: JsonObject,
-  fullPlanningSource?: string,
-) =>
-  output.kind === "question"
-    ? {
-        kind: "question" as const,
-        body: output.question.prompt,
-        payload: {
-          message: output.message,
-          question: output.question,
-          ...questionMeta,
-          ...visibility,
-        },
-      }
-    : output.kind === "requirement"
-      ? {
-          kind: "requirement" as const,
-          body: output.message,
-          payload: {
-            ticketId,
-            ticket: proposedTicket ?? output.ticket,
-            requirement: output.requirement,
-            base: inputPayload?.["ticketContext"] ?? null,
-            ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
-            ...visibility,
-          },
-        }
-      : { kind: "agent-message" as const, body: output.message, payload: visibility };
 
 export async function persistProjectOutput(
   db: DbExecutor,
@@ -112,7 +76,7 @@ export async function persistProjectOutput(
       "The conversation authority changed before the Agent response",
     );
 
-  const appendAgentEntry = (
+  const append = (
     kind: "agent-message" | "question" | "requirement",
     body: string,
     payload: JsonObject,
@@ -142,7 +106,7 @@ export async function persistProjectOutput(
       citations: output.citations,
       turnID: turn.id,
     });
-    await appendAgentEntry(
+    await append(
       "agent-message",
       output.message,
       { visibility: "developer", technicalDesignRevisionId: turn.id },
@@ -162,17 +126,17 @@ export async function persistProjectOutput(
     )
     .orderBy(desc(conversationEntry.ordinal))
     .limit(1);
-  const visibility = developerOnly ? { visibility: "developer" } : {};
+  const vis = developerOnly ? { visibility: "developer" } : {};
   if (output.kind === "epic") {
-    await appendAgentEntry("requirement", output.message, {
+    await append("requirement", output.message, {
       epicProposal: output.proposal,
       base: input?.payload["ticketContext"] ?? null,
-      ...visibility,
+      ...vis,
     });
     return;
   }
 
-  const broadcastNeedsReply = (entryId: string, prompt: string) =>
+  const notifyReply = (entryId: string, prompt: string) =>
     current.ticketId
       ? broadcastWorkerGateIn(db, {
           projectId: command.projectId,
@@ -182,70 +146,70 @@ export async function persistProjectOutput(
           summary: prompt,
         })
       : undefined;
-  const questionMeta: JsonObject = {
+  const qMeta: JsonObject = {
     planningKind,
     ...(technical ? { technicalBase: technical.base } : {}),
     ...(fullPlanningSource ? { fullPlanningSource } : {}),
   };
 
   if (output.kind === "round") {
-    const question = output.questions[0];
-    if (!question) throw new Error("An Interview Round needs a question");
-    const created = await appendAgentEntry("question", question.prompt, {
-      ...visibility,
-      ...questionMeta,
+    const q = output.questions[0];
+    if (!q) throw new Error("An Interview Round needs a question");
+    const created = await append("question", q.prompt, {
+      ...vis,
+      ...qMeta,
       message: output.message,
-      question,
+      question: q,
       roundId: command.commandId,
       roundQuestions: output.questions,
       roundIndex: 0,
     });
-    await broadcastNeedsReply(created.id, question.prompt);
+    await notifyReply(created.id, q.prompt);
     return;
   }
-
-  const proposedTicket = await resolveProposedTicket(
-    db,
-    output,
-    current.ticketId,
-    command.projectId,
-    input?.payload,
-  );
-  const entry = buildStandardEntry(
-    output,
-    current.ticketId,
-    proposedTicket,
-    input?.payload,
-    visibility,
-    questionMeta,
-    fullPlanningSource,
-  );
-  const created = await appendAgentEntry(entry.kind, entry.body, entry.payload);
-  if (output.kind === "question") await broadcastNeedsReply(created.id, output.question.prompt);
+  if (output.kind === "question") {
+    const created = await append("question", output.question.prompt, {
+      message: output.message,
+      question: output.question,
+      ...qMeta,
+      ...vis,
+    });
+    await notifyReply(created.id, output.question.prompt);
+    return;
+  }
+  if (output.kind === "requirement") {
+    const proposed = await resolveProposedTicket(
+      db,
+      output,
+      current.ticketId,
+      command.projectId,
+      input?.payload,
+    );
+    await append("requirement", output.message, {
+      ticketId: current.ticketId,
+      ticket: proposed,
+      requirement: output.requirement,
+      base: input?.payload["ticketContext"] ?? null,
+      ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
+      ...vis,
+    });
+    return;
+  }
+  await append("agent-message", output.message, vis);
 }
 
-const markdownCodeOrCitation =
+const codeOrCitation =
   /(?:^|\n)[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\k<fence>[ \t]*(?=\n|$)|$)|(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|([ \t]*)\[\^(\d+)\]([ \t]*)/g;
-
-const nextCharAfter = (source: string, index: number, supported: ReadonlySet<number>) => {
-  let rest = source.slice(index);
-  for (;;) {
-    const next = /^\[\^(\d+)\]/.exec(rest);
-    if (!next || supported.has(Number(next[1]))) break;
-    rest = rest.slice(next[0].length);
-  }
-  return rest[0] ?? "";
-};
 
 export function stripUnsupportedCitationReferences(
   message: string,
   citations: readonly Pick<Citation, "reference">[],
 ): string {
   const supported = new Set(
-    citations.map((c) => c.reference).filter((ref): ref is number => typeof ref === "number"),
+    citations.map((c) => c.reference).filter((r): r is number => typeof r === "number"),
   );
   return message.replace(
-    markdownCodeOrCitation,
+    codeOrCitation,
     (
       match,
       fence: string | undefined,
@@ -254,57 +218,63 @@ export function stripUnsupportedCitationReferences(
       ref: string | undefined,
       after: string | undefined,
       offset: number,
-      source: string,
+      src: string,
     ) => {
-      if (fence !== undefined || ticks !== undefined || ref === undefined) return match;
-      if (supported.has(Number(ref))) return match;
+      if (
+        fence !== undefined ||
+        ticks !== undefined ||
+        ref === undefined ||
+        supported.has(Number(ref))
+      )
+        return match;
       const [lead, trail] = [before ?? "", after ?? ""];
       if (lead && trail) return " ";
       if (lead) {
-        const ch = nextCharAfter(source, offset + match.length, supported);
-        return ch && !/[\n.,;:!?)\]}]/.test(ch) ? lead : "";
+        let rest = src.slice(offset + match.length);
+        for (
+          let m = /^\[\^(\d+)\]/.exec(rest);
+          m && !supported.has(Number(m[1]));
+          m = /^\[\^(\d+)\]/.exec(rest)
+        )
+          rest = rest.slice(m[0].length);
+        return rest[0] && !/[\n.,;:!?)\]}]/.test(rest[0]) ? lead : "";
       }
-      return trail && (offset === 0 || source[offset - 1] === "\n") ? "" : trail;
+      return trail && (offset === 0 || src[offset - 1] === "\n") ? "" : trail;
     },
   );
 }
 
-export const citationSourceKey = (citation: Citation) =>
-  citation.source === "code"
-    ? `code:${citation.commitSha}:${citation.path}`
-    : `${citation.source}:${citation.id}`;
+export const citationSourceKey = (c: Citation) =>
+  c.source === "code" ? `code:${c.commitSha}:${c.path}` : `${c.source}:${c.id}`;
 
 export const filterObservedCitations = (
   citations: readonly Citation[],
-  options: { projectID: string; allowCode: boolean; observedSources: ReadonlySet<string> },
+  opts: { projectID: string; allowCode: boolean; observedSources: ReadonlySet<string> },
 ): Citation[] =>
   citations
     .flatMap((v, idx) => {
-      const res = sourceCitationInput.safeParse(v);
-      return res.success ? [{ ...res.data, reference: res.data.reference ?? idx + 1 }] : [];
+      const r = sourceCitationInput.safeParse(v);
+      return r.success ? [{ ...r.data, reference: r.data.reference ?? idx + 1 }] : [];
     })
-    .filter((c) =>
-      c.source === "code"
-        ? c.id === options.projectID &&
-          options.allowCode &&
-          options.observedSources.has(citationSourceKey(c))
-        : options.observedSources.has(citationSourceKey(c)),
+    .filter(
+      (c) =>
+        opts.observedSources.has(citationSourceKey(c)) &&
+        (c.source !== "code" || (c.id === opts.projectID && opts.allowCode)),
     );
 
 function authorityFailure(cause: unknown) {
-  let current = cause;
-  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth++) {
-    const err = current as Record<string, unknown>;
-    const code = err["code"];
+  for (let cur = cause, i = 0; i < 8 && cur && typeof cur === "object"; i++) {
+    const e = cur as Record<string, unknown>;
+    const code = e["code"];
     if (
-      err["name"] === "CommandError" &&
+      e["name"] === "CommandError" &&
       (code === "forbidden" || code === "not-found" || code === "conflict")
     )
       return new CommandError(
         code,
-        typeof err["message"] === "string" ? err["message"] : "Project authority changed",
+        typeof e["message"] === "string" ? e["message"] : "Project authority changed",
       );
-    current = err["cause"];
+    cur = e["cause"];
   }
   return undefined;
 }
@@ -318,16 +288,16 @@ export class ProjectTurnStoppedError extends Error {
 
 export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
   if (cause instanceof ProjectTurnStoppedError || abortReason instanceof ProjectTurnStoppedError) {
-    const error = new ProjectTurnStoppedError();
-    return { status: "stopped" as const, summary: error.message, errorToThrow: error };
+    const err = new ProjectTurnStoppedError();
+    return { status: "stopped" as const, summary: err.message, errorToThrow: err };
   }
-  const lostAuthority = authorityFailure(cause) ?? authorityFailure(abortReason);
-  if (lostAuthority)
+  const lost = authorityFailure(cause) ?? authorityFailure(abortReason);
+  if (lost)
     return {
       status: "failed" as const,
       summary:
         "The Project Agent execution authority changed. Your input is saved; no response was published.",
-      errorToThrow: lostAuthority,
+      errorToThrow: lost,
     };
   if (cause instanceof ProjectAgentOutputError)
     return { status: "failed" as const, summary: cause.retainedMessage, errorToThrow: cause };
@@ -342,17 +312,12 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
       errorToThrow: new CommandError("unavailable", summary),
     };
   }
-  if (cause instanceof ModelExecutionBoundError || knownModelRejection(cause))
-    return {
-      status: "failed" as const,
-      summary:
-        "The provider rejected this request or a configured bound was reached. Your input is saved.",
-      errorToThrow: cause,
-    };
+  const rejected = cause instanceof ModelExecutionBoundError || knownModelRejection(cause);
   return {
     status: "failed" as const,
-    summary:
-      "The provider request did not complete. Your input is saved; send a new message to try again.",
+    summary: rejected
+      ? "The provider rejected this request or a configured bound was reached. Your input is saved."
+      : "The provider request did not complete. Your input is saved; send a new message to try again.",
     errorToThrow: cause,
   };
 }
@@ -366,12 +331,11 @@ export async function publishProjectOutput(
   technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>,
   fullPlanningSourceCommit?: string,
 ) {
-  const { turns, knowledge } = deps;
   let step = "source validation";
   try {
     output.citations = filterObservedCitations(output.citations, {
       projectID: owner.command.projectId,
-      allowCode: Boolean(knowledge),
+      allowCode: Boolean(deps.knowledge),
       observedSources: state.observedSources,
     });
     step = "technical source validation";
@@ -388,7 +352,7 @@ export async function publishProjectOutput(
     output.message = stripUnsupportedCitationReferences(output.message, output.citations);
     if (!output.message.trim()) throw new ProjectAgentOutputError();
     step = "saving the response";
-    const settled = await turns.settle(
+    const settled = await deps.turns.settle(
       owner.id,
       "completed",
       "Project Agent response saved.",
@@ -411,17 +375,8 @@ export async function publishProjectOutput(
         : cause instanceof CommandError
           ? cause.message
           : `The Agent response could not be saved during ${step}. Your input is retained.`;
-    await turns.settle(owner.id, "failed", summary);
-    console.error("Project response publication failed", {
-      turnID: owner.id,
-      step,
-      category:
-        cause instanceof ProjectAgentOutputError
-          ? "invalid-output"
-          : cause instanceof CommandError
-            ? cause.code
-            : "persistence-or-renderer",
-    });
+    await deps.turns.settle(owner.id, "failed", summary);
+    console.error("Project response publication failed", { turnID: owner.id, step });
     throw cause;
   }
 }

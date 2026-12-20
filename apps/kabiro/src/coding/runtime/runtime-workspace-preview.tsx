@@ -36,7 +36,6 @@ export interface RuntimeReviewContext {
   canDevelop: boolean;
   onOpenTicket?: (() => void) | undefined;
 }
-
 type PreviewViewport = "desktop" | "tablet" | "mobile";
 type FrameState = {
   kind: "loading" | "loaded" | "failed";
@@ -149,9 +148,7 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
   const [routeDraft, setRouteDraft] = createSignal<string | undefined>(undefined);
   const [viewport, setViewport] = createSignal<PreviewViewport>("desktop");
 
-  let attached = false;
-  let originRedeemed = false;
-  let disposed = false;
+  let [attached, originRedeemed, disposed] = [false, false, false];
   let frame: HTMLIFrameElement | undefined;
   onCleanup(() => {
     disposed = true;
@@ -173,7 +170,6 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
     props.app?.process?.state === "starting" && !appReady() && !frameState().loadedOnce
       ? undefined
       : props.url;
-
   const waited = createWaitElapsed(() => {
     const cur = frameState();
     return cur.kind === "loaded" ? undefined : `${props.url}:${cur.gen}`;
@@ -415,13 +411,10 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
           </For>
         </fieldset>
       </div>
-
       <div
         class={[
           "runtime-frame relative flex flex-1 min-w-0 min-h-0 justify-center overflow-auto",
-          {
-            "p-3 bg-subpane": viewport() !== "desktop",
-          },
+          { "p-3 bg-subpane": viewport() !== "desktop" },
         ]}
         aria-busy={isBrowserLoading() ? "true" : "false"}
       >

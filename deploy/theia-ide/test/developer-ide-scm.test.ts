@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { createRoot } from "solid-js";
-import { createDesktopWorkspaceStore } from "../../../apps/kabiro/src/app/desktop/desktop-space-state";
 import { handleEditorFrameMessage } from "../../../apps/kabiro/src/coding/workspace/ide-messages";
 import { personalCodingPromptInput } from "../../../apps/kabiro/src/coding/workspace/personal-coding";
 import { KabiroGitClient } from "../kabiro-ide-extension/src/browser/kabiro-git-client";
@@ -89,7 +88,6 @@ describe("developer IDE Git client & SCM bridge", () => {
   test("IDE frame messages bridge active file (@file) and ticket Submit & Verify", () => {
     createRoot((dispose) => {
       try {
-        const [store, setStore] = createDesktopWorkspaceStore(undefined);
         const [observedFiles, submittedWorkspaces]: [Array<string | undefined>, string[]] = [
           [],
           [],
@@ -101,10 +99,7 @@ describe("developer IDE Git client & SCM bridge", () => {
           parsePreview: () => undefined,
           onPreview: () => {},
           onNavigationOutcome: undefined,
-          onActiveFile: (id: string, path: string | undefined) => {
-            setStore((s) => {
-              s.activeIDEFile = path ? { workspaceID: id, path } : undefined;
-            });
+          onActiveFile: (_id: string, path: string | undefined) => {
             observedFiles.push(path);
           },
           onSubmitTicket: (id: string) => submittedWorkspaces.push(id),
@@ -116,7 +111,6 @@ describe("developer IDE Git client & SCM bridge", () => {
           ctx,
         );
         expect(observedFiles).toEqual(["src/pages/index.astro"]);
-        expect(store.activeIDEFile).toEqual({ workspaceID, path: "src/pages/index.astro" });
         handleEditorFrameMessage({ type: "kabiro:submit-ticket", workspaceID }, ctx);
         expect(submittedWorkspaces).toEqual([workspaceID]);
         const parsed = personalCodingPromptInput.parse({

@@ -12,21 +12,7 @@ import yaml from "highlight.js/lib/languages/yaml";
 import { createLowlight } from "lowlight";
 import { Marked } from "marked";
 
-export const codeLanguages = [
-  "plaintext",
-  "typescript",
-  "javascript",
-  "json",
-  "bash",
-  "css",
-  "html",
-  "python",
-  "go",
-  "sql",
-  "yaml",
-] as const;
-
-const codeHighlighter = createLowlight({
+const hl = createLowlight({
   typescript,
   javascript,
   json,
@@ -39,63 +25,59 @@ const codeHighlighter = createLowlight({
   yaml,
   plaintext: () => ({ name: "Plain text", contains: [] }),
 });
-codeHighlighter.registerAlias({
+hl.registerAlias({
   typescript: ["ts", "tsx"],
   javascript: ["js", "jsx"],
   xml: ["html"],
   bash: ["sh", "shell"],
 });
 
-const MAX_HIGHLIGHT_CHARS = 80_000;
-const highlightCache = new Map<string, string>();
-const markdownCache = new Map<string, string>();
+const MAX_HL = 80_000;
+const hlCache = new Map<string, string>();
+const mdCache = new Map<string, string>();
 
-function cachedString(cache: Map<string, string>, key: string, compute: () => string): string {
+function cached(cache: Map<string, string>, key: string, compute: () => string): string {
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
-  const value = compute();
+  const val = compute();
   if (cache.size >= 256) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
-  cache.set(key, value);
-  return value;
+  cache.set(key, val);
+  return val;
 }
 
-const plainCode = (text: string): ReturnType<typeof codeHighlighter.highlight> => ({
+const plain = (value: string): ReturnType<typeof hl.highlight> => ({
   type: "root",
-  children: [{ type: "text", value: text }],
+  children: [{ type: "text", value }],
   data: { language: undefined, relevance: 0 },
 });
 
 export const codeBlockHighlighter = {
-  ...codeHighlighter,
-  highlight: (...args: Parameters<typeof codeHighlighter.highlight>) =>
-    args[1].length > MAX_HIGHLIGHT_CHARS ? plainCode(args[1]) : codeHighlighter.highlight(...args),
-  highlightAuto: (...args: Parameters<typeof codeHighlighter.highlightAuto>) =>
-    args[0].length > MAX_HIGHLIGHT_CHARS
-      ? plainCode(args[0])
-      : codeHighlighter.highlightAuto(...args),
+  ...hl,
+  highlight: (...args: Parameters<typeof hl.highlight>) =>
+    args[1].length > MAX_HL ? plain(args[1]) : hl.highlight(...args),
+  highlightAuto: (...args: Parameters<typeof hl.highlightAuto>) =>
+    args[0].length > MAX_HL ? plain(args[0]) : hl.highlightAuto(...args),
 };
 
-export const highlightedCode = (text: string, language: string): string | undefined =>
-  text.length > MAX_HIGHLIGHT_CHARS || !codeHighlighter.registered(language)
+export const highlightedCode = (text: string, lang: string): string | undefined =>
+  text.length > MAX_HL || !hl.registered(lang)
     ? undefined
-    : cachedString(highlightCache, `${language}\0${text}`, () =>
-        toHtml(codeHighlighter.highlight(language, text)),
-      );
+    : cached(hlCache, `${lang}\0${text}`, () => toHtml(hl.highlight(lang, text)));
 
-const escapeHTML = (value: string) =>
-  value
+const esc = (v: string) =>
+  v
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
 export type CalloutKind = "note" | "tip" | "warning";
-export const normalizeCalloutKind = (value: unknown): CalloutKind => {
-  const lower = typeof value === "string" ? value.toLowerCase() : "";
-  return lower === "tip" || lower === "warning" ? lower : "note";
+export const normalizeCalloutKind = (v: unknown): CalloutKind => {
+  const l = typeof v === "string" ? v.toLowerCase() : "";
+  return l === "tip" || l === "warning" ? l : "note";
 };
 
 const CALLOUT_LABELS: Readonly<Record<CalloutKind, string>> = {
@@ -103,7 +85,7 @@ const CALLOUT_LABELS: Readonly<Record<CalloutKind, string>> = {
   tip: "Tip",
   warning: "Warning",
 };
-const ATTACHMENT_URL_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
+const ATTACHMENT_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
 export const CALLOUT_START_RE = /^>[ \t]*\[!(?:NOTE|TIP|WARNING)\]/im;
 const CALLOUT_BLOCK_RE =
   /^(?:>[ \t]*\[!(NOTE|TIP|WARNING)\][ \t]*(?:\n|$))((?:>[ \t]?.*(?:\n|$))*)/i;
@@ -139,11 +121,11 @@ function matchBalancedDetails(src: string) {
 type BlockLexer<T> = { blockTokens(src: string): T[]; inlineTokens(src: string): T[] };
 
 export function tokenizeCalloutBlock<T>(
-  source: string,
+  src: string,
   lexer: Pick<BlockLexer<T>, "blockTokens">,
   type: string,
 ) {
-  const m = CALLOUT_BLOCK_RE.exec(source);
+  const m = CALLOUT_BLOCK_RE.exec(src);
   if (!m) return undefined;
   const body = (m[2] ?? "").replace(/^>[ \t]?/gm, "").trimEnd();
   return {
@@ -154,8 +136,8 @@ export function tokenizeCalloutBlock<T>(
   };
 }
 
-export function tokenizeToggleBlock<T>(source: string, lexer: BlockLexer<T>, type: string) {
-  const m = matchBalancedDetails(source);
+export function tokenizeToggleBlock<T>(src: string, lexer: BlockLexer<T>, type: string) {
+  const m = matchBalancedDetails(src);
   return m
     ? {
         type,
@@ -178,28 +160,27 @@ function createReader(
     renderer: {
       code({ text, lang }) {
         const language = lang?.split(/\s+/)[0] ?? "plaintext";
-        const content = highlightedCode(text, language) ?? escapeHTML(text);
+        const content = highlightedCode(text, language) ?? esc(text);
         const controls = codeControls
-          ? `<span class="reader-code-controls"><span>${escapeHTML(language === "plaintext" ? "Plain text" : language)}</span><button type="button" class="copy-feedback" data-feedback="idle" aria-label="Copy code"><span class="feedback-mark" aria-hidden="true"></span><span class="copy-feedback-label" aria-hidden="true"><span class="copy-feedback-reserve">Copy</span><span data-copy-label>Copy</span></span></button></span>`
+          ? `<span class="reader-code-controls"><span>${esc(language === "plaintext" ? "Plain text" : language)}</span><button type="button" class="copy-feedback" data-feedback="idle" aria-label="Copy code"><span class="feedback-mark" aria-hidden="true"></span><span class="copy-feedback-label" aria-hidden="true"><span class="copy-feedback-reserve">Copy</span><span data-copy-label>Copy</span></span></button></span>`
           : "";
-        return `<pre${codeControls ? "" : ' tabindex="0"'}>${controls}<code class="language-${escapeHTML(language)}">${content}</code></pre>\n`;
+        return `<pre${codeControls ? "" : ' tabindex="0"'}>${controls}<code class="language-${esc(language)}">${content}</code></pre>\n`;
       },
-      html: ({ text }) => (/^<br\s*\/?>$/i.test(text) ? "<br>" : escapeHTML(text)),
+      html: ({ text }) => (/^<br\s*\/?>$/i.test(text) ? "<br>" : esc(text)),
       image: ({ text, href }) =>
-        ATTACHMENT_URL_RE.test(href)
-          ? `<a class="kabiro-attachment-preview" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open image ${escapeHTML(text)} in new tab"><img class="kabiro-attachment-image" src="${escapeHTML(href)}/previews/0" alt="${escapeHTML(text)}" loading="lazy"><span class="attachment-image-action">Open image</span></a>`
-          : escapeHTML(text),
+        ATTACHMENT_RE.test(href)
+          ? `<a class="kabiro-attachment-preview" href="${esc(href)}" target="_blank" rel="noopener noreferrer" aria-label="Open image ${esc(text)} in new tab"><img class="kabiro-attachment-image" src="${esc(href)}/previews/0" alt="${esc(text)}" loading="lazy"><span class="attachment-image-action">Open image</span></a>`
+          : esc(text),
       link({ href, title, tokens }) {
         const label = this.parser.parseInline(tokens);
         if (/^kabiro-person:[a-f0-9-]{36}$/i.test(href))
           return `<span class="kabiro-mention">${label}</span>`;
         if (!/^(https?:\/\/|mailto:|#|\/(?!\/))/i.test(href)) return label;
-        const att = ATTACHMENT_URL_RE.test(href);
+        const att = ATTACHMENT_RE.test(href);
         const attr =
-          (title || att
-            ? ` title="${escapeHTML(title ?? tokens.map((t) => t.raw).join(""))}"`
-            : "") + (att ? ' class="kabiro-attachment-file" download' : "");
-        return `<a href="${escapeHTML(href)}"${attr} rel="noopener noreferrer">${label}</a>`;
+          (title || att ? ` title="${esc(title ?? tokens.map((t) => t.raw).join(""))}"` : "") +
+          (att ? ' class="kabiro-attachment-file" download' : "");
+        return `<a href="${esc(href)}"${attr} rel="noopener noreferrer">${label}</a>`;
       },
     },
   });
@@ -246,7 +227,7 @@ function createReader(
                   : undefined;
               },
               renderer: (t: Record<string, unknown>) =>
-                `<a href="#wiki/${escapeHTML(String(t["slug"]))}" rel="noopener noreferrer">${escapeHTML(String(t["title"]))}</a>`,
+                `<a href="#wiki/${esc(String(t["slug"]))}" rel="noopener noreferrer">${esc(String(t["title"]))}</a>`,
             },
           ]
         : []),
@@ -265,7 +246,7 @@ function createReader(
                   : undefined;
               },
               renderer: (t: Record<string, unknown>) =>
-                `&#8288;<button type="button" class="inline-citation" data-citation="${t["reference"]}" title="${escapeHTML(String(t["label"]))}" aria-label="Source ${t["reference"]}: ${escapeHTML(String(t["label"]))}"><sup>${t["reference"]}</sup></button>`,
+                `&#8288;<button type="button" class="inline-citation" data-citation="${t["reference"]}" title="${esc(String(t["label"]))}" aria-label="Source ${t["reference"]}: ${esc(String(t["label"]))}"><sup>${t["reference"]}</sup></button>`,
             },
           ]
         : []),
@@ -282,8 +263,8 @@ export function markdownHTML(
   citations: readonly { reference: number; label: string }[] = [],
   wikiPages: readonly { slug: string; title: string }[] = [],
 ): string {
-  const cacheKey = `${codeControls ? "1" : "0"}\0${citations.map((c) => `${c.reference}:${c.label}`).join("\x1f")}\0${wikiPages.map((p) => `${p.slug}:${p.title}`).join("\x1f")}\0${markdown}`;
-  return cachedString(markdownCache, cacheKey, () => {
+  const key = `${codeControls ? "1" : "0"}\0${citations.map((c) => `${c.reference}:${c.label}`).join("\x1f")}\0${wikiPages.map((p) => `${p.slug}:${p.title}`).join("\x1f")}\0${markdown}`;
+  return cached(mdCache, key, () => {
     if (!citations.length && !wikiPages.length)
       return (codeControls ? documentReader : reader).parse(markdown, { async: false });
     const refs = new Map<number, string | undefined>();
@@ -320,5 +301,5 @@ export function streamingMarkdownHTML(markdown: string): string {
   }
   if (!open) return markdownHTML(markdown);
   const prefix = open.start > 0 ? markdownHTML(markdown.slice(0, open.start)) : "";
-  return `${prefix}<pre tabindex="0"><code class="language-${escapeHTML(open.lang)}">${escapeHTML(markdown.slice(open.bodyStart))}</code></pre>\n`;
+  return `${prefix}<pre tabindex="0"><code class="language-${esc(open.lang)}">${esc(markdown.slice(open.bodyStart))}</code></pre>\n`;
 }

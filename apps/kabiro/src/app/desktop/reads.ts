@@ -21,10 +21,10 @@ import { type TranslationKey, t } from "../i18n/client";
 import { unavailableLink } from "../navigation/params";
 import { queryKeys } from "../realtime/query-keys";
 import {
-  createChangeEffect,
   type AsyncRead,
   type AsyncReadOptions,
   createAsyncRead,
+  createChangeEffect,
 } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { conversationScopePayload } from "./conversation-commands";
@@ -155,7 +155,7 @@ type ConversationScope = {
   selection: string | undefined;
 };
 
-export function createDesktopReads(dependencies: {
+export function createDesktopReads(deps: {
   core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
@@ -167,17 +167,17 @@ export function createDesktopReads(dependencies: {
     windowState,
     conversationSelection,
     conversationState,
-    lifecycle,
+    isDisposed,
     lifecycleQuery,
     ticketDetailQuery,
     deliveryQuery,
-  } = dependencies.core;
-  const { agentState, presentation } = dependencies;
-  const setSyncError = (msg: string) =>
+  } = deps.core;
+  const { agentState, presentation } = deps;
+  const setSyncError = (msg: string) => {
     setStore((s) => {
       s.syncError = msg;
     });
-
+  };
   const activeAgentChangeID = () =>
     (assistantTicketID() ? presentation.threadChange()?.id : undefined) ??
     presentation.selectedChange()?.id;
@@ -190,8 +190,8 @@ export function createDesktopReads(dependencies: {
       : undefined;
 
   async function refreshTicketDetail(ticketID = store.selectedTicketID) {
-    const projectID = store.selectedProjectID;
-    if (!projectID || !ticketID || store.selectedTicketID !== ticketID) return undefined;
+    if (!store.selectedProjectID || !ticketID || store.selectedTicketID !== ticketID)
+      return undefined;
     await ticketDetailQuery.reload();
     if (ticketDetailQuery.error()) throw new Error(ticketDetailQuery.error());
     const loaded = ticketDetailQuery.data();
@@ -259,8 +259,12 @@ export function createDesktopReads(dependencies: {
       return;
     }
     const value = await loadConversation(scope);
-    if (!lifecycle.disposed && shallowEqual(conversationScope(), scope))
-      if (!value || value !== untrack(conversationState.current)) conversationState.publish(value);
+    if (
+      !isDisposed() &&
+      shallowEqual(conversationScope(), scope) &&
+      (!value || value !== untrack(conversationState.current))
+    )
+      conversationState.publish(value);
   }
 
   createChangeEffect(
@@ -298,22 +302,20 @@ export function createDesktopReads(dependencies: {
       if (!windowState.agentOpen()) return undefined;
       const [projectID, conv] = [store.selectedProjectID, conversationState.current()];
       const turn = conv?.turn;
-      if (
-        !projectID ||
-        !conv ||
-        conv.mode === "build" ||
-        !turn ||
-        !isActiveTurnState(turn.state) ||
-        conversationState.isStreamingTurn(turn.id)
-      )
-        return undefined;
-      return {
-        projectID,
-        turnID: turn.id,
-        ticketID: assistantTicketID(),
-        contextID: conversationSelection.selected(),
-        space: "project" as NonTicketConversationSpace,
-      };
+      return projectID &&
+        conv &&
+        conv.mode !== "build" &&
+        turn &&
+        isActiveTurnState(turn.state) &&
+        !conversationState.isStreamingTurn(turn.id)
+        ? {
+            projectID,
+            turnID: turn.id,
+            ticketID: assistantTicketID(),
+            contextID: conversationSelection.selected(),
+            space: "project" as NonTicketConversationSpace,
+          }
+        : undefined;
     },
     (target) => {
       if (!target || conversationState.isStreamingTurn(target.turnID)) return;

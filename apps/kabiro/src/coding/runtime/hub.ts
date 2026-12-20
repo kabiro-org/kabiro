@@ -58,6 +58,7 @@ export class RuntimeHub {
   readonly #cmdListeners = new Set<(id: string, data: string) => void>();
   readonly #appRunning: Array<(id: string, app: string) => void> = [];
   readonly #connListeners = new Set<(id: string, ev: RuntimeConnectivityEvent) => void>();
+  readonly #processDecoders = new WeakMap<object, TextDecoder>();
   #idleWatcher:
     | { idleMS: number; quietMS: number; onIdle: (id: string) => Promise<boolean> }
     | undefined;
@@ -141,29 +142,27 @@ export class RuntimeHub {
     const r = this.#attempts.get(id);
     if (!r) return;
     this.#clearIdleTimer(r);
-    const watcher = this.#idleWatcher;
-    if (!watcher || !this.connected(id) || watcher.idleMS <= 0) return;
-    const waitMS = this.attended(id) ? watcher.idleMS : Math.min(watcher.quietMS, watcher.idleMS);
+    const w = this.#idleWatcher;
+    if (!w || !this.connected(id) || w.idleMS <= 0) return;
+    const waitMS = this.attended(id) ? w.idleMS : Math.min(w.quietMS, w.idleMS);
     const elapsed = r.activity ? Math.max(0, this.#now() - r.activity.lastUse) : 0;
-    const delay = Math.max(minDelayMS, waitMS - elapsed + 250);
-    r.idleTimer = setTimeout(() => {
-      delete r.idleTimer;
-      if (!this.connected(id) || this.#idleWatcher !== watcher) return;
-      if (!this.isIdle(id, watcher.idleMS, watcher.quietMS)) {
-        this.#scheduleIdleCheck(id, 15_000);
-        return;
-      }
-      void watcher.onIdle(id).then(
-        (paused) => {
-          if (!paused && this.connected(id) && this.#idleWatcher === watcher)
-            this.#scheduleIdleCheck(id, 30_000);
-        },
-        () => {
-          if (this.connected(id) && this.#idleWatcher === watcher)
-            this.#scheduleIdleCheck(id, 30_000);
-        },
-      );
-    }, delay);
+    r.idleTimer = setTimeout(
+      () => {
+        delete r.idleTimer;
+        if (!this.connected(id) || this.#idleWatcher !== w) return;
+        if (!this.isIdle(id, w.idleMS, w.quietMS)) return this.#scheduleIdleCheck(id, 15_000);
+        void w.onIdle(id).then(
+          (paused) => {
+            if (!paused && this.connected(id) && this.#idleWatcher === w)
+              this.#scheduleIdleCheck(id, 30_000);
+          },
+          () => {
+            if (this.connected(id) && this.#idleWatcher === w) this.#scheduleIdleCheck(id, 30_000);
+          },
+        );
+      },
+      Math.max(minDelayMS, waitMS - elapsed + 250),
+    );
     r.idleTimer.unref();
   }
 
@@ -172,10 +171,9 @@ export class RuntimeHub {
     this.#idleWatcher = watcher;
     for (const id of this.#attempts.keys()) this.#scheduleIdleCheck(id);
     return () => {
-      if (this.#idleWatcher === watcher) {
-        this.#idleWatcher = undefined;
-        for (const r of this.#attempts.values()) this.#clearIdleTimer(r);
-      }
+      if (this.#idleWatcher !== watcher) return;
+      this.#idleWatcher = undefined;
+      for (const r of this.#attempts.values()) this.#clearIdleTimer(r);
     };
   }
 
@@ -196,10 +194,7 @@ export class RuntimeHub {
 
   connected = (id: string) =>
     Boolean(this.#attempts.get(id)?.parent && this.#attempts.get(id)?.child);
-  hasConnectedAttempts = () => {
-    for (const r of this.#attempts.values()) if (r.parent && r.child) return true;
-    return false;
-  };
+  hasConnectedAttempts = () => [...this.#attempts.values()].some((r) => r.parent && r.child);
   parentConnected = (id: string) => Boolean(this.#attempts.get(id)?.parent);
   sourceConnected = (id: string) => {
     const r = this.#attempts.get(id);
@@ -216,7 +211,6 @@ export class RuntimeHub {
   hasAppChannel = (id: string, ch: string) => this.#attempts.get(id)?.appChannels.has(ch) === true;
   appChannels = (id: string) => [...(this.#attempts.get(id)?.appChannels ?? [])];
   suspend = (id: string) => this.#failAttempt(id, "Runtime is stopping");
-
   onAppRunning = (l: (id: string, app: string) => void) => {
     this.#appRunning.push(l);
   };
@@ -259,11 +253,10 @@ export class RuntimeHub {
   }
 
   #emitConnectivity(id: string, ev: RuntimeConnectivityEvent) {
-    for (const l of this.#connListeners) {
+    for (const l of this.#connListeners)
       try {
         l(id, ev);
       } catch {}
-    }
   }
 
   #emitReadyIfReady(socket: WS, id: string) {
@@ -358,15 +351,13 @@ export class RuntimeHub {
     if (typeof raw !== "string") {
       const bin = decodeBinaryFrame(raw);
       if (bin) {
-        if (bin.type === "process-output") {
-          this.#appendProcessOutput(
+        if (bin.type === "process-output")
+          return this.#appendProcessOutput(
             socket.data.attemptID,
             socket.data.role,
             bin.process,
             bin.payload,
           );
-          return;
-        }
         return this.#streams.handleBinaryFrame(socket, bin);
       }
     }
@@ -390,8 +381,7 @@ export class RuntimeHub {
     if (socket.data.kind === "browser") {
       const id = socket.data.attemptID;
       this.#streams.closeBrowser(socket);
-      this.#scheduleIdleCheck(id);
-      return;
+      return this.#scheduleIdleCheck(id);
     }
     const { attemptID: id, role } = socket.data;
     const r = this.#attempts.get(id);
@@ -449,15 +439,32 @@ export class RuntimeHub {
     if (!alreadyReady) {
       r.processes.clear();
       if (setup) r.processes.set("setup", setup);
-    } else {
+    } else
       for (const name of [...r.processes.keys()])
         if (name !== "setup" && !r.appChannels.has(name)) r.processes.delete(name);
-    }
     this.processEvents.changed(id);
     this.#emitReadyIfReady(socket, id);
   }
 
-  #handleProcessState(id: string, role: Role, procName: string, msg: ConnectorMessage) {
+  #appendProcessOutput(id: string, role: Role, name: string, payload: Uint8Array) {
+    if (payload.byteLength > 36 << 10) return;
+    const procName = (role === "parent" ? name === "setup" : isAppProcessName(name))
+      ? name
+      : undefined;
+    const proc = procName ? this.#process(id, procName) : undefined;
+    if (!procName || !proc) return;
+    let decoder = this.#processDecoders.get(proc);
+    if (!decoder) {
+      decoder = new TextDecoder("utf-8", { fatal: false });
+      this.#processDecoders.set(proc, decoder);
+    }
+    const chunk = decoder.decode(payload, { stream: true });
+    if (!chunk) return;
+    proc.output = trimProcessOutput(procName, `${proc.output}${chunk}`);
+    this.processEvents.appendOutput(id, procName, chunk);
+  }
+
+  #applyProcessState(id: string, role: Role, procName: string, msg: ConnectorMessage) {
     const proc = this.#process(id, procName);
     if (!proc) return;
     const next = msg.processState as RuntimeProcessSnapshot["state"];
@@ -476,34 +483,13 @@ export class RuntimeHub {
     this.processEvents.changed(id);
   }
 
-  #processDecoders = new WeakMap<object, TextDecoder>();
-
-  #appendProcessOutput(id: string, role: Role, name: string, payload: Uint8Array) {
-    if (payload.byteLength > 36 << 10) return;
-    const procName = (role === "parent" ? name === "setup" : isAppProcessName(name))
-      ? name
-      : undefined;
-    if (!procName) return;
-    const proc = this.#process(id, procName);
-    if (!proc) return;
-    let decoder = this.#processDecoders.get(proc);
-    if (!decoder) {
-      decoder = new TextDecoder("utf-8", { fatal: false });
-      this.#processDecoders.set(proc, decoder);
-    }
-    const chunk = decoder.decode(payload, { stream: true });
-    if (!chunk) return;
-    proc.output = trimProcessOutput(procName, `${proc.output}${chunk}`);
-    this.processEvents.appendOutput(id, procName, chunk);
-  }
-
   #handleProcessMsg(id: string, role: Role, msg: ConnectorMessage): boolean {
     const procName = (role === "parent" ? msg.process === "setup" : isAppProcessName(msg.process))
       ? msg.process
       : undefined;
     if (!procName) return false;
     if (msg.type === "process-state" && msg.processState && VALID_STATES.has(msg.processState)) {
-      this.#handleProcessState(id, role, procName, msg);
+      this.#applyProcessState(id, role, procName, msg);
       return true;
     }
     if (msg.type === "process-output" && msg.data && msg.data.length <= 48 << 10) {
@@ -511,6 +497,19 @@ export class RuntimeHub {
       return true;
     }
     return false;
+  }
+
+  #handleStatusMsg(socket: WS, id: string, role: Role, msg: ConnectorMessage) {
+    if (msg.phase === "stopped" || msg.phase === "failed") {
+      const r = this.#attempts.get(id);
+      this.#terminal.add(socket);
+      if (role === "parent" && msg.phase === "failed" && r?.parent === socket && r.sourceParent)
+        this.#failedSource.add(socket);
+      else this.#failedSource.delete(socket);
+      if (r) this.#syncPhase(r);
+    }
+    if (role === "parent") this.#clearDisconnect(id, "parent");
+    this.#observeStatus(socket, msg.phase as string, msg.error);
   }
 
   #handleChildLifecycle(socket: WS, id: string, msg: ConnectorMessage): boolean {
@@ -536,16 +535,7 @@ export class RuntimeHub {
     if (socket.data.kind !== "connector") return false;
     const { attemptID: id, role } = socket.data;
     if (msg.type === "status" && msg.phase) {
-      if (msg.phase === "stopped" || msg.phase === "failed") {
-        const r = this.#attempts.get(id);
-        this.#terminal.add(socket);
-        if (role === "parent" && msg.phase === "failed" && r?.parent === socket && r.sourceParent)
-          this.#failedSource.add(socket);
-        else this.#failedSource.delete(socket);
-        if (r) this.#syncPhase(r);
-      }
-      if (role === "parent") this.#clearDisconnect(id, "parent");
-      this.#observeStatus(socket, msg.phase, msg.error);
+      this.#handleStatusMsg(socket, id, role, msg);
       return true;
     }
     if (role === "child" && this.#handleChildLifecycle(socket, id, msg)) return true;
@@ -646,7 +636,6 @@ export class RuntimeHub {
     id: string,
     op: Record<string, string | number> & { operationId: string; action: string },
   ) => this.#dispatch("parent", id, { ...op }, this.#pendingParent, 60_000);
-
   async childOperation(id: string, op: Record<string, string>, timeoutMS = 20_000) {
     if (op["operationId"] && this.#pendingChild.has(op["operationId"]))
       throw new Error("Runtime child operation is already pending");

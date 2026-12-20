@@ -2,10 +2,8 @@ import { createFileRoute } from "@tanstack/solid-router";
 import { Match, Show, Switch } from "solid-js";
 import { LazyRuntimeWorkspaceTabs as RuntimeWorkspaceTabs } from "../app/desktop/desktop-runtime-panes";
 import {
-  type DesktopAssistantContextValue,
   type DesktopShellContextValue,
   resolveLocalConnectContext,
-  useDesktopAssistant,
   useDesktopShell,
   useStudioWindowChrome,
 } from "../app/desktop/desktop-space-state";
@@ -13,50 +11,21 @@ import { latestAgentToolActivity } from "../app/desktop/kabiro-agent-state";
 import { t } from "../app/i18n/client";
 import { isUuid } from "../app/navigation/params";
 import { queryKeys } from "../app/realtime/query-keys";
-import { Button } from "../app/ui/button";
 import { definePanel } from "../app/ui/feedback";
 import { openLocalConnect } from "../coding/workspace/client";
 import { TicketAttentionControls } from "../planning/inbox/ticket-people";
 import { ticketReference } from "../planning/projects/contracts";
 import { getTicketDetail } from "../platform/server-functions/planning";
+import { UnavailableRouteView } from "./$";
 
 const TicketWorkspace = definePanel(
   async () => (await import("../planning/tickets/ticket-workspace")).TicketWorkspace,
 );
 
-function agentMatchesSelectedChange(
-  shell: Pick<DesktopShellContextValue, "assistantTicketID" | "changes">,
-  presentation: DesktopAssistantContextValue["presentation"],
-  ticketID: string,
-): boolean {
-  const selectedChangeID = presentation.selectedChange()?.id;
-  if (!selectedChangeID) return false;
-  const assistantTicketID = shell.assistantTicketID();
-  return (
-    !assistantTicketID ||
-    assistantTicketID === ticketID ||
-    !shell.changes().some((e) => e.ticketId === assistantTicketID && e.id !== selectedChangeID)
-  );
-}
-
-function collectInterviewDecisions(
-  entries: ReadonlyArray<{ id: string; kind: string; body: string }>,
-  answerSummary: (entryID: string) => string | undefined,
-) {
-  const decisions: Array<{ id: string; question: string; answer: string }> = [];
-  for (const entry of entries) {
-    if (entry.kind !== "question") continue;
-    const answer = answerSummary(entry.id)?.trim();
-    if (answer) decisions.push({ id: entry.id, question: entry.body.trim(), answer });
-  }
-  return decisions.length > 0 ? decisions : undefined;
-}
-
 function MountedTicketWorkspace(props: {
   current: () => NonNullable<ReturnType<DesktopShellContextValue["detail"]>>;
 }) {
   const shell = useDesktopShell();
-  const { conversationState, agentState, presentation, assistantPending } = useDesktopAssistant();
   const windowChrome = useStudioWindowChrome();
   const {
     bootstrap,
@@ -64,6 +33,7 @@ function MountedTicketWorkspace(props: {
     permissions,
     store,
     assistantTicketID,
+    changes,
     attempts,
     appPreviews,
     delivery,
@@ -72,7 +42,12 @@ function MountedTicketWorkspace(props: {
     board,
     windowState,
     pending,
-    controllers: { workspaceActions, inboxState },
+    workspaceActions,
+    inboxState,
+    conversationState,
+    agentState,
+    presentation,
+    assistantPending,
     commands: {
       projectCommands,
       ticketCommands,
@@ -83,15 +58,26 @@ function MountedTicketWorkspace(props: {
     },
   } = shell;
   const ticket = () => props.current().ticket;
-  const matchesAgent = () => agentMatchesSelectedChange(shell, presentation, ticket().id);
+  const matchesAgent = () => {
+    const selectedChangeID = presentation.selectedChange()?.id;
+    const assistID = assistantTicketID();
+    return Boolean(
+      selectedChangeID &&
+        (!assistID ||
+          assistID === ticket().id ||
+          !changes().some((e) => e.ticketId === assistID && e.id !== selectedChangeID)),
+    );
+  };
   const sameTicketChat = () => assistantTicketID() === ticket().id;
-  const interviewDecisions = () =>
-    sameTicketChat()
-      ? collectInterviewDecisions(
-          conversationState.current()?.entries ?? [],
-          presentation.answerSummary,
-        )
-      : undefined;
+  const interviewDecisions = () => {
+    if (!sameTicketChat()) return undefined;
+    const list = (conversationState.current()?.entries ?? []).flatMap((e) => {
+      if (e.kind !== "question") return [];
+      const answer = presentation.answerSummary(e.id)?.trim();
+      return answer ? [{ id: e.id, question: e.body.trim(), answer }] : [];
+    });
+    return list.length ? list : undefined;
+  };
   const previewTarget = () =>
     presentation.selectedChange()
       ? runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
@@ -146,13 +132,13 @@ function MountedTicketWorkspace(props: {
         void conversationCommands.beginRequirementsInterview("technical-planning")
       }
       onSaveTechnicalDesign={ticketCommands.saveTechnicalDesign}
-      planningBusy={assistantPending() && assistantTicketID() === ticket().id}
+      planningBusy={assistantPending() && sameTicketChat()}
       onSaveDocument={ticketCommands.saveTicketDocument}
       onFollowUp={() => void ticketCommands.createFollowUp()}
       onOpenTicket={workspaceActions.selectTicket}
       onOpenEpic={(id) => {
         planning.setSelectedEpicID(id);
-        spaceActions.openHome();
+        workspaceActions.openBoard();
       }}
       onTrash={() => void ticketCommands.ticketTrashCommand(ticket().id, "trash")}
       onRestore={() => void ticketCommands.ticketTrashCommand(ticket().id, "restore")}
@@ -223,13 +209,7 @@ function MountedTicketWorkspace(props: {
 
 function TicketRouteView() {
   const params = Route.useParams();
-  const {
-    detail,
-    board,
-    ticketDetailQuery,
-    commands: { spaceActions },
-  } = useDesktopShell();
-
+  const { detail, board, ticketDetailQuery } = useDesktopShell();
   const valid = () => isUuid(params().projectId) && isUuid(params().ticketId);
   const currentDetail = () => {
     const cur = detail();
@@ -244,15 +224,7 @@ function TicketRouteView() {
         <Show
           when={!valid() || (!ticketDetailQuery.loading() && Boolean(ticketDetailQuery.error()))}
         >
-          <div
-            class="col-span-full flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ink-muted"
-            role="alert"
-          >
-            <p class="m-0 max-w-[38ch]">{t("desktop.unavailableLink")}</p>
-            <Button variant="quiet" size="md" onClick={() => spaceActions.openHome()}>
-              {t("desktop.home")}
-            </Button>
-          </div>
+          <UnavailableRouteView />
         </Show>
       }
     >

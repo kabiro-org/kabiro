@@ -22,11 +22,11 @@ import {
   type StoredAttachmentObject,
 } from "./store-context";
 
-export { configuredAttachmentLimits, readableAttachmentIn } from "./store-context";
+export { configuredAttachmentLimits } from "./store-context";
 
-const USER_VISIBLE_CONVERSION_ERROR =
+const USER_VISIBLE_ERROR =
   /^(?:The file content|This (?:image|PDF|DOCX)|Text files|Extracted text|Image processing|File processing)/;
-const CONVERSION_WORKER_URL = new URL("./conversion-worker.ts", import.meta.url).href;
+const WORKER_URL = new URL("./conversion-worker.ts", import.meta.url).href;
 const activeUploads = new Set<string>();
 const uploadingWhere = (id: string) =>
   and(eq(attachment.id, id), eq(attachment.state, "uploading"));
@@ -43,25 +43,22 @@ export async function processAttachment(
     throw new Error(
       "File processing is busy. Retry the upload explicitly after another file finishes.",
     );
-  if (activeConversions >= 2)
-    await new Promise<void>((resolve) => waitingConversions.push(resolve));
+  if (activeConversions >= 2) await new Promise<void>((r) => waitingConversions.push(r));
   activeConversions++;
   let worker: Worker | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    worker = new globalThis.Worker(CONVERSION_WORKER_URL, { env: {}, preload: [] });
+    worker = new globalThis.Worker(WORKER_URL, { env: {}, preload: [] });
     const running = worker;
     return await new Promise<ConvertedAttachment>((resolve, reject) => {
       timer = setTimeout(
         () => reject(new Error("File processing timed out. Attach a smaller document.")),
         60_000,
       );
-      running.onmessage = (
-        event: MessageEvent<{ result?: ConvertedAttachment; error?: string }>,
-      ) =>
-        event.data.result
-          ? resolve(event.data.result)
-          : reject(new Error(event.data.error ?? "File processing failed."));
+      running.onmessage = (e: MessageEvent<{ result?: ConvertedAttachment; error?: string }>) =>
+        e.data.result
+          ? resolve(e.data.result)
+          : reject(new Error(e.data.error ?? "File processing failed."));
       running.onerror = () =>
         reject(new Error("File processing failed. Check the document and try again."));
       running.postMessage({ data, mediaType });
@@ -77,16 +74,16 @@ export async function processAttachment(
 function attachmentStorageId(database: AttachmentDatabase): Promise<string> {
   const cached = storageIdCache.get(database);
   if (cached) return cached;
-  const pending = (async () => {
-    const [s] = await database.db
-      .select({ key: installationSetting.key, payload: installationSetting.payload })
-      .from(installationSetting)
-      .where(eq(installationSetting.key, ATTACHMENT_STORAGE_SETTING_KEY));
-    if (!s) throw new Error("Attachment storage identity is unavailable");
-    return typeof s.payload["id"] === "string" && s.payload["id"].length > 0
-      ? s.payload["id"]
-      : s.key;
-  })();
+  const pending = database.db
+    .select({ key: installationSetting.key, payload: installationSetting.payload })
+    .from(installationSetting)
+    .where(eq(installationSetting.key, ATTACHMENT_STORAGE_SETTING_KEY))
+    .then(([s]) => {
+      if (!s) throw new Error("Attachment storage identity is unavailable");
+      return typeof s.payload["id"] === "string" && s.payload["id"].length > 0
+        ? s.payload["id"]
+        : s.key;
+    });
   pending.catch(() => storageIdCache.get(database) === pending && storageIdCache.delete(database));
   storageIdCache.set(database, pending);
   return pending;
@@ -217,10 +214,10 @@ export function createAttachmentStore(
     async upload(userID: string, id: string, data: Uint8Array) {
       const { row, uploadDigest } = await claimUploadRow(userID, id, data);
       if (row.state === "ready") return attachmentSummaryFromRow(row);
-      let conversionComplete = false;
+      let convertedDone = false;
       try {
         const converted = await convert(data, row.mediaType);
-        conversionComplete = true;
+        convertedDone = true;
         const parts = [{ name: row.name, mediaType: row.mediaType, data }, ...converted.previews];
         const storageId = await attachmentStorageId(database);
         const manifest: StoredAttachmentObject[] = parts.map((p, i) => {
@@ -235,7 +232,7 @@ export function createAttachmentStore(
         });
         await database.db.transaction(async (tx) => {
           await projectAuthorityIn(tx, userID, row.projectId);
-          const [updated] = await tx
+          const [ok] = await tx
             .update(attachment)
             .set({
               objects: manifest,
@@ -244,8 +241,7 @@ export function createAttachmentStore(
             })
             .where(uploadingWhere(id))
             .returning({ id: attachment.id });
-          if (!updated)
-            throw new CommandError("conflict", "This upload no longer owns publication.");
+          if (!ok) throw new CommandError("conflict", "This upload no longer owns publication.");
         });
         await runBounded(parts, 16, async (part, i) => {
           const stored = manifest[i];
@@ -254,12 +250,12 @@ export function createAttachmentStore(
         });
         return await database.db.transaction(async (tx) => {
           await projectAuthorityIn(tx, userID, row.projectId);
-          const [published] = await tx
+          const [pub] = await tx
             .update(attachment)
             .set({ state: "ready" })
             .where(uploadingWhere(id))
             .returning({ id: attachment.id });
-          if (!published)
+          if (!pub)
             throw new CommandError("conflict", "Attachment publication is no longer current.");
           return attachmentSummaryFromRow(await readableAttachmentIn(tx, userID, id));
         });
@@ -267,9 +263,7 @@ export function createAttachmentStore(
         const message =
           cause instanceof CommandError
             ? cause.message
-            : !conversionComplete &&
-                cause instanceof Error &&
-                USER_VISIBLE_CONVERSION_ERROR.test(cause.message)
+            : !convertedDone && cause instanceof Error && USER_VISIBLE_ERROR.test(cause.message)
               ? cause.message.slice(0, 500)
               : "File storage or processing is unavailable. Your document was not published. Retry the upload explicitly.";
         await database.db

@@ -44,6 +44,10 @@ func NewManager(ctx context.Context, a protocol.Assignment, send func(protocol.M
 	return &Manager{ctx: ctx, assignment: a, commands: map[string]*workspaceCommand{}, send: send}
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 func (m *Manager) Start(in protocol.CommandRequest) (protocol.CommandView, error) {
 	if !procutil.CommandIDPattern.MatchString(in.ID) || in.Command == "" || len(in.Command) > 64<<10 {
 		return protocol.CommandView{}, errors.New("invalid command identity or input")
@@ -77,10 +81,13 @@ func (m *Manager) Start(in protocol.CommandRequest) (protocol.CommandView, error
 	proc.Dir = in.Cwd
 	proc.Env = procutil.AssignedEnvironment(procutil.WorkspaceEnvironment(m.assignment.WorkspaceFolder, m.assignment.RuntimeEnvironment, nil, ""), in.Env)
 	cmd := &workspaceCommand{
-		view:    protocol.CommandView{ID: in.ID, Digest: in.Digest, State: "starting"},
+		view: protocol.CommandView{ID: in.ID, Digest: in.Digest, State: "starting"},
 		command: in.Command, cwd: in.Cwd, env: maps.Clone(in.Env), process: proc, done: make(chan struct{}),
 	}
-	proc.Stdout, proc.Stderr = commandOutputWriter{m, cmd, false}, commandOutputWriter{m, cmd, true}
+	appendOut := func(buf *procutil.TailBuffer) writerFunc {
+		return func(p []byte) (int, error) { m.mutex.Lock(); buf.Append(p, commandOutputBytes); m.mutex.Unlock(); return len(p), nil }
+	}
+	proc.Stdout, proc.Stderr = appendOut(&cmd.stdout), appendOut(&cmd.stderr)
 	m.commands[in.ID] = cmd
 	m.mutex.Unlock()
 
@@ -104,23 +111,6 @@ func (m *Manager) Start(in protocol.CommandRequest) (protocol.CommandView, error
 	m.publish(view)
 	go m.wait(cmd, proc)
 	return view, nil
-}
-
-type commandOutputWriter struct {
-	manager *Manager
-	command *workspaceCommand
-	stderr  bool
-}
-
-func (w commandOutputWriter) Write(data []byte) (int, error) {
-	w.manager.mutex.Lock()
-	if w.stderr {
-		w.command.stderr.Append(data, commandOutputBytes)
-	} else {
-		w.command.stdout.Append(data, commandOutputBytes)
-	}
-	w.manager.mutex.Unlock()
-	return len(data), nil
 }
 
 func snapshotCommand(c *workspaceCommand, cur protocol.CommandRead) protocol.CommandView {
@@ -207,11 +197,7 @@ func (m *Manager) activeCountLocked() int {
 	return n
 }
 
-func (m *Manager) ActiveCount() int {
-	m.mutex.Lock()
-	defer m.mutex.Unlock()
-	return m.activeCountLocked()
-}
+func (m *Manager) ActiveCount() int { m.mutex.Lock(); defer m.mutex.Unlock(); return m.activeCountLocked() }
 
 func (m *Manager) Reconnect() {
 	m.mutex.Lock()

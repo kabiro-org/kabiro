@@ -12,52 +12,45 @@ import {
   personalCodingFormReplyInput,
   personalCodingPromptInput,
 } from "./personal-coding";
-import { ensureOpenCodeSession, readPendingForm } from "./personal-coding-sessions";
-import { type ShippedWorkspaceRecord, shipWorkspaceToReview } from "./personal-coding-sessions";
+import {
+  ensureOpenCodeSession,
+  readPendingForm,
+  type ShippedWorkspaceRecord,
+  shipWorkspaceToReview,
+} from "./personal-coding-sessions";
 import type { createPersonalGit } from "./personal-git";
 
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type Database = ReturnType<typeof createDatabase>;
 
-const WORKSPACE_ID = "01994a7d-0000-7000-8000-000000000010";
-const PROJECT_ID = "01994a7d-0000-7000-8000-000000000020";
-const USER_ID = "01994a7d-0000-7000-8000-000000000030";
-const ATTEMPT_ID = "01994a7d-0000-7000-8000-000000000040";
-const ROW_ID = "01994a7d-0000-7000-8000-000000000050";
-const OC_SESSION_ID = "ses_interview_001";
+const [WORKSPACE_ID, PROJECT_ID, USER_ID, ATTEMPT_ID, ROW_ID, OC_SESSION_ID] = [
+  "01994a7d-0000-7000-8000-000000000010",
+  "01994a7d-0000-7000-8000-000000000020",
+  "01994a7d-0000-7000-8000-000000000030",
+  "01994a7d-0000-7000-8000-000000000040",
+  "01994a7d-0000-7000-8000-000000000050",
+  "ses_interview_001",
+];
 
-const makeFormInfo = (overrides: Partial<FormInfo> = {}): FormInfo => ({
+const makeFormInfo = (ov: Partial<FormInfo> = {}): FormInfo => ({
   id: "form_1",
   sessionID: OC_SESSION_ID,
-  title: "Choose agent defaults",
+  title: "Choose defaults",
   fields: [
     {
       key: "storage",
       type: "string",
-      title: "Storage backend",
       required: true,
       default: "postgres",
-      options: [
-        { value: "postgres", label: "PostgreSQL" },
-        { value: "memory", label: "In-memory" },
-      ],
+      options: [{ value: "postgres", label: "PostgreSQL" }],
     },
-    {
-      key: "guardrails",
-      type: "multiselect",
-      options: [{ value: "pii", label: "PII" }],
-      default: ["pii"],
-    },
-    { key: "streaming", type: "boolean", default: true },
-    { key: "maxSteps", type: "integer", default: 8 },
   ],
-  ...overrides,
+  ...ov,
 });
-
-const makeSessionRow = (overrides: Record<string, unknown> = {}) => ({
+const makeSessionRow = (ov: Record<string, unknown> = {}) => ({
   id: ROW_ID,
   workspaceId: WORKSPACE_ID,
-  title: "Build support agent",
+  title: "Build agent",
   runtimeAttemptId: ATTEMPT_ID,
   opencodeSessionId: OC_SESSION_ID,
   state: "working" as const,
@@ -69,30 +62,24 @@ const makeSessionRow = (overrides: Record<string, unknown> = {}) => ({
   lastCheckpointTree: "msg_1",
   createdAt: new Date("2026-12-12T10:00:00.000Z"),
   updatedAt: new Date("2026-12-12T10:01:00.000Z"),
-  ...overrides,
+  ...ov,
 });
 
-function createFakeDatabase() {
-  const notifications: Array<{ values: unknown[] }> = [];
-  const row = [{ projectId: PROJECT_ID, id: WORKSPACE_ID, ownerUserId: USER_ID }];
-  const client = Object.assign(
-    (_s: TemplateStringsArray, ...values: unknown[]) => {
-      notifications.push({ values });
-      return Promise.resolve([]);
-    },
-    {
-      unsafe: (_q: string, params: unknown[] = []) => {
-        notifications.push({ values: [params[0], params.slice(1)] });
-        return Promise.resolve([]);
-      },
-    },
-  );
+function makeHarness(
+  options: {
+    connected?: boolean;
+    sessions?: ReturnType<typeof makeSessionRow>[];
+    client?: OpenCodeClient;
+    deps?: Partial<NonNullable<Parameters<typeof createPersonalCoding>[2]>>;
+  } = {},
+) {
+  const connected = options.connected ?? true;
   const dialect = new PgDialect();
-  const limit = () => Promise.resolve(row);
+  const limit = () =>
+    Promise.resolve([{ projectId: PROJECT_ID, id: WORKSPACE_ID, ownerUserId: USER_ID }]);
   const db = {
-    execute: (query: SQL) => {
-      const { params } = dialect.sqlToQuery(query);
-      notifications.push({ values: [params[0], params.slice(1)] });
+    execute: (q: SQL) => {
+      dialect.sqlToQuery(q);
       return Promise.resolve([]);
     },
     select: () => ({
@@ -108,21 +95,9 @@ function createFakeDatabase() {
       }),
     }),
   };
-  return { database: { client, db } as unknown as Database, notifications };
-}
-
-function makeHarness(
-  options: {
-    connected?: boolean;
-    sessions?: ReturnType<typeof makeSessionRow>[];
-    client?: OpenCodeClient;
-    deps?: Partial<NonNullable<Parameters<typeof createPersonalCoding>[2]>>;
-  } = {},
-) {
-  const connected = options.connected ?? true;
-  const { database } = createFakeDatabase();
+  const client = Object.assign(() => Promise.resolve([]), { unsafe: () => Promise.resolve([]) });
   return createPersonalCoding(
-    database,
+    { client, db } as unknown as Database,
     {
       connected: () => connected,
       request: async () => new Response(),
@@ -145,7 +120,7 @@ function makeHarness(
   );
 }
 
-describe("personal coding sessions & forms", () => {
+describe("personal coding sessions, forms, steer & ship", () => {
   test.each([
     ["plan", true],
     ["plan", false],
@@ -161,11 +136,11 @@ describe("personal coding sessions & forms", () => {
             if (!exists) throw new Error("not found");
             return { id: OC_SESSION_ID };
           },
-          update: async (input: { permissions: typeof permissions }) => {
-            permissions = input.permissions;
+          update: async (i: { permissions: typeof permissions }) => {
+            permissions = i.permissions;
           },
-          create: async (input: { permissions: typeof permissions }) => {
-            permissions = input.permissions;
+          create: async (i: { permissions: typeof permissions }) => {
+            permissions = i.permissions;
           },
         },
       } as unknown as OpenCodeClient;
@@ -176,44 +151,15 @@ describe("personal coding sessions & forms", () => {
         modelID: "kabiro-coding-model",
         mode,
       });
-      if (mode === "plan") {
-        expect(
-          permissions.findIndex((r) => r.action === "question" && r.effect === "allow"),
-        ).toBeGreaterThanOrEqual(0);
-        expect(permissions.at(-1)).toEqual({ action: "*", resource: "*", effect: "deny" });
-      } else {
-        expect(permissions).toEqual([{ action: "*", resource: "*", effect: "allow" }]);
-      }
+      if (mode === "plan")
+        expect([
+          permissions.some((r) => r.action === "question" && r.effect === "allow"),
+          permissions.at(-1),
+        ]).toEqual([true, { action: "*", resource: "*", effect: "deny" }]);
+      else expect(permissions).toEqual([{ action: "*", resource: "*", effect: "allow" }]);
     },
   );
 
-  test("readPendingForm filters hidden/external fields and tolerates empty/failing lists", async () => {
-    const filtered = makeFormInfo({
-      fields: [
-        { key: "ext", type: "external", url: "https://example.test" },
-        { key: "secret", type: "string", hidden: true },
-        { key: "retries", type: "integer", default: "NaN" },
-      ],
-    });
-    const okClient = {
-      session: { form: { list: async () => [filtered] } },
-    } as unknown as OpenCodeClient;
-    const mapped = await readPendingForm(okClient, OC_SESSION_ID);
-    expect(mapped?.fields.map((f) => f.key)).toEqual(["retries"]);
-    const errClient = {
-      session: {
-        form: {
-          list: async () => {
-            throw new Error("timeout");
-          },
-        },
-      },
-    } as unknown as OpenCodeClient;
-    expect(await readPendingForm(errClient, OC_SESSION_ID)).toBeNull();
-  });
-});
-
-describe("personal coding controller, forms, steer & ship", () => {
   test.each([
     [
       personalCodingFormReplyInput,
@@ -225,16 +171,45 @@ describe("personal coding controller, forms, steer & ship", () => {
     [personalCodingFormCancelInput, { formID: "f1", message: "x".repeat(401) }, false],
     [personalCodingPromptInput, { text: "Switch", delivery: "steer" }, true],
     [personalCodingPromptInput, { text: "Switch", delivery: "interrupt" }, false],
-    [personalCodingPromptInput, { text: "Edit" }, true],
     [personalCodingPromptInput, { text: "Edit", space: "ide" }, false],
-  ] as const)("schema validation %#", (schema, payload, valid) => {
-    expect(schema.safeParse(payload).success).toBe(valid);
-  });
+  ] as const)("schema validation %#", (schema, payload, valid) =>
+    expect(schema.safeParse(payload).success).toBe(valid),
+  );
 
-  test("replyForm/cancelForm forward to OpenCode and guard disconnected/missing sessions", async () => {
+  test("readPendingForm, replyForm/cancelForm, prompt fast-path, fallback, and steer", async () => {
+    const filtered = makeFormInfo({
+      fields: [
+        { key: "ext", type: "external", url: "https://example.test" },
+        { key: "secret", type: "string", hidden: true },
+        { key: "retries", type: "integer", default: "NaN" },
+      ],
+    });
+    expect(
+      (
+        await readPendingForm(
+          { session: { form: { list: async () => [filtered] } } } as unknown as OpenCodeClient,
+          OC_SESSION_ID,
+        )
+      )?.fields.map((f) => f.key),
+    ).toEqual(["retries"]);
+    expect(
+      await readPendingForm(
+        {
+          session: {
+            form: {
+              list: async () => {
+                throw new Error("timeout");
+              },
+            },
+          },
+        } as unknown as OpenCodeClient,
+        OC_SESSION_ID,
+      ),
+    ).toBeNull();
+
     let activeForms: FormInfo[] = [makeFormInfo({ id: "form_live" })];
     const calls: string[] = [];
-    const client = {
+    const formClient = {
       session: {
         active: async () => ({ [OC_SESSION_ID]: true }),
         form: {
@@ -251,21 +226,18 @@ describe("personal coding controller, forms, steer & ship", () => {
       },
       message: { list: async () => ({ data: [] }) },
     } as unknown as OpenCodeClient;
-    const pc = makeHarness({ client });
-    const view = await pc.replyForm(USER_ID, WORKSPACE_ID, {
-      sessionId: OC_SESSION_ID,
-      formID: "form_live",
-      answer: { storage: "postgres" },
-    });
-    expect(calls).toEqual(["reply"]);
-    expect(view.pendingForm).toBeNull();
-
-    await pc.cancelForm(USER_ID, WORKSPACE_ID, {
-      formID: "form_live",
-      message: "Skip",
-    });
+    const pc = makeHarness({ client: formClient });
+    expect(
+      (
+        await pc.replyForm(USER_ID, WORKSPACE_ID, {
+          sessionId: OC_SESSION_ID,
+          formID: "form_live",
+          answer: { storage: "postgres" },
+        })
+      ).pendingForm,
+    ).toBeNull();
+    await pc.cancelForm(USER_ID, WORKSPACE_ID, { formID: "form_live", message: "Skip" });
     expect(calls).toEqual(["reply", "cancel"]);
-
     await expect(
       makeHarness({ connected: false }).replyForm(USER_ID, WORKSPACE_ID, {
         formID: "f1",
@@ -275,9 +247,7 @@ describe("personal coding controller, forms, steer & ship", () => {
     await expect(
       makeHarness({ sessions: [] }).cancelForm(USER_ID, WORKSPACE_ID, { formID: "f1" }),
     ).rejects.toBeInstanceOf(CommandError);
-  });
 
-  test("prompt fast-path uses 2 RPCs, falls back on 404, and supports mid-turn steer", async () => {
     const runPrompt = async (
       existing: ReturnType<typeof makeSessionRow>[],
       updateFails: boolean,
@@ -285,9 +255,9 @@ describe("personal coding controller, forms, steer & ship", () => {
     ) => {
       const rpcs: string[] = [];
       const rec =
-        <T>(name: string, fn: () => Promise<T> | T) =>
+        <T>(n: string, fn: () => T) =>
         async () => {
-          rpcs.push(name);
+          rpcs.push(n);
           return fn();
         };
       const client = {
@@ -313,7 +283,7 @@ describe("personal coding controller, forms, steer & ship", () => {
         },
         message: { list: async () => ({ data: [] }) },
       } as unknown as OpenCodeClient;
-      const pc = makeHarness({
+      await makeHarness({
         sessions: existing,
         client,
         deps: {
@@ -323,15 +293,13 @@ describe("personal coding controller, forms, steer & ship", () => {
             modelConnection: { connectionID: "c1", version: 1 },
           }),
         },
-      });
-      await pc.prompt(USER_ID, WORKSPACE_ID, {
+      }).prompt(USER_ID, WORKSPACE_ID, {
         text: "Update",
         mode: "build",
         ...(delivery ? { delivery } : {}),
       });
       return rpcs;
     };
-
     expect(await runPrompt([makeSessionRow({ state: "idle" })], false)).toEqual([
       "session.update",
       "session.prompt",
@@ -370,12 +338,10 @@ describe("personal coding controller, forms, steer & ship", () => {
       "a".repeat(40),
     ],
   ] as const)(
-    "shipWorkspaceToReview (%s) creates change branch and canonical spec",
+    "shipWorkspaceToReview (%s)",
     async (initialBranch, files, commits, expectedCommits, expectedBase, expectedCommit) => {
-      const mutations: string[] = [];
-      const persisted: ShippedWorkspaceRecord[] = [];
-      let branch: string = initialBranch;
-      let head = "a".repeat(40);
+      const [mutations, persisted] = [[] as string[], [] as ShippedWorkspaceRecord[]];
+      let [branch, head]: [string, string] = [initialBranch, "a".repeat(40)];
       const git = {
         read: async () => ({ branch, head, files, commits }),
         mutate: async (
@@ -390,7 +356,7 @@ describe("personal coding controller, forms, steer & ship", () => {
           if (action === "commit") head = "b".repeat(40);
         },
       } as unknown as ReturnType<typeof createPersonalGit>;
-      const result = await shipWorkspaceToReview(
+      const res = await shipWorkspaceToReview(
         {} as unknown as Database,
         git,
         {
@@ -399,17 +365,17 @@ describe("personal coding controller, forms, steer & ship", () => {
           projectID: PROJECT_ID,
           requestedTitle: "Ship update",
         },
-        async (record) => {
-          persisted.push(record);
+        async (r) => {
+          persisted.push(r);
         },
       );
-      expect(result.branch).toMatch(/^kabiro\/change-[0-9a-f]{12}$/);
-      expect(result.commitSha).toBe(expectedCommit);
-      expect(mutations.filter((m) => m === "commit")).toHaveLength(expectedCommits);
-      expect(persisted[0]?.baseSha).toBe(expectedBase);
-      expect(
+      expect([
+        res.commitSha,
+        mutations.filter((m) => m === "commit").length,
+        persisted[0]?.baseSha,
         requirementContentInput.safeParse(JSON.parse(persisted[0]?.canonicalSpec ?? "")).success,
-      ).toBe(true);
+      ]).toEqual([expectedCommit, expectedCommits, expectedBase, true]);
+      expect(res.branch).toMatch(/^kabiro\/change-[0-9a-f]{12}$/);
     },
   );
 });

@@ -15,21 +15,14 @@ const MAX_SSE_TOTAL = 1024;
 const REPLAY_BUFFER_SIZE = 256;
 export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
 
-type RawPayload =
-  | { readonly kind: "auth"; readonly userId: string }
-  | {
-      readonly projectId: string;
-      readonly scope: ReadInvalidationScope;
-      readonly resourceId: string;
-      readonly audience: string;
-    };
-type ReadNotification = Extract<RawPayload, { projectId: string }>;
-
 export type ReadInvalidationEvent = {
   readonly projectId: string;
   readonly scope: ReadInvalidationScope;
   readonly resourceId: string;
 };
+type ReadNotification = ReadInvalidationEvent & { readonly audience: string };
+type RawPayload = { readonly kind: "auth"; readonly userId: string } | ReadNotification;
+
 export type UserAuthority = {
   readonly active: boolean;
   readonly systemManager: boolean;
@@ -54,6 +47,14 @@ type Subscriber = {
   sendInvalidate(payload: ReadInvalidationEvent, seq: number): void;
   close(): void;
 };
+
+const sse = (id: number, event: string, data: string) =>
+  `id: ${id}\nevent: ${event}\ndata: ${data}\n\n`;
+const toEvent = (n: ReadNotification): ReadInvalidationEvent => ({
+  projectId: n.projectId,
+  scope: n.scope,
+  resourceId: n.resourceId,
+});
 
 function isAuthorized(userID: string, authority: UserAuthority, event: ReadNotification): boolean {
   if (!authority.active) return false;
@@ -85,21 +86,19 @@ async function loadUserAuthority(
   return {
     active,
     systemManager: active && Boolean(access?.administratorSince),
-    projects: new Map(memberships.map((row) => [row.projectId, row.role])),
+    projects: new Map(memberships.map((r) => [r.projectId, r.role])),
   };
 }
 
 function parsePayload(raw: string): RawPayload | undefined {
   try {
-    const data = JSON.parse(raw) as Record<string, unknown>;
-    if (!data || typeof data !== "object") return undefined;
-    if (data["kind"] === "auth" && typeof data["userId"] === "string")
-      return { kind: "auth", userId: data["userId"] };
-    if (["projectId", "scope", "resourceId", "audience"].every((k) => typeof data[k] === "string"))
-      return data as unknown as ReadNotification;
-  } catch {
-    /* ignore malformed notifications */
-  }
+    const d = JSON.parse(raw) as Record<string, unknown>;
+    if (!d || typeof d !== "object") return undefined;
+    if (d["kind"] === "auth" && typeof d["userId"] === "string")
+      return { kind: "auth", userId: d["userId"] };
+    if (["projectId", "scope", "resourceId", "audience"].every((k) => typeof d[k] === "string"))
+      return d as unknown as ReadNotification;
+  } catch {}
   return undefined;
 }
 
@@ -136,11 +135,7 @@ export function createReadInvalidationHub(
     const seq = ++eventSeq;
     replayBuffer.push({ seq, event: parsed });
     if (replayBuffer.length > REPLAY_BUFFER_SIZE) replayBuffer.shift();
-    const payload: ReadInvalidationEvent = {
-      projectId: parsed.projectId,
-      scope: parsed.scope,
-      resourceId: parsed.resourceId,
-    };
+    const payload = toEvent(parsed);
     const targets =
       parsed.audience !== "shared" && parsed.audience !== "developer"
         ? [subscribers.get(parsed.audience)].filter((s): s is Set<Subscriber> => Boolean(s))
@@ -180,16 +175,41 @@ export function createReadInvalidationHub(
     return starting;
   }
 
-  function createEventStream(
-    request: Request,
-    userID: string,
-    authority: UserAuthority,
-    resync: boolean,
-    replay: ReadonlyArray<{ seq: number; payload: ReadInvalidationEvent }> = [],
-  ) {
+  async function handleRoute(request: Request, userID: string): Promise<Response | undefined> {
+    if (request.method !== "GET" || new URL(request.url).pathname !== "/api/events/invalidation")
+      return undefined;
+    const pre = gate(userID);
+    if (pre) return pre;
+    await ensureStarted();
+    if (!options.loadAuthority && !database.db)
+      throw new Error("Read invalidation hub requires database.db or loadAuthority");
+    const authority = options.loadAuthority
+      ? await options.loadAuthority(userID)
+      : await loadUserAuthority(database.db as NonNullable<typeof database.db>, userID);
+    const post = gate(userID);
+    if (post) return post;
+    if (!authority.active) return json({ error: "Account access is disabled" }, 403);
+
+    const trimmed = request.headers.get("last-event-id")?.trim();
+    const parsedId = trimmed ? Number(trimmed) : NaN;
+    const oldest = replayBuffer[0];
+    const resync = Boolean(
+      trimmed &&
+        (!Number.isSafeInteger(parsedId) ||
+          parsedId <= 0 ||
+          parsedId > eventSeq ||
+          (parsedId < eventSeq && (!oldest || parsedId < oldest.seq - 1))),
+    );
+    const replay =
+      !trimmed || resync || parsedId === eventSeq
+        ? []
+        : replayBuffer
+            .filter((e) => e.seq > parsedId && isAuthorized(userID, authority, e.event))
+            .map((e) => ({ seq: e.seq, payload: toEvent(e.event) }));
+
     const encoder = new TextEncoder();
     let cleanup: (() => void) | undefined;
-    return new ReadableStream<Uint8Array>(
+    const stream = new ReadableStream<Uint8Array>(
       {
         start(controller) {
           let ended = false;
@@ -206,9 +226,7 @@ export function createReadInvalidationHub(
             }
             try {
               controller.close();
-            } catch {
-              /* Already closed */
-            }
+            } catch {}
           };
           const enqueue = (chunk: string) => {
             if (ended || (controller.desiredSize ?? 1) <= 0) return finish();
@@ -226,8 +244,7 @@ export function createReadInvalidationHub(
             userID,
             authority,
             sendInvalidate: (payload, seq) =>
-              !ended &&
-              enqueue(`id: ${seq}\nevent: invalidate\ndata: ${JSON.stringify(payload)}\n\n`),
+              !ended && enqueue(sse(seq, "invalidate", JSON.stringify(payload))),
             close: finish,
           };
           const set = subscribers.get(userID) ?? new Set<Subscriber>();
@@ -237,73 +254,20 @@ export function createReadInvalidationHub(
           request.signal.addEventListener("abort", finish, { once: true });
           eventSeq ||= 1;
           if (resync) {
-            enqueue(`id: ${eventSeq}\nevent: ready\ndata: {}\n\n`);
-            enqueue(`id: ${eventSeq}\nevent: resync\ndata: {"reason":"connect"}\n\n`);
+            enqueue(sse(eventSeq, "ready", "{}"));
+            enqueue(sse(eventSeq, "resync", '{"reason":"connect"}'));
           } else {
-            for (const item of replay) {
-              enqueue(
-                `id: ${item.seq}\nevent: invalidate\ndata: ${JSON.stringify(item.payload)}\n\n`,
-              );
-            }
-            enqueue(`id: ${eventSeq}\nevent: ready\ndata: {}\n\n`);
+            for (const item of replay)
+              enqueue(sse(item.seq, "invalidate", JSON.stringify(item.payload)));
+            enqueue(sse(eventSeq, "ready", "{}"));
           }
         },
         cancel: () => cleanup?.(),
       },
       { highWaterMark: 64 },
     );
-  }
 
-  function resolveReplay(
-    lastEventId: string | null,
-    userID: string,
-    authority: UserAuthority,
-  ): { resync: boolean; replay: Array<{ seq: number; payload: ReadInvalidationEvent }> } {
-    const trimmed = lastEventId?.trim();
-    if (!trimmed) return { resync: false, replay: [] };
-    const parsedId = Number(trimmed);
-    if (!Number.isSafeInteger(parsedId) || parsedId <= 0 || parsedId > eventSeq)
-      return { resync: true, replay: [] };
-    if (parsedId === eventSeq) return { resync: false, replay: [] };
-    const oldest = replayBuffer[0];
-    if (!oldest || parsedId < oldest.seq - 1) return { resync: true, replay: [] };
-    const replay: Array<{ seq: number; payload: ReadInvalidationEvent }> = [];
-    for (const entry of replayBuffer) {
-      if (entry.seq > parsedId && isAuthorized(userID, authority, entry.event)) {
-        replay.push({
-          seq: entry.seq,
-          payload: {
-            projectId: entry.event.projectId,
-            scope: entry.event.scope,
-            resourceId: entry.event.resourceId,
-          },
-        });
-      }
-    }
-    return { resync: false, replay };
-  }
-
-  async function handleRoute(request: Request, userID: string): Promise<Response | undefined> {
-    if (request.method !== "GET" || new URL(request.url).pathname !== "/api/events/invalidation")
-      return undefined;
-    const pre = gate(userID);
-    if (pre) return pre;
-    await ensureStarted();
-    if (!options.loadAuthority && !database.db)
-      throw new Error("Read invalidation hub requires database.db or loadAuthority");
-    const authority = options.loadAuthority
-      ? await options.loadAuthority(userID)
-      : await loadUserAuthority(database.db as NonNullable<typeof database.db>, userID);
-    const post = gate(userID);
-    if (post) return post;
-    if (!authority.active) return json({ error: "Account access is disabled" }, 403);
-
-    const { resync, replay } = resolveReplay(
-      request.headers.get("last-event-id"),
-      userID,
-      authority,
-    );
-    return new Response(createEventStream(request, userID, authority, resync, replay), {
+    return new Response(stream, {
       status: 200,
       headers: {
         "content-type": "text/event-stream; charset=utf-8",

@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import {
   Dialog,
@@ -19,91 +19,62 @@ export function WikiSearch(props: {
   onSelect(result: KnowledgeSearchResult): void;
   onClose(): void;
 }) {
-  let lastDispatchedQuery: string | undefined;
-  // Only sync external resets (not echoes of our own debounced search) so active typing isn't clobbered.
-  const [text, setText] = createSignal<string>((prev) => {
-    const query = props.query;
-    if (prev === undefined || query !== lastDispatchedQuery) {
-      lastDispatchedQuery = query;
-      return query;
-    }
-    return prev;
-  });
+  const [text, setText] = createSignal(untrack(() => props.query));
   const [status, setStatus] = createSignal<"idle" | "searching" | "failed">("idle");
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let sequence = 0;
+  let seq = 0;
   onCleanup(() => clearTimeout(timer));
 
   function search(query: string) {
-    const current = ++sequence;
+    const cur = ++seq;
     const pending = props.onSearch(query);
     if (!query.trim()) return setStatus("idle");
     setStatus("searching");
     void pending.then(
-      (outcome) =>
-        current === sequence &&
-        outcome !== "superseded" &&
-        setStatus(outcome === "failed" ? "failed" : "idle"),
-      () => current === sequence && setStatus("failed"),
+      (res) =>
+        cur === seq && res !== "superseded" && setStatus(res === "failed" ? "failed" : "idle"),
+      () => cur === seq && setStatus("failed"),
     );
   }
-  const dispatchSearch = (query: string) => {
-    lastDispatchedQuery = query;
-    search(query);
-  };
   const results = () => props.results.filter((r) => props.canDevelop || r.kind === "page");
 
   return (
     <Dialog open={true} onOpenChange={(next) => !next && props.onClose()}>
       <DialogBackdrop class="wiki-search-backdrop bg-panel" />
       <DialogContent
-        class="wiki-search-dialog glass-document-popover mx-auto mt-6 mb-auto flex max-h-[calc(100dvh-3rem)] w-[min(calc(100vw-1.5rem),36rem)] flex-col rounded-sm p-0 [&_svg]:size-5! [&_svg]:flex-none"
+        class="wiki-search-dialog glass-document-popover mx-auto mt-6 mb-auto flex max-h-[calc(100dvh-3rem)] w-[min(calc(100vw-1.5rem),36rem)] flex-col rounded-sm p-0 [&_svg]:size-5!"
         initialFocus='input[type="search"]'
-        onKeyDown={(event) => {
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-          const items = Array.from(
-            event.currentTarget.querySelectorAll<HTMLButtonElement>(".wiki-search-result"),
-          );
-          if (!items.length) return;
-          const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
-          event.preventDefault();
-          if (event.key === "ArrowDown")
-            items[currentIdx < 0 ? 0 : Math.min(currentIdx + 1, items.length - 1)]?.focus();
-          else if (currentIdx <= 0)
-            event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
-          else items[currentIdx - 1]?.focus();
-        }}
       >
         <DialogTitle class="sr-only">{t("knowledge.wikiSearch")}</DialogTitle>
         <form
           class="knowledge-search flex items-center gap-2 border-b border-line-subtle px-3 py-2"
-          onSubmit={(event) => {
-            event.preventDefault();
+          onSubmit={(e) => {
+            e.preventDefault();
             clearTimeout(timer);
-            dispatchSearch(text());
+            search(text());
           }}
         >
           <Icon name="search" />
           <Input
             type="search"
-            class="h-8 min-w-0 flex-1 rounded-sm border-0 bg-transparent px-3 py-0 text-sm text-ink shadow-none"
+            class="h-8 min-w-0 flex-1 border-0 bg-transparent px-3 py-0 text-sm text-ink shadow-none"
             aria-label={t("knowledge.wikiSearch")}
             placeholder={t(
               props.canDevelop ? "knowledge.wikiSearchAndCodeDocs" : "knowledge.wikiSearch",
             )}
             value={text()}
-            onValueChange={(query) => {
-              setText(query);
+            onValueChange={(q) => {
+              setText(q);
               clearTimeout(timer);
-              if (!query.trim()) dispatchSearch(query);
+              if (!q.trim()) search(q);
               else {
                 setStatus("searching");
-                timer = setTimeout(() => dispatchSearch(query), 180);
+                timer = setTimeout(() => search(q), 180);
               }
             }}
           />
           <DialogClose
-            class="icon-button pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            class="icon-button"
             aria-label={t("knowledge.wikiCloseSearch")}
             title={t("knowledge.wikiCloseSearch")}
           >
@@ -138,7 +109,7 @@ export function WikiSearch(props: {
               {(result) => (
                 <button
                   type="button"
-                  class="wiki-search-result flex w-full gap-2 rounded-xs px-3 py-2 text-left hover:bg-accent focus-visible:bg-accent"
+                  class="wiki-search-result flex w-full gap-2 rounded-xs px-3 py-2 text-left hover:bg-accent"
                   onClick={() => props.onSelect(result())}
                 >
                   <Icon name={result().kind === "page" ? "knowledge" : "code"} />
@@ -149,7 +120,7 @@ export function WikiSearch(props: {
                         ? t("knowledge.wikiCodeDocsPath", { path: result().path })
                         : t("common.wiki")}
                     </small>
-                    <p class="mt-1 mb-0 block text-xs text-ink-muted">{result().snippet}</p>
+                    <p class="mt-1 mb-0 text-xs text-ink-muted">{result().snippet}</p>
                   </span>
                 </button>
               )}

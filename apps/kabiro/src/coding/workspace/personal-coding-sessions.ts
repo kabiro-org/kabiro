@@ -65,7 +65,6 @@ export const personalCodingFormCancelInput = z.object({
   formID: z.string().min(1),
   message: z.string().max(400).optional(),
 });
-
 export const newSessionID = () => `ses_${crypto.randomUUID().replaceAll("-", "")}`;
 export const newPromptID = () => `msg_${crypto.randomUUID().replaceAll("-", "")}`;
 
@@ -107,11 +106,10 @@ export async function readPendingForm(
   opencodeSessionID: string,
 ): Promise<PersonalCodingPendingForm | null> {
   try {
-    const forms = await client.session.form.list(
+    for (const form of await client.session.form.list(
       { sessionID: opencodeSessionID },
       { signal: AbortSignal.timeout(3_000) },
-    );
-    for (const form of forms) {
+    )) {
       const fields = form.fields
         .map(mapFormField)
         .filter((f): f is PersonalCodingFormField => f !== null);
@@ -142,11 +140,7 @@ export async function readOpenCodeSessionLive(
   opencodeSessionID: string,
   fallbackState: "idle" | "working" | "failed",
   fallbackCheckpoint: string | null,
-): Promise<{
-  state: "idle" | "working" | "failed";
-  messages: PersonalCodingMessage[];
-  checkpoint: string | null;
-}> {
+) {
   try {
     const [listed, active] = await Promise.all([
       client.message.list(
@@ -159,10 +153,10 @@ export async function readOpenCodeSessionLive(
       .flatMap((item): PersonalCodingMessage[] => {
         const ex = extractOpenCodeMessageContent(item);
         if (!ex) return [];
-        const tools = ex.tools.map((tool) => ({
-          name: tool.name,
-          status: tool.status,
-          ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
+        const tools = ex.tools.map((t) => ({
+          name: t.name,
+          status: t.status,
+          ...(t.filePath ? { title: t.filePath, filePath: t.filePath } : {}),
         }));
         const rawText = ex.textParts.join("\n").trim();
         const text =
@@ -186,23 +180,26 @@ export async function readOpenCodeSessionLive(
         active === null
           ? fallbackState
           : active[opencodeSessionID]
-            ? "working"
+            ? ("working" as const)
             : fallbackState === "failed"
-              ? "failed"
-              : "idle",
+              ? ("failed" as const)
+              : ("idle" as const),
       messages,
       checkpoint: [...messages].reverse().find((m) => m.role === "user")?.id ?? fallbackCheckpoint,
     };
   } catch {
-    return { state: fallbackState, messages: [], checkpoint: fallbackCheckpoint };
+    return {
+      state: fallbackState,
+      messages: [] as PersonalCodingMessage[],
+      checkpoint: fallbackCheckpoint,
+    };
   }
 }
 
 export const deriveSessionTitle = (text: string) => {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session";
+  const c = text.replace(/\s+/g, " ").trim();
+  return c.length > 56 ? `${c.slice(0, 55)}…` : c || "Session";
 };
-
 export const parseDirtyFiles = (
   files: ReadonlyArray<{ path: string; status: string }>,
 ): PersonalCodingDirtyFile[] =>
@@ -265,13 +262,12 @@ export async function resolveCodingModel(
     readRoleConnectionReference(database.db, "build").then((r) => r ?? null),
     codingReasoningIn(database.db),
   ]);
-  const resolved = { modelId, modelConnection, codingReasoning };
-  if (!resolved.modelConnection)
+  if (!modelConnection)
     throw new CommandError(
       "unavailable",
       "No Coding model is configured. Configure a Coding model in Settings → Models before continuing.",
     );
-  return { ...resolved, modelConnection: resolved.modelConnection };
+  return { modelId, modelConnection, codingReasoning };
 }
 
 export async function resolveOpenCodeModelID(
@@ -299,7 +295,6 @@ const PLAN_MODE_PERMISSIONS = [
   })),
   { action: "*", resource: "*", effect: "deny" as const },
 ];
-
 export const sessionPermissionsForMode = (mode: "build" | "plan") =>
   mode === "plan"
     ? PLAN_MODE_PERMISSIONS
@@ -458,7 +453,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
   });
 }
 
-async function readProjectBaseSha(
+async function readStoredShipBase(
   database: Database,
   workspaceID: string,
   projectID: string,
@@ -485,14 +480,10 @@ async function readProjectBaseSha(
     const originHead = await resolveRepositoryRevision(row.repositoryUrl, row.defaultBranch).catch(
       () => null,
     );
-    return originHead && originHead !== commitSha
-      ? originHead
-      : row.sourceRevision && row.sourceRevision !== commitSha
-        ? row.sourceRevision
-        : null;
-  } catch {
-    return null;
-  }
+    if (originHead && originHead !== commitSha) return originHead;
+    if (row.sourceRevision && row.sourceRevision !== commitSha) return row.sourceRevision;
+  } catch {}
+  return null;
 }
 
 async function resolveShipBaseSha(
@@ -506,8 +497,8 @@ async function resolveShipBaseSha(
   if (status.files.length > 0 && status.head && status.head !== commitSha) return status.head;
   if (status.baseSha && status.baseSha !== commitSha) return status.baseSha;
   if (status.files.length === 0 && !onDefaultBranch && (status.commits?.length ?? 0) > 0) {
-    const projectBase = await readProjectBaseSha(database, workspaceID, projectID, commitSha);
-    if (projectBase) return projectBase;
+    const stored = await readStoredShipBase(database, workspaceID, projectID, commitSha);
+    if (stored) return stored;
     const ancestor = [...(status.commits ?? [])]
       .reverse()
       .find((c) => c.sha && c.sha !== commitSha);

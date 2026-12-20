@@ -13,7 +13,6 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/gitops"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
 type Initialization struct {
@@ -89,25 +88,21 @@ func ensureRevisionPresentAs(ctx context.Context, checkout, branch, rev string, 
 	return nil
 }
 
-func checkoutRevisionAs(ctx context.Context, checkout, branch, rev string, uid, gid int, force bool) error {
+func checkoutAndVerifyAs(ctx context.Context, checkout string, in Initialization, uid, gid int, force bool) error {
+	if err := ensureRevisionPresentAs(ctx, checkout, in.Branch, in.Revision, uid, gid); err != nil {
+		return err
+	}
 	args := []string{"checkout"}
 	if force {
 		args = append(args, "-f")
 	}
-	if branch != "" {
-		args = append(args, "-B", branch, rev)
+	if in.Branch != "" {
+		args = append(args, "-B", in.Branch, in.Revision)
 	} else {
-		args = append(args, "--detach", rev)
+		args = append(args, "--detach", in.Revision)
 	}
 	if _, err := initGitAs(ctx, checkout, uid, gid, args...); err != nil {
 		return errors.New("source revision checkout failed")
-	}
-	return nil
-}
-
-func verifyHeadAs(ctx context.Context, checkout, expectedSHA string, uid, gid int) error {
-	if head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD"); err != nil || head != expectedSHA {
-		return errors.New("prepared source revision differs")
 	}
 	return nil
 }
@@ -119,7 +114,7 @@ func chownCheckout(ctx context.Context, checkout string, uid, gid int) error {
 			return nil
 		}
 	}
-	err := filepath.WalkDir(checkout, func(name string, _ os.DirEntry, wErr error) error {
+	if err := filepath.WalkDir(checkout, func(name string, _ os.DirEntry, wErr error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -127,11 +122,10 @@ func chownCheckout(ctx context.Context, checkout string, uid, gid int) error {
 			return wErr
 		}
 		return os.Lchown(name, uid, gid)
-	})
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil {
+	}); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New("source checkout ownership could not be prepared")
 	}
 	return nil
@@ -168,7 +162,7 @@ func validateInitialization(ctx context.Context, p string, in Initialization, in
 	}
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p || !sourceIdentity.MatchString(in.WorkspaceID) ||
 		!sourceIdentity.MatchString(in.ProjectID) || !protocol.ValidCommitSHA(in.Revision) ||
-		!repositoryurl.Valid(in.RepositoryURL) || !repositoryurl.Valid(in.OriginURL) {
+		!protocol.ValidRepositoryURL(in.RepositoryURL) || !protocol.ValidRepositoryURL(in.OriginURL) {
 		return errors.New(invalidMsg)
 	}
 	if in.Branch != "" && !gitops.ValidGitBranchName(in.Branch) {
@@ -210,13 +204,13 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 		return errors.New("source initialization staging is unsafe")
 	}
 	checkout := filepath.Join(staging, "checkout")
-	if err := os.RemoveAll(checkout); err != nil {
+	if os.RemoveAll(checkout) != nil {
 		return errors.New("partial source initialization could not be removed")
 	}
 	cloneAsTarget := os.Geteuid() == 0 && uid >= 0 && gid >= 0 && !strings.HasPrefix(in.RepositoryURL, "file://")
 	cloneUID, cloneGID := -1, -1
 	if cloneAsTarget {
-		if err := os.Chmod(staging, 0711); err != nil {
+		if os.Chmod(staging, 0711) != nil {
 			return errors.New("source initialization staging is unavailable")
 		}
 		cloneUID, cloneGID = uid, gid
@@ -228,7 +222,7 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 		if err := os.Mkdir(checkout, 0755); err != nil && !os.IsExist(err) {
 			return errors.New("source checkout directory could not be created")
 		}
-		if err := os.Chown(checkout, uid, gid); err != nil {
+		if os.Chown(checkout, uid, gid) != nil {
 			return errors.New("source checkout ownership could not be prepared")
 		}
 		return nil
@@ -255,18 +249,14 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 		if os.RemoveAll(checkout) != nil {
 			return errors.New("partial source initialization could not be removed")
 		}
-		if err := prepareDir(); err != nil {
-			return err
+		if err = prepareDir(); err == nil {
+			_, err = initGitAs(ctx, "", cloneUID, cloneGID, cloneArgs(false)...)
 		}
-		_, err = initGitAs(ctx, "", cloneUID, cloneGID, cloneArgs(false)...)
 	}
 	if err != nil {
 		return err
 	}
-	if err := ensureRevisionPresentAs(ctx, checkout, in.Branch, in.Revision, cloneUID, cloneGID); err != nil {
-		return err
-	}
-	if err := checkoutRevisionAs(ctx, checkout, in.Branch, in.Revision, cloneUID, cloneGID, false); err != nil {
+	if err := checkoutAndVerifyAs(ctx, checkout, in, cloneUID, cloneGID, false); err != nil {
 		return err
 	}
 	if in.Branch != "" {
@@ -279,8 +269,8 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 			return errors.New("source origin configuration failed")
 		}
 	}
-	if err := verifyHeadAs(ctx, checkout, in.Revision, -1, -1); err != nil {
-		return err
+	if head, err := initGit(ctx, checkout, "rev-parse", "HEAD"); err != nil || head != in.Revision {
+		return errors.New("prepared source revision differs")
 	}
 	if !cloneAsTarget {
 		if err := chownCheckout(ctx, checkout, uid, gid); err != nil {
@@ -290,22 +280,16 @@ func initialize(ctx context.Context, parent string, in Initialization, uid, gid 
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if os.Rename(checkout, canonical) != nil {
+	if os.Rename(checkout, canonical) != nil || os.WriteFile(published, []byte("published\n"), 0600) != nil {
 		return errors.New("source checkout could not be published")
 	}
-	if os.WriteFile(published, []byte("published\n"), 0600) != nil {
-		return errors.New("source publication marker could not be recorded")
+	for _, dir := range []string{staging, parent} {
+		if fd, err := os.Open(dir); err == nil {
+			_ = fd.Sync()
+			_ = fd.Close()
+		}
 	}
-	if fd, err := os.Open(staging); err == nil {
-		_ = fd.Sync()
-		_ = fd.Close()
-	}
-	pfd, err := os.Open(parent)
-	if err != nil {
-		return err
-	}
-	defer pfd.Close()
-	return pfd.Sync()
+	return nil
 }
 
 func ReconcileForkedCheckout(ctx context.Context, checkout string, in Initialization) error {
@@ -343,10 +327,7 @@ func ReconcileForkedCheckout(ctx context.Context, checkout string, in Initializa
 			branchFetched = true
 		}
 	}
-	if err := ensureRevisionPresentAs(ctx, checkout, in.Branch, in.Revision, uid, gid); err != nil {
-		return err
-	}
-	if err := checkoutRevisionAs(ctx, checkout, in.Branch, in.Revision, uid, gid, true); err != nil {
+	if err := checkoutAndVerifyAs(ctx, checkout, in, uid, gid, true); err != nil {
 		return err
 	}
 	if _, err := initGitAs(ctx, checkout, uid, gid, "clean", "-fd"); err != nil {
@@ -375,5 +356,8 @@ func ReconcileForkedCheckout(ctx context.Context, checkout string, in Initializa
 		}
 	}
 	restored = true
-	return verifyHeadAs(ctx, checkout, in.Revision, uid, gid)
+	if head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD"); err != nil || head != in.Revision {
+		return errors.New("prepared source revision differs")
+	}
+	return nil
 }

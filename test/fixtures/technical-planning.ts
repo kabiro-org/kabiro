@@ -12,7 +12,7 @@ export async function seedStagedRequirementProposal(
     projectId: string;
     ticketId: string;
     userId: string;
-    intent: "full-planning" | "requirements-interview";
+    intent: "full-planning";
     text: string;
     sourceCommit?: string;
     output: Extract<ProjectAgentOutput, { kind: "requirement" }>;
@@ -23,7 +23,7 @@ export async function seedStagedRequirementProposal(
   const turn: AgentTurnRecord = {
     id: uid(),
     commandId: cmdID,
-    state: opts.intent === "full-planning" ? "completed" : "running",
+    state: "completed",
     outcomeSummary: null,
     command: {
       kind: "project-message",
@@ -54,7 +54,7 @@ export async function seedStagedRequirementProposal(
       payload: {
         commandId: cmdID,
         ticketContext,
-        ...(opts.intent === "full-planning" && { intent: opts.intent }),
+        intent: opts.intent,
         ...(opts.sourceCommit && { sourceCommit: opts.sourceCommit }),
       },
       citations: [],

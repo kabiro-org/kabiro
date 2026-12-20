@@ -27,21 +27,28 @@ export function createReviewMedia(
   let cachedPrefix: string | null = null;
   async function storagePrefix(): Promise<string> {
     if (cachedPrefix) return cachedPrefix;
-    const [row] = await client<{ key: string; id: string | null }[]>`
-      SELECT key, NULLIF(payload->>'id', '') AS id FROM kabiro.installation_setting WHERE key='attachment_storage'`;
+    const [row] = await client<
+      { key: string; id: string | null }[]
+    >`SELECT key, NULLIF(payload->>'id', '') AS id FROM kabiro.installation_setting WHERE key='attachment_storage'`;
     if (!row) throw new Error("Installation storage identity is unavailable");
     cachedPrefix = `kabiro-review/${row.id ?? row.key}/`;
     return cachedPrefix;
   }
   const key = async (id: string) => `${await storagePrefix()}${z.uuid().parse(id).toLowerCase()}`;
 
-  async function stage(id: string, data: Uint8Array) {
-    if (data.byteLength < 1 || data.byteLength > maximumRecordingBytes)
+  async function requireStageIntent(id: string, bytes: number) {
+    if (bytes < 1 || bytes > maximumRecordingBytes)
       throw new CommandError("conflict", "Media publication exceeds its size bound");
-    const [intent] = await client<{ state: string; kind: string }[]>`
-      SELECT state, kind FROM kabiro.review_media WHERE id=${id}`;
+    const [intent] = await client<
+      { state: string; kind: string }[]
+    >`SELECT state, kind FROM kabiro.review_media WHERE id=${id}`;
     if (!intent || !["intended", "recording", "complete"].includes(intent.state))
       throw new CommandError("conflict", "Media publication is no longer current");
+    return intent;
+  }
+
+  async function stage(id: string, data: Uint8Array) {
+    const intent = await requireStageIntent(id, data.byteLength);
     if (intent.state !== "complete")
       await objects.put(await key(id), data, mediaContentType(intent.kind));
     return { id, bytes: data.byteLength };
@@ -53,36 +60,34 @@ export function createReviewMedia(
     bytes: number,
     signal?: AbortSignal,
   ) {
-    if (bytes < 1 || bytes > maximumRecordingBytes) {
+    let intent: { state: string; kind: string };
+    try {
+      intent = await requireStageIntent(id, bytes);
+    } catch (cause) {
       await body.cancel().catch(() => {});
-      throw new CommandError("conflict", "Media publication exceeds its size bound");
+      throw cause;
     }
-    const [intent] = await client<{ state: string; kind: string }[]>`
-      SELECT state, kind FROM kabiro.review_media WHERE id=${id}`;
-    if (!intent || !["intended", "recording", "complete"].includes(intent.state)) {
+    if (intent.state === "complete") {
       await body.cancel().catch(() => {});
-      throw new CommandError("conflict", "Media publication is no longer current");
+      return { id, bytes };
     }
-    if (intent.state !== "complete") {
-      try {
-        const targetKey = await key(id);
-        const mediaType = mediaContentType(intent.kind);
-        if (objects.putStream) {
-          await objects.putStream(targetKey, body, {
-            mediaType,
-            contentLength: bytes,
-            ...(signal ? { signal } : {}),
-          });
-        } else {
-          const data = new Uint8Array(await new Response(body).arrayBuffer());
-          await objects.put(targetKey, data, mediaType);
-        }
-      } catch (cause) {
-        await body.cancel().catch(() => {});
-        throw cause;
-      }
-    } else {
+    try {
+      const [targetKey, mediaType] = [await key(id), mediaContentType(intent.kind)];
+      if (objects.putStream)
+        await objects.putStream(targetKey, body, {
+          mediaType,
+          contentLength: bytes,
+          ...(signal ? { signal } : {}),
+        });
+      else
+        await objects.put(
+          targetKey,
+          new Uint8Array(await new Response(body).arrayBuffer()),
+          mediaType,
+        );
+    } catch (cause) {
       await body.cancel().catch(() => {});
+      throw cause;
     }
     return { id, bytes };
   }
@@ -95,8 +100,7 @@ export function createReviewMedia(
     cues?: readonly ReviewCue[],
   ) {
     const [completed] = await tx.execute<{ changeId: string }>(expression`
-      UPDATE kabiro.review_media
-      SET state='complete', byte_length=${proof.bytes}, duration_ms=${durationMs ?? null}, reason=${note ?? null}
+      UPDATE kabiro.review_media SET state='complete', byte_length=${proof.bytes}, duration_ms=${durationMs ?? null}, reason=${note ?? null}
         ${cues?.length ? expression`, source_context=${JSON.stringify({ cues })}::text::jsonb` : expression``}
       WHERE id=${proof.id} AND state IN ('intended','recording') RETURNING change_id AS "changeId"`);
     if (completed) await notifyChangeById(tx, completed.changeId, { reviewOnly: true });
@@ -127,11 +131,11 @@ export function createReviewMedia(
         throw new CommandError("conflict", "Use a JPEG frame up to 2 MiB");
       const id = z.uuid().parse(uploadID).toLowerCase();
       await reviewChangeIn(database.db, changeID, userID, true);
-      let commitSHA: string | undefined;
-      let attemptID: string | null = null;
+      let [commitSHA, attemptID]: [string | undefined, string | null] = [undefined, null];
       if (input.source === "preview") {
-        const [a] = await database.db.execute<{ commitSHA: string }>(expression`
-          SELECT revision AS "commitSHA" FROM kabiro.runtime_attempt WHERE id=${input.attemptId} AND change_id=${changeID}`);
+        const [a] = await database.db.execute<{ commitSHA: string }>(
+          expression`SELECT revision AS "commitSHA" FROM kabiro.runtime_attempt WHERE id=${input.attemptId} AND change_id=${changeID}`,
+        );
         [commitSHA, attemptID] = [a?.commitSHA, input.attemptId];
       } else {
         const [rec] = await database.db.execute<{
@@ -140,8 +144,7 @@ export function createReviewMedia(
           duration: number;
         }>(expression`
           SELECT commit_sha AS "commitSHA", runtime_attempt_id AS "attemptID", duration_ms AS duration
-          FROM kabiro.review_media WHERE id=${input.recordingId} AND change_id=${changeID}
-            AND kind='recording' AND state IN ('complete','deleted')`);
+          FROM kabiro.review_media WHERE id=${input.recordingId} AND change_id=${changeID} AND kind='recording' AND state IN ('complete','deleted')`);
         if (rec && input.timestampMs > rec.duration + 100)
           throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
         [commitSHA, attemptID] = [rec?.commitSHA, rec?.attemptID ?? null];
@@ -176,9 +179,9 @@ export function createReviewMedia(
     ) {
       const mediaID = z.uuid().parse(id);
       await reviewChangeIn(database.db, changeID, userID, false);
-      const [media] = await client<{ kind: string; bytes: number }[]>`
-        SELECT kind, byte_length AS bytes FROM kabiro.review_media
-        WHERE id=${mediaID} AND change_id=${changeID} AND state='complete'`;
+      const [media] = await client<
+        { kind: string; bytes: number }[]
+      >`SELECT kind, byte_length AS bytes FROM kabiro.review_media WHERE id=${mediaID} AND change_id=${changeID} AND state='complete'`;
       if (!media) return new Response(null, { status: 404 });
       const etag = `"${mediaID}"`;
       const headers = new Headers({
@@ -223,8 +226,9 @@ export function createReviewMedia(
       return new Response(response.body, { status: requested ? 206 : 200, headers });
     },
     async bytes(id: string) {
-      const [media] = await client<{ id: string }[]>`
-        SELECT id FROM kabiro.review_media WHERE id=${z.uuid().parse(id)} AND state='complete'`;
+      const [media] = await client<
+        { id: string }[]
+      >`SELECT id FROM kabiro.review_media WHERE id=${z.uuid().parse(id)} AND state='complete'`;
       if (!media) throw new CommandError("unavailable", "Review media is unavailable.");
       return objects.read(await key(id));
     },
@@ -239,25 +243,18 @@ export function createReviewMedia(
         ), expired_still AS (
           UPDATE kabiro.review_media m SET state='deleted', deleted_at=now()
           WHERE m.kind='still' AND m.state IN ('intended','complete') AND m.created_at < now() - interval '1 day'
-            AND NOT EXISTS (SELECT 1 FROM kabiro.review_feedback f WHERE f.media_id=m.id)
-          RETURNING m.change_id
+            AND NOT EXISTS (SELECT 1 FROM kabiro.review_feedback f WHERE f.media_id=m.id) RETURNING m.change_id
         ), interrupted AS (
           UPDATE kabiro.review_media m SET state='unavailable', reason='Recording interrupted. Review results are separate.', deleted_at=clock_timestamp()
           WHERE m.kind='recording' AND m.state IN ('intended','recording')
-            AND NOT EXISTS (
-              SELECT 1 FROM kabiro.agent_turn t
-              WHERE t.change_id=m.change_id AND t.state IN ('dispatching','running')
-            )
-          RETURNING m.change_id
+            AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=m.change_id AND t.state IN ('dispatching','running')) RETURNING m.change_id
         )
-        SELECT DISTINCT change_id AS "changeId" FROM (
-          SELECT change_id FROM expired_rec UNION ALL SELECT change_id FROM expired_still UNION ALL SELECT change_id FROM interrupted
-        ) u`;
+        SELECT DISTINCT change_id AS "changeId" FROM (SELECT change_id FROM expired_rec UNION ALL SELECT change_id FROM expired_still UNION ALL SELECT change_id FROM interrupted) u`;
       for (const { changeId } of affected)
         await notifyChangeById(database.db, changeId, { reviewOnly: true });
-      const deleted = await client<{ id: string; deletedAt: string | null }[]>`
-        SELECT id, deleted_at::text AS "deletedAt" FROM kabiro.review_media
-        WHERE state IN ('deleted','unavailable') AND object_deleted_at IS NULL LIMIT 64`;
+      const deleted = await client<
+        { id: string; deletedAt: string | null }[]
+      >`SELECT id, deleted_at::text AS "deletedAt" FROM kabiro.review_media WHERE state IN ('deleted','unavailable') AND object_deleted_at IS NULL LIMIT 64`;
       let purgedCount = 0;
       if (deleted.length) {
         const prefix = await storagePrefix();
@@ -272,10 +269,7 @@ export function createReviewMedia(
           }
         });
         if (purged.length)
-          await client`
-            UPDATE kabiro.review_media m SET object_deleted_at=now()
-            FROM unnest(${purged.map((p) => p.id)}::uuid[], ${purged.map((p) => p.deletedAt)}::timestamptz[]) AS t(id, d)
-            WHERE m.id=t.id AND m.deleted_at IS NOT DISTINCT FROM t.d`;
+          await client`UPDATE kabiro.review_media m SET object_deleted_at=now() FROM unnest(${purged.map((p) => p.id)}::uuid[], ${purged.map((p) => p.deletedAt)}::timestamptz[]) AS t(id, d) WHERE m.id=t.id AND m.deleted_at IS NOT DISTINCT FROM t.d`;
         if (purgeError !== undefined) throw purgeError;
         purgedCount = purged.length;
       }

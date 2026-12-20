@@ -2,13 +2,17 @@ import { isServer } from "@solidjs/web";
 import { action, createOptimistic, createSignal, onCleanup, untrack } from "solid-js";
 import { plainErrorMessage } from "./command-error";
 
-export function readableSettingsError(cause: unknown, fallback: string): string {
-  return cause instanceof Error ? plainErrorMessage(cause.message) : fallback;
-}
+export const readableSettingsError = (cause: unknown, fallback: string) =>
+  cause instanceof Error ? plainErrorMessage(cause.message) : fallback;
 
-/**
- * Shared Solid 2.0 optimistic action / error / notice / disposal primitive for Kabiro settings panels.
- */
+type RunOptions<R> = {
+  notice?: string | ((result: R) => string | undefined);
+  fallbackError?: string;
+  isCurrent?: () => boolean;
+  onError?: (cause: unknown, message: string) => void;
+  onFinally?: () => void;
+};
+
 export function createSettingsAction(defaults?: { fallbackError?: string; scope?: () => unknown }) {
   const [busy, setBusy] = createOptimistic(false);
   const readScope = defaults?.scope;
@@ -21,93 +25,54 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
       : createSignal("");
   const [error, setError] = scopedString();
   const [notice, setNotice] = scopedString();
-  let disposed = false;
-  let active = false;
-
+  let [disposed, active] = [false, false];
   onCleanup(() => {
     disposed = true;
   });
 
-  const isAlive = (isCurrent?: () => boolean) => !disposed && (isCurrent ? isCurrent() : true);
-
-  type RunOptions<R> = {
-    notice?: string | ((result: R) => string | undefined);
-    fallbackError?: string;
-    isCurrent?: () => boolean;
-    onError?: (cause: unknown, message: string) => void;
-    onFinally?: () => void;
+  const alive = (isCurrent?: () => boolean) => !disposed && (!isCurrent || isCurrent());
+  const applySuccess = <R>(value: R, opts: RunOptions<R>) => {
+    if (!alive(opts.isCurrent)) return;
+    const msg = typeof opts.notice === "function" ? opts.notice(value) : opts.notice;
+    if (msg) setNotice(msg);
+  };
+  const applyError = <R>(cause: unknown, opts: RunOptions<R>) => {
+    if (!alive(opts.isCurrent)) return;
+    const msg = readableSettingsError(
+      cause,
+      opts.fallbackError ?? defaults?.fallbackError ?? "The action could not be completed.",
+    );
+    setError(msg);
+    opts.onError?.(cause, msg);
   };
 
-  function handleResult<R>(value: R, options: RunOptions<R>) {
-    if (!isAlive(options.isCurrent)) return;
-    const message = typeof options.notice === "function" ? options.notice(value) : options.notice;
-    if (message) setNotice(message);
-  }
-
-  function handleError<R>(cause: unknown, options: RunOptions<R>) {
-    if (!isAlive(options.isCurrent)) return;
-    const message = readableSettingsError(
-      cause,
-      options.fallbackError ?? defaults?.fallbackError ?? "The action could not be completed.",
-    );
-    setError(message);
-    options.onError?.(cause, message);
-  }
-
-  const runBrowserAction = action(async function* <R>(
-    operation: () => Promise<R>,
-    options: RunOptions<R>,
-  ): AsyncGenerator<void, { ok: true; value: R } | { ok: false }, void> {
-    if (active || busy() || disposed) return { ok: false };
+  async function* execute<R>(op: () => Promise<R>, opts: RunOptions<R>, browser: boolean) {
+    if (active || busy() || disposed) return { ok: false as const };
     active = true;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      let value: R;
       try {
-        value = await operation();
+        const value = await op();
+        if (browser) yield;
+        applySuccess(value, opts);
+        return { ok: true as const, value };
       } catch (cause) {
-        yield;
-        handleError(cause, options);
-        return { ok: false };
+        if (browser) yield;
+        applyError(cause, opts);
+        return { ok: false as const };
       }
-      yield;
-      handleResult(value, options);
-      return { ok: true, value };
     } finally {
       active = false;
-      options.onFinally?.();
-    }
-  });
-
-  async function run<R = void>(
-    operation: () => Promise<R>,
-    options: RunOptions<R> = {},
-  ): Promise<{ ok: true; value: R } | { ok: false }> {
-    if (!isServer) {
-      return runBrowserAction(operation, options) as unknown as Promise<
-        { ok: true; value: R } | { ok: false }
-      >;
-    }
-    if (active || busy() || disposed) return { ok: false };
-    active = true;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const value = await operation();
-      handleResult(value, options);
-      return { ok: true, value };
-    } catch (cause) {
-      handleError(cause, options);
-      return { ok: false };
-    } finally {
-      active = false;
-      if (!disposed) setBusy(false);
-      options.onFinally?.();
+      if (!browser && !disposed) setBusy(false);
+      opts.onFinally?.();
     }
   }
+
+  const runBrowser = action(<R>(op: () => Promise<R>, opts: RunOptions<R>) =>
+    execute(op, opts, true),
+  );
 
   return {
     busy,
@@ -118,21 +83,27 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
       setError("");
       setNotice("");
     },
-    clearError: () => {
-      if (!disposed) setError("");
-    },
-    setError: (message: string) => {
+    clearError: () => !disposed && setError(""),
+    setError: (msg: string) => {
       if (!disposed) {
         setNotice("");
-        setError(message);
+        setError(msg);
       }
     },
-    setNotice: (message: string) => {
+    setNotice: (msg: string) => {
       if (!disposed) {
         setError("");
-        setNotice(message);
+        setNotice(msg);
       }
     },
-    run,
+    async run<R = void>(
+      op: () => Promise<R>,
+      opts: RunOptions<R> = {},
+    ): Promise<{ ok: true; value: R } | { ok: false }> {
+      if (!isServer)
+        return runBrowser(op, opts) as unknown as Promise<{ ok: true; value: R } | { ok: false }>;
+      const gen = execute(op, opts, false);
+      return (await gen.next()).value as { ok: true; value: R } | { ok: false };
+    },
   };
 }

@@ -97,18 +97,18 @@ async function workspaceAgentConfigIn(tx: DbExecutor, row: AttemptRecord, secret
         modelID: string | null;
         provider: ModelProvider | null;
         reasoningEffort: "medium" | "high" | "xhigh" | "max" | null;
-      }>(expression`SELECT t.authority->>'modelId' AS "modelID", m.provider AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
-        FROM kabiro.agent_turn t
-        LEFT JOIN kabiro.model_connection m ON m.id::text=t.authority->'modelConnection'->>'connectionID'
+      }>(expression`
+        SELECT t.authority->>'modelId' AS "modelID", m.provider AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
+        FROM kabiro.agent_turn t LEFT JOIN kabiro.model_connection m ON m.id::text=t.authority->'modelConnection'->>'connectionID'
           AND m.version::text=t.authority->'modelConnection'->>'version'
         WHERE t.change_id=${row.changeID} ORDER BY t.created_at ASC, t.id ASC LIMIT 1`)
     : [];
   const personal = row.changeID
     ? undefined
     : await Promise.all([resolveRoleModelConnection(tx, "build"), codingReasoningIn(tx)]).then(
-        ([roleModel, reasoningEffort]) => ({
-          modelID: roleModel.defaultModelId ?? undefined,
-          provider: roleModel.provider ?? ("openai" as ModelProvider),
+        ([r, reasoningEffort]) => ({
+          modelID: r.defaultModelId ?? undefined,
+          provider: r.provider ?? ("openai" as ModelProvider),
           reasoningEffort,
         }),
       );
@@ -127,72 +127,6 @@ async function workspaceAgentConfigIn(tx: DbExecutor, row: AttemptRecord, secret
     provider: admitted?.provider ?? personal?.provider ?? "openai",
     ...(reasoningEffort ? { reasoningEffort } : {}),
   });
-}
-
-async function buildRunnerWorkloadIn(
-  tx: DbExecutor,
-  secret: string,
-  row: AttemptRecord,
-): Promise<WorkloadResult> {
-  const forgeURL = new URL(substrateRepositoryCloneURL(row.repository, row.spec)).origin;
-  const isVerification = row.isolatedKind === "verification" && row.verificationID;
-  const isPublication = row.isolatedKind === "publication" && row.isolatedOwnerID;
-  if (!isVerification && !isPublication)
-    throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
-  const [creds] = isVerification
-    ? await tx.execute<{
-        runnerUUID: string;
-        runnerToken: string;
-        jobHandle: string;
-        version?: string;
-      }>(
-        expression`SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", runner_job_handle AS "jobHandle"
-          FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`,
-      )
-    : await tx.execute<{
-        runnerUUID: string;
-        runnerToken: string;
-        jobHandle: string;
-        version: string;
-      }>(
-        expression`SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", job_handle AS "jobHandle", version
-          FROM kabiro.project_release WHERE id=${row.isolatedOwnerID} AND state='running' AND ended_at IS NULL`,
-      );
-  if (!creds?.runnerUUID || !creds.runnerToken || !creds.jobHandle)
-    throw new CommandError(
-      "forbidden",
-      isVerification
-        ? "Verification runner credentials are unavailable"
-        : "Native publication runner credentials are unavailable",
-    );
-  return {
-    channels: VERIFICATION_CHANNEL,
-    processes: [
-      runtimeVerificationProcess({
-        forgeURL,
-        runnerUUID: creds.runnerUUID,
-        runnerToken: creds.runnerToken,
-        runnerLabel: isVerification ? "kabiro-verification" : "kabiro-publication",
-        handle: creds.jobHandle,
-        ...(isPublication && row.isolatedOwnerID && creds.version
-          ? {
-              publication: {
-                id: row.isolatedOwnerID,
-                version: creds.version,
-                credentialURL: substrateKabiroURL(
-                  `/internal/releases/${row.isolatedOwnerID}/credentials`,
-                  row.spec,
-                ),
-                credentialToken: runtimePublicationToken(secret, row.isolatedOwnerID),
-                registryURL: forgeURL,
-              },
-            }
-          : {}),
-      }),
-    ],
-    sourceWorkspaceID: row.id,
-    branch: undefined,
-  };
 }
 
 async function buildWorkloadIn(
@@ -223,12 +157,71 @@ async function buildWorkloadIn(
   }
   if (row.isolatedKind === "staging" && row.isolatedOwnerID) {
     const parsed = systemContract.safeParse(spec.systemContract);
-    const appSpec = parsed.success
-      ? buildDeclaredAppAssignment(parsed.data, spec, row.id)
-      : { channels: VERIFICATION_CHANNEL, processes: [] };
-    return { ...appSpec, sourceWorkspaceID: row.id, branch: undefined };
+    return {
+      ...(parsed.success
+        ? buildDeclaredAppAssignment(parsed.data, spec, row.id)
+        : { channels: VERIFICATION_CHANNEL, processes: [] }),
+      sourceWorkspaceID: row.id,
+      branch: undefined,
+    };
   }
-  return buildRunnerWorkloadIn(tx, secret, row);
+  const forgeURL = new URL(substrateRepositoryCloneURL(row.repository, spec)).origin;
+  const isVerification = row.isolatedKind === "verification" && row.verificationID;
+  const isPublication = row.isolatedKind === "publication" && row.isolatedOwnerID;
+  if (!isVerification && !isPublication)
+    throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
+  const [creds] = isVerification
+    ? await tx.execute<{
+        runnerUUID: string;
+        runnerToken: string;
+        jobHandle: string;
+        version?: string;
+      }>(expression`
+        SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", runner_job_handle AS "jobHandle"
+        FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`)
+    : await tx.execute<{
+        runnerUUID: string;
+        runnerToken: string;
+        jobHandle: string;
+        version: string;
+      }>(expression`
+        SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", job_handle AS "jobHandle", version
+        FROM kabiro.project_release WHERE id=${row.isolatedOwnerID} AND state='running' AND ended_at IS NULL`);
+  if (!creds?.runnerUUID || !creds.runnerToken || !creds.jobHandle)
+    throw new CommandError(
+      "forbidden",
+      isVerification
+        ? "Verification runner credentials are unavailable"
+        : "Native publication runner credentials are unavailable",
+    );
+  return {
+    channels: VERIFICATION_CHANNEL,
+    processes: [
+      runtimeVerificationProcess({
+        forgeURL,
+        runnerUUID: creds.runnerUUID,
+        runnerToken: creds.runnerToken,
+        runnerLabel: isVerification ? "kabiro-verification" : "kabiro-publication",
+        handle: creds.jobHandle,
+        ...(isPublication && row.isolatedOwnerID && creds.version
+          ? {
+              publication: {
+                id: row.isolatedOwnerID,
+                version: creds.version,
+                credentialURL: substrateKabiroURL(
+                  `/internal/releases/${row.isolatedOwnerID}/credentials`,
+                  spec,
+                ),
+                credentialToken: runtimePublicationToken(secret, row.isolatedOwnerID),
+                registryURL: forgeURL,
+              },
+            }
+          : {}),
+      }),
+    ],
+    sourceWorkspaceID: row.id,
+    branch: undefined,
+  };
 }
 
 async function buildActorAssignmentIn(
@@ -241,8 +234,7 @@ async function buildActorAssignmentIn(
       a.verification_id AS "verificationID", a.isolated_kind AS "isolatedKind", a.isolated_owner_id AS "isolatedOwnerID",
       a.generation::int AS generation, a.revision, p.repository_url AS repository, a.spec
     FROM kabiro.runtime_attempt a JOIN kabiro.project p ON p.id=a.project_id
-    WHERE a.project_id=${input.projectID} AND a.actor_uid=${input.actorUID}
-      AND a.state IN ('starting','ready') AND a.spec IS NOT NULL
+    WHERE a.project_id=${input.projectID} AND a.actor_uid=${input.actorUID} AND a.state IN ('starting','ready') AND a.spec IS NOT NULL
       AND (${input.role !== "container"} OR NULLIF(a.spec->'environment', 'null'::jsonb) IS NOT NULL)
       AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=a.workspace_id AND n.generation>a.generation) LIMIT 1`);
   if (!row?.spec || (input.role === "container" && !row.spec.environment))
@@ -305,7 +297,7 @@ async function buildActorAssignmentIn(
           name: p.name,
           ...(p.label !== undefined ? { label: p.label } : {}),
           command: [...p.command],
-          ...(env && Object.keys(env).length > 0 ? { env } : {}),
+          ...(env && Object.keys(env).length ? { env } : {}),
           ...(p.autoStart === false ? { autoStart: false } : {}),
         };
       }),

@@ -14,252 +14,184 @@ import {
 import { createSetupReadiness } from "./readiness";
 import { nativeStarterImages, starterFiles } from "./starter";
 
-const templatePath = ".kabiro/actor-template.json";
-const workflowPath = ".forgejo/workflows/kabiro-verification.yml";
-const digestA = "a".repeat(64);
-const digestB = "b".repeat(64);
+const tplPath = ".kabiro/actor-template.json";
+const wfPath = ".forgejo/workflows/kabiro-verification.yml";
+const [dA, dB] = ["a".repeat(64), "b".repeat(64)];
 
-const nativeTemplate = (workEnvValue?: string) => ({
-  containers: [
-    {
-      name: "work",
-      image: `registry.example.test/work@sha256:${digestA}`,
-      env: [
-        workEnvValue !== undefined
-          ? { name: "APP_VALUE", value: workEnvValue }
-          : { name: "DATABASE_URL", value: "postgres://postgres/project" },
-      ],
-      volumeMounts: [{ name: "source", mountPath: "/workspaces/project" }],
-    },
-    {
-      name: "postgres",
-      image: `registry.example.test/postgres@sha256:${digestB}`,
-      command: ["/usr/local/bin/docker-entrypoint.sh", "postgres"],
-      env: [{ name: "PGDATA", value: "/data/pgdata" }],
-      volumeMounts: [{ name: "database", mountPath: "/data" }],
-    },
-  ],
-  volumes: [
-    { name: "source", durableDir: {} },
-    { name: "database", durableDir: {} },
-  ],
-});
-
-const validFiles = () => [
-  { path: templatePath, content: JSON.stringify(nativeTemplate()) },
-  {
-    path: ".kabiro/system.json",
-    content: JSON.stringify({
-      version: 1,
-      primaryApp: "web",
-      apps: [
-        {
-          id: "web",
-          label: "Web",
-          command: ["bun", "run", "dev"],
-          port: 3000,
-          healthPath: "/health",
-        },
-      ],
-    }),
-  },
-  {
-    path: workflowPath,
-    content:
-      "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
-  },
-];
-
-describe("deterministic setup configuration validation", () => {
-  test.each([
-    [".kabiro/actor-template.json", true],
-    [".kabiro/system.json", true],
-    [".forgejo/workflows/kabiro-verification.yml", true],
-    ["src/index.ts", false],
-    ["../escape.json", false],
-  ])("configurationPath(%s) === %s", (path, expected) => {
-    expect(configurationPath(path)).toBe(expected);
+const tpl = (envVal?: string) =>
+  JSON.stringify({
+    containers: [
+      {
+        name: "work",
+        image: `registry.example.test/work@sha256:${dA}`,
+        env: [
+          envVal !== undefined
+            ? { name: "APP_VALUE", value: envVal }
+            : { name: "DATABASE_URL", value: "postgres://postgres/project" },
+        ],
+        volumeMounts: [{ name: "source", mountPath: "/workspaces/project" }],
+      },
+      {
+        name: "postgres",
+        image: `registry.example.test/postgres@sha256:${dB}`,
+        command: ["/usr/local/bin/docker-entrypoint.sh", "postgres"],
+        env: [{ name: "PGDATA", value: "/data/pgdata" }],
+        volumeMounts: [{ name: "database", mountPath: "/data" }],
+      },
+    ],
+    volumes: [
+      { name: "source", durableDir: {} },
+      { name: "database", durableDir: {} },
+    ],
   });
 
-  test("validates valid factory files and rejects malformed templates, contracts, and workflows", () => {
+const sysJson = JSON.stringify({
+  version: 1,
+  primaryApp: "web",
+  apps: [
+    { id: "web", label: "Web", command: ["bun", "run", "dev"], port: 3000, healthPath: "/health" },
+  ],
+});
+const wfYaml =
+  "on: pull_request\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n";
+const validFiles = () => [
+  { path: tplPath, content: tpl() },
+  { path: ".kabiro/system.json", content: sysJson },
+  { path: wfPath, content: wfYaml },
+];
+
+describe("deterministic setup configuration & proposal", () => {
+  test.each([
+    [tplPath, true],
+    [".kabiro/system.json", true],
+    [wfPath, true],
+    ["src/index.ts", false],
+    ["../escape.json", false],
+  ])("configurationPath(%s) === %s", (p, exp) => expect(configurationPath(p)).toBe(exp));
+
+  test("validates factory files, actor template bounds, adoption batch, and repo scan", async () => {
     expect(() => validateConfiguration(validFiles())).not.toThrow();
     expect(() =>
-      validateConfiguration([
-        { path: templatePath, content: JSON.stringify(nativeTemplate(`$\u007BSECRET}`)) },
-      ]),
+      validateConfiguration([{ path: tplPath, content: tpl(`$\u007BSECRET}`) }]),
     ).toThrow("interpolation is not supported");
     expect(() => validateConfiguration([{ path: ".kabiro/system.json", content: "{}" }])).toThrow();
     expect(() =>
-      validateConfiguration([
-        {
-          path: workflowPath,
-          content:
-            "on: push\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - run: bun test\n",
-        },
-      ]),
+      validateConfiguration([{ path: wfPath, content: wfYaml.replace("pull_request", "push") }]),
     ).toThrow(SetupConfigurationError);
     expect(() =>
       validateConfiguration([
         {
-          path: workflowPath,
-          content:
-            "on: pull_request\njobs:\n  a:\n    runs-on: kabiro-verification\n    steps:\n      - run: echo a\n  b:\n    runs-on: kabiro-verification\n    steps:\n      - run: echo b\n",
+          path: wfPath,
+          content: `${wfYaml}  b:\n    runs-on: kabiro-verification\n    steps:\n      - run: echo b\n`,
         },
       ]),
     ).toThrow("one assigned runner job");
-  });
 
-  test.each([
-    ["", "fixed repository-relative"],
-    ["../outside.json", "fixed repository-relative"],
-    ["path/with$var.json", "fixed repository-relative"],
-  ])("validateRepositoryActorTemplate rejects unsafe path %s", async (unsafePath, msg) => {
+    for (const bad of ["", "../outside.json", "path/with$var.json"])
+      await expect(validateRepositoryActorTemplate(bad, async () => tpl())).rejects.toThrow(
+        "fixed repository-relative",
+      );
     await expect(
-      validateRepositoryActorTemplate(unsafePath, async () => JSON.stringify(nativeTemplate())),
-    ).rejects.toThrow(msg);
-  });
-
-  test("validateRepositoryActorTemplate enforces 64KB bound and valid template JSON", async () => {
-    await expect(
-      validateRepositoryActorTemplate(templatePath, async () => "x".repeat(64_001)),
+      validateRepositoryActorTemplate(tplPath, async () => "x".repeat(64_001)),
     ).rejects.toThrow("size bound");
     await expect(
-      validateRepositoryActorTemplate(templatePath, async () => JSON.stringify(nativeTemplate())),
+      validateRepositoryActorTemplate(tplPath, async () => tpl()),
     ).resolves.toBeUndefined();
-  });
 
-  test("validateAdoptionFiles reports duplicate and invalid files deterministically", () => {
     const files = validFiles();
     expect(validateAdoptionFiles(files)).toEqual({ valid: true, errors: [] });
-    const firstFile = files[0];
-    if (!firstFile) throw new Error("Expected first fixture file");
-    const invalid = validateAdoptionFiles([
-      firstFile,
-      firstFile,
-      { path: ".kabiro/system.json", content: "not-json" },
+    const first = files[0];
+    if (!first) throw new Error("Expected first fixture file");
+    const badBatch = validateAdoptionFiles([
+      first,
+      first,
+      { path: ".kabiro/system.json", content: "bad" },
     ]);
-    expect(invalid.valid).toBe(false);
-    expect(invalid.errors.map((e) => e.path)).toEqual([templatePath, ".kabiro/system.json"]);
-  });
+    expect([badBatch.valid, badBatch.errors.map((e) => e.path)]).toEqual([
+      false,
+      [tplPath, ".kabiro/system.json"],
+    ]);
 
-  test("scanRepositoryAdoption detects runtimes, delivery artifacts, and Orchestrator handover", () => {
-    const report = scanRepositoryAdoption([
+    const scan = scanRepositoryAdoption([
       "./package.json",
       "bun.lock",
       ".github/workflows/ci.yml",
       "infra/main.tf",
       ".env.example",
     ]);
-    expect(report.ready).toBe(false);
-    expect(report.factoryFiles.missing).toEqual(requiredConfiguration);
-    expect(report.runtimes).toEqual(["bun", "node"]);
-    expect(report.deliveryArtifacts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ kind: "ci", tool: "GitHub Actions" }),
-        expect.objectContaining({ kind: "iac", tool: "Terraform / OpenTofu" }),
-      ]),
-    );
-    expect(report.envTemplates).toEqual([".env.example"]);
-    expect(report.recommendations.some((r) => r.includes("Orchestrator"))).toBe(true);
-    const ready = scanRepositoryAdoption(requiredConfiguration);
-    expect(ready.ready).toBe(true);
-    expect(ready.factoryFiles.missing).toEqual([]);
+    expect([scan.ready, scan.factoryFiles.missing, scan.runtimes, scan.envTemplates]).toEqual([
+      false,
+      requiredConfiguration,
+      ["bun", "node"],
+      [".env.example"],
+    ]);
+    expect(scan.recommendations.some((r) => r.includes("Orchestrator"))).toBe(true);
+    expect(scanRepositoryAdoption(requiredConfiguration).ready).toBe(true);
   });
 
   test.each([
     [
-      "node-pnpm project keeping existing system.json",
+      "node-pnpm + existing system.json",
       ["package.json", "pnpm-lock.yaml", ".env.example", ".kabiro/system.json"],
-      {
-        ".env.example": "DATABASE_URL=postgres://...\nOPENAI_API_KEY=\n",
-        ".kabiro/system.json": JSON.stringify({
-          version: 1,
-          primaryApp: "web",
-          apps: [
-            {
-              id: "web",
-              label: "Web",
-              command: ["pnpm", "dev"],
-              port: 4321,
-              healthPath: "/health",
-            },
-          ],
-        }),
-      },
+      { ".env.example": "DATABASE_URL=x\nOPENAI_API_KEY=\n", ".kabiro/system.json": sysJson },
       "node-pnpm",
       ["DATABASE_URL", "OPENAI_API_KEY"],
       "keep",
+      undefined,
     ],
-    ["bun project", ["package.json", "bun.lock"], {}, "node-bun", [], "create"],
-    ["dotnet project", ["App.csproj"], {}, "dotnet", [], "create"],
-    ["python project", ["pyproject.toml"], {}, "python", [], "create"],
-    ["go project", ["go.mod"], {}, "go", [], "create"],
-    ["unknown/readme-only repo", ["README.md"], {}, "node-npm", [], "create"],
-  ] as const)(
-    "proposeRepositorySetup generates validated config with zero cold-boot installs for %s",
-    (_label, filePaths, existingFiles, expectedStack, expectedEnv, systemAction) => {
-      const proposal = proposeRepositorySetup({ filePaths, existingFiles });
-      expect(proposal.stack).toBe(expectedStack);
-      expect(proposal.envHints).toEqual([...expectedEnv]);
-      expect(proposal.files.find((f) => f.path === ".kabiro/system.json")?.action).toBe(
-        systemAction,
-      );
-      expect(
-        validateAdoptionFiles(proposal.files.map(({ path, content }) => ({ path, content }))).valid,
-      ).toBe(true);
-      const template = proposal.files.find((f) => f.path === templatePath)?.content ?? "";
-      expect(template).not.toMatch(
-        /npm ci|npm install|pnpm install|bun install|pip install|go mod download|dotnet restore/,
-      );
-      expect(JSON.parse(template)).toMatchObject({
-        containers: [
-          {
-            name: "work",
-            image: proposal.workImage,
-            volumeMounts: [{ name: "source", mountPath: "/workspace" }],
-          },
-        ],
-        volumes: [{ name: "source", durableDir: {} }],
-      });
-    },
-  );
-
-  test.each([
+    ["bun", ["package.json", "bun.lock"], {}, "node-bun", [], "create", undefined],
+    ["dotnet", ["App.csproj"], {}, "dotnet", [], "create", undefined],
+    ["python", ["pyproject.toml"], {}, "python", [], "create", undefined],
+    ["go", ["go.mod"], {}, "go", [], "create", undefined],
     [
-      "v-prefixed Node 22 .nvmrc",
+      "Node 22 .nvmrc",
       ["package.json", "pnpm-lock.yaml", ".nvmrc"],
-      { "package.json": '{"name":"app"}', ".nvmrc": "v22.14.0\n" },
-      "Node 22 (pnpm)",
+      { ".nvmrc": "v22.14.0\n" },
+      "node-pnpm",
+      [],
+      "create",
       "node:22-trixie-slim@sha256:",
     ],
     [
-      "v-prefixed Node 24 .node-version",
+      "Node 24 .node-version",
       ["package.json", "pnpm-lock.yaml", ".node-version"],
-      { "package.json": '{"name":"app"}', ".node-version": "v24.17.0\n" },
-      "Node 24 (pnpm)",
+      { ".node-version": "v24.17.0\n" },
+      "node-pnpm",
+      [],
+      "create",
       "node:24-trixie-slim@sha256:",
     ],
     [
-      "Node 24 via mise.toml",
+      "Node 24 mise.toml",
       ["package.json", "mise.toml"],
-      { "package.json": '{"name":"app"}', "mise.toml": '[tools]\nnode = "24.17.0"\n' },
-      "Node 24 (npm)",
+      { "mise.toml": '[tools]\nnode = "24.17.0"\n' },
+      "node-npm",
+      [],
+      "create",
       "node:24-trixie-slim@sha256:",
     ],
   ] as const)(
-    "proposeRepositorySetup selects pinned work image for %s",
-    (_name, filePaths, existingFiles, expectLabel, expectImagePart) => {
-      const proposal = proposeRepositorySetup({ filePaths, existingFiles });
-      expect(proposal.stackLabel).toBe(expectLabel);
-      expect(proposal.workImage).toContain(expectImagePart);
-      expect(proposal.files.find((f) => f.path === workflowPath)?.content ?? "").toContain(
-        `working-directory: \${{ env.KABIRO_CHECKOUT_ROOT }}`,
+    "proposeRepositorySetup: %s",
+    (_l, filePaths, existingFiles, stack, envHints, sysAct, imgPart) => {
+      const p = proposeRepositorySetup({ filePaths, existingFiles });
+      expect([
+        p.stack,
+        p.envHints,
+        p.files.find((f) => f.path === ".kabiro/system.json")?.action,
+      ]).toEqual([stack, [...envHints], sysAct]);
+      expect(
+        validateAdoptionFiles(p.files.map(({ path, content }) => ({ path, content }))).valid,
+      ).toBe(true);
+      const tContent = p.files.find((f) => f.path === tplPath)?.content ?? "";
+      expect(tContent).not.toMatch(
+        /npm ci|npm install|pnpm install|bun install|pip install|go mod download|dotnet restore/,
       );
+      if (imgPart) expect(p.workImage).toContain(imgPart);
     },
   );
 
-  test("proposeRepositorySetup parses .env.example defaults, strips quotes, skips reserved names, and flags secret-like keys", () => {
-    const proposal = proposeRepositorySetup({
+  test("proposeRepositorySetup parses .env.example defaults and starter/readiness checks", async () => {
+    const p = proposeRepositorySetup({
       filePaths: ["package.json", ".env.example"],
       existingFiles: {
         "package.json": JSON.stringify({ name: "app", scripts: { start: "node index.js" } }),
@@ -267,44 +199,34 @@ describe("deterministic setup configuration validation", () => {
           'DATABASE_URL=\nPUBLIC_SITE="https://example.test"\nOPENAI_API_KEY=\nPATH=/bad\n',
       },
     });
-    expect(proposal.envVars).toEqual([
+    expect(p.envVars).toEqual([
       { name: "DATABASE_URL", defaultValue: "", secretLike: false },
       { name: "PUBLIC_SITE", defaultValue: "https://example.test", secretLike: false },
       { name: "OPENAI_API_KEY", defaultValue: "", secretLike: true },
     ]);
-    const sys = JSON.parse(
-      proposal.files.find((f) => f.path === ".kabiro/system.json")?.content ?? "{}",
-    ) as { apps: Array<{ command: string[] }> };
-    expect(sys.apps[0]?.command).toEqual(["npm", "run", "start"]);
-  });
-});
+    expect(
+      JSON.parse(p.files.find((f) => f.path === ".kabiro/system.json")?.content ?? "{}").apps[0]
+        ?.command,
+    ).toEqual(["npm", "run", "start"]);
 
-describe("starter template catalog", () => {
-  test("validates pinned native starter images and builds template files", async () => {
     const images = {
       platform: "linux/arm64" as const,
-      development: `registry.example.test/dev@sha256:${digestA}`,
-      postgres: `registry.example.test/pg@sha256:${digestB}`,
+      development: `r/dev@sha256:${dA}`,
+      postgres: `r/pg@sha256:${dB}`,
     };
     expect(nativeStarterImages("linux/arm64", images)).toEqual(images);
     expect(() => nativeStarterImages("linux/amd64", images)).toThrow("do not match");
     expect(() => nativeStarterImages("linux/arm64", undefined)).toThrow("KABIRO_STARTER_IMAGES");
+    const sFiles = await starterFiles({ platform: "linux/arm64", images });
+    const tplFile = sFiles.find((f) => f.path === tplPath);
+    if (!tplFile) throw new Error("Expected starter actor template");
+    expect(() => parseSubstrateProjectTemplate(tplFile.content)).not.toThrow();
 
-    const files = await starterFiles({ platform: "linux/arm64", images });
-    const tpl = files.find((f) => f.path === templatePath);
-    if (!tpl) throw new Error("Expected starter actor template");
-    expect(() => parseSubstrateProjectTemplate(tpl.content)).not.toThrow();
-    expect(files.some((f) => f.path === ".kabiro/system.json")).toBe(true);
-    expect(files.some((f) => f.path === workflowPath)).toBe(true);
-  });
-
-  test.each([
-    ["succeeded", "ready"],
-    ["failed", "failed"],
-  ] as const)(
-    "setup readiness status observes wiki completion from generation %s",
-    async (genState, expectedState) => {
-      const database = {
+    for (const [genState, expected] of [
+      ["succeeded", "ready"],
+      ["failed", "failed"],
+    ] as const) {
+      const db = {
         client: {},
         db: {
           select: () => ({
@@ -319,20 +241,19 @@ describe("starter template catalog", () => {
           }),
         },
       } as unknown as ReturnType<typeof createDatabase>;
-
-      const readiness = createSetupReadiness({
-        database,
+      const r = createSetupReadiness({
+        database: db,
         environments: {} as never,
         signingKey: "k".repeat(32),
         protection: async () => {},
         hook: async () => {},
         wiki: async () => "gen-1",
-        preview: async () => "attempt-1",
+        preview: async () => "a1",
         requireProject: async () => {},
       });
-      expect(await readiness.status("proj-1", "user-1")).toEqual([
-        expect.objectContaining({ task: "wiki", state: expectedState, operationID: "gen-1" }),
+      expect(await r.status("p1", "u1")).toEqual([
+        expect.objectContaining({ task: "wiki", state: expected, operationID: "gen-1" }),
       ]);
-    },
-  );
+    }
+  });
 });

@@ -9,22 +9,10 @@ import type { InboxItem, InboxView } from "./contracts";
 export type InboxMarkAction = "read" | "unread" | "archive";
 
 const REFRESH_ERROR = "Your Inbox could not be refreshed. Check your connection, then refresh.";
-const failureMessage = (cause: unknown, fallback: string) =>
+const errOf = (cause: unknown, fallback: string) =>
   cause instanceof APIRequestError && cause.message && cause.message !== genericFailure
     ? cause.message
     : fallback;
-const applyAction = (item: InboxItem, action: InboxMarkAction): InboxItem =>
-  action === "archive"
-    ? { ...item, archived: true, unread: false }
-    : { ...item, unread: action === "unread", archived: false };
-const withMappedItems = (base: InboxView, mapItem: (item: InboxItem) => InboxItem): InboxView => {
-  const items = base.items.map(mapItem);
-  return {
-    ...base,
-    items,
-    count: items.filter((i) => i.needsAction || (!i.archived && i.unread)).length,
-  };
-};
 
 export function createInboxClient() {
   const [pendingActions, setPendingActions] = createSignal<Record<string, true>>({});
@@ -36,7 +24,7 @@ export function createInboxClient() {
     readSource: () => "inbox",
     fetch: (_scope, signal) => getInbox({ ...(signal ? { signal } : {}) }),
     fallbackError: REFRESH_ERROR,
-    formatError: (cause) => failureMessage(cause, REFRESH_ERROR),
+    formatError: (cause) => errOf(cause, REFRESH_ERROR),
     onSuccess: () => setActionError(""),
     onError: () => setActionError(""),
   });
@@ -46,30 +34,36 @@ export function createInboxClient() {
     const base = inbox.data();
     return base ? { ...base, items: projectedItems } : undefined;
   });
-
   const busy = () => Object.keys(pendingActions()).length > 0;
 
   async function mark(item: InboxItem, action: InboxMarkAction) {
     if (pendingActions()[item.id]) return;
     setPendingActions((cur) => ({ ...cur, [item.id]: true }));
     const prev = untrack(inbox.data);
-    if (prev)
-      inbox.mutate(
-        withMappedItems(prev, (e) =>
-          e.id === item.id && e.eventId === item.eventId ? applyAction(e, action) : e,
-        ),
+    if (prev) {
+      const items = prev.items.map((e) =>
+        e.id === item.id && e.eventId === item.eventId
+          ? action === "archive"
+            ? { ...e, archived: true, unread: false }
+            : { ...e, unread: action === "unread", archived: false }
+          : e,
       );
+      inbox.mutate({
+        ...prev,
+        items,
+        count: items.filter((i) => i.needsAction || (!i.archived && i.unread)).length,
+      });
+    }
     let failed = false;
     try {
       await markInboxItem({ data: { itemId: item.id, action } });
     } catch (cause) {
       failed = true;
-      setActionError(failureMessage(cause, t("knowledge.inboxWriteFailed")));
+      setActionError(errOf(cause, t("knowledge.inboxWriteFailed")));
     } finally {
       setPendingActions((cur) => {
-        const next = { ...cur };
-        delete next[item.id];
-        return next;
+        const { [item.id]: _, ...rest } = cur;
+        return rest;
       });
       if (failed && !disposed && !busy()) void inbox.reload();
     }

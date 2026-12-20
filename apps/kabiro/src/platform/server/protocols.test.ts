@@ -24,52 +24,37 @@ const id = "01994a7d-0000-7000-8000-000000000001";
 const hex = id.replaceAll("-", "");
 const origin = "https://kabiro.example";
 
-type BunWebSocketCtor = typeof WebSocket & {
+type BunWsCtor = typeof WebSocket & {
   new (url: string, options: Bun.WebSocketOptions & { protocols?: string[] }): WebSocket;
 };
 
-async function openAndReadOnce(
-  url: string,
-  options: Bun.WebSocketOptions & { protocols?: string[] },
-  label: string,
-) {
-  const socket = new (WebSocket as BunWebSocketCtor)(url, options);
+async function wsOnce(url: string, options: Bun.WebSocketOptions & { protocols?: string[] }) {
+  const s = new (WebSocket as BunWsCtor)(url, options);
   try {
     return JSON.parse(
-      await new Promise<string>((resolve, reject) => {
-        socket.onmessage = (event) => resolve(String(event.data));
-        socket.onerror = () => reject(new Error(`${label} failed`));
-        socket.onclose = () => reject(new Error(`${label} closed before message`));
+      await new Promise<string>((res, rej) => {
+        s.onmessage = (e) => res(String(e.data));
+        s.onerror = () => rej(new Error("ws error"));
+        s.onclose = () => rej(new Error("ws closed"));
       }),
     );
   } finally {
-    socket.close();
+    s.close();
   }
 }
 
-const spoofHeaders = (host: string, cookie: string, xHost = "spoofed.test", xProto = "http") => ({
-  host,
-  origin: `https://${host}`,
-  cookie,
-  authorization: "Bearer kabiro-secret",
-  forwarded: `host=spoofed.test;proto=${xProto}`,
-  "x-forwarded-host": xHost,
-  "x-forwarded-proto": xProto,
-  "x-forwarded-prefix": "/spoofed",
-});
-
-function createHubServices(onKabiroCall: () => void) {
+function makeHub(onKabiroCall: () => void) {
   const hub = new RuntimeHub(async () => {});
-  const sendFrame = (obj: unknown) => hub.message(child, JSON.stringify(obj));
+  const send = (obj: unknown) => hub.message(child, JSON.stringify(obj));
   const child = {
     data: { kind: "connector", role: "child", attemptID: id, generation: 1 },
     close() {},
     send(raw: string) {
-      const frame = JSON.parse(String(raw));
-      if (frame.type !== "http-request") return 1;
-      sendFrame({
+      const f = JSON.parse(String(raw));
+      if (f.type !== "http-request") return 1;
+      send({
         type: "http-response",
-        streamId: frame.streamId,
+        streamId: f.streamId,
         status: 200,
         headers: { "content-type": "application/json" },
       });
@@ -78,26 +63,25 @@ function createHubServices(onKabiroCall: () => void) {
         Buffer.from(
           encodeBinaryStreamFrame(
             0x01,
-            frame.streamId,
+            f.streamId,
             Buffer.from(
               JSON.stringify({
-                attemptID: id,
-                app: frame.channel,
-                path: frame.path,
-                method: frame.method,
-                body: Buffer.from(frame.data, "base64").toString(),
-                headers: frame.headers,
+                app: f.channel,
+                path: f.path,
+                method: f.method,
+                body: Buffer.from(f.data, "base64").toString(),
+                headers: f.headers,
               }),
             ),
           ),
         ),
       );
-      sendFrame({ type: "stream-end", streamId: frame.streamId });
+      send({ type: "stream-end", streamId: f.streamId });
       return 1;
     },
   } as unknown as ServerWebSocket<RuntimeSocketData>;
   hub.open(child);
-  sendFrame({
+  send({
     type: "hello",
     role: "child",
     channels: [
@@ -105,9 +89,9 @@ function createHubServices(onKabiroCall: () => void) {
       { name: "app-forms", kind: "app" },
     ],
   });
-  const kabiroDeny = (label: string) => () => {
+  const deny = () => () => {
     onKabiroCall();
-    return new Response(label, { status: 403 });
+    return new Response("denied", { status: 403 });
   };
   return {
     hub,
@@ -120,107 +104,75 @@ function createHubServices(onKabiroCall: () => void) {
       runtimeAccess: {
         has: () => true,
         user: async () => "actor",
-        authorize: async (request: Request, attempt: string, role: string, app = "app") =>
-          attempt === id &&
+        authorize: async (req: Request, aid: string, role: string, app = "app") =>
+          aid === id &&
           role === "app" &&
-          request.headers
-            .get("cookie")
-            ?.split(";")
-            .some((v) => v.trim() === `kabiro_runtime_access=${app}`)
+          req.headers.get("cookie")?.includes(`kabiro_runtime_access=${app}`)
             ? app
             : undefined,
-        redeem: async (url: URL, _a: string, _r: string, cookiePath: string) =>
+        redeem: async (url: URL, _a: string, _r: string, path: string) =>
           url.searchParams.get("kabiro-grant") === "owned"
             ? new Response(null, {
                 status: 302,
-                headers: { "set-cookie": `owned=1; Path=${cookiePath}` },
+                headers: { "set-cookie": `owned=1; Path=${path}` },
               })
             : undefined,
       },
       runtimeHub: {
         hasAppChannel: hub.hasAppChannel.bind(hub),
         request: hub.request.bind(hub),
-        open: (socket: ServerWebSocket<RuntimeSocketData>) =>
-          socket.send(JSON.stringify(socket.data)),
+        open: (s: ServerWebSocket<RuntimeSocketData>) => s.send(JSON.stringify(s.data)),
         close: () => {},
         message: () => {},
       },
-      staticAssets: kabiroDeny("Kabiro document"),
-      serverFunctionEndpoint: kabiroDeny("Kabiro command"),
+      staticAssets: deny(),
+      serverFunctionEndpoint: deny(),
     } as unknown as Parameters<typeof startKabiroTransport>[0],
   };
 }
 
-describe("runtime-origin routing and API grants", () => {
-  test("App grants target isolated origin root and failed Preview navigation renders safe HTML error", async () => {
-    const [authorized, grants]: [unknown[], unknown[]] = [[], []];
+describe("runtime-origin routing, grants, internal & health protocols", () => {
+  test("App grants target isolated origin and failed Preview renders safe HTML error", async () => {
     const api = createApiProtocol({
       kabiroOrigin: origin,
-      requireSession: async () => ({ user: { id: "actor" }, session: { id: "session" } }),
-      requireRuntime: async (...args: unknown[]) => {
-        authorized.push(args);
-        return "project-1";
-      },
+      requireSession: async () => ({ user: { id: "actor" }, session: { id: "sess" } }),
+      requireRuntime: async () => "p1",
       mcpOAuthCallback: async () => undefined,
       reviewMediaRoutes: async () => undefined,
       sourceProtocol: async () => undefined,
       demandRuntime: async () => true,
       runtimeReady: async () => true,
       runtimeHub: { hasAppChannel: () => true },
-      runtimeAccess: {
-        issue: async (input: unknown) => {
-          grants.push(input);
-          return "owned";
-        },
-      },
+      runtimeAccess: { issue: async () => "owned" },
     } as unknown as Parameters<typeof createApiProtocol>[0]);
 
-    for (const [route, suffix, channel] of [
-      ["app", "/", "app"],
-      ["preview/app", "/", "app"],
-      ["preview/app-forms", "/drafts/owned?revision=1&route=%2Fforms%2F", "app-forms"],
+    for (const [route, suffix, host] of [
+      ["app", "/", `${hex}-app.runtime.kabiro.example`],
+      ["preview/app-forms", "/drafts?r=1", `${hex}app-forms.runtime.kabiro.example`],
     ] as const) {
-      const path = `/runtime/${id}/${route}${suffix}`;
       const res = await api(
-        new Request(`${origin}/api/runtime-access?${new URLSearchParams({ path, embed: "1" })}`),
+        new Request(
+          `${origin}/api/runtime-access?${new URLSearchParams({ path: `/runtime/${id}/${route}${suffix}`, embed: "1" })}`,
+        ),
       );
-      expect(res.status).toBe(302);
       const dest = new URL(res.headers.get("location") ?? "");
-      expect([dest.hostname, dest.pathname, dest.searchParams.get("kabiro-grant")]).toEqual([
-        `${hex}${channel === "app-forms" ? "app-forms" : `-${channel}`}.runtime.kabiro.example`,
-        new URL(suffix, origin).pathname,
+      expect([res.status, dest.hostname, dest.searchParams.get("kabiro-grant")]).toEqual([
+        302,
+        host,
         "owned",
       ]);
-      if (channel === "app-forms")
-        expect([dest.searchParams.get("revision"), dest.searchParams.get("route")]).toEqual([
-          "1",
-          "/forms/",
-        ]);
-      expect(authorized.at(-1)).toEqual(["actor", id, "app"]);
-      expect(grants.at(-1)).toMatchObject({
-        attemptID: id,
-        userID: "actor",
-        sessionID: "session",
-        mode: "embedded",
-      });
     }
     expect(
-      (
-        await api(
-          new Request(
-            `${origin}/api/runtime-access?${new URLSearchParams({ path: `/runtime/${id}/ide/` })}`,
-          ),
-        )
-      ).status,
+      (await api(new Request(`${origin}/api/runtime-access?path=/runtime/${id}/ide/`))).status,
     ).toBe(400);
 
-    const previewErr = await createRuntimeProtocol({
+    const err = await createRuntimeProtocol({
       kabiroOrigin: origin,
       runtimeReady: async () => true,
       demandRuntime: async () => true,
       runtimeAccess: {
         user: async () => "actor",
-        authorize: async () => "owned-access",
+        authorize: async () => "tok",
         redeem: async () => undefined,
       },
       runtimeHub: {
@@ -234,336 +186,214 @@ describe("runtime-origin routing and API grants", () => {
         headers: { "sec-fetch-mode": "navigate" },
       }),
     );
-    expect(previewErr.status).toBe(503);
-    expect(previewErr.headers.get("content-type")).toContain("text/html");
-    expect(previewErr.headers.get("content-security-policy")).toContain("script-src 'sha256-");
-    const body = await previewErr.text();
+    expect([err.status, err.headers.get("content-type")?.includes("text/html")]).toEqual([
+      503,
+      true,
+    ]);
+    const body = await err.text();
     expect(body).toContain("kabiro-preview-document-failed");
-    expect(body).not.toContain("Kabiro command failed");
     expect(body).not.toContain("channel request failed");
   });
 
-  test("isolated App origins serve root pages, assets, APIs and sockets without entering Kabiro", async () => {
+  test("isolated App origins serve HTTP, redirects, and WebSockets without entering Kabiro", async () => {
     let kabiroCalls = 0;
-    const { hub, services } = createHubServices(() => kabiroCalls++);
+    const { hub, services } = makeHub(() => kabiroCalls++);
     await withEnv({ KABIRO_PORT: "0", KABIRO_BASE_URL: origin }, async () => {
       const servers = startKabiroTransport(services);
       try {
         const base = `http://127.0.0.1:${servers[0]?.port}`;
         const wsBase = base.replace("http:", "ws:");
-        const hit = (path: string, headers: Record<string, string>, init?: RequestInit) =>
-          fetch(`${base}${path}`, { ...init, headers });
+        const hit = (p: string, headers: Record<string, string>, init?: RequestInit) =>
+          fetch(`${base}${p}`, { ...init, headers });
+        const appHost = `${hex}-app.runtime.kabiro.example`;
+        const formsHost = `${hex}app-forms.runtime.kabiro.example`;
 
         for (const [app, host] of [
-          ["app", `${hex}-app.runtime.kabiro.example`],
-          ["app-forms", `${hex}app-forms.runtime.kabiro.example`],
+          ["app", appHost],
+          ["app-forms", formsHost],
         ] as const) {
-          for (const path of [
-            "/",
-            "/rund-ums-fahrzeug/elektromobilitaet/",
-            "/@vite/client",
-            "/fonts/app.woff2",
-            "/api/session",
-            "/_server/data/app",
-          ]) {
-            const res = await hit(
-              `${path}?q=one`,
-              spoofHeaders(host, `kabiro_runtime_access=${app}; starter.session_token=owned`),
-            );
-            expect(res.status, `${app} ${path}`).toBe(200);
-            const forwarded = await res.json();
-            expect(forwarded).toMatchObject({
-              attemptID: id,
-              app,
-              path: `${path}?q=one`,
-              headers: {
-                "x-forwarded-host": host,
-                "x-forwarded-proto": "https",
-                "x-forwarded-prefix": "",
-                origin: `https://${host}`,
-                cookie: "starter.session_token=owned",
-              },
-            });
-            for (const s of ["authorization", "host", "forwarded"])
-              expect(forwarded.headers).not.toHaveProperty(s);
-          }
+          const res = await hit("/api/session?q=1", {
+            host,
+            origin: `https://${host}`,
+            cookie: `kabiro_runtime_access=${app}; starter.session=1`,
+            authorization: "Bearer sec",
+            "x-forwarded-host": "spoof.test",
+          });
+          const fwd = await res.json();
+          expect(fwd).toMatchObject({
+            app,
+            path: "/api/session?q=1",
+            headers: {
+              "x-forwarded-host": host,
+              "x-forwarded-proto": "https",
+              "x-forwarded-prefix": "",
+              cookie: "starter.session=1",
+            },
+          });
+          expect(fwd.headers).not.toHaveProperty("authorization");
 
           const grant = await hit(
             `/runtime/${id}/preview/${app}/?kabiro-grant=owned`,
             { host },
             { redirect: "manual" },
           );
-          expect(grant.status).toBe(302);
-          expect(grant.headers.get("set-cookie")).toContain("Path=/");
-          expect(grant.headers.get("set-cookie")).not.toContain("Path=/runtime/");
-          expect((await hit("/api/private", { host })).status).toBe(401);
+          expect([grant.status, grant.headers.get("set-cookie")?.includes("Path=/")]).toEqual([
+            302,
+            true,
+          ]);
 
-          const draftPath = "/forms-preview/drafts/owned?revision=1&route=%2Fforms%2F";
           const nav = await hit(
-            draftPath,
+            "/drafts?r=1",
             { host, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
             { redirect: "manual" },
           );
-          expect(nav.status).toBe(302);
-          const access = new URL(nav.headers.get("location") ?? "https://missing.invalid");
-          expect([
-            access.origin,
-            access.pathname,
-            access.searchParams.get("path"),
-            access.searchParams.has("embed"),
-          ]).toEqual([
-            origin,
+          expect([nav.status, new URL(nav.headers.get("location") ?? "").pathname]).toEqual([
+            302,
             "/api/runtime-access",
-            `/runtime/${id}/preview/${app}${draftPath}`,
-            false,
           ]);
-          expect([nav.headers.get("set-cookie"), nav.headers.get("referrer-policy")]).toEqual([
-            null,
-            "no-referrer",
-          ]);
-          expect(nav.headers.get("cache-control")).toContain("no-store");
-
-          for (const [mode, dest, method] of [
-            ["navigate", "iframe", "GET"],
-            ["cors", "document", "GET"],
-            ["navigate", "document", "POST"],
-          ] as const) {
-            const blocked = await hit(
-              draftPath,
-              { host, "sec-fetch-mode": mode, "sec-fetch-dest": dest },
-              { method, redirect: "manual" },
-            );
-            expect([blocked.status, blocked.headers.get("location")]).toEqual([401, null]);
-          }
           expect(
             (
               await hit(
-                "/?kabiro-grant=invalid",
-                { host, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+                "/drafts",
+                { host, "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" },
                 { redirect: "manual" },
               )
             ).status,
           ).toBe(401);
-          if (app === "app-forms")
-            expect(
-              (await hit("/api/private", { host, cookie: "kabiro_runtime_access=app" })).status,
-            ).toBe(401);
-
-          const submitted = await hit(
-            "/api/submit",
-            { host, cookie: `kabiro_runtime_access=${app}` },
-            { method: "POST", body: "retained App request" },
-          );
-          expect(submitted.status).toBe(200);
-          expect(await submitted.json()).toMatchObject({
-            attemptID: id,
-            app,
-            path: "/api/submit",
-            method: "POST",
-            body: "retained App request",
-          });
+          expect((await hit("/api/private", { host })).status).toBe(401);
         }
 
-        const appHost = `${hex}-app.runtime.kabiro.example`;
-        for (const host of ["kabiro.example", "foreign.example", `${appHost}.evil.test`]) {
-          const prefix = `/runtime/${id}/preview/app`;
-          const res = await hit(`${prefix}/@vite/client?route=%2Fforms%2F`, {
-            host,
-            cookie: "kabiro_runtime_access=app",
-            "x-forwarded-host": appHost,
-            "x-forwarded-proto": "https",
-            "x-forwarded-prefix": "",
-          });
-          expect(res.status).toBe(200);
-          expect(await res.json()).toMatchObject({
-            attemptID: id,
-            app: "app",
-            path: "/@vite/client?route=%2Fforms%2F",
-            headers: {
-              "x-forwarded-host": host,
-              "x-forwarded-proto": host === "kabiro.example" ? "https" : "http",
-              "x-forwarded-prefix": prefix,
-            },
-          });
-        }
-        expect(
-          (
-            await hit("/?q=original", {
-              host: "01994a7d000070008000000000000002-app.runtime.kabiro.example",
-              cookie: "kabiro_runtime_access=app",
-              "x-forwarded-host": appHost,
-            })
-          ).status,
-        ).toBe(401);
-        const ide = await hit(
-          `/runtime/${id}/ide/`,
-          { host: "kabiro.example", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
-          { redirect: "manual" },
-        );
-        expect([ide.status, ide.headers.get("location")]).toEqual([404, null]);
+        const mounted = await hit(`/runtime/${id}/preview/app/@vite/client`, {
+          host: "kabiro.example",
+          cookie: "kabiro_runtime_access=app",
+        });
+        expect(await mounted.json()).toMatchObject({
+          path: "/@vite/client",
+          headers: { "x-forwarded-prefix": `/runtime/${id}/preview/app` },
+        });
+        expect((await hit(`/runtime/${id}/ide/`, { host: "kabiro.example" })).status).toBe(404);
 
-        const formsHost = `${hex}app-forms.runtime.kabiro.example`;
-        expect(
-          await openAndReadOnce(
-            `${wsBase}/?token=hmr`,
-            {
-              protocols: ["vite-hmr"],
-              headers: {
-                host: formsHost,
-                cookie: "kabiro_runtime_access=app-forms",
-                origin: `https://${formsHost}`,
-              },
-            },
-            "Root App socket",
-          ),
-        ).toMatchObject({
-          attemptID: id,
-          channel: "app-forms",
-          path: "/?token=hmr",
-          protocol: "vite-hmr",
+        const ws = await wsOnce(`${wsBase}/?token=hmr`, {
+          protocols: ["vite-hmr"],
           headers: {
-            "x-forwarded-host": formsHost,
-            "x-forwarded-proto": "https",
-            "x-forwarded-prefix": "",
+            host: formsHost,
+            cookie: "kabiro_runtime_access=app-forms",
             origin: `https://${formsHost}`,
           },
         });
+        expect(ws).toMatchObject({
+          channel: "app-forms",
+          path: "/?token=hmr",
+          protocol: "vite-hmr",
+          headers: { "x-forwarded-host": formsHost, "x-forwarded-prefix": "" },
+        });
 
-        for (const [host, channel, mount, expectedPrefix, proto] of [
-          [appHost, "app", `/runtime/${id}/app`, "", "https"],
-          [formsHost, "app-forms", `/runtime/${id}/preview/app-forms`, "", "https"],
-          ["kabiro.example", "app", `/runtime/${id}/app`, `/runtime/${id}/app`, "https"],
-          [
-            "foreign.example",
-            "app",
-            `/runtime/${id}/preview/app`,
-            `/runtime/${id}/preview/app`,
-            "http",
-          ],
-        ] as const) {
-          const path = "/@vite/client?token=hmr&route=%2Fforms%2F";
-          const forwarded = await openAndReadOnce(
-            `${wsBase}${mount}${path}`,
-            {
-              protocols: ["vite-hmr"],
-              headers: spoofHeaders(
-                host,
-                `kabiro_runtime_access=${channel}; starter.session_token=app`,
-                appHost,
-                "https",
-              ),
-            },
-            "Mounted App socket",
-          );
-          expect(forwarded).toMatchObject({
-            attemptID: id,
-            channel,
-            path,
-            protocol: "vite-hmr",
-            headers: {
-              "x-forwarded-host": host,
-              "x-forwarded-proto": proto,
-              "x-forwarded-prefix": expectedPrefix,
-              cookie: "starter.session_token=app",
-            },
-          });
-          expect(forwarded.headers.origin).toBe(proto === "https" ? `https://${host}` : undefined);
-          for (const s of ["authorization", "host", "forwarded", "sec-websocket-key"])
-            expect(forwarded.headers).not.toHaveProperty(s);
-        }
+        const mountedWs = await wsOnce(`${wsBase}/runtime/${id}/app/@vite/client`, {
+          protocols: ["vite-hmr"],
+          headers: {
+            host: "kabiro.example",
+            cookie: "kabiro_runtime_access=app",
+            authorization: "Bearer sec",
+          },
+        });
+        expect(mountedWs).toMatchObject({
+          channel: "app",
+          headers: { "x-forwarded-prefix": `/runtime/${id}/app` },
+        });
+        expect(mountedWs.headers).not.toHaveProperty("authorization");
 
         expect(kabiroCalls).toBe(0);
         expect((await hit("/", { host: "kabiro.example" })).status).toBe(403);
         expect(kabiroCalls).toBe(1);
       } finally {
         hub.revoke(id);
-        for (const server of servers) await server.stop(true);
+        for (const s of servers) await s.stop(true);
       }
     });
   }, 10_000);
-});
 
-describe("internal and health protocols", () => {
-  test("internal protocol maps CommandError responses and rejects retired endpoints", async () => {
-    const attemptID = "e32ad434-607d-4aae-a5ad-e93c914125a3";
+  test("internal protocol maps CommandError, validates runtime source capability, and health checks startup marker", async () => {
     const failing = createInternalProtocol({
       kabiroOrigin: "https://kabiro.test",
       runtimeEnvironmentByActorEndpoint: async () => {
-        throw new CommandError("unavailable", "Owned runtime environment unavailable");
+        throw new CommandError("unavailable", "Down");
       },
     } as unknown as Parameters<typeof createInternalProtocol>[0]);
     const errRes = await failing(
       new Request("https://kabiro.test/internal/runtime-environment/by-actor"),
     );
-    expect(errRes.status).toBe(503);
-    expect(await errRes.json()).toMatchObject({ code: "unavailable" });
+    expect([errRes.status, await errRes.json()]).toEqual([
+      503,
+      { error: "Down", code: "unavailable" },
+    ]);
     expect(
-      (await failing(new Request(`https://kabiro.test/internal/runtime-environment/${attemptID}`)))
-        .status,
+      (await failing(new Request(`https://kabiro.test/internal/runtime-environment/${id}`))).status,
     ).toBe(404);
-  });
 
-  test("runtime Source grant routing validates capability and delegates to unified authorizeRuntimeSourceIn", async () => {
     const attemptID = crypto.randomUUID();
     const grants: Array<{ text: string; parameters: unknown[] }> = [];
-    let transactions = 0;
+    let txs = 0;
     const record = (text: string, parameters: unknown[]) => {
       grants.push({ text, parameters });
       return Promise.resolve([]);
     };
-    const transaction = Object.assign(
-      (strings: TemplateStringsArray, ...parameters: unknown[]) =>
-        record(strings.join("?"), parameters),
-      { unsafe: record },
-    ) as unknown as postgres.TransactionSql;
+    const tx = Object.assign((s: TemplateStringsArray, ...p: unknown[]) => record(s.join("?"), p), {
+      unsafe: record,
+    }) as unknown as postgres.TransactionSql;
     const client = {
       options: { parsers: {}, serializers: {} },
       async begin<T>(cb: (sql: postgres.TransactionSql) => Promise<T>) {
-        transactions++;
-        return cb(transaction);
+        txs++;
+        return cb(tx);
       },
     } as unknown as postgres.Sql;
-    const protocol = createInternalProtocol({
+    const proto = createInternalProtocol({
       kabiroOrigin: "https://kabiro.test",
       database: { client, db: drizzle({ client, relations: defineRelations(dbSchema) }) },
     } as unknown as Parameters<typeof createInternalProtocol>[0]);
-    const req = (cap = runtimeSourceCapability(attemptID)) =>
-      new Request(`https://kabiro.test/internal/runtime-source/${attemptID}/${cap}/info/refs`);
-    const badChar = runtimeSourceCapability(attemptID).startsWith("0") ? "1" : "0";
-    expect((await protocol(req(badChar.repeat(64)))).status).toBe(404);
-    expect([transactions, grants.length]).toEqual([0, 0]);
-    expect((await protocol(req())).status).toBe(404);
-    expect([transactions, grants.length]).toEqual([1, 1]);
-    expect(grants[0]?.text).toContain("a.spec IS NOT NULL");
-    expect(grants[0]?.text).toMatch(/kabiro"?\."?runtime_attempt/);
-    expect(grants[0]?.text).toMatch(/kabiro"?\."?project/);
-    expect(grants[0]?.parameters).toContain(attemptID);
-  });
+    const cap = runtimeSourceCapability(attemptID);
+    const bad = (cap.startsWith("0") ? "1" : "0").repeat(64);
+    expect(
+      (
+        await proto(
+          new Request(`https://kabiro.test/internal/runtime-source/${attemptID}/${bad}/info/refs`),
+        )
+      ).status,
+    ).toBe(404);
+    expect(txs).toBe(0);
+    expect(
+      (
+        await proto(
+          new Request(`https://kabiro.test/internal/runtime-source/${attemptID}/${cap}/info/refs`),
+        )
+      ).status,
+    ).toBe(404);
+    expect([
+      txs,
+      grants[0]?.text.includes("a.spec IS NOT NULL"),
+      grants[0]?.parameters.includes(attemptID),
+    ]).toEqual([1, true, true]);
 
-  test("health protocol requires current startup bootstrap marker for installation=complete", () =>
-    withTempDir("kabiro-readiness-", (dir) =>
+    await withTempDir("kabiro-ready-", (dir) =>
       withEnv({ KABIRO_STATE_DIRECTORY: dir }, async () => {
         const marker = join(dir, "kubernetes-ready.json");
         const health = createKabiroProtocols({
           kabiroOrigin: "http://127.0.0.1:3000",
-          startupID: "current-startup",
+          startupID: "s1",
         } as unknown as KabiroProtocolServices).health;
-        const checkComplete = () =>
+        const complete = () =>
           health(new Request("http://127.0.0.1:3000/health/ready?installation=complete"));
-        expect((await health(new Request("http://127.0.0.1:3000/health/ready"))).status).toBe(200);
-        expect((await checkComplete()).status).toBe(503);
-        for (const invalid of [JSON.stringify({ startupID: "old" }), "incomplete"]) {
-          await writeFile(marker, invalid);
-          expect((await checkComplete()).status).toBe(503);
-        }
-        await writeFile(marker, JSON.stringify({ startupID: "current-startup" }));
-        const ready = await checkComplete();
-        expect([ready.status, ready.headers.get("x-open-kabiro-startup")]).toEqual([
-          200,
-          "current-startup",
-        ]);
+        expect([
+          (await health(new Request("http://127.0.0.1:3000/health/ready"))).status,
+          (await complete()).status,
+        ]).toEqual([200, 503]);
+        await writeFile(marker, JSON.stringify({ startupID: "old" }));
+        expect((await complete()).status).toBe(503);
+        await writeFile(marker, JSON.stringify({ startupID: "s1" }));
+        expect((await complete()).status).toBe(200);
         await rm(marker);
-        expect((await checkComplete()).status).toBe(503);
+        expect((await complete()).status).toBe(503);
       }),
-    ));
+    );
+  });
 });

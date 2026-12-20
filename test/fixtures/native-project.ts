@@ -17,20 +17,16 @@ export const nativeProjectTemplate = {
 export const nativeProjectDefinition = parseSubstrateProjectTemplate(content);
 type Bootstrap = Parameters<typeof renderSubstrateTemplate>[2];
 
-export function nativeProjectBootstrap(input: Partial<Bootstrap> = {}): Bootstrap {
-  return {
-    version: 2,
-    projectId: "owned-project",
-    controlUrl: "wss://kabiro.test/internal/runtime-connect",
-    bootstrapToken: "owned-parent-bootstrap-v2",
-    kabiroCA: "-----BEGIN CERTIFICATE-----\nowned-public-ca\n-----END CERTIFICATE-----\n",
-    entryTokens: { work: "owned-work-entry-v2", database: "owned-database-entry-v2" },
-    ...input,
-  };
-}
+export const nativeProjectBootstrap = (input: Partial<Bootstrap> = {}): Bootstrap => ({
+  version: 2,
+  projectId: "owned-project",
+  controlUrl: "wss://kabiro.test/internal/runtime-connect",
+  bootstrapToken: "owned-parent-bootstrap-v2",
+  kabiroCA: "-----BEGIN CERTIFICATE-----\nowned-public-ca\n-----END CERTIFICATE-----\n",
+  entryTokens: { work: "owned-work-entry-v2", database: "owned-database-entry-v2" },
+  ...input,
+});
 
-// Controlled tool/Forge inputs only. Native installation selection belongs to
-// the explicit Substrate fixture; no legacy worker tuple is commissioned here.
 export const ownedRuntimeConfiguration = {
   KABIRO_BROWSER_TOOLS_IMAGE: `example.invalid/owned-browser@sha256:${"d".repeat(64)}`,
   KABIRO_FORGEJO_API_URL: "http://127.0.0.1:1/api/v1",
@@ -38,9 +34,8 @@ export const ownedRuntimeConfiguration = {
   KABIRO_FORGEJO_OWNER: "owned-runtime-fixture",
 };
 
-/** Configuration data only. This fixture creates no native resources. */
 export function nativeInstallationFixture(): SubstrateInstallationConfiguration {
-  const connection: SubstrateInstallationConfiguration["connection"] = {
+  const connection = {
     bridge: "/usr/local/bin/kabiro-substrate-control",
     endpoint: "api.ate-system.svc:443",
     caFile: "/run/kabiro/substrate-control/ca.pem",
@@ -73,10 +68,13 @@ export function nativeInstallationFixture(): SubstrateInstallationConfiguration 
   };
 }
 
-// Exact authored source only; never recursively copy a checkout, generated output
-// or credentials into a live fixture. The catalog is explicit, never a fake default.
-async function runtimeProjectFiles(input: { platform: string; images: unknown }) {
-  const images = nativeStarterImages(input.platform, input.images);
+export async function configuredRuntimeProjectFiles(nativeConfiguration: string) {
+  const { runtime } = JSON.parse(await readFile(nativeConfiguration, "utf8"));
+  const raw = process.env["KABIRO_STARTER_IMAGES"];
+  const images = nativeStarterImages(
+    `linux/${nativeRuntimeArchitecture(runtime)}`,
+    raw ? JSON.parse(raw) : undefined,
+  );
   const paths = [
     ".kabiro/actor-template.json",
     ".kabiro/system.json",
@@ -90,25 +88,15 @@ async function runtimeProjectFiles(input: { platform: string; images: unknown })
   ];
   return Promise.all(
     paths.map(async (path) => {
-      let content = await readFile(resolve(import.meta.dir, "runtime-project", path), "utf8");
+      let body = await readFile(resolve(import.meta.dir, "runtime-project", path), "utf8");
       if (path === ".kabiro/actor-template.json") {
-        const parsed = parseSubstrateProjectTemplate(content);
-        const work = parsed.containers.find((container) => container.name === "work");
+        const parsed = parseSubstrateProjectTemplate(body);
+        const work = parsed.containers.find((c) => c.name === "work");
         if (!work) throw new Error("Native runtime fixture has no work container");
         work.image = images.development;
-        content = `${JSON.stringify(parsed, null, 2)}\n`;
+        body = `${JSON.stringify(parsed, null, 2)}\n`;
       }
-      return { path, content };
+      return { path, content: body };
     }),
   );
-}
-
-// Live consumers select the actual native worker, then read the installation's
-// explicit catalog. Missing publication fails before their owned setup begins.
-export async function configuredRuntimeProjectFiles(nativeConfiguration: string) {
-  const { runtime } = JSON.parse(await readFile(nativeConfiguration, "utf8"));
-  const platform = `linux/${nativeRuntimeArchitecture(runtime)}`;
-  const raw = process.env["KABIRO_STARTER_IMAGES"];
-  const images: unknown = raw ? JSON.parse(raw) : undefined;
-  return runtimeProjectFiles({ platform, images });
 }

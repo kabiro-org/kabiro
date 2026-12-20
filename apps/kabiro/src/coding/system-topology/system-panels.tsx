@@ -8,7 +8,7 @@ import type {
   SystemTopologyFinding,
   SystemTopologyNode,
   SystemTopologySnapshot,
-} from "#domain/system-topology-discovery";
+} from "#domain/system-topology";
 import { formatTime, type TranslationKey, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
@@ -544,7 +544,6 @@ export function SystemArchitectureStack(props: {
             </Show>
           </div>
         </div>
-
         {props.snapshot?.workspaceOverlayPaths.includes(".kabiro/system.json") && (
           <div class="flex flex-wrap items-center gap-2 rounded-sm border border-dashed border-line-strong/80 bg-subpane px-3 py-2 text-xs text-ink-muted">
             <span class="rounded-pill bg-code px-1.5 py-0.5 font-mono text-[10px] text-ink">
@@ -553,7 +552,6 @@ export function SystemArchitectureStack(props: {
             <span>{t("desktop.systemWorkspaceDraftBanner")}</span>
           </div>
         )}
-
         <Show
           when={props.tiers.length > 0}
           fallback={
@@ -739,7 +737,6 @@ export function NodeInspectorDrawer(props: {
           ×
         </button>
       </div>
-
       <div class="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-5 py-4">
         {props.node.subtitle && (
           <p class="m-0 border-b border-line-subtle pb-4 text-xs leading-relaxed text-ink-soft">

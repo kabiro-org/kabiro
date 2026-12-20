@@ -22,8 +22,7 @@ export const languagePreset = (id: string): KabiroLanguage | undefined =>
   TS_LANGS.has(id) ? "typescript" : id === "python" ? "python" : undefined;
 
 export function languageConnection(socket: WebSocket): LanguageConnection {
-  let nextId = 0;
-  let closed = false;
+  let [nextId, closed] = [0, false];
   const pending = new Map<
     number,
     { resolve: (v: unknown) => void; reject: (e: Error) => void; off?: () => void }
@@ -81,10 +80,9 @@ export function languageConnection(socket: WebSocket): LanguageConnection {
         if (m.error) entry.reject(new Error(m.error.message ?? "Language request failed."));
         else entry.resolve(m.result);
       } else if (typeof m.method === "string" && m.id === undefined) {
-        for (const l of listeners) {
+        for (const l of listeners)
           if (!l.method) l.cb(m.method, m.params);
           else if (l.method === m.method) l.cb(m.params);
-        }
       }
     } catch {
       socket.close(1002);
@@ -130,7 +128,7 @@ export function languageConnection(socket: WebSocket): LanguageConnection {
       else if (cb) listeners.push({ method: methodOrCb, cb: cb as (a: unknown) => void });
     },
     onClose: (cb) => void closeCbs.push(cb),
-    dispose: () => {
+    dispose() {
       shutdown("Language connection disposed.", false);
       socket.close();
     },

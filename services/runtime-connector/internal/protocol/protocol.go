@@ -94,8 +94,7 @@ func StreamChunks(r io.Reader, chunkSize int, maxBytes int64, emit func([]byte) 
 	if maxBytes > 0 {
 		r = io.LimitReader(r, maxBytes+1)
 	}
-	buf := make([]byte, chunkSize)
-	var total int64
+	buf, total := make([]byte, chunkSize), int64(0)
 	for {
 		n, readErr := r.Read(buf)
 		if n > 0 {
@@ -129,11 +128,8 @@ func EncodeBinaryStreamFrame(op byte, id string, payload []byte) ([]byte, error)
 }
 
 func EncodeBinarySocketFrame(op, flags byte, id string, payload []byte) ([]byte, error) {
-	if len(id) == 0 || len(id) > 255 {
-		return nil, errors.New("invalid binary frame stream id")
-	}
-	if flags != BinaryFlagWSText && flags != BinaryFlagWSBinary {
-		return nil, errors.New("invalid binary websocket flags")
+	if len(id) == 0 || len(id) > 255 || (flags != BinaryFlagWSText && flags != BinaryFlagWSBinary) {
+		return nil, errors.New("invalid binary websocket frame")
 	}
 	buf := make([]byte, 3+len(id)+len(payload))
 	buf[0], buf[1], buf[2] = op, flags, byte(len(id))
@@ -143,25 +139,19 @@ func EncodeBinarySocketFrame(op, flags byte, id string, payload []byte) ([]byte,
 }
 
 func DecodeBinaryStreamFrame(raw []byte) (string, []byte, error) {
-	if len(raw) < 2 {
-		return "", nil, errors.New("binary frame too short")
-	}
-	idLen := int(raw[1])
-	if idLen == 0 || 2+idLen > len(raw) {
+	if len(raw) < 2 || raw[1] == 0 || 2+int(raw[1]) > len(raw) {
 		return "", nil, errors.New("invalid binary stream-data frame")
 	}
-	return string(raw[2 : 2+idLen]), raw[2+idLen:], nil
+	end := 2 + int(raw[1])
+	return string(raw[2:end]), raw[end:], nil
 }
 
 func DecodeBinarySocketFrame(raw []byte) (byte, string, []byte, error) {
-	if len(raw) < 3 {
-		return 0, "", nil, errors.New("binary websocket-message frame too short")
-	}
-	flags, idLen := raw[1], int(raw[2])
-	if (flags != BinaryFlagWSText && flags != BinaryFlagWSBinary) || idLen == 0 || 3+idLen > len(raw) {
+	if len(raw) < 3 || (raw[1] != BinaryFlagWSText && raw[1] != BinaryFlagWSBinary) || raw[2] == 0 || 3+int(raw[2]) > len(raw) {
 		return 0, "", nil, errors.New("invalid binary websocket-message frame")
 	}
-	return flags, string(raw[3 : 3+idLen]), raw[3+idLen:], nil
+	end := 3 + int(raw[2])
+	return raw[1], string(raw[3:end]), raw[end:], nil
 }
 
 func EncodeBinaryFrame(op, flags byte, id string, payload []byte) ([]byte, error) {
@@ -180,18 +170,15 @@ func DecodeBinaryFrame(raw []byte) (Message, error) {
 		return Message{}, errors.New("binary frame too short")
 	}
 	switch raw[0] {
-	case BinaryOpStreamData:
+	case BinaryOpStreamData, BinaryOpProcessOutput:
 		id, payload, err := DecodeBinaryStreamFrame(raw)
 		if err != nil {
 			return Message{}, err
+		}
+		if raw[0] == BinaryOpProcessOutput {
+			return Message{Type: "process-output", Process: id, RawData: payload}, nil
 		}
 		return Message{Type: "stream-data", StreamID: id, RawData: payload}, nil
-	case BinaryOpProcessOutput:
-		id, payload, err := DecodeBinaryStreamFrame(raw)
-		if err != nil {
-			return Message{}, err
-		}
-		return Message{Type: "process-output", Process: id, RawData: payload}, nil
 	case BinaryOpWebSocketMessage:
 		flags, id, payload, err := DecodeBinarySocketFrame(raw)
 		if err != nil {
@@ -343,7 +330,7 @@ func ValidCommitSHA(v string) bool {
 		return false
 	}
 	for _, c := range v {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 			return false
 		}
 	}

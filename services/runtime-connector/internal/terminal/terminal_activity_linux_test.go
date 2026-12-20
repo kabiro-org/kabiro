@@ -7,45 +7,31 @@ import (
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func TestTerminalActivityDistinguishesAnIdlePromptFromItsForegroundJob(t *testing.T) {
+func TestTerminalActivityDistinguishesIdlePromptFromForegroundJob(t *testing.T) {
 	t.Setenv("SHELL", "/bin/sh")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	manager := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil }, nil)
-	session, err := manager.start("activity")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mgr := NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil }, nil)
+	s, err := mgr.start("activity")
+	testutil.Must(t, err)
 	defer func() {
-		_, _ = session.file.Write([]byte("\x03exit\n"))
-		_ = session.file.Close()
-		_ = session.command.Process.Kill()
-		_ = session.command.Wait()
+		_, _ = s.file.Write([]byte("\x03exit\n"))
+		_ = s.file.Close()
+		_ = s.command.Process.Kill()
+		_ = s.command.Wait()
 	}()
-	wait := func(expected bool) {
-		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			if terminalBusy(session) == expected {
-				return
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
-		t.Fatalf("terminal did not reach busy=%v", expected)
+	wait := func(want bool) {
+		testutil.WaitUntil(t, 5*time.Second, 25*time.Millisecond, func() bool { return terminalBusy(s) == want }, "busy")
 	}
 	wait(false)
-	if _, err := session.file.Write([]byte("sleep 2\n")); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.file.Write([]byte("sleep 2\n"))
+	testutil.Must(t, err)
 	wait(true)
 	wait(false)
-	session.executable = nil
-	if !terminalBusy(session) {
-		t.Fatal("missing executable identity was treated as an idle prompt")
-	}
-	if _, err := os.Stat("/proc/self/stat"); err != nil {
-		t.Fatal("native terminal proof lost proc")
-	}
+	s.executable = nil
+	_, stErr := os.Stat("/proc/self/stat")
+	testutil.Check(t, terminalBusy(s) && stErr == nil, "missing exe/proc")
 }

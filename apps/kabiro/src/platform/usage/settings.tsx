@@ -10,35 +10,33 @@ import {
   SettingsCard,
   SettingsCardSkeleton,
   SettingsErrorBanner,
-  type SettingsScopeOption,
   SettingsScopeTabs,
 } from "../../app/ui/settings-controls";
 import { createSettingsAction } from "../../shared/settings-action";
 import { getUsage, saveUsage } from "../server-functions/platform";
 
 const SANDBOX_PRESETS = [null, 2, 5, 10] as const;
-const COMPUTE_TIERS: ReadonlyArray<
-  readonly [ComputeTier, TranslationKey, TranslationKey, TranslationKey]
-> = [
+const TIERS: ReadonlyArray<readonly [ComputeTier, TranslationKey, TranslationKey, TranslationKey]> =
   [
-    "small",
-    "settingsCore.usageComputeTierSmall",
-    "settingsCore.usageComputeTierSmallSpec",
-    "settingsCore.usageComputeTierSmallDesc",
-  ],
-  [
-    "medium",
-    "settingsCore.usageComputeTierMedium",
-    "settingsCore.usageComputeTierMediumSpec",
-    "settingsCore.usageComputeTierMediumDesc",
-  ],
-  [
-    "large",
-    "settingsCore.usageComputeTierLarge",
-    "settingsCore.usageComputeTierLargeSpec",
-    "settingsCore.usageComputeTierLargeDesc",
-  ],
-];
+    [
+      "small",
+      "settingsCore.usageComputeTierSmall",
+      "settingsCore.usageComputeTierSmallSpec",
+      "settingsCore.usageComputeTierSmallDesc",
+    ],
+    [
+      "medium",
+      "settingsCore.usageComputeTierMedium",
+      "settingsCore.usageComputeTierMediumSpec",
+      "settingsCore.usageComputeTierMediumDesc",
+    ],
+    [
+      "large",
+      "settingsCore.usageComputeTierLarge",
+      "settingsCore.usageComputeTierLargeSpec",
+      "settingsCore.usageComputeTierLargeDesc",
+    ],
+  ];
 const PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
   coding: "settingsCore.usagePurposeCoding",
   research: "common.research",
@@ -47,50 +45,8 @@ const PURPOSE_KEYS: Readonly<Record<string, TranslationKey>> = {
   setup: "settingsCore.navSetup",
   probe: "settingsCore.usagePurposeProbe",
 };
-
-type UsageDraft = {
-  computeTier: ComputeTier;
-  sandboxes: number | null;
-  egressHosts: string[];
-  timezone: string;
-};
-
 const inputTokens = (r: { input: string; cacheRead: string; cacheWrite: string }) =>
   Number(r.input) + Number(r.cacheRead) + Number(r.cacheWrite);
-
-const pillClass = (active: boolean) =>
-  `inline-flex h-8 px-3 min-h-0 items-center rounded-pill border text-xs font-medium transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
-    active
-      ? "border-line-accent bg-accent text-river-deep"
-      : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"
-  }`;
-
-const tierCardClass = (active: boolean) =>
-  `flex flex-col items-start gap-1 p-3.5 rounded-sm border text-left transition-[background-color,border-color] duration-[var(--duration-fast)] ease-standard cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
-    active
-      ? "border-line-accent bg-accent text-ink"
-      : "border-line-subtle bg-subpane hover:border-line-strong hover:bg-row-hover"
-  }`;
-
-function resolveAuthority(projectID: string | undefined, current: UsageSettingsView | undefined) {
-  const [label, tone, detail]: [TranslationKey, "system" | "project" | "readonly", TranslationKey] =
-    !projectID
-      ? ["settingsCore.authorityKabiroAdmin", "system", "settingsCore.usageAuthorityKabiroDetail"]
-      : !current
-        ? ["common.loading", "readonly", "settingsCore.usageAuthorityLoadingDetail"]
-        : current.canEdit
-          ? [
-              "settingsCore.usageAuthorityProjectLabel",
-              "project",
-              "settingsCore.usageAuthorityProjectDetail",
-            ]
-          : [
-              "settingsCore.usageAuthorityViewOnlyLabel",
-              "readonly",
-              "settingsCore.usageAuthorityViewOnlyDetail",
-            ];
-  return { label: t(label), tone, detail: t(detail) };
-}
 
 export function UsageSettings(props: {
   active?: boolean | undefined;
@@ -102,11 +58,13 @@ export function UsageSettings(props: {
   const [rawScope, setRawScope] = createSignal<"project" | "system">(() =>
     effectiveProjectID() ? "project" : "system",
   );
-  const selectedScope = createMemo<"project" | "system">(() => {
-    const cur = rawScope();
-    if (cur === "system" && effectiveProjectID() && !props.systemManager) return "project";
-    return cur === "project" && !effectiveProjectID() ? "system" : cur;
-  });
+  const selectedScope = createMemo<"project" | "system">(() =>
+    rawScope() === "system" && effectiveProjectID() && !props.systemManager
+      ? "project"
+      : rawScope() === "project" && !effectiveProjectID()
+        ? "system"
+        : rawScope(),
+  );
   const [selectedMonth, setSelectedMonth] = createSignal<string | null>(null);
   const [egressInput, setEgressInput] = createSignal("");
   const [egressError, setEgressError] = createSignal("");
@@ -114,16 +72,16 @@ export function UsageSettings(props: {
   const activeProjectID = () => (selectedScope() === "project" ? effectiveProjectID() : undefined);
   const scope = createMemo(() => activeProjectID() ?? null);
   const saveState = createSettingsAction({ scope });
-
   const usage = createAsyncRead({
     scope: () =>
       props.active !== false
         ? ({ projectID: scope(), month: selectedMonth() } as const)
         : undefined,
-    readSource: (target) => {
-      const id = target.projectID ?? SYSTEM_SCOPE_PROJECT_ID;
-      return { projectId: id, scope: "usage" as const, resourceId: id };
-    },
+    readSource: ({ projectID }) => ({
+      projectId: projectID ?? SYSTEM_SCOPE_PROJECT_ID,
+      scope: "usage" as const,
+      resourceId: projectID ?? SYSTEM_SCOPE_PROJECT_ID,
+    }),
     fetch: (target, signal) =>
       getUsage({
         data: { projectId: target.projectID, month: target.month },
@@ -133,30 +91,42 @@ export function UsageSettings(props: {
   });
 
   const view = usage.data;
-  const baselineFor = (value: UsageSettingsView | undefined): UsageDraft => {
-    if (!value) return { computeTier: "small", sandboxes: null, egressHosts: [], timezone: "UTC" };
-    const policy = activeProjectID() ? value.project : value.kabiro;
+  const baselineFor = (v: UsageSettingsView | undefined) => {
+    if (!v)
+      return {
+        computeTier: "small" as ComputeTier,
+        sandboxes: null as number | null,
+        egressHosts: [] as string[],
+        timezone: "UTC",
+      };
+    const p = activeProjectID() ? v.project : v.kabiro;
     return {
-      computeTier: policy?.computeTier ?? value.kabiro.computeTier,
-      sandboxes: policy?.sandboxes ?? null,
-      egressHosts: [...(policy?.egressHosts ?? [])],
-      timezone: value.timezone,
+      computeTier: p?.computeTier ?? v.kabiro.computeTier,
+      sandboxes: p?.sandboxes ?? null,
+      egressHosts: [...(p?.egressHosts ?? [])],
+      timezone: v.timezone,
     };
   };
-
   const form = createSettingsDraftStore({
     scope,
     source: view,
     toDraft: baselineFor,
-    isDirty: (draft, current) => {
-      if (!current?.canEdit) return false;
-      const base = baselineFor(current);
+    isDirty: (d, cur) => {
+      if (!cur?.canEdit) return false;
+      const b = baselineFor(cur);
       return (
-        draft.computeTier !== base.computeTier ||
-        draft.sandboxes !== base.sandboxes ||
-        draft.egressHosts.length !== base.egressHosts.length ||
-        draft.egressHosts.some((host, i) => host !== base.egressHosts[i]) ||
-        (!activeProjectID() && draft.timezone !== base.timezone)
+        JSON.stringify([
+          d.computeTier,
+          d.sandboxes,
+          d.egressHosts,
+          activeProjectID() ? "" : d.timezone,
+        ]) !==
+        JSON.stringify([
+          b.computeTier,
+          b.sandboxes,
+          b.egressHosts,
+          activeProjectID() ? "" : b.timezone,
+        ])
       );
     },
     onScopeChange: () => {
@@ -166,68 +136,30 @@ export function UsageSettings(props: {
     },
   });
 
-  async function save() {
-    const current = view();
-    if (!current?.canEdit || saveState.busy()) return;
-    const target = scope();
-    const command = {
-      commandID: crypto.randomUUID(),
-      version: current.version,
-      policy: {
-        computeTier: form.draft.computeTier,
-        sandboxes: form.draft.sandboxes,
-        egressHosts: snapshot(form.draft.egressHosts),
-      },
-      ...(!target ? { timezone: form.draft.timezone } : {}),
-    };
-    await saveState.run(
-      async () => {
-        const next = await saveUsage({ data: { projectId: target, input: command } });
-        if (scope() !== target) return;
-        form.sync(next, target);
-        if (selectedMonth() !== null) void usage.reload();
-        else usage.mutate(next);
-      },
-      {
-        notice: t("settingsCore.usageSaved"),
-        fallbackError: t("settingsCore.usageSaveFailed"),
-        isCurrent: () => scope() === target,
-      },
-    );
-  }
-
-  function addEgressHost() {
-    const host = egressInput().trim().toLowerCase();
-    if (!host) return;
-    if (!isAllowedEgressHostname(host))
-      return setEgressError(t("settingsCore.usageEgressHostsInvalid"));
-    setEgressError("");
-    setEgressInput("");
-    if (!form.draft.egressHosts.includes(host))
-      form.patch({ egressHosts: [...form.draft.egressHosts, host] });
-  }
-
-  const scopeOptions = createMemo<SettingsScopeOption<"project" | "system">[]>(() => [
-    ...(effectiveProjectID()
-      ? [
-          {
-            id: "project" as const,
-            label: t("common.projectNamed", {
-              name: props.project?.name ?? t("settingsCore.usageActiveProjectFallback"),
-            }),
-          },
-        ]
-      : []),
-    ...(props.systemManager || !effectiveProjectID()
-      ? [{ id: "system" as const, label: t("common.brandName") }]
-      : []),
-  ]);
-  const monthOptions = createMemo(() =>
-    (view()?.availableMonths ?? []).map((month) => ({ value: month, label: month })),
-  );
-  const authority = () => resolveAuthority(activeProjectID(), view());
   const disabled = () => !view()?.canEdit || saveState.busy();
   const error = () => saveState.error() || usage.error();
+  const authority = () => {
+    const [label, tone, detail]: [
+      TranslationKey,
+      "system" | "project" | "readonly",
+      TranslationKey,
+    ] = !activeProjectID()
+      ? ["settingsCore.authorityKabiroAdmin", "system", "settingsCore.usageAuthorityKabiroDetail"]
+      : !view()
+        ? ["common.loading", "readonly", "settingsCore.usageAuthorityLoadingDetail"]
+        : view()?.canEdit
+          ? [
+              "settingsCore.usageAuthorityProjectLabel",
+              "project",
+              "settingsCore.usageAuthorityProjectDetail",
+            ]
+          : [
+              "settingsCore.usageAuthorityViewOnlyLabel",
+              "readonly",
+              "settingsCore.usageAuthorityViewOnlyDetail",
+            ];
+    return { label: t(label), tone, detail: t(detail) };
+  };
 
   return (
     <section
@@ -238,17 +170,25 @@ export function UsageSettings(props: {
         <Show when={Boolean(effectiveProjectID() && props.systemManager)}>
           <SettingsScopeTabs
             label={t("settingsCore.usageScopeLabel")}
-            options={scopeOptions()}
+            options={[
+              {
+                id: "project" as const,
+                label: t("common.projectNamed", {
+                  name: props.project?.name ?? t("settingsCore.usageActiveProjectFallback"),
+                }),
+              },
+              { id: "system" as const, label: t("common.brandName") },
+            ]}
             value={selectedScope()}
             onChange={setRawScope}
           />
         </Show>
         <div class="settings-scope-bar-controls flex flex-wrap items-center gap-2">
-          <Show when={monthOptions().length > 0}>
+          <Show when={(view()?.availableMonths ?? []).length > 0}>
             <ChoiceSelect
               size="compact"
               aria-label={t("settingsCore.usageMonthSelectAria")}
-              options={monthOptions()}
+              options={(view()?.availableMonths ?? []).map((m) => ({ value: m, label: m }))}
               value={selectedMonth() ?? view()?.selectedMonth ?? ""}
               onChange={(v) => setSelectedMonth(v === view()?.currentMonth ? null : v)}
             />
@@ -331,11 +271,15 @@ export function UsageSettings(props: {
                   aria-label={t("settingsCore.usageComputeTier")}
                   class="grid grid-cols-1 @min-[520px]/workspace:grid-cols-3 gap-2 border-0 p-0 m-0"
                 >
-                  <For each={COMPUTE_TIERS}>
+                  <For each={TIERS}>
                     {([tier, labelKey, specKey, descKey]) => (
                       <button
                         type="button"
-                        class={tierCardClass(form.draft.computeTier === tier)}
+                        class={`flex flex-col items-start gap-1 p-3.5 rounded-sm border text-left transition-[background-color,border-color] duration-[var(--duration-fast)] ease-standard cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+                          form.draft.computeTier === tier
+                            ? "border-line-accent bg-accent text-ink"
+                            : "border-line-subtle bg-subpane hover:border-line-strong hover:bg-row-hover"
+                        }`}
                         aria-pressed={form.draft.computeTier === tier ? "true" : "false"}
                         disabled={disabled()}
                         onClick={() => form.patch({ computeTier: tier })}
@@ -358,7 +302,11 @@ export function UsageSettings(props: {
                       {(preset) => (
                         <button
                           type="button"
-                          class={`${pillClass(form.draft.sandboxes === preset)} tabular-nums`}
+                          class={`inline-flex h-8 px-3 min-h-0 items-center rounded-pill border text-xs font-medium tabular-nums transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 ${
+                            form.draft.sandboxes === preset
+                              ? "border-line-accent bg-accent text-river-deep"
+                              : "border-line-subtle bg-transparent text-ink-muted hover:text-ink hover:border-line-strong"
+                          }`}
                           aria-pressed={form.draft.sandboxes === preset ? "true" : "false"}
                           disabled={disabled()}
                           onClick={() => form.patch({ sandboxes: preset })}
@@ -386,7 +334,16 @@ export function UsageSettings(props: {
                           type="button"
                           class="quiet-button shrink-0 whitespace-nowrap"
                           disabled={disabled()}
-                          onClick={addEgressHost}
+                          onClick={() => {
+                            const host = egressInput().trim().toLowerCase();
+                            if (!host) return;
+                            if (!isAllowedEgressHostname(host))
+                              return setEgressError(t("settingsCore.usageEgressHostsInvalid"));
+                            setEgressError("");
+                            setEgressInput("");
+                            if (!form.draft.egressHosts.includes(host))
+                              form.patch({ egressHosts: [...form.draft.egressHosts, host] });
+                          }}
                         >
                           {t("settingsCore.usageEgressHostsAdd")}
                         </button>
@@ -448,7 +405,36 @@ export function UsageSettings(props: {
                       type="button"
                       class="primary-button"
                       disabled={saveState.busy()}
-                      onClick={() => void save()}
+                      onClick={() => {
+                        const target = scope();
+                        void saveState.run(
+                          async () => {
+                            const next = await saveUsage({
+                              data: {
+                                projectId: target,
+                                input: {
+                                  commandID: crypto.randomUUID(),
+                                  version: current().version,
+                                  policy: {
+                                    computeTier: form.draft.computeTier,
+                                    sandboxes: form.draft.sandboxes,
+                                    egressHosts: snapshot(form.draft.egressHosts),
+                                  },
+                                  ...(!target ? { timezone: form.draft.timezone } : {}),
+                                },
+                              },
+                            });
+                            if (scope() !== target) return;
+                            form.sync(next, target);
+                            selectedMonth() !== null ? void usage.reload() : usage.mutate(next);
+                          },
+                          {
+                            notice: t("settingsCore.usageSaved"),
+                            fallbackError: t("settingsCore.usageSaveFailed"),
+                            isCurrent: () => scope() === target,
+                          },
+                        );
+                      }}
                     >
                       {t("settingsCore.usageSaveChanges")}
                     </button>
@@ -484,7 +470,7 @@ export function UsageSettings(props: {
                     <tbody>
                       <For
                         each={current().summary}
-                        keyed={(row) => `${row.purpose}:${row.provider}:${row.model}`}
+                        keyed={(r) => `${r.purpose}:${r.provider}:${r.model}`}
                       >
                         {(row) => (
                           <tr class="border-b border-line-subtle/60 transition-colors hover:bg-row-hover">

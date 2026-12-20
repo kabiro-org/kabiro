@@ -13,8 +13,8 @@ import { scopedSignal } from "../local-draft";
 import { matchesSearchTerms, SearchablePopoverPicker } from "../tickets/ticket-secondary-menu";
 import type { TicketAttention } from "./contracts";
 
-const FOLLOW_BTN_CLASS =
-  "flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-ink shadow-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:not-aria-disabled:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-river-deep aria-disabled:cursor-wait aria-disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:min-h-11";
+const FOLLOW_BTN =
+  "flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-ink hover:not-disabled:not-aria-disabled:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-river-deep aria-disabled:opacity-55";
 
 export function TicketAttentionControls(props: { ticketID: string; projectID?: string }) {
   const [actionError, setActionError] = scopedSignal(
@@ -28,12 +28,9 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
 
   const attention = createAsyncRead<TicketAttention>({
     scope: () => props.ticketID || undefined,
-    readSource: (ticketID) =>
-      props.projectID
-        ? { projectId: props.projectID, scope: "ticket", resourceId: ticketID }
-        : null,
-    fetch: (ticketID, signal) =>
-      getTicketAttention({ data: ticketID, ...(signal ? { signal } : {}) }),
+    readSource: (id) =>
+      props.projectID ? { projectId: props.projectID, scope: "ticket", resourceId: id } : null,
+    fetch: (id, signal) => getTicketAttention({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: t("knowledge.inboxTicketPeopleLoadFailed"),
     onSuccess: () => setActionError(""),
     onError: () => setActionError(""),
@@ -42,17 +39,14 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
 
   async function change(run: () => Promise<TicketAttention>) {
     if (busy()) return;
-    const ticketID = props.ticketID;
+    const id = props.ticketID;
     setBusy(true);
     setActionError("");
     try {
       const result = await run();
-      if (props.ticketID === ticketID) {
-        attention.mutate(result);
-        setActionError("");
-      }
+      if (props.ticketID === id) attention.mutate(result);
     } catch (cause) {
-      if (props.ticketID === ticketID)
+      if (props.ticketID === id)
         setActionError(
           cause instanceof Error
             ? plainErrorMessage(cause.message)
@@ -92,14 +86,13 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
               }}
             >
               <PopoverTrigger
-                class="ticket-person-trigger inline-flex h-7 min-h-7 max-w-36 items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-muted transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink aria-disabled:cursor-wait aria-disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                class="ticket-person-trigger inline-flex h-7 min-h-7 max-w-36 items-center gap-1.5 rounded-pill border-0 bg-transparent px-2 text-xs font-medium text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink aria-disabled:opacity-55"
                 aria-label={
                   current().responsibleId
                     ? t("knowledge.inboxResponsibleAria", { name: name() })
                     : t("knowledge.inboxPeopleAddAria")
                 }
                 aria-disabled={busy() ? "true" : "false"}
-                aria-busy={busy() ? "true" : "false"}
                 title={t("knowledge.inboxResponsibleTooltip")}
               >
                 <Show when={current().responsibleId} fallback={<Icon name="plus" />}>
@@ -153,20 +146,16 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
                     <div class="ticket-person-follow mt-0.5 border-t border-line-subtle pt-1">
                       <Show when={actionError()}>
                         {(msg) => (
-                          <p
-                            class="m-0 mb-1 px-2 py-1 text-xs leading-[1.35] text-danger"
-                            role="alert"
-                          >
+                          <p class="m-0 mb-1 px-2 py-1 text-xs text-danger" role="alert">
                             {msg()}
                           </p>
                         )}
                       </Show>
                       <button
                         type="button"
-                        class={FOLLOW_BTN_CLASS}
+                        class={FOLLOW_BTN}
                         data-popover-option
                         aria-disabled={busy() ? "true" : "false"}
-                        aria-busy={busy() ? "true" : "false"}
                         aria-pressed={current().following ? "true" : "false"}
                         onClick={() =>
                           !busy() &&

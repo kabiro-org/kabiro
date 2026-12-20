@@ -75,8 +75,8 @@ export async function wireProductAndServices({
   runtime,
   refs,
 }: WiringBase & { platform: PlatformSubsystem; runtime: RuntimeSubsystem }) {
-  const { kabiroOrigin, modelAllowedOrigins } = config;
-  const { apiURL, owner, transportOrigin, publicOrigin } = config.forge;
+  const { kabiroOrigin, modelAllowedOrigins, forge } = config;
+  const { apiURL, owner, transportOrigin, publicOrigin } = forge;
   const { forgeClient, forgeAccess, mcpConnections, modelSettingsController, modelConnections } =
     platform;
   const {
@@ -111,7 +111,6 @@ export async function wireProductAndServices({
     },
     turnMcpBinding,
   );
-
   const changeController = createChangeController(
     database,
     runtimeController,
@@ -133,14 +132,11 @@ export async function wireProductAndServices({
     { client: forgeClient, owner },
     createChangeIntegration(database, runtimeHub, agentController, runtimeController),
   );
-  agentController.onCandidateCommitted(
-    (changeID) => void deliveryController.reconcile(changeID).catch(() => {}),
-  );
-  runtime.workspaceSubmission.onCommitted(
-    (changeID) => void deliveryController.reconcile(changeID).catch(() => {}),
-  );
+  const reconcileDelivery = (id: string) => void deliveryController.reconcile(id).catch(() => {});
+  agentController.onCandidateCommitted(reconcileDelivery);
+  runtime.workspaceSubmission.onCommitted(reconcileDelivery);
   refs.bindAgent({
-    stopCoding: (changeID) => agentController.stop(changeID),
+    stopCoding: (id) => agentController.stop(id),
     onRuntimeActivity: () => agentController.runtimeActivityChanged(),
     onRuntimeReady: async (attemptID) => {
       await Promise.allSettled([
@@ -149,6 +145,7 @@ export async function wireProductAndServices({
       ]);
     },
   });
+
   const ticketTrash = createTicketTrashController(
     database,
     runtimeController,
@@ -228,21 +225,21 @@ export async function wireProductAndServices({
     },
   });
 
-  const findProject = async (projectID: string) => {
-    const [row] = await database.db
-      .select({
-        slug: projectTable.slug,
-        url: projectTable.repositoryUrl,
-        configuration: projectTable.actorTemplatePath,
-        branch: projectTable.defaultBranch,
-        knowledgeState: projectTable.knowledgeState,
-        intentKind: sql<string | null>`${projectTable.setupState}->'repositoryIntent'->>'kind'`,
-      })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectID))
-      .limit(1);
-    return row;
-  };
+  const findProject = async (projectID: string) =>
+    (
+      await database.db
+        .select({
+          slug: projectTable.slug,
+          url: projectTable.repositoryUrl,
+          configuration: projectTable.actorTemplatePath,
+          branch: projectTable.defaultBranch,
+          knowledgeState: projectTable.knowledgeState,
+          intentKind: sql<string | null>`${projectTable.setupState}->'repositoryIntent'->>'kind'`,
+        })
+        .from(projectTable)
+        .where(eq(projectTable.id, projectID))
+        .limit(1)
+    )[0];
   const loadProject = async (projectID: string) => {
     const row = await findProject(projectID);
     if (!row) throw new Error("Project not found");
@@ -272,11 +269,13 @@ export async function wireProductAndServices({
     hook: async (projectID) => {
       await wikiSourceUpdates.ensure(projectID);
       const cur = (await loadProject(projectID)).knowledgeState?.["sourceUpdate"];
-      const state =
-        cur && typeof cur === "object" && !Array.isArray(cur)
-          ? (cur as { state?: string }).state
-          : undefined;
-      if (state !== "ready") throw new Error("Repository hook needs retry");
+      if (
+        !cur ||
+        typeof cur !== "object" ||
+        Array.isArray(cur) ||
+        (cur as { state?: string }).state !== "ready"
+      )
+        throw new Error("Repository hook needs retry");
     },
     wiki: async (projectID, userID, automatic) => {
       const gen = await knowledgeController.generate(projectID, userID, automatic);
@@ -297,8 +296,7 @@ export async function wireProductAndServices({
     forgeOwner: owner,
     resolveForgeSource: kabiroForgeSource,
     reconcileMainProtection: forgeAccess
-      ? (pid, repo, branch, protectWorkflow) =>
-          forgeAccess.protectMain(pid, repo, branch, protectWorkflow)
+      ? (pid, repo, branch, pw) => forgeAccess.protectMain(pid, repo, branch, pw)
       : undefined,
     ready: (pid, uid) => setupReadiness.markConfigurationReady(pid, uid),
   });

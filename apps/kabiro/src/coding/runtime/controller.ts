@@ -37,7 +37,6 @@ import { declaredAppName } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
 type ForgeClient = ReturnType<typeof createForgejoClient>;
-
 const PHASE_STATE: Record<string, "ready" | "failed"> = {
   ready: "ready",
   failed: "failed",
@@ -103,9 +102,9 @@ async function resolveVerificationJobHandle(
 ) {
   const [row] = await database.client<
     { handle: string | null; runID: string | null; commit: string; repository: string }[]
-  >`SELECT v.runner_job_handle AS handle, v.action_run_id::text AS "runID", v.commit_sha AS commit, p.repository_url AS repository
-    FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id JOIN kabiro.project p ON p.id=c.project_id
-    WHERE v.id=${verificationID}`;
+  >`
+    SELECT v.runner_job_handle AS handle, v.action_run_id::text AS "runID", v.commit_sha AS commit, p.repository_url AS repository
+    FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id JOIN kabiro.project p ON p.id=c.project_id WHERE v.id=${verificationID}`;
   if (!row || row.handle || !row.runID) return row?.handle ?? undefined;
   const handle = await forge.verificationJobHandle(
     forgeRepositoryFromURL(row.repository),
@@ -113,10 +112,8 @@ async function resolveVerificationJobHandle(
     row.commit,
   );
   const [saved] = await database.client<{ handle: string | null }[]>`
-    UPDATE kabiro.verification
-    SET runner_job_handle = COALESCE(runner_job_handle, ${handle})
-    WHERE id=${verificationID} AND action_run_id=${row.runID} AND commit_sha=${row.commit}
-      AND state IN ('pending','runner-starting','running')
+    UPDATE kabiro.verification SET runner_job_handle = COALESCE(runner_job_handle, ${handle})
+    WHERE id=${verificationID} AND action_run_id=${row.runID} AND commit_sha=${row.commit} AND state IN ('pending','runner-starting','running')
     RETURNING runner_job_handle AS handle`;
   if (!saved || saved.handle !== handle)
     throw new Error("Verification job authority changed before execution");
@@ -140,32 +137,30 @@ function createStatusObserver(
     if (phase === "source-ready") return recoverAttempt(attemptID);
     const state = PHASE_STATE[phase];
     if (!state || (state === "ready" && !hub.ready(attemptID))) return;
+    const readyMap =
+      state === "ready"
+        ? JSON.stringify(
+            Object.fromEntries(
+              hub
+                .processes(attemptID)
+                .filter((p) => p.state === "running" && hub.appChannels(attemptID).includes(p.name))
+                .map((p) => [p.name, new Date().toISOString()]),
+            ),
+          )
+        : "";
     const [changed] =
       state === "ready"
         ? await sql<{ id: string }[]>`
-            UPDATE kabiro.runtime_attempt
-            SET state='ready', ready_at=COALESCE(ready_at, now()),
-                app_ready_at=${JSON.stringify(
-                  Object.fromEntries(
-                    hub
-                      .processes(attemptID)
-                      .filter(
-                        (p) => p.state === "running" && hub.appChannels(attemptID).includes(p.name),
-                      )
-                      .map((p) => [p.name, new Date().toISOString()]),
-                  ),
-                )}::text::jsonb || app_ready_at,
-                failure=NULL, updated_at=now()
-            WHERE id=${attemptID} AND state IN ('starting','ready') RETURNING id`
+          UPDATE kabiro.runtime_attempt SET state='ready', ready_at=COALESCE(ready_at, now()), app_ready_at=${readyMap}::text::jsonb || app_ready_at, failure=NULL, updated_at=now()
+          WHERE id=${attemptID} AND state IN ('starting','ready') RETURNING id`
         : await sql<{ id: string }[]>`
-            UPDATE kabiro.runtime_attempt SET state='failed', failure=${error ?? `Connector ${phase}`}, updated_at=now()
-            WHERE id=${attemptID} AND state IN ('starting','ready') RETURNING id`;
+          UPDATE kabiro.runtime_attempt SET state='failed', failure=${error ?? `Connector ${phase}`}, updated_at=now()
+          WHERE id=${attemptID} AND state IN ('starting','ready') RETURNING id`;
     if (!changed) return;
     await notifyRuntimeAttemptById(database.db, attemptID);
     if (state !== "ready") return;
     const activated = await sql<{ id: string; projectId: string; ticketId: string }[]>`
-      UPDATE kabiro.change SET state='active', version=version+1
-      WHERE runtime_attempt_id=${attemptID} AND state='starting'
+      UPDATE kabiro.change SET state='active', version=version+1 WHERE runtime_attempt_id=${attemptID} AND state='starting'
       RETURNING id, project_id AS "projectId", ticket_id AS "ticketId"`;
     if (activated.length)
       await notifyInvalidation(
@@ -186,21 +181,24 @@ async function getRuntimeAttempt<Native extends { state: string }>(
   observeNative: (attemptID: string) => Promise<Native>,
   attemptID: string,
 ) {
-  const [attempt] = await database.client<Omit<RuntimeAttemptView, "native">[]>`
-    ${INVENTORY_SELECT(database.client)} WHERE a.id=${attemptID}`;
+  const [attempt] = await database.client<
+    Omit<RuntimeAttemptView, "native">[]
+  >`${INVENTORY_SELECT(database.client)} WHERE a.id=${attemptID}`;
   if (!attempt) return null;
   const observation = await observeNative(attempt.id);
   if (observation.state !== "ACTOR_STATE_CRASHED") return { ...attempt, native: observation };
   const [recorded] = await database.client<
     { state: RuntimeAttemptView["state"]; failure: string | null; updatedAt: string }[]
-  >`SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.runtime_attempt WHERE id=${attempt.id}`;
+  >`
+    SELECT state, failure, updated_at AS "updatedAt" FROM kabiro.runtime_attempt WHERE id=${attempt.id}`;
   if (!recorded) throw new Error("Recorded runtime outcome is unavailable");
   return { ...attempt, ...recorded, native: observation };
 }
 
 async function readProcessOutput(database: Database, hub: RuntimeHub, attemptID: string) {
-  const [attempt] = await database.client<{ state: string }[]>`
-    SELECT state FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+  const [attempt] = await database.client<
+    { state: string }[]
+  >`SELECT state FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (!attempt) throw new CommandError("not-found", "Runtime Attempt not found");
   if (!["starting", "ready"].includes(attempt.state))
     return { processes: [{ name: "app", state: attempt.state, output: "" }] };
@@ -215,8 +213,8 @@ async function readProcessOutput(database: Database, hub: RuntimeHub, attemptID:
 async function requireReadyWorkspaceAttempt(database: Database, attemptID: string) {
   const [attempt] = await database.client<
     { ready: boolean; development: boolean; contract: unknown }[]
-  >`SELECT state='ready' AS ready, workspace_id IS NOT NULL AS development, spec->'systemContract' AS contract
-    FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+  >`
+    SELECT state='ready' AS ready, workspace_id IS NOT NULL AS development, spec->'systemContract' AS contract FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
   if (!attempt?.ready || !attempt.development)
     throw new Error("Development Workspace is not ready");
   return attempt;
@@ -331,7 +329,6 @@ export function createRuntimeController(
     readConfiguration: repository.readWorkspaceConfiguration,
     readContract: repository.readContract,
   });
-
   const recordedAttempt = (id: string) => getRuntimeAttempt(database, (a) => lifecycle.get(a), id);
   const startInProject = async (
     rows: Promise<{ projectID: string }[]>,
@@ -366,8 +363,9 @@ export function createRuntimeController(
       ),
     startPersisted: (changeID: string, userID: string, startOptions?: { sourceOnly?: boolean }) =>
       startInProject(
-        database.client<{ projectID: string }[]>`
-          SELECT project_id AS "projectID" FROM kabiro.change WHERE id=${changeID}`,
+        database.client<
+          { projectID: string }[]
+        >`SELECT project_id AS "projectID" FROM kabiro.change WHERE id=${changeID}`,
         "Change",
         (projectID) =>
           provisioner.startWorkspace({
@@ -393,15 +391,17 @@ export function createRuntimeController(
     },
     startPublication: (publicationID: string, userID: string) =>
       startInProject(
-        database.client<{ projectID: string }[]>`
-          SELECT project_id AS "projectID" FROM kabiro.project_release WHERE id=${publicationID}`,
+        database.client<
+          { projectID: string }[]
+        >`SELECT project_id AS "projectID" FROM kabiro.project_release WHERE id=${publicationID}`,
         "Publication",
         (projectID) => provisioner.startPublication(projectID, publicationID, userID),
       ),
     startStagingReplacement: (promotionID: string, userID: string) =>
       startInProject(
-        database.client<{ projectID: string }[]>`
-          SELECT project_id AS "projectID" FROM kabiro.change WHERE staging_promotion->>'id'=${promotionID} LIMIT 1`,
+        database.client<
+          { projectID: string }[]
+        >`SELECT project_id AS "projectID" FROM kabiro.change WHERE staging_promotion->>'id'=${promotionID} LIMIT 1`,
         "Promotion",
         (projectID) => provisioner.startStaging(projectID, userID, promotionID),
       ),
@@ -421,11 +421,9 @@ export function createRuntimeController(
     pauseUnlocked: (attemptID: string) => lifecycle.suspendUnlocked(attemptID),
     async stop(attemptID: string) {
       const [coding] = await database.client<{ changeID: string }[]>`
-        SELECT c.id AS "changeID" FROM kabiro.runtime_attempt a
-        JOIN kabiro.change c ON c.id=a.change_id AND c.runtime_attempt_id=a.id
-        WHERE a.id=${attemptID}
-          AND ((c.runtime_attempt_id=a.id AND c.session_state NOT IN ('committed','stopped'))
-            OR EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running')))`;
+        SELECT c.id AS "changeID" FROM kabiro.runtime_attempt a JOIN kabiro.change c ON c.id=a.change_id AND c.runtime_attempt_id=a.id
+        WHERE a.id=${attemptID} AND ((c.runtime_attempt_id=a.id AND c.session_state NOT IN ('committed','stopped'))
+          OR EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running')))`;
       const codingStop = coding ? createChangeAgentStop(database, hub) : undefined;
       if (coding && codingStop) {
         if (options.stopCoding) await options.stopCoding(coding.changeID);
@@ -443,20 +441,20 @@ export function createRuntimeController(
       const sql = database.client;
       return [
         ...(await sql<Omit<RuntimeAttemptView, "native">[]>`
-          ${INVENTORY_SELECT(sql)}
-          WHERE ${projectID === undefined ? sql`TRUE` : sql`a.project_id=${projectID}`}
-            AND (w.kind IS DISTINCT FROM 'personal' OR w.owner_user_id=${userID})
-            AND (EXISTS(SELECT 1 FROM auth."user" au WHERE au.id=${userID} AND au.administrator_since IS NOT NULL)
-              OR EXISTS(SELECT 1 FROM kabiro.project_membership pm WHERE pm.project_id=a.project_id AND pm.user_id=${userID}))
-            ${
-              projectID === undefined
-                ? sql``
-                : sql`AND (a.state NOT IN ('stopped','failed') OR p.staging_attempt_id=a.id
-                    OR a.id IN (SELECT DISTINCT ON (COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text))) h.id
-                      FROM kabiro.runtime_attempt h WHERE h.project_id=${projectID}
-                      ORDER BY COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text)), h.generation DESC, h.created_at DESC))`
-            }
-          ORDER BY a.created_at DESC`),
+        ${INVENTORY_SELECT(sql)}
+        WHERE ${projectID === undefined ? sql`TRUE` : sql`a.project_id=${projectID}`}
+          AND (w.kind IS DISTINCT FROM 'personal' OR w.owner_user_id=${userID})
+          AND (EXISTS(SELECT 1 FROM auth."user" au WHERE au.id=${userID} AND au.administrator_since IS NOT NULL)
+            OR EXISTS(SELECT 1 FROM kabiro.project_membership pm WHERE pm.project_id=a.project_id AND pm.user_id=${userID}))
+          ${
+            projectID === undefined
+              ? sql``
+              : sql`AND (a.state NOT IN ('stopped','failed') OR p.staging_attempt_id=a.id
+              OR a.id IN (SELECT DISTINCT ON (COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text))) h.id
+                FROM kabiro.runtime_attempt h WHERE h.project_id=${projectID}
+                ORDER BY COALESCE(h.workspace_id::text, h.isolated_kind::text || ':' || COALESCE(h.change_id::text, h.project_id::text)), h.generation DESC, h.created_at DESC))`
+          }
+        ORDER BY a.created_at DESC`),
       ];
     },
     processOutput: (attemptID: string) => readProcessOutput(database, hub, attemptID),
@@ -523,8 +521,8 @@ export function createRuntimeService(options: {
     async startTicket(userID: string, changeID: string) {
       const [row] = await options.database.client<
         { projectID: string; workspaceID: string | null }[]
-      >`SELECT c.project_id AS "projectID", w.id AS "workspaceID"
-        FROM kabiro.change c LEFT JOIN kabiro.development_workspace w ON w.change_id=c.id WHERE c.id=${changeID}`;
+      >`
+        SELECT c.project_id AS "projectID", w.id AS "workspaceID" FROM kabiro.change c LEFT JOIN kabiro.development_workspace w ON w.change_id=c.id WHERE c.id=${changeID}`;
       if (!row) throw new CommandError("not-found", "Change not found");
       if (!row.workspaceID || (await hasActiveCodingTurnIn(db, changeID))) {
         await projectDevelopmentAuthorityIn(db, userID, row.projectID);
@@ -539,8 +537,9 @@ export function createRuntimeService(options: {
     },
     async stop(userID: string, attemptID: string) {
       await requireRuntimeIn(db, userID, attemptID, "ide");
-      const [ws] = await options.database.client<{ id: string | null }[]>`
-        SELECT workspace_id AS id FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+      const [ws] = await options.database.client<
+        { id: string | null }[]
+      >`SELECT workspace_id AS id FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
       if (ws?.id)
         throw new CommandError(
           "conflict",

@@ -86,8 +86,7 @@ export async function ensureAttemptReady(options: {
   if (options.fastReady()) return true;
   const now = options.now ?? Date.now;
   const interval = options.observeIntervalMS ?? 0;
-  let woke = false;
-  let lastObservedAt = Number.NEGATIVE_INFINITY;
+  let [woke, lastObservedAt] = [false, Number.NEGATIVE_INFINITY];
   return waitForRuntimeCondition({
     attemptID: options.attemptID,
     hub: options.hub,
@@ -95,7 +94,7 @@ export async function ensureAttemptReady(options: {
     signal: options.signal,
     initialDelayMS: options.initialDelayMS ?? 250,
     maxDelayMS: options.maxDelayMS ?? 1_500,
-    nextDelayMS: options.nextDelayMS ?? ((delay) => delay * 2),
+    nextDelayMS: options.nextDelayMS ?? ((d) => d * 2),
     ...(options.minWaitMS !== undefined ? { minWaitMS: options.minWaitMS } : {}),
     sleep: options.sleep,
     now,
@@ -145,18 +144,18 @@ export function createRuntimeDemand(
       hub,
       initialDelayMS: 250,
       maxDelayMS: 1_000,
-      nextDelayMS: (delay) => delay + 250,
+      nextDelayMS: (d) => d + 250,
       observeIntervalMS: !sleepFn && hub.ready && hub.waitForUpdate ? 2_500 : 0,
       sleep: sleepFn,
       now,
       fastReady: () => Boolean(hub.ready?.(attemptID) && hub.use(attemptID)),
       wake: async () => void (await runtime.resumeForApp(attemptID, userID)),
       observe: async (_elapsed, woke) => {
-        const current = await getAttempt(attemptID);
-        if (!current || current.failure) return "stop";
-        if (current.state === "ready") return hub.use(attemptID) ? "done" : "stop";
-        if (!woke && current.state === "paused") return "wake";
-        return current.state === "starting" ? "wait" : "stop";
+        const cur = await getAttempt(attemptID);
+        if (!cur || cur.failure) return "stop";
+        if (cur.state === "ready") return hub.use(attemptID) ? "done" : "stop";
+        if (!woke && cur.state === "paused") return "wake";
+        return cur.state === "starting" ? "wait" : "stop";
       },
     });
 }

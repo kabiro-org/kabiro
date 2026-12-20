@@ -16,14 +16,14 @@ import {
   type TicketWorkspaceProps,
 } from "./ticket-workspace-types";
 
-export function canShowReviewFeedback(o: {
+export const canShowReviewFeedback = (o: {
   change: TicketWorkspaceProps["change"];
   delivery?: TicketWorkspaceProps["delivery"];
   feedbackID?: string | undefined;
   openReviewThreads?: number | undefined;
   hasRevisionThreads?: boolean | undefined;
-}): boolean {
-  return Boolean(
+}): boolean =>
+  Boolean(
     o.change &&
       (o.change.headSha ||
         o.feedbackID ||
@@ -31,7 +31,6 @@ export function canShowReviewFeedback(o: {
         (effectiveOpenReviewThreads(o.openReviewThreads, o.delivery?.openReviewThreads) ?? 0) > 0 ||
         o.delivery?.reviewState),
   );
-}
 
 const PRIMARY_PRIORITY = [
   "restore",
@@ -47,8 +46,8 @@ export function selectPrimaryHeaderActionId(
   context: { ticketState: TicketView["state"]; continueTechnical: boolean },
 ): string | undefined {
   const ids = new Set(actions.map((a) => a.id));
-  const prioritized = PRIMARY_PRIORITY.find((id) => ids.has(id));
-  if (prioritized) return prioritized;
+  const hit = PRIMARY_PRIORITY.find((id) => ids.has(id));
+  if (hit) return hit;
   if (
     (context.continueTechnical ||
       context.ticketState === "inbox" ||
@@ -59,13 +58,26 @@ export function selectPrimaryHeaderActionId(
   return ids.has("epic") ? "epic" : undefined;
 }
 
-const markPrimaryAction = (
+const markPrimary = (
   list: TicketHeaderAction[],
   primaryId: string | undefined,
 ): TicketHeaderAction[] => {
   const marked = list.map((a) => (a.id === primaryId ? { ...a, primary: true } : a));
-  const pItem = marked.find((a) => a.primary);
-  return pItem ? [...marked.filter((a) => a.id !== pItem.id), pItem] : marked;
+  const p = marked.find((a) => a.primary);
+  return p ? [...marked.filter((a) => a.id !== p.id), p] : marked;
+};
+
+type TicketActionOptions = {
+  props: TicketWorkspaceProps;
+  proposal: () => RequirementProposal | undefined;
+  currentDocument: () => TicketDocumentRevisionView | undefined;
+  hasChanges: () => boolean;
+  saving: () => boolean;
+  technical: () => TechnicalDesignRevision | undefined;
+  technicalDirty: () => boolean;
+  openReviewThreads: () => number | undefined;
+  reviewActions: () => ReviewActions | undefined;
+  onConfirmProposal: () => Promise<void>;
 };
 
 function buildRevisionAction(
@@ -93,142 +105,105 @@ function buildRevisionAction(
   };
 }
 
-function buildImplementAction(
-  p: TicketWorkspaceProps,
-  cur: TicketPhaseModel,
-  disabledReason: () => string | undefined,
-  visibleReason: () => string | undefined,
-): TicketHeaderAction | undefined {
-  if (!cur.canImplement) return undefined;
-  const reason = disabledReason();
-  return {
-    id: "implement",
-    label: t("tickets.actionImplement"),
-    disabled: Boolean(reason),
-    title: reason,
-    describedBy: visibleReason() ? "ticket-action-reason" : undefined,
-    run: () => p.latestRevision && p.onImplement(p.latestRevision.id),
-  };
-}
-
-type TicketActionOptions = {
-  props: TicketWorkspaceProps;
-  proposal: () => RequirementProposal | undefined;
-  currentDocument: () => TicketDocumentRevisionView | undefined;
-  hasChanges: () => boolean;
-  saving: () => boolean;
-  technical: () => TechnicalDesignRevision | undefined;
-  technicalDirty: () => boolean;
-  openReviewThreads: () => number | undefined;
-  reviewActions: () => ReviewActions | undefined;
-  onConfirmProposal: () => Promise<void>;
-};
-
 function buildInterviewAction(
   options: TicketActionOptions,
   continueTechnical: (() => void) | undefined,
 ): TicketHeaderAction {
   const p = options.props;
   const fullPlanning = p.canDevelop ? p.onFullPlanning : undefined;
+  const dirty = options.hasChanges() || options.technicalDirty();
   return {
     id: "interview",
     label: continueTechnical
       ? t("tickets.actionContinueTechnicalPlanning")
       : p.clarificationAction.label,
-    title:
-      options.hasChanges() || options.technicalDirty()
-        ? t("tickets.saveBeforeAction")
-        : continueTechnical
-          ? t("tickets.actionTipContinueTechnical")
-          : fullPlanning
-            ? t("tickets.actionTipClarifyAndDesign")
-            : undefined,
-    disabled: options.hasChanges() || options.technicalDirty() || p.planningBusy || p.pending,
+    title: dirty
+      ? t("tickets.saveBeforeAction")
+      : continueTechnical
+        ? t("tickets.actionTipContinueTechnical")
+        : fullPlanning
+          ? t("tickets.actionTipClarifyAndDesign")
+          : undefined,
+    disabled: dirty || p.planningBusy || p.pending,
     run: continueTechnical ?? fullPlanning ?? p.onInterview,
   };
 }
 
-function buildDocumentActions(
+function buildPlanActions(
   options: TicketActionOptions,
   cur: TicketPhaseModel,
   continueTechnical: (() => void) | undefined,
-  disabledReason: () => string | undefined,
-  visibleReason: () => string | undefined,
 ): TicketHeaderAction[] {
   const p = options.props;
   const tk = p.current.ticket;
-  const proposal = options.proposal();
-  const doc: TicketHeaderAction[] = [];
+  const list: TicketHeaderAction[] = [];
   if (cur.canInterview && !p.clarificationAction.status)
-    doc.push(buildInterviewAction(options, continueTechnical));
+    list.push(buildInterviewAction(options, continueTechnical));
   if (tk.convertedToEpicId)
-    doc.push({
+    list.push({
       id: "epic",
       label: t("tickets.actionOpenEpic"),
       run: () => tk.convertedToEpicId && p.onOpenEpic(tk.convertedToEpicId),
     });
   if (cur.trashed)
-    doc.push({ id: "restore", label: t("common.restore"), disabled: p.pending, run: p.onRestore });
+    list.push({ id: "restore", label: t("common.restore"), disabled: p.pending, run: p.onRestore });
+  const proposal = options.proposal();
   if (proposal) {
     const isFull = Boolean(proposal.fullPlanning);
-    const staleVersion = proposal.base.version !== tk.version;
-    doc.push({
+    const stale = proposal.base.version !== tk.version;
+    list.push({
       id: "confirm",
       label: t(isFull ? "tickets.actionConfirmProductSpec" : "tickets.actionConfirmAnswers"),
-      title: staleVersion
+      title: stale
         ? t("tickets.proposalStaleNotice")
         : t(isFull ? "tickets.actionTipConfirmProductSpec" : "tickets.actionTipConfirmAnswers"),
-      disabled: p.pending || options.saving() || staleVersion,
+      disabled: p.pending || options.saving() || stale,
       run: () => void options.onConfirmProposal(),
     });
   }
+  return list;
+}
+
+function buildChangeActions(
+  options: TicketActionOptions,
+  cur: TicketPhaseModel,
+  implReason: () => string | undefined,
+  visibleReason: () => string | undefined,
+): TicketHeaderAction[] {
+  const p = options.props;
+  const list: TicketHeaderAction[] = [];
   if (!cur.trashed && cur.canDeliver)
-    doc.push({
+    list.push({
       id: "deliver",
       label: t("tickets.actionDeliver"),
       disabled: p.pending,
       run: () => p.change && p.onApproveDelivery(p.change.id),
     });
-  const impl = buildImplementAction(p, cur, disabledReason, visibleReason);
-  if (impl) doc.push(impl);
+  if (cur.canImplement) {
+    const reason = implReason();
+    list.push({
+      id: "implement",
+      label: t("tickets.actionImplement"),
+      disabled: Boolean(reason),
+      title: reason,
+      describedBy: visibleReason() ? "ticket-action-reason" : undefined,
+      run: () => p.latestRevision && p.onImplement(p.latestRevision.id),
+    });
+  }
   if (!cur.trashed && p.change?.state === "delivered")
-    doc.push({
+    list.push({
       id: "follow-up",
       label: t("tickets.actionCreateFollowUp"),
       title: options.hasChanges() ? t("tickets.saveBeforeAction") : undefined,
       disabled: p.pending || options.hasChanges(),
       run: p.onFollowUp,
     });
-  return doc;
-}
-
-function isWaitingForDeveloperPublish(
-  p: TicketWorkspaceProps,
-  cur: TicketPhaseModel,
-  openThreads: number | undefined,
-  hasRevisionAction: boolean,
-): boolean {
-  if (cur.trashed || p.canDevelop || cur.implementationBusy || hasRevisionAction) return false;
-  const d = p.delivery;
-  if (
-    p.change?.state !== "active" ||
-    p.change.implementationState !== "committed" ||
-    d?.verificationState !== "succeeded" ||
-    d.approvedAt ||
-    (effectiveOpenReviewThreads(openThreads, d.openReviewThreads) ?? 0) > 0
-  )
-    return false;
-  return (
-    d.reviewState === "passed" ||
-    (d.reviewState === "incomplete" &&
-      !(d.reviewFindings ?? []).some((f) => f.severity === "blocking"))
-  );
+  return list;
 }
 
 export function createTicketWorkspaceActions(options: TicketActionOptions) {
   const p = options.props;
-  const ticket = () => p.current.ticket;
-  const canEditSpecification = () => canEditTicketSpecification(ticket());
+  const canEditSpecification = () => canEditTicketSpecification(p.current.ticket);
   const phase = createMemo(() =>
     resolveTicketPhase(p, {
       hasProposal: Boolean(options.proposal()),
@@ -236,7 +211,7 @@ export function createTicketWorkspaceActions(options: TicketActionOptions) {
     }),
   );
 
-  const implementationDisabledReason = (): string | undefined => {
+  const implReason = (): string | undefined => {
     if (p.pending) return t("tickets.actionReasonFinishing");
     if (p.planningBusy) return t("tickets.actionReasonPlanningBusy");
     if (options.technicalDirty()) return t("tickets.actionReasonTechnicalDirty");
@@ -253,7 +228,7 @@ export function createTicketWorkspaceActions(options: TicketActionOptions) {
 
   const visibleDisabledReason = () => {
     if (!phase().canImplement) return undefined;
-    const reason = implementationDisabledReason();
+    const reason = implReason();
     return reason === t("tickets.actionReasonFinishing") ||
       reason === t("tickets.actionReasonSavingReqs")
       ? undefined
@@ -261,16 +236,19 @@ export function createTicketWorkspaceActions(options: TicketActionOptions) {
   };
 
   const actionGroups = createMemo(() => {
-    const tk = ticket();
     const cur = phase();
     const continueTechnical =
       p.canDevelop && p.current.technicalPlanningPending ? p.onTechnicalPlanning : undefined;
+    const revAction = buildRevisionAction(
+      Boolean(p.pending),
+      cur.trashed ? undefined : options.reviewActions()?.revision,
+    );
     const showFeedback = canShowReviewFeedback({
       change: p.change,
       delivery: p.delivery,
       feedbackID: p.feedbackID,
       openReviewThreads: options.openReviewThreads(),
-      hasRevisionThreads: Boolean(options.reviewActions()?.revision),
+      hasRevisionThreads: Boolean(revAction),
     });
     const utilities: TicketHeaderAction[] = [];
     if (!cur.trashed && p.change) {
@@ -289,38 +267,35 @@ export function createTicketWorkspaceActions(options: TicketActionOptions) {
           run: p.onOpenIDE,
         });
     }
-    const doc = buildDocumentActions(
-      options,
-      cur,
-      continueTechnical,
-      implementationDisabledReason,
-      visibleDisabledReason,
-    );
-    const revAction = buildRevisionAction(
-      Boolean(p.pending),
-      cur.trashed ? undefined : options.reviewActions()?.revision,
-    );
-    const all = [...utilities, ...doc, ...(revAction ? [revAction] : [])];
-    const primaryId = selectPrimaryHeaderActionId(all, {
-      ticketState: tk.state,
+    const steps = [
+      ...buildPlanActions(options, cur, continueTechnical),
+      ...buildChangeActions(options, cur, implReason, visibleDisabledReason),
+      ...(revAction ? [revAction] : []),
+    ];
+    const primaryId = selectPrimaryHeaderActionId([...utilities, ...steps], {
+      ticketState: p.current.ticket.state,
       continueTechnical: Boolean(continueTechnical),
     });
-    const markedAll = markPrimaryAction(all, primaryId);
-    const stepActions = markPrimaryAction([...doc, ...(revAction ? [revAction] : [])], primaryId);
+    const stepActions = markPrimary(steps, primaryId);
     const primaryAction = stepActions.find((a) => a.primary) ?? stepActions[0];
-    const secondaryMenuActions = stepActions.filter((a) => a.id !== primaryAction?.id);
-    const waitingForDeveloperPublish = isWaitingForDeveloperPublish(
-      p,
-      cur,
-      options.openReviewThreads(),
-      Boolean(revAction),
-    );
+    const openThreads =
+      effectiveOpenReviewThreads(options.openReviewThreads(), p.delivery?.openReviewThreads) ?? 0;
     return {
-      headerActions: markedAll,
       chromeUtilityActions: utilities,
       chromePrimaryAction: primaryAction,
-      secondaryMenuActions,
-      waitingForDeveloperPublish,
+      secondaryMenuActions: stepActions.filter((a) => a.id !== primaryAction?.id),
+      waitingForDeveloperPublish: Boolean(
+        !cur.trashed &&
+          !p.canDevelop &&
+          !cur.implementationBusy &&
+          !revAction &&
+          p.change?.state === "active" &&
+          p.change.implementationState === "committed" &&
+          p.delivery?.verificationState === "succeeded" &&
+          !p.delivery.approvedAt &&
+          openThreads === 0 &&
+          cur.reviewReady,
+      ),
     };
   });
 
@@ -330,7 +305,6 @@ export function createTicketWorkspaceActions(options: TicketActionOptions) {
     canDeliver: () => phase().canDeliver,
     canImplement: () => phase().canImplement,
     visibleDisabledReason,
-    headerActions: () => actionGroups().headerActions,
     chromeUtilityActions: () => actionGroups().chromeUtilityActions,
     chromePrimaryAction: () => actionGroups().chromePrimaryAction,
     secondaryMenuActions: () => actionGroups().secondaryMenuActions,

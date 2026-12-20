@@ -84,16 +84,14 @@ export function createAttachmentTools(
             .limit(41)
             .offset(call.arguments.offset),
         );
-        const files = rows.slice(0, 40).map((file) => ({
-          ...file,
-          textCharacters: Number(file.textCharacters),
-        }));
         return {
           content: [
             {
               type: "text",
               text: JSON.stringify({
-                files,
+                files: rows
+                  .slice(0, 40)
+                  .map((f) => ({ ...f, textCharacters: Number(f.textCharacters) })),
                 nextOffset: rows.length > 40 ? call.arguments.offset + 40 : null,
                 context: "",
                 nextContextOffset: null,

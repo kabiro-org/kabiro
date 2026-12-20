@@ -11,16 +11,15 @@ import * as conn from "./kabiro-language-connection";
 import * as rtCtx from "./kabiro-runtime-context";
 import { workspaceResource, workspaceScheme } from "./kabiro-workspace-files";
 
-const CMD_ID = "kabiro.language-tools";
-const STATUS_ID = "kabiro-language-tools";
-const MARKER_OWNER = "kabiro-project-language";
+const [CMD_ID, STATUS_ID, MARKER_OWNER] = [
+  "kabiro.language-tools",
+  "kabiro-language-tools",
+  "kabiro-project-language",
+];
 const ml = monaco.languages;
 const conv = new ProtocolToMonacoConverter();
 const SEL = ["typescript", "typescriptreact", "javascript", "javascriptreact", "python"].map(
-  (language) => ({
-    scheme: workspaceScheme,
-    language,
-  }),
+  (language) => ({ scheme: workspaceScheme, language }),
 );
 const COMP_KINDS: readonly monaco.languages.CompletionItemKind[] = [
   18, 0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 13, 15, 17, 28, 19, 20, 21, 23, 16, 14, 6, 10, 11, 24,
@@ -32,10 +31,8 @@ const CAPS = {
     publishDiagnostics: { versionSupport: true },
     completion: { completionItem: { snippetSupport: true, documentationFormat: FMT } },
     hover: { contentFormat: FMT },
-    signatureHelp: { signatureInformation: { documentationFormat: FMT } },
     definition: { linkSupport: true },
     references: {},
-    documentSymbol: { hierarchicalDocumentSymbolSupport: true },
   },
   workspace: { configuration: true },
 };
@@ -52,43 +49,27 @@ interface Peer {
   readonly socket: WebSocket;
   readonly buffers: Map<M, monaco.IDisposable>;
   ready: boolean;
-  incremental: boolean;
 }
 
-const docOf = (m: M) => ({ textDocument: { uri: m.uri.toString() } });
 const posOf = (m: M, p: P) => ({
-  ...docOf(m),
+  textDocument: { uri: m.uri.toString() },
   position: { line: p.lineNumber - 1, character: p.column - 1 },
 });
 const noop = () => {};
 
-const md = (v?: lsp.MarkupContent | lsp.MarkedString): monaco.IMarkdownString | undefined => {
-  if (!v) return undefined;
-  if (typeof v === "string") return { value: v, isTrusted: false, supportHtml: false };
-  if ("language" in v)
-    return { value: `\`\`\`${v.language}\n${v.value}\n\`\`\``, isTrusted: false };
-  return {
-    value: v.kind === "plaintext" ? v.value.replace(/[\\`*_{}[\]()#+.!<>-]/g, "\\$&") : v.value,
-    isTrusted: false,
-    supportHtml: false,
-  };
-};
-
-const asSymbol = (
-  item: lsp.DocumentSymbol | lsp.SymbolInformation,
-): monaco.languages.DocumentSymbol => {
-  const tree = "selectionRange" in item;
-  const range = conv.asRange(tree ? item.range : item.location.range);
-  return {
-    name: item.name,
-    detail: (tree ? item.detail : item.containerName) ?? "",
-    kind: (item.kind >= 1 && item.kind <= 26 ? item.kind - 1 : 12) as monaco.languages.SymbolKind,
-    tags: item.deprecated ? [ml.SymbolTag.Deprecated] : [],
-    range,
-    selectionRange: tree ? conv.asRange(item.selectionRange) : range,
-    ...(tree ? { children: item.children?.map(asSymbol) } : {}),
-  };
-};
+const md = (v?: lsp.MarkupContent | lsp.MarkedString): monaco.IMarkdownString | undefined =>
+  !v
+    ? undefined
+    : typeof v === "string"
+      ? { value: v, isTrusted: false, supportHtml: false }
+      : "language" in v
+        ? { value: `\`\`\`${v.language}\n${v.value}\n\`\`\``, isTrusted: false }
+        : {
+            value:
+              v.kind === "plaintext" ? v.value.replace(/[\\`*_{}[\]()#+.!<>-]/g, "\\$&") : v.value,
+            isTrusted: false,
+            supportHtml: false,
+          };
 
 const mapLocs = (peer: Peer, res: LocRes) => {
   const prefix = `${workspaceScheme}://${peer.workspaceID}/`;
@@ -172,16 +153,6 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
             mapLocs(peer, r),
           ),
       }),
-      ml.registerDocumentSymbolProvider(SEL, {
-        provideDocumentSymbols: (m, t) =>
-          ask(
-            m,
-            "documentSymbol",
-            docOf(m),
-            t,
-            (r: (lsp.DocumentSymbol | lsp.SymbolInformation)[]) => r.map(asSymbol),
-          ),
-      }),
       ml.registerHoverProvider(SEL, {
         provideHover: pos("hover", (r: lsp.Hover) => ({
           range: conv.asRange(r.range),
@@ -189,30 +160,6 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
             .map(md)
             .filter((v): v is monaco.IMarkdownString => Boolean(v)),
         })),
-      }),
-      ml.registerSignatureHelpProvider(SEL, {
-        signatureHelpTriggerCharacters: ["(", ","],
-        signatureHelpRetriggerCharacters: [","],
-        provideSignatureHelp: pos("signatureHelp", (r: lsp.SignatureHelp) =>
-          r.signatures.length
-            ? {
-                value: {
-                  activeSignature: r.activeSignature ?? 0,
-                  activeParameter: r.activeParameter ?? 0,
-                  signatures: r.signatures.map((s) => ({
-                    label: s.label,
-                    documentation: md(s.documentation),
-                    activeParameter: s.activeParameter,
-                    parameters: (s.parameters ?? []).map((x) => ({
-                      label: x.label,
-                      documentation: md(x.documentation),
-                    })),
-                  })),
-                },
-                dispose: noop,
-              }
-            : undefined,
-        ),
       }),
       ml.registerCompletionItemProvider(SEL, {
         triggerCharacters: [".", '"', "'", "/", "@", "<"],
@@ -319,7 +266,6 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
       connection,
       buffers: new Map(),
       ready: false,
-      incremental: false,
     };
     this.#peers.set(language, peer);
     const fail = (message: string) => {
@@ -345,15 +291,12 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
     socket.onclose = () => window.clearTimeout(deadline);
     socket.onopen = () => {
       void (async () => {
-        const init = await connection.sendRequest<lsp.InitializeResult>("initialize", {
+        await connection.sendRequest<lsp.InitializeResult>("initialize", {
           processId: null,
           rootUri: `${workspaceScheme}://${workspaceID}/`,
           capabilities: CAPS,
         });
         if (!this.#isLive(peer)) return;
-        const sync = init?.capabilities?.textDocumentSync;
-        const syncKind = typeof sync === "number" ? sync : sync?.change;
-        peer.incremental = syncKind === 2;
         await connection.sendNotification("initialized", {});
         window.clearTimeout(deadline);
         peer.ready = true;
@@ -378,34 +321,15 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
       },
     });
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const pendingChanges: lsp.TextDocumentContentChangeEvent[] = [];
-    const changes = model.onDidChangeContent((ev) => {
-      if (peer.incremental) {
-        for (const c of ev.changes) {
-          pendingChanges.push({
-            range: {
-              start: { line: c.range.startLineNumber - 1, character: c.range.startColumn - 1 },
-              end: { line: c.range.endLineNumber - 1, character: c.range.endColumn - 1 },
-            },
-            text: c.text,
-          });
-        }
-      }
+    const changes = model.onDidChangeContent(() => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         timer = undefined;
-        if (!model.isDisposed() && this.#isLive(peer)) {
-          const contentChanges =
-            peer.incremental && pendingChanges.length > 0
-              ? pendingChanges.splice(0, pendingChanges.length)
-              : [{ text: model.getValue() }];
+        if (!model.isDisposed() && this.#isLive(peer))
           send("textDocument/didChange", {
             textDocument: { uri, version: model.getVersionId() },
-            contentChanges,
+            contentChanges: [{ text: model.getValue() }],
           });
-        } else {
-          pendingChanges.length = 0;
-        }
       }, 180);
     });
     const close = model.onWillDispose(() => {
@@ -451,15 +375,15 @@ export class KabiroLanguageTools implements browser.FrontendApplicationContribut
   #renderStatus() {
     const lang = this.#activeLanguage;
     const base = { alignment: browser.StatusBarAlignment.RIGHT, priority: 1 } as const;
-    if (!this.#workspaceID || !lang) {
-      if (!this.editors.currentEditor) return void this.status.removeElement(STATUS_ID);
-      return void this.status.setElement(STATUS_ID, {
-        ...base,
-        name: "Language support",
-        text: "Syntax highlighting",
-        tooltip: "Project language tools are provided for TypeScript, JavaScript and Python.",
-      });
-    }
+    if (!this.#workspaceID || !lang)
+      return !this.editors.currentEditor
+        ? void this.status.removeElement(STATUS_ID)
+        : void this.status.setElement(STATUS_ID, {
+            ...base,
+            name: "Language support",
+            text: "Syntax highlighting",
+            tooltip: "Project language tools are provided for TypeScript, JavaScript and Python.",
+          });
     const [name, peer, rt] = [
       lang === "python" ? "Python" : "TypeScript",
       this.#peers.get(lang),

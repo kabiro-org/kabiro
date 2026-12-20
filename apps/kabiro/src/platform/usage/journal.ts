@@ -241,24 +241,6 @@ export function createModelUsage(
   };
 }
 
-function openCodeCounters(input: unknown): UsageCounters {
-  const v = obj(input);
-  const c = obj(v?.["cache"]);
-  const nums = [v?.["input"], v?.["output"], v?.["reasoning"], c?.["read"], c?.["write"]].map(int);
-  if (nums.some((n) => n === undefined)) return unknownCounters();
-  const [inTok, outTok, reasoning, cacheRead, cacheWrite] = nums as [
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
-  const output = outTok + reasoning;
-  return inTok + output + cacheRead + cacheWrite && Number.isSafeInteger(output)
-    ? { input: inTok, output, reasoning, cacheRead, cacheWrite }
-    : unknownCounters();
-}
-
 export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): UsageEntry | null {
   if (
     event.type === "log.synced" ||
@@ -269,6 +251,24 @@ export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): 
       event.type !== "session.usage.recorded")
   )
     return null;
+  const v = obj(event.data.tokens);
+  const c = obj(v?.["cache"]);
+  const nums = [v?.["input"], v?.["output"], v?.["reasoning"], c?.["read"], c?.["write"]].map(int);
+  const counters: UsageCounters = nums.every((n): n is number => n !== undefined)
+    ? (() => {
+        const [inTok, outTok, reasoning, cacheRead, cacheWrite] = nums as [
+          number,
+          number,
+          number,
+          number,
+          number,
+        ];
+        const output = outTok + reasoning;
+        return inTok + output + cacheRead + cacheWrite && Number.isSafeInteger(output)
+          ? { input: inTok, output, reasoning, cacheRead, cacheWrite }
+          : unknownCounters();
+      })()
+    : unknownCounters();
   return {
     eventID: event.id,
     source:
@@ -280,49 +280,35 @@ export function openCodeUsageEntry(event: SessionLogOutput, sessionID: string): 
       (event.type === "session.step.ended" && event.data.finish === "error")
         ? "failed"
         : "completed",
-    counters: openCodeCounters(event.data.tokens),
+    counters,
     occurredAt: new Date(event.created).toISOString(),
   };
 }
 
-export async function drainOpenCodeUsage(input: {
-  sessionID: string;
-  log(): AsyncIterable<SessionLogOutput>;
-}): Promise<UsageTotals> {
-  const { totals } = await drainOpenCodeUsageCursor({
-    sessionID: input.sessionID,
-    log: input.log,
-    totals: zeroTotals(),
-    seen: new Set<string>(),
-    after: 0,
-  });
-  return totals;
-}
-
-async function drainOpenCodeUsageCursor(input: {
-  sessionID: string;
-  log(): AsyncIterable<SessionLogOutput>;
-  totals: UsageTotals;
-  seen: Set<string>;
-  after: number;
-}): Promise<{ totals: UsageTotals; after: number }> {
-  let totals = input.totals;
-  let after = input.after;
-  for await (const event of input.log()) {
+async function drainCursor(
+  sessionID: string,
+  log: () => AsyncIterable<SessionLogOutput>,
+  state: { after: number; totals: UsageTotals; seen: Set<string> },
+): Promise<UsageTotals> {
+  for await (const event of log()) {
     if (event.type === "log.synced") {
-      if (typeof event.seq === "number" && event.seq > after) after = event.seq;
-      return { totals, after };
+      if (typeof event.seq === "number" && event.seq > state.after) state.after = event.seq;
+      return state.totals;
     }
-    if (typeof event.durable?.seq === "number" && event.durable.seq > after) {
-      after = event.durable.seq;
-    }
-    const item = openCodeUsageEntry(event, input.sessionID);
-    if (!item || input.seen.has(item.eventID)) continue;
-    input.seen.add(item.eventID);
-    totals = addCounters(totals, item.counters, 1);
+    if (typeof event.durable?.seq === "number" && event.durable.seq > state.after)
+      state.after = event.durable.seq;
+    const item = openCodeUsageEntry(event, sessionID);
+    if (!item || state.seen.has(item.eventID)) continue;
+    state.seen.add(item.eventID);
+    state.totals = addCounters(state.totals, item.counters, 1);
   }
   throw new Error("Usage log ended before its replay watermark");
 }
+
+export const drainOpenCodeUsage = (input: {
+  sessionID: string;
+  log(): AsyncIterable<SessionLogOutput>;
+}) => drainCursor(input.sessionID, input.log, { after: 0, totals: zeroTotals(), seen: new Set() });
 
 export async function listOpenCodeSessionTree(
   client: {
@@ -341,21 +327,20 @@ export async function listOpenCodeSessionTree(
   while (frontier.length > 0) {
     const levels: string[][] = Array.from({ length: frontier.length }, () => []);
     await runBounded(frontier, 4, async (parentID, index) => {
-      const children: string[] = [];
       for (let cursor: string | undefined; ; ) {
         const page = await client.session.list(
           { parentID, limit: 100, ...(cursor ? { cursor } : {}) },
           { signal: AbortSignal.timeout(5_000) },
         );
         for (const child of page.data) {
-          if (seen.has(child.id)) continue;
-          seen.add(child.id);
-          children.push(child.id);
+          if (!seen.has(child.id)) {
+            seen.add(child.id);
+            levels[index]?.push(child.id);
+          }
         }
         cursor = page.cursor.next ?? undefined;
         if (!cursor) break;
       }
-      levels[index] = children;
     });
     frontier = levels.flat();
     result.push(...frontier);
@@ -367,10 +352,6 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
   const { db } = database;
   const journal = createUsageJournal(database);
   const cursors = new Map<string, { after: number; totals: UsageTotals; seen: Set<string> }>();
-  const clearCursors = (operationID: string) => {
-    const prefix = `${operationID}:`;
-    for (const key of cursors.keys()) if (key.startsWith(prefix)) cursors.delete(key);
-  };
   const attemptOps = (attemptID: string) =>
     db
       .select({
@@ -402,27 +383,19 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
       const key = `${operationID}:${sessionID}`;
       let state = cursors.get(key);
       if (!state) {
-        if (cursors.size >= 512) {
-          const oldest = cursors.keys().next().value;
-          if (oldest !== undefined) cursors.delete(oldest);
-        }
-        state = { after: 0, totals: zeroTotals(), seen: new Set<string>() };
+        if (cursors.size >= 512) cursors.delete(cursors.keys().next().value as string);
+        state = { after: 0, totals: zeroTotals(), seen: new Set() };
         cursors.set(key, state);
       }
-      const next = await drainOpenCodeUsageCursor({
+      perSession[index] = await drainCursor(
         sessionID,
-        after: state.after,
-        totals: state.totals,
-        seen: state.seen,
-        log: () =>
+        () =>
           client.session.log(
             { sessionID, after: state.after, follow: false },
             { signal: AbortSignal.timeout(5_000) },
           ),
-      });
-      state.after = next.after;
-      state.totals = next.totals;
-      perSession[index] = next.totals;
+        state,
+      );
     });
     const t = zeroTotals();
     for (const part of perSession) for (const k of TOTAL_KEYS) t[k] += part?.[k] ?? 0;
@@ -441,9 +414,9 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
   return {
     drain: (turnID: string, client: OpenCodeClient, root: string, sessionIDs?: readonly string[]) =>
       drainSessions(`turn:${turnID}`, client, root, sessionIDs),
-    settle: async (turnID: string) => {
+    async settle(turnID: string) {
       await journal.settle(`turn:${turnID}`);
-      clearCursors(`turn:${turnID}`);
+      for (const k of cursors.keys()) if (k.startsWith(`turn:${turnID}:`)) cursors.delete(k);
     },
     async prepare(turnID: string) {
       const [turn] = await db
@@ -456,8 +429,7 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
         .from(agentTurn)
         .leftJoin(
           modelConnection,
-          expression`${modelConnection.id}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid
-            AND ${modelConnection.version}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
+          expression`${modelConnection.id}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid AND ${modelConnection.version}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
         )
         .where(eq(agentTurn.id, turnID));
       if (!turn) throw new Error("Usage needs an admitted Build turn");

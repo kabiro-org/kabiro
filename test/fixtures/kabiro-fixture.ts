@@ -17,15 +17,6 @@ export async function signIn(page: Page) {
   ).toBeVisible();
 }
 
-const CHANGE_CHILD_TABLES = ["review_feedback", "review_media"] as const;
-const PROJECT_CHILD_TABLES = [
-  "monitoring_incident",
-  "monitoring_hook",
-  "ticket_conversation",
-  "ticket",
-  "knowledge_page",
-] as const;
-
 export async function deleteKabiroProject(
   projectID: string,
   ownedDatabase?: ReturnType<typeof createDatabase>,
@@ -35,20 +26,11 @@ export async function deleteKabiroProject(
     await database.client.begin(async (tx) => {
       const [scope] = await tx<{ name: string }[]>`SELECT current_database() AS name`;
       if (!scope || !/^owned_[a-f0-9]{32}$/.test(scope.name))
-        throw Error(
-          "UI fixture deletion requires its explicitly owned disposable database; retained data was not changed",
-        );
-      const [external] = await tx`
-        SELECT id FROM kabiro.runtime_attempt
-        WHERE project_id = ${projectID}
-          AND (actor_uid IS NOT NULL OR spec IS NOT NULL)
-          AND COALESCE(spec->>'connectorURL', '') <> 'wss://owned-kabiro.test/internal/runtime-connect'
-        LIMIT 1`;
-      if (external)
-        throw Error(
-          "UI fixture has native execution or retained Source; no product history or Source was deleted",
-        );
-      for (const table of CHANGE_CHILD_TABLES)
+        throw Error("UI fixture deletion requires its explicitly owned disposable database");
+      const [external] =
+        await tx`SELECT id FROM kabiro.runtime_attempt WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR spec IS NOT NULL) AND COALESCE(spec->>'connectorURL', '') <> 'wss://owned-kabiro.test/internal/runtime-connect' LIMIT 1`;
+      if (external) throw Error("UI fixture has native execution or retained Source");
+      for (const table of ["review_feedback", "review_media"] as const)
         await tx`DELETE FROM kabiro.${tx(table)} WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
       await tx`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = NULL WHERE project_id = ${projectID}`;
       await tx`UPDATE kabiro.change SET runtime_attempt_id = NULL, session_active_turn_id = NULL WHERE project_id = ${projectID}`;
@@ -61,7 +43,13 @@ export async function deleteKabiroProject(
       await tx`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
       await tx`DELETE FROM kabiro.change WHERE project_id = ${projectID}`;
       await tx`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
-      for (const table of PROJECT_CHILD_TABLES)
+      for (const table of [
+        "monitoring_incident",
+        "monitoring_hook",
+        "ticket_conversation",
+        "ticket",
+        "knowledge_page",
+      ] as const)
         await tx`DELETE FROM kabiro.${tx(table)} WHERE project_id = ${projectID}`;
       await tx`DELETE FROM kabiro.project WHERE id = ${projectID}`;
     });

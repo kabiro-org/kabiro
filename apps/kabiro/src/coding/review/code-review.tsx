@@ -225,13 +225,7 @@ export function CodeReviewPanel(props: {
   const [activeFile, setActiveFile] = createSignal<string | undefined>(undefined);
 
   const diffQuery = createAsyncRead<ChangeCodeDiff, { id: string; sha: string }>({
-    scope: () =>
-      props.changeID
-        ? {
-            id: props.changeID,
-            sha: props.headSha ?? "",
-          }
-        : undefined,
+    scope: () => (props.changeID ? { id: props.changeID, sha: props.headSha ?? "" } : undefined),
     fetch: (s, signal) => getChangeDiff({ data: s.id, ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.codeDiffLoadFailed"),
   });
@@ -294,15 +288,13 @@ export function CodeReviewPanel(props: {
   });
 
   const visibleFiles = createMemo(() => {
-    const cur = filter();
-    const q = searchQuery().trim().toLowerCase();
-    const byPath = findingsByPath();
-    return (data()?.files ?? []).filter((f) => {
-      if (cur === "findings" && !(byPath.get(f.filename)?.length ?? 0)) return false;
-      if (cur !== "all" && cur !== "findings" && classifyReviewPath(f.filename) !== cur)
-        return false;
-      return !q || f.filename.toLowerCase().includes(q);
-    });
+    const [cur, q, byPath] = [filter(), searchQuery().trim().toLowerCase(), findingsByPath()];
+    return (data()?.files ?? []).filter(
+      (f) =>
+        !(cur === "findings" && !(byPath.get(f.filename)?.length ?? 0)) &&
+        !(cur !== "all" && cur !== "findings" && classifyReviewPath(f.filename) !== cur) &&
+        (!q || f.filename.toLowerCase().includes(q)),
+    );
   });
 
   const commentsByPath = createMemo(() => {
@@ -346,7 +338,6 @@ export function CodeReviewPanel(props: {
         ?.scrollIntoView({ behavior: "smooth", block: "start" }),
     );
   };
-
   const handleComment = async (filename: string, text: string, line?: number) => {
     const ok = await review.createFeedback({
       kind: "thread",
@@ -426,7 +417,6 @@ export function CodeReviewPanel(props: {
           </Show>
         }
       />
-
       <Show
         when={data()}
         fallback={

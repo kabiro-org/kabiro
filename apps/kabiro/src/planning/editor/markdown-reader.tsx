@@ -20,12 +20,44 @@ export function MarkdownReader(props: {
   const rendered = createMemo(
     () => props.html ?? markdownHTML(props.value, true, [], props.wikiPages),
   );
-  let activeCopyButton: HTMLButtonElement | undefined;
+  let activeBtn: HTMLButtonElement | undefined;
   const clipboard = createClipboardFeedback(
     scope,
-    (next) => activeCopyButton && setCopyButtonState(activeCopyButton, next),
+    (next) => activeBtn && setCopyButtonState(activeBtn, next),
   );
-  onCleanup(() => activeCopyButton && setCopyButtonState(activeCopyButton, "idle"));
+  onCleanup(() => activeBtn && setCopyButtonState(activeBtn, "idle"));
+
+  async function onClick(event: MouseEvent & { currentTarget: HTMLElement }) {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const cite = target.closest<HTMLButtonElement>("button[data-citation]");
+    if (cite && event.currentTarget.contains(cite)) {
+      const ref = Number(cite.dataset["citation"]);
+      if (Number.isFinite(ref)) props.onCitation?.(ref);
+      return;
+    }
+    const link = target.closest<HTMLAnchorElement>("a");
+    if (
+      link &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !event.altKey &&
+      props.onNavigate?.(link.getAttribute("href") ?? "")
+    )
+      return event.preventDefault();
+    const btn = target.closest<HTMLButtonElement>('button[aria-label="Copy code"]');
+    if (btn) {
+      if (clipboard.state() === "pending") return;
+      if (activeBtn && activeBtn !== btn) setCopyButtonState(activeBtn, "idle");
+      activeBtn = btn;
+      return void (await clipboard.copy(
+        btn.closest("pre")?.querySelector("code")?.textContent ?? "",
+      ));
+    }
+    if (!target.closest("a,input,button")) props.onEdit?.();
+  }
+
   return (
     <>
       <article
@@ -34,39 +66,10 @@ export function MarkdownReader(props: {
         aria-label={props.label}
         lang={language()}
         innerHTML={rendered()}
-        onClick={async (event) => {
-          const target = event.target;
-          if (!(target instanceof HTMLElement)) return;
-          const citation = target.closest<HTMLButtonElement>("button[data-citation]");
-          if (citation && event.currentTarget.contains(citation)) {
-            const ref = Number(citation.dataset["citation"]);
-            if (Number.isFinite(ref)) props.onCitation?.(ref);
-            return;
-          }
-          const link = target.closest<HTMLAnchorElement>("a");
-          if (
-            link &&
-            !event.ctrlKey &&
-            !event.metaKey &&
-            !event.shiftKey &&
-            !event.altKey &&
-            props.onNavigate?.(link.getAttribute("href") ?? "")
-          )
-            return event.preventDefault();
-          const button = target.closest<HTMLButtonElement>('button[aria-label="Copy code"]');
-          if (button) {
-            if (clipboard.state() === "pending") return;
-            if (activeCopyButton && activeCopyButton !== button)
-              setCopyButtonState(activeCopyButton, "idle");
-            activeCopyButton = button;
-            await clipboard.copy(button.closest("pre")?.querySelector("code")?.textContent ?? "");
-            return;
-          }
-          if (!target.closest("a,input,button")) props.onEdit?.();
-        }}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" && event.target === event.currentTarget && props.onEdit) {
-            event.preventDefault();
+        onClick={(e) => void onClick(e)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && e.target === e.currentTarget && props.onEdit) {
+            e.preventDefault();
             props.onEdit();
           }
         }}

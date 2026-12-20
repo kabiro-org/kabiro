@@ -1,25 +1,23 @@
 import type { JSX } from "@solidjs/web";
 import { formatShortcut } from "@ui-sdk/solid/shortcuts";
 import { createSignal, For, Show } from "solid-js";
-import type { DesktopBackgroundKey } from "#domain/interface";
 import { ticketReference } from "../../planning/projects/contracts";
 import { plainErrorMessage } from "../../shared/command-error";
 import { formatPlural, t } from "../i18n/client";
 import { Button } from "../ui/button";
-import { createClipboardFeedback, joinClass, signOutSession } from "../ui/client";
+import { signOutSession } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
-import { Icon, IconBox, type IconName } from "../ui/icon";
-import { Input } from "../ui/input";
+import { Icon, IconBox } from "../ui/icon";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { setThemePreference, type ThemePreference, themePreference } from "../ui/theme";
-import { desktopBackgrounds } from "./artworks";
 import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
   type SplitPaneSlot,
   useDesktopShell,
 } from "./desktop-space-state";
+import { desktopBackgrounds } from "./kabiro-window-state";
 import type { KabiroDesktopProps } from "./kabiro-workspace-state";
 
 export type DockDragPayload =
@@ -27,25 +25,22 @@ export type DockDragPayload =
   | { kind: "ticket"; ticketID: string }
   | { kind: "draft"; tabID: string }
   | { kind: "pane"; slot: SplitPaneSlot };
-
-export interface OpenTicketPill {
+export type OpenTicketPill = {
   id: string;
   kind?: "ticket" | "draft";
   ticketID: string;
   ref: string;
   title: string;
   active: boolean;
-}
+};
 
 export const DOCK_DRAG_MIME = "application/x-kabiro-dock-item";
-
 export function writeDockDragPayload(event: DragEvent, payload: DockDragPayload) {
   if (!event.dataTransfer) return;
   event.dataTransfer.effectAllowed = "move";
   event.dataTransfer.setData(DOCK_DRAG_MIME, JSON.stringify(payload));
   event.dataTransfer.setData("text/plain", payload.kind);
 }
-
 export function readDockDragPayload(event: DragEvent): DockDragPayload | undefined {
   const raw = event.dataTransfer?.getData(DOCK_DRAG_MIME);
   if (!raw) return undefined;
@@ -58,16 +53,17 @@ export function readDockDragPayload(event: DragEvent): DockDragPayload | undefin
 
 const ACCOUNT_ITEM_CLASS =
   "dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
+const DOCK_GLASS_BTN =
+  "glass-lift relative border border-glass-border bg-chrome [background-image:var(--glass-sheen)] shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover";
 
-function userInitials(name: string): string {
+const userInitials = (name: string) => {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   return !parts.length
     ? "?"
     : parts.length === 1
       ? (parts[0] ?? "?").slice(0, 2).toUpperCase()
       : `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
-}
-
+};
 const userAvatarUrl = (user: KabiroDesktopProps["session"]["user"]) => {
   const c = user as { image?: unknown; avatarUrl?: unknown };
   const raw =
@@ -93,37 +89,8 @@ const DockControlledPopover = (props: {
   );
 };
 
-const DockAccountLink = (props: {
-  icon: IconName;
-  label: string;
-  kbd?: string;
-  badge?: number;
-  onClick: () => void;
-}) => (
-  <button type="button" class={ACCOUNT_ITEM_CLASS} onClick={() => props.onClick()}>
-    <Icon name={props.icon} />
-    <span class="dock-account-label flex-1">{props.label}</span>
-    <Show
-      when={(props.badge ?? 0) > 0}
-      fallback={
-        <Show when={props.kbd}>
-          {(kbd) => (
-            <kbd class="dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
-              {kbd()}
-            </kbd>
-          )}
-        </Show>
-      }
-    >
-      <span class="dock-attention-badge inline-grid h-[18px] min-w-[18px] place-items-center rounded-pill bg-river-deep px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse">
-        {props.badge}
-      </span>
-    </Show>
-  </button>
-);
-
 function DockProjectMenu() {
-  let projectSearchInput: HTMLInputElement | undefined;
+  const shell = useDesktopShell();
   const {
     bootstrap,
     store,
@@ -132,19 +99,19 @@ function DockProjectMenu() {
     planning,
     projectSetup,
     windowState,
-    derived,
     setError,
-    controllers: { workspaceActions },
-  } = useDesktopShell();
-  const otherWaiting = () => derived.otherProjectsNeedsYouItems().length;
+    workspaceActions,
+  } = shell;
+  const otherWaiting = () => shell.otherProjectsNeedsYouItems().length;
   const waitingFor = (id: string) =>
-    derived.allNeedsYouItems().filter((i) => i.projectId === id).length;
+    shell.allNeedsYouItems().filter((i) => i.projectId === id).length;
+  const projects = () => planning.projects.data() ?? [];
 
   return (
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
       <DockControlledPopover menu="project-menu">
         <PopoverTrigger
-          class="dock-project-trigger glass-lift group inline-flex h-9 min-h-0 max-w-[min(210px,100%)] items-center gap-1.5 rounded-pill border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-sm font-semibold text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] max-[1024px]:max-w-[164px] max-[820px]:max-w-[136px] max-[640px]:h-8 max-[640px]:max-w-[min(104px,28vw)] max-[640px]:gap-1 max-[640px]:px-2 max-[640px]:text-xs [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-muted [&_svg]:transition-transform [&_svg]:duration-150 [&_svg]:ease-spring aria-expanded:[&_svg]:rotate-180"
+          class={`dock-project-trigger ${DOCK_GLASS_BTN} group inline-flex h-9 min-h-0 max-w-[min(210px,100%)] items-center gap-1.5 rounded-pill px-2.5 text-sm font-semibold text-ink data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] max-[1024px]:max-w-[164px] max-[820px]:max-w-[136px] max-[640px]:h-8 max-[640px]:max-w-[min(104px,28vw)] max-[640px]:gap-1 max-[640px]:px-2 max-[640px]:text-xs [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-muted [&_svg]:transition-transform [&_svg]:duration-150 [&_svg]:ease-spring aria-expanded:[&_svg]:rotate-180`}
           aria-label={t("desktop.openProjectMenu", {
             project: board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject"),
           })}
@@ -167,112 +134,70 @@ function DockProjectMenu() {
           align="end"
           sideOffset={8}
           aria-label={t("common.projects")}
-          initialFocus={() => projectSearchInput ?? null}
+          onKeyDown={(e) =>
+            navigatePopoverList(
+              e.currentTarget as HTMLElement,
+              "button[data-popover-option]:not(:disabled)",
+              e,
+            )
+          }
         >
-          <section
-            class="grid gap-2"
-            aria-label={t("common.projects")}
-            onKeyDown={(e) =>
-              navigatePopoverList(
-                e.currentTarget,
-                "button[data-popover-option]:not(:disabled)",
-                e,
-                {
-                  allowFromInput: true,
-                  searchInput: projectSearchInput,
-                },
-              )
-            }
-          >
-            <div class="menu-heading flex items-center justify-between gap-4 border-b border-line-subtle px-1 pt-0.5 pb-2.5">
-              <strong class="font-medium">{t("common.projects")}</strong>
-              <Show when={Boolean(bootstrap.session.systemManager && projectSetup)}>
-                <Button
-                  class="quiet-button"
+          <div class="menu-heading flex items-center justify-between gap-4 border-b border-line-subtle px-1 pt-0.5 pb-2.5">
+            <strong class="font-medium">{t("common.projects")}</strong>
+            <Show when={Boolean(bootstrap.session.systemManager && projectSetup)}>
+              <Button
+                class="quiet-button"
+                onClick={() => {
+                  windowState.closeMenus();
+                  setError("");
+                  projectSetup?.open();
+                }}
+              >
+                {t("common.createProject")}
+              </Button>
+            </Show>
+          </div>
+          <div class="project-list grid gap-1">
+            <Show when={!projects().length}>
+              <p class="project-list-empty m-0 p-2 text-sm text-ink-muted" role="status">
+                {t("desktop.noProjectsYet")}
+              </p>
+            </Show>
+            <For each={projects()} keyed={(p) => p.id}>
+              {(project) => (
+                <button
+                  type="button"
+                  class={
+                    store.selectedProjectID === project().id
+                      ? "project-row selected project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] px-2 py-1.5 text-left text-river-deep hover:bg-accent-strong"
+                      : "project-row project-choice flex w-full items-center justify-between gap-2 rounded-menu-item bg-transparent px-2 py-1.5 text-left hover:bg-accent"
+                  }
+                  data-popover-option
+                  aria-current={store.selectedProjectID === project().id ? "true" : undefined}
                   onClick={() => {
                     windowState.closeMenus();
-                    setError("");
-                    projectSetup?.open();
-                  }}
-                >
-                  {t("common.createProject")}
-                </Button>
-              </Show>
-            </div>
-            <Show when={(planning.projects.data()?.length ?? 0) > 6}>
-              <div class="project-search pb-1">
-                <Input
-                  ref={(el) => {
-                    projectSearchInput = el;
-                  }}
-                  type="search"
-                  class="h-[2.3rem] rounded-sm px-3 text-sm"
-                  data-popover-search
-                  aria-label={t("desktop.searchProjects")}
-                  placeholder={t("desktop.findProjectPlaceholder")}
-                  value={store.projectSearchQuery}
-                  onValueChange={(next) =>
                     setStore((s) => {
-                      s.projectSearchQuery = next;
-                    })
-                  }
-                />
-              </div>
-            </Show>
-            <div class="project-list grid gap-1">
-              <Show when={!board.filteredProjects().length}>
-                <p
-                  class="project-list-empty m-0 p-2 text-sm text-ink-muted [overflow-wrap:anywhere]"
-                  role="status"
+                      s.crossProjectReturn = undefined;
+                    });
+                    workspaceActions.selectProject(project().id);
+                  }}
                 >
-                  {store.projectSearchQuery.trim()
-                    ? t("desktop.noProjectMatches", { query: store.projectSearchQuery.trim() })
-                    : t("desktop.noProjectsYet")}
-                </p>
-              </Show>
-              <For each={board.filteredProjects()} keyed={(p) => p.id}>
-                {(project) => (
-                  <article
-                    class={
-                      store.selectedProjectID === project().id
-                        ? "project-row selected rounded-menu-item bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] px-2 py-1.5 text-river-deep transition-colors duration-150 ease-standard hover:bg-accent-strong"
-                        : "project-row rounded-menu-item px-2 py-1.5 transition-colors duration-150 ease-standard hover:bg-accent"
-                    }
-                  >
-                    <button
-                      type="button"
-                      class="project-choice flex w-full items-center justify-between gap-2 bg-transparent text-left hover:bg-transparent"
-                      data-popover-option
-                      aria-current={store.selectedProjectID === project().id ? "true" : undefined}
-                      onClick={() => {
-                        windowState.closeMenus();
-                        setStore((s) => {
-                          s.crossProjectReturn = undefined;
-                        });
-                        workspaceActions.selectProject(project().id);
-                      }}
-                    >
-                      <span class="grid min-w-0 gap-0.5">
-                        <strong class="text-sm font-medium text-ink">{project().name}</strong>
-                        <small class="truncate text-xs font-normal text-ink-faint normal-case">
-                          {project().slug}
-                        </small>
-                      </span>
-                      <span class="inline-flex flex-none items-center gap-1.5">
-                        <NotificationBadge count={waitingFor(project().id)} class="bg-warning/90" />
-                        <Show when={store.selectedProjectID === project().id}>
-                          <IconBox
-                            name="check"
-                            class="size-3.5 text-river-deep [&_svg]:size-[13px]"
-                          />
-                        </Show>
-                      </span>
-                    </button>
-                  </article>
-                )}
-              </For>
-            </div>
-          </section>
+                  <span class="grid min-w-0 gap-0.5">
+                    <strong class="text-sm font-medium text-ink">{project().name}</strong>
+                    <small class="truncate text-xs font-normal text-ink-faint normal-case">
+                      {project().slug}
+                    </small>
+                  </span>
+                  <span class="inline-flex flex-none items-center gap-1.5">
+                    <NotificationBadge count={waitingFor(project().id)} class="bg-warning/90" />
+                    <Show when={store.selectedProjectID === project().id}>
+                      <IconBox name="check" class="size-3.5 text-river-deep [&_svg]:size-[13px]" />
+                    </Show>
+                  </span>
+                </button>
+              )}
+            </For>
+          </div>
         </PopoverContent>
       </DockControlledPopover>
     </div>
@@ -280,13 +205,11 @@ function DockProjectMenu() {
 }
 
 function DockWallpaperSection() {
-  const { permissions, store, board, windowState } = useDesktopShell();
-  const [hovered, setHovered] = createSignal<DesktopBackgroundKey>();
-  const activeBg = () => {
-    const key = hovered() ?? windowState.desktopBackgroundKey() ?? desktopBackgrounds[0]?.key;
-    return desktopBackgrounds.find((item) => item.key === key) ?? desktopBackgrounds[0];
-  };
-  const saving = () => Boolean(windowState.backgroundSaves()[store.selectedProjectID ?? ""]);
+  const { permissions, board, windowState } = useDesktopShell();
+  const activeBg = () =>
+    desktopBackgrounds.find((item) => item.key === windowState.desktopBackgroundKey()) ??
+    desktopBackgrounds[0];
+  const saving = () => windowState.savingBackground();
 
   return (
     <Show when={board.selectedProject()}>
@@ -294,24 +217,17 @@ function DockWallpaperSection() {
         class="dock-wallpaper-section m-0 grid min-w-0 gap-1.5 border-0 border-t border-line-subtle px-0 py-2.5"
         aria-label={t("desktop.projectBackground")}
         aria-busy={saving() ? "true" : "false"}
-        onPointerLeave={() => setHovered(undefined)}
       >
         <div class="dock-wallpaper-header flex items-center justify-between gap-2">
           <legend class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
             {t("desktop.wallpaper")}
           </legend>
-          <Show
-            when={saving()}
-            fallback={
-              <Show when={!permissions.canManageProject()}>
-                <small class="dock-wallpaper-lock text-[11px] text-ink-muted">
-                  {t("desktop.managersOnly")}
-                </small>
-              </Show>
-            }
-          >
-            <small class="dock-wallpaper-lock text-[11px] text-ink-muted" role="status">
-              {t("common.saving")}
+          <Show when={saving() || !permissions.canManageProject()}>
+            <small
+              class="dock-wallpaper-lock text-[11px] text-ink-muted"
+              role={saving() ? "status" : undefined}
+            >
+              {t(saving() ? "common.saving" : "desktop.managersOnly")}
             </small>
           </Show>
         </div>
@@ -322,7 +238,7 @@ function DockWallpaperSection() {
               return (
                 <button
                   type="button"
-                  class="dock-wallpaper-swatch relative block aspect-[16/10] min-h-0 w-full cursor-pointer overflow-hidden rounded-xs border-[1.5px] border-line-subtle bg-code p-0 shadow-none transition-[transform,border-color,box-shadow] duration-150 ease-standard hover:not-disabled:-translate-y-px hover:not-disabled:border-line-strong hover:not-disabled:shadow-control data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-river-deep)_24%,transparent)]"
+                  class="dock-wallpaper-swatch relative block aspect-[16/10] min-h-0 w-full cursor-pointer overflow-hidden rounded-xs border-[1.5px] border-line-subtle bg-code p-0 shadow-none transition-[transform,border-color,box-shadow] duration-150 ease-standard hover:not-disabled:-translate-y-px hover:not-disabled:border-line-strong data-[selected=true]:border-river-deep data-[selected=true]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-river-deep)_24%,transparent)]"
                   aria-label={t("desktop.wallpaperByArtist", {
                     title: bg.title,
                     artist: bg.artist,
@@ -335,10 +251,6 @@ function DockWallpaperSection() {
                     date: bg.date,
                   })}
                   disabled={!permissions.canManageProject()}
-                  aria-disabled={saving() ? "true" : undefined}
-                  onPointerEnter={() => setHovered(bg.key)}
-                  onFocus={() => setHovered(bg.key)}
-                  onBlur={() => setHovered(undefined)}
                   onClick={() => void windowState.chooseDesktopBackground(bg.key)}
                 >
                   <img
@@ -349,7 +261,7 @@ function DockWallpaperSection() {
                   />
                   <Show when={selected()}>
                     <span
-                      class="dock-wallpaper-check absolute right-1 bottom-1 grid size-4 place-items-center rounded-full bg-river-deep text-[10px] font-semibold leading-none text-ink-inverse shadow-[0_1px_3px_rgb(0_0_0/0.25)]"
+                      class="dock-wallpaper-check absolute right-1 bottom-1 grid size-4 place-items-center rounded-full bg-river-deep text-[10px] font-semibold leading-none text-ink-inverse"
                       aria-hidden="true"
                     >
                       ✓
@@ -373,49 +285,26 @@ function DockWallpaperSection() {
 }
 
 function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) {
-  const {
-    bootstrap,
-    permissions,
-    userProfile,
-    windowState,
-    derived,
-    setError,
-    controllers: { workspaceActions },
-  } = useDesktopShell();
+  const shell = useDesktopShell();
+  const { bootstrap, userProfile, windowState, setError, workspaceActions } = shell;
   const [signingOut, setSigningOut] = createSignal(false);
-  const mcpCopy = createClipboardFeedback(() => "dock-mcp-url");
   const currentUser = () => userProfile() ?? bootstrap.session.user;
-  const mcpURL = () =>
-    typeof window !== "undefined" ? `${window.location.origin}/api/mcp` : "/api/mcp";
   const rawAvatarSrc = () => userAvatarUrl(currentUser());
   const [avatarFailed, setAvatarFailed] = createSignal(() => {
     rawAvatarSrc();
     return false;
   });
 
-  async function signOut() {
-    if (signingOut()) return;
-    setSigningOut(true);
-    try {
-      await signOutSession();
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? plainErrorMessage(cause.message) : t("desktop.signOutFailed"),
-      );
-      setSigningOut(false);
-    }
-  }
-
   return (
     <div class="dock-profile-control relative inline-flex items-center">
       <DockControlledPopover menu="profile-menu">
         <PopoverTrigger
-          class="dock-avatar-trigger glass-lift relative inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-sm font-medium text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]"
+          class={`dock-avatar-trigger ${DOCK_GLASS_BTN} inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full p-0 text-sm font-medium text-ink data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]`}
           aria-label={
-            derived.settingsAlertCount() > 0
+            shell.settingsAlertCount() > 0
               ? t("desktop.accountMenuForWithAlerts", {
                   name: currentUser().name,
-                  count: derived.settingsAlertCount(),
+                  count: shell.settingsAlertCount(),
                 })
               : t("desktop.accountMenuFor", { name: currentUser().name })
           }
@@ -445,7 +334,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               )}
             </Show>
           </span>
-          <Show when={derived.settingsAlertCount() > 0}>
+          <Show when={shell.settingsAlertCount() > 0}>
             <span
               class="dock-alert-dot absolute top-1 right-1 size-[7px] rounded-full bg-warning shadow-[0_0_0_2px_var(--color-warning-soft)]"
               aria-hidden="true"
@@ -468,53 +357,48 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               {currentUser().email}
             </span>
           </div>
-          <Show when={permissions.canDevelopProject()}>
-            <div class="dock-mcp-section grid min-w-0 gap-1.5 border-t border-line-subtle pt-2.5">
-              <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
-                {t("workspace.localAgentMcpUrlLabel")}
-              </span>
-              <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-subpane px-2 py-1">
-                <code
-                  class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink"
-                  title={mcpURL()}
-                >
-                  {mcpURL()}
-                </code>
-                <Button
-                  class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-subpane px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-row-hover"
-                  onClick={() => void mcpCopy.copy(mcpURL())}
-                >
-                  {t(mcpCopy.state() === "success" ? "common.copied" : "common.copyUrl")}
-                </Button>
-              </div>
-            </div>
-          </Show>
           <div class="dock-account-links grid gap-0.5 border-t border-line-subtle pt-2">
-            <DockAccountLink
-              icon="settings"
-              label={t("common.settings")}
-              kbd={formatShortcut("mod+,")}
-              badge={derived.settingsAlertCount()}
+            <button
+              type="button"
+              class={ACCOUNT_ITEM_CLASS}
               onClick={() => {
                 windowState.closeMenus();
                 workspaceActions.openSettings(
-                  derived.settingsAlertCount() > 0
+                  shell.settingsAlertCount() > 0
                     ? { scope: "project", category: "monitoring" }
                     : undefined,
                 );
               }}
-            />
+            >
+              <Icon name="settings" />
+              <span class="dock-account-label flex-1">{t("common.settings")}</span>
+              <Show
+                when={shell.settingsAlertCount() > 0}
+                fallback={
+                  <kbd class="dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
+                    {formatShortcut("mod+,")}
+                  </kbd>
+                }
+              >
+                <NotificationBadge count={shell.settingsAlertCount()} tone="accent" />
+              </Show>
+            </button>
             <Show when={props.onOpenShortcuts}>
               {(openShortcuts) => (
-                <DockAccountLink
-                  icon="info"
-                  label={t("desktop.keyboardShortcuts")}
-                  kbd="?"
+                <button
+                  type="button"
+                  class={ACCOUNT_ITEM_CLASS}
                   onClick={() => {
                     windowState.closeMenus();
                     openShortcuts()();
                   }}
-                />
+                >
+                  <Icon name="info" />
+                  <span class="dock-account-label flex-1">{t("desktop.keyboardShortcuts")}</span>
+                  <kbd class="dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
+                    ?
+                  </kbd>
+                </button>
               )}
             </Show>
           </div>
@@ -527,9 +411,9 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               aria-label={t("common.appearance")}
               deselectable={false}
               value={[themePreference()]}
-              onValueChange={([next]) => {
-                if (next && next !== themePreference()) setThemePreference(next as ThemePreference);
-              }}
+              onValueChange={([next]) =>
+                next && next !== themePreference() && setThemePreference(next as ThemePreference)
+              }
             >
               <For each={DESKTOP_THEME_OPTIONS}>
                 {(option) => (
@@ -551,7 +435,20 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
             type="button"
             class="dock-signout-button min-h-[34px] w-full rounded-popover-item border border-line-danger bg-danger-surface px-3 py-1.5 text-sm font-medium text-danger shadow-none transition-[background-color,border-color] duration-150 ease-standard hover:not-disabled:bg-[color-mix(in_srgb,var(--color-danger)_14%,transparent)]"
             disabled={signingOut()}
-            onClick={() => void signOut()}
+            onClick={async () => {
+              if (signingOut()) return;
+              setSigningOut(true);
+              try {
+                await signOutSession();
+              } catch (cause) {
+                setError(
+                  cause instanceof Error
+                    ? plainErrorMessage(cause.message)
+                    : t("desktop.signOutFailed"),
+                );
+                setSigningOut(false);
+              }
+            }}
           >
             {t(signingOut() ? "desktop.signingOut" : "common.signOut")}
           </button>
@@ -561,56 +458,21 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
   );
 }
 
-const ClosePillButton = (props: { pill: OpenTicketPill; class?: string; onClose: () => void }) => (
-  <Button
-    variant="icon"
-    size="xs"
-    class={joinClass(
-      "size-5 min-h-0 min-w-0 rounded-full text-ink-faint pointer-coarse:size-11 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&_svg]:size-[11px]",
-      props.class,
-    )}
-    aria-label={t("desktop.closeTicketPill", {
-      ref: props.pill.kind === "draft" ? props.pill.title : props.pill.ref,
-    })}
-    onClick={(e) => {
-      e.stopPropagation();
-      props.onClose();
-    }}
-  >
-    <Icon name="close" />
-  </Button>
-);
-
 function DockTicketPills() {
-  const { derived } = useDesktopShell();
-  const [overflowOpen, setOverflowOpen] = createSignal(false);
-  const visible = () => {
-    const all = derived.openTicketPills();
-    if (all.length <= 2) return all;
-    const primary = all.find((p) => p.active) ?? all.find((p) => p.kind === "draft") ?? all[0];
-    const secondary =
-      all.find((p) => p.kind === "draft" && p.id !== primary?.id) ??
-      all.find((p) => p.id !== primary?.id);
-    return [primary, secondary].filter((p): p is OpenTicketPill => Boolean(p));
-  };
-  const overflow = () => {
-    const shown = new Set(visible().map((p) => p.id));
-    return derived.openTicketPills().filter((p) => !shown.has(p.id));
-  };
+  const shell = useDesktopShell();
   const pillLabel = (pill: OpenTicketPill) => {
     if (pill.kind !== "draft") return pill.ref || ticketReference(pill.ticketID);
     const trimmed = pill.title.trim();
     return trimmed && trimmed !== t("common.newTicket") ? trimmed : pill.ref;
   };
-
   return (
-    <Show when={derived.openTicketPills().length > 0}>
+    <Show when={shell.openTicketPills().length > 0}>
       <span
         class="dock-divider relative z-10 mx-1 h-5 w-px flex-none bg-line-default"
         aria-hidden="true"
       />
       <div class="dock-ticket-pills relative z-10 inline-flex flex-none items-center gap-1">
-        <For each={visible()} keyed={(p) => p.id}>
+        <For each={shell.openTicketPills()} keyed={(p) => p.id}>
           {(pill) => {
             const isDraft = () => pill().kind === "draft";
             return (
@@ -632,7 +494,7 @@ function DockTicketPills() {
                   }
                   data-tip={`${pill().ref} · ${pill().title}`}
                   aria-current={pill().active ? "page" : undefined}
-                  onClick={(e) => derived.openTicketPill(pill().ticketID, e.altKey)}
+                  onClick={(e) => shell.openTicketPill(pill().ticketID, e.altKey)}
                 >
                   <Show
                     when={isDraft()}
@@ -642,65 +504,24 @@ function DockTicketPills() {
                   </Show>
                   <span class="dock-ticket-ref max-w-[116px] truncate">{pillLabel(pill())}</span>
                 </Button>
-                <ClosePillButton
-                  pill={pill()}
-                  class="dock-ticket-pill-close"
-                  onClose={() => derived.closeTicketPill(pill().ticketID)}
-                />
+                <Button
+                  variant="icon"
+                  size="xs"
+                  class="dock-ticket-pill-close size-5 min-h-0 min-w-0 rounded-full text-ink-faint pointer-coarse:size-11 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&_svg]:size-[11px]"
+                  aria-label={t("desktop.closeTicketPill", {
+                    ref: isDraft() ? pill().title : pill().ref,
+                  })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    shell.closeTicketPill(pill().ticketID);
+                  }}
+                >
+                  <Icon name="close" />
+                </Button>
               </div>
             );
           }}
         </For>
-        <Show when={overflow().length > 0}>
-          <Popover open={overflowOpen()} onOpenChange={setOverflowOpen}>
-            <PopoverTrigger
-              class="dock-ticket-overflow inline-flex h-[30px] items-center rounded-pill border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] px-2 font-mono text-xs font-medium text-ink-muted hover:bg-accent hover:text-river-deep max-[640px]:h-7"
-              aria-label={t("desktop.moreOpenTicketsAria", { count: overflow().length })}
-            >
-              {t("desktop.moreOpenTickets", { count: overflow().length })}
-            </PopoverTrigger>
-            <PopoverContent
-              class="floating-menu grid max-h-[calc(100dvh-72px)] w-[min(18rem,calc(100vw-24px))] gap-1"
-              align="end"
-              sideOffset={8}
-              aria-label={t("desktop.moreOpenTicketsAria", { count: overflow().length })}
-            >
-              <For each={overflow()} keyed={(p) => p.id}>
-                {(pill) => (
-                  <div class="flex items-center justify-between gap-1 rounded-popover-item px-2 py-1.5 hover:bg-accent">
-                    <Button
-                      class="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-ink shadow-none"
-                      onClick={(e) => {
-                        setOverflowOpen(false);
-                        derived.openTicketPill(pill().ticketID, e.altKey);
-                      }}
-                    >
-                      <Show when={pill().kind === "draft"}>
-                        <span
-                          class="size-1.5 flex-none rounded-full bg-warning"
-                          aria-hidden="true"
-                        />
-                      </Show>
-                      <span
-                        class={[
-                          "font-mono font-medium",
-                          pill().kind === "draft" ? "text-warning" : "text-river-deep",
-                        ]}
-                      >
-                        {pill().ref || ticketReference(pill().ticketID)}
-                      </span>
-                      <span class="truncate text-ink-muted">{pill().title}</span>
-                    </Button>
-                    <ClosePillButton
-                      pill={pill()}
-                      onClose={() => derived.closeTicketPill(pill().ticketID)}
-                    />
-                  </div>
-                )}
-              </For>
-            </PopoverContent>
-          </Popover>
-        </Show>
       </div>
     </Show>
   );
@@ -711,16 +532,15 @@ export function TopDock(props: {
   onOpenCommandPalette?: (() => void) | undefined;
 }) {
   const shell = useDesktopShell();
-  const { board, windowState, derived, commands } = shell;
-  const needsYouCount = () => derived.allNeedsYouItems().length;
+  const { board, windowState, commands } = shell;
+  const needsYouCount = () => shell.allNeedsYouItems().length;
   const agentActive = () => windowState.agentOpen();
-  const visibleSpaces = () => DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false);
 
   return (
     <header class="top-dock-bar relative z-[var(--layer-topbar)] grid h-[var(--top-dock-height,44px)] min-h-[var(--top-dock-height,44px)] flex-none grid-cols-[minmax(196px,1fr)_minmax(0,auto)_minmax(196px,1fr)] items-center gap-2 px-0.5 max-[1024px]:grid-cols-[auto_minmax(0,1fr)_auto] max-[640px]:h-10 max-[640px]:min-h-10 max-[640px]:gap-1">
       <div class="top-dock-left relative flex min-w-0 items-center gap-1.5 max-[640px]:gap-1">
         <Button
-          class={`dock-icon-pill dock-orchestrator-button glass-lift group relative inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover disabled:opacity-45 data-[active=true]:border-line-accent data-[active=true]:bg-[color-mix(in_srgb,var(--color-river-deep)_16%,var(--material-chrome-hover))] data-[active=true]:text-river-deep data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] data-[active=true]:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-river-deep)_22%,var(--material-chrome-hover))] [&_svg]:size-[15px] [&_svg]:flex-none${needsYouCount() > 0 ? " has-attention" : ""}`}
+          class={`dock-icon-pill dock-orchestrator-button ${DOCK_GLASS_BTN} group inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full p-0 text-ink disabled:opacity-45 data-[active=true]:border-line-accent data-[active=true]:bg-[color-mix(in_srgb,var(--color-river-deep)_16%,var(--material-chrome-hover))] data-[active=true]:text-river-deep data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] [&_svg]:size-[15px] [&_svg]:flex-none${needsYouCount() > 0 ? " has-attention" : ""}`}
           aria-label={
             needsYouCount() > 0
               ? formatPlural(needsYouCount(), {
@@ -749,7 +569,7 @@ export function TopDock(props: {
           <Show
             when={needsYouCount() > 0}
             fallback={
-              <Show when={derived.runningBuildCount() > 0}>
+              <Show when={shell.runningBuildCount() > 0}>
                 <span
                   class="dock-orchestrator-live absolute top-[7px] right-[7px] size-[7px] rounded-full bg-river shadow-[0_0_0_2px_var(--material-window)]"
                   aria-hidden="true"
@@ -768,7 +588,7 @@ export function TopDock(props: {
         <Show when={props.onOpenCommandPalette}>
           {(openPalette) => (
             <Button
-              class="dock-command-button glass-lift relative inline-flex h-9 min-h-0 min-w-0 flex-none items-center gap-1.5 rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-xs font-medium text-ink-muted shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover hover:not-disabled:text-ink max-[1024px]:size-9 max-[1024px]:justify-center max-[1024px]:px-0 [&_svg]:size-[14px] [&_svg]:flex-none"
+              class={`dock-command-button ${DOCK_GLASS_BTN} inline-flex h-9 min-h-0 min-w-0 flex-none items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-ink-muted hover:not-disabled:text-ink max-[1024px]:size-9 max-[1024px]:justify-center max-[1024px]:px-0 [&_svg]:size-[14px] [&_svg]:flex-none`}
               aria-label={t("desktop.commandPaletteAria")}
               data-tip={t("desktop.commandPaletteAria")}
               data-tip-kbd={formatShortcut("mod+k")}
@@ -787,13 +607,13 @@ export function TopDock(props: {
         aria-label={t("desktop.workspaceDockAria")}
       >
         <div class="top-dock-pill relative inline-flex h-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-chrome)] [scrollbar-width:none] max-[640px]:h-10 max-[640px]:p-0.5 [&::-webkit-scrollbar]:hidden">
-          <For each={visibleSpaces()}>
+          <For each={DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false)}>
             {(app) => {
               const active = () => app.isActive(shell);
               const disabled = () => !app.isAvailable(shell);
               return (
                 <Button
-                  class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,box-shadow,scale] duration-150 ease-standard hover:not-disabled:not-data-[active=true]:bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-chrome-hover))] hover:not-disabled:not-data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-top),inset_0_0_0_0.5px_var(--glass-border)] hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 [&_svg]:size-[15px] [&_svg]:flex-none"
+                  class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,box-shadow,scale] duration-150 ease-standard hover:not-disabled:not-data-[active=true]:bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-chrome-hover))] hover:not-disabled:not-data-[active=true]:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 [&_svg]:size-[15px] [&_svg]:flex-none"
                   aria-label={t(app.label)}
                   aria-current={active() ? "page" : undefined}
                   data-active={active() ? "true" : "false"}

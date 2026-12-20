@@ -34,18 +34,15 @@ type PublicationJob = {
   status: string;
 };
 
-const readRun = ({ trigger_event, ...value }: RawRun): PublicationRun => ({
-  ...value,
-  // On the pinned Forgejo, dispatch has an empty webhook event. The trigger is authoritative.
-  event: trigger_event === "workflow_dispatch" ? trigger_event : value.event,
+const readRun = ({ trigger_event, ...v }: RawRun): PublicationRun => ({
+  ...v,
+  event: trigger_event === "workflow_dispatch" ? trigger_event : v.event,
 });
-
 const TOKEN_SCOPES = {
   git: "read:repository",
   publish: "write:package",
   packages: "read:package",
 } as const;
-
 const MANIFEST_ACCEPT = [
   "application/vnd.oci.image.manifest.v1+json",
   "application/vnd.oci.image.index.v1+json",
@@ -53,37 +50,34 @@ const MANIFEST_ACCEPT = [
   "application/vnd.docker.distribution.manifest.list.v2+json",
 ].join(", ");
 
-// Native Forgejo publication and machine access. No consumer endpoints are accepted.
 export function createForgejoReleases(
   options: ForgeClientOptions & { readonly adminToken?: string },
 ) {
-  const makeTransport = (token: string) =>
+  const mk = (token: string) =>
     createForgeTransport({
       ...options,
       token,
       timeoutMs: options.timeoutMs ?? 15_000,
-      formatError:
-        options.formatError ?? ((status) => `Forgejo publication operation failed (${status})`),
+      formatError: options.formatError ?? ((s) => `Forgejo publication operation failed (${s})`),
     });
-  const transport = makeTransport(options.token);
-  const adminTransport = options.adminToken ? makeTransport(options.adminToken) : undefined;
+  const transport = mk(options.token);
+  const adminTransport = options.adminToken ? mk(options.adminToken) : undefined;
   const admin = () => {
     if (!adminTransport) throw new Error("Forgejo machine access administration is unavailable");
     return adminTransport;
   };
   const reqJson = <T>(path: string, msg: string, init?: RequestInit) =>
     requireFound(() => transport.json<T>(path, init), msg);
-  const reqJsonBody = <T>(path: string, payload: unknown, msg: string, init?: RequestInit) =>
+  const reqPost = <T>(path: string, payload: unknown, msg: string, init?: RequestInit) =>
     requireFound(() => transport.jsonBody<T>(path, "POST", payload, init), msg);
-
-  async function registryResponse(urlPath: string, headers: Record<string, string>, err: string) {
+  const regRes = async (urlPath: string, headers: Record<string, string>, err: string) => {
     const res = await transport.send(urlPath, { headers });
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
       throw new Error(err);
     }
     return res;
-  }
+  };
 
   return {
     configuredAccess: Boolean(options.adminToken),
@@ -118,7 +112,6 @@ export function createForgejoReleases(
         readRun(await transport.json<RawRun>(`${repositoryPath(repo)}/actions/runs/${id}`)),
       ),
     async jobs(repo: ForgeRepository, label: string) {
-      // This API expects all labels a runner offers, not a search intersection.
       const labels =
         label && label !== "kabiro-publication" ? `kabiro-publication,${label}` : label;
       return (
@@ -159,8 +152,8 @@ export function createForgejoReleases(
           repo_admin_change_team_access: false,
         });
       const route = `${org}/teams`;
-      const teams = await a.json<Array<{ id: number; name: string }>>(`${route}?limit=50`);
       const name = write ? "Publishers" : "Readers";
+      const teams = await a.json<Array<{ id: number; name: string }>>(`${route}?limit=50`);
       const team =
         teams.find((v) => v.name === name) ??
         (await a.jsonBody<{ id: number; name: string }>(route, "POST", {
@@ -184,7 +177,7 @@ export function createForgejoReleases(
       scope: "git" | "packages" | "publish",
       name: string,
     ) =>
-      reqJsonBody<{ id: number; sha1: string }>(
+      reqPost<{ id: number; sha1: string }>(
         `users/${segment(username)}/tokens`,
         {
           name,
@@ -195,7 +188,6 @@ export function createForgejoReleases(
         { headers: { authorization: basicAuth(username, password) } },
       ),
     async revokeMachine(repo: ForgeRepository, owner: string, username: string) {
-      // Remove current ACLs, not only the PAT. Existing OCI bearers must lose owner access too.
       const a = admin();
       const user = segment(username);
       await Promise.all([
@@ -211,13 +203,9 @@ export function createForgejoReleases(
         "Release tag protection is unavailable",
       );
       if (!rules.some((v) => v.name_pattern === "v*"))
-        await requireFound(
-          () =>
-            transport.sendBody(route, "POST", {
-              name_pattern: "v*",
-              whitelist_usernames: [repo.owner],
-              whitelist_teams: [],
-            }),
+        await reqPost(
+          route,
+          { name_pattern: "v*", whitelist_usernames: [repo.owner], whitelist_teams: [] },
           "Release tag protection was not confirmed",
         );
     },
@@ -235,7 +223,7 @@ export function createForgejoReleases(
       );
       if (existing !== null) return existing.html_url;
       return (
-        await reqJsonBody<{ html_url: string }>(
+        await reqPost<{ html_url: string }>(
           `${base}/releases`,
           {
             tag_name: tag,
@@ -268,13 +256,13 @@ export function createForgejoReleases(
       return `sha256:${file.sha256}`;
     },
     async manifest(owner: string, name: string, version: string, username: string, token: string) {
-      const auth = await registryResponse(
+      const auth = await regRes(
         `/v2/token?service=container_registry&scope=${segment(`repository:${owner}/${name}:pull`)}`,
         { authorization: basicAuth(username, token) },
         "Registry authentication was not confirmed",
       );
       const { token: bearer } = (await auth.json()) as { token: string };
-      const res = await registryResponse(
+      const res = await regRes(
         `/v2/${segment(owner)}/${segment(name)}/manifests/${segment(version)}`,
         { authorization: `Bearer ${bearer}`, accept: MANIFEST_ACCEPT },
         "Expected release artifact is unavailable",

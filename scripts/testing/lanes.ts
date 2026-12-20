@@ -7,12 +7,8 @@ const set = (s: string) => new Set(s.split(" "));
 const selfContained = set(
   "native-project-entry.test.ts substrate-adapter.native.test.ts substrate-workspaces.test.ts workspace-commands.test.ts",
 );
-const noSharedDb = set(
-  "runtime-declared-apps.test.ts substrate-isolated.test.ts substrate-verification.test.ts",
-);
-const noAppBuild = set(
-  "inbox.test.ts mcp-library.test.ts substrate-browser.test.ts usage-policy.test.ts",
-);
+const noSharedDb = new Set<string>();
+const noAppBuild = new Set<string>();
 export const heavyUnitFiles = set("scripts/kubernetes/chart.test.ts");
 export const laneExceptionSets = [
   { name: "selfContainedIntegrationExceptions", suffix: "", entries: selfContained },

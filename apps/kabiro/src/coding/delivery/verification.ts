@@ -133,9 +133,9 @@ export async function stopVerificationResources(
           await deps.forge.deleteRunner(repository, Number(target.runnerID));
           await notifyIf(
             deps.db,
-            await deps.db.execute<{ changeId: string }>(query`
-              UPDATE kabiro.verification SET runner_id=NULL, updated_at=now()
-              WHERE id=${target.id} AND runner_id=${target.runnerID}::bigint RETURNING change_id AS "changeId"`),
+            await deps.db.execute<{ changeId: string }>(
+              query`UPDATE kabiro.verification SET runner_id=NULL, updated_at=now() WHERE id=${target.id} AND runner_id=${target.runnerID}::bigint RETURNING change_id AS "changeId"`,
+            ),
           );
         }
       : undefined,
@@ -166,36 +166,31 @@ export function createDeliveryVerification(
     repository: ForgeRepository,
     v: { id: string; runtimeAttemptID: string | null; runnerID: string | null },
   ) => stopVerificationResources({ db, runtime, forge }, repository, v, { swallowErrors: true });
-
   const cleanupConfirmed = async (id: string) =>
     Boolean(
       (
         await database.client`
-          SELECT id FROM kabiro.verification v WHERE v.id=${id} AND v.runner_id IS NULL
-            AND (v.runtime_attempt_id IS NULL OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt a WHERE a.id=v.runtime_attempt_id AND a.state='stopped'))`
+    SELECT id FROM kabiro.verification v WHERE v.id=${id} AND v.runner_id IS NULL
+      AND (v.runtime_attempt_id IS NULL OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt a WHERE a.id=v.runtime_attempt_id AND a.state='stopped'))`
       )[0],
     );
-
-  const readVerification = (changeID: string, commitSHA: string) =>
-    database.client<VerificationRow[]>`
-      SELECT v.id, v.state, v.action_run_id::text AS "actionRunID", v.runtime_attempt_id AS "runtimeAttemptID",
-        a.state AS "runtimeState", a.updated_at::text AS "runtimeUpdatedAt", a.failure AS "runtimeFailure",
-        v.runner_id::text AS "runnerID", v.runner_uuid AS "runnerUUID", v.runner_token AS "runnerToken",
-        v.repair_prompted_at::text AS "repairPromptedAt", v.diagnosis
-      FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
-      WHERE v.change_id=${changeID} AND v.commit_sha=${commitSHA}`;
-
+  const readVerification = (changeID: string, commitSHA: string) => database.client<
+    VerificationRow[]
+  >`
+    SELECT v.id, v.state, v.action_run_id::text AS "actionRunID", v.runtime_attempt_id AS "runtimeAttemptID",
+      a.state AS "runtimeState", a.updated_at::text AS "runtimeUpdatedAt", a.failure AS "runtimeFailure",
+      v.runner_id::text AS "runnerID", v.runner_uuid AS "runnerUUID", v.runner_token AS "runnerToken",
+      v.repair_prompted_at::text AS "repairPromptedAt", v.diagnosis
+    FROM kabiro.verification v LEFT JOIN kabiro.runtime_attempt a ON a.id=v.runtime_attempt_id
+    WHERE v.change_id=${changeID} AND v.commit_sha=${commitSHA}`;
   const isActive = async (id: string, requireCommitted = false) =>
     (
       await database.client<{ active: boolean }[]>`
-        SELECT EXISTS(SELECT 1 FROM kabiro.verification v
-          JOIN kabiro.change c ON c.id=v.change_id JOIN kabiro.ticket t ON t.id=c.ticket_id
-          WHERE v.id=${id} AND v.state NOT IN ('succeeded','cancelled') AND v.commit_sha=c.head_sha
-            AND c.state='active' AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL
-            AND c.session_state IS DISTINCT FROM 'stopped'
-            AND (${!requireCommitted} OR c.session_state='committed')) AS active`
+      SELECT EXISTS(SELECT 1 FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id JOIN kabiro.ticket t ON t.id=c.ticket_id
+        WHERE v.id=${id} AND v.state NOT IN ('succeeded','cancelled') AND v.commit_sha=c.head_sha AND c.state='active'
+          AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL AND c.session_state IS DISTINCT FROM 'stopped'
+          AND (${!requireCommitted} OR c.session_state='committed')) AS active`
     )[0]?.active === true;
-
   const broadcastGate = (
     changeId: string,
     gate: "blocked" | "ready-for-review",
@@ -223,25 +218,61 @@ export function createDeliveryVerification(
     await notifyIf(
       db,
       await database.client<{ id: string }[]>`
-        INSERT INTO kabiro.verification (id, change_id, commit_sha, pull_request_number, created_by)
-        SELECT ${crypto.randomUUID()}::uuid, c.id, ${commitSHA}, ${prNum}, ${change.userID}::uuid
-        FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
-        WHERE c.id=${change.id} AND c.state='active' AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL
-          AND c.session_state IS DISTINCT FROM 'stopped'
-        ON CONFLICT (change_id, commit_sha) DO NOTHING RETURNING id`,
+      INSERT INTO kabiro.verification (id, change_id, commit_sha, pull_request_number, created_by)
+      SELECT ${crypto.randomUUID()}::uuid, c.id, ${commitSHA}, ${prNum}, ${change.userID}::uuid
+      FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
+      WHERE c.id=${change.id} AND c.state='active' AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL AND c.session_state IS DISTINCT FROM 'stopped'
+      ON CONFLICT (change_id, commit_sha) DO NOTHING RETURNING id`,
       change.id,
     );
     return (await readVerification(change.id, commitSHA))[0];
   }
 
-  async function triggerRepair(
-    change: VerificationCandidate,
-    commitSHA: string,
-    v: VerificationRow,
-    runURL: string,
-    diagnosis: ReturnType<typeof verificationDiagnosisInput.parse>,
+  async function observeReceipt(
+    repo: ForgeRepository,
+    runID: number,
+    baseSHA: string,
+    sha: string,
+    pr?: { number: number; baseSha?: string | undefined; headSha: string },
   ) {
-    if (!(await isActive(v.id, true))) return;
+    const obs = await forge.observeVerification(repo, runID, sha);
+    if (obs.status !== "success" && obs.status !== "unknown") return null;
+    try {
+      const prFiles =
+        pr &&
+        pr.headSha === sha &&
+        pr.baseSha === baseSHA &&
+        typeof forge.listPullRequestFiles === "function"
+          ? await forge.listPullRequestFiles(repo, pr.number).catch(() => null)
+          : null;
+      obs.changes =
+        prFiles && !prFiles.truncated
+          ? verificationChangeScopeFromFiles(
+              baseSHA,
+              prFiles.files.flatMap((f) => [
+                { path: f.filename, status: f.status },
+                ...(f.status === "renamed" && f.previousFilename
+                  ? [{ path: f.previousFilename, status: "deleted" as const }]
+                  : []),
+              ]),
+            )
+          : null;
+    } catch {
+      obs.changes = null;
+    }
+    return obs;
+  }
+
+  async function maybePromptRepair(
+    change: VerificationCandidate,
+    sha: string,
+    runUrl: string,
+    v: VerificationRow,
+    diagnosisRaw: unknown,
+  ) {
+    if (v.repairPromptedAt || !(await cleanupConfirmed(v.id))) return;
+    const persisted = verificationDiagnosisInput.safeParse(diagnosisRaw).data;
+    if (persisted?.kind !== "check-failed" || !(await isActive(v.id, true))) return;
     if ((await failedCorrections(change.id)) >= 3) {
       await broadcastGate(
         change.id,
@@ -257,9 +288,9 @@ export function createDeliveryVerification(
       change.id,
       verificationRepairInstructions({
         verificationId: v.id,
-        commit: commitSHA,
-        runURL,
-        diagnosis,
+        commit: sha,
+        runURL: runUrl,
+        diagnosis: persisted,
       }),
       change.userID,
       v.id,
@@ -267,65 +298,31 @@ export function createDeliveryVerification(
     );
     await notifyIf(
       db,
-      await database.client<{ id: string }[]>`
-        UPDATE kabiro.verification SET repair_prompted_at=now(), updated_at=now()
-        WHERE id=${v.id} AND repair_prompted_at IS NULL RETURNING id`,
+      await database.client<
+        { id: string }[]
+      >`UPDATE kabiro.verification SET repair_prompted_at=now(), updated_at=now() WHERE id=${v.id} AND repair_prompted_at IS NULL RETURNING id`,
       change.id,
     );
   }
 
-  async function observeReceipt(
-    repo: ForgeRepository,
-    runID: number,
-    baseSHA: string,
-    sha: string,
-    pr?: { number: number; baseSha?: string | undefined; headSha: string },
-  ) {
-    const obs = await forge.observeVerification(repo, runID, sha);
-    if (obs.status !== "success" && obs.status !== "unknown") return null;
-    try {
-      const prPinned = pr && pr.headSha === sha && pr.baseSha === baseSHA;
-      const prFiles =
-        prPinned && typeof forge.listPullRequestFiles === "function"
-          ? await forge.listPullRequestFiles(repo, pr.number).catch(() => null)
-          : null;
-      if (prFiles && !prFiles.truncated) {
-        obs.changes = verificationChangeScopeFromFiles(
-          baseSHA,
-          prFiles.files.flatMap((f) => [
-            { path: f.filename, status: f.status },
-            ...(f.status === "renamed" && f.previousFilename
-              ? [{ path: f.previousFilename, status: "deleted" as const }]
-              : []),
-          ]),
-        );
-      } else {
-        obs.changes = null;
-      }
-    } catch {
-      obs.changes = null;
-    }
-    return obs;
-  }
-
-  const persistOutcome = (
-    id: string,
+  async function recordVerificationOutcome(
+    v: VerificationRow,
     ok: boolean,
     summary: string,
     diag: unknown,
     receipt: unknown,
-  ) => {
+  ) {
     const [diagJson, recJson] = [diag ? JSON.stringify(diag) : null, JSON.stringify({ receipt })];
-    return database.client<{ changeId: string; diagnosis: unknown }[]>`
+    return notifyIf(
+      db,
+      await database.client<{ changeId: string; diagnosis: unknown }[]>`
       UPDATE kabiro.verification
       SET state=${ok ? "succeeded" : "failed"}, summary=${summary}, completed_at=now(), updated_at=now(),
-          diagnosis=CASE WHEN ${ok} THEN
-            CASE WHEN octet_length((COALESCE(diagnosis,'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
-              THEN COALESCE(diagnosis,'{}'::jsonb) || ${recJson}::text::jsonb ELSE diagnosis END
-            ELSE ${diagJson}::text::jsonb END
-      WHERE id=${id} AND state NOT IN ('succeeded','cancelled') AND (diagnosis IS NULL OR ${ok})
-      RETURNING change_id AS "changeId", diagnosis`;
-  };
+          diagnosis=CASE WHEN ${ok} THEN CASE WHEN octet_length((COALESCE(diagnosis,'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000 THEN COALESCE(diagnosis,'{}'::jsonb) || ${recJson}::text::jsonb ELSE diagnosis END ELSE ${diagJson}::text::jsonb END
+      WHERE id=${v.id} AND state NOT IN ('succeeded','cancelled') AND (diagnosis IS NULL OR ${ok})
+      RETURNING change_id AS "changeId", diagnosis`,
+    );
+  }
 
   async function settleCompletedRun(
     change: VerificationCandidate,
@@ -344,12 +341,9 @@ export function createDeliveryVerification(
     if (diag?.kind === "pending" || !(await isActive(v.id))) return;
     const receipt = ok ? await observeReceipt(repo, run.id, change.baseSHA, sha, pr) : null;
     if (ok && !receipt) return;
-    const summary = bounded(
-      diag
-        ? diag.summary
-        : `Forgejo Actions passed ${sha.slice(0, 12)}.${receipt?.complete ? "" : " Detailed check observations are incomplete."}`,
-    );
-    const recorded = await notifyIf(db, await persistOutcome(v.id, ok, summary, diag, receipt));
+    const passSummary = `Forgejo Actions passed ${sha.slice(0, 12)}.${receipt?.complete ? "" : " Detailed check observations are incomplete."}`;
+    const summary = bounded(diag ? diag.summary : passSummary);
+    const recorded = await recordVerificationOutcome(v, ok, summary, diag, receipt);
     if (ok && recorded)
       await broadcastGate(
         change.id,
@@ -358,9 +352,7 @@ export function createDeliveryVerification(
         "Checks passed — ready for review.",
       );
     await stopOne(repo, v);
-    if (ok || v.repairPromptedAt || !(await cleanupConfirmed(v.id))) return;
-    const persisted = verificationDiagnosisInput.safeParse(recorded?.diagnosis ?? v.diagnosis).data;
-    if (persisted?.kind === "check-failed") await triggerRepair(change, sha, v, run.url, persisted);
+    if (!ok) await maybePromptRepair(change, sha, run.url, v, recorded?.diagnosis ?? v.diagnosis);
   }
 
   async function ensureActiveRuntime(
@@ -397,10 +389,8 @@ export function createDeliveryVerification(
         await notifyIf(
           db,
           await database.client<{ changeId: string }[]>`
-            UPDATE kabiro.verification SET state='failed', summary=${diag.summary}, completed_at=now(), updated_at=now(),
-                diagnosis=${JSON.stringify(diag)}::text::jsonb
-            WHERE id=${v.id} AND runtime_attempt_id=${v.runtimeAttemptID} AND state IN ('pending','runner-starting','running')
-            RETURNING change_id AS "changeId"`,
+          UPDATE kabiro.verification SET state='failed', summary=${diag.summary}, completed_at=now(), updated_at=now(), diagnosis=${JSON.stringify(diag)}::text::jsonb
+          WHERE id=${v.id} AND runtime_attempt_id=${v.runtimeAttemptID} AND state IN ('pending','runner-starting','running') RETURNING change_id AS "changeId"`,
         );
         await stopOne(repo, v);
       },
@@ -420,9 +410,9 @@ export function createDeliveryVerification(
       onStarted: async () => {
         await notifyIf(
           db,
-          await database.client<{ id: string }[]>`
-            UPDATE kabiro.verification SET state=${nextState}, updated_at=now()
-            WHERE id=${v.id} AND state IN ('pending','runner-starting','running') AND state<>${nextState} RETURNING id`,
+          await database.client<
+            { id: string }[]
+          >`UPDATE kabiro.verification SET state=${nextState}, updated_at=now() WHERE id=${v.id} AND state IN ('pending','runner-starting','running') AND state<>${nextState} RETURNING id`,
           change.id,
         );
       },
@@ -450,9 +440,9 @@ export function createDeliveryVerification(
       if (!v.actionRunID) {
         await notifyIf(
           db,
-          await database.client<{ changeId: string }[]>`
-            UPDATE kabiro.verification SET action_run_id=${run.id}, action_run_url=${run.url}, updated_at=now()
-            WHERE id=${v.id} AND action_run_id IS NULL RETURNING change_id AS "changeId"`,
+          await database.client<
+            { changeId: string }[]
+          >`UPDATE kabiro.verification SET action_run_id=${run.id}, action_run_url=${run.url}, updated_at=now() WHERE id=${v.id} AND action_run_id IS NULL RETURNING change_id AS "changeId"`,
         );
         v.actionRunID = String(run.id);
       }
@@ -477,11 +467,11 @@ export function createDeliveryVerification(
       const retained = await database.client<
         { id: string; runtimeAttemptID: string | null; runnerID: string | null }[]
       >`
-        SELECT id, runtime_attempt_id AS "runtimeAttemptID", runner_id::text AS "runnerID"
-        FROM kabiro.verification WHERE change_id=${changeID} AND runner_id IS NOT NULL`;
+        SELECT id, runtime_attempt_id AS "runtimeAttemptID", runner_id::text AS "runnerID" FROM kabiro.verification WHERE change_id=${changeID} AND runner_id IS NOT NULL`;
       await runBounded(retained, 6, (v) => stopOne(repo, v));
-      const [rem] = await database.client<{ id: string }[]>`
-        SELECT id FROM kabiro.verification WHERE change_id=${changeID} AND runner_id IS NOT NULL LIMIT 1`;
+      const [rem] = await database.client<
+        { id: string }[]
+      >`SELECT id FROM kabiro.verification WHERE change_id=${changeID} AND runner_id IS NOT NULL LIMIT 1`;
       if (rem) throw new Error("Verification runner revocation is not confirmed");
     },
   };

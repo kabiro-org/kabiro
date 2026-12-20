@@ -23,18 +23,8 @@ export type PrivateObjects = {
 };
 
 export const objectDigest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
-
 export const objectStorageConfigured = () =>
   Boolean(process.env["KABIRO_OBJECT_S3_BUCKET"] && process.env["KABIRO_OBJECT_S3_ENDPOINT"]);
-
-function toUploadBody(data: Uint8Array | undefined): Uint8Array<ArrayBuffer> | undefined {
-  if (!data) return undefined;
-  return data.buffer instanceof ArrayBuffer &&
-    data.byteOffset === 0 &&
-    data.byteLength === data.buffer.byteLength
-    ? (data as Uint8Array<ArrayBuffer>)
-    : new Uint8Array(data);
-}
 
 const storageError = (cause: unknown): never => {
   if (cause instanceof CommandError) throw cause;
@@ -46,11 +36,10 @@ const storageError = (cause: unknown): never => {
 
 export function createPrivateObjects(): PrivateObjects {
   const env = process.env;
-  const bucket = env["KABIRO_OBJECT_S3_BUCKET"];
-  const endpoint = env["KABIRO_OBJECT_S3_ENDPOINT"];
+  const [bucket, endpoint] = [env["KABIRO_OBJECT_S3_BUCKET"], env["KABIRO_OBJECT_S3_ENDPOINT"]];
   let client: InstanceType<typeof Bun.S3Client> | undefined;
 
-  function storage() {
+  const storage = () => {
     if (!bucket || !endpoint)
       throw new CommandError(
         "unavailable",
@@ -68,7 +57,7 @@ export function createPrivateObjects(): PrivateObjects {
         : {}),
     });
     return client;
-  }
+  };
 
   async function request(
     key: string,
@@ -86,8 +75,14 @@ export function createPrivateObjects(): PrivateObjects {
         expiresIn: 60,
         ...(mediaType ? { type: mediaType } : {}),
       });
-      const body = toUploadBody(data);
-      const response = await fetch(url, {
+      const body = data
+        ? data.buffer instanceof ArrayBuffer &&
+          data.byteOffset === 0 &&
+          data.byteLength === data.buffer.byteLength
+          ? (data as Uint8Array<ArrayBuffer>)
+          : new Uint8Array(data)
+        : undefined;
+      const res = await fetch(url, {
         method,
         redirect: "error",
         signal: connection?.signal ?? AbortSignal.timeout(30_000),
@@ -97,91 +92,41 @@ export function createPrivateObjects(): PrivateObjects {
           ...(range ? { range: `bytes=${range.start}-${range.end}` } : {}),
         },
       });
-      if (!response.ok && response.status !== 404) {
-        await response.body?.cancel();
+      if (!res.ok && res.status !== 404) {
+        await res.body?.cancel();
         throw new CommandError(
           "unavailable",
-          `Private file storage returned ${response.status}. No file was published.`,
+          `Private file storage returned ${res.status}. No file was published.`,
         );
       }
-      return response;
+      return res;
     } catch (cause) {
       return storageError(cause);
     } finally {
-      if (timer !== undefined) clearTimeout(timer);
+      clearTimeout(timer);
     }
   }
 
   async function put(key: string, data: Uint8Array, mediaType: string) {
-    const response = await request(key, "PUT", data, mediaType);
-    await response.body?.cancel();
-    if (!response.ok) throw new CommandError("unavailable", "File write could not be confirmed");
-  }
-
-  async function putStream(
-    key: string,
-    body: ReadableStream<Uint8Array>,
-    opts: { mediaType: string; contentLength?: number; signal?: AbortSignal },
-  ) {
-    try {
-      if (opts.contentLength !== undefined && Number.isFinite(opts.contentLength)) {
-        const url = storage().presign(key, {
-          method: "PUT",
-          expiresIn: 120,
-          type: opts.mediaType,
-        });
-        const response = await fetch(url, {
-          method: "PUT",
-          redirect: "error",
-          headers: {
-            "content-type": opts.mediaType,
-            "content-length": String(opts.contentLength),
-          },
-          body,
-          signal: opts.signal ?? AbortSignal.timeout(120_000),
-        });
-        await response.body?.cancel();
-        if (!response.ok)
-          throw new CommandError("unavailable", "File write could not be confirmed");
-        return;
-      }
-      const writer = storage().file(key).writer({ type: opts.mediaType });
-      const reader = body.getReader();
-      const onAbort = () => void reader.cancel().catch(() => {});
-      opts.signal?.addEventListener("abort", onAbort, { once: true });
-      try {
-        for (;;) {
-          opts.signal?.throwIfAborted();
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value.byteLength > 0) writer.write(value);
-        }
-        await writer.end();
-      } finally {
-        opts.signal?.removeEventListener("abort", onAbort);
-        await reader.cancel().catch(() => {});
-        reader.releaseLock();
-      }
-    } catch (cause) {
-      await body.cancel().catch(() => {});
-      return storageError(cause);
-    }
+    const res = await request(key, "PUT", data, mediaType);
+    await res.body?.cancel();
+    if (!res.ok) throw new CommandError("unavailable", "File write could not be confirmed");
   }
 
   async function listPage(prefix: string, continuationToken?: string): Promise<ObjectListPage> {
-    const response = await storage()
+    const res = await storage()
       .list({ prefix, maxKeys: 1000, ...(continuationToken ? { continuationToken } : {}) })
       .catch(storageError);
     return {
-      entries: (response.contents ?? []).map((item) => {
+      entries: (res.contents ?? []).map((item) => {
         const parsed = item.lastModified ? new Date(item.lastModified) : undefined;
         return {
           key: item.key,
           lastModified: parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date(),
         };
       }),
-      ...(response.isTruncated && response.nextContinuationToken
-        ? { nextContinuationToken: response.nextContinuationToken }
+      ...(res.isTruncated && res.nextContinuationToken
+        ? { nextContinuationToken: res.nextContinuationToken }
         : {}),
     };
   }
@@ -189,15 +134,58 @@ export function createPrivateObjects(): PrivateObjects {
   return {
     open: (key, range) => request(key, "GET", undefined, undefined, range, true),
     put,
-    putStream,
     putNew: put,
+    async putStream(key, body, opts) {
+      try {
+        if (opts.contentLength !== undefined && Number.isFinite(opts.contentLength)) {
+          const url = storage().presign(key, {
+            method: "PUT",
+            expiresIn: 120,
+            type: opts.mediaType,
+          });
+          const res = await fetch(url, {
+            method: "PUT",
+            redirect: "error",
+            headers: {
+              "content-type": opts.mediaType,
+              "content-length": String(opts.contentLength),
+            },
+            body,
+            signal: opts.signal ?? AbortSignal.timeout(120_000),
+          });
+          await res.body?.cancel();
+          if (!res.ok) throw new CommandError("unavailable", "File write could not be confirmed");
+          return;
+        }
+        const writer = storage().file(key).writer({ type: opts.mediaType });
+        const reader = body.getReader();
+        const onAbort = () => void reader.cancel().catch(() => {});
+        opts.signal?.addEventListener("abort", onAbort, { once: true });
+        try {
+          for (;;) {
+            opts.signal?.throwIfAborted();
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value.byteLength > 0) writer.write(value);
+          }
+          await writer.end();
+        } finally {
+          opts.signal?.removeEventListener("abort", onAbort);
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+      } catch (cause) {
+        await body.cancel().catch(() => {});
+        return storageError(cause);
+      }
+    },
     async read(key) {
-      const response = await request(key, "GET");
-      if (response.status === 404) {
-        await response.body?.cancel();
+      const res = await request(key, "GET");
+      if (res.status === 404) {
+        await res.body?.cancel();
         throw new CommandError("unavailable", "The stored file is unavailable.");
       }
-      const result = await readBoundedRequestBody(response, { maxBytes: 125 * 1024 * 1024 });
+      const result = await readBoundedRequestBody(res, { maxBytes: 125 * 1024 * 1024 });
       if (!result.ok)
         throw new CommandError(
           "unavailable",
@@ -213,10 +201,10 @@ export function createPrivateObjects(): PrivateObjects {
       const results: Array<{ key: string; lastModified: Date }> = [];
       let token: string | undefined;
       for (let page = 0; page < 50; page++) {
-        const current = await listPage(prefix, token);
-        results.push(...current.entries);
-        if (!current.nextContinuationToken) break;
-        token = current.nextContinuationToken;
+        const cur = await listPage(prefix, token);
+        results.push(...cur.entries);
+        if (!cur.nextContinuationToken) break;
+        token = cur.nextContinuationToken;
       }
       return results;
     },

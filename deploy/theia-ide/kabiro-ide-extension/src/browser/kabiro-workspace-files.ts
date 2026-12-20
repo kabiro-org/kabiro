@@ -6,7 +6,7 @@ import type {
   FileServiceContribution,
 } from "@theia/filesystem/lib/browser/file-service";
 import {
-  createFileSystemProviderError as fsError,
+  FileSystemProviderErrorCode as ErrCode,
   type FileChange,
   FileChangeType,
   type FileDeleteOptions,
@@ -14,10 +14,10 @@ import {
   FileOperationResult,
   type FileOverwriteOptions,
   FileSystemProviderCapabilities,
-  FileSystemProviderErrorCode as ErrCode,
   type FileSystemProviderWithFileReadWriteCapability,
   FileType,
   type FileWriteOptions,
+  createFileSystemProviderError as fsError,
   type Stat,
   type WatchOptions,
 } from "@theia/filesystem/lib/common/files";
@@ -44,6 +44,7 @@ const CHANGE_TYPE = {
   deleted: FileChangeType.DELETED,
   updated: FileChangeType.UPDATED,
 } as const;
+const MAX_WORKSPACE_FILE_BYTES = 32 << 20;
 
 export function workspaceResource(r: URI) {
   const res = validateWorkspaceResource(
@@ -64,7 +65,12 @@ const toStat = (v: WireStat): Stat => ({
   ctime: v.ctime,
 });
 
-const MAX_WORKSPACE_FILE_BYTES = 32 << 20;
+function mapFsError(e: unknown): unknown {
+  if (!(e instanceof SourceResponseError)) return e;
+  if (e.status === 409)
+    return new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
+  return fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
+}
 
 export class KabiroWorkspaceFiles
   implements FileSystemProviderWithFileReadWriteCapability, Disposable
@@ -103,10 +109,7 @@ export class KabiroWorkspaceFiles
     try {
       return (await this.transport.request(workspaceID, op, { ...extras, path })) as T;
     } catch (e) {
-      if (!(e instanceof SourceResponseError)) throw e;
-      if (e.status === 409)
-        throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
-      throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
+      throw mapFsError(e);
     }
   }
 
@@ -145,10 +148,7 @@ export class KabiroWorkspaceFiles
       this.#versions.set(resource.toString(), file.version);
       return file.content;
     } catch (e) {
-      if (!(e instanceof SourceResponseError)) throw e;
-      if (e.status === 409)
-        throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
-      throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
+      throw mapFsError(e);
     }
   }
 
@@ -165,10 +165,7 @@ export class KabiroWorkspaceFiles
       const saved = await this.transport.writeRaw(workspaceID, path, content, observed ?? "");
       this.#versions.set(resource.toString(), saved.version);
     } catch (e) {
-      if (!(e instanceof SourceResponseError)) throw e;
-      if (e.status === 409)
-        throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
-      throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
+      throw mapFsError(e);
     }
   }
 

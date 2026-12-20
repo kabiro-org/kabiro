@@ -23,7 +23,7 @@ type DraftSnapshot = { title: string; description: string; requirement: Requirem
 type DraftFields = { title: string; description: string; body: string };
 type DraftBase = { version: number; documentID: string | null; revisionID: string | null };
 
-const formatListSection = (heading: string, prefix: string, items: readonly string[]): string => {
+const formatList = (heading: string, prefix: string, items: readonly string[]) => {
   const clean = items.map((i) => i.trim()).filter(Boolean);
   if (!clean.length) return "";
   return `${heading}\n\n${clean
@@ -31,45 +31,49 @@ const formatListSection = (heading: string, prefix: string, items: readonly stri
       item
         .replace(/\r\n?/g, "\n")
         .split("\n")
-        .map((line, idx) => (idx === 0 ? `${prefix}${line}` : `  ${line}`))
+        .map((line, i) => (i === 0 ? `${prefix}${line}` : `  ${line}`))
         .join("\n"),
     )
     .join("\n")}`;
 };
 
-export const formatRequirementMarkdown = (requirement: RequirementContent): string =>
+export const formatRequirementMarkdown = (req: RequirementContent): string =>
   [
-    requirement.summary.trim(),
-    formatListSection("## Acceptance criteria", "- [ ] ", requirement.acceptanceCriteria),
-    formatListSection("## Out of scope", "- ", requirement.nonGoals),
+    req.summary.trim(),
+    formatList("## Acceptance criteria", "- [ ] ", req.acceptanceCriteria),
+    formatList("## Out of scope", "- ", req.nonGoals),
   ]
     .filter(Boolean)
     .join("\n\n");
 
 const parseBody = (md: string) =>
   parseRequirementMarkdown(md, { includeStandaloneCheckboxes: false });
-const baseFromSaved = (saved: TicketDocumentSave): DraftBase => ({
-  version: saved.ticketVersion,
-  documentID: saved.id,
-  revisionID: saved.requirementRevisionId,
+const baseFromSaved = (s: TicketDocumentSave): DraftBase => ({
+  version: s.ticketVersion,
+  documentID: s.id,
+  revisionID: s.requirementRevisionId,
 });
-const snapshotFromFields = (f: DraftFields): DraftSnapshot => ({
+const snapOf = (f: DraftFields): DraftSnapshot => ({
   title: f.title.trim(),
   description: f.description.trim(),
   requirement: normalizedRequirement(parseBody(f.body)),
 });
+const matchesSnap = (d: TicketDraft, s: DraftSnapshot) =>
+  d.title.trim() === s.title &&
+  d.description.trim() === s.description &&
+  sameRequirement(d.requirement, s.requirement);
 
 export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   const p = options.props;
-  const ownerTicketID = untrack(() => p.current.ticket.id);
+  const ownerID = untrack(() => p.current.ticket.id);
   let disposed = false;
 
-  const ownsEditor = () => !disposed && p.current.ticket.id === ownerTicketID;
-  const canEditSpecification = () => canEditTicketSpecification(p.current.ticket);
+  const ownsEditor = () => !disposed && p.current.ticket.id === ownerID;
+  const canEdit = () => canEditTicketSpecification(p.current.ticket);
   const proposal = () =>
     p.current.proposal?.base.version === p.current.ticket.version ? p.current.proposal : undefined;
   const currentDocument = () => p.current.documentRevisions[0];
-  const originalRequirement = (): RequirementContent => {
+  const originalReq = (): RequirementContent => {
     const doc = currentDocument();
     return (
       (doc ? parseRequirement(doc) : p.latestRequirement) ?? {
@@ -84,7 +88,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     return {
       title: active?.ticket.title ?? p.current.ticket.title,
       description: active?.ticket.description ?? p.current.ticket.description,
-      requirement: active?.requirement ?? originalRequirement(),
+      requirement: active?.requirement ?? originalReq(),
     };
   };
   const liveBase = (): DraftBase => ({
@@ -93,33 +97,14 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     revisionID: p.latestRevision?.id ?? null,
   });
 
-  const initialSource = untrack(draftSource);
   const initialProposalID = untrack(() => proposal()?.id);
-  const retained = untrack(() => p.drafts.get(ownerTicketID));
-  const savedBase =
-    retained && !initialProposalID && !retained.proposalEntryId
-      ? untrack(() => p.current.documentRevisions).find((r) => r.id === retained.expectedDocumentId)
-      : undefined;
-  const savedBaseReq = savedBase ? parseRequirement(savedBase) : undefined;
-  const matchesSnapshot = (d: TicketDraft, s: DraftSnapshot) =>
-    d.title.trim() === s.title &&
-    d.description.trim() === s.description &&
-    sameRequirement(d.requirement, s.requirement);
+  const retained = untrack(() => p.drafts.get(ownerID));
   const restoreRetained = Boolean(
     retained &&
-      !(
-        savedBase &&
-        savedBaseReq &&
-        matchesSnapshot(retained, {
-          title: savedBase.title,
-          description: savedBase.description,
-          requirement: savedBaseReq,
-        })
-      ) &&
       retained.proposalEntryId === initialProposalID &&
-      !matchesSnapshot(retained, initialSource),
+      !matchesSnap(retained, untrack(draftSource)),
   );
-  if (retained && !restoreRetained) p.drafts.delete(ownerTicketID);
+  if (retained && !restoreRetained) p.drafts.delete(ownerID);
 
   const sourceFields = createMemo<DraftFields>(() => {
     const src = draftSource();
@@ -137,7 +122,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   >({
     initialPhase: restoreRetained ? "dirty" : "idle",
     autosaveMs: 650,
-    activeKey: () => (ownsEditor() ? ownerTicketID : undefined),
+    activeKey: () => (ownsEditor() ? ownerID : undefined),
     initialValue:
       restoreRetained && retained
         ? {
@@ -163,27 +148,27 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     },
     validate: (val) =>
       (val ?? untrack(sourceFields)).title.trim() ? undefined : t("tickets.saveTitleRequired"),
-    save: (val, curBase) =>
+    save: (val, b) =>
       p.onSaveDocument(
         {
-          ...snapshotFromFields(val ?? untrack(sourceFields)),
-          expectedVersion: curBase.version,
-          expectedDocumentId: curBase.documentID,
-          requirementRevisionId: curBase.revisionID,
+          ...snapOf(val ?? untrack(sourceFields)),
+          expectedVersion: b.version,
+          expectedDocumentId: b.documentID,
+          requirementRevisionId: b.revisionID,
         },
-        ownerTicketID,
+        ownerID,
       ),
-    onSaved: (saved, { value: submittedVal, base: submittedBase }, isActive) => {
+    onSaved: (saved, { value: subVal, base: subBase }, isActive) => {
       if (!isActive) {
-        const prev = saved ? p.drafts.get(ownerTicketID) : undefined;
+        const prev = saved ? p.drafts.get(ownerID) : undefined;
         if (
           saved &&
           prev &&
-          prev.expectedVersion === submittedBase.version &&
-          prev.expectedDocumentId === submittedBase.documentID &&
-          prev.requirementRevisionId === submittedBase.revisionID
+          prev.expectedVersion === subBase.version &&
+          prev.expectedDocumentId === subBase.documentID &&
+          prev.requirementRevisionId === subBase.revisionID
         )
-          p.drafts.set(ownerTicketID, {
+          p.drafts.set(ownerID, {
             ...prev,
             expectedVersion: saved.ticketVersion,
             expectedDocumentId: saved.id,
@@ -192,79 +177,73 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
         return;
       }
       if (!saved) {
-        const curBase = untrack(draft.base);
-        const stale =
-          curBase.version !== p.current.ticket.version ||
-          curBase.documentID !== (currentDocument()?.id ?? null);
-        return stale
+        const b = untrack(draft.base);
+        return b.version !== p.current.ticket.version ||
+          b.documentID !== (currentDocument()?.id ?? null)
           ? { conflict: t("tickets.saveConflictError") }
           : { error: t("tickets.saveFailedError"), phase: "dirty" };
       }
       const nextBase = baseFromSaved(saved);
-      const submittedSnap = snapshotFromFields(submittedVal ?? untrack(sourceFields));
-      if (JSON.stringify(submittedSnap) !== JSON.stringify(currentSnapshot()))
+      if (
+        JSON.stringify(snapOf(subVal ?? untrack(sourceFields))) !==
+        JSON.stringify(currentSnapshot())
+      )
         return { base: nextBase, phase: "dirty", reschedule: true };
-      p.drafts.delete(ownerTicketID);
+      p.drafts.delete(ownerID);
       return { base: nextBase, value: undefined, phase: "saved", reschedule: false };
     },
   });
 
   const fields = () => draft.value() ?? sourceFields();
-  const title = () => fields().title;
-  const description = () => fields().description;
-  const bodyMarkdown = () => fields().body;
-  const parsedRequirement = createMemo(() => parseBody(bodyMarkdown()));
-  const summary = () => parsedRequirement().summary;
+  const parsedReq = createMemo(() => parseBody(fields().body));
   const separateSummary = () =>
-    Boolean((p.latestRevision || proposal()) && summary() !== description());
-  const currentRequirement = (): RequirementContent => normalizedRequirement(parsedRequirement());
+    Boolean((p.latestRevision || proposal()) && parsedReq().summary !== fields().description);
+  const currentReq = (): RequirementContent => normalizedRequirement(parsedReq());
   const currentSnapshot = (): DraftSnapshot => ({
-    title: title().trim(),
-    description: description().trim(),
-    requirement: currentRequirement(),
+    title: fields().title.trim(),
+    description: fields().description.trim(),
+    requirement: currentReq(),
   });
   const hasChanges = () =>
-    title().trim() !== p.current.ticket.title ||
-    description().trim() !== p.current.ticket.description ||
-    (canEditSpecification() && !sameRequirement(currentRequirement(), originalRequirement()));
-
-  const { editing, saving, conflict, saved: savedDocument } = draft;
-  const editorError = () => (saving() ? "" : draft.error());
+    fields().title.trim() !== p.current.ticket.title ||
+    fields().description.trim() !== p.current.ticket.description ||
+    (canEdit() && !sameRequirement(currentReq(), originalReq()));
 
   function retainDraft() {
-    if (untrack(editing)) {
-      const curBase = untrack(draft.base);
-      p.drafts.set(ownerTicketID, {
-        title: untrack(title),
-        description: untrack(description),
-        expectedVersion: curBase.version,
-        expectedDocumentId: curBase.documentID,
-        requirementRevisionId: curBase.revisionID,
-        ...(untrack(proposal) ? { proposalEntryId: untrack(proposal)?.id } : {}),
-        requirement: untrack(parsedRequirement),
-      });
-    } else p.drafts.delete(ownerTicketID);
+    if (!untrack(draft.editing)) return void p.drafts.delete(ownerID);
+    const [b, f] = [untrack(draft.base), untrack(fields)];
+    p.drafts.set(ownerID, {
+      title: f.title,
+      description: f.description,
+      expectedVersion: b.version,
+      expectedDocumentId: b.documentID,
+      requirementRevisionId: b.revisionID,
+      ...(untrack(proposal) ? { proposalEntryId: untrack(proposal)?.id } : {}),
+      requirement: untrack(parsedReq),
+    });
   }
 
   if (restoreRetained && !initialProposalID) onSettled(() => draft.schedule());
 
   createChangeEffect(
     () => ({ ...liveBase(), proposalID: proposal()?.id }),
-    (current, previous) => {
+    (cur, prev) => {
       const nextBase: DraftBase = {
-        version: current.version,
-        documentID: current.documentID,
-        revisionID: current.revisionID,
+        version: cur.version,
+        documentID: cur.documentID,
+        revisionID: cur.revisionID,
       };
-      if (previous && current.proposalID !== previous.proposalID) {
-        const stored = p.drafts.get(ownerTicketID);
-        if (stored?.proposalEntryId === current.proposalID) return;
-        if (untrack(editing) && !current.proposalID) return;
-        draft.replace(undefined, nextBase, "idle");
-        return;
+      if (prev && cur.proposalID !== prev.proposalID) {
+        if (
+          p.drafts.get(ownerID)?.proposalEntryId === cur.proposalID ||
+          (untrack(draft.editing) && !cur.proposalID)
+        )
+          return;
+        return draft.replace(undefined, nextBase, "idle");
       }
-      if (untrack(() => saving() || conflict() || (editing() && hasChanges()))) return;
-      if (current.version >= untrack(draft.base).version) draft.setBase(nextBase);
+      if (untrack(() => draft.saving() || draft.conflict() || (draft.editing() && hasChanges())))
+        return;
+      if (cur.version >= untrack(draft.base).version) draft.setBase(nextBase);
     },
     { defer: true },
   );
@@ -272,21 +251,18 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   async function confirmProposal() {
     if (!ownsEditor()) return;
     draft.cancel();
+    const prop = proposal();
     const parsed = ticketDocumentInput.safeParse({
       commandId: crypto.randomUUID(),
-      expectedVersion: proposal()?.base.version,
-      expectedDocumentId: proposal()?.base.documentId,
-      requirementRevisionId: proposal()?.base.revisionId,
-      title: title().trim(),
-      description: description().trim(),
-      requirement: currentRequirement(),
+      expectedVersion: prop?.base.version,
+      expectedDocumentId: prop?.base.documentId,
+      requirementRevisionId: prop?.base.revisionId,
+      title: fields().title.trim(),
+      description: fields().description.trim(),
+      requirement: currentReq(),
     });
-    if (!parsed.success) {
-      if (["dirty", "failed", "idle", "saved"].includes(draft.phase()))
-        draft.setError(t("tickets.proposalValidationError"));
-      return;
-    }
-    const wasEditing = editing();
+    if (!parsed.success) return draft.setError(t("tickets.proposalValidationError"));
+    const wasEditing = draft.editing();
     draft.markSaving(wasEditing);
     let settled = false;
     try {
@@ -294,23 +270,24 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
         {
           title: parsed.data.title,
           description: parsed.data.description,
-          requirement: currentRequirement(),
+          requirement: currentReq(),
         },
-        ownerTicketID,
+        ownerID,
       );
       if (saved && ownsEditor()) {
         settled = true;
         const nextBase = baseFromSaved(saved);
-        const submittedSnap = {
-          title: parsed.data.title,
-          description: parsed.data.description,
-          requirement: parsed.data.requirement,
-        };
-        if (JSON.stringify(submittedSnap) !== JSON.stringify(currentSnapshot())) {
+        if (
+          JSON.stringify({
+            title: parsed.data.title,
+            description: parsed.data.description,
+            requirement: parsed.data.requirement,
+          }) !== JSON.stringify(currentSnapshot())
+        ) {
           draft.rebase(nextBase, "dirty");
           draft.schedule();
         } else {
-          p.drafts.delete(ownerTicketID);
+          p.drafts.delete(ownerID);
           draft.replace(undefined, nextBase, "saved");
         }
       }
@@ -321,42 +298,40 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
 
   return {
     ownsEditor,
-    editing,
-    editorError,
-    conflict,
-    saving,
-    savedDocument,
+    editing: draft.editing,
+    editorError: () => (draft.saving() ? "" : draft.error()),
+    conflict: draft.conflict,
+    saving: draft.saving,
+    savedDocument: draft.saved,
     proposal,
     currentDocument,
     separateSummary,
     hasChanges,
-    title,
-    setTitle: (next: string) =>
-      draft.setValue({ ...untrack(fields), title: next }, { schedule: false, markDirty: false }),
-    description,
-    summary,
-    bodyMarkdown,
-    updateBody(markdown: string) {
-      const wasSeparate = separateSummary();
+    title: () => fields().title,
+    setTitle: (title: string) =>
+      draft.setValue({ ...untrack(fields), title }, { schedule: false, markDirty: false }),
+    description: () => fields().description,
+    summary: () => parsedReq().summary,
+    bodyMarkdown: () => fields().body,
+    updateBody: (body: string) =>
       draft.setValue(
         {
           ...untrack(fields),
-          body: markdown,
-          ...(!wasSeparate ? { description: parseBody(markdown).summary } : {}),
+          body,
+          ...(!separateSummary() ? { description: parseBody(body).summary } : {}),
         },
         { schedule: false },
-      );
-    },
-    updateDescription(next: string) {
+      ),
+    updateDescription: (description: string) => {
       const cur = untrack(fields);
       draft.setValue(
         !p.latestRevision && !proposal()
           ? {
               ...cur,
-              description: next,
-              body: formatRequirementMarkdown({ ...parsedRequirement(), summary: next }),
+              description,
+              body: formatRequirementMarkdown({ ...parsedReq(), summary: description }),
             }
-          : { ...cur, description: next },
+          : { ...cur, description },
         { schedule: false, markDirty: false },
       );
     },
@@ -367,7 +342,7 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       queueMicrotask(() => void draft.save());
     },
     useSavedVersion: () => {
-      p.drafts.delete(ownerTicketID);
+      p.drafts.delete(ownerID);
       draft.replace(undefined, liveBase(), "idle");
     },
     beginEditing: () => draft.markDirty(),
@@ -375,20 +350,16 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       await draft.save();
     },
     confirmProposal,
-    restoreRevision: async (revision: RequirementRevisionView) => {
-      if (!ownsEditor() || !canEditSpecification()) return;
+    restoreRevision: async (rev: RequirementRevisionView) => {
+      if (!ownsEditor() || !canEdit()) return;
       draft.cancel();
-      const nextDesc = revision.description ?? p.current.ticket.description;
+      const nextDesc = rev.description ?? p.current.ticket.description;
       draft.setValue(
         {
-          title: revision.title ?? p.current.ticket.title,
+          title: rev.title ?? p.current.ticket.title,
           description: nextDesc,
           body: formatRequirementMarkdown(
-            parseRequirement(revision) ?? {
-              summary: nextDesc,
-              acceptanceCriteria: [],
-              nonGoals: [],
-            },
+            parseRequirement(rev) ?? { summary: nextDesc, acceptanceCriteria: [], nonGoals: [] },
           ),
         },
         { schedule: false },

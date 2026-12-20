@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, type Stats, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { and, eq, exists, isNull } from "drizzle-orm";
 import { hasActivePolicySession } from "#auth/session-access";
@@ -16,8 +16,11 @@ import { CommandError } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { scopeRuntimeEmbedding } from "../runtime/api";
 import type { createDeveloperIDERuntime } from "./developer-ide-runtime";
-import { linkAbortSignal, trackStreamingResponse } from "./source-controller";
-import type { createWorkspaceSourceController } from "./source-controller";
+import {
+  type createWorkspaceSourceController,
+  linkAbortSignal,
+  trackStreamingResponse,
+} from "./source-controller";
 
 const DEFAULT_IDE_DIR = resolve(process.cwd(), "deploy/theia-ide/browser-app/lib/frontend");
 
@@ -94,7 +97,10 @@ function injectKabiroOriginMeta(response: Response, originMeta: string): Respons
   });
 }
 
-function resolveSafeEditorFile(rootDir: string, suffix: string): string | number {
+function resolveStaticEditorFile(
+  rootDir: string,
+  suffix: string,
+): { fullPath: string; info: Stats } | number {
   let rel: string;
   try {
     rel = decodeURIComponent(suffix === "/" ? "/index.html" : suffix);
@@ -108,19 +114,26 @@ function resolveSafeEditorFile(rootDir: string, suffix: string): string | number
   )
     return 404;
   const fullPath = resolve(rootDir, `.${rel}`);
-  return fullPath !== rootDir && !fullPath.startsWith(`${rootDir}${sep}`) ? 404 : fullPath;
+  if (fullPath !== rootDir && !fullPath.startsWith(`${rootDir}${sep}`)) return 404;
+  try {
+    const info = statSync(fullPath);
+    return info.isFile() ? { fullPath, info } : 404;
+  } catch {
+    return 404;
+  }
 }
 
-function pickCompressedVariant(
+function selectStaticEncoding(
   fullPath: string,
-  acceptEncoding: string | null,
-): { encoding: "br" | "gzip" | "identity"; path: string } {
-  const preferred = negotiateEncoding(acceptEncoding, false);
-  if (preferred === "br" && existsSync(`${fullPath}.br`))
-    return { encoding: "br", path: `${fullPath}.br` };
-  if (acceptsEncoding(acceptEncoding, "gzip") && existsSync(`${fullPath}.gz`))
-    return { encoding: "gzip", path: `${fullPath}.gz` };
-  return { encoding: "identity", path: fullPath };
+  isIndex: boolean,
+  ae: string | null,
+): ["br" | "gzip" | "identity", string] {
+  if (isIndex) return ["identity", fullPath];
+  if (negotiateEncoding(ae, false) === "br" && existsSync(`${fullPath}.br`))
+    return ["br", `${fullPath}.br`];
+  if (acceptsEncoding(ae, "gzip") && existsSync(`${fullPath}.gz`))
+    return ["gzip", `${fullPath}.gz`];
+  return ["identity", fullPath];
 }
 
 function serveStaticEditorFile(
@@ -131,19 +144,15 @@ function serveStaticEditorFile(
 ): Response {
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response(null, { status: 405, headers: { allow: "GET, HEAD" } });
-  const fullPath = resolveSafeEditorFile(rootDir, suffix);
-  if (typeof fullPath === "number") return new Response(null, { status: fullPath });
-  let info: ReturnType<typeof statSync>;
-  try {
-    info = statSync(fullPath);
-    if (!info.isFile()) return new Response(null, { status: 404 });
-  } catch {
-    return new Response(null, { status: 404 });
-  }
+  const resolved = resolveStaticEditorFile(rootDir, suffix);
+  if (typeof resolved === "number") return new Response(null, { status: resolved });
+  const { fullPath, info } = resolved;
   const isIndex = fullPath === resolve(rootDir, "index.html");
-  const { encoding, path: servedPath } = isIndex
-    ? { encoding: "identity" as const, path: fullPath }
-    : pickCompressedVariant(fullPath, request.headers.get("accept-encoding"));
+  const [encoding, servedPath] = selectStaticEncoding(
+    fullPath,
+    isIndex,
+    request.headers.get("accept-encoding"),
+  );
   const servedInfo = encoding !== "identity" ? statSync(servedPath) : info;
   const etag = `W/"${encoding}-${servedInfo.size.toString(16)}-${Math.trunc(servedInfo.mtimeMs).toString(16)}"`;
   const headers = new Headers({
@@ -152,22 +161,17 @@ function serveStaticEditorFile(
       : Bun.file(fullPath).type || "application/octet-stream",
     vary: "Accept-Encoding",
     "x-content-type-options": "nosniff",
-    "cache-control":
-      !isIndex && HASHED_ASSET_RE.test(fullPath)
+    "cache-control": isIndex
+      ? "private, no-cache"
+      : HASHED_ASSET_RE.test(fullPath)
         ? "private, max-age=31536000, immutable"
-        : !isIndex
-          ? "private, max-age=86400, stale-while-revalidate=604800"
-          : "private, no-cache",
+        : "private, max-age=86400, stale-while-revalidate=604800",
   });
   if (encoding !== "identity") headers.set("content-encoding", encoding);
   if (!isIndex) {
     headers.set("etag", etag);
-    if (
-      request.headers
-        .get("if-none-match")
-        ?.split(",")
-        .some((v) => v.trim() === "*" || v.trim() === etag)
-    )
+    const inm = request.headers.get("if-none-match");
+    if (inm?.split(",").some((v) => v.trim() === "*" || v.trim() === etag))
       return new Response(null, { status: 304, headers });
   }
   const response = new Response(request.method === "HEAD" ? null : Bun.file(servedPath), {
@@ -226,8 +230,7 @@ export function createDeveloperIDEEdge(
   async function authorizeAccess(request: Request, userID: string, requireFresh = false) {
     const tokens = readGrantCookies(request, "kabiro_editor_access");
     if (!tokens.length) return undefined;
-    const url = kabiroRequestURL(request, kabiroOrigin);
-    const currentNow = now();
+    const [url, currentNow] = [kabiroRequestURL(request, kabiroOrigin), now()];
     for (const token of tokens) {
       const grant = grantMap.get(token);
       if (grant?.kind !== "access" || !grantMatches(grant, url, userID)) continue;
@@ -268,25 +271,6 @@ export function createDeveloperIDEEdge(
     });
   }
 
-  async function dispatch(
-    parsed: NonNullable<ReturnType<typeof parseRoute>>,
-    request: Request,
-    authorized: NonNullable<Awaited<ReturnType<typeof authorizeAccess>>>,
-    signal: AbortSignal,
-  ): Promise<Response> {
-    const scopedReq = new Request(request, { signal });
-    const execution = await runtime.route(parsed.suffix, scopedReq, authorized);
-    if (execution) return scopeRuntimeEmbedding(execution, kabiroOrigin);
-    const sourceMatch = parsed.suffix.match(sourceActionRoute);
-    const res =
-      sourceMatch?.[1] && sourceMatch[2]
-        ? await sources.forward(sourceMatch[1], parsed.userID, sourceMatch[2], scopedReq)
-        : parsed.suffix.startsWith("/__kabiro/")
-          ? json({ error: "Editor operation is unavailable" }, 404)
-          : serveStaticEditorFile(ideDir, parsed.suffix, request, originMeta);
-    return scopeRuntimeEmbedding(res, kabiroOrigin);
-  }
-
   const storeGrant = (grant: CachedIDEGrant) => {
     const t = now();
     for (const [tok, g] of [...grantMap]) if (g.expires <= t) revokeGrant(tok);
@@ -299,6 +283,43 @@ export function createDeveloperIDEEdge(
     grantMap.set(token, grant);
     return token;
   };
+
+  async function forwardAuthorized(
+    suffix: string,
+    userID: string,
+    request: Request,
+    authorized: NonNullable<Awaited<ReturnType<typeof authorizeAccess>>>,
+  ) {
+    const { controller, unlink } = linkAbortSignal(request.signal);
+    requests.set(controller, authorized.token);
+    const finish = () => {
+      requests.delete(controller);
+      unlink();
+    };
+    try {
+      const scopedReq = new Request(request, { signal: controller.signal });
+      const execution = await runtime.route(suffix, scopedReq, authorized);
+      const sourceMatch = execution ? null : suffix.match(sourceActionRoute);
+      const rawRes =
+        execution ??
+        (sourceMatch?.[1] && sourceMatch[2]
+          ? await sources.forward(sourceMatch[1], userID, sourceMatch[2], scopedReq)
+          : suffix.startsWith("/__kabiro/")
+            ? json({ error: "Editor operation is unavailable" }, 404)
+            : serveStaticEditorFile(ideDir, suffix, request, originMeta));
+      const response = scopeRuntimeEmbedding(rawRes, kabiroOrigin);
+      if (response.headers.get("content-type")?.includes("text/event-stream"))
+        return trackStreamingResponse(response, controller, finish, {
+          errorMessage: "Editor connection closed",
+        });
+      finish();
+      return response;
+    } catch (cause) {
+      finish();
+      controller.abort();
+      throw cause;
+    }
+  }
 
   return {
     matches: (path: string) => editorRoute.test(path),
@@ -319,9 +340,9 @@ export function createDeveloperIDEEdge(
         const candidateID = personalWorkspaceIdentity(issueOpts.projectID, userID).workspaceID;
         resolvedWorkspaceID = await sources.get(candidateID, userID).then(
           () => candidateID,
-          (cause: unknown) => {
-            if (cause instanceof CommandError) return undefined;
-            throw cause;
+          (c: unknown) => {
+            if (c instanceof CommandError) return undefined;
+            throw c;
           },
         );
       }
@@ -334,9 +355,8 @@ export function createDeveloperIDEEdge(
       };
       if (!(await hasValidSession(grant)))
         throw new CommandError("forbidden", "Editor access required");
-      const token = storeGrant(grant);
       const url = new URL(developerIDEPath(userID), developerIDEOrigin(kabiroOrigin, userID));
-      url.searchParams.set("kabiro-grant", token);
+      url.searchParams.set("kabiro-grant", storeGrant(grant));
       if (resolvedWorkspaceID) url.searchParams.set("workspace", resolvedWorkspaceID);
       if (theme) url.searchParams.set("theme", theme);
       if (issueOpts?.accent && IDE_ACCENT_PATTERN.test(issueOpts.accent))
@@ -381,25 +401,7 @@ export function createDeveloperIDEEdge(
         const source = await sources.get(sourceCtx[1], parsed.userID);
         return json({ workspaceID: source.workspaceID, label: source.label });
       }
-      const { controller, unlink } = linkAbortSignal(request.signal);
-      requests.set(controller, authorized.token);
-      const finish = () => {
-        requests.delete(controller);
-        unlink();
-      };
-      try {
-        const response = await dispatch(parsed, request, authorized, controller.signal);
-        if (response.headers.get("content-type")?.includes("text/event-stream"))
-          return trackStreamingResponse(response, controller, finish, {
-            errorMessage: "Editor connection closed",
-          });
-        finish();
-        return response;
-      } catch (cause) {
-        finish();
-        controller.abort();
-        throw cause;
-      }
+      return forwardAuthorized(parsed.suffix, parsed.userID, request, authorized);
     },
     async revokeUser(userID: string) {
       for (const [token, grant] of [...grantMap]) if (grant.userID === userID) revokeGrant(token);
@@ -414,32 +416,29 @@ export function createDeveloperIDEEdge(
         if (grant.expires <= currentNow) revokeGrant(token);
         else active.push([token, grant]);
       }
-      const sessionResults = new Map<string, boolean>();
-      const devResults = new Map<string, boolean>();
-      const isGrantAllowed = async (grant: CachedIDEGrant): Promise<boolean> => {
-        const sKey = `${grant.userID}:${grant.sessionID}`;
-        let sessionOk = sessionResults.get(sKey);
-        if (sessionOk === undefined) {
-          sessionOk = await hasValidSession(grant);
-          sessionResults.set(sKey, sessionOk);
-        }
-        if (!sessionOk) return false;
-        if (options?.skipAccessCheck) return true;
-        let devOk = devResults.get(grant.userID);
-        if (devOk === undefined) {
-          devOk = await assertDeveloperAccess(database, grant.userID).then(
-            () => true,
-            (cause: unknown) => {
-              if (cause instanceof CommandError) return false;
-              throw cause;
-            },
-          );
-          devResults.set(grant.userID, devOk);
-        }
-        return devOk;
-      };
+      const [sessionResults, devResults] = [new Map<string, boolean>(), new Map<string, boolean>()];
       for (const [token, grant] of active) {
-        if (!(await isGrantAllowed(grant))) revokeGrant(token);
+        const sKey = `${grant.userID}:${grant.sessionID}`;
+        let ok = sessionResults.get(sKey);
+        if (ok === undefined) {
+          ok = await hasValidSession(grant);
+          sessionResults.set(sKey, ok);
+        }
+        if (ok && !options?.skipAccessCheck) {
+          let devOk = devResults.get(grant.userID);
+          if (devOk === undefined) {
+            devOk = await assertDeveloperAccess(database, grant.userID).then(
+              () => true,
+              (c: unknown) => {
+                if (c instanceof CommandError) return false;
+                throw c;
+              },
+            );
+            devResults.set(grant.userID, devOk);
+          }
+          ok = devOk;
+        }
+        if (!ok) revokeGrant(token);
       }
       runtime.sweep();
       return swept || requests.size > 0;

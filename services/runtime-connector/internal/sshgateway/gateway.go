@@ -83,10 +83,8 @@ func HostSignerFromSeed(seed []byte) (ssh.Signer, error) {
 }
 
 func New(cfg Config) (*Gateway, error) {
-	for _, req := range [][2]string{{cfg.ListenAddr, "listen address is required"}, {cfg.AuthorizeURL, "authorize URL is required"}, {cfg.Secret, "gateway secret is required"}} {
-		if strings.TrimSpace(req[0]) == "" {
-			return nil, errors.New(req[1])
-		}
+	if strings.TrimSpace(cfg.ListenAddr) == "" || strings.TrimSpace(cfg.AuthorizeURL) == "" || strings.TrimSpace(cfg.Secret) == "" {
+		return nil, errors.New("listen address, authorize URL, and gateway secret are required")
 	}
 	if _, err := url.Parse(cfg.AuthorizeURL); err != nil {
 		return nil, fmt.Errorf("invalid authorize URL: %w", err)
@@ -207,10 +205,7 @@ func (g *Gateway) authorizePublicKey(ctx context.Context, username string, key s
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthBodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
+	if err != nil || resp.StatusCode != http.StatusOK {
 		return nil, errors.New("public key authorization rejected")
 	}
 	var parsed authorizeResponse
@@ -259,7 +254,7 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 		return
 	}
 	ws.SetReadLimit(protocol.MaxMessageBytes)
-	mux := newGatewayMux(ws)
+	mux := &gatewayMux{ws: ws, channels: map[uint32]*gwChannel{}, done: make(chan struct{})}
 	teardown := sync.OnceFunc(func() { mux.closeAll(); _ = ws.Close(); _ = clientSSH.Close() })
 	defer teardown()
 	defer context.AfterFunc(ctx, teardown)()

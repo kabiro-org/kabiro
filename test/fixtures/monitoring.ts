@@ -83,7 +83,7 @@ export async function monitoringFixture(
     if (!saved.url) throw new Error("Owned webhook URL missing");
     const url = saved.url;
     async function receive(fingerprint = "invoice-error") {
-      const response = await routes.intake(
+      const res = await routes.intake(
         new Request(url, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -95,9 +95,10 @@ export async function monitoringFixture(
           }),
         }),
       );
-      if (response?.status !== 202) throw new Error("Owned webhook delivery failed");
-      const [row] = await database.client<{ id: string }[]>`
-        SELECT id FROM kabiro.monitoring_incident WHERE hook_id=${hookId} ORDER BY received_at DESC,id DESC LIMIT 1`;
+      if (res?.status !== 202) throw new Error("Owned webhook delivery failed");
+      const [row] = await database.client<
+        { id: string }[]
+      >`SELECT id FROM kabiro.monitoring_incident WHERE hook_id=${hookId} ORDER BY received_at DESC,id DESC LIMIT 1`;
       if (!row) throw new Error("Owned incident missing");
       return row.id;
     }

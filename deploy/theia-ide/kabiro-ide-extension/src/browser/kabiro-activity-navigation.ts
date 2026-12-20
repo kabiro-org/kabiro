@@ -50,11 +50,6 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
       });
   }
 
-  #workspaceID() {
-    const r = this.workspaces.workspace?.resource;
-    return r?.scheme === workspaceScheme ? r.authority : undefined;
-  }
-
   #clearHighlight() {
     const current = this.#highlight;
     if (!current) return;
@@ -71,7 +66,7 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
         type: "kabiro:activity-opened",
         id: target.id,
         workspaceID: target.workspaceID,
-        ...(error ? { error } : {}),
+        ...(error && { error }),
       },
       origin,
     );
@@ -79,7 +74,8 @@ export class KabiroActivityNavigation implements FrontendApplicationContribution
 
   #receive(data: unknown, origin: string) {
     const target = activityNavigationMessage(data);
-    if (!target || this.#workspaceID() !== target.workspaceID) return;
+    const r = this.workspaces.workspace?.resource;
+    if (!target || r?.scheme !== workspaceScheme || r.authority !== target.workspaceID) return;
     if (target.kind === "follow") {
       clearTimeout(this.#followTimer);
       this.#followTimer = setTimeout(() => void this.#follow(target), 500);

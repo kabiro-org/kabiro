@@ -28,7 +28,6 @@ export const workspaceSubmissionInput = z.strictObject({
   expectedRemoteHead: sha,
   message: z.string().trim().min(1).max(240),
 });
-
 const KNOWN_REJECTIONS = new Set([
   NO_CHANGES_TO_COMMIT,
   "workspace HEAD no longer matches the commit intent",
@@ -46,9 +45,6 @@ export function createWorkspaceSubmission(
   const queue = createKeyedQueue();
   const committedListeners = new Set<(changeID: string) => void>();
   let closing = false;
-  const notifyCommitted = (changeID: string) => {
-    for (const listener of committedListeners) listener(changeID);
-  };
 
   const findSubmission = async (id: string) =>
     (
@@ -139,6 +135,58 @@ export function createWorkspaceSubmission(
     },
     async submit(userID: string, raw: z.infer<typeof workspaceSubmissionInput>) {
       if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
+      const pushCandidate = async (
+        saved: Awaited<ReturnType<typeof loadAuthorizedScopeIn>>,
+        input: z.infer<typeof workspaceSubmissionInput>,
+      ) => {
+        const repository = forgeRepositoryFromURL(saved.cloneURL);
+        try {
+          return await prepareAndPushChangeCommit(
+            (attemptID, op) => hub.parentOperation(attemptID, op),
+            {
+              attemptID: saved.attemptID,
+              operationId: input.requestID,
+              prepareAction: "git-prepare-commit",
+              expectedPrepareSha: input.expectedHead,
+              expectedPushSha: input.expectedRemoteHead,
+              commitMessage: input.message,
+              authorName: saved.authorName,
+              authorEmail: saved.authorEmail,
+              branch: saved.branch,
+              repositoryURL: saved.cloneURL,
+              username: credentials.username,
+              password: credentials.password,
+              beforePush: async (shaValue) => {
+                const remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
+                if (remoteHead === shaValue) return "already-pushed";
+                if (remoteHead !== input.expectedRemoteHead)
+                  throw new CommandError(
+                    "conflict",
+                    "Ticket branch changed outside this submission. Nothing was force-pushed.",
+                  );
+                await writing.protect(saved.changeID, [credentials.username]);
+                return "push";
+              },
+              confirmRemote: async (shaValue, remoteSHA) => {
+                const remoteHead =
+                  remoteSHA === shaValue
+                    ? remoteSHA
+                    : (await forge.getBranch(repository, saved.branch))?.headSha;
+                if (remoteHead !== shaValue)
+                  throw new CommandError(
+                    "unavailable",
+                    "Exact submitted commit is not confirmed on the Ticket branch",
+                  );
+                return true;
+              },
+            },
+          );
+        } catch (cause) {
+          const msg = cause instanceof Error ? cause.message : "";
+          if (KNOWN_REJECTIONS.has(msg)) throw new CommandError("conflict", msg);
+          throw cause;
+        }
+      };
       const task = (async () => {
         const input = workspaceSubmissionInput.parse(raw);
         return queue.run(input.workspaceID, async () => {
@@ -157,54 +205,7 @@ export function createWorkspaceSubmission(
           const saved = await database.db.transaction((tx) =>
             loadAuthorizedScopeIn(tx, userID, input.workspaceID, true),
           );
-          const repository = forgeRepositoryFromURL(saved.cloneURL);
-          let commitSHA: string;
-          try {
-            commitSHA = await prepareAndPushChangeCommit(
-              (attemptID, op) => hub.parentOperation(attemptID, op),
-              {
-                attemptID: saved.attemptID,
-                operationId: input.requestID,
-                prepareAction: "git-prepare-commit",
-                expectedPrepareSha: input.expectedHead,
-                expectedPushSha: input.expectedRemoteHead,
-                commitMessage: input.message,
-                authorName: saved.authorName,
-                authorEmail: saved.authorEmail,
-                branch: saved.branch,
-                repositoryURL: saved.cloneURL,
-                username: credentials.username,
-                password: credentials.password,
-                beforePush: async (shaValue) => {
-                  const remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
-                  if (remoteHead === shaValue) return "already-pushed";
-                  if (remoteHead !== input.expectedRemoteHead)
-                    throw new CommandError(
-                      "conflict",
-                      "Ticket branch changed outside this submission. Nothing was force-pushed.",
-                    );
-                  await writing.protect(saved.changeID, [credentials.username]);
-                  return "push";
-                },
-                confirmRemote: async (shaValue, remoteSHA) => {
-                  const remoteHead =
-                    remoteSHA === shaValue
-                      ? remoteSHA
-                      : (await forge.getBranch(repository, saved.branch))?.headSha;
-                  if (remoteHead !== shaValue)
-                    throw new CommandError(
-                      "unavailable",
-                      "Exact submitted commit is not confirmed on the Ticket branch",
-                    );
-                  return true;
-                },
-              },
-            );
-          } catch (cause) {
-            const msg = cause instanceof Error ? cause.message : "";
-            if (KNOWN_REJECTIONS.has(msg)) throw new CommandError("conflict", msg);
-            throw cause;
-          }
+          const commitSHA = await pushCandidate(saved, input);
           await database.db.transaction(async (tx) => {
             const locked = await readChangeScopeIn(tx, saved.changeID);
             await tx
@@ -235,7 +236,7 @@ export function createWorkspaceSubmission(
                 );
             await notifyChangeById(tx, saved.changeID);
           });
-          notifyCommitted(saved.changeID);
+          for (const l of committedListeners) l(saved.changeID);
           return {
             requestID: input.requestID,
             workspaceID: input.workspaceID,

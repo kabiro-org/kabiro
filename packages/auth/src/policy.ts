@@ -12,7 +12,6 @@ import { type createDatabase, isUniqueViolation } from "#db/client";
 import { authExternalIdentity } from "#db/schema";
 
 export type AuthDatabase = ReturnType<typeof createDatabase>;
-
 const sessionPolicyFields = z.object({ loginMethod: z.string(), authenticatedAt: z.coerce.date() });
 
 export {
@@ -38,19 +37,19 @@ export function identityPolicyFromEnv(
 ): IdentityPolicy {
   const rawDays = env["KABIRO_SESSION_DAYS"]?.trim();
   const sessionDays = rawDays ? Number(rawDays) : 7;
-  if (!Number.isInteger(sessionDays) || sessionDays < 1 || sessionDays > 30) {
+  if (!Number.isInteger(sessionDays) || sessionDays < 1 || sessionDays > 30)
     throw new Error("KABIRO_SESSION_DAYS must be an integer between 1 and 30");
-  }
-  const issuer = env["KABIRO_OIDC_ISSUER"]?.trim();
-  const clientId = env["KABIRO_OIDC_CLIENT_ID"]?.trim();
-  const clientSecret = env["KABIRO_OIDC_CLIENT_SECRET"]?.trim();
-  const domain = env["KABIRO_OIDC_DOMAIN"]?.trim();
+  const [issuer, clientId, clientSecret, domain] = [
+    env["KABIRO_OIDC_ISSUER"]?.trim(),
+    env["KABIRO_OIDC_CLIENT_ID"]?.trim(),
+    env["KABIRO_OIDC_CLIENT_SECRET"]?.trim(),
+    env["KABIRO_OIDC_DOMAIN"]?.trim(),
+  ];
   if (!(issuer || clientId || clientSecret || domain)) return { sessionDays };
-  if (!issuer || !clientId || !clientSecret || !domain) {
+  if (!issuer || !clientId || !clientSecret || !domain)
     throw new Error(
       "OIDC sign-in requires KABIRO_OIDC_ISSUER, KABIRO_OIDC_CLIENT_ID, KABIRO_OIDC_CLIENT_SECRET, and KABIRO_OIDC_DOMAIN",
     );
-  }
   const base = issuer.replace(/\/$/, "");
   return {
     sessionDays,
@@ -70,10 +69,10 @@ export function identityPolicyFromEnv(
 }
 
 export async function requireAccountAccess(database: DBTransactionAdapter, userId: string) {
-  const access = await database.findOne<{
-    id: string;
-    disabledAt: Date | null;
-  }>({ model: "user", where: [{ field: "id", value: userId }] });
+  const access = await database.findOne<{ id: string; disabledAt: Date | null }>({
+    model: "user",
+    where: [{ field: "id", value: userId }],
+  });
   if (!access || access.disabledAt)
     throw new APIError("FORBIDDEN", {
       code: "ACCOUNT_DISABLED",
@@ -82,7 +81,7 @@ export async function requireAccountAccess(database: DBTransactionAdapter, userI
   return access;
 }
 
-const BLOCKED_SELF_SERVICE_PATHS = new Set([
+const BLOCKED_PATHS = new Set([
   "/link-social",
   "/unlink-account",
   "/change-email",
@@ -93,7 +92,6 @@ const BLOCKED_SELF_SERVICE_PATHS = new Set([
   "/sign-in/social",
 ]);
 const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
-
 const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
 const returnedUserId = (v: unknown) =>
   isRecord(v) && isRecord(v["user"]) && typeof v["user"]["id"] === "string"
@@ -142,7 +140,7 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
           handler: createAuthMiddleware(async (ctx) => {
             if (
               (ctx.path.startsWith("/sso/") && !ctx.path.startsWith("/sso/callback/")) ||
-              BLOCKED_SELF_SERVICE_PATHS.has(ctx.path)
+              BLOCKED_PATHS.has(ctx.path)
             )
               throw new APIError("NOT_FOUND");
             if (ctx.path !== "/sign-in/sso") return;
@@ -187,9 +185,8 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
                 return ctx.json(null);
             }
             const rawUser = ctx.context.session?.user as { disabledAt?: Date | null } | undefined;
-            if (rawUser && "disabledAt" in rawUser) {
+            if (rawUser && "disabledAt" in rawUser)
               return rawUser.disabledAt ? ctx.json(null) : undefined;
-            }
             const userId = returnedUserId(ret);
             if (!userId) return;
             try {
@@ -256,6 +253,7 @@ export async function resolveIdentity(
       message: "Ask a System Manager to resolve this account",
     });
   const userId = crypto.randomUUID();
+  const now = new Date();
   await database.create({
     model: "user",
     forceAllowId: true,
@@ -264,8 +262,8 @@ export async function resolveIdentity(
       email,
       name: input.providerUser.name || email,
       emailVerified: input.providerUser.emailVerified,
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      createdAt: now,
+      updatedAt: now,
     },
   });
   try {
@@ -275,7 +273,7 @@ export async function resolveIdentity(
         userId,
         issuer: input.accountKey.issuer,
         subject: input.accountKey.accountId,
-        createdAt: new Date(),
+        createdAt: now,
       },
     });
   } catch (cause) {

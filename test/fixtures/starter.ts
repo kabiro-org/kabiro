@@ -5,8 +5,6 @@ import { starterFiles } from "../../apps/kabiro/src/platform/setup/starter";
 import { applyEnv } from "./integration-helpers";
 import { ownedTestDatabase, resolveTestPostgres } from "./postgres-server";
 
-// Controlled source/controller tests only. These references are not published
-// images, and must never be supplied to a live native runtime.
 export const controlledStarterInput = {
   platform: "linux/arm64",
   images: {
@@ -16,21 +14,19 @@ export const controlledStarterInput = {
   },
 };
 
-// Direct controller tests run in this process, not the owned Kabiro child.
-// Install only this test's catalog/selection, then restore both exact old values.
 export async function installControlledStarterCatalog(nativeConfiguration: string) {
   const configuration = JSON.parse(await readFile(nativeConfiguration, "utf8"));
   if (configuration.deployment !== "owned-test")
     throw new Error("Controlled Starter images must not be used by a live native installation");
-  const platform = `linux/${nativeRuntimeArchitecture(configuration.runtime)}`;
   return applyEnv({
-    KABIRO_STARTER_IMAGES: JSON.stringify({ ...controlledStarterInput.images, platform }),
+    KABIRO_STARTER_IMAGES: JSON.stringify({
+      ...controlledStarterInput.images,
+      platform: `linux/${nativeRuntimeArchitecture(configuration.runtime)}`,
+    }),
     KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION: nativeConfiguration,
   });
 }
 
-// A fresh authored checkout, build output and database for every proof.
-// No retained Kabiro process, repository, user or runtime is touched.
 export async function starterApplication() {
   const id = crypto.randomUUID();
   const directory = resolve(".kabiro/test-results/starters", id);
@@ -38,7 +34,7 @@ export async function starterApplication() {
   let database: Awaited<ReturnType<typeof ownedTestDatabase>> | undefined;
   const children: ReturnType<typeof Bun.spawn>[] = [];
   const logs: Promise<void>[] = [];
-  async function dispose() {
+  const dispose = async () => {
     for (const child of children) {
       if (child.exitCode === null) child.kill("SIGKILL");
       await child.exited;
@@ -47,7 +43,7 @@ export async function starterApplication() {
     await database?.dispose();
     await server.dispose();
     await rm(directory, { recursive: true, force: true });
-  }
+  };
   try {
     database = await ownedTestDatabase(server.identity, id, "template0");
     const env = {
@@ -65,17 +61,21 @@ export async function starterApplication() {
       resolve("templates/starter-app/node_modules"),
       resolve(directory, "node_modules"),
     );
+    const launch = (args: string[], extra: Record<string, string>) => {
+      const child = Bun.spawn(args, {
+        cwd: directory,
+        env: { ...env, ...extra },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      children.push(child);
+      return child;
+    };
     return {
       directory,
       env,
       async command(args: string[]) {
-        const child = Bun.spawn(args, {
-          cwd: directory,
-          env: { ...env, NODE_ENV: "production" },
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        children.push(child);
+        const child = launch(args, { NODE_ENV: "production" });
         const [stdout, stderr, status] = await Promise.all([
           new Response(child.stdout).text(),
           new Response(child.stderr).text(),
@@ -85,13 +85,7 @@ export async function starterApplication() {
         return stdout;
       },
       spawn(args: string[], extra: Record<string, string>) {
-        const child = Bun.spawn(args, {
-          cwd: directory,
-          env: { ...env, ...extra },
-          stdout: "pipe",
-          stderr: "pipe",
-        });
-        children.push(child);
+        const child = launch(args, extra);
         for (const [name, stream] of [
           ["stdout", child.stdout],
           ["stderr", child.stderr],

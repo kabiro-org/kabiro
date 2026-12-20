@@ -32,7 +32,6 @@ const TURN_NOTICE_KEYS: Record<string, TranslationKey> = {
   dispatching: "desktop.errSavedAgentWorking",
   running: "desktop.errSavedAgentWorking",
 };
-
 const savedResponseNotice = (turn: ConversationView["turn"], commandID: string) =>
   turn?.commandId !== commandID
     ? t("desktop.errSavedAgentUnconfirmed")
@@ -49,12 +48,11 @@ const OPEN_VIEW_TARGETS = new Set([
   "preview",
   "settings",
 ]);
-
-export interface OrchestratorOpenViewHint {
+export type OrchestratorOpenViewHint = {
   readonly target: "board" | "ticket" | "epic" | "wiki" | "ide" | "preview" | "settings";
   readonly id?: string | undefined;
   readonly split?: boolean | undefined;
-}
+};
 
 function latestOpenViewHint(
   conversation: ConversationView,
@@ -106,7 +104,7 @@ const PLANNING_PROMPTS: Record<PlanningIntent, string> = {
   "requirements-interview": "Start a requirements interview for this Ticket.",
 };
 
-export function createConversationCommands(dependencies: {
+export function createConversationCommands(deps: {
   core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
@@ -124,18 +122,18 @@ export function createConversationCommands(dependencies: {
     windowState,
     conversationSelection,
     conversationState,
-    lifecycle,
+    isDisposed,
     mutate,
     setError,
     assistantPending,
-  } = dependencies.core;
-  const { agentState, presentation, reads } = dependencies;
+  } = deps.core;
+  const { agentState, presentation, reads } = deps;
   const handledOpenViews = new Set<string>();
 
-  async function publishConversationAndTicket(value: ConversationView, streamTurnId?: string) {
+  async function publishConv(value: ConversationView, streamTurnId?: string) {
     conversationState.publish(value);
     const hint = latestOpenViewHint(value, streamTurnId, handledOpenViews);
-    if (hint) dependencies.onOpenView?.(hint);
+    if (hint) deps.onOpenView?.(hint);
     if (value.ticketId) {
       if (value.ticketId !== store.selectedTicketID)
         setStore((s) => {
@@ -145,57 +143,49 @@ export function createConversationCommands(dependencies: {
     }
   }
 
-  async function recoverFailedMessage(
-    projectID: string,
-    ticketID: string | undefined,
-    contextID: string | undefined,
-    streamKey: string,
-    commandId: string | undefined,
-    contextIsCurrent: () => boolean,
-    clearSubmittedDraft: () => void,
-  ): Promise<boolean> {
-    const settleFailed = () => {
-      if (!commandId) return;
-      if (contextIsCurrent())
-        conversationState.markProvisionalUserMessageFailed(streamKey, commandId);
-      else conversationState.clearProvisionalUserMessage(streamKey, commandId);
+  async function recoverFailedSend(opts: {
+    projectID: string;
+    ticketID: string | undefined;
+    contextID: string | undefined;
+    streamKey: string;
+    commandId: string | undefined;
+    isCurrent: () => boolean;
+    clearDraft: () => void;
+  }): Promise<boolean> {
+    const settle = () => {
+      if (!opts.commandId) return;
+      if (opts.isCurrent())
+        conversationState.markProvisionalUserMessageFailed(opts.streamKey, opts.commandId);
+      else conversationState.clearProvisionalUserMessage(opts.streamKey, opts.commandId);
     };
-    if (!contextIsCurrent()) {
-      if (commandId) conversationState.clearProvisionalUserMessage(streamKey, commandId);
+    if (!opts.isCurrent()) {
+      settle();
       return false;
     }
     const refreshed = await getConversation({
       data: {
-        projectId: projectID,
-        input: conversationScopePayload(ticketID, "project", contextID),
+        projectId: opts.projectID,
+        input: conversationScopePayload(opts.ticketID, "project", opts.contextID),
       },
     }).catch(() => null);
-    if (!refreshed || !contextIsCurrent()) {
-      settleFailed();
+    if (!refreshed || !opts.isCurrent()) {
+      settle();
       return false;
     }
     conversationState.publish(refreshed);
     const admitted = Boolean(
-      commandId &&
+      opts.commandId &&
         refreshed.entries.some(
-          (e) => e.kind === "user-message" && e.payload["commandId"] === commandId,
+          (e) => e.kind === "user-message" && e.payload["commandId"] === opts.commandId,
         ),
     );
-    if (!admitted || !commandId) {
-      settleFailed();
+    if (!admitted || !opts.commandId) {
+      settle();
       return false;
     }
-    conversationState.clearProvisionalUserMessage(streamKey, commandId);
-    try {
-      clearSubmittedDraft();
-      setError(savedResponseNotice(refreshed.turn, commandId));
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("desktop.errBrowserRecoveryUnavailable"),
-      );
-    }
+    conversationState.clearProvisionalUserMessage(opts.streamKey, opts.commandId);
+    opts.clearDraft();
+    setError(savedResponseNotice(refreshed.turn, opts.commandId));
     return true;
   }
 
@@ -207,19 +197,23 @@ export function createConversationCommands(dependencies: {
   ): Promise<boolean> {
     const projectID = store.selectedProjectID;
     if (!projectID) return false;
-    const ticketID = assistantTicketID();
+    const [ticketID, contextID, streamKey, scope] = [
+      assistantTicketID(),
+      conversationState.current()?.contextId ?? undefined,
+      conversationSelection.key(),
+      agentState.agentCommandScope("project-message"),
+    ];
     const studioFocus = ticketID ? undefined : (studioFocusOverride ?? studio.activeStudioFocus());
-    const contextID = conversationState.current()?.contextId ?? undefined;
-    const streamKey = conversationSelection.key();
-    const scope = agentState.agentCommandScope("project-message");
-    let streamTurnId: string | undefined;
-    let commandId: string | undefined;
-    let cleared = false;
+    let [streamTurnId, commandId, cleared] = [
+      undefined as string | undefined,
+      undefined as string | undefined,
+      false,
+    ];
 
-    const contextIsCurrent = () => {
+    const isCurrent = () => {
       const curCtx = conversationState.current()?.contextId ?? undefined;
       return (
-        !lifecycle.disposed &&
+        !isDisposed() &&
         store.selectedProjectID === projectID &&
         assistantTicketID() === ticketID &&
         (contextID !== undefined
@@ -227,18 +221,18 @@ export function createConversationCommands(dependencies: {
           : curCtx === undefined && conversationSelection.key() === streamKey)
       );
     };
-    const clearSubmittedDraft = () => {
+    const clearDraft = () => {
       if (cleared) return;
       cleared = true;
       agentState.clearMessageDraft(scope);
-      if (contextIsCurrent()) onAdmitted?.();
+      if (isCurrent()) onAdmitted?.();
     };
     const onStreamEvent = (event: Parameters<Parameters<typeof streamConversation>[2]>[0]) => {
-      if (lifecycle.disposed) return;
+      if (isDisposed()) return;
       if (event.type === "admitted") {
         streamTurnId = event.turnId;
-        clearSubmittedDraft();
-        if (contextIsCurrent()) void reads.refreshConversation().catch(() => undefined);
+        clearDraft();
+        if (isCurrent()) void reads.refreshConversation().catch(() => undefined);
       } else if (event.type === "progress" && event.turnId === streamTurnId)
         conversationState.publishProgress(streamKey, event.turnId, event.progress);
       else if (event.type === "answer" && event.turnId === streamTurnId)
@@ -249,7 +243,7 @@ export function createConversationCommands(dependencies: {
 
     const result = await mutate(
       async () => {
-        if (!contextIsCurrent()) return;
+        if (!isCurrent()) return;
         const currentCommandId = crypto.randomUUID();
         commandId = currentCommandId;
         if (!intent)
@@ -280,11 +274,11 @@ export function createConversationCommands(dependencies: {
           { signal: streamController.signal },
           onStreamEvent,
         ).finally(detachStream);
-        clearSubmittedDraft();
+        clearDraft();
         if (commandId) conversationState.clearProvisionalUserMessage(streamKey, commandId);
-        if (contextIsCurrent()) await publishConversationAndTicket(value, streamTurnId);
+        if (isCurrent()) await publishConv(value, streamTurnId);
       },
-      contextIsCurrent,
+      isCurrent,
       streamKey,
     );
 
@@ -293,15 +287,15 @@ export function createConversationCommands(dependencies: {
       if (commandId) conversationState.clearProvisionalUserMessage(streamKey, commandId);
       return true;
     }
-    return recoverFailedMessage(
+    return recoverFailedSend({
       projectID,
       ticketID,
       contextID,
       streamKey,
       commandId,
-      contextIsCurrent,
-      clearSubmittedDraft,
-    );
+      isCurrent,
+      clearDraft,
+    });
   }
 
   async function submitInterviewAnswer(
@@ -309,19 +303,21 @@ export function createConversationCommands(dependencies: {
     question: InterviewQuestion,
     answer: { selectedOptionIds: string[]; customText: string },
   ) {
-    const ticketID = assistantTicketID();
-    const curDetail = detail();
-    clarificationOrigins.set(
+    const [ticketID, curDetail, projectID, contextKey] = [
+      assistantTicketID(),
+      detail(),
+      store.selectedProjectID,
       conversationSelection.key(),
+    ];
+    clarificationOrigins.set(
+      contextKey,
       ticketID && curDetail?.ticket.id === ticketID
         ? (curDetail.proposal?.id ?? undefined)
         : undefined,
     );
-    const projectID = store.selectedProjectID;
     if (assistantPending() || !projectID) return;
-    const contextKey = conversationSelection.key();
     const contextID = conversationState.current()?.contextId ?? undefined;
-    const contextIsCurrent = () =>
+    const isCurrent = () =>
       store.selectedProjectID === projectID &&
       assistantTicketID() === ticketID &&
       conversationSelection.key() === contextKey;
@@ -350,9 +346,9 @@ export function createConversationCommands(dependencies: {
               },
             },
           });
-          if (contextIsCurrent()) await publishConversationAndTicket(value);
+          if (isCurrent()) await publishConv(value);
         },
-        contextIsCurrent,
+        isCurrent,
         contextKey,
       );
     } finally {
@@ -388,7 +384,7 @@ export function createConversationCommands(dependencies: {
           },
         });
         if (
-          !lifecycle.disposed &&
+          !isDisposed() &&
           store.selectedProjectID === projectID &&
           assistantTicketID() === ticketID
         ) {
@@ -418,12 +414,21 @@ export function createConversationCommands(dependencies: {
         });
         await reads.refreshConversation(projectID, ticketID).catch(() => undefined);
       }
-      if (!assistantTicketID() || assistantPending()) return;
-      if (presentation.pendingInterview() && intent !== "technical-planning") return;
+      if (
+        !assistantTicketID() ||
+        assistantPending() ||
+        (presentation.pendingInterview() && intent !== "technical-planning")
+      )
+        return;
       const current = matchedDetail();
       clarificationOrigins.set(conversationSelection.key(), current?.proposal?.id ?? undefined);
-      const needsMove = current && current.ticket.state !== "ready" && !presentation.threadChange();
-      if (needsMove && !(await dependencies.moveTicket(current.ticket, "ready"))) return;
+      if (
+        current &&
+        current.ticket.state !== "ready" &&
+        !presentation.threadChange() &&
+        !(await deps.moveTicket(current.ticket, "ready"))
+      )
+        return;
       if (store.selectedProjectID === projectID && assistantTicketID() === ticketID)
         await sendProjectMessage(PLANNING_PROMPTS[intent], intent);
     },
@@ -448,20 +453,18 @@ export function createConversationCommands(dependencies: {
   };
 }
 
-export function createCodingCommands(dependencies: {
+export function createCodingCommands(deps: {
   core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
   reads: DesktopControllers["reads"];
 }) {
-  const { core, agentState, presentation, reads } = dependencies;
+  const { core, agentState, presentation, reads } = deps;
   const { assistantContextLoading, conversationSelection, conversationState, mutate } = core;
-  const isPromptTargetActive = (changeID: string, targetKey: string) =>
-    presentation.threadChange()?.id === changeID && conversationSelection.key() === targetKey;
-  const isBuildTargetCurrent = (changeID: string, targetKey: string) =>
-    isPromptTargetActive(changeID, targetKey) &&
-    presentation.conversationMode() === "build" &&
-    !presentation.historicalCoding();
+  const isActive = (changeID: string, key: string) =>
+    presentation.threadChange()?.id === changeID && conversationSelection.key() === key;
+  const isBuildCurrent = (changeID: string, key: string) =>
+    isActive(changeID, key) && presentation.conversationMode() === "build";
   const publishIfSelected = (changeID: string, view: AgentView) =>
     presentation.threadChange()?.id === changeID && agentState.publishAgentView(changeID, view);
 
@@ -471,7 +474,7 @@ export function createCodingCommands(dependencies: {
       if (assistantContextLoading() || !change) return;
       const targetKey = conversationSelection.key();
       await mutate(async () => {
-        if (!isBuildTargetCurrent(change.id, targetKey)) return;
+        if (!isBuildCurrent(change.id, targetKey)) return;
         const contextId = conversationState.current()?.contextId;
         publishIfSelected(
           change.id,
@@ -498,7 +501,7 @@ export function createCodingCommands(dependencies: {
       const targetKey = conversationSelection.key();
       let ok = false;
       await mutate(async () => {
-        if (!isBuildTargetCurrent(change.id, targetKey)) return;
+        if (!isBuildCurrent(change.id, targetKey)) return;
         const scope = agentState.agentCommandScope("change-prompt", change.id);
         const contextId = conversationState.current()?.contextId ?? undefined;
         const commandId = crypto.randomUUID();
@@ -517,14 +520,14 @@ export function createCodingCommands(dependencies: {
             },
           });
         } catch (cause) {
-          if (isPromptTargetActive(change.id, targetKey))
+          if (isActive(change.id, targetKey))
             conversationState.markProvisionalUserMessageFailed(targetKey, commandId);
           else conversationState.clearProvisionalUserMessage(targetKey, commandId);
           throw cause;
         }
         agentState.clearMessageDraft(scope);
         conversationState.clearProvisionalUserMessage(targetKey, commandId);
-        if (isPromptTargetActive(change.id, targetKey)) {
+        if (isActive(change.id, targetKey)) {
           agentState.publishAgentView(change.id, value);
           onAdmitted?.();
         }

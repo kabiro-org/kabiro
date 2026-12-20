@@ -1,9 +1,5 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import {
-  useDesktopAssistant,
-  useDesktopShell,
-  useStudioWindowChrome,
-} from "../app/desktop/desktop-space-state";
+import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
 import { isUuid, systemSearchSchema } from "../app/navigation/params";
 import { queryKeys } from "../app/realtime/query-keys";
@@ -18,22 +14,16 @@ const SystemStudioWorkspace = definePanel(
 function SystemRouteView() {
   const params = Route.useParams();
   const search = Route.useSearch();
+  const shell = useDesktopShell();
   const {
     permissions,
     board,
     studio,
     windowState,
-    controllers: { workspaceActions },
-    commands: { projectCommands, runtimeNavigation },
-    derived,
-  } = useDesktopShell();
-  const { agentState } = useDesktopAssistant();
+    workspaceActions,
+    commands: { projectCommands, runtimeNavigation, spaceActions },
+  } = shell;
   const windowChrome = useStudioWindowChrome();
-
-  const openPersonalIDE = () => {
-    const target = agentState.ideTargets().find((e) => e.kind === "personal");
-    if (target) void runtimeNavigation.openIDETarget(target);
-  };
 
   return (
     <div class="system-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
@@ -47,8 +37,8 @@ function SystemRouteView() {
         canDevelop={permissions.canDevelopProject()}
         initialTab={search().tab}
         onFocusForOrchestrator={(focus) => studio.setActiveStudioFocus(focus)}
-        onOpenStudioOrchestrator={(input) => void derived.openStudioOrchestrator(input)}
-        onOpenCoding={(prompt) => void derived.openStudioCoding(prompt)}
+        onOpenStudioOrchestrator={(input) => void shell.openStudioOrchestrator(input)}
+        onOpenCoding={(prompt) => void shell.openStudioCoding(prompt)}
         onCreateTicketDraft={(input) =>
           projectCommands.openTicketDraft({
             id: crypto.randomUUID(),
@@ -61,10 +51,10 @@ function SystemRouteView() {
             ? (file) =>
                 file?.path
                   ? void runtimeNavigation.openIDEFile(file.path, file.line)
-                  : openPersonalIDE()
+                  : void spaceActions.openPersonalIDE(false)
             : undefined
         }
-        onOpenTicket={(ticketID) => derived.openTicketBeside(ticketID)}
+        onOpenTicket={(ticketID) => shell.openTicketBeside(ticketID)}
         onOpenSettings={(category) =>
           workspaceActions.openSettings(
             category === "environment" || category === "monitoring"

@@ -18,10 +18,10 @@ describe("Substrate control, project template, and architecture", () => {
     let exitRes: ((code: number) => void) | undefined;
     const written: Array<Record<string, unknown>> = [];
     const spy = spyOn(Bun, "spawn").mockImplementation((...args: unknown[]) => {
-      expect(args[0]).toEqual(["/owned/persistent-bridge"]);
-      expect(Object.keys((args[1] as { env?: Record<string, string> }).env ?? {})).toEqual([
-        "PATH",
-      ]);
+      expect([
+        args[0],
+        Object.keys((args[1] as { env?: Record<string, string> }).env ?? {}),
+      ]).toEqual([["/owned/persistent-bridge"], ["PATH"]]);
       return {
         stdin: {
           write(chunk: string) {
@@ -30,46 +30,36 @@ describe("Substrate control, project template, and architecture", () => {
               method?: string;
               cancel?: boolean;
               timeoutMs?: number;
+              request?: { actor?: { name?: string } };
             };
             written.push(frame);
-            if (frame.cancel) return;
-            if (frame.method === "HangUntilCancel") return;
+            if (frame.cancel || frame.method === "HangUntilCancel") return;
+            const push = (v: unknown) =>
+              ctrl?.enqueue(new TextEncoder().encode(`${JSON.stringify(v)}\n`));
             if (frame.method === "EmitStrayError") {
-              ctrl?.enqueue(
-                new TextEncoder().encode(
-                  `${JSON.stringify({ id: "", error: { code: "InvalidArgument", message: "bad" } })}\n`,
-                ),
-              );
-              ctrl?.enqueue(
-                new TextEncoder().encode(
-                  `${JSON.stringify({ id: frame.id, result: { ok: true } })}\n`,
-                ),
-              );
-              return;
+              push({ id: "", error: { code: "InvalidArgument", message: "bad" } });
+              return push({ id: frame.id, result: { ok: true } });
             }
-            const reply =
+            const name = frame.request?.actor?.name;
+            if (
               frame.method === "FailMe" ||
-              (frame.method === "GetActor" &&
-                (frame as { request?: { actor?: { name?: string } } }).request?.actor?.name ===
-                  "missing-actor")
-                ? { id: frame.id, error: { code: "NotFound", message: "missing" } }
-                : frame.method === "GetActor" &&
-                    (frame as { request?: { actor?: { name?: string } } }).request?.actor?.name ===
-                      "ok-actor"
-                  ? {
-                      id: frame.id,
-                      result: {
-                        metadata: {
-                          name: "ok-actor",
-                          atespace: "ok-space",
-                          uid: "u1",
-                          version: "1",
-                          createTime: "2026-01-01T00:00:00Z",
-                        },
-                      },
-                    }
-                  : { id: frame.id, result: { method: frame.method, timeoutMs: frame.timeoutMs } };
-            ctrl?.enqueue(new TextEncoder().encode(`${JSON.stringify(reply)}\n`));
+              (frame.method === "GetActor" && name === "missing-actor")
+            )
+              return push({ id: frame.id, error: { code: "NotFound", message: "missing" } });
+            if (frame.method === "GetActor" && name === "ok-actor")
+              return push({
+                id: frame.id,
+                result: {
+                  metadata: {
+                    name: "ok-actor",
+                    atespace: "ok-space",
+                    uid: "u1",
+                    version: "1",
+                    createTime: "2026-01-01T00:00:00Z",
+                  },
+                },
+              });
+            push({ id: frame.id, result: { method: frame.method, timeoutMs: frame.timeoutMs } });
           },
           flush() {},
           end() {
@@ -110,7 +100,6 @@ describe("Substrate control, project template, and architecture", () => {
       ac.abort(new Error("caller cancelled"));
       await expect(pending).rejects.toThrow("caller cancelled");
       const sentReq = written.find((f) => f["method"] === "HangUntilCancel");
-      expect(sentReq?.["id"]).toBeTruthy();
       expect(written).toContainEqual({ id: sentReq?.["id"], cancel: true });
 
       const control = createSubstrateControl(call);
@@ -142,8 +131,7 @@ describe("Substrate control, project template, and architecture", () => {
       image: { reference: depImage },
     });
 
-    type P = ReturnType<typeof proj>;
-    const badMutations: Array<(v: P) => void> = [
+    const badMutations: Array<(v: ReturnType<typeof proj>) => void> = [
       (v) => {
         if (v.containers[0]) v.containers[0].image = "node:latest";
       },
@@ -167,9 +155,9 @@ describe("Substrate control, project template, and architecture", () => {
           v.containers[0].volumeMounts[0].mountPath = "/work/../escape";
       },
     ];
-    for (const mutate of badMutations) {
+    for (const m of badMutations) {
       const p = proj();
-      mutate(p);
+      m(p);
       expect(() => parse(p)).toThrow();
     }
     expect(() => parse({ ...proj(), snapshotConfig: { preferredFidelity: "INVALID" } })).toThrow();

@@ -25,41 +25,31 @@ const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["content-security-policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"],
 ];
 
-type StaticMeta = {
-  readonly isFile: boolean;
-  readonly br: { path: string; size: number; mtimeMs: number } | null;
-  readonly gz: { path: string; size: number; mtimeMs: number } | null;
-  readonly raw: { size: number; mtimeMs: number };
-};
+type FileVariant = { path: string; size: number; mtimeMs: number };
+type StaticMeta = { raw: FileVariant; br: FileVariant | null; gz: FileVariant | null };
 const staticMetaCache = new Map<string, StaticMeta>();
+
+function statVariant(path: string): FileVariant | null {
+  if (!existsSync(path)) return null;
+  try {
+    const s = statSync(path);
+    return s.isFile() ? { path, size: s.size, mtimeMs: s.mtimeMs } : null;
+  } catch {
+    return null;
+  }
+}
 
 function statStaticMeta(fullPath: string, cacheable: boolean): StaticMeta | undefined {
   if (cacheable) {
     const hit = staticMetaCache.get(fullPath);
     if (hit) return hit;
   }
-  let info: ReturnType<typeof statSync>;
-  try {
-    info = statSync(fullPath);
-    if (!info.isFile()) return undefined;
-  } catch {
-    return undefined;
-  }
-  const probe = (ext: string) => {
-    const p = `${fullPath}${ext}`;
-    if (!existsSync(p)) return null;
-    try {
-      const s = statSync(p);
-      return s.isFile() ? { path: p, size: s.size, mtimeMs: s.mtimeMs } : null;
-    } catch {
-      return null;
-    }
-  };
+  const raw = statVariant(fullPath);
+  if (!raw) return undefined;
   const meta: StaticMeta = {
-    isFile: true,
-    raw: { size: info.size, mtimeMs: info.mtimeMs },
-    br: probe(".br"),
-    gz: probe(".gz"),
+    raw,
+    br: statVariant(`${fullPath}.br`),
+    gz: statVariant(`${fullPath}.gz`),
   };
   if (cacheable) {
     if (staticMetaCache.size >= 512) {
@@ -76,20 +66,19 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
   const artwork = /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg";
   const meta = statStaticMeta(fullPath, immutable || artwork);
   if (!meta) return undefined;
-  const acceptEncoding = request.headers.has("range")
-    ? null
-    : request.headers.get("accept-encoding");
-  const preferred = negotiateEncoding(acceptEncoding, false);
+  const ae = request.headers.has("range") ? null : request.headers.get("accept-encoding");
   const encoding =
-    preferred === "br" && meta.br
+    negotiateEncoding(ae, false) === "br" && meta.br
       ? "br"
-      : acceptsEncoding(acceptEncoding, "gzip") && meta.gz
+      : acceptsEncoding(ae, "gzip") && meta.gz
         ? "gzip"
         : "identity";
-  const variant = encoding === "br" ? meta.br : encoding === "gzip" ? meta.gz : null;
-  const servedPath = variant ? variant.path : fullPath;
-  const servedSize = variant ? variant.size : meta.raw.size;
-  const servedMtime = variant ? variant.mtimeMs : meta.raw.mtimeMs;
+  const served =
+    encoding === "br"
+      ? (meta.br as FileVariant)
+      : encoding === "gzip"
+        ? (meta.gz as FileVariant)
+        : meta.raw;
   const headers = new Headers({
     "content-type": Bun.file(fullPath).type || "application/octet-stream",
     "cache-control": immutable
@@ -102,14 +91,14 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
   });
   if (encoding !== "identity") headers.set("content-encoding", encoding);
   if (immutable || artwork) {
-    const etag = `"${servedSize.toString(16)}-${Math.trunc(servedMtime).toString(16)}-${encoding}"`;
+    const etag = `"${served.size.toString(16)}-${Math.trunc(served.mtimeMs).toString(16)}-${encoding}"`;
     headers.set("etag", etag);
     const inm = request.headers.get("if-none-match");
     if (inm?.split(",").some((v) => v.trim() === "*" || v.trim().replace(/^W\//, "") === etag))
       return new Response(null, { status: 304, headers });
   }
-  headers.set("content-length", String(servedSize));
-  return new Response(request.method === "HEAD" ? null : Bun.file(servedPath), { headers });
+  headers.set("content-length", String(served.size));
+  return new Response(request.method === "HEAD" ? null : Bun.file(served.path), { headers });
 }
 
 export function createStaticAssets(
@@ -122,9 +111,7 @@ export function createStaticAssets(
   if (securityHeaders) {
     try {
       isHttps = parseKabiroOrigin(securityHeaders.kabiroOrigin).isHttps;
-    } catch {
-      /* Ignore malformed origins; never emit HSTS on non-HTTPS origins. */
-    }
+    } catch {}
   }
   const renderHtml = securityHeaders
     ? async (req: Request) => {
@@ -154,10 +141,10 @@ export function createStaticAssets(
       return new Response(null, { status: 404 });
     if (path === "/") return renderHtml(request);
     const fullPath = resolve(root, `.${path}`);
-    if (fullPath.startsWith(`${root}${sep}`)) {
-      const served = serveFile(fullPath, path, request);
-      if (served) return served;
-    }
+    const served = fullPath.startsWith(`${root}${sep}`)
+      ? serveFile(fullPath, path, request)
+      : undefined;
+    if (served) return served;
     const fallback =
       !/^\/(?:api|internal|_server|assets|src)(?:\/|$)/.test(path) &&
       !path.split("/").at(-1)?.includes(".") &&

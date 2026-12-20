@@ -15,8 +15,6 @@ import { writeFixtureCa } from "./integration-helpers";
 import { nativeInstallationFixture, nativeProjectTemplate } from "./native-project";
 import { createControlledSubstrateRpc } from "./substrate";
 
-type Database = ReturnType<typeof createDatabase>;
-
 const DEFAULT_CONTRACT: SystemContract = {
   version: 1,
   primaryApp: "web",
@@ -25,17 +23,14 @@ const DEFAULT_CONTRACT: SystemContract = {
   ],
 };
 
-// Real Kabiro Verification/Staging owners and baseline constraints with an in-memory official-RPC peer.
 export async function nativeJobsFixture(
-  database: Database,
+  database: ReturnType<typeof createDatabase>,
   projectID: string,
   contract: SystemContract = DEFAULT_CONTRACT,
 ) {
   const [scope] = await database.client<
     { database: string; id: string; repository: string; actorTemplatePath: string }[]
-  >`
-    SELECT current_database() AS database,id,repository_url AS repository,
-      actor_template_path AS "actorTemplatePath" FROM kabiro.project WHERE id=${projectID}`;
+  >`SELECT current_database() AS database,id,repository_url AS repository,actor_template_path AS "actorTemplatePath" FROM kabiro.project WHERE id=${projectID}`;
   if (!scope || !/^owned_[a-f0-9]{32}$/.test(scope.database))
     throw Error("Controlled native jobs require their owned database and Project");
   const forge = new URL(process.env["KABIRO_FORGEJO_PUBLIC_URL"] ?? "");
@@ -88,9 +83,9 @@ export async function nativeJobsFixture(
   });
   const attempts = new Set<string>();
   const track = async (work: Promise<string>) => {
-    const attemptID = await work;
-    attempts.add(attemptID);
-    return attemptID;
+    const id = await work;
+    attempts.add(id);
+    return id;
   };
   const control = createSubstrateControl(call);
   const lifecycle = createSubstrateLifecycle({
@@ -120,9 +115,7 @@ export async function nativeJobsFixture(
       track(provisioner.startStaging(projectID, userID, promotionID, revision)),
     startPublication: (id: string, userID: string) =>
       track(provisioner.startPublication(projectID, id, userID)),
-    async stop(attemptID: string) {
-      await lifecycle.stop(attemptID);
-    },
+    stop: async (attemptID: string) => void (await lifecycle.stop(attemptID)),
     tokens: (attemptID: string, generation: number) =>
       runtimeConnectorTokens(secret, attemptID, generation),
     async close() {

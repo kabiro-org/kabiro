@@ -49,23 +49,6 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
   );
   readonly #views = new Map<string, term.TerminalView>();
   readonly #reconnect = rtCtx.createReconnectTimer({ baseMs: 1_000, maxMs: 5_000 });
-  #hideTimer?: ReturnType<typeof setTimeout>;
-  readonly #visibility = () => {
-    if (document.hidden) {
-      if (!this.#hideTimer) {
-        this.#hideTimer = setTimeout(() => {
-          this.#hideTimer = undefined;
-          if (document.hidden) this.#disconnect();
-        }, 30_000);
-      }
-      return;
-    }
-    if (this.#hideTimer) {
-      clearTimeout(this.#hideTimer);
-      this.#hideTimer = undefined;
-    }
-    this.#connect();
-  };
   readonly #subs: Array<{ dispose(): void } | undefined>;
   #svcName = "app";
   #termID?: string;
@@ -77,6 +60,11 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
   #renderedSvc?: string;
   #err?: string;
   #rt?: Ref;
+
+  readonly #visibility = () => {
+    if (document.hidden) this.#disconnect();
+    else this.#connect();
+  };
 
   constructor(@optional() @inject(ThemeService) private readonly themes?: ThemeService) {
     super();
@@ -210,10 +198,6 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
   }
 
   #disconnect() {
-    if (this.#hideTimer) {
-      clearTimeout(this.#hideTimer);
-      this.#hideTimer = undefined;
-    }
     this.#reconnect.cancel();
     this.#events?.close();
     this.#events = undefined;
@@ -227,7 +211,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
       withCredentials: true,
     });
     this.#events = src;
-    const applyProcesses = (next: Proc[]) => {
+    const apply = (next: Proc[]) => {
       const key = (list: readonly Proc[]) =>
         list.map((p) => `${p.name}:${p.state}:${p.exitCode ?? ""}`).join("|");
       const [prev, prevSvc] = [key(this.#procs), this.#svcName];
@@ -237,26 +221,24 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
       if (prev === key(this.#procs) && prevSvc === this.#svcName) this.#renderOutput();
       else this.#render();
     };
-    src.addEventListener("snapshot", (ev) => {
+    const onMsg = (kind: "snapshot" | "delta") => (ev: Event) => {
       if (this.#events !== src || this.#rt?.attemptID !== rt.attemptID) return;
       this.#reconnect.reset();
       try {
-        const val = JSON.parse((ev as MessageEvent<string>).data) as { processes?: Proc[] };
-        applyProcesses(Array.isArray(val.processes) ? val.processes : []);
+        const val = JSON.parse((ev as MessageEvent<string>).data);
+        apply(
+          kind === "snapshot"
+            ? Array.isArray(val.processes)
+              ? val.processes
+              : []
+            : rtCtx.applyProcessDelta(this.#procs, val),
+        );
       } catch {
         this.#output.textContent = "Process events are unavailable.";
       }
-    });
-    src.addEventListener("delta", (ev) => {
-      if (this.#events !== src || this.#rt?.attemptID !== rt.attemptID) return;
-      this.#reconnect.reset();
-      try {
-        const val = JSON.parse((ev as MessageEvent<string>).data) as rtCtx.RuntimeProcessDelta;
-        applyProcesses(rtCtx.applyProcessDelta(this.#procs, val));
-      } catch {
-        this.#output.textContent = "Process events are unavailable.";
-      }
-    });
+    };
+    src.addEventListener("snapshot", onMsg("snapshot"));
+    src.addEventListener("delta", onMsg("delta"));
     src.addEventListener("error", () => {
       if (this.#events !== src) return;
       this.#disconnect();
@@ -292,7 +274,6 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
         this.#busy === sel.name,
         sel.state === "stopped" || sel.state === "failed",
       ];
-      const life = canStart ? "Start" : "Stop";
       svcBtns.push(
         iconBtn("debug-restart", "Restart", () => void this.#runAction(sel, "restart"), {
           control: "process-restart",
@@ -301,12 +282,11 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
         }),
         iconBtn(
           canStart ? "play" : "debug-stop",
-          life,
+          canStart ? "Start" : "Stop",
           () => void this.#runAction(sel, canStart ? "start" : "stop"),
           {
             control: "process-lifecycle",
             disabled: !canWrite || busy || sel.state === "stopping",
-            title: canWrite ? `${life} ${name}` : "Observation mode.",
             busy,
           },
         ),
@@ -347,10 +327,7 @@ export class KabiroRuntimeWidget extends browser.BaseWidget {
         "kabiro-console-header-actions",
         ...svcBtns,
         tid &&
-          iconBtn("clear-all", "Clear", () => this.#views.get(tid)?.clear(), {
-            title: "Clear terminal",
-            control: "clear",
-          }),
+          iconBtn("clear-all", "Clear", () => this.#views.get(tid)?.clear(), { control: "clear" }),
         tid &&
           iconBtn("trash", "Close terminal", () => void this.#closeTerminal(tid), {
             control: "terminal-close",

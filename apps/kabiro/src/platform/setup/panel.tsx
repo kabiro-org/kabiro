@@ -17,9 +17,9 @@ const emptyFields = (): ProjectSetupFields => ({
   kind: "starter",
   sourceURL: "",
 });
-const INPUT_CLASS = "w-full p-3 border border-line-default rounded-sm bg-input text-ink";
-const LABEL_CLASS = "grid gap-2 text-sm font-sans tracking-normal normal-case";
-const NOTE_CLASS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
+const INPUT_CLS = "w-full p-3 border border-line-default rounded-sm bg-input text-ink";
+const LABEL_CLS = "grid gap-2 text-sm font-sans tracking-normal normal-case";
+const NOTE_CLS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
 
 export function ProjectSetupPanel(props: {
   setup: ReturnType<typeof createProjectSetupInteraction>;
@@ -30,39 +30,29 @@ export function ProjectSetupPanel(props: {
 }) {
   const [fields, setFields] = createSignal<ProjectSetupFields>(emptyFields());
   let tokenInput: HTMLInputElement | undefined;
-  let submitCommandID: string | undefined;
+  let cmdId: string | undefined;
 
-  const clearToken = (dropRef = false) => {
+  const clearToken = (drop = false) => {
     if (tokenInput) tokenInput.value = "";
-    if (dropRef) tokenInput = undefined;
+    if (drop) tokenInput = undefined;
   };
   const update = (change: Partial<ProjectSetupFields>) => {
     if (props.setup.pending()) return;
-    submitCommandID = undefined;
+    cmdId = undefined;
     props.setup.setError("");
     if (change.kind && change.kind !== "import") clearToken(true);
-    setFields((current) => ({ ...current, ...change }));
+    setFields((cur) => ({ ...cur, ...change }));
   };
-  const resetForm = () => {
+  const reset = () => {
     clearToken(true);
-    submitCommandID = undefined;
+    cmdId = undefined;
     setFields(emptyFields());
     props.setup.clear();
   };
-  const leaveTo = (projectID: string, target?: (id: string) => void) => {
-    resetForm();
+  const leave = (projectID: string, target?: (id: string) => void) => {
+    reset();
     target?.(projectID);
   };
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    submitCommandID ??= crypto.randomUUID();
-    const current = fields();
-    const token = current.kind === "import" ? tokenInput?.value || undefined : undefined;
-    if (await props.setup.create(current, token, submitCommandID)) {
-      submitCommandID = undefined;
-      clearToken();
-    }
-  }
 
   return (
     <section class="project-setup-panel flex-1 overflow-auto" aria-label={t("common.projectSetup")}>
@@ -74,7 +64,19 @@ export function ProjectSetupPanel(props: {
       <Show
         when={props.setup.created()}
         fallback={
-          <form class="setup-form grid gap-4" onSubmit={submit}>
+          <form
+            class="setup-form grid gap-4"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              cmdId ??= crypto.randomUUID();
+              const cur = fields();
+              const tok = cur.kind === "import" ? tokenInput?.value || undefined : undefined;
+              if (await props.setup.create(cur, tok, cmdId)) {
+                cmdId = undefined;
+                clearToken();
+              }
+            }}
+          >
             <fieldset
               class="setup-choice grid grid-cols-1 sm:grid-cols-2 gap-2 p-0 border-0 m-0"
               aria-label={t("settingsCore.setupProjectSourceAria")}
@@ -108,10 +110,10 @@ export function ProjectSetupPanel(props: {
                 )}
               </For>
             </fieldset>
-            <label class={LABEL_CLASS}>
+            <label class={LABEL_CLS}>
               {t("settingsCore.setupProjectNameLabel")}
               <Input
-                class={INPUT_CLASS}
+                class={INPUT_CLS}
                 disabled={props.setup.pending()}
                 required
                 maxlength={200}
@@ -127,10 +129,10 @@ export function ProjectSetupPanel(props: {
                 }}
               />
             </label>
-            <label class={LABEL_CLASS}>
+            <label class={LABEL_CLS}>
               {t("settingsCore.setupRepoNameLabel")}
               <Input
-                class={INPUT_CLASS}
+                class={INPUT_CLS}
                 disabled={props.setup.pending()}
                 required
                 pattern="[a-z](?:[a-z0-9]|-){1,62}"
@@ -140,12 +142,12 @@ export function ProjectSetupPanel(props: {
             </label>
             <Show
               when={fields().kind === "import"}
-              fallback={<p class={NOTE_CLASS}>{t("settingsCore.setupStarterNote")}</p>}
+              fallback={<p class={NOTE_CLS}>{t("settingsCore.setupStarterNote")}</p>}
             >
-              <label class={LABEL_CLASS}>
+              <label class={LABEL_CLS}>
                 {t("settingsCore.setupGitUrlLabel")}
                 <Input
-                  class={INPUT_CLASS}
+                  class={INPUT_CLS}
                   disabled={props.setup.pending()}
                   required
                   type="url"
@@ -154,20 +156,20 @@ export function ProjectSetupPanel(props: {
                   onValueChange={(sourceURL) => update({ sourceURL })}
                 />
               </label>
-              <label class={LABEL_CLASS}>
+              <label class={LABEL_CLS}>
                 {t("settingsCore.setupAccessTokenLabel")}{" "}
                 <span class="setup-optional text-xs text-ink-muted">
                   {t("settingsCore.setupAccessTokenHint")}
                 </span>
                 <Input
-                  class={INPUT_CLASS}
+                  class={INPUT_CLS}
                   type="password"
                   autocomplete="off"
                   ref={tokenInput}
                   disabled={props.setup.pending()}
                 />
               </label>
-              <p class={NOTE_CLASS}>{t("settingsCore.setupImportNote")}</p>
+              <p class={NOTE_CLS}>{t("settingsCore.setupImportNote")}</p>
             </Show>
             <div class="setup-submit flex items-center justify-end gap-2">
               <Show when={props.onCancel}>
@@ -183,18 +185,20 @@ export function ProjectSetupPanel(props: {
                 )}
               </Show>
               <button class="primary-button" type="submit" disabled={props.setup.pending()}>
-                {props.setup.pending()
-                  ? t("common.saving")
-                  : fields().kind === "import"
-                    ? t("settingsCore.setupImportProject")
-                    : t("common.createProject")}
+                {t(
+                  props.setup.pending()
+                    ? "common.saving"
+                    : fields().kind === "import"
+                      ? "settingsCore.setupImportProject"
+                      : "common.createProject",
+                )}
               </button>
             </div>
           </form>
         }
       >
         {(created) => {
-          const footer = (setupReady: () => boolean) => (
+          const footer = (ready: () => boolean) => (
             <>
               <SetupReadiness projectID={created().projectID} />
               <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
@@ -202,22 +206,22 @@ export function ProjectSetupPanel(props: {
                   class="quiet-button"
                   type="button"
                   disabled={props.setup.pending()}
-                  onClick={() => resetForm()}
+                  onClick={reset}
                 >
                   {t("settingsCore.setupStartAnotherButton")}
                 </button>
                 <button
-                  class={setupReady() && !props.onOpenSystem ? "primary-button" : "quiet-button"}
+                  class={ready() && !props.onOpenSystem ? "primary-button" : "quiet-button"}
                   type="button"
-                  onClick={() => leaveTo(created().projectID, props.onProject)}
+                  onClick={() => leave(created().projectID, props.onProject)}
                 >
                   {t("settingsCore.setupOpenProject")}
                 </button>
-                <Show when={props.onOpenSystem && setupReady()}>
+                <Show when={props.onOpenSystem && ready()}>
                   <button
                     class="primary-button"
                     type="button"
-                    onClick={() => leaveTo(created().projectID, props.onOpenSystem)}
+                    onClick={() => leave(created().projectID, props.onOpenSystem)}
                   >
                     {t("settingsCore.setupOpenSystem")}
                   </button>
@@ -232,7 +236,7 @@ export function ProjectSetupPanel(props: {
             >
               <Show when={created().kind === "import"} fallback={footer(() => true)}>
                 <SetupConfigurationStatus projectID={created().projectID} expectInspection>
-                  {(configState) => footer(() => configState() === "ready")}
+                  {(st) => footer(() => st() === "ready")}
                 </SetupConfigurationStatus>
               </Show>
             </div>

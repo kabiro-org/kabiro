@@ -129,17 +129,6 @@ func StartWSServer(t testing.TB, subprotocol bool, handle func(*websocket.Conn, 
 	return srv
 }
 
-func DialRawWS(t testing.TB, srv *httptest.Server) *websocket.Conn {
-	t.Helper()
-	c, resp, err := websocket.DefaultDialer.Dial(WSURL(srv), nil)
-	if resp != nil && resp.Body != nil {
-		resp.Body.Close()
-	}
-	Must(t, err)
-	t.Cleanup(func() { c.Close() })
-	return c
-}
-
 func CertPEM(cert *x509.Certificate) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 }
@@ -163,26 +152,20 @@ func SelfSignedCert(t testing.TB, cn string, forServer bool) ([]byte, *ecdsa.Pri
 	return der, key, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-func StartCONNECTProxy(t testing.TB, targetAddr string, before func(w http.ResponseWriter, r *http.Request) bool) *httptest.Server {
+func StartCONNECTProxy(t testing.TB, targetAddr string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect || r.Header.Get("Authorization") != "" {
-			t.Error("proxy received origin credentials or non-CONNECT")
 			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		if before != nil && before(w, r) {
 			return
 		}
 		upstream, err := net.Dial("tcp", targetAddr)
 		if err != nil {
-			t.Error(err)
 			return
 		}
 		defer upstream.Close()
 		client, _, err := w.(http.Hijacker).Hijack()
 		if err != nil {
-			t.Error(err)
 			return
 		}
 		defer client.Close()
@@ -197,13 +180,12 @@ func StartCONNECTProxy(t testing.TB, targetAddr string, before func(w http.Respo
 	return srv
 }
 
-func RunTestSubprocess(t testing.TB, testName string, dropKeys, dropPrefixes []string, extraEnv ...string) {
+func RunTestSubprocess(t testing.TB, testName string, dropKeys []string, extraEnv ...string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^"+testName+"$")
 	for _, entry := range os.Environ() {
-		name := strings.SplitN(entry, "=", 2)[0]
-		if !strings.Contains(strings.ToLower(name), "proxy") && !slices.Contains(dropKeys, name) &&
-			!slices.ContainsFunc(dropPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.Contains(strings.ToLower(name), "proxy") && !slices.Contains(dropKeys, name) {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}

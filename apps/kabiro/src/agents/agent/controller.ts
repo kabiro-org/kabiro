@@ -36,7 +36,11 @@ import { createReviewAdmission } from "./review-admission";
 import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop } from "./stop";
 
-type ActivityListener = { notify(): void; attemptID?: string; detach?: () => void };
+type ActivityListener = {
+  notify(): void;
+  attemptID?: string | undefined;
+  detach?: (() => void) | undefined;
+};
 
 function createAgentCandidates(
   database: Database,
@@ -44,34 +48,28 @@ function createAgentCandidates(
   isClosed: () => boolean,
 ): AgentCandidates {
   const committing = new Map<string, Promise<void>>();
+  const committedListeners = new Set<(changeID: string) => void>();
   const turns = createAgentTurnStore(database);
-  const waitingSession = (
-    db: DbExecutor,
-    target: { id: string; changeID: string; attemptID: string },
-    requireCurrent = false,
-  ) =>
+  const waitingSession = (db: DbExecutor, t: { id: string; changeID: string; attemptID: string }) =>
     and(
-      eq(change.id, target.changeID),
+      eq(change.id, t.changeID),
       eq(change.sessionState, "waiting"),
-      eq(change.sessionActiveTurnId, target.id),
-      eq(change.runtimeAttemptId, target.attemptID),
-      requireCurrent ? eq(change.runtimeAttemptId, target.attemptID) : undefined,
+      eq(change.sessionActiveTurnId, t.id),
+      eq(change.runtimeAttemptId, t.attemptID),
       exists(
         db
           .select({ id: agentTurn.id })
           .from(agentTurn)
           .where(
             and(
-              eq(agentTurn.id, target.id),
+              eq(agentTurn.id, t.id),
               isNotNull(agentTurn.codingPromptId),
-              eq(agentTurn.codingRuntimeAttemptId, target.attemptID),
+              eq(agentTurn.codingRuntimeAttemptId, t.attemptID),
               eq(agentTurn.codingSessionId, change.opencodeSessionId),
             ),
           ),
       ),
     );
-
-  const committedListeners = new Set<(changeID: string) => void>();
 
   async function performCommit(turnID: string) {
     if (isClosed()) return;
@@ -127,10 +125,7 @@ function createAgentCandidates(
       await turns.observeCommit(row.id, async (tx) => {
         await tx
           .update(agentTurn)
-          .set({
-            committedSha: commitSHA,
-            committedAt: query`now()`,
-          })
+          .set({ committedSha: commitSHA, committedAt: query`now()` })
           .where(eq(agentTurn.id, row.id));
         const [committed] = await tx
           .update(change)
@@ -148,7 +143,7 @@ function createAgentCandidates(
           })
           .where(
             and(
-              waitingSession(tx, target, true),
+              waitingSession(tx, target),
               inArray(change.state, ["starting", "active"]),
               query`COALESCE(${change.headSha}, ${change.baseSha}) = ${expectedParentSHA}`,
             ),
@@ -159,65 +154,59 @@ function createAgentCandidates(
           await notifyChangeById(tx, row.changeID);
         }
       });
-      if (didCommit) for (const listener of committedListeners) listener(row.changeID);
+      if (didCommit) for (const l of committedListeners) l(row.changeID);
     } catch (cause) {
-      if (
+      const noChanges =
         cause instanceof RuntimeParentOperationError &&
         cause.action === "git-prepare-commit" &&
-        cause.message === NO_CHANGES_TO_COMMIT
-      ) {
-        const diagnostic = noChangesToSubmit + (row.headSHA ? earlierSubmissionUnchanged : "");
-        await turns.observeCommit(row.id, async (tx) => {
+        cause.message === NO_CHANGES_TO_COMMIT;
+      const detail = noChanges
+        ? noChangesToSubmit + (row.headSHA ? earlierSubmissionUnchanged : "")
+        : bounded(readableError(cause), 2_000);
+      await turns.observeCommit(row.id, async (tx) => {
+        if (noChanges)
           await tx
             .update(agentTurn)
-            .set({
-              emptyCommitSummary: diagnostic,
-            })
+            .set({ emptyCommitSummary: detail })
             .where(eq(agentTurn.id, row.id));
-          const [waited] = await tx
-            .update(change)
-            .set({
-              sessionState: "waiting",
-              sessionLastError: diagnostic,
-              sessionUpdatedAt: query`now()`,
-            })
-            .where(waitingSession(tx, target))
-            .returning({ id: change.id });
-          if (waited) await notifyChangeById(tx, row.changeID);
-        });
-        return;
-      }
-      const detail = bounded(readableError(cause), 2_000);
-      await turns.observeCommit(row.id, async (tx) => {
-        const [failed] = await tx
+        const [updated] = await tx
           .update(change)
-          .set({
-            failure: detail,
-            sessionState: "failed",
-            submittedCommitSha: null,
-            sessionLastError: detail,
-            sessionUpdatedAt: query`now()`,
-          })
-          .where(waitingSession(tx, target, true))
+          .set(
+            noChanges
+              ? {
+                  sessionState: "waiting",
+                  sessionLastError: detail,
+                  sessionUpdatedAt: query`now()`,
+                }
+              : {
+                  failure: detail,
+                  sessionState: "failed",
+                  submittedCommitSha: null,
+                  sessionLastError: detail,
+                  sessionUpdatedAt: query`now()`,
+                },
+          )
+          .where(waitingSession(tx, target))
           .returning({ id: change.id });
-        if (failed) await notifyChangeById(tx, row.changeID);
+        if (updated) await notifyChangeById(tx, row.changeID);
       });
     }
   }
 
   return {
-    onCommitted(listener: (changeID: string) => void) {
+    onCommitted(listener) {
       committedListeners.add(listener);
       return () => committedListeners.delete(listener);
     },
-    async commitTurn(turnID: string) {
+    async commitTurn(turnID) {
       if (isClosed()) return;
-      const existing = committing.get(turnID);
-      if (existing) return existing;
-      const work = performCommit(turnID).finally(() => {
-        if (committing.get(turnID) === work) committing.delete(turnID);
-      });
-      committing.set(turnID, work);
+      let work = committing.get(turnID);
+      if (!work) {
+        work = performCommit(turnID).finally(() => {
+          if (committing.get(turnID) === work) committing.delete(turnID);
+        });
+        committing.set(turnID, work);
+      }
       await work;
     },
   };
@@ -231,70 +220,63 @@ function createAgentActivity(hub: RuntimeHub, browser: AgentBrowser | undefined)
   let closed = false;
 
   const notifyActivity = (changeID?: string) => {
-    if (changeID) {
-      for (const l of activityListeners.get(changeID) ?? []) l.notify();
-      return;
-    }
-    for (const listeners of activityListeners.values()) for (const l of listeners) l.notify();
+    const groups = changeID ? [activityListeners.get(changeID)] : activityListeners.values();
+    for (const set of groups) for (const l of set ?? []) l.notify();
   };
 
   return {
     isClosed: () => closed,
     signal: observationController.signal,
     notifyActivity,
-    bindActivity(changeID: string, attemptID?: string) {
+    bindActivity(changeID, attemptID) {
       if (closed) return;
       for (const listener of activityListeners.get(changeID) ?? []) {
         if (listener.attemptID === attemptID) continue;
-        let deltaTimer: ReturnType<typeof setTimeout> | undefined;
-        const onEvent = (type: string) => {
-          if (type.endsWith(".delta") || type === "session.tool.progress") {
-            if (!deltaTimer) {
-              deltaTimer = setTimeout(() => {
-                deltaTimer = undefined;
-                listener.notify();
-              }, 350);
-              deltaTimer.unref?.();
-            }
-            return;
-          }
-          if (deltaTimer) {
-            clearTimeout(deltaTimer);
-            deltaTimer = undefined;
-          }
-          listener.notify();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const clear = () => {
+          if (timer) clearTimeout(timer);
+          timer = undefined;
         };
-        const rawDetach = attemptID ? nativeEvents.subscribe(attemptID, onEvent) : undefined;
-        const detach = rawDetach
-          ? () => {
-              if (deltaTimer) {
-                clearTimeout(deltaTimer);
-                deltaTimer = undefined;
+        const rawDetach = attemptID
+          ? nativeEvents.subscribe(attemptID, (type) => {
+              if (type.endsWith(".delta") || type === "session.tool.progress") {
+                if (!timer) {
+                  timer = setTimeout(() => {
+                    timer = undefined;
+                    listener.notify();
+                  }, 350);
+                  timer.unref?.();
+                }
+                return;
               }
+              clear();
+              listener.notify();
+            })
+          : undefined;
+        listener.detach?.();
+        listener.attemptID = attemptID;
+        listener.detach = rawDetach
+          ? () => {
+              clear();
               rawDetach();
             }
           : undefined;
-        listener.detach?.();
-        if (attemptID) listener.attemptID = attemptID;
-        else delete listener.attemptID;
-        if (detach) listener.detach = detach;
-        else delete listener.detach;
       }
     },
-    subscribeActivity(changeID: string, notify: () => void) {
+    subscribeActivity(changeID, notify) {
       if (closed) return () => {};
-      const listeners = activityListeners.get(changeID) ?? new Set<ActivityListener>();
+      const set = activityListeners.get(changeID) ?? new Set<ActivityListener>();
       const listener: ActivityListener = { notify };
-      listeners.add(listener);
-      activityListeners.set(changeID, listeners);
+      set.add(listener);
+      activityListeners.set(changeID, set);
       return () => {
         listener.detach?.();
-        listeners.delete(listener);
-        if (!listeners.size) activityListeners.delete(changeID);
+        set.delete(listener);
+        if (!set.size) activityListeners.delete(changeID);
       };
     },
     subscribeAttemptEvents: (attemptID, listener) => nativeEvents.subscribe(attemptID, listener),
-    run(work: Promise<void>, changeID?: string) {
+    run(work, changeID) {
       background.add(work);
       void work.catch(reportFailure("Background agent work")).finally(() => {
         background.delete(work);
@@ -428,8 +410,7 @@ export function createAgentController(
         await admission.admitIn(tx, changeID, userID, { kind: "change-prompt", commandId, text })
       ).turn.id;
     },
-    onCandidateCommitted: (listener: (changeID: string) => void) =>
-      candidates.onCommitted(listener),
+    onCandidateCommitted: candidates.onCommitted,
     review: (changeID: string, reviewID: string, userID: string) =>
       admitAndDispatch(changeID, () => admitReview(changeID, reviewID, userID)),
     async stop(changeID: string) {

@@ -27,22 +27,12 @@ function periodicIdleSQL(reviewMS: number) {
   const reviewSec = reviewMS / 1000;
   const reviewGuard =
     reviewSec > 0
-      ? expression`AND NOT (
-          EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.change_id=a.change_id
-            AND (v.state IN ('pending','runner-starting','running') OR v.updated_at > now() - make_interval(secs => ${reviewSec})))
-          OR EXISTS(SELECT 1 FROM kabiro.change c WHERE c.id=a.change_id AND c.head_sha IS NOT NULL AND c.failure IS NULL
-            AND COALESCE(c.committed_at, c.session_updated_at, c.created_at) > now() - make_interval(secs => ${reviewSec})))`
+      ? expression`AND NOT (EXISTS(SELECT 1 FROM kabiro.verification v WHERE v.change_id=a.change_id AND (v.state IN ('pending','runner-starting','running') OR v.updated_at > now() - make_interval(secs => ${reviewSec})))
+        OR EXISTS(SELECT 1 FROM kabiro.change c WHERE c.id=a.change_id AND c.head_sha IS NOT NULL AND c.failure IS NULL AND COALESCE(c.committed_at, c.session_updated_at, c.created_at) > now() - make_interval(secs => ${reviewSec})))`
       : expression``;
-  return expression`(
-    (w.kind='personal' AND NOT EXISTS(
-      SELECT 1 FROM kabiro.workspace_coding_session s
-      WHERE (s.workspace_id=a.workspace_id OR s.runtime_attempt_id=a.id)
-        AND (s.state='working' OR s.active_prompt_id IS NOT NULL)))
-    OR (w.kind='ticket'
-      AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running'))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change s WHERE (s.id=a.change_id OR s.runtime_attempt_id=a.id) AND s.session_state IN ('starting','working'))
-      ${reviewGuard})
-  )`;
+  return expression`((w.kind='personal' AND NOT EXISTS(SELECT 1 FROM kabiro.workspace_coding_session s WHERE (s.workspace_id=a.workspace_id OR s.runtime_attempt_id=a.id) AND (s.state='working' OR s.active_prompt_id IS NOT NULL)))
+    OR (w.kind='ticket' AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running'))
+      AND NOT EXISTS(SELECT 1 FROM kabiro.change s WHERE (s.id=a.change_id OR s.runtime_attempt_id=a.id) AND s.session_state IN ('starting','working')) ${reviewGuard}))`;
 }
 
 export function createIdleCompute(
@@ -78,14 +68,9 @@ export function createIdleCompute(
   async function reconcileOne(attemptID: string): Promise<boolean> {
     if (!idleMS || closed || !hub.isIdle(attemptID, idleMS, quietMS)) return false;
     const [row] = await database.db.execute<{ id: string; workspaceID: string }>(expression`
-      SELECT a.id, a.workspace_id AS "workspaceID"
-      FROM kabiro.runtime_attempt a
-      JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-      WHERE a.id=${attemptID} AND a.workspace_id IS NOT NULL AND a.state='ready'
-        AND ${idlePredicate}
-      LIMIT 1`);
-    if (!row) return false;
-    return pauseIfStillIdle(row.id, row.workspaceID);
+      SELECT a.id, a.workspace_id AS "workspaceID" FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+      WHERE a.id=${attemptID} AND a.workspace_id IS NOT NULL AND a.state='ready' AND ${idlePredicate} LIMIT 1`);
+    return row ? pauseIfStillIdle(row.id, row.workspaceID) : false;
   }
 
   async function reconcile(): Promise<boolean> {
@@ -95,17 +80,12 @@ export function createIdleCompute(
       return false;
     }
     const candidates = await database.db.execute<{ id: string; workspaceID: string }>(expression`
-      SELECT a.id, a.workspace_id AS "workspaceID"
-      FROM kabiro.runtime_attempt a
-      JOIN kabiro.development_workspace w ON w.id=a.workspace_id
-      WHERE a.workspace_id IS NOT NULL AND a.state='ready'
-        ${after ? expression`AND a.id > ${after}` : expression``}
-        AND ${idlePredicate}
+      SELECT a.id, a.workspace_id AS "workspaceID" FROM kabiro.runtime_attempt a JOIN kabiro.development_workspace w ON w.id=a.workspace_id
+      WHERE a.workspace_id IS NOT NULL AND a.state='ready' ${after ? expression`AND a.id > ${after}` : expression``} AND ${idlePredicate}
       ORDER BY a.id ASC LIMIT 64`);
     after = candidates.length === 64 ? (candidates.at(-1)?.id ?? null) : null;
     let firstError: unknown;
-    let hasError = false;
-    let pausedAny = false;
+    let [hasError, pausedAny] = [false, false];
     await runBounded(
       candidates,
       8,
@@ -123,11 +103,6 @@ export function createIdleCompute(
     return pausedAny;
   }
 
-  const sweep = (): Promise<boolean> =>
-    (running ??= reconcile().finally(() => {
-      running = null;
-    }));
-
   const unwatchIdle =
     idleMS > 0 && hub.watchIdle
       ? hub.watchIdle(idleMS, quietMS, (attemptID) => {
@@ -143,11 +118,12 @@ export function createIdleCompute(
       : () => {};
 
   return {
-    sweep,
+    sweep: (): Promise<boolean> =>
+      (running ??= reconcile().finally(() => {
+        running = null;
+      })),
     reconcileOne,
-    start() {
-      // Idle compute is driven by RuntimeHub per-attempt in-memory timers.
-    },
+    start() {},
     async close() {
       closed = true;
       unwatchIdle();

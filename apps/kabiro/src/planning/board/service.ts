@@ -115,8 +115,7 @@ const knowledgeOutlineFields = cols(knowledgePage, [
   "sortOrder",
   "icon",
 ]);
-
-const ALL_TICKET_STATES: readonly TicketState[] = [
+const ALL_STATES: readonly TicketState[] = [
   "inbox",
   "backlog",
   "ready",
@@ -181,7 +180,7 @@ async function casUpdateTicket(
 ): Promise<PlanningTicket> {
   const { projectId, ticketId, expectedVersion, patch, targetState } = opts;
   const allowedStates = targetState
-    ? ALL_TICKET_STATES.filter((state) => canPlanTicket(state, targetState))
+    ? ALL_STATES.filter((s) => canPlanTicket(s, targetState))
     : undefined;
   const [updated] = await tx
     .update(ticket)
@@ -196,16 +195,15 @@ async function casUpdateTicket(
     )
     .returning(ticketFields);
   if (!updated) {
-    const current = await tx.query.ticket.findFirst({ where: { id: ticketId } });
-    if (current?.trashedAt) throw new CommandError("conflict", "Restore the Ticket before editing");
-    if (current?.convertedToEpicId)
+    const cur = await tx.query.ticket.findFirst({ where: { id: ticketId } });
+    if (cur?.trashedAt) throw new CommandError("conflict", "Restore the Ticket before editing");
+    if (cur?.convertedToEpicId)
       throw new CommandError("conflict", "Open the Epic instead of editing the original intent");
     if (
       targetState &&
-      current &&
-      current.projectId === projectId &&
-      current.version === expectedVersion &&
-      !canPlanTicket(current.state, targetState)
+      cur?.projectId === projectId &&
+      cur.version === expectedVersion &&
+      !canPlanTicket(cur.state, targetState)
     )
       throw new CommandError("conflict", "Ticket state is lifecycle-protected");
     throw new CommandError("conflict", "Ticket version conflict");
@@ -290,21 +288,23 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
       const parsed = planningBoardQueryInput.parse({ projectId: projectID, ...options });
       return withProjectRead(userID, parsed.projectId, async (db) => {
         const live = liveTicketIn(parsed.projectId);
+        const queryTickets = (cond: ReturnType<typeof and>, limit: number) =>
+          db
+            .select(boardTicketFields)
+            .from(ticket)
+            .where(cond)
+            .orderBy(desc(ticket.updatedAt))
+            .limit(limit)
+            .then((r) => r.map(mapTicket));
         const [activeTickets, historyTickets, prereqRows, epicRows, depRows] = await Promise.all([
-          db
-            .select(boardTicketFields)
-            .from(ticket)
-            .where(and(live, notInArray(ticket.state, ["done", "cancelled"])))
-            .orderBy(desc(ticket.updatedAt))
-            .limit(parsed.activeLimit)
-            .then((rows) => rows.map(mapTicket)),
-          db
-            .select(boardTicketFields)
-            .from(ticket)
-            .where(and(live, inArray(ticket.state, ["done", "cancelled"])))
-            .orderBy(desc(ticket.updatedAt))
-            .limit(parsed.historyLimit)
-            .then((rows) => rows.map(mapTicket)),
+          queryTickets(
+            and(live, notInArray(ticket.state, ["done", "cancelled"])),
+            parsed.activeLimit,
+          ),
+          queryTickets(
+            and(live, inArray(ticket.state, ["done", "cancelled"])),
+            parsed.historyLimit,
+          ),
           db
             .select(boardTicketFields)
             .from(ticket)
@@ -334,14 +334,14 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             .from(ticketDependency)
             .where(eq(ticketDependency.projectId, parsed.projectId)),
         ]);
-        const seenTicketIds = new Set([
+        const seen = new Set([
           ...activeTickets.map((t) => t.id),
           ...historyTickets.map((t) => t.id),
         ]);
         return {
           activeTickets,
           historyTickets,
-          prerequisiteTickets: prereqRows.filter((r) => !seenTicketIds.has(r.id)).map(mapTicket),
+          prerequisiteTickets: prereqRows.filter((r) => !seen.has(r.id)).map(mapTicket),
           epics: epicRows.map(withMs),
           dependencies: depRows.map((r) => ({ ...r, createdAt: r.createdAt.getTime() })),
         };
@@ -505,25 +505,24 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
     updateEpic(userID: string, rawInput: z.input<typeof updateEpicInput>) {
       const args = updateEpicInput.parse(rawInput);
       return withProjectTx(userID, args.projectId, async (tx) => {
-        const current = await tx.query.epic.findFirst({
+        const cur = await tx.query.epic.findFirst({
           where: { id: args.epicId, projectId: args.projectId },
         });
-        if (!current || current.version !== args.expectedVersion)
+        if (!cur || cur.version !== args.expectedVersion)
           throw new CommandError("conflict", "Epic version conflict");
-        if (args.parentId)
-          await assertValidEpicParent(tx, args.projectId, current.id, args.parentId);
+        if (args.parentId) await assertValidEpicParent(tx, args.projectId, cur.id, args.parentId);
         const [updated] = await tx
           .update(epic)
           .set({
             ...(args.title !== undefined ? { title: args.title } : {}),
             ...(args.description !== undefined ? { description: args.description } : {}),
             ...(args.parentId !== undefined ? { parentId: args.parentId } : {}),
-            version: current.version + 1,
+            version: cur.version + 1,
             updatedAt: new Date(),
           })
           .where(
             and(
-              eq(epic.id, current.id),
+              eq(epic.id, cur.id),
               eq(epic.projectId, args.projectId),
               eq(epic.version, args.expectedVersion),
             ),

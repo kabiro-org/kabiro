@@ -12,13 +12,13 @@ import {
 import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor } from "../../shared/command-error";
-import type { Bootstrap } from "../bootstrap/contracts";
 import { attachSystemLocaleListener, t } from "../i18n/client";
+import { parseProjectIDFromPath } from "../navigation/params";
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
 import { definePanel, tryChunkReload } from "../ui/feedback";
-import { attachGlassMotionListener, attachSystemThemeListener } from "../ui/theme";
-import { projectIDFromPathname, readCachedDesktopBackground } from "./artworks";
+import { attachSystemThemeListener } from "../ui/theme";
+import { readCachedDesktopBackground } from "./kabiro-window-state";
 
 const MAX_BOOT_AUTO_RETRIES = 5;
 const loadAuthenticatedKabiro = () => import("./kabiro");
@@ -26,15 +26,6 @@ const AuthenticatedKabiro = definePanel(
   async () => (await loadAuthenticatedKabiro()).AuthenticatedKabiro,
 );
 const SignIn = definePanel(async () => (await import("../../platform/access/sign-in")).SignIn);
-
-function resolveInitialBackground(
-  bootstrap: Bootstrap | undefined,
-): DesktopBackgroundKey | undefined {
-  const projects = bootstrap?.initialProjects?.projects;
-  if (!projects?.length) return undefined;
-  const targetId = bootstrap?.initialBoard?.projectId;
-  return (targetId ? projects.find((p) => p.id === targetId) : projects[0])?.desktopBackgroundKey;
-}
 
 export function OpeningFallback(props: {
   background?: DesktopBackgroundKey | undefined;
@@ -45,18 +36,14 @@ export function OpeningFallback(props: {
   const [showSlowNotice, setShowSlowNotice] = createSignal(false);
   const [autoRetrying, setAutoRetrying] = createSignal(false);
   const [signingOut, setSigningOut] = createSignal(false);
-  const [cachedBackground, setCachedBackground] = createSignal<DesktopBackgroundKey | undefined>(
-    () => props.background,
-  );
+  const [cachedBackground, setCachedBackground] = createSignal(() => props.background);
   let localAttempts = 0;
 
   createChangeEffect(
     () => [props.cause, props.retry] as const,
     ([err, retry]) => {
-      if (typeof window === "undefined" || err === undefined || !retry) {
-        setAutoRetrying(false);
-        return;
-      }
+      if (typeof window === "undefined" || err === undefined || !retry)
+        return void setAutoRetrying(false);
       console.error("[kabiro] Unhandled UI error:", err);
       if (tryChunkReload(err)) return;
       let delay: number | undefined;
@@ -67,20 +54,20 @@ export function OpeningFallback(props: {
       }
       if (delay === undefined) return void setAutoRetrying(false);
       setAutoRetrying(true);
-      const retryTimer = setTimeout(retry, delay);
-      return () => clearTimeout(retryTimer);
+      const timer = setTimeout(retry, delay);
+      return () => clearTimeout(timer);
     },
   );
 
   onSettled(() => {
     if (typeof window === "undefined") return;
     if (!props.background) {
-      const stored = readCachedDesktopBackground(projectIDFromPathname(window.location.pathname));
+      const stored = readCachedDesktopBackground(parseProjectIDFromPath(window.location.pathname));
       if (stored) setCachedBackground(stored);
     }
     if (props.cause !== undefined) return;
-    const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
-    return () => clearTimeout(slowTimer);
+    const timer = setTimeout(() => setShowSlowNotice(true), 1_400);
+    return () => clearTimeout(timer);
   });
 
   return (
@@ -144,26 +131,20 @@ export function Kabiro() {
   const router = useRouter();
   const bootstrap = useLoaderData({ from: "__root__" });
   const [error, setError] = createSignal("");
-  let [bootRetryAttempts, bootBackoffMS, preloadedDesktop] = [0, 1_500, false];
+  let [bootRetries, bootBackoff, preloadedDesktop] = [0, 1_500, false];
   const authenticated = createMemo(() => {
     const value = bootstrap();
     return value?.session ? { ...value, session: value.session } : undefined;
   });
 
   onSettled(() => {
-    const [stopTheme, stopLocale, stopGlass] = [
-      attachSystemThemeListener(),
-      attachSystemLocaleListener(),
-      attachGlassMotionListener(),
-    ];
+    const stops = [attachSystemThemeListener(), attachSystemLocaleListener()];
     if (authenticated() && !preloadedDesktop) {
       preloadedDesktop = true;
       void loadAuthenticatedKabiro();
     }
     return () => {
-      stopTheme();
-      stopLocale();
-      stopGlass();
+      for (const stop of stops) stop();
     };
   });
 
@@ -177,10 +158,10 @@ export function Kabiro() {
             void router.invalidate();
           }}
           nextDelayMS={() => {
-            if (bootRetryAttempts >= MAX_BOOT_AUTO_RETRIES) return undefined;
-            bootRetryAttempts += 1;
-            const delay = bootBackoffMS;
-            bootBackoffMS = Math.min(bootBackoffMS * 2, 10_000);
+            if (bootRetries >= MAX_BOOT_AUTO_RETRIES) return undefined;
+            bootRetries += 1;
+            const delay = bootBackoff;
+            bootBackoff = Math.min(bootBackoff * 2, 10_000);
             return delay;
           }}
         />
@@ -197,13 +178,19 @@ export function Kabiro() {
             />
           </Match>
           <Match when={authenticated()}>
-            {(value) => (
-              <ClientOnly
-                fallback={<OpeningFallback background={resolveInitialBackground(value())} />}
-              >
-                <AuthenticatedKabiro {...value()} />
-              </ClientOnly>
-            )}
+            {(value) => {
+              const bg = () => {
+                const projects = value().initialProjects?.projects;
+                const tid = value().initialBoard?.projectId;
+                return (tid ? projects?.find((p) => p.id === tid) : projects?.[0])
+                  ?.desktopBackgroundKey;
+              };
+              return (
+                <ClientOnly fallback={<OpeningFallback background={bg()} />}>
+                  <AuthenticatedKabiro {...value()} />
+                </ClientOnly>
+              );
+            }}
           </Match>
         </Switch>
       </Loading>

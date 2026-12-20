@@ -1,10 +1,7 @@
-import { bindDrag } from "@ui-sdk/core";
-import { createSignal, onCleanup, Show, untrack } from "solid-js";
+import { createSignal, Show, untrack } from "solid-js";
 import { type knowledgeIcons, withoutRepeatedTitle } from "#domain/knowledge";
 import { t } from "../../app/i18n/client";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
-import { createWaitElapsed } from "../../app/ui/wait-elapsed";
 import type { StudioWindowChrome } from "../../app/ui/workspace-chrome";
 import {
   createWorkspaceNavigation,
@@ -15,7 +12,7 @@ import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createVersionedDraft, removeLocalDraft, type VersionedDraft } from "../document-draft";
 import type { DocumentEditor as DocumentEditorHandle } from "../editor/client";
-import { readLocalDraft, scopedSignal, writeLocalDraft } from "../local-draft";
+import { writeLocalDraft } from "../local-draft";
 import type {
   KnowledgeGeneration,
   KnowledgePage,
@@ -41,121 +38,40 @@ import { KnowledgeTree, type PageMove } from "./page-tree";
 import { WikiSearch } from "./wiki-search";
 import { WikiChromeBar, WorkspaceDocument } from "./workspace-document";
 
-const [NAV_MIN, NAV_MAX, NAV_DEFAULT] = [168, 360, 224];
-const clampNavWidth = (value: number) => Math.min(NAV_MAX, Math.max(NAV_MIN, value));
-const readWikiNavWidth = (projectID: string): number =>
-  typeof window === "undefined"
-    ? NAV_DEFAULT
-    : clampNavWidth(
-        readLocalDraft(`wiki-width:${projectID}`, (raw) =>
-          typeof raw === "number" && Number.isFinite(raw) ? raw : undefined,
-        ) || NAV_DEFAULT,
-      );
-
-const generationStartTimes = new Map<string, number>();
-function resolveGenerationOrigin(value: unknown): number {
-  const id = String(value);
-  let started = generationStartTimes.get(id);
-  if (started === undefined) {
-    if (generationStartTimes.size >= 64) {
-      const oldest = generationStartTimes.keys().next().value;
-      if (oldest !== undefined) generationStartTimes.delete(oldest);
-    }
-    started = Date.now();
-    generationStartTimes.set(id, started);
-  }
-  return started;
-}
-
-const isActiveGeneration = (g: KnowledgeGeneration | undefined) =>
+const isActiveGen = (g: KnowledgeGeneration | undefined) =>
   g?.state === "pending" || g?.state === "running";
 
-const generationDotClass = (state: KnowledgeGeneration["state"] | undefined) =>
-  state === "pending" || state === "running"
-    ? `generation-dot ${state} size-[0.4rem] rounded-full bg-river-deep animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite]`
-    : state === "succeeded"
-      ? "generation-dot succeeded size-[0.4rem] rounded-full bg-success"
-      : state === "failed"
-        ? "generation-dot failed size-[0.4rem] rounded-full bg-danger"
-        : `generation-dot${state ? ` ${state}` : ""} size-[0.4rem] rounded-full bg-ink-faint`;
-
-function GenerationProgressStatus(props: {
-  generation: KnowledgeGeneration;
-  label: string;
-  compact?: boolean;
-}) {
-  const activeId = () => (isActiveGeneration(props.generation) ? props.generation.id : undefined);
-  const elapsed = createWaitElapsed(activeId, 15_000, resolveGenerationOrigin);
-  return (
-    <>
-      <div class="flex items-center gap-1.5">
-        <span class={generationDotClass(props.generation.state)} />
-        <Show
-          when={props.compact}
-          fallback={
-            <p class="m-0" role="status">
-              {props.label}
-            </p>
-          }
-        >
-          <small role="status">{props.label}</small>
-        </Show>
-      </div>
-      <p
-        class={`generation-detail m-0 text-sm text-ink-muted ${props.compact ? "max-w-[72ch] basis-full" : "max-w-[56ch]"}`}
-        aria-live="polite"
-      >
-        {wikiGenerationProgress(props.generation, activeId() ? elapsed() : undefined)}
-      </p>
-    </>
-  );
-}
-
-function WorkspaceGenerationBanner(props: {
+function GenerationBanner(props: {
   generation?: KnowledgeGeneration | undefined;
-  loading: boolean;
   hasPublishedPages: boolean;
   pending: boolean;
   onGenerate(): void;
 }) {
   return (
-    <Show when={isActiveGeneration(props.generation) || props.generation?.state === "failed"}>
-      <div class="knowledge-generation flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-3 py-2">
-        <Show when={isActiveGeneration(props.generation) ? props.generation : undefined}>
-          {(generation) => (
-            <GenerationProgressStatus
-              generation={generation()}
-              label={t("knowledge.wikiUpdating")}
-              compact
-            />
-          )}
-        </Show>
-        <Show when={props.generation?.failure}>
-          {(failure) => (
-            <div class="knowledge-update-error block min-w-0 basis-full">
-              <p class="m-0 basis-full text-sm text-danger" role="alert">
-                {t(
-                  props.loading
-                    ? "knowledge.wikiUpdateFailed"
-                    : props.hasPublishedPages
-                      ? "knowledge.wikiUpdateFailedRetained"
-                      : "knowledge.wikiCreationFailed",
-                )}
-              </p>
-              <Collapsible class="mt-2 text-xs text-ink-muted">
-                <CollapsibleTrigger class="text-xs text-ink-muted">
-                  {t("knowledge.wikiUpdateDetails")}
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  <pre class="m-0 mt-2 font-mono text-xs leading-[var(--leading-body)] whitespace-pre-wrap [overflow-wrap:anywhere]">
-                    {localizeWikiGenerationFailure(failure())}
-                  </pre>
-                </CollapsiblePanel>
-              </Collapsible>
+    <Show when={isActiveGen(props.generation) || props.generation?.state === "failed"}>
+      <div class="knowledge-generation flex flex-wrap items-center justify-between gap-2 border-b border-line-subtle px-3 py-2 text-sm">
+        <Show when={isActiveGen(props.generation) ? props.generation : undefined}>
+          {(gen) => (
+            <div class="flex flex-wrap items-center gap-2" role="status" aria-live="polite">
+              <span class="size-[0.4rem] rounded-full bg-river-deep animate-[activity-pulse_var(--duration-activity)_var(--ease-standard)_infinite]" />
+              <strong>
+                {t(props.hasPublishedPages ? "knowledge.wikiUpdating" : "knowledge.wikiGenerating")}
+              </strong>
+              <span class="text-ink-muted">{wikiGenerationProgress(gen())}</span>
             </div>
           )}
         </Show>
         <Show when={props.generation?.state === "failed"}>
+          <p class="m-0 text-danger" role="alert">
+            {t(
+              props.hasPublishedPages
+                ? "knowledge.wikiUpdateFailedRetained"
+                : "knowledge.wikiCreationFailed",
+            )}
+            {props.generation?.failure
+              ? ` — ${localizeWikiGenerationFailure(props.generation.failure)}`
+              : ""}
+          </p>
           <button
             type="button"
             class="quiet-button"
@@ -210,35 +126,25 @@ export type KnowledgeWorkspaceProps = {
 
 export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
   const draftStore = untrack(() => props.drafts);
-  const hasPublishedPages = () => props.pages.some((p) => p.state === "active");
+  const hasPublished = () => props.pages.some((p) => p.state === "active");
   const documentKey = () =>
     `${props.userID}:${props.projectID}:${props.openDocument ? `document:${props.openDocument.path}` : `page:${props.selectedPage?.id ?? "none"}`}`;
   const [searchOpen, setSearchOpen] = createSignal(false);
   const [linkNotice, setLinkNotice] = createSignal("");
-  const [compareOpen, setCompareOpen] = scopedSignal(documentKey, () => false);
-  const [navWidth, setNavWidth] = createSignal(() => readWikiNavWidth(props.projectID));
-  let navigationRoot: HTMLDivElement | undefined;
+  let navRoot: HTMLDivElement | undefined;
   let sidebar: HTMLElement | undefined;
   let bodyEditor: DocumentEditorHandle | undefined;
-  let headerVoiceHandle: VoiceInputHandle | undefined;
-  let activeDraftKey: string | undefined;
-  let activeDrag: (() => void) | undefined;
-  onCleanup(() => activeDrag?.());
+  let voiceHandle: VoiceInputHandle | undefined;
+  let activeKey: string | undefined;
 
-  const updateNavWidth = (value: number) => {
-    const next = clampNavWidth(value);
-    setNavWidth(next);
-    writeLocalDraft(`wiki-width:${props.projectID}`, next);
-  };
-
-  const readyPageSnapshot = (page: KnowledgePage | undefined) =>
+  const readySnap = (page: KnowledgePage | undefined) =>
     !page || (page.currentRevisionId && !page.currentRevision) ? undefined : pageSnapshot(page);
 
-  function storeDraft(key: string, current: KnowledgeDraft | undefined) {
-    if (current && draftDirty(current)) {
-      draftStore.set(key, current);
-      writeLocalDraft(`wiki-draft:${key}`, current, () => {
-        if (activeDraftKey === key) draftState.setError(t("knowledge.wikiStorageUnavailable"));
+  function storeDraft(key: string, cur: KnowledgeDraft | undefined) {
+    if (cur && draftDirty(cur)) {
+      draftStore.set(key, cur);
+      writeLocalDraft(`wiki-draft:${key}`, cur, () => {
+        if (activeKey === key) draftState.setError(t("knowledge.wikiStorageUnavailable"));
       });
     } else {
       draftStore.delete(key);
@@ -259,48 +165,40 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
   const draftState: VersionedDraft<KnowledgeDraft | undefined, PageSnapshot | undefined> =
     createVersionedDraft<KnowledgeDraft | undefined, PageSnapshot | undefined, KnowledgeSave>({
       autosaveMs: 750,
-      activeKey: () => activeDraftKey,
+      activeKey: () => activeKey,
       initialValue: undefined,
       initialBase: undefined,
-      isDirty: (val) => Boolean(val && draftDirty(val)),
+      isDirty: (v) => Boolean(v && draftDirty(v)),
       canAutosave: () =>
         canSave(untrack(draftState.value)) && untrack(draftState.phase) !== "failed",
-      canSave: (submitted) => Boolean(submitted && canSave(submitted)),
-      persistLocal: (key, val) => storeDraft(key, val),
-      onDispose: () => {
-        if (activeDraftKey) storeDraft(activeDraftKey, untrack(draftState.value));
-      },
-      save: async (submitted) => {
-        if (!submitted) throw new Error(t("knowledge.wikiSaveFailed"));
-        return props.onSavePage(
-          submitted.base.id,
-          submitted.base.version,
-          submitted.title,
-          submitted.body,
-        );
+      canSave: (s) => Boolean(s && canSave(s)),
+      persistLocal: storeDraft,
+      onDispose: () => activeKey && storeDraft(activeKey, untrack(draftState.value)),
+      save: async (s) => {
+        if (!s) throw new Error(t("knowledge.wikiSaveFailed"));
+        return props.onSavePage(s.base.id, s.base.version, s.title, s.body);
       },
       onSaved: (saved, { key }, isActive) => {
-        const current = isActive ? untrack(draftState.value) : draftStore.get(key);
-        if (!current) return;
-        const acknowledged = acknowledgeDraft(current, {
+        const cur = isActive ? untrack(draftState.value) : draftStore.get(key);
+        if (!cur) return;
+        const ack = acknowledgeDraft(cur, {
           id: saved.id,
           version: saved.version,
           title: saved.title,
           body: withoutRepeatedTitle(saved.body, saved.title),
         });
-        storeDraft(key, acknowledged);
+        storeDraft(key, ack);
         if (!isActive) return;
         return {
-          base: acknowledged.base,
-          value: acknowledged,
-          phase: current.base.version > saved.version ? "idle" : "saved",
-          reschedule: draftDirty(acknowledged),
+          base: ack.base,
+          value: ack,
+          phase: cur.base.version > saved.version ? "idle" : "saved",
+          reschedule: draftDirty(ack),
         };
       },
       onError: (cause, _sub, isActive) => {
         if (!isActive) return;
-        const snap = readyPageSnapshot(props.selectedPage);
-        const cur = untrack(draftState.value);
+        const [snap, cur] = [readySnap(props.selectedPage), untrack(draftState.value)];
         if (snap && cur)
           draftState.setValue(reconcileDraft(cur, snap), { schedule: false, markDirty: false });
         return {
@@ -318,20 +216,11 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
     const p = draftState.phase();
     return p === "saving" || p === "saved" || p === "failed" ? p : "idle";
   };
-
   const navigation = createWorkspaceNavigation({
-    root: () => navigationRoot,
+    root: () => navRoot,
     panel: () => sidebar,
     breakpoint: 760,
   });
-  const navigationTitle = () => (
-    <WorkspaceNavigationToggle
-      navigation={navigation}
-      label={t("knowledge.wikiBrowsePages")}
-      title={t("knowledge.wikiPages")}
-    />
-  );
-
   const validationHint = () => {
     const cur = draft();
     if (!cur || props.openDocument) return "";
@@ -344,8 +233,7 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
           ? t("knowledge.wikiValidationBodyRequired")
           : "";
   };
-
-  const hydrateDraft = (key: string, incoming: PageSnapshot | undefined) => {
+  const hydrate = (key: string, incoming: PageSnapshot | undefined) => {
     const retained = draftStore.get(key) ?? readDraft(key);
     return !incoming
       ? retained
@@ -353,42 +241,40 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
         ? reconcileDraft(retained, incoming)
         : draftFrom(incoming);
   };
-
-  function syncIncomingPage(key: string, incoming: PageSnapshot) {
-    const current = untrack(draft);
-    if (!current) {
-      const hydrated = hydrateDraft(key, incoming);
-      return draftState.replace(hydrated, hydrated?.base, "idle");
+  const syncIncoming = (key: string, incoming: PageSnapshot) => {
+    const cur = untrack(draft);
+    if (!cur) {
+      const h = hydrate(key, incoming);
+      return draftState.replace(h, h?.base, "idle");
     }
-    if (current.base.id !== incoming.id) return;
-    const submitted = draftState.inFlight(key)?.value;
-    const ownWrite =
-      submitted &&
-      incoming.version === submitted.base.version + 1 &&
-      incoming.title === submitted.title &&
-      incoming.body === submitted.body;
-    const next = ownWrite ? acknowledgeDraft(current, incoming) : reconcileDraft(current, incoming);
-    if (next !== current)
+    if (cur.base.id !== incoming.id) return;
+    const sub = draftState.inFlight(key)?.value;
+    const own =
+      sub &&
+      incoming.version === sub.base.version + 1 &&
+      incoming.title === sub.title &&
+      incoming.body === sub.body;
+    const next = own ? acknowledgeDraft(cur, incoming) : reconcileDraft(cur, incoming);
+    if (next !== cur)
       draftState.setValue(next, {
         markDirty: false,
         schedule: untrack(saveState) !== "failed" && canSave(next),
       });
-  }
+  };
 
   createChangeEffect(
-    () => [documentKey(), props.openDocument, readyPageSnapshot(props.selectedPage)] as const,
+    () => [documentKey(), props.openDocument, readySnap(props.selectedPage)] as const,
     ([key, openDoc, incoming]) => {
-      if (key !== activeDraftKey) {
+      if (key !== activeKey) {
         draftState.cancel();
-        if (activeDraftKey) storeDraft(activeDraftKey, untrack(draft));
-        activeDraftKey = key;
-        const hydrated = hydrateDraft(key, openDoc ? undefined : incoming);
-        draftState.replace(hydrated, hydrated?.base, draftState.inFlight(key) ? "saving" : "idle");
-        if (hydrated && canSave(hydrated)) draftState.schedule();
-        setLinkNotice("");
-        return;
+        if (activeKey) storeDraft(activeKey, untrack(draft));
+        activeKey = key;
+        const h = hydrate(key, openDoc ? undefined : incoming);
+        draftState.replace(h, h?.base, draftState.inFlight(key) ? "saving" : "idle");
+        if (h && canSave(h)) draftState.schedule();
+        return setLinkNotice("");
       }
-      if (!openDoc && incoming) syncIncomingPage(key, incoming);
+      if (!openDoc && incoming) syncIncoming(key, incoming);
     },
   );
 
@@ -403,11 +289,9 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
     return true;
   }
 
-  const isFailed = () => props.generation?.state === "failed";
-
   return (
     <div
-      ref={navigationRoot}
+      ref={navRoot}
       class="wiki-workspace-container workspace-navigation-container relative col-span-full flex h-full min-h-0 min-w-0 flex-col @max-[760px]/workspace:[&_.workspace-navigation-trigger]:inline-flex"
     >
       <WikiChromeBar
@@ -418,21 +302,23 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
         dirty={draftState.dirty()}
         saveState={saveState()}
         saveError={draftState.error()}
-        leading={navigationTitle()}
-        onToggleCompare={() => setCompareOpen((open) => !open)}
+        leading={
+          <WorkspaceNavigationToggle
+            navigation={navigation}
+            label={t("knowledge.wikiBrowsePages")}
+            title={t("knowledge.wikiPages")}
+          />
+        }
         onVoiceHandle={(h) => {
-          headerVoiceHandle = h;
+          voiceHandle = h;
         }}
         onInsertTranscript={(text) => bodyEditor?.insertText(text)}
       />
-      <div
-        class="knowledge-workspace col-span-full grid min-h-0 min-w-0 flex-1 grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)] @max-[760px]/workspace:grid-cols-[minmax(0,1fr)] @max-[760px]/workspace:grid-rows-[minmax(0,1fr)] @max-[760px]/workspace:[&_.workspace-action-leading]:flex"
-        style={{ "--wiki-nav-width": `${navWidth()}px` }}
-      >
+      <div class="knowledge-workspace col-span-full grid min-h-0 min-w-0 flex-1 grid-cols-[14rem_minmax(0,1fr)] @max-[760px]/workspace:grid-cols-[minmax(0,1fr)]">
         <aside
           ref={sidebar}
           id={navigation.id}
-          class="knowledge-navigation flex min-h-0 flex-col border-r border-line-subtle bg-subpane @max-[760px]/workspace:absolute @max-[760px]/workspace:top-[var(--navigation-menu-top,var(--space-12))] @max-[760px]/workspace:left-[var(--navigation-menu-left,var(--space-3))] @max-[760px]/workspace:z-[var(--layer-menu)] @max-[760px]/workspace:hidden @max-[760px]/workspace:max-h-[var(--navigation-menu-height,calc(100%-var(--space-12)))] @max-[760px]/workspace:w-[min(20rem,calc(100%-var(--space-4)))] @max-[760px]/workspace:overflow-auto @max-[760px]/workspace:overscroll-contain @max-[760px]/workspace:rounded-md @max-[760px]/workspace:glass-document-popover @max-[760px]/workspace:[scrollbar-color:var(--line-strong)_transparent] @max-[760px]/workspace:data-[navigation-open=true]:flex"
+          class="knowledge-navigation flex min-h-0 flex-col border-r border-line-subtle bg-subpane @max-[760px]/workspace:absolute @max-[760px]/workspace:top-[var(--navigation-menu-top,var(--space-12))] @max-[760px]/workspace:left-[var(--navigation-menu-left,var(--space-3))] @max-[760px]/workspace:z-[var(--layer-menu)] @max-[760px]/workspace:hidden @max-[760px]/workspace:max-h-[var(--navigation-menu-height,calc(100%-var(--space-12)))] @max-[760px]/workspace:w-[min(20rem,calc(100%-var(--space-4)))] @max-[760px]/workspace:overflow-auto @max-[760px]/workspace:rounded-md @max-[760px]/workspace:glass-document-popover @max-[760px]/workspace:data-[navigation-open=true]:flex"
           aria-label={t("knowledge.wikiNavigation")}
           data-navigation-open={navigation.open() ? "true" : "false"}
         >
@@ -460,46 +346,6 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
             onLoadDocuments={props.onLoadDocuments}
           />
         </aside>
-        {/* biome-ignore lint/a11y/useSemanticElements: An adjustable window splitter is not a document rule. */}
-        <div
-          class="wiki-navigation-resize cursor-col-resize touch-none bg-transparent hover:bg-river-deep focus-visible:bg-river-deep @max-[760px]/workspace:hidden"
-          role="separator"
-          tabindex="0"
-          aria-label={t("knowledge.wikiNavigationWidth")}
-          aria-orientation="vertical"
-          aria-valuemin={NAV_MIN}
-          aria-valuemax={NAV_MAX}
-          aria-valuenow={navWidth()}
-          onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            event.preventDefault();
-            activeDrag?.();
-            const [startWidth, startX] = [navWidth(), event.clientX];
-            activeDrag = bindDrag(event.currentTarget, event, {
-              cancelOnEscape: true,
-              onMove: (sample) => updateNavWidth(startWidth + sample.x - startX),
-              onEnd: (_endEvent, canceled) => {
-                activeDrag = undefined;
-                if (canceled) updateNavWidth(startWidth);
-              },
-            });
-          }}
-          onKeyDown={(event) => {
-            const next =
-              event.key === "ArrowLeft"
-                ? navWidth() - 16
-                : event.key === "ArrowRight"
-                  ? navWidth() + 16
-                  : event.key === "Home"
-                    ? NAV_MIN
-                    : event.key === "End"
-                      ? NAV_MAX
-                      : undefined;
-            if (next === undefined) return;
-            event.preventDefault();
-            updateNavWidth(next);
-          }}
-        />
         <Show when={searchOpen()}>
           <WikiSearch
             query={props.searchQuery}
@@ -510,25 +356,21 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
               setSearchOpen(false);
               navigation.close(true);
             }}
-            onSelect={(result) => {
-              if (result.kind === "page") props.onSelectPage(result.id);
-              else if (props.canDevelop) props.onOpenDocument(result.path);
+            onSelect={(r) => {
+              if (r.kind === "page") props.onSelectPage(r.id);
+              else if (props.canDevelop) props.onOpenDocument(r.path);
               setSearchOpen(false);
               navigation.close(true);
             }}
           />
         </Show>
-
-        <div class="knowledge-content relative flex min-h-0 min-w-0 flex-col overflow-auto bg-transparent [&_.markdown-body_a]:text-river-deep [&_.markdown-body_a]:underline-offset-[var(--space-1)]">
-          <Show when={hasPublishedPages() || Boolean(props.selectedPage || props.openDocument)}>
-            <WorkspaceGenerationBanner
-              generation={props.generation}
-              loading={props.loading}
-              hasPublishedPages={hasPublishedPages()}
-              pending={props.pending}
-              onGenerate={props.onGenerate}
-            />
-          </Show>
+        <div class="knowledge-content relative flex min-h-0 min-w-0 flex-col overflow-auto bg-transparent [&_.markdown-body_a]:text-river-deep">
+          <GenerationBanner
+            generation={props.generation}
+            hasPublishedPages={hasPublished()}
+            pending={props.pending}
+            onGenerate={props.onGenerate}
+          />
           <Show when={linkNotice()}>
             <p
               class="knowledge-link-notice m-0 px-4 pt-2 pb-0 text-sm text-ink-muted"
@@ -546,42 +388,10 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
                   when={!props.loading}
                   fallback={<p role="status">{t("knowledge.wikiLoading")}</p>}
                 >
-                  <Show
-                    when={!hasPublishedPages()}
-                    fallback={<p>{t("knowledge.wikiChoosePage")}</p>}
-                  >
+                  <Show when={!hasPublished()} fallback={<p>{t("knowledge.wikiChoosePage")}</p>}>
                     <Show
-                      when={isActiveGeneration(props.generation) ? props.generation : undefined}
+                      when={!isActiveGen(props.generation) && props.generation?.state !== "failed"}
                     >
-                      {(generation) => (
-                        <GenerationProgressStatus
-                          generation={generation()}
-                          label={t("knowledge.wikiGenerating")}
-                        />
-                      )}
-                    </Show>
-                    <Show when={isFailed()}>
-                      <p class="m-0 text-danger" role="alert">
-                        {t("knowledge.wikiCreationFailed")}
-                      </p>
-                      <Show when={props.generation?.failure}>
-                        {(failure) => (
-                          <p class="m-0 max-w-[56ch] text-sm text-ink-muted">
-                            {localizeWikiGenerationFailure(failure())}
-                          </p>
-                        )}
-                      </Show>
-                      <button
-                        type="button"
-                        class="workspace-action"
-                        data-primary="true"
-                        disabled={props.pending}
-                        onClick={() => props.onGenerate()}
-                      >
-                        {t("knowledge.wikiRetryCreation")}
-                      </button>
-                    </Show>
-                    <Show when={!isActiveGeneration(props.generation) && !isFailed()}>
                       <p>{t("knowledge.wikiGeneratePrompt")}</p>
                       <button
                         type="button"
@@ -605,12 +415,10 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
               validationHint={validationHint()}
               saveState={saveState()}
               saveError={draftState.error()}
-              compareOpen={compareOpen()}
-              onCompareOpenChange={setCompareOpen}
               onBodyEditor={(h) => {
                 bodyEditor = h;
               }}
-              onTriggerVoice={() => headerVoiceHandle?.toggle()}
+              onTriggerVoice={() => voiceHandle?.toggle()}
               onChangeDraft={(field, value) => {
                 if (untrack(saveState) === "failed") draftState.markIdle();
                 const cur = untrack(draft);
@@ -618,14 +426,13 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
               }}
               onSave={() => void draftState.save()}
               onKeepDraft={() => {
-                const snap = readyPageSnapshot(props.selectedPage);
-                const cur = untrack(draft);
+                const [snap, cur] = [readySnap(props.selectedPage), untrack(draft)];
                 if (!snap || !cur) return;
                 draftState.replace({ ...cur, base: snap, conflict: false }, snap, "dirty");
                 draftState.schedule();
               }}
               onUseSavedPage={() => {
-                const snap = readyPageSnapshot(props.selectedPage);
+                const snap = readySnap(props.selectedPage);
                 if (snap) draftState.replace(draftFrom(snap), snap, "idle");
               }}
               onNavigate={navigateWiki}

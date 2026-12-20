@@ -20,7 +20,7 @@ import {
 type SetupProposal = Awaited<ReturnType<typeof proposeProjectSetup>>;
 export type SetupConfigurationState = "loading" | "needs-setup" | "ready";
 
-const taskLabelKeys: Record<SetupTask, TranslationKey> = {
+const TASK_LABELS: Record<SetupTask, TranslationKey> = {
   configuration: "settingsCore.setupTaskConfiguration",
   "development-secrets": "settingsCore.setupTaskDevSecrets",
   "preview-secrets": "settingsCore.setupTaskPreviewSecrets",
@@ -29,63 +29,40 @@ const taskLabelKeys: Record<SetupTask, TranslationKey> = {
   wiki: "settingsCore.setupTaskWiki",
   "main-preview": "settingsCore.setupTaskMainPreview",
 };
-const taskStateKeys: Record<SetupTaskView["state"], TranslationKey> = {
+const STATE_LABELS: Record<SetupTaskView["state"], TranslationKey> = {
   pending: "common.statePending",
   running: "settingsCore.setupTaskStateRunning",
   ready: "settingsCore.setupTaskStateReady",
   failed: "common.stateFailed",
 };
 
-function SpinnerNotice(props: { text: string; boxed?: boolean }) {
-  return (
-    <div
-      class={`flex items-center gap-2.5 text-xs text-ink-muted${props.boxed ? " rounded-sm border border-line-subtle bg-subpane px-4 py-3" : ""}`}
-      aria-live="polite"
-    >
-      <span
-        class="size-3.5 flex-none animate-spin rounded-full border border-line-default border-t-river-deep motion-reduce:animate-none"
-        aria-hidden="true"
-      />
-      <span>{props.text}</span>
-    </div>
-  );
-}
-
-function ActionButton(props: {
-  label: string;
-  primary?: boolean;
-  disabled: boolean;
-  onClick(): void;
-}) {
-  return (
-    <button
-      class={props.primary ? "primary-button" : "quiet-button"}
-      type="button"
-      disabled={props.disabled}
-      onClick={() => props.onClick()}
-    >
-      {props.label}
-    </button>
-  );
-}
-
-function setupAsyncRead<T>(
-  _key: string,
+const setupRead = <T,>(
   scope: () => string | undefined,
   fetchFn: (opts: { data: string; signal?: AbortSignal }) => Promise<T>,
   errorKey: TranslationKey,
   onSuccess?: () => void,
-) {
-  const errMsg = () => t(errorKey);
-  return createAsyncRead<T>({
+) =>
+  createAsyncRead<T>({
     scope,
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     fetch: (projectID, signal) => fetchFn({ data: projectID, ...(signal ? { signal } : {}) }),
-    fallbackError: errMsg(),
-    formatError: errMsg,
+    fallbackError: t(errorKey),
+    formatError: () => t(errorKey),
     ...(onSuccess ? { onSuccess } : {}),
   });
-}
+
+const Spinner = (p: { text: string; boxed?: boolean }) => (
+  <div
+    class={`flex items-center gap-2.5 text-xs text-ink-muted${p.boxed ? " rounded-sm border border-line-subtle bg-subpane px-4 py-3" : ""}`}
+    aria-live="polite"
+  >
+    <span
+      class="size-3.5 flex-none animate-spin rounded-full border border-line-default border-t-river-deep motion-reduce:animate-none"
+      aria-hidden="true"
+    />
+    <span>{p.text}</span>
+  </div>
+);
 
 async function saveEnteredEnvVars(
   projectID: string,
@@ -135,68 +112,57 @@ export function SetupConfigurationStatus(props: {
   expectInspection?: boolean | undefined;
   children?: ((state: () => SetupConfigurationState) => JSX.Element) | undefined;
 }) {
-  const actionOpts = { fallbackError: t("settingsCore.setupUnavailable") };
-  const check = createSettingsAction(actionOpts);
-  const commitAction = createSettingsAction(actionOpts);
-  const [pr, setPr] = createSignal<[string, string]>(["", ""]);
-  const [envDraftState, setEnvDraftState] = createSignal<[string, Record<string, string>]>([
-    "",
-    {},
-  ]);
-  const envDrafts = () => (envDraftState()[0] === props.projectID ? envDraftState()[1] : {});
-  const updateEnvDrafts = (fn: (prev: Record<string, string>) => Record<string, string>) => {
-    const pid = props.projectID;
-    setEnvDraftState((prev) => [pid, fn(prev[0] === pid ? prev[1] : {})]);
-  };
-  const prUrl = () => (pr()[0] === props.projectID ? pr()[1] : "");
+  const opts = { fallbackError: t("settingsCore.setupUnavailable") };
+  const check = createSettingsAction(opts);
+  const commitAction = createSettingsAction(opts);
+  const [prUrl, setPrUrl] = createSignal(() => {
+    void props.projectID;
+    return "";
+  });
+  const [envDrafts, setEnvDrafts] = createSignal<Record<string, string>>(() => {
+    void props.projectID;
+    return {};
+  });
   const activeScope = () =>
     props.projectID && props.active !== false ? props.projectID : undefined;
 
-  const inspection = setupAsyncRead<SetupInspectionView | null>(
-    "inspection",
+  const inspection = setupRead<SetupInspectionView | null>(
     activeScope,
     getSetupInspection,
     "settingsCore.setupInspectionUnavailable",
   );
-  const proposal = setupAsyncRead<SetupProposal | null>(
-    "proposal",
+  const proposal = setupRead<SetupProposal | null>(
     () => (inspection.data()?.state === "failed" ? activeScope() : undefined),
     proposeProjectSetup,
     "settingsCore.setupInspectionUnavailable",
   );
 
-  async function recheck() {
-    const projectID = props.projectID;
-    await check.run(async () => {
-      const next = await startSetupInspection({ data: projectID });
-      if (props.projectID === projectID) inspection.mutate(next);
-    });
-  }
-
   async function applySetup(mode: "main" | "pr") {
-    const projectID = props.projectID;
-    const current = proposal.data();
+    const [projectID, current] = [props.projectID, proposal.data()];
     if (!current) return;
-    setPr([projectID, ""]);
+    setPrUrl("");
     await commitAction.run(async () => {
       await saveEnteredEnvVars(projectID, current, envDrafts());
       const files = current.files
         .filter((f) => f.action === "create")
         .map(({ path, content }) => ({ path, content }));
-      const outcome = await commitProjectSetup({
-        data: { id: projectID, input: { mode, ...(files.length > 0 ? { files } : {}) } },
+      const out = await commitProjectSetup({
+        data: { id: projectID, input: { mode, ...(files.length ? { files } : {}) } },
       });
       if (props.projectID !== projectID) return;
-      setEnvDraftState(["", {}]);
-      if (outcome.prUrl) setPr([projectID, outcome.prUrl]);
-      if (outcome.inspection) inspection.mutate(outcome.inspection);
+      setEnvDrafts({});
+      if (out.prUrl) setPrUrl(out.prUrl);
+      if (out.inspection) inspection.mutate(out.inspection);
     });
   }
 
   const configState = (): SetupConfigurationState => {
-    const state = inspection.data()?.state;
-    if (state === "complete") return "ready";
-    return state === "failed" || check.error() || inspection.error() ? "needs-setup" : "loading";
+    const st = inspection.data()?.state;
+    return st === "complete"
+      ? "ready"
+      : st === "failed" || check.error() || inspection.error()
+        ? "needs-setup"
+        : "loading";
   };
 
   return (
@@ -204,14 +170,14 @@ export function SetupConfigurationStatus(props: {
       <Show
         when={props.expectInspection && !inspection.data() && !inspection.error() && !check.error()}
       >
-        <SpinnerNotice text={t("settingsCore.setupInspectingRepository")} boxed />
+        <Spinner text={t("settingsCore.setupInspectingRepository")} boxed />
       </Show>
       <Show when={inspection.data()?.state === "failed" || check.error() || inspection.error()}>
         <div class="grid gap-3 border-y border-line-subtle py-4 text-sm">
           <Show
             when={!proposal.data() && proposal.loading() && inspection.data()?.state === "failed"}
           >
-            <SpinnerNotice text={t("settingsCore.setupGeneratingProposal")} />
+            <Spinner text={t("settingsCore.setupGeneratingProposal")} />
           </Show>
           <Show
             when={
@@ -248,11 +214,9 @@ export function SetupConfigurationStatus(props: {
                   hints={p().envVars}
                   values={envDrafts()}
                   disabled={commitAction.busy() || check.busy()}
-                  onChange={(name, value) =>
-                    updateEnvDrafts((prev) => ({ ...prev, [name]: value }))
-                  }
+                  onChange={(name, value) => setEnvDrafts((prev) => ({ ...prev, [name]: value }))}
                   onMergeEntries={(entries) =>
-                    updateEnvDrafts((prev) => ({
+                    setEnvDrafts((prev) => ({
                       ...prev,
                       ...Object.fromEntries(entries.map((e) => [e.name, e.value])),
                     }))
@@ -282,21 +246,26 @@ export function SetupConfigurationStatus(props: {
                   </For>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 pt-1">
-                  <ActionButton
-                    primary
+                  <button
+                    class="primary-button"
+                    type="button"
                     disabled={commitAction.busy() || check.busy()}
-                    label={t(
+                    onClick={() => void applySetup("main")}
+                  >
+                    {t(
                       commitAction.busy()
                         ? "settingsCore.setupCommitting"
                         : "settingsCore.setupCommitMain",
                     )}
-                    onClick={() => void applySetup("main")}
-                  />
-                  <ActionButton
+                  </button>
+                  <button
+                    class="quiet-button"
+                    type="button"
                     disabled={commitAction.busy() || check.busy()}
-                    label={t("settingsCore.setupCommitPr")}
                     onClick={() => void applySetup("pr")}
-                  />
+                  >
+                    {t("settingsCore.setupCommitPr")}
+                  </button>
                 </div>
               </div>
             )}
@@ -317,13 +286,22 @@ export function SetupConfigurationStatus(props: {
             </p>
           </Show>
           <div class="flex flex-wrap items-center gap-2">
-            <ActionButton
+            <button
+              class="quiet-button"
+              type="button"
               disabled={check.busy()}
-              label={t(
+              onClick={() => {
+                const pid = props.projectID;
+                void check.run(async () => {
+                  const next = await startSetupInspection({ data: pid });
+                  if (props.projectID === pid) inspection.mutate(next);
+                });
+              }}
+            >
+              {t(
                 check.busy() ? "settingsCore.setupInspecting" : "settingsCore.setupInspectProject",
               )}
-              onClick={() => void recheck()}
-            />
+            </button>
           </div>
         </div>
       </Show>
@@ -339,8 +317,7 @@ export function SetupReadiness(props: {
 }) {
   const [retryError, setRetryError] = createSignal("");
   const [retrying, setRetrying] = createSignal<SetupTask>();
-  const readiness = setupAsyncRead<SetupTaskView[]>(
-    "readiness",
+  const readiness = setupRead<SetupTaskView[]>(
     () => (props.projectID && props.active !== false ? props.projectID : undefined),
     getSetupReadiness,
     "settingsCore.setupReadinessUnavailable",
@@ -351,12 +328,12 @@ export function SetupReadiness(props: {
 
   async function retry(task: SetupTask) {
     if (retrying()) return;
-    const projectID = props.projectID;
+    const pid = props.projectID;
     setRetrying(task);
     setRetryError("");
     try {
-      const value = await retrySetupTask({ data: { id: projectID, input: task } });
-      if (props.projectID === projectID) readiness.mutate(value);
+      const value = await retrySetupTask({ data: { id: pid, input: task } });
+      if (props.projectID === pid) readiness.mutate(value);
     } catch {
       setRetryError(t("settingsCore.setupReadinessRetryFailed"));
     } finally {
@@ -391,12 +368,12 @@ export function SetupReadiness(props: {
                 <span
                   class="setup-task-indicator size-4 border border-line-default rounded-full flex-none grid place-items-center group-data-[state=running]:border-t-river-deep group-data-[state=running]:animate-spin motion-reduce:animate-none group-data-[state=ready]:text-river-deep group-data-[state=ready]:border-transparent"
                   role="img"
-                  aria-label={t(taskStateKeys[row().state])}
+                  aria-label={t(STATE_LABELS[row().state])}
                 >
                   {row().state === "ready" ? "✓" : row().state === "failed" ? "!" : ""}
                 </span>
                 <span class="flex-1">
-                  {t(taskLabelKeys[row().task])}
+                  {t(TASK_LABELS[row().task])}
                   <Show when={row().failure && row().state === "failed"}>
                     <small class="block text-ink-muted mt-1">
                       {plainErrorMessage(row().failure ?? "")}
@@ -404,13 +381,14 @@ export function SetupReadiness(props: {
                   </Show>
                 </span>
                 <Show when={row().state === "failed" && props.canRetry !== false}>
-                  <ActionButton
+                  <button
+                    class="quiet-button"
+                    type="button"
                     disabled={Boolean(retrying())}
-                    label={t(
-                      retrying() === row().task ? "settingsCore.setupRetrying" : "common.retry",
-                    )}
                     onClick={() => void retry(row().task)}
-                  />
+                  >
+                    {t(retrying() === row().task ? "settingsCore.setupRetrying" : "common.retry")}
+                  </button>
                 </Show>
               </li>
             )}
@@ -422,18 +400,21 @@ export function SetupReadiness(props: {
           <p class="form-error" role="alert">
             {error()}
           </p>
-          <ActionButton
+          <button
+            class="quiet-button"
+            type="button"
             disabled={readiness.loading()}
-            label={t(
-              readiness.loading()
-                ? "settingsCore.setupReadinessChecking"
-                : "settingsCore.setupReadinessRetryStatus",
-            )}
             onClick={() => {
               setRetryError("");
               void readiness.reload();
             }}
-          />
+          >
+            {t(
+              readiness.loading()
+                ? "settingsCore.setupReadinessChecking"
+                : "settingsCore.setupReadinessRetryStatus",
+            )}
+          </button>
         </div>
       </Show>
     </section>

@@ -15,7 +15,6 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
 type nativeProjectPreparation struct {
@@ -40,35 +39,31 @@ type runtimeEnvironmentByActorResponse struct {
 	ChildToken  string                      `json:"childToken,omitempty"`
 }
 
+type tailWriter func([]byte) (int, error)
+
+func (f tailWriter) Write(p []byte) (int, error) { return f(p) }
+
 func runPreparation(ctx context.Context, a protocol.Assignment, prep *nativeProjectPreparation) error {
 	if prep == nil || len(prep.Command) == 0 {
 		return nil
 	}
 	cmd := procutil.OwnedCommand(ctx, prep.Command[0], prep.Command[1:]...)
 	cmd.Dir, cmd.Env = a.WorkspaceFolder, os.Environ()
-	var tail tailBuffer
-	cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, &tail), io.MultiWriter(os.Stderr, &tail)
+	var mu sync.Mutex
+	var tail procutil.TailBuffer
+	w := tailWriter(func(p []byte) (int, error) { mu.Lock(); tail.Append(p, 800); mu.Unlock(); return len(p), nil })
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, w), io.MultiWriter(os.Stderr, w)
 	if cmd.Run() != nil {
-		if s := strings.TrimSpace(tail.String()); s != "" {
+		mu.Lock()
+		s := strings.TrimSpace(string(tail.Data))
+		mu.Unlock()
+		if s != "" {
 			return errors.New("native Work preparation failed: " + s)
 		}
 		return errors.New("native Work preparation failed")
 	}
 	return nil
 }
-
-type tailBuffer struct {
-	mu  sync.Mutex
-	buf procutil.TailBuffer
-}
-
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.buf.Append(p, 800)
-	return len(p), nil
-}
-func (t *tailBuffer) String() string { t.mu.Lock(); defer t.mu.Unlock(); return string(t.buf.Data) }
 
 func controlHTTPOrigin(controlURL string) (*url.URL, error) {
 	ep, err := url.Parse(controlURL)
@@ -79,7 +74,7 @@ func controlHTTPOrigin(controlURL string) (*url.URL, error) {
 	case "wss", "https":
 		return &url.URL{Scheme: "https", Host: ep.Host}, nil
 	case "ws", "http":
-		if !repositoryurl.PrivateHost(ep.Hostname()) {
+		if !protocol.PrivateHost(ep.Hostname()) {
 			return nil, errors.New("control URL requires TLS outside private endpoints")
 		}
 		return &url.URL{Scheme: "http", Host: ep.Host}, nil
@@ -158,12 +153,10 @@ func fetchControlJSON[T any](ctx context.Context, client *http.Client, controlUR
 		} else if !procutil.RetryRuntimeEnvironmentRead(err) {
 			return zero, errors.New(label + " endpoint is unavailable")
 		}
-		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return zero, ctx.Err()
-		case <-timer.C:
+		case <-time.After(delay):
 		}
 	}
 }

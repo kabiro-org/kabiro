@@ -37,7 +37,7 @@ type Database = ReturnType<typeof createDatabase>;
 export const LIVE_TURN_STATES: AgentTurnState[] = ["pending", "dispatching", "running"];
 export const DISPATCHED_TURN_STATES: AgentTurnState[] = ["dispatching", "running"];
 
-const turnRecordFields = {
+const turnFields = {
   id: agentTurn.id,
   commandId: agentTurn.commandId,
   projectId: agentTurn.projectId,
@@ -50,37 +50,23 @@ const turnRecordFields = {
   state: agentTurn.state,
   outcomeSummary: agentTurn.outcomeSummary,
 };
+type SelectedTurn = Pick<typeof agentTurn.$inferSelect, keyof typeof turnFields>;
 
-type SelectedTurnRow = Pick<
-  typeof agentTurn.$inferSelect,
-  | "id"
-  | "commandId"
-  | "projectId"
-  | "ticketId"
-  | "conversationId"
-  | "changeId"
-  | "createdBy"
-  | "input"
-  | "authority"
-  | "state"
-  | "outcomeSummary"
->;
-
-const toTurnRecord = (row: SelectedTurnRow): AgentTurnRecord => ({
-  id: row.id,
-  commandId: row.commandId,
-  command: row.input as AgentTurnCommand,
-  authority: row.authority as AgentTurnAuthority,
-  state: row.state,
-  outcomeSummary: row.outcomeSummary,
+const toRecord = (r: SelectedTurn): AgentTurnRecord => ({
+  id: r.id,
+  commandId: r.commandId,
+  command: r.input as AgentTurnCommand,
+  authority: r.authority as AgentTurnAuthority,
+  state: r.state,
+  outcomeSummary: r.outcomeSummary,
 });
 
 export const deterministicUuidV5 = (seed: string): string => deterministicUuid(seed);
 
 export function timingSafeEqualString(candidate: string | null, expected: string): boolean {
   if (candidate === null) return false;
-  const [left, right] = [Buffer.from(candidate), Buffer.from(expected)];
-  return left.length === right.length && timingSafeEqual(left, right);
+  const [l, r] = [Buffer.from(candidate), Buffer.from(expected)];
+  return l.length === r.length && timingSafeEqual(l, r);
 }
 
 const turnInStates = (id: string, states: AgentTurnState | AgentTurnState[]) =>
@@ -111,10 +97,10 @@ export function createAgentTurnAuthority(database: Database) {
   return {
     async get(id: string) {
       const [row] = await database.db
-        .select(turnRecordFields)
+        .select(turnFields)
         .from(agentTurn)
         .where(eq(agentTurn.id, id));
-      return row ? toTurnRecord(row) : null;
+      return row ? toRecord(row) : null;
     },
     async validateExecution(id: string, forward?: (tx: DbExecutor) => Promise<void>) {
       const [row] = await database.db
@@ -172,7 +158,7 @@ export function configureDefaultTurnMcpBinding(binding: TurnMcpBinding | undefin
   defaultTurnMcpBinding = binding;
 }
 
-async function bindAdmittedTurnMcpIn(
+async function bindMcpIn(
   database: Database,
   tx: DbExecutor,
   record: AgentTurnRecord,
@@ -258,13 +244,13 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
     assertAgentTurnAuthority(command, authority);
     const replay = async () => {
       const [row] = await tx
-        .select(turnRecordFields)
+        .select(turnFields)
         .from(agentTurn)
         .where(eq(agentTurn.commandId, command.commandId));
       if (!row) return null;
-      const record = toTurnRecord(row);
-      assertSameCommandScope(record.command, command);
-      return { turn: record, replayed: true as const };
+      const rec = toRecord(row);
+      assertSameCommandScope(rec.command, command);
+      return { turn: rec, replayed: true as const };
     };
     const existing = await replay();
     if (existing) return existing;
@@ -285,17 +271,17 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
         meta: {},
       })
       .onConflictDoNothing()
-      .returning(turnRecordFields);
+      .returning(turnFields);
     if (!inserted) {
-      const replayed = await replay();
-      if (replayed) return replayed;
+      const r = await replay();
+      if (r) return r;
       throw new CommandError(
         "conflict",
         "An active or unresolved Agent turn already owns this conversation",
       );
     }
-    const record = toTurnRecord(inserted);
-    await bindAdmittedTurnMcpIn(database, tx, record, mcpBinding);
+    const record = toRecord(inserted);
+    await bindMcpIn(database, tx, record, mcpBinding);
     await persistInput?.(tx, record);
     await notifyInvalidation(tx, agentTurnInvalidationEvents(inserted));
     return { turn: record, replayed: false };
@@ -306,22 +292,14 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
     set: Parameters<ReturnType<typeof database.db.update<typeof agentTurn>>["set"]>[0],
     inTx?: (tx: DbExecutor) => Promise<void>,
   ) => {
-    if (!inTx) {
-      const [row] = await database.db
-        .update(agentTurn)
-        .set(set)
-        .where(where)
-        .returning(turnRecordFields);
-      if (row) await notifyInvalidation(database.db, agentTurnInvalidationEvents(row));
-      return row ? toTurnRecord(row) : null;
-    }
-    return database.db.transaction(async (tx) => {
-      const [row] = await tx.update(agentTurn).set(set).where(where).returning(turnRecordFields);
+    const run = async (db: DbExecutor) => {
+      const [row] = await db.update(agentTurn).set(set).where(where).returning(turnFields);
       if (!row) return null;
-      await inTx(tx);
-      await notifyInvalidation(tx, agentTurnInvalidationEvents(row));
-      return toTurnRecord(row);
-    });
+      await inTx?.(db);
+      await notifyInvalidation(db, agentTurnInvalidationEvents(row));
+      return toRecord(row);
+    };
+    return inTx ? database.db.transaction(run) : run(database.db);
   };
 
   return {
@@ -334,17 +312,17 @@ export function createAgentTurnStore(database: Database, mcpBinding?: TurnMcpBin
     ) => database.db.transaction((tx) => admitIn(tx, command, authority, persistInput)),
     async getByCommand(commandID: string, tx?: DbExecutor) {
       const [row] = await (tx ?? database.db)
-        .select(turnRecordFields)
+        .select(turnFields)
         .from(agentTurn)
         .where(eq(agentTurn.commandId, commandID));
-      return row ? toTurnRecord(row) : null;
+      return row ? toRecord(row) : null;
     },
     async getPending(id: string) {
       const [row] = await database.db
-        .select(turnRecordFields)
+        .select(turnFields)
         .from(agentTurn)
         .where(turnInStates(id, "pending"));
-      return row ? toTurnRecord(row) : null;
+      return row ? toRecord(row) : null;
     },
     beginDispatch: (id: string) =>
       transition(turnInStates(id, "pending"), {

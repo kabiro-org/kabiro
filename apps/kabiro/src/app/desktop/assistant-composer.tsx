@@ -5,21 +5,14 @@ import { PersonalCodingChangeReceipt } from "../../coding/workspace/personal-cod
 import { type TranslationKey, t } from "../i18n/client";
 import { Icon, IconBox } from "../ui/icon";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/menu";
-import { nextReviewTicketID } from "./assistant-presentation";
 import {
   bindComposerRequestSync,
-  ChatObjectPicker,
   ComposerFocusStrip,
   ComposerShell,
-  QueuedMessagesStrip,
   UnifiedChatComposer,
 } from "./chat-primitives";
 import type { ChatSessionAdapter } from "./chat-session-adapter";
-import {
-  isRunningProjectChange,
-  useDesktopAssistant,
-  useDesktopShell,
-} from "./desktop-space-state";
+import { isRunningProjectChange, useDesktopShell } from "./desktop-space-state";
 import type { PersonalCodingController } from "./personal-coding-state";
 
 const CODING_MODE_TRIGGER =
@@ -93,22 +86,32 @@ function ComposerStatusHeaders(props: {
   coding: PersonalCodingController | undefined;
   isBuild: boolean;
 }) {
-  const shell = useDesktopShell();
-  const { conversationState, agentState, presentation } = useDesktopAssistant();
-  const { permissions, store, windowState, controllers } = shell;
-  const agent = () => agentState.agent();
+  const {
+    permissions,
+    store,
+    windowState,
+    workspaceActions,
+    conversationState,
+    agentState,
+    presentation,
+  } = useDesktopShell();
   const threadChange = () => presentation.threadChange();
-  const changeState = () => threadChange()?.state;
-  const contributorObservingBuild = () => {
-    const change = threadChange();
-    return Boolean(
-      props.isBuild &&
-        !permissions.canDevelopProject() &&
-        change &&
-        isRunningProjectChange(change, change.projectId),
-    );
-  };
   const dirty = () => props.coding?.view()?.dirtyFiles ?? [];
+  const readOnlyNotice = () => {
+    const ch = threadChange();
+    if (
+      !permissions.canDevelopProject() &&
+      props.isBuild &&
+      ch &&
+      isRunningProjectChange(ch, ch.projectId)
+    )
+      return t("desktop.contributorBuildObservingNotice");
+    if (permissions.canDevelopProject() && ch?.state === "starting")
+      return t("desktop.branchPendingNotice");
+    return t("desktop.ticketReadOnlyNotice", {
+      state: t((ch?.state ? CHANGE_STATE_KEYS[ch.state] : undefined) ?? "desktop.stateUnavailable"),
+    });
+  };
 
   return (
     <>
@@ -152,9 +155,11 @@ function ComposerStatusHeaders(props: {
             projectID={store.selectedProjectID}
             mode={presentation.conversationMode()}
             settingsOpen={windowState.workspaceView() === "settings"}
-            onSettings={() => controllers.workspaceActions.openSettings()}
+            onSettings={() => workspaceActions.openSettings()}
             turn={
-              props.isBuild && threadChange() ? agent().turn : conversationState.current()?.turn
+              props.isBuild && threadChange()
+                ? agentState.agent().turn
+                : conversationState.current()?.turn
             }
           />
         </div>
@@ -166,23 +171,7 @@ function ComposerStatusHeaders(props: {
           }
         >
           <p class="agent-unavailable m-0 border-t border-line-subtle bg-subpane px-3 py-2.5 text-xs leading-[1.45] text-ink-muted">
-            {!permissions.canDevelopProject()
-              ? contributorObservingBuild()
-                ? t("desktop.contributorBuildObservingNotice")
-                : t("desktop.ticketReadOnlyNotice", {
-                    state: t(
-                      (changeState() ? CHANGE_STATE_KEYS[changeState() ?? ""] : undefined) ??
-                        "desktop.stateUnavailable",
-                    ),
-                  })
-              : changeState() === "starting"
-                ? t("desktop.branchPendingNotice")
-                : t("desktop.ticketReadOnlyNotice", {
-                    state: t(
-                      (changeState() ? CHANGE_STATE_KEYS[changeState() ?? ""] : undefined) ??
-                        "desktop.stateUnavailable",
-                    ),
-                  })}
+            {readOnlyNotice()}
           </p>
         </Show>
       </Show>
@@ -190,10 +179,9 @@ function ComposerStatusHeaders(props: {
   );
 }
 
-/** Single polymorphic composer shell for Personal Coding, Build, and Orchestrator/Planning modes. */
 export function AssistantComposer(props: { session: ChatSessionAdapter }) {
-  const { store, board, studio, controllers, commands } = useDesktopShell();
-  const { presentation, assistantContextLoading, assistantPending } = useDesktopAssistant();
+  const { store, studio, presentation, assistantContextLoading, assistantPending, commands } =
+    useDesktopShell();
   const cfg = () => props.session.composerConfig();
   const notifyReady = bindComposerRequestSync({
     controller: commands.composerRequests,
@@ -206,7 +194,6 @@ export function AssistantComposer(props: { session: ChatSessionAdapter }) {
   return (
     <ComposerShell class={cfg().shellClass}>
       <ComposerStatusHeaders coding={props.session.coding()} isBuild={props.session.isBuild()} />
-      <QueuedMessagesStrip {...props.session.queueProps()} />
       <ComposerFocusStrip
         focus={cfg().focus}
         onClear={() => studio.setActiveStudioFocus(undefined)}
@@ -214,52 +201,11 @@ export function AssistantComposer(props: { session: ChatSessionAdapter }) {
       <Show when={cfg().showComposer}>
         <UnifiedChatComposer
           {...cfg().composer}
-          board={props.session.mode() === "coding" ? undefined : board}
-          onSubmit={(e) => props.session.submit(e, false)}
+          onSubmit={(e) => props.session.submit(e)}
           onValueChange={props.session.setDraft}
           onKeyDown={props.session.onKeyDown}
           textareaRef={(el) => props.session.bindTextarea(el, notifyReady)}
           onTranscript={props.session.onTranscript}
-          beforeTextarea={
-            <Show when={props.session.ideFile()}>
-              {(file) => {
-                const name = () => file().path.split("/").pop() ?? file().path;
-                return (
-                  <div class="col-span-full flex items-center gap-1.5 mb-1">
-                    <span
-                      class="inline-flex items-center gap-1 h-6 px-2 border border-line-subtle rounded-pill bg-glass-subtle text-ink-muted text-[11px] font-mono"
-                      title={file().path}
-                    >
-                      <span>@{name()}</span>
-                      <button
-                        type="button"
-                        class="inline-grid place-items-center size-4 border-0 bg-transparent text-ink-faint hover:text-ink cursor-pointer pointer-coarse:size-8 pointer-coarse:min-h-8 pointer-coarse:min-w-8"
-                        aria-label={t("desktop.removeFileContextAria", { file: name() })}
-                        data-tip={t("desktop.removeFileContextAria", { file: name() })}
-                        onClick={() => props.session.dismissIdeFile(file().path)}
-                      >
-                        ×
-                      </button>
-                    </span>
-                  </div>
-                );
-              }}
-            </Show>
-          }
-          afterTextarea={
-            <Show when={cfg().composer.showTextarea}>
-              <ChatObjectPicker
-                tickets={board.ticketList()}
-                textarea={props.session.textareaEl}
-                reviewTicketID={
-                  props.session.mode() === "coding"
-                    ? undefined
-                    : nextReviewTicketID(controllers.inboxState.nextInboxItem())
-                }
-                disabled={cfg().composer.disabled}
-              />
-            </Show>
-          }
           toolbarStart={
             <Show
               when={props.session.coding()}
@@ -279,20 +225,6 @@ export function AssistantComposer(props: { session: ChatSessionAdapter }) {
               }
             >
               {(c) => <CodingModeMenu c={c()} />}
-            </Show>
-          }
-          extraActions={
-            <Show when={cfg().showQueueBtn}>
-              <button
-                type="button"
-                class="inline-flex h-7 max-[760px]:min-h-11 pointer-coarse:min-h-11 items-center justify-center rounded-pill border border-line-subtle bg-transparent px-2 text-[11px] font-medium text-ink-muted cursor-pointer transition-colors hover:border-line-accent hover:bg-accent/60 hover:text-river-deep"
-                aria-label={t("desktop.queueMessageAria")}
-                data-tip={t("desktop.queueAfterTurnTip")}
-                data-tip-speed="quick"
-                onClick={() => props.session.submit(undefined, true)}
-              >
-                {t("desktop.queueShort")}
-              </button>
             </Show>
           }
         />

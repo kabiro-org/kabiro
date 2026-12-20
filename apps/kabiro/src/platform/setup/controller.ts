@@ -30,7 +30,7 @@ export type SetupCreateProjectIn = (
   },
 ) => Promise<unknown>;
 
-const deterministicSetupUUID = (scope: string, userID: string, commandID: string) =>
+const deterministicUUID = (scope: string, userID: string, commandID: string) =>
   formatUuidV5(createHash("sha256").update(`${scope}:${userID}:${commandID}`).digest());
 
 function formatSetupFailure(error: unknown, kind: "starter" | "import"): string {
@@ -81,6 +81,26 @@ export function createProjectSetupController(options: {
   onCreated(projectID: string, userID: string): Promise<void>;
 }) {
   const { db } = options.database;
+  const selectCommitted = (target: Pick<Database["db"], "select">, projectID: string) =>
+    target
+      .select({
+        id: project.id,
+        name: project.name,
+        slug: project.slug,
+        kind: expression<string | null>`${project.setupState}->'repositoryIntent'->>'kind'`,
+      })
+      .from(project)
+      .where(eq(project.id, projectID))
+      .limit(1);
+  const toView = (
+    row: { id: string; name: string; slug: string; kind: string | null },
+    fallback: "starter" | "import",
+  ): ProjectSetupView => ({
+    projectID: row.id,
+    name: row.name,
+    slug: row.slug,
+    kind: row.kind === "import" || row.kind === "starter" ? row.kind : fallback,
+  });
 
   async function createOrImportRepo(
     repository: { owner: string; name: string },
@@ -95,11 +115,11 @@ export function createProjectSetupController(options: {
         ...(importToken ? { importToken } : {}),
       });
     } catch (cause) {
-      if (input.kind === "import") {
-        const leftover = await options.forge.setupRepository(repository).catch(() => null);
-        if (leftover?.empty)
-          await options.forge.deleteRepository(repository).catch(() => undefined);
-      }
+      if (
+        input.kind === "import" &&
+        (await options.forge.setupRepository(repository).catch(() => null))?.empty
+      )
+        await options.forge.deleteRepository(repository).catch(() => undefined);
       throw cause;
     }
   }
@@ -109,9 +129,8 @@ export function createProjectSetupController(options: {
     importToken?: string,
   ) {
     const repository = { owner: options.forgeOwner, name: input.slug };
-    const expectedDesc = `Kabiro Project setup ${input.setupID}`;
     let observed = await options.forge.setupRepository(repository);
-    if (observed?.description && observed.description !== expectedDesc)
+    if (observed?.description && observed.description !== `Kabiro Project setup ${input.setupID}`)
       throw new ForgeConflictError("A repository with that name already exists in Forge.");
     if (input.kind === "import" && observed?.empty) {
       await options.forge.deleteRepository(repository).catch(() => undefined);
@@ -141,28 +160,6 @@ export function createProjectSetupController(options: {
     return observed.defaultBranch;
   }
 
-  const selectCommitted = (target: Pick<Database["db"], "select">, projectID: string) =>
-    target
-      .select({
-        id: project.id,
-        name: project.name,
-        slug: project.slug,
-        kind: expression<string | null>`${project.setupState}->'repositoryIntent'->>'kind'`,
-      })
-      .from(project)
-      .where(eq(project.id, projectID))
-      .limit(1);
-
-  const toView = (
-    row: { id: string; name: string; slug: string; kind: string | null },
-    fallbackKind: "starter" | "import",
-  ): ProjectSetupView => ({
-    projectID: row.id,
-    name: row.name,
-    slug: row.slug,
-    kind: row.kind === "import" || row.kind === "starter" ? row.kind : fallbackKind,
-  });
-
   async function assertSlugAvailable(slug: string) {
     const [taken] = await db
       .select({ id: project.id })
@@ -172,7 +169,7 @@ export function createProjectSetupController(options: {
     if (taken) throw new CommandError("conflict", "A Project with that slug already exists.");
   }
 
-  async function commitCreatedProject(input: {
+  async function commitProject(input: {
     userID: string;
     projectID: string;
     name: string;
@@ -232,8 +229,8 @@ export function createProjectSetupController(options: {
     if (value.importToken && value.kind !== "import")
       throw new CommandError("invalid", "Access tokens are only used when importing a repository.");
 
-    const setupID = deterministicSetupUUID("project-setup-id", userID, value.commandID);
-    const projectID = deterministicSetupUUID("project-setup-project", userID, value.commandID);
+    const setupID = deterministicUUID("project-setup-id", userID, value.commandID);
+    const projectID = deterministicUUID("project-setup-project", userID, value.commandID);
     const [replayed] = await selectCommitted(db, projectID);
     if (replayed) return toView(replayed, value.kind);
     await assertSlugAvailable(value.slug);
@@ -243,7 +240,7 @@ export function createProjectSetupController(options: {
         { setupID, slug: value.slug, kind: value.kind, sourceURL },
         value.importToken,
       );
-      const committed = await commitCreatedProject({
+      const committed = await commitProject({
         userID,
         projectID,
         name: value.name,

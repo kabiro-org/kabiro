@@ -14,7 +14,6 @@ export const candidateReviewRetryInput = z.strictObject({
   commandId: z.uuid(),
   reviewId: z.uuid(),
 });
-
 export const verificationResumeInput = z.union([
   z.strictObject({ commandId: z.uuid(), verificationId: z.uuid(), stopId: z.uuid() }),
   z.strictObject({ commandId: z.uuid(), verificationId: z.uuid(), runtimeAttemptId: z.uuid() }),
@@ -56,18 +55,16 @@ export const candidateReviewResultInput = z
       .max(20),
     ui: z.enum(["checked", "not-applicable", "unverified"]),
   })
-  .superRefine((result, ctx) => {
+  .superRefine((r, ctx) => {
     const issue = (message: string) => ctx.addIssue({ code: "custom", message });
-    if (!hasUnique(result.criteria, (i) => i.criterion)) issue("Each criterion appears once");
-    const hasBlocking = result.findings.some((f) => f.severity === "blocking");
+    if (!hasUnique(r.criteria, (i) => i.criterion)) issue("Each criterion appears once");
+    const hasBlocking = r.findings.some((f) => f.severity === "blocking");
     if (
-      result.verdict === "passed" &&
-      (result.criteria.some((i) => i.status !== "passed") ||
-        hasBlocking ||
-        result.ui === "unverified")
+      r.verdict === "passed" &&
+      (r.criteria.some((i) => i.status !== "passed") || hasBlocking || r.ui === "unverified")
     )
       issue("Unverified or blocking work cannot pass");
-    if (result.verdict === "changes-requested" && !hasBlocking)
+    if (r.verdict === "changes-requested" && !hasBlocking)
       issue("Corrections need a reproducible blocking finding");
   });
 export type CandidateReviewResult = z.infer<typeof candidateReviewResultInput>;
@@ -233,7 +230,6 @@ export const feedbackCreateInput = z.strictObject({
   body: trimmed(2_000),
   annotation: annotationInput.optional(),
 });
-
 export const feedbackUpdateInput = z.strictObject({
   commandId: z.uuid(),
   feedbackId: z.uuid(),
@@ -241,7 +237,6 @@ export const feedbackUpdateInput = z.strictObject({
   action: z.enum(["reply", "resolve", "reopen"]),
   body: trimmed(2_000).optional(),
 });
-
 export const feedbackDispatchInput = z.strictObject({
   commandId: z.uuid(),
   feedback: z.array(z.strictObject({ id: z.uuid(), version: posInt })).min(1),
@@ -304,7 +299,6 @@ export const feedbackToolCallInput = z.discriminatedUnion("name", [
   toolCall("feedback_read", feedbackIdArgs),
   toolCall("feedback_implemented", feedbackIdArgs),
 ]);
-
 export const feedbackToolCatalogue = buildToolCatalogue(
   feedbackToolCallInput,
   {

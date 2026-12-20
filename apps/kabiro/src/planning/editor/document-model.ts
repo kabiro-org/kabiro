@@ -71,15 +71,6 @@ export type DocumentActiveMarks = {
 
 export type EditorRectangle = { left: number; top: number; right: number; bottom: number };
 export type EditorSelectionRange = { from: number; to: number };
-export type TableCommand =
-  | "addColumnBefore"
-  | "addColumnAfter"
-  | "deleteColumn"
-  | "addRowBefore"
-  | "addRowAfter"
-  | "deleteRow"
-  | "toggleHeaderRow"
-  | "deleteTable";
 
 export type BlockHandleInfo = {
   readonly index: number;
@@ -101,7 +92,6 @@ export type DocumentEditor = {
   selectionInfo():
     | { empty: boolean; from: number; to: number; text: string; rect: EditorRectangle }
     | undefined;
-  inTable(): boolean;
   hoveredBlock(target: EventTarget | null): BlockHandleInfo | undefined;
   prepareInsertAt(pos: number): { range: EditorSelectionRange; rect: EditorRectangle } | undefined;
   blockAction(pos: number, action: BlockAction): void;
@@ -112,7 +102,6 @@ export type DocumentEditor = {
   removeSlash(fallbackLength?: number): void;
   slash(): { query: string; length: number } | undefined;
   prepareAttachment(): (markdown: string) => void;
-  table(command: TableCommand): void;
   focusSelection(selection?: EditorSelectionRange): void;
   destroy(): void;
 };

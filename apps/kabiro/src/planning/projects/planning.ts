@@ -9,7 +9,7 @@ import { plainErrorFor } from "../../shared/command-error";
 import type { PlanningProjectBoardSnapshot, PlanningProjectsSnapshot } from "../board/contracts";
 import { scopedSignal } from "../local-draft";
 
-const optSignal = (signal?: AbortSignal) => (signal ? { signal } : {});
+const sig = (signal?: AbortSignal) => (signal ? { signal } : {});
 
 export function createProjectPlanning(
   userId: Accessor<string>,
@@ -22,7 +22,7 @@ export function createProjectPlanning(
       scope: "projects",
       resourceId: SYSTEM_SCOPE_PROJECT_ID,
     }),
-    fetch: (_id, signal) => getPlanningProjects({ ...optSignal(signal) }),
+    fetch: (_id, signal) => getPlanningProjects(sig(signal)),
     preloadKey: () => `planning:projects:${userId()}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
@@ -45,26 +45,19 @@ export function createProjectPlanning(
   >({
     scope: boardParams,
     readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
-    fetch: (t, signal) => getPlanningBoard({ ...optSignal(signal), data: t }),
+    fetch: (t, signal) => getPlanningBoard({ ...sig(signal), data: t }),
     preloadKey: (t) => `planning:board:${userId()}:${t.projectId}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
   const boardActive = () => boardParams() !== undefined;
+  const always = () => true;
 
   return {
     projectsQuery,
     boardQuery,
-    projects: toPlanningResult(
-      projectsQuery,
-      () => true,
-      (s) => s.projects,
-    ),
-    memberships: toPlanningResult(
-      projectsQuery,
-      () => true,
-      (s) => s.memberships,
-    ),
+    projects: toPlanningResult(projectsQuery, always, (s) => s.projects),
+    memberships: toPlanningResult(projectsQuery, always, (s) => s.memberships),
     tickets: toPlanningResult(boardQuery, boardActive, (s) => s.activeTickets),
     history: toPlanningResult(boardQuery, boardActive, (s) => s.historyTickets),
     prerequisiteTickets: toPlanningResult(boardQuery, boardActive, (s) => s.prerequisiteTickets),

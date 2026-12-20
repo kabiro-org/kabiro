@@ -20,7 +20,6 @@ const ENV_EMPTY =
 const LIST_FRAME =
   "environment-variable-list p-0 m-0 min-w-0 border-y border-line-subtle bg-transparent [&>.environment-variable+.environment-variable]:border-t [&>.environment-variable+.environment-variable]:border-line-subtle";
 const SECRET_RE = /(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|AUTH|CREDENTIAL|PRIVATE)(?:_|$)/i;
-
 const focusOnMount = (el: HTMLElement) =>
   queueMicrotask(() => {
     if (el.isConnected) el.focus();
@@ -41,9 +40,10 @@ function QuickAddBar(props: {
     setValue("");
   };
   const onEnter = (e: KeyboardEvent) => {
-    if (e.key !== "Enter") return;
-    e.preventDefault();
-    submit();
+    if (e.key === "Enter") {
+      e.preventDefault();
+      submit();
+    }
   };
   return (
     <div class="environment-quick-add grid gap-1.5 border-b border-line-subtle bg-subpane px-3 py-3">
@@ -57,6 +57,7 @@ function QuickAddBar(props: {
           placeholder={t("settingsCore.envQuickAddKeyPlaceholder")}
           value={name()}
           onValueChange={setName}
+          onKeyDown={onEnter}
           onPaste={(e) => {
             const pasted = e.clipboardData?.getData("text") ?? "";
             if ((pasted.includes("\n") || pasted.includes("=")) && props.onPasteEnv(pasted)) {
@@ -65,7 +66,6 @@ function QuickAddBar(props: {
               setValue("");
             }
           }}
-          onKeyDown={onEnter}
         />
         <Input
           type="password"
@@ -125,7 +125,6 @@ function ProtectedValueField(props: {
 }
 
 export type SetupEnvEntry = { name: string; defaultValue: string; secretLike: boolean };
-
 export type EnvironmentEditorProps =
   | {
       mode: "settings";
@@ -185,9 +184,9 @@ export function EnvironmentEditor(props: EnvironmentEditorProps) {
             onQuickAdd={(name, value) => applyEntries([{ name, value }])}
             onPasteEnv={(text) => {
               try {
-                const parsed = parseEnvironmentPaste(text);
-                if (!parsed.length) return false;
-                applyEntries(parsed);
+                const p = parseEnvironmentPaste(text);
+                if (!p.length) return false;
+                applyEntries(p);
                 return true;
               } catch {
                 return false;

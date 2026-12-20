@@ -36,28 +36,22 @@ export type RawOpenCodeMessage = {
   command?: string;
 };
 
-type ExtractedToolPart = {
-  id?: string | undefined;
+type ExtractedTool = {
+  id?: string;
   name: string;
   status: string;
   hasState: boolean;
   input?: unknown;
-  filePath?: string | undefined;
-  content?: ReadonlyArray<{ type?: unknown; text?: unknown }> | undefined;
-  metadata?: Record<string, unknown> | undefined;
+  filePath?: string;
+  content?: ReadonlyArray<{ type?: unknown; text?: unknown }>;
+  metadata?: Record<string, unknown>;
   error?: unknown;
-  createdAt?: number | undefined;
+  createdAt?: number;
 };
 
-const ACTIVITY_STATUSES = new Set<string>([
-  "pending",
-  "streaming",
-  "running",
-  "completed",
-  "error",
-]);
-const TODO_TOOL_NAMES = new Set(["todowrite", "todo_write", "update_plan"]);
-const TODO_STATUS_MAP: Record<string, AgentTodoItem["status"]> = {
+const ACTIVITY_STATUSES = new Set(["pending", "streaming", "running", "completed", "error"]);
+const TODO_NAMES = new Set(["todowrite", "todo_write", "update_plan"]);
+const TODO_STATUS: Record<string, AgentTodoItem["status"]> = {
   done: "completed",
   complete: "completed",
   completed: "completed",
@@ -70,37 +64,37 @@ const TODO_STATUS_MAP: Record<string, AgentTodoItem["status"]> = {
   skipped: "cancelled",
 };
 
-const asString = (v: unknown) => (typeof v === "string" ? v : undefined);
-const isTodoToolName = (name: string) => {
-  const n = name.trim().toLowerCase();
-  return TODO_TOOL_NAMES.has(n) || /(?:_todowrite|_todo_write|_update_plan)$/.test(n);
+const asStr = (v: unknown) => (typeof v === "string" ? v : undefined);
+const isTodoTool = (n: string) => {
+  const l = n.trim().toLowerCase();
+  return TODO_NAMES.has(l) || /(?:_todowrite|_todo_write|_update_plan)$/.test(l);
 };
-const objectString = (value: unknown, key: string) => {
-  const v = asRecord(value)?.[key];
-  return typeof v === "string" && v.trim() ? v.trim() : null;
+const objStr = (v: unknown, k: string) => {
+  const s = asRecord(v)?.[k];
+  return typeof s === "string" && s.trim() ? s.trim() : null;
 };
 
-function extractToolPart(part: unknown): ExtractedToolPart | null {
-  const record = asRecord(part);
-  if (record?.["type"] !== "tool") return null;
-  const name = asString(record["name"]) ?? asString(record["tool"]);
+function extractTool(part: unknown): ExtractedTool | null {
+  const r = asRecord(part);
+  if (r?.["type"] !== "tool") return null;
+  const name = asStr(r["name"]) ?? asStr(r["tool"]);
   if (!name) return null;
-  const stateObj = asRecord(record["state"]);
-  const inputObj = asRecord(stateObj?.["input"]);
-  const filePath = asString(inputObj?.["filePath"]) ?? asString(inputObj?.["path"]);
-  const id = asString(record["id"]);
-  const created = asRecord(record["time"])?.["created"];
-  const metadata = asRecord(stateObj?.["metadata"]);
+  const st = asRecord(r["state"]);
+  const inp = asRecord(st?.["input"]);
+  const filePath = asStr(inp?.["filePath"]) ?? asStr(inp?.["path"]);
+  const id = asStr(r["id"]);
+  const created = asRecord(r["time"])?.["created"];
+  const metadata = asRecord(st?.["metadata"]);
   return {
     ...(id ? { id } : {}),
     name,
-    status: asString(stateObj?.["status"]) ?? "completed",
-    hasState: Boolean(stateObj),
-    ...(stateObj?.["input"] !== undefined ? { input: stateObj["input"] } : {}),
+    status: asStr(st?.["status"]) ?? "completed",
+    hasState: Boolean(st),
+    ...(st?.["input"] !== undefined ? { input: st["input"] } : {}),
     ...(filePath ? { filePath } : {}),
-    ...(Array.isArray(stateObj?.["content"]) ? { content: stateObj["content"] } : {}),
+    ...(Array.isArray(st?.["content"]) ? { content: st["content"] } : {}),
     ...(metadata ? { metadata } : {}),
-    ...(stateObj?.["error"] !== undefined ? { error: stateObj["error"] } : {}),
+    ...(st?.["error"] !== undefined ? { error: st["error"] } : {}),
     ...(typeof created === "number" ? { createdAt: created } : {}),
   };
 }
@@ -108,21 +102,19 @@ function extractToolPart(part: unknown): ExtractedToolPart | null {
 export function extractOpenCodeMessageContent(item: RawOpenCodeMessage) {
   const role = item.type ?? item.role;
   if (role !== "user" && role !== "assistant") return null;
-  const textParts: string[] =
+  const textParts =
     role === "user" && typeof item.text === "string" && item.text.trim() ? [item.text] : [];
   const reasoningParts: string[] = [];
-  const tools: ExtractedToolPart[] = [];
-  const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: ExtractedToolPart }> =
-    [];
+  const tools: ExtractedTool[] = [];
+  const blocks: Array<{ type: "text"; text: string } | { type: "tool"; tool: ExtractedTool }> = [];
   for (const part of item.content ?? item.parts ?? []) {
-    const type = part["type"];
-    if (type === "text" && typeof part["text"] === "string") {
+    if (part["type"] === "text" && typeof part["text"] === "string") {
       textParts.push(part["text"]);
       blocks.push({ type: "text", text: part["text"] });
-    } else if (type === "reasoning" && typeof part["text"] === "string") {
+    } else if (part["type"] === "reasoning" && typeof part["text"] === "string") {
       reasoningParts.push(part["text"]);
-    } else if (type === "tool") {
-      const tool = extractToolPart(part);
+    } else if (part["type"] === "tool") {
+      const tool = extractTool(part);
       if (tool) {
         tools.push(tool);
         blocks.push({ type: "tool", tool });
@@ -147,24 +139,24 @@ export function activityNavigation(
 ): ActivityNavigation | undefined {
   const fields = asRecord(input);
   if (!["read", "write", "edit", "apply_patch"].includes(name) || !fields) return;
-  const supplied = fields["path"] ?? fields["file"] ?? fields["filePath"];
-  if (typeof supplied !== "string") return;
+  const raw = fields["path"] ?? fields["file"] ?? fields["filePath"];
+  if (typeof raw !== "string") return;
   const path =
-    checkoutDirectory && supplied.startsWith(`${checkoutDirectory}/`)
-      ? supplied.slice(checkoutDirectory.length + 1)
-      : supplied;
+    checkoutDirectory && raw.startsWith(`${checkoutDirectory}/`)
+      ? raw.slice(checkoutDirectory.length + 1)
+      : raw;
   if (
     !path ||
     path.length > 1000 ||
     path.startsWith("/") ||
-    [...path].some((ch) => ch === "\\" || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127) ||
     path.includes("://") ||
+    [...path].some((c) => c === "\\" || c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
     path
       .split("/")
       .some((p) => !p || p === "." || p === ".." || p === ".git" || p.startsWith(".kabiro-save-"))
   )
     return;
-  const diff = asString(asRecord(metadata)?.["diff"]);
+  const diff = asStr(asRecord(metadata)?.["diff"]);
   return {
     path,
     ...(diff
@@ -189,29 +181,24 @@ export const readOpenCodePageMessages = (page: unknown): unknown[] =>
       ? (asRecord(page)?.["data"] as unknown[])
       : [];
 
-function parseTodoList(rawList: readonly unknown[]): AgentTodoItem[] {
-  const items: AgentTodoItem[] = [];
-  const seen = new Set<string>();
+function parseTodos(rawList: readonly unknown[]): AgentTodoItem[] {
+  const [items, seen]: [AgentTodoItem[], Set<string>] = [[], new Set()];
   for (let i = 0; i < rawList.length && items.length < 30; i++) {
-    const entry = asRecord(rawList[i]);
-    if (!entry) continue;
-    const rawContent =
-      objectString(entry, "content") ??
-      objectString(entry, "text") ??
-      objectString(entry, "step") ??
-      objectString(entry, "title");
-    if (!rawContent) continue;
-    const rawId =
-      objectString(entry, "id") ?? (typeof entry["id"] === "number" ? String(entry["id"]) : null);
-    const baseId = rawId ? bounded(rawId, 120) : `todo-${i + 1}`;
-    const id = seen.has(baseId) ? bounded(`${baseId}-${i + 1}`, 120) : baseId;
+    const e = asRecord(rawList[i]);
+    if (!e) continue;
+    const text =
+      objStr(e, "content") ?? objStr(e, "text") ?? objStr(e, "step") ?? objStr(e, "title");
+    if (!text) continue;
+    const rawId = objStr(e, "id") ?? (typeof e["id"] === "number" ? String(e["id"]) : null);
+    const base = rawId ? bounded(rawId, 120) : `todo-${i + 1}`;
+    const id = seen.has(base) ? bounded(`${base}-${i + 1}`, 120) : base;
     seen.add(id);
     items.push({
       id,
-      content: bounded(rawContent, 400),
+      content: bounded(text, 400),
       status:
-        typeof entry["status"] === "string"
-          ? (TODO_STATUS_MAP[entry["status"].trim().toLowerCase()] ?? "pending")
+        typeof e["status"] === "string"
+          ? (TODO_STATUS[e["status"].trim().toLowerCase()] ?? "pending")
           : "pending",
     });
   }
@@ -222,49 +209,44 @@ export function extractOpenCodeTodos(page: unknown): AgentTodoItem[] {
   const candidates = readOpenCodePageMessages(page)
     .flatMap((entry, index) => {
       const raw = asRecord(entry) as RawOpenCodeMessage | null;
-      const extracted = raw ? extractOpenCodeMessageContent(raw) : null;
-      return extracted?.role === "assistant"
-        ? [{ created: raw?.time?.created ?? 0, index, tools: extracted.tools }]
+      const ex = raw ? extractOpenCodeMessageContent(raw) : null;
+      return ex?.role === "assistant"
+        ? [{ created: raw?.time?.created ?? 0, index, tools: ex.tools }]
         : [];
     })
     .sort((a, b) => a.created - b.created || a.index - b.index);
   let latest: AgentTodoItem[] = [];
   for (const { tools } of candidates) {
-    for (const tool of tools) {
-      if (!isTodoToolName(tool.name) || tool.status === "streaming" || tool.status === "error")
-        continue;
-      const inp = asRecord(tool.input);
-      const rawList = Array.isArray(inp?.["todos"])
+    for (const t of tools) {
+      if (!isTodoTool(t.name) || t.status === "streaming" || t.status === "error") continue;
+      const inp = asRecord(t.input);
+      const list = Array.isArray(inp?.["todos"])
         ? inp["todos"]
         : Array.isArray(inp?.["plan"])
           ? inp["plan"]
           : null;
-      if (!rawList) continue;
-      if (!rawList.length) latest = [];
-      else {
-        const parsed = parseTodoList(rawList);
-        if (parsed.length) latest = parsed;
-      }
+      if (!list) continue;
+      latest = list.length ? parseTodos(list) : [];
     }
   }
   return latest;
 }
 
 function toolSummary(name: string, input: unknown) {
-  if (isTodoToolName(name)) return "Updated plan";
-  const path = objectString(input, "path") ?? objectString(input, "file");
-  const command = objectString(input, "command");
-  const query = objectString(input, "query") ?? objectString(input, "pattern");
+  if (isTodoTool(name)) return "Updated plan";
+  const path = objStr(input, "path") ?? objStr(input, "file");
+  const cmd = objStr(input, "command");
+  const q = objStr(input, "query") ?? objStr(input, "pattern");
   if (["write", "edit", "apply_patch"].includes(name) && path) return `Updated ${path}`;
   if (name === "read" && path) return `Read ${path}`;
-  if (["bash", "shell"].includes(name) && command) return command;
-  if (["grep", "glob", "search"].includes(name) && query) return `Searched for ${query}`;
+  if (["bash", "shell"].includes(name) && cmd) return cmd;
+  if (["grep", "glob", "search"].includes(name) && q) return `Searched for ${q}`;
   return name.replaceAll("_", " ");
 }
 
-function projectAssistantToolPart(
+function projectToolPart(
   messageID: string,
-  tool: ExtractedToolPart,
+  tool: ExtractedTool,
   ordinal: number,
   checkoutDirectory?: string,
 ): AgentProjectedMessage[] {
@@ -272,23 +254,24 @@ function projectAssistantToolPart(
     return [];
   const status = tool.status as ActivityStatus;
   const browserAction = tool.name.startsWith("kabiro_browser_browser_")
-    ? tool.name.slice("kabiro_browser_browser_".length)
+    ? tool.name.slice(23)
     : undefined;
   const input = status === "streaming" ? null : tool.input;
   const output = tool.content
-    ?.filter((item) => item.type === "text" && typeof item.text === "string" && item.text.trim())
-    .map((item) => (item.text as string).trim())
+    ?.filter((i) => i.type === "text" && typeof i.text === "string" && i.text.trim())
+    .map((i) => (i.text as string).trim())
     .join("\n");
+  const errText =
+    !output && tool.status === "error" && tool.error
+      ? readableError(tool.error, browserAction ? "browser" : "tool")
+      : "";
   const detail = output
     ? { text: bounded(output, 4_000), truncated: output.length > 4_000 }
-    : tool.status === "error" && tool.error
-      ? (() => {
-          const err = readableError(tool.error, browserAction ? "browser" : "tool");
-          return { text: bounded(err, 1_000), truncated: err.length > 1_000 };
-        })()
+    : errText
+      ? { text: bounded(errText, 1_000), truncated: errText.length > 1_000 }
       : null;
   const summary = toolSummary(browserAction ?? tool.name, input);
-  const navigation =
+  const nav =
     status === "completed"
       ? activityNavigation(tool.name, input, tool.metadata, checkoutDirectory)
       : undefined;
@@ -303,13 +286,13 @@ function projectAssistantToolPart(
         status,
         ...(detail ? { detail: detail.text } : {}),
         ...(summary.length > 500 || detail?.truncated ? { truncated: true } : {}),
-        ...(navigation ? { navigation } : {}),
+        ...(nav ? { navigation: nav } : {}),
       },
     },
   ];
 }
 
-function projectSingleMessage(
+function projectSingle(
   item: RawOpenCodeMessage,
   admittedInputs?: ReadonlyMap<string, string | null>,
   checkoutDirectory?: string,
@@ -341,9 +324,9 @@ function projectSingleMessage(
       },
     ];
   }
-  const extracted = extractOpenCodeMessageContent(item);
-  if (!extracted) return [];
-  if (extracted.role === "user") {
+  const ex = extractOpenCodeMessageContent(item);
+  if (!ex) return [];
+  if (ex.role === "user") {
     if (typeof item.text !== "string") return [];
     const admitted = admittedInputs?.get(item.id);
     if (
@@ -356,23 +339,21 @@ function projectSingleMessage(
     ];
   }
   let [textOrd, toolOrd] = [0, 0];
-  return extracted.blocks.flatMap<AgentProjectedMessage>((block) => {
-    if (block.type === "text") {
-      const ord = textOrd++;
-      return block.text.trim()
+  return ex.blocks.flatMap<AgentProjectedMessage>((b) =>
+    b.type === "text"
+      ? b.text.trim()
         ? [
             {
-              id: `${item.id}:text:${ord}`,
+              id: `${item.id}:text:${textOrd++}`,
               role: "assistant",
-              text: bounded(block.text, 8_000),
+              text: bounded(b.text, 8_000),
               at: created,
-              ...(block.text.length > 8_000 ? { truncated: true } : {}),
+              ...(b.text.length > 8_000 ? { truncated: true } : {}),
             },
           ]
-        : [];
-    }
-    return projectAssistantToolPart(item.id, block.tool, toolOrd++, checkoutDirectory);
-  });
+        : []
+      : projectToolPart(item.id, b.tool, toolOrd++, checkoutDirectory),
+  );
 }
 
 export const projectMessages = (
@@ -384,4 +365,4 @@ export const projectMessages = (
     .filter((v): v is RawOpenCodeMessage => Boolean(v && typeof v === "object"))
     .slice(0, 100)
     .reverse()
-    .flatMap((m) => projectSingleMessage(m, admittedInputs, checkoutDirectory));
+    .flatMap((m) => projectSingle(m, admittedInputs, checkoutDirectory));

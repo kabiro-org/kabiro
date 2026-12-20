@@ -25,33 +25,12 @@ import (
 const (
 	maxBrowserRequestBytes = 1 << 20
 	browserMaxApps         = 8
-	browserRoutesPerApp    = 2
 )
 
 var (
 	errBrowserTargetDenied   = errors.New("browser target is not a declared App")
 	errBrowserAuthorityEnded = errors.New("browser execution authority ended")
 )
-
-type browserHTTPTransport struct{ ordinary, read *http.Transport }
-
-func newBrowserHTTPTransport(ordinary *http.Transport, readDeadline time.Duration) *browserHTTPTransport {
-	read := ordinary.Clone()
-	read.ResponseHeaderTimeout = readDeadline
-	return &browserHTTPTransport{ordinary: ordinary, read: read}
-}
-
-func (t *browserHTTPTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		return t.read.RoundTrip(r)
-	}
-	return t.ordinary.RoundTrip(r)
-}
-
-func (t *browserHTTPTransport) CloseIdleConnections() {
-	t.ordinary.CloseIdleConnections()
-	t.read.CloseIdleConnections()
-}
 
 type browserAppRoute struct {
 	app, origin  string
@@ -74,26 +53,19 @@ type browserAppProxy struct {
 
 func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, transport http.RoundTripper) (*browserAppProxy, error) {
 	if transport == nil {
-		transport = newBrowserHTTPTransport(&http.Transport{
-			DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, ResponseHeaderTimeout: 5 * time.Second,
-			IdleConnTimeout: 15 * time.Second, MaxIdleConns: 128, MaxIdleConnsPerHost: 64,
-		}, 20*time.Second)
+		transport = http.DefaultTransport
 	}
 	proxy := &browserAppProxy{authority: authority, routes: map[string]browserAppRoute{}, transport: transport}
+	apps := 0
 	for _, ch := range channels {
 		if ch.Kind != "app" {
 			continue
 		}
-		if !protocol.ChannelPattern.MatchString(ch.Name) || protocol.ValidateTarget(ch.Target) != nil {
-			return nil, errors.New("browser channel must be a declared local App")
-		}
-		target, err := url.Parse(ch.Target)
+		target, err := parseBrowserAppTarget(ch)
 		if err != nil {
-			return nil, errors.New("invalid declared App destination")
+			return nil, err
 		}
-		if port, err := strconv.Atoi(target.Port()); err != nil || port < 1 || port > 65535 {
-			return nil, errors.New("invalid declared App port")
-		}
+		apps++
 		origin := "http://" + ch.Name + ".kabiro.invalid"
 		route := browserAppRoute{app: ch.Name, origin: origin, target: *target, dial: *target}
 		route.dial.Host = net.JoinHostPort("127.0.0.1", target.Port())
@@ -104,7 +76,7 @@ func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, 
 			proxy.routes[key] = route
 		}
 	}
-	if len(proxy.routes) == 0 || len(proxy.routes) > browserMaxApps*browserRoutesPerApp {
+	if apps == 0 || apps > browserMaxApps {
 		return nil, fmt.Errorf("browser requires between one and %d declared Apps", browserMaxApps)
 	}
 	proxy.reverseProxy = &httputil.ReverseProxy{
@@ -157,6 +129,20 @@ func newBrowserAppProxy(authority context.Context, channels []protocol.Channel, 
 		},
 	}
 	return proxy, nil
+}
+
+func parseBrowserAppTarget(ch protocol.Channel) (*url.URL, error) {
+	if ch.Kind != "app" || !protocol.ChannelPattern.MatchString(ch.Name) || protocol.ValidateTarget(ch.Target) != nil {
+		return nil, errors.New("browser channel must be a declared local App")
+	}
+	target, err := url.Parse(ch.Target)
+	if err != nil {
+		return nil, errors.New("invalid declared App destination")
+	}
+	if port, err := strconv.Atoi(target.Port()); err != nil || port < 1 || port > 65535 {
+		return nil, errors.New("invalid declared App port")
+	}
+	return target, nil
 }
 
 func browserOrigin(v *url.URL) string {
@@ -222,17 +208,15 @@ func (proxy *browserAppProxy) close() {
 }
 
 type nativeBrowserUpgradeWriter struct {
-	connection net.Conn
-	header     http.Header
+	conn   net.Conn
+	header http.Header
 }
 
-func (w *nativeBrowserUpgradeWriter) Header() http.Header { return w.header }
-func (w *nativeBrowserUpgradeWriter) WriteHeader(int)     {}
-func (w *nativeBrowserUpgradeWriter) Write([]byte) (int, error) {
-	return 0, errors.New("upgrade failed")
-}
+func (w *nativeBrowserUpgradeWriter) Header() http.Header       { return w.header }
+func (w *nativeBrowserUpgradeWriter) WriteHeader(int)           {}
+func (w *nativeBrowserUpgradeWriter) Write([]byte) (int, error) { return 0, errors.New("upgrade failed") }
 func (w *nativeBrowserUpgradeWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return w.connection, bufio.NewReadWriter(bufio.NewReader(w.connection), bufio.NewWriter(w.connection)), nil
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
 }
 
 func (peer *nativeBrowserPeer) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -315,7 +299,7 @@ func (peer *nativeBrowserPeer) openAppSocket(r *http.Request, app string) (*http
 		go func() {
 			defer func() { conn.Close(); close(done) }()
 			for {
-				frame, ok, _ := popPending(r.Context(), peer.ctx, pending, pending.socket)
+				frame, ok, _ := pending.next(r.Context(), peer.ctx)
 				if !ok || r.Context().Err() != nil || peer.ctx.Err() != nil || pending.lastErr() != nil {
 					return
 				}

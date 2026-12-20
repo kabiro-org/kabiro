@@ -1,4 +1,4 @@
-import { Editor, Extension } from "@tiptap/core";
+import { Editor } from "@tiptap/core";
 import { Image } from "@tiptap/extension-image";
 import { TableKit } from "@tiptap/extension-table";
 import { TaskItem } from "@tiptap/extension-task-item";
@@ -6,8 +6,7 @@ import { TaskList } from "@tiptap/extension-task-list";
 import { Markdown } from "@tiptap/markdown";
 import type { Node as DocumentNode } from "@tiptap/pm/model";
 import type { SelectionBookmark, Transaction } from "@tiptap/pm/state";
-import { Plugin, PluginKey, TextSelection } from "@tiptap/pm/state";
-import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { TextSelection } from "@tiptap/pm/state";
 import { StarterKit } from "@tiptap/starter-kit";
 import { t } from "../../app/i18n/client";
 import {
@@ -26,99 +25,36 @@ import {
   type EditorSelectionRange,
 } from "./document-model";
 
-const emptyParagraphHintKey = new PluginKey<boolean>("emptyParagraphHint");
 const ATTACHMENT_SRC_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
-const NON_CONVERTIBLE_BLOCKS = new Set(["table", "horizontalRule", "image"]);
+const NON_CONVERTIBLE = new Set(["table", "horizontalRule", "image"]);
 
-function taskPlaceholderFor(doc: DocumentNode, taskListPos: number): string {
-  const $list = doc.resolve(taskListPos);
-  const idx = $list.index(0);
-  const prev = idx > 0 ? doc.child(idx - 1) : undefined;
-  const heading = prev?.type.name === "heading" ? prev.textContent.trim().toLowerCase() : "";
-  return heading.includes("acceptance") || heading.includes("akzeptanz")
-    ? t("tickets.editorCriterionPlaceholder")
-    : t("tickets.editorTaskPlaceholder");
-}
-
-function emptyParagraphHintExtension(getHint: () => string) {
-  const setFocused = (view: Editor["view"], focused: boolean) => {
-    view.dispatch(
-      view.state.tr
-        .setMeta(emptyParagraphHintKey, focused)
-        .setMeta("addToHistory", false)
-        .setMeta("preventUpdate", true),
+function applyBlockMutation(
+  editor: Editor,
+  blocks: readonly { pos: number; node: DocumentNode }[],
+  idx: number,
+  cur: { pos: number; node: DocumentNode },
+  action: Exclude<BlockAction, object>,
+) {
+  const { state } = editor;
+  if (action === "move-up" || action === "move-down") {
+    const target = blocks[action === "move-up" ? idx - 1 : idx + 1];
+    if (!target) return;
+    const at =
+      action === "move-up" ? target.pos : target.pos + target.node.nodeSize - cur.node.nodeSize;
+    return editor.view.dispatch(
+      state.tr.delete(cur.pos, cur.pos + cur.node.nodeSize).insert(at, cur.node),
     );
-    return false;
-  };
-  return Extension.create({
-    name: "emptyParagraphHint",
-    addProseMirrorPlugins() {
-      return [
-        new Plugin<boolean>({
-          key: emptyParagraphHintKey,
-          state: {
-            init: () => false,
-            apply: (tr, focused) => {
-              const meta = tr.getMeta(emptyParagraphHintKey);
-              return typeof meta === "boolean" ? meta : focused;
-            },
-          },
-          props: {
-            handleDOMEvents: {
-              focus: (v) => setFocused(v, true),
-              blur: (v) => setFocused(v, false),
-            },
-            decorations: (state) => {
-              if (!this.editor.isEditable) return DecorationSet.empty;
-              const decos: Decoration[] = [];
-              state.doc.descendants((node, pos, parent) => {
-                if (
-                  node.type.name === "paragraph" &&
-                  node.content.size === 0 &&
-                  parent?.type.name === "taskItem"
-                ) {
-                  const $pos = state.doc.resolve(pos);
-                  const listDepth = $pos.depth >= 2 ? 1 : 0;
-                  decos.push(
-                    Decoration.node(pos, pos + node.nodeSize, {
-                      class: "is-empty-task",
-                      "data-empty-hint": taskPlaceholderFor(state.doc, $pos.before(listDepth)),
-                    }),
-                  );
-                }
-              });
-              if (emptyParagraphHintKey.getState(state)) {
-                const hint = getHint();
-                const { selection } = state;
-                const { $from } = selection;
-                const node = $from.parent;
-                if (
-                  hint &&
-                  selection.empty &&
-                  node.type.name === "paragraph" &&
-                  node.content.size === 0 &&
-                  $from.depth === 1 &&
-                  state.doc.childCount > 1
-                ) {
-                  const pos = $from.before(1);
-                  decos.push(
-                    Decoration.node(pos, pos + node.nodeSize, {
-                      class: "is-empty-focused",
-                      "data-empty-hint": hint,
-                    }),
-                  );
-                }
-              }
-              return decos.length ? DecorationSet.create(state.doc, decos) : DecorationSet.empty;
-            },
-          },
-        }),
-      ];
-    },
-  });
+  }
+  if (action === "duplicate")
+    return editor.view.dispatch(
+      state.tr.insert(cur.pos + cur.node.nodeSize, cur.node.copy(cur.node.content)),
+    );
+  if (blocks.length === 1) {
+    const para = state.schema.nodes["paragraph"]?.create();
+    if (para) editor.view.dispatch(state.tr.replaceWith(0, state.doc.content.size, para));
+  } else editor.view.dispatch(state.tr.delete(cur.pos, cur.pos + cur.node.nodeSize));
 }
 
-// Retain positions within an exact unchanged text block; duplicated blocks keep mapped fallback.
 export function preserveDocumentSelection(transaction: Transaction, selection: TextSelection) {
   const retain = (position: typeof selection.$anchor) => {
     const matches: number[] = [];
@@ -134,7 +70,7 @@ export function preserveDocumentSelection(transaction: Transaction, selection: T
   return transaction;
 }
 
-export function documentExtensions(options?: { emptyLineHint?: (() => string) | undefined }) {
+export function documentExtensions() {
   return [
     StarterKit.configure({ link: { openOnClick: false }, codeBlock: false }),
     CodeBlockNode,
@@ -143,8 +79,9 @@ export function documentExtensions(options?: { emptyLineHint?: (() => string) | 
     ToggleSummaryNode,
     ToggleNode,
     Image.extend({
-      addNodeView() {
-        return ({ node }) => {
+      addNodeView:
+        () =>
+        ({ node }) => {
           const dom = Object.assign(document.createElement("figure"), {
             className: "document-attachment",
           });
@@ -158,7 +95,7 @@ export function documentExtensions(options?: { emptyLineHint?: (() => string) | 
             rel: "noopener noreferrer",
             textContent: "Open image",
           });
-          const update = (attrs: Record<string, unknown>) => {
+          const sync = (attrs: Record<string, unknown>) => {
             const src = String(attrs["src"] ?? "");
             if (!ATTACHMENT_SRC_RE.test(src)) return false;
             img.src = `${src}/previews/0`;
@@ -167,15 +104,14 @@ export function documentExtensions(options?: { emptyLineHint?: (() => string) | 
             open.setAttribute("aria-label", `Open image ${img.alt} in new tab`);
             return true;
           };
-          update(node.attrs);
+          sync(node.attrs);
           dom.append(img, open);
           return {
             dom,
-            update: (next) => next.type === node.type && update(next.attrs),
+            update: (next) => next.type === node.type && sync(next.attrs),
             stopEvent: (e) => e.target instanceof Node && open.contains(e.target),
           };
-        };
-      },
+        },
       parseHTML: () => [
         {
           tag: "img[src]",
@@ -189,7 +125,6 @@ export function documentExtensions(options?: { emptyLineHint?: (() => string) | 
     TableKit.configure({ table: { resizable: true } }),
     TaskList,
     TaskItem.configure({ nested: true }),
-    emptyParagraphHintExtension(options?.emptyLineHint ?? (() => t("tickets.editorEmptyLineHint"))),
   ];
 }
 
@@ -202,14 +137,9 @@ export function insertDocumentText(
   if (!editor.isEditable || !clean) return false;
   return editor.commands.command(({ state, tr, dispatch }) => {
     const max = state.doc.content.size;
-    const [rawFrom, rawTo] = [
-      target?.from ?? state.selection.from,
-      target?.to ?? state.selection.to,
-    ];
-    const [start, end] = [
-      Math.max(0, Math.min(Math.min(rawFrom, rawTo), max)),
-      Math.max(0, Math.min(Math.max(rawFrom, rawTo), max)),
-    ];
+    const clamp = (n: number) => Math.max(0, Math.min(n, max));
+    const [a, b] = [target?.from ?? state.selection.from, target?.to ?? state.selection.to];
+    const [start, end] = [clamp(Math.min(a, b)), clamp(Math.max(a, b))];
     const [$s, $e] = [state.doc.resolve(start), state.doc.resolve(end)];
     const before = $s.parent.isTextblock
       ? $s.parent.textBetween(Math.max(0, $s.parentOffset - 1), $s.parentOffset)
@@ -220,8 +150,8 @@ export function insertDocumentText(
           Math.min($e.parent.content.size, $e.parentOffset + 1),
         )
       : "";
-    const lead = before.length > 0 && !/[\s\n]$/.test(before) ? " " : "";
-    const trail = after.length > 0 && !/^[\s\n.,!?;:]/.test(after) ? " " : "";
+    const lead = before && !/[\s\n]$/.test(before) ? " " : "";
+    const trail = after && !/^[\s\n.,!?;:]/.test(after) ? " " : "";
     if (dispatch) dispatch(tr.insertText(`${lead}${clean}${trail}`, start, end).scrollIntoView());
     return true;
   });
@@ -258,6 +188,68 @@ export function readDocumentActiveMarks(editor: Editor): DocumentActiveMarks {
   };
 }
 
+function convertBlockNode(
+  editor: Editor,
+  node: DocumentNode,
+  target: Exclude<BlockAction, string>["turnInto"],
+): DocumentNode | undefined {
+  const { nodes, text } = editor.state.schema;
+  const pNode = nodes["paragraph"];
+  if (!pNode) return undefined;
+  const mkInline = (s: string) => (s ? text(s) : undefined);
+  const lines: string[] = [];
+  if (node.isTextblock) {
+    if (node.textContent) lines.push(node.textContent);
+  } else {
+    node.descendants((child) => {
+      if (!child.isTextblock) return true;
+      lines.push(child.textContent);
+      return false;
+    });
+  }
+  const inline =
+    node.isTextblock && node.type.name !== "codeBlock" ? node.content : mkInline(lines.join(" "));
+  const paras = () => (lines.length ? lines : [""]).map((l) => pNode.create(null, mkInline(l)));
+  switch (target) {
+    case "paragraph":
+      return pNode.create(null, inline);
+    case "heading-1":
+    case "heading-2":
+    case "heading-3":
+      return nodes["heading"]?.create({ level: Number(target.slice(-1)) }, inline);
+    case "code-block":
+      return nodes["codeBlock"]?.create(null, mkInline(lines.join("\n")));
+    case "bullet-list":
+      return nodes["listItem"]
+        ? nodes["bulletList"]?.create(
+            null,
+            paras().map((p) => nodes["listItem"]?.create(null, [p]) as DocumentNode),
+          )
+        : undefined;
+    case "checklist":
+      return nodes["taskItem"]
+        ? nodes["taskList"]?.create(
+            null,
+            paras().map((p) => nodes["taskItem"]?.create({ checked: false }, [p]) as DocumentNode),
+          )
+        : undefined;
+    case "callout":
+      return nodes["callout"]?.create({ kind: "note" }, paras());
+    case "toggle": {
+      const summary = nodes["toggleSummary"]?.create(null, mkInline(lines[0] ?? ""));
+      const body = lines.slice(1).map((l) => pNode.create(null, mkInline(l)));
+      return summary
+        ? nodes["toggle"]?.create({ open: true }, [
+            summary,
+            ...(body.length ? body : [pNode.create()]),
+          ])
+        : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
 export function createDocumentEditor(input: {
   host: HTMLElement;
   value: string;
@@ -277,11 +269,20 @@ export function createDocumentEditor(input: {
   let publishedValue = input.value;
   const pendingAttachments = new Set<{ bookmark: SelectionBookmark }>();
 
-  const editor: Editor = new Editor({
+  const markTableScroll = () => {
+    for (const w of input.host.querySelectorAll<HTMLElement>(".tableWrapper")) {
+      if (w.hasAttribute("tabindex")) continue;
+      w.setAttribute("tabindex", "0");
+      w.setAttribute("role", "group");
+      w.setAttribute("aria-label", t("tickets.blockTable"));
+    }
+  };
+
+  const editor = new Editor({
     element: input.host,
     content: input.value,
     contentType: "markdown",
-    extensions: documentExtensions({ emptyLineHint: input.emptyLineHint }),
+    extensions: documentExtensions(),
     editable: input.editable,
     injectCSS: false,
     editorProps: {
@@ -295,7 +296,6 @@ export function createDocumentEditor(input: {
         "data-field": input.field,
         "data-placeholder": input.placeholder ?? "",
       },
-      // "- " at the start of a later list item nests a list.
       handleTextInput: (view, from, to, text): boolean => {
         const { $from } = view.state.selection;
         if (
@@ -337,18 +337,10 @@ export function createDocumentEditor(input: {
   editor.view.dispatch(
     editor.state.tr.setMeta("preventUpdate", true).setMeta("addToHistory", false),
   );
-  const markTableScroll = () => {
-    for (const w of input.host.querySelectorAll<HTMLElement>(".tableWrapper")) {
-      if (w.hasAttribute("tabindex")) continue;
-      w.setAttribute("tabindex", "0");
-      w.setAttribute("role", "group");
-      w.setAttribute("aria-label", t("tickets.blockTable"));
-    }
-  };
   markTableScroll();
   editor.view.dom.setAttribute("data-empty", String(editor.isEmpty));
 
-  function selectedChain(range?: EditorSelectionRange) {
+  const selectedChain = (range?: EditorSelectionRange) => {
     const chain = editor.chain();
     if (range) {
       const max = editor.state.doc.content.size;
@@ -358,7 +350,7 @@ export function createDocumentEditor(input: {
       });
     }
     return chain.focus(undefined, { scrollIntoView: !range });
-  }
+  };
   type FormatChain = ReturnType<typeof selectedChain>;
 
   const insertSection = (c: FormatChain, heading: string, checklist: boolean) =>
@@ -393,6 +385,11 @@ export function createDocumentEditor(input: {
     "numbered-list": (c) => void c.toggleOrderedList().run(),
     checklist: (c) => void c.toggleTaskList().run(),
     quote: (c) => void c.toggleBlockquote().run(),
+    "code-block": (c) => void c.toggleCodeBlock().run(),
+    table: (c) => void c.insertTable({ rows: 3, cols: 2, withHeaderRow: true }).run(),
+    divider: (c) => void c.setHorizontalRule().run(),
+    acceptance: (c) => insertSection(c, "Acceptance criteria", true),
+    "non-goal": (c) => insertSection(c, "Out of scope", false),
     callout: (c) => {
       if (editor.isActive("callout")) c.lift("callout").run();
       else if (!c.wrapIn("callout", { kind: "note" }).run())
@@ -415,11 +412,6 @@ export function createDocumentEditor(input: {
       }).run();
       editor.commands.setTextSelection(Math.min(pos + 1, editor.state.doc.content.size));
     },
-    "code-block": (c) => void c.toggleCodeBlock().run(),
-    table: (c) => void c.insertTable({ rows: 3, cols: 2, withHeaderRow: true }).run(),
-    divider: (c) => void c.setHorizontalRule().run(),
-    acceptance: (c) => insertSection(c, "Acceptance criteria", true),
-    "non-goal": (c) => insertSection(c, "Out of scope", false),
     image: () => input.onChooseAttachment?.(true),
     file: () => input.onChooseAttachment?.(false),
   };
@@ -430,197 +422,18 @@ export function createDocumentEditor(input: {
       ? documentSlash(editor.state.doc.textBetween(Math.max(0, from - 42), from, "\n"))
       : undefined;
   };
-
-  const topLevelBlocks = () => {
+  const topBlocks = () => {
     const blocks: Array<{ index: number; pos: number; node: DocumentNode }> = [];
-    editor.state.doc.forEach((node, offset, index) => {
-      blocks.push({ index, pos: offset, node });
+    editor.state.doc.forEach((node, pos, index) => {
+      blocks.push({ index, pos, node });
     });
     return blocks;
-  };
-
-  const hoveredBlock = (target: EventTarget | null): BlockHandleInfo | undefined => {
-    if (disposed || !editor.view.dom.isConnected || !(target instanceof Node)) return undefined;
-    let node: Node | null = target;
-    while (node && node.parentNode !== editor.view.dom) node = node.parentNode;
-    if (!node || !(node instanceof HTMLElement)) return undefined;
-    let rawPos: number;
-    try {
-      rawPos = editor.view.posAtDOM(node, 0);
-    } catch {
-      return undefined;
-    }
-    const blocks = topLevelBlocks();
-    const match = blocks.find((b) => rawPos >= b.pos && rawPos < b.pos + b.node.nodeSize);
-    if (!match) return undefined;
-    const hostRect = editor.view.dom.getBoundingClientRect();
-    const rect = node.getBoundingClientRect();
-    return {
-      index: match.index,
-      pos: match.pos,
-      top: Math.max(0, rect.top - hostRect.top),
-      count: blocks.length,
-      canTurnInto: !NON_CONVERTIBLE_BLOCKS.has(match.node.type.name),
-      rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
-    };
-  };
-
-  const prepareInsertAt = (pos: number) => {
-    if (disposed || !editor.isEditable) return undefined;
-    const cur = topLevelBlocks().find((b) => b.pos === pos);
-    if (!cur) return undefined;
-    const emptyPara = cur.node.type.name === "paragraph" && cur.node.content.size === 0;
-    const schema = editor.state.schema;
-    if (!emptyPara) {
-      const para = schema.nodes["paragraph"]?.create(null, schema.text("/"));
-      if (!para) return undefined;
-      const insertAt = cur.pos + cur.node.nodeSize;
-      const tr = editor.state.tr.insert(insertAt, para);
-      tr.setSelection(TextSelection.near(tr.doc.resolve(insertAt + 2)));
-      editor.view.dispatch(tr);
-    } else {
-      const tr = editor.state.tr.insertText("/", cur.pos + 1);
-      tr.setSelection(TextSelection.near(tr.doc.resolve(cur.pos + 2)));
-      editor.view.dispatch(tr);
-    }
-    editor.view.focus();
-    const coords = editor.view.coordsAtPos(editor.state.selection.from);
-    return {
-      range: { from: editor.state.selection.from, to: editor.state.selection.to },
-      rect: { left: coords.left, right: coords.right, top: coords.top, bottom: coords.bottom },
-    };
-  };
-
-  const extractBlockLines = (node: DocumentNode): string[] => {
-    const lines: string[] = [];
-    if (node.isTextblock) {
-      const text = node.textContent;
-      if (text) lines.push(text);
-      return lines;
-    }
-    node.descendants((child) => {
-      if (child.isTextblock) {
-        lines.push(child.textContent);
-        return false;
-      }
-      return true;
-    });
-    return lines;
-  };
-
-  const convertBlockNode = (
-    cur: { pos: number; node: DocumentNode },
-    target: Exclude<BlockAction, string>["turnInto"],
-  ): DocumentNode | undefined => {
-    const { nodes, text } = editor.state.schema;
-    const pNode = nodes["paragraph"];
-    if (!pNode) return undefined;
-    const makeInline = (s: string) => (s ? text(s) : undefined);
-    const lines = extractBlockLines(cur.node);
-    const firstInline =
-      cur.node.isTextblock && cur.node.type.name !== "codeBlock"
-        ? cur.node.content
-        : makeInline(lines.join(" "));
-    const itemParas = () =>
-      (lines.length ? lines : [""]).map((l) => pNode.create(null, makeInline(l)));
-    const builders: Partial<
-      Record<Exclude<BlockAction, string>["turnInto"], () => DocumentNode | undefined>
-    > = {
-      paragraph: () => pNode.create(null, firstInline),
-      "heading-1": () => nodes["heading"]?.create({ level: 1 }, firstInline),
-      "heading-2": () => nodes["heading"]?.create({ level: 2 }, firstInline),
-      "heading-3": () => nodes["heading"]?.create({ level: 3 }, firstInline),
-      "code-block": () => nodes["codeBlock"]?.create(null, makeInline(lines.join("\n"))),
-      "bullet-list": () => {
-        const li = nodes["listItem"];
-        return li
-          ? nodes["bulletList"]?.create(
-              null,
-              itemParas().map((p) => li.create(null, [p])),
-            )
-          : undefined;
-      },
-      checklist: () => {
-        const ti = nodes["taskItem"];
-        return ti
-          ? nodes["taskList"]?.create(
-              null,
-              itemParas().map((p) => ti.create({ checked: false }, [p])),
-            )
-          : undefined;
-      },
-      callout: () => nodes["callout"]?.create({ kind: "note" }, itemParas()),
-      toggle: () => {
-        const summary = nodes["toggleSummary"]?.create(null, makeInline(lines[0] ?? ""));
-        const body = lines.slice(1).map((l) => pNode.create(null, makeInline(l)));
-        return summary
-          ? nodes["toggle"]?.create({ open: true }, [
-              summary,
-              ...(body.length ? body : [pNode.create()]),
-            ])
-          : undefined;
-      },
-    };
-    return builders[target]?.();
-  };
-
-  const moveBlock = (
-    blocks: ReturnType<typeof topLevelBlocks>,
-    idx: number,
-    direction: "move-up" | "move-down",
-  ) => {
-    const cur = blocks[idx];
-    const target = blocks[direction === "move-up" ? idx - 1 : idx + 1];
-    if (!cur || !target) return;
-    const insertAt =
-      direction === "move-up" ? target.pos : target.pos + target.node.nodeSize - cur.node.nodeSize;
-    editor.view.dispatch(
-      editor.state.tr.delete(cur.pos, cur.pos + cur.node.nodeSize).insert(insertAt, cur.node),
-    );
-  };
-
-  const collapseCursor = (pos: number) => {
-    const clamped = Math.max(0, Math.min(pos, editor.state.doc.content.size));
-    const tr = editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(clamped)));
-    editor.view.dispatch(tr);
-  };
-
-  const blockAction = (pos: number, action: BlockAction) => {
-    if (disposed || !editor.isEditable) return;
-    const blocks = topLevelBlocks();
-    const idx = blocks.findIndex((b) => b.pos === pos);
-    const cur = blocks[idx];
-    if (!cur) return;
-    if (typeof action === "object") {
-      if (NON_CONVERTIBLE_BLOCKS.has(cur.node.type.name)) return;
-      const replacement = convertBlockNode(cur, action.turnInto);
-      if (!replacement) return;
-      const tr = editor.state.tr.replaceWith(cur.pos, cur.pos + cur.node.nodeSize, replacement);
-      tr.setSelection(
-        TextSelection.near(tr.doc.resolve(Math.min(cur.pos + 1, tr.doc.content.size))),
-      );
-      editor.view.dispatch(tr);
-      editor.view.focus();
-      return;
-    }
-    if (action === "move-up" || action === "move-down") moveBlock(blocks, idx, action);
-    else if (action === "duplicate")
-      editor.view.dispatch(
-        editor.state.tr.insert(cur.pos + cur.node.nodeSize, cur.node.copy(cur.node.content)),
-      );
-    else if (blocks.length === 1) {
-      const para = editor.state.schema.nodes["paragraph"]?.create();
-      if (para)
-        editor.view.dispatch(editor.state.tr.replaceWith(0, editor.state.doc.content.size, para));
-    } else editor.view.dispatch(editor.state.tr.delete(cur.pos, cur.pos + cur.node.nodeSize));
-    collapseCursor(editor.state.selection.from);
-    editor.view.focus();
   };
 
   return {
     element: editor.view.dom,
     focused: () => editor.isFocused,
-    value: (value) => {
+    value(value) {
       if (value === publishedValue) return;
       publishedValue = value;
       if (editor.getMarkdown() === value) return;
@@ -638,34 +451,110 @@ export function createDocumentEditor(input: {
       editor.view.dom.setAttribute("data-empty", String(editor.isEmpty));
       markTableScroll();
     },
-    editable: (value) => {
+    editable(value) {
       editor.setEditable(value, false);
       editor.view.dom.setAttribute("aria-readonly", value ? "false" : "true");
       editor.view.dom.classList.toggle("inline-editor-surface", value);
     },
     activeMarks: () => readDocumentActiveMarks(editor),
-    selectionInfo: () => {
+    selectionInfo() {
       if (disposed || !editor.view.dom.isConnected) return undefined;
       const { from, to, empty } = editor.state.selection;
-      const start = editor.view.coordsAtPos(from);
-      const end = empty ? start : editor.view.coordsAtPos(to);
+      const [s, e] = [
+        editor.view.coordsAtPos(from),
+        empty ? editor.view.coordsAtPos(from) : editor.view.coordsAtPos(to),
+      ];
       return {
         empty,
         from,
         to,
         text: empty ? "" : editor.state.doc.textBetween(from, to, " ").trim(),
         rect: {
-          left: Math.min(start.left, end.left),
-          right: Math.max(start.right, end.right),
-          top: Math.min(start.top, end.top),
-          bottom: Math.max(start.bottom, end.bottom),
+          left: Math.min(s.left, e.left),
+          right: Math.max(s.right, e.right),
+          top: Math.min(s.top, e.top),
+          bottom: Math.max(s.bottom, e.bottom),
         },
       };
     },
-    inTable: () => editor.isActive("table"),
-    hoveredBlock,
-    prepareInsertAt,
-    blockAction,
+    hoveredBlock(target): BlockHandleInfo | undefined {
+      if (disposed || !editor.view.dom.isConnected || !(target instanceof Node)) return undefined;
+      let node: Node | null = target;
+      while (node && node.parentNode !== editor.view.dom) node = node.parentNode;
+      if (!(node instanceof HTMLElement)) return undefined;
+      let rawPos: number;
+      try {
+        rawPos = editor.view.posAtDOM(node, 0);
+      } catch {
+        return undefined;
+      }
+      const blocks = topBlocks();
+      const match = blocks.find((b) => rawPos >= b.pos && rawPos < b.pos + b.node.nodeSize);
+      if (!match) return undefined;
+      const hostRect = editor.view.dom.getBoundingClientRect();
+      const rect = node.getBoundingClientRect();
+      return {
+        index: match.index,
+        pos: match.pos,
+        top: Math.max(0, rect.top - hostRect.top),
+        count: blocks.length,
+        canTurnInto: !NON_CONVERTIBLE.has(match.node.type.name),
+        rect: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom },
+      };
+    },
+    prepareInsertAt(pos) {
+      if (disposed || !editor.isEditable) return undefined;
+      const cur = topBlocks().find((b) => b.pos === pos);
+      if (!cur) return undefined;
+      const emptyPara = cur.node.type.name === "paragraph" && !cur.node.content.size;
+      const { schema } = editor.state;
+      const tr = emptyPara
+        ? editor.state.tr.insertText("/", cur.pos + 1)
+        : (() => {
+            const para = schema.nodes["paragraph"]?.create(null, schema.text("/"));
+            return para ? editor.state.tr.insert(cur.pos + cur.node.nodeSize, para) : undefined;
+          })();
+      if (!tr) return undefined;
+      tr.setSelection(
+        TextSelection.near(tr.doc.resolve((emptyPara ? cur.pos : cur.pos + cur.node.nodeSize) + 2)),
+      );
+      editor.view.dispatch(tr);
+      editor.view.focus();
+      const c = editor.view.coordsAtPos(editor.state.selection.from);
+      return {
+        range: { from: editor.state.selection.from, to: editor.state.selection.to },
+        rect: { left: c.left, right: c.right, top: c.top, bottom: c.bottom },
+      };
+    },
+    blockAction(pos, action: BlockAction) {
+      if (disposed || !editor.isEditable) return;
+      const blocks = topBlocks();
+      const idx = blocks.findIndex((b) => b.pos === pos);
+      const cur = blocks[idx];
+      if (!cur) return;
+      const { state } = editor;
+      if (typeof action === "object") {
+        const rep = !NON_CONVERTIBLE.has(cur.node.type.name)
+          ? convertBlockNode(editor, cur.node, action.turnInto)
+          : undefined;
+        if (!rep) return;
+        const tr = state.tr.replaceWith(cur.pos, cur.pos + cur.node.nodeSize, rep);
+        tr.setSelection(
+          TextSelection.near(tr.doc.resolve(Math.min(cur.pos + 1, tr.doc.content.size))),
+        );
+        editor.view.dispatch(tr);
+        return editor.view.focus();
+      }
+      applyBlockMutation(editor, blocks, idx, cur, action);
+      const clamped = Math.max(
+        0,
+        Math.min(editor.state.selection.from, editor.state.doc.content.size),
+      );
+      editor.view.dispatch(
+        editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(clamped))),
+      );
+      editor.view.focus();
+    },
     format: (command, selection) => formatHandlers[command](selectedChain(selection)),
     prepareAttachment: () => {
       const pending = { bookmark: editor.state.selection.getBookmark() };
@@ -683,10 +572,6 @@ export function createDocumentEditor(input: {
           .run();
         pending.bookmark = editor.state.selection.getBookmark();
       };
-    },
-    table: (cmd) => {
-      editor.chain()[cmd]().run();
-      editor.view.focus();
     },
     link: (href, sel) => {
       const clean = href.trim();

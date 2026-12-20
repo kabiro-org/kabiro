@@ -380,7 +380,6 @@ function ReleasePublishSection(props: {
             </Show>
           </dd>
         </dl>
-
         {props.data.configurationError && (
           <p role="alert" class={ERR}>
             {t("settingsOps.releaseConfigErrorSuffix", { error: props.data.configurationError })}

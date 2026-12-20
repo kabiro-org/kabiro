@@ -27,7 +27,7 @@ import type {
 } from "./contracts";
 import type { KnowledgeDraft } from "./draft";
 
-const optSignal = (signal?: AbortSignal) => (signal ? { signal } : {});
+const sig = (signal?: AbortSignal) => (signal ? { signal } : {});
 
 export function createKnowledgeState(options: {
   userId: Accessor<string>;
@@ -39,11 +39,11 @@ export function createKnowledgeState(options: {
   onError(message: string): void;
 }) {
   const drafts = new Map<string, KnowledgeDraft>();
-  const knowledgeTabOpen = () => options.tabs().some((tab) => tab.view === "knowledge");
+  const tabOpen = () => options.tabs().some((tab) => tab.view === "knowledge");
   const accessScope = createMemo(() => `${options.projectID() ?? ""}:${options.canDevelop()}`);
 
   const [explicitPageID, setExplicitPageID] = createSignal<string>();
-  const [documentsRequested, setDocumentsRequested] = scopedSignal(accessScope, () => false);
+  const [docsRequested, setDocsRequested] = scopedSignal(accessScope, () => false);
   const [document, setDocument] = scopedSignal<OpenRepositoryDocument | undefined>(
     accessScope,
     () => undefined,
@@ -51,23 +51,23 @@ export function createKnowledgeState(options: {
   const [results, setResults] = scopedSignal<KnowledgeSearchResult[]>(accessScope, () => []);
   const [query, setQuery] = createSignal("");
 
-  const outlineProjectId = () => (knowledgeTabOpen() ? options.projectID() : undefined);
+  const outlineProjectId = () => (tabOpen() ? options.projectID() : undefined);
   const outlineQuery = createAsyncRead<PlanningKnowledgeOutlineSnapshot, string>({
     scope: outlineProjectId,
     readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
-    fetch: (id, signal) => getPlanningKnowledgeOutline({ ...optSignal(signal), data: id }),
+    fetch: (id, signal) => getPlanningKnowledgeOutline({ ...sig(signal), data: id }),
     preloadKey: (id) => `planning:outline:${options.userId()}:${id}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
-  const projectedOutlinePages = createKeyedListProjection(() => outlineQuery.data()?.pages ?? []);
+  const projectedOutline = createKeyedListProjection(() => outlineQuery.data()?.pages ?? []);
   const pages = {
     ...toPlanningResult(
       outlineQuery,
       () => outlineProjectId() !== undefined,
       (s) => s.pages,
     ),
-    data: () => (outlineQuery.data() !== undefined ? projectedOutlinePages : undefined),
+    data: () => (outlineQuery.data() !== undefined ? projectedOutline : undefined),
   };
 
   const selectedPageID = createMemo(() => {
@@ -79,7 +79,7 @@ export function createKnowledgeState(options: {
 
   const pageScope = () => {
     const [projectId, pageId] = [options.projectID(), selectedPageID()];
-    return projectId && pageId && knowledgeTabOpen() ? { projectId, pageId } : undefined;
+    return projectId && pageId && tabOpen() ? { projectId, pageId } : undefined;
   };
   const pageQuery = createAsyncRead<
     PlanningKnowledgePage | null,
@@ -88,10 +88,7 @@ export function createKnowledgeState(options: {
     scope: pageScope,
     readSource: (t) => ({ projectId: t.projectId, scope: "knowledge", resourceId: t.projectId }),
     fetch: (t, signal) =>
-      getPlanningKnowledgePage({
-        ...optSignal(signal),
-        data: { projectId: t.projectId, id: t.pageId },
-      }),
+      getPlanningKnowledgePage({ ...sig(signal), data: { projectId: t.projectId, id: t.pageId } }),
     preloadKey: (t) => `planning:page:${options.userId()}:${t.projectId}:${t.pageId}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
@@ -99,39 +96,39 @@ export function createKnowledgeState(options: {
   const page = toPlanningResult(
     pageQuery,
     () => pageScope() !== undefined,
-    (data) => data ?? undefined,
+    (d) => d ?? undefined,
   );
 
   const generationQuery = createAsyncRead<KnowledgeGeneration | undefined, string>({
     scope: outlineProjectId,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
     fetch: async (projectId, signal) =>
-      (await getKnowledgeGeneration({ ...optSignal(signal), data: projectId })) ?? undefined,
+      (await getKnowledgeGeneration({ ...sig(signal), data: projectId })) ?? undefined,
     fallbackError: "Wiki status could not be loaded.",
   });
 
   const documentsQuery = createAsyncRead<RepositoryDocument[], string>({
-    scope: () => (options.canDevelop() && documentsRequested() ? options.projectID() : undefined),
+    scope: () => (options.canDevelop() && docsRequested() ? options.projectID() : undefined),
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
     fetch: async (projectId, signal) =>
-      (await getRepositoryDocuments({ ...optSignal(signal), data: projectId })).documents,
+      (await getRepositoryDocuments({ ...sig(signal), data: projectId })).documents,
     fallbackError: "Repository documents could not be loaded.",
   });
 
-  let documentAbort: AbortController | undefined;
+  let docAbort: AbortController | undefined;
   let searchAbort: AbortController | undefined;
   onCleanup(() => {
-    documentAbort?.abort();
+    docAbort?.abort();
     searchAbort?.abort();
   });
 
   async function refresh(signal?: AbortSignal) {
     const projectId = options.projectID();
     if (!projectId) return;
-    const value = await getKnowledgeGeneration({ ...optSignal(signal), data: projectId });
+    const value = await getKnowledgeGeneration({ ...sig(signal), data: projectId });
     if (options.projectID() !== projectId) return;
     generationQuery.mutate(value ?? undefined);
-    if (documentsRequested()) await documentsQuery.reload();
+    if (docsRequested()) await documentsQuery.reload();
   }
 
   return {
@@ -150,8 +147,8 @@ export function createKnowledgeState(options: {
     refresh,
     async loadDocuments() {
       if (!options.projectID() || !options.canDevelop()) return;
-      if (!documentsRequested()) {
-        setDocumentsRequested(true);
+      if (!docsRequested()) {
+        setDocsRequested(true);
         return;
       }
       await documentsQuery.reload();
@@ -175,14 +172,14 @@ export function createKnowledgeState(options: {
       }
     },
     select(pageID: string | undefined) {
-      documentAbort?.abort();
+      docAbort?.abort();
       setExplicitPageID(pageID);
       setDocument(undefined);
     },
     reset() {
-      documentAbort?.abort();
+      docAbort?.abort();
       searchAbort?.abort();
-      setDocumentsRequested(false);
+      setDocsRequested(false);
       setExplicitPageID(undefined);
       setDocument(undefined);
       generationQuery.mutate(undefined);
@@ -209,23 +206,23 @@ export function createKnowledgeState(options: {
       return archived;
     },
     async openDocument(path: string) {
-      documentAbort?.abort();
+      docAbort?.abort();
       const projectId = options.projectID();
       if (!projectId || !options.canDevelop()) return false;
-      const controller = new AbortController();
-      documentAbort = controller;
+      const ctrl = new AbortController();
+      docAbort = ctrl;
       try {
         const value = await getRepositoryDocument({
-          signal: controller.signal,
+          signal: ctrl.signal,
           data: { id: projectId, input: path },
         });
-        if (controller.signal.aborted || options.projectID() !== projectId || !options.canDevelop())
+        if (ctrl.signal.aborted || options.projectID() !== projectId || !options.canDevelop())
           return false;
         setDocument(value);
         setExplicitPageID(undefined);
         return true;
       } catch (cause) {
-        if (!controller.signal.aborted && options.projectID() === projectId)
+        if (!ctrl.signal.aborted && options.projectID() === projectId)
           options.onError(
             cause instanceof Error
               ? plainErrorMessage(cause.message)
@@ -242,20 +239,18 @@ export function createKnowledgeState(options: {
         setResults([]);
         return "found";
       }
-      const controller = new AbortController();
-      searchAbort = controller;
+      const ctrl = new AbortController();
+      searchAbort = ctrl;
       try {
         const body = await searchKnowledge({
-          signal: controller.signal,
+          signal: ctrl.signal,
           data: { id: projectId, input: text.trim() },
         });
-        if (controller.signal.aborted || options.projectID() !== projectId) return "superseded";
+        if (ctrl.signal.aborted || options.projectID() !== projectId) return "superseded";
         setResults(body.results);
         return "found";
       } catch {
-        return controller.signal.aborted || options.projectID() !== projectId
-          ? "superseded"
-          : "failed";
+        return ctrl.signal.aborted || options.projectID() !== projectId ? "superseded" : "failed";
       }
     },
   };

@@ -73,7 +73,6 @@ export function stripSourcesFooter(body: string) {
 }
 
 type InventoryFile = { path: string; size: number };
-type Dir = { files: number; children: Map<string, Dir> };
 const MANIFEST_RE =
   /(^|\/)(package\.json|go\.mod|pyproject\.toml|cargo\.toml|pom\.xml|build\.gradle(?:\.kts)?|composer\.json|gemfile|dockerfile|docker-compose\.ya?ml|astro\.config\.[mc]?[jt]s|vite\.config\.[mc]?[jt]s|next\.config\.[mc]?[jt]s|actor-template\.json|system\.json)$/i;
 
@@ -81,36 +80,25 @@ export function repositoryMap(
   files: readonly InventoryFile[],
   actorTemplatePath = ".kabiro/actor-template.json",
 ) {
-  const root: Dir = { files: 0, children: new Map() };
+  const dirCounts = new Map<string, number>();
   for (const f of files) {
-    let node = root;
-    node.files++;
-    for (const part of f.path.split("/").slice(0, -1)) {
-      const child = node.children.get(part) ?? { files: 0, children: new Map() };
-      node.children.set(part, child);
-      child.files++;
-      node = child;
+    const slash = f.path.indexOf("/");
+    if (slash > 0) {
+      const top = f.path.slice(0, slash);
+      dirCounts.set(top, (dirCounts.get(top) ?? 0) + 1);
     }
   }
-  const directories: string[] = [];
-  const walk = (node: Dir, depth: number, prefix: string) => {
-    for (const [name, child] of [...node.children.entries()].sort(
-      (a, b) => b[1].files - a[1].files || a[0].localeCompare(b[0]),
-    )) {
-      if (directories.length >= 120) return;
-      directories.push(`${prefix}${name}/ (${child.files} files)`);
-      if (depth > 1) walk(child, depth - 1, `${prefix}  `);
-    }
-  };
-  walk(root, 3, "");
   const native = [actorTemplatePath, ".kabiro/system.json"];
   const rank = (p: string) => (native.includes(p) ? native.indexOf(p) : 2);
   const byDepth = (a: InventoryFile, b: InventoryFile) =>
     a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path);
   return {
-    files: root.files,
-    note: "This is a map, not the file list. Use listDirectory and findFiles to discover paths, then readSource for the few files you need.",
-    directories,
+    files: files.length,
+    note: "Use listDirectory and findFiles to discover paths, then readSource for needed files.",
+    directories: [...dirCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 80)
+      .map(([name, count]) => `${name}/ (${count} files)`),
     manifests: files
       .filter((f) => native.includes(f.path) || MANIFEST_RE.test(f.path))
       .sort((a, b) => rank(a.path) - rank(b.path) || byDepth(a, b))
@@ -213,11 +201,7 @@ type AskRuntime = {
   stats: { modelSteps: number; toolRounds: number; pausedMs: number };
 };
 
-const maximumTopicConcurrency = 6;
-const overviewHardLimit = 3_000;
 const TOOL_ROUNDS: Record<string, number> = { "topic-planner": 8, writer: 6 };
-const TOKENS = { default: 8_000, writer: 12_000, max: 32_000 };
-
 const topicSchema = z.object({
   slug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   title: z.string().min(1).max(200),
@@ -288,8 +272,7 @@ function validatePlan(
   const active = pages.filter((p) => p.state === "active");
   const activeIds = new Set(active.map((p) => p.id));
   const activeSlugs = new Set(active.map((p) => p.slug));
-  const slugs = new Set<string>();
-  const ids = new Set<string>();
+  const [slugs, ids] = [new Set<string>(), new Set<string>()];
   const fail = (msg: string): never => {
     throw new WikiGenerationError("plan", msg);
   };
@@ -368,8 +351,8 @@ function openSourceScope(
           offset: z.number().int().min(0).max(100_000).optional(),
         }),
         execute: async (raw) => {
-          const { path, offset } = raw as { path: string; offset?: number };
           signal.throwIfAborted();
+          const { path, offset } = raw as { path: string; offset?: number };
           return listDirectory(inventory, path, offset ?? 0);
         },
       },
@@ -425,7 +408,7 @@ function validateTopicDraft(
     issues.push(cause instanceof Error ? cause.message : "Invalid Wiki output");
   }
   for (const page of output.pages) {
-    if (!page.id && page.parentSlug === null && isRoot && page.body.length > overviewHardLimit)
+    if (!page.id && page.parentSlug === null && isRoot && page.body.length > 3_000)
       issues.push(
         `Shorten the new root overview from ${page.body.length} to at most 2400 characters; put interfaces/tests in child guides`,
       );
@@ -434,9 +417,8 @@ function validateTopicDraft(
   }
   if (!issues.length) return output;
   const cited = output.pages.flatMap((p) => p.sources);
-  const counts = `emptySourceLists=${output.pages.filter((p) => !p.sources.length).length} knownUnreadCitations=${cited.filter((p) => known.has(p) && !readPaths.has(p)).length} unknownCitationPaths=${cited.filter((p) => !known.has(p)).length}`;
   console.error(
-    `[kabiro] Wiki topic ${topic.slug} rejected: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections ${counts}`,
+    `[kabiro] Wiki topic ${topic.slug} rejected: ${[...new Set(issues)].join(" | ").slice(0, 600)} | sourceRejections emptySourceLists=${output.pages.filter((p) => !p.sources.length).length} knownUnreadCitations=${cited.filter((p) => known.has(p) && !readPaths.has(p)).length} unknownCitationPaths=${cited.filter((p) => !known.has(p)).length}`,
   );
   throw new WikiGenerationError("quality", "Wiki topic failed bounded quality checks", issues);
 }
@@ -494,7 +476,7 @@ async function invokeStage<T extends z.ZodType>(
   }
 }
 
-const formatRepairDetail = (cause: unknown) =>
+const repairDetail = (cause: unknown) =>
   cause instanceof WikiGenerationError && cause.issues?.length
     ? cause.issues.join(" ")
     : cause instanceof Error
@@ -512,15 +494,17 @@ async function askWithRepair<T extends z.ZodType>(
 ): Promise<z.output<T>> {
   rt.signal.throwIfAborted();
   const rounds = TOOL_ROUNDS[id] ?? 2;
-  const baseTokens = id === "writer" ? TOKENS.writer : TOKENS.default;
+  const baseTokens = id === "writer" ? 12_000 : 8_000;
   const stage = {
     model: createNativeModel(rt.connection, rt.modelId),
     tools,
     system: `${WIKI_INSTRUCTIONS}\n${task}\nYou have at most ${rounds} rounds of tool calls.`,
   };
-  let rejectedResult: unknown;
-  let firstCause: unknown;
-  let truncated = false;
+  let [rejectedResult, firstCause, truncated]: [unknown, unknown, boolean] = [
+    undefined,
+    undefined,
+    false,
+  ];
   for (let attempt = 0; attempt < 2; attempt++) {
     rt.signal.throwIfAborted();
     const payload =
@@ -529,14 +513,14 @@ async function askWithRepair<T extends z.ZodType>(
         : {
             input: prompt,
             rejectedResult,
-            correction: `Validation failed: ${formatRepairDetail(firstCause)} Correct the rejectedResult using inspected sources.${truncated ? " Return a shorter result and finish the JSON." : ""}`,
+            correction: `Validation failed: ${repairDetail(firstCause)} Correct the rejectedResult using inspected sources.${truncated ? " Return a shorter result and finish the JSON." : ""}`,
           };
     try {
       const raw = await invokeStage(
         stage,
         schema,
         payload,
-        truncated ? Math.min(baseTokens * 2, TOKENS.max) : baseTokens,
+        truncated ? Math.min(baseTokens * 2, 32_000) : baseTokens,
         rounds,
         rt,
       );
@@ -573,7 +557,7 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
   };
   let progressWrites: Promise<unknown> = Promise.resolve();
   const report = (patch: Partial<WikiGenerationProgress>) => {
-    Object.assign(progress, patch, { stats: { ...stats, pausedMs: Math.round(stats.pausedMs) } });
+    Object.assign(progress, patch, { stats: { ...stats } });
     if (input.progress) {
       const snap = { ...progress };
       progressWrites = progressWrites.then(() => input.progress?.(snap)).catch(() => undefined);
@@ -721,13 +705,9 @@ export async function generateWiki(input: WikiGenerationInput): Promise<WikiGene
       const restSlugs = new Set(rest.map((t) => t.slug));
       const immediate = rest.filter((t) => !t.parentSlug || !restSlugs.has(t.parentSlug));
       const nested = rest.filter((t) => t.parentSlug && restSlugs.has(t.parentSlug));
-      await runBounded(immediate, maximumTopicConcurrency, runTopic, {
-        shouldStop: () => Boolean(fatal),
-      });
+      await runBounded(immediate, 6, runTopic, { shouldStop: () => Boolean(fatal) });
       if (!fatal && nested.length)
-        await runBounded(nested, maximumTopicConcurrency, runTopic, {
-          shouldStop: () => Boolean(fatal),
-        });
+        await runBounded(nested, 6, runTopic, { shouldStop: () => Boolean(fatal) });
     }
     if (fatal || failed.size) {
       const [firstFailure] = failed.values();

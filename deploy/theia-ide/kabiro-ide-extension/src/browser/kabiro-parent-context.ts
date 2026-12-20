@@ -8,12 +8,13 @@ function parseKabiroOrigin(raw: string): string {
 }
 
 function readMetaKabiroOrigin(): string | undefined {
-  if (typeof document === "undefined" || typeof document.head?.querySelector !== "function")
-    return undefined;
-  const content = document.head
-    .querySelector('meta[name="kabiro-origin"]')
-    ?.getAttribute("content")
-    ?.trim();
+  const content =
+    typeof document !== "undefined"
+      ? document.head
+          ?.querySelector?.('meta[name="kabiro-origin"]')
+          ?.getAttribute("content")
+          ?.trim()
+      : undefined;
   return content ? parseKabiroOrigin(content) : undefined;
 }
 
@@ -67,7 +68,6 @@ export type ParentMessageType =
   | "kabiro:focus-service-logs"
   | "kabiro:open-activity"
   | "kabiro:refresh-runtime";
-
 type ParentMessageHandler = (data: unknown, origin: string) => void;
 
 const bus = {
@@ -84,8 +84,7 @@ const messageType = (data: unknown) =>
     : undefined;
 
 function dispatch(data: unknown, origin: string) {
-  const type = messageType(data);
-  const set = type ? bus.handlers.get(type) : undefined;
+  const set = bus.handlers.get(messageType(data) ?? "");
   if (!set?.size) return false;
   for (const fn of [...set]) fn(data, origin);
   return true;
@@ -135,11 +134,9 @@ export function onParentMessage(
   set.add(handler);
   if (bus.origin && bus.pending.length > 0) {
     bus.pending = bus.pending.filter((item) => {
-      if (item.origin === bus.origin && messageType(item.data) === type) {
-        handler(item.data, bus.origin);
-        return false;
-      }
-      return true;
+      if (item.origin !== bus.origin || messageType(item.data) !== type) return true;
+      handler(item.data, bus.origin);
+      return false;
     });
   }
   return () => {

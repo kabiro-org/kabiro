@@ -15,8 +15,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type zombieCandidate struct{ startTime string }
-
 func StartPID1ZombieReaper(ctx context.Context) {
 	if os.Getpid() != 1 {
 		return
@@ -27,26 +25,25 @@ func StartPID1ZombieReaper(ctx context.Context) {
 		defer signal.Stop(ch)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
-		seen := map[int]zombieCandidate{}
+		seen := map[int]string{}
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ch:
-				seen = reapAgedPID1Zombies(seen)
 			case <-ticker.C:
-				seen = reapAgedPID1Zombies(seen)
 			}
+			seen = reapAgedPID1Zombies(seen)
 		}
 	}()
 }
 
-func reapAgedPID1Zombies(prev map[int]zombieCandidate) map[int]zombieCandidate {
+func reapAgedPID1Zombies(prev map[int]string) map[int]string {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return prev
 	}
-	next := map[int]zombieCandidate{}
+	next := map[int]string{}
 	for _, entry := range entries {
 		pid, err := strconv.Atoi(entry.Name())
 		if !entry.IsDir() || err != nil || pid <= 1 {
@@ -56,12 +53,12 @@ func reapAgedPID1Zombies(prev map[int]zombieCandidate) map[int]zombieCandidate {
 		if !ok || state != 'Z' || ppid != 1 {
 			continue
 		}
-		if prior, exists := prev[pid]; exists && prior.startTime == startTime {
+		if prev[pid] == startTime {
 			var ws unix.WaitStatus
 			_, _ = unix.Wait4(pid, &ws, unix.WNOHANG, nil)
-			continue
+		} else {
+			next[pid] = startTime
 		}
-		next[pid] = zombieCandidate{startTime: startTime}
 	}
 	return next
 }

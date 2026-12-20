@@ -77,14 +77,6 @@ const pageSnapshotsIn = (db: DbExecutor, projectID: string): Promise<WikiPageSna
     .where(eq(knowledgePage.projectId, projectID))
     .orderBy(asc(knowledgePage.sortOrder), asc(knowledgePage.id));
 
-const bindWikiAttachments = (db: DbExecutor, input: PublishInput, content: string) =>
-  bindAttachmentReferencesIn(db, {
-    projectId: input.projectID,
-    actorId: input.userID,
-    content,
-    shared: true,
-  });
-
 async function resolveGenerationConnection(
   database: KnowledgeDatabase,
   models: ModelSettingsController,
@@ -177,7 +169,12 @@ async function updatePublishedPageIn(
       updatedBy: input.userID,
     })
     .where(eq(knowledgePage.id, prev.id));
-  await bindWikiAttachments(db, input, merged.body);
+  await bindAttachmentReferencesIn(db, {
+    projectId: input.projectID,
+    actorId: input.userID,
+    content: merged.body,
+    shared: true,
+  });
   return revisionID;
 }
 
@@ -196,7 +193,7 @@ async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Prom
   const byId = new Map(existing.map((r) => [r.id, r]));
   const pageIds = new Map(existing.map((r) => [r.slug, r.id]));
   for (const p of input.output.pages) if (!p.id) pageIds.set(p.slug, crypto.randomUUID());
-  const identity = (slug: string) => {
+  const idOf = (slug: string) => {
     const id = pageIds.get(slug);
     if (!id) throw new Error("Wiki page identity is missing");
     return id;
@@ -213,7 +210,7 @@ async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Prom
     }
     const revisionID = crypto.randomUUID();
     await db.insert(knowledgePage).values({
-      id: identity(page.slug),
+      id: idOf(page.slug),
       projectId: input.projectID,
       slug: page.slug,
       title: page.title,
@@ -227,15 +224,20 @@ async function upsertPublishedPagesIn(db: DbExecutor, input: PublishInput): Prom
       sortOrder: existing.length + index,
       icon: page.icon ?? "knowledge",
     });
-    await bindWikiAttachments(db, input, page.body);
+    await bindAttachmentReferencesIn(db, {
+      projectId: input.projectID,
+      actorId: input.userID,
+      content: page.body,
+      shared: true,
+    });
     revIds.push(revisionID);
   }
   for (const page of input.output.pages)
     if (!page.id && page.parentSlug)
       await db
         .update(knowledgePage)
-        .set({ parentId: identity(page.parentSlug) })
-        .where(eq(knowledgePage.id, identity(page.slug)));
+        .set({ parentId: idOf(page.parentSlug) })
+        .where(eq(knowledgePage.id, idOf(page.slug)));
   return revIds;
 }
 
@@ -339,12 +341,12 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
         attemptId,
         progress: { phase: "planning", topicsTotal: 0, topicsDone: 0, currentTopic: null },
       }),
-      (target) => ({
+      (t) => ({
         projectID: owner.id,
-        commitSha: target.sourceCommitSha,
-        userID: target.createdBy,
-        automatic: Boolean(target.automatic),
-        modelId: target.modelId,
+        commitSha: t.sourceCommitSha,
+        userID: t.createdBy,
+        automatic: Boolean(t.automatic),
+        modelId: t.modelId,
       }),
     );
     if (!generation) return;
@@ -459,7 +461,11 @@ export async function executeWikiGeneration(deps: WikiGenerationDeps, generation
       claimedProjectID,
       generationID,
       { states: ["pending", "running"], attemptId },
-      (now) => ({ state: "failed", failure: failureCode, completedAt: now }),
+      (now) => ({
+        state: "failed",
+        failure: failureCode,
+        completedAt: now,
+      }),
     );
   }
 }

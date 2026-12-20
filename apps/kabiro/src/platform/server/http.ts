@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { SystemContractError } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
-import { isolatedRuntimeOrigin } from "../../shared/runtime-origins";
+import {
+  isolatedRuntimeOrigin,
+  parseRuntimeAppLabel,
+  RUNTIME_LABEL_RE,
+} from "../../shared/runtime-origins";
 import { installationInMaintenance } from "../installation/maintenance";
 import { logFailure } from "./failure-log";
 
@@ -32,19 +36,14 @@ export function protocolFailure(
   cause: unknown,
   onUnclassified?: (request: Request, cause: unknown) => Response | undefined,
 ): Response {
-  const classified = classifyCommandFailure(cause);
-  if (classified && classified.status !== 422)
-    return json(
-      classified.code
-        ? { error: classified.message, code: classified.code }
-        : { error: classified.message },
-      classified.status,
-    );
+  const c = classifyCommandFailure(cause);
+  if (c && c.status !== 422)
+    return json(c.code ? { error: c.message, code: c.code } : { error: c.message }, c.status);
   const custom = onUnclassified?.(request, cause);
   if (custom) return custom;
   if (!request.signal.aborted && !(cause instanceof DOMException && cause.name === "AbortError"))
     logFailure(`${request.method} ${new URL(request.url).pathname}`, cause);
-  return json({ error: classified?.message ?? "Kabiro command failed" }, classified?.status ?? 500);
+  return json({ error: c?.message ?? "Kabiro command failed" }, c?.status ?? 500);
 }
 
 export const wrapProtocolHandler =
@@ -65,8 +64,7 @@ export type BoundedBodyResult =
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
 
-function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
-  if (chunks.length === 0) return new Uint8Array(0);
+function joinChunks(chunks: readonly Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
   if (chunks.length === 1 && chunks[0] && chunks[0].buffer instanceof ArrayBuffer)
     return chunks[0] as Uint8Array<ArrayBuffer>;
   const out = new Uint8Array(total);
@@ -113,7 +111,7 @@ export async function readBoundedRequestBody(
       if (total > maxBytes) return { ok: false, reason: "too-large" };
       chunks.push(value);
     }
-    return { ok: true, bytes: concatChunks(chunks, total) };
+    return { ok: true, bytes: joinChunks(chunks, total) };
   } catch (cause) {
     if (signal?.aborted) signal.throwIfAborted();
     if (timeout?.aborted) return { ok: false, reason: "timeout" };
@@ -156,14 +154,13 @@ export const isInstallationInMaintenance = (
     ? installationInMaintenance(database)
     : Promise.resolve(false);
 
-export async function requireNotInMaintenance(
+export const requireNotInMaintenance = async (
   database: Parameters<typeof installationInMaintenance>[0],
   helmRelease?: string,
-): Promise<Response | undefined> {
-  return (await isInstallationInMaintenance(database, helmRelease))
+): Promise<Response | undefined> =>
+  (await isInstallationInMaintenance(database, helmRelease))
     ? json({ error: MAINTENANCE_MESSAGE }, 503, { "retry-after": "30" })
     : undefined;
-}
 
 export type ParsedKabiroOrigin = {
   readonly origin: string;
@@ -176,8 +173,6 @@ export type ParsedKabiroOrigin = {
 };
 
 let lastParsedOrigin: { raw: string; parsed: ParsedKabiroOrigin } | undefined;
-const RUNTIME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const RUNTIME_APP_LABEL_RE = /^([a-f0-9]{32})(?:-(app)|(app-[a-z][a-z0-9-]{0,26}))$/;
 
 export function parseKabiroOrigin(kabiroOrigin: string): ParsedKabiroOrigin {
   if (lastParsedOrigin?.raw === kabiroOrigin) return lastParsedOrigin.parsed;
@@ -197,9 +192,7 @@ export function parseKabiroOrigin(kabiroOrigin: string): ParsedKabiroOrigin {
     host: c.host,
     hostname: c.hostname.toLowerCase(),
     port: c.port,
-    runtimeSuffix: new URL(isolatedRuntimeOrigin(c.origin, "request")).hostname.slice(
-      "request".length,
-    ),
+    runtimeSuffix: new URL(isolatedRuntimeOrigin(c.origin, "request")).hostname.slice(7),
     isHttps: c.protocol === "https:",
   };
   lastParsedOrigin = { raw: kabiroOrigin, parsed };
@@ -209,11 +202,7 @@ export function parseKabiroOrigin(kabiroOrigin: string): ParsedKabiroOrigin {
 export function requireKabiroOrigin(
   request: Request,
   kabiroOrigin?: string,
-  options?: {
-    readonly error?: string;
-    readonly exact?: boolean;
-    readonly headers?: HeadersInit;
-  },
+  options?: { readonly error?: string; readonly exact?: boolean; readonly headers?: HeadersInit },
 ): Response | undefined {
   const reject = () =>
     json({ error: options?.error ?? "Kabiro command origin is invalid" }, 403, options?.headers);
@@ -263,21 +252,19 @@ export function resolveTransportRequest(
   configured: ParsedKabiroOrigin,
 ): { request: Request; url: URL; originApp: { attemptID: string; channel: string } | undefined } {
   const url = normalizeRequestURL(new URL(connectionRequest.url), configured);
-  const label =
+  const originApp =
     url.protocol === configured.protocol &&
     url.port === configured.port &&
     url.hostname.endsWith(configured.runtimeSuffix)
-      ? url.hostname.slice(0, -configured.runtimeSuffix.length).match(RUNTIME_APP_LABEL_RE)
-      : null;
-  const hex = label?.[1];
-  const channel = label?.[2] ?? label?.[3];
-  if (!hex || !channel) return { request: connectionRequest, url, originApp: undefined };
-  const attemptID = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  const prefix = `/runtime/${attemptID}/preview/${channel}`;
+      ? parseRuntimeAppLabel(url.hostname.slice(0, -configured.runtimeSuffix.length))
+      : undefined;
+  if (!originApp) return { request: connectionRequest, url, originApp: undefined };
+  const prefix = `/runtime/${originApp.attemptID}/preview/${originApp.channel}`;
   const existing =
     url.pathname === prefix ||
     url.pathname.startsWith(`${prefix}/`) ||
-    (channel === "app" && url.pathname.startsWith(`/runtime/${attemptID}/app/`));
+    (originApp.channel === "app" &&
+      url.pathname.startsWith(`/runtime/${originApp.attemptID}/app/`));
   if (!existing) url.pathname = `${prefix}${url.pathname}`;
-  return { request: new Request(url, connectionRequest), url, originApp: { attemptID, channel } };
+  return { request: new Request(url, connectionRequest), url, originApp };
 }

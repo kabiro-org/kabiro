@@ -97,20 +97,16 @@ func installSkillsToRoot(data, root string) error {
 			return err
 		}
 		_, wErr := f.Write(b)
-		if cErr := f.Close(); wErr != nil {
-			return wErr
-		} else {
-			return cErr
-		}
+		return errors.Join(wErr, f.Close())
 	}
 	for i, f := range manifest.Files {
 		target := filepath.Join(tempDir, filepath.FromSlash(f.Path))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
-		}
 		mode := fs.FileMode(0o644)
 		if f.Executable {
 			mode = 0o755
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
 		}
 		if err := writeExcl(target, decoded[i], mode); err != nil {
 			return err

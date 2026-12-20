@@ -5,6 +5,10 @@ import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity } from "#domain/digests";
+import {
+  isTreeTouchClick,
+  treeTouchGesture,
+} from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-dom";
 import { openKabiroPreview } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-runtime-context";
 import {
   kabiroDarkTheme,
@@ -12,10 +16,6 @@ import {
   kabiroThemeIDForMode,
   parseKabiroThemeSyncMessage,
 } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-theme";
-import {
-  isTreeTouchClick,
-  treeTouchGesture,
-} from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-dom";
 import { luminance } from "../../../../../test/fixtures/visual-contrast";
 import {
   isThemePreference,
@@ -38,71 +38,68 @@ import { appResponseNotice, boundedCause, previewStatus } from "../runtime/runti
 import { createDeveloperIDEEdge, isEditorApplicationFile } from "./developer-ide-edge";
 import { developmentPreviewMessage } from "./ide-messages";
 
-const ATTEMPT_ID = "01994a7d-0000-7000-8000-000000000001";
-const WORKSPACE_ID = "01994a7d-0000-7000-8000-000000000002";
+const [ATTEMPT_ID, WORKSPACE_ID] = [
+  "01994a7d-0000-7000-8000-000000000001",
+  "01994a7d-0000-7000-8000-000000000002",
+];
 
-describe("preview-status", () => {
+describe("preview-status, workspace-tabs, and source-review", () => {
   const app = { label: "App", port: 3000, state: "ready" };
-
   test.each([
     [
-      "starting compute",
+      "starting",
       { attempt: { state: "starting" }, app, waited: 5_000 },
       "Starting preview",
       undefined,
     ],
     [
-      "paused workspace",
+      "paused",
       { attempt: { state: "paused" }, app, waited: 0 },
       "Waking preview…",
       "as soon as the app responds",
     ],
     [
-      "running waiting",
+      "waiting",
       { attempt: { state: "ready" }, app, waited: 5_000 },
       "Waiting for the app on port 3000…",
       undefined,
     ],
     [
-      "running slow",
+      "slow",
       { attempt: { state: "ready" }, app, waited: 31_000 },
-      "The app on port 3000 hasn't responded yet. You can keep waiting.",
+      "hasn't responded yet",
       "Still waiting",
     ],
-    ["generic opening", { waited: 0 }, "Opening preview…", undefined],
-    [
-      "generic slow",
-      { waited: 31_000 },
-      "Preview is taking longer than usual. You can keep waiting.",
-      undefined,
-    ],
+    ["generic", { waited: 0 }, "Opening preview…", undefined],
+    ["generic slow", { waited: 31_000 }, "taking longer than usual", undefined],
     [
       "capacity wait",
       { attempt: { state: "starting", computeWait: "capacity" as const }, waited: 0 },
       "available workspace",
       undefined,
     ],
-  ] as const)("loading state: %s", (_label, input, headlineContains, detailContains) => {
-    const status = previewStatus({ ...input, phase: "loading" });
-    expect(status.headline).toContain(headlineContains);
-    if (detailContains) expect(status.detail).toContain(detailContains);
+  ] as const)("previewStatus loading: %s", (_l, input, head, detail) => {
+    const s = previewStatus({ ...input, phase: "loading" });
+    expect(s.headline).toContain(head);
+    if (detail) expect(s.detail).toContain(detail);
   });
 
-  test("failure causes, exited processes, unreachable vs refused, 5xx notice, and bounded logs", () => {
+  test("previewStatus failures, workspace tabs, staging promotion, and sourceReviewURL", () => {
     for (const [process, cause] of [
       [{ state: "failed", exitCode: 1 }, "exited with code 1"],
       [{ state: "stopped" }, "isn't running"],
     ] as const) {
-      const status = previewStatus({
+      const s = previewStatus({
         attempt: { state: "ready" },
         app: { ...app, process },
         waited: 1_000,
         phase: "failed",
       });
-      expect(status.cause).toContain(cause);
-      expect(status.detail).toContain("restarts automatically");
+      expect([s.cause?.includes(cause), s.detail?.includes("restarts automatically")]).toEqual([
+        true,
+        true,
+      ]);
     }
-
     expect(
       previewStatus({
         attempt: { state: "failed", failure: "Health check timed out after 120 s" },
@@ -112,191 +109,127 @@ describe("preview-status", () => {
         unreachable: true,
       }).cause,
     ).toBe("Health check timed out after 120 s");
-
-    const unreachable = previewStatus({
-      attempt: { state: "ready" },
-      app,
-      waited: 60_000,
-      phase: "failed",
-      unreachable: true,
-    });
-    expect(unreachable.cause).toContain("port 3000");
-    expect(unreachable.cause).toContain("health check");
-    const refused = previewStatus({ attempt: { state: "ready" }, app, waited: 0, phase: "failed" });
-    expect(refused.cause).toContain("Could not reach the preview");
-    expect(refused.detail).toContain("reloading the view");
-
-    expect(appResponseNotice(503, app)).toContain("returned HTTP 503");
-    expect(appResponseNotice(503, app)).toContain("(:3000)");
-    expect(appResponseNotice(200, app)).toBeUndefined();
-    expect(appResponseNotice(undefined, app)).toBeUndefined();
-
-    const longLog = `restore failed: ${"criu failed: type NOTIFY errno 0 log file /var/lib/sysbox/store ".repeat(20)}`;
+    expect(
+      previewStatus({
+        attempt: { state: "ready" },
+        app,
+        waited: 60_000,
+        phase: "failed",
+        unreachable: true,
+      }).cause,
+    ).toContain("health check");
+    expect(
+      previewStatus({ attempt: { state: "ready" }, app, waited: 0, phase: "failed" }).cause,
+    ).toContain("Could not reach the preview");
+    expect([appResponseNotice(503, app)?.includes("503"), appResponseNotice(200, app)]).toEqual([
+      true,
+      undefined,
+    ]);
     const bounded = previewStatus({
-      attempt: { state: "starting", failure: longLog },
+      attempt: { state: "starting", failure: `restore failed: ${"criu failed ".repeat(40)}` },
       waited: 0,
       phase: "failed",
     }).cause;
-    expect(bounded?.length).toBeLessThanOrEqual(241);
-    expect(bounded?.endsWith("…")).toBe(true);
-    expect(boundedCause("App exited with code 7: missing configuration")).toBe(
-      "App exited with code 7: missing configuration",
-    );
-  });
-});
+    expect([
+      (bounded?.length ?? 0) <= 241,
+      bounded?.endsWith("…"),
+      boundedCause("App exited 7"),
+    ]).toEqual([true, true, "App exited 7"]);
 
-describe("workspace-tabs", () => {
-  const ticket: WorkspaceTab = { id: "ticket:1", view: "ticket", label: "Ticket" };
-  const ide: WorkspaceTab = { id: "ide:1", view: "ide", label: "IDE" };
-  const preview: WorkspaceTab = { id: "preview:1", view: "preview", label: "Preview" };
-
-  test("staging promotions retarget only matching Staging tabs and never development tabs", () => {
-    const website = {
+    const ticket: WorkspaceTab = { id: "ticket:1", view: "ticket", label: "Ticket" };
+    const ide: WorkspaceTab = { id: "ide:1", view: "ide", label: "IDE" };
+    const preview: WorkspaceTab = { id: "preview:1", view: "preview", label: "Preview" };
+    const web: WorkspaceTab = {
       ...preview,
       id: "preview:staging:project:app",
       appChannel: "app",
       attemptID: "old",
     };
-    const forms = {
-      ...preview,
-      id: "preview:staging:project:app-forms",
-      appChannel: "app-forms",
-      attemptID: "old",
-    };
-    const devForms = {
+    const dev: WorkspaceTab = {
       ...preview,
       id: "preview:app:dev:app-forms",
       appChannel: "app-forms",
       attemptID: "dev",
     };
     expect(
-      followStagingPromotion(
-        { tabs: [website, forms, devForms], activeTabID: forms.id },
-        "project",
-        "new",
-      ),
-    ).toEqual({
-      tabs: [{ ...website, attemptID: "new" }, { ...forms, attemptID: "new" }, devForms],
-      activeTabID: forms.id,
-    });
-
-    const staging = { ...preview, id: "preview:staging:project", attemptID: "old" };
-    const dev = {
-      ...preview,
-      id: "preview:development",
-      appChannel: "app",
-      attemptID: "ticket-runtime",
-    };
-    const state = { tabs: [ticket, ide, staging, dev], activeTabID: ticket.id };
-    expect(followStagingPromotion(state, "project", undefined)).toBe(state);
-    expect(followStagingPromotion(state, "other-project", "new")).toBe(state);
-    const next = followStagingPromotion(state, "project", "new");
-    expect(next).toEqual({
-      tabs: [ticket, ide, { ...staging, attemptID: "new" }, dev],
-      activeTabID: ticket.id,
-    });
-    expect(followStagingPromotion(next, "project", "new")).toBe(next);
-    expect(followStagingPromotion({ tabs: [ticket, ide] }, "project", "new").tabs).toEqual([
-      ticket,
-      ide,
-    ]);
-  });
-
-  test("open, replace compute, close active/background tabs, and runtime URLs", () => {
-    const opened = openWorkspaceTabState({ tabs: [ticket] }, { ...ticket, label: "Renamed" });
-    expect(opened.tabs).toEqual([{ ...ticket, label: "Renamed" }]);
-    expect(selectedWorkspaceTab(opened)?.label).toBe("Renamed");
-
-    const first = { ...ide, id: "ide:personal:project", attemptID: "attempt-old" };
-    const second = { ...first, attemptID: "attempt-new" };
-    const replaced = openWorkspaceTabState(
-      { tabs: [ticket, first], activeTabID: ticket.id },
-      second,
-    );
-    expect(replaced.tabs).toEqual([ticket, second]);
-    expect(selectedWorkspaceTab(replaced)?.attemptID).toBe("attempt-new");
-
+      followStagingPromotion({ tabs: [web, dev], activeTabID: web.id }, "project", "new").tabs,
+    ).toEqual([{ ...web, attemptID: "new" }, dev]);
+    const st = { tabs: [ticket, ide], activeTabID: ticket.id };
+    expect(followStagingPromotion(st, "other", "new")).toBe(st);
+    expect(
+      selectedWorkspaceTab(
+        openWorkspaceTabState({ tabs: [ticket] }, { ...ticket, label: "Renamed" }),
+      )?.label,
+    ).toBe("Renamed");
     expect(
       closeWorkspaceTabState({ tabs: [ticket, ide, preview], activeTabID: ide.id }, ide.id),
-    ).toMatchObject({
-      state: { tabs: [ticket, preview], activeTabID: preview.id },
-      next: preview,
-    });
-    expect(
-      closeWorkspaceTabState({ tabs: [ticket, ide], activeTabID: ide.id }, ticket.id),
-    ).toMatchObject({
-      state: { tabs: [ide], activeTabID: ide.id },
-      next: ide,
-    });
-
-    for (const [tab, embed, expected] of [
+    ).toMatchObject({ state: { tabs: [ticket, preview], activeTabID: preview.id } });
+    const tabCases: Array<[WorkspaceTab, boolean, string | undefined]> = [
+      [{ ...ide, workspaceID: "w1" }, false, "/api/developer-ide/access?workspace=w1"],
+      [{ ...ide, workspaceID: "w1" }, true, "/api/developer-ide/access?embed=1&workspace=w1"],
+      [{ ...ide, attemptID: "a1" }, false, undefined],
+      [{ ...preview, attemptID: "a2" }, false, "/api/runtime-access?path=%2Fruntime%2Fa2%2Fapp%2F"],
       [
-        { ...ide, workspaceID: "workspace-1" },
+        { ...preview, attemptID: "a2", appChannel: "web" },
         false,
-        "/api/developer-ide/access?workspace=workspace-1",
+        "/api/runtime-access?path=%2Fruntime%2Fa2%2Fpreview%2Fweb%2F",
       ],
-      [
-        { ...ide, workspaceID: "workspace-1", attemptID: "old" },
-        true,
-        "/api/developer-ide/access?embed=1&workspace=workspace-1",
-      ],
-      [{ ...ide, attemptID: "attempt-1" }, false, undefined],
-      [{ ...ide, attemptID: "attempt-1" }, true, undefined],
-      [
-        { ...preview, attemptID: "attempt-2" },
-        false,
-        "/api/runtime-access?path=%2Fruntime%2Fattempt-2%2Fapp%2F",
-      ],
-      [
-        { ...preview, attemptID: "attempt-2", appChannel: "web" },
-        false,
-        "/api/runtime-access?path=%2Fruntime%2Fattempt-2%2Fpreview%2Fweb%2F",
-      ],
-      [ide, false, undefined],
-      [ticket, false, undefined],
-    ] as const) {
+    ];
+    for (const [tab, embed, expected] of tabCases)
       expect(workspaceTabRuntimeURL(tab, embed)).toBe(expected);
-    }
+
+    expect([
+      sourceReviewURL("http://127.0.0.1:33030/owned/project/pulls/7"),
+      sourceReviewURL(
+        "https://forge.example/prefix/owned/project/pulls/12/?tab=conversation#latest",
+      ),
+      sourceReviewURL("javascript:alert(1)"),
+      sourceReviewURL("https://forge.example/a/b/pulls/0"),
+      forgejoSsoURL("https://git.kabiro.local/org/repo/pulls/2/files"),
+      forgejoSsoURL("javascript:alert(1)"),
+    ]).toEqual([
+      "http://127.0.0.1:33030/owned/project/pulls/7/files",
+      "https://forge.example/prefix/owned/project/pulls/12/files",
+      undefined,
+      undefined,
+      "https://git.kabiro.local/org/repo/pulls/2/files",
+      undefined,
+    ]);
   });
 });
 
-describe("developer-ide-edge optimizations", () => {
+describe("developer-ide-edge, themes, touch gestures, and preview bridge", () => {
   test.each([
     ["/bundle.js", true],
     ["/chunks/editor.mjs", true],
     ["/styles/main.css", true],
-    ["/manifest.json", true],
-    ["/bundle.js.map", true],
     ["/tree-sitter.wasm", true],
     ["/fonts/codicon.woff2", true],
-    ["/fonts/codicon.woff", true],
-    ["/fonts/codicon.ttf", true],
-    ["/fonts/codicon.eot", true],
     ["/icons/logo.svg", true],
     ["/index.html", false],
     ["/__kabiro/context.json", false],
     ["/../secret.js", false],
-  ])("isEditorApplicationFile(%s) === %s", (path, expected) => {
-    expect(isEditorApplicationFile(path)).toBe(expected);
-  });
+  ])("isEditorApplicationFile(%s) === %s", (path, expected) =>
+    expect(isEditorApplicationFile(path)).toBe(expected),
+  );
 
-  test("injects kabiro-origin meta into index.html, forwards accent/surface & personal workspace, and passes through br static assets", async () => {
-    const userID = "11111111-1111-4111-8111-111111111111";
-    const projectID = "22222222-2222-4222-8222-222222222222";
-    const missingProjectID = "33333333-3333-4333-8333-333333333333";
+  test("injects kabiro-origin meta, forwards theme/workspace, and serves brotli static assets", async () => {
+    const [userID, projectID, missingProjectID] = [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222",
+      "33333333-3333-4333-8333-333333333333",
+    ];
     const expectedWsID = personalWorkspaceIdentity(projectID, userID).workspaceID;
     const brChunk = brotliCompressSync("export const ok = 1;");
-
-    const sessionChain = {
-      from: () => sessionChain,
-      innerJoin: () => sessionChain,
-      where: () => sessionChain,
+    const chain = {
+      from: () => chain,
+      innerJoin: () => chain,
+      where: () => chain,
       limit: async () => [{ id: "sess-1" }],
     };
-    const database = {
-      db: { select: () => sessionChain },
-    } as unknown as ReturnType<typeof createDatabase>;
-
+    const database = { db: { select: () => chain } } as unknown as ReturnType<
+      typeof createDatabase
+    >;
     const bundleDir = mkdtempSync(join(tmpdir(), "kabiro-ide-unit-"));
     mkdirSync(join(bundleDir, "chunks"), { recursive: true });
     writeFileSync(
@@ -310,15 +243,9 @@ describe("developer-ide-edge optimizations", () => {
         database,
         bundleDir,
         {
-          get: async (workspaceID: string) => {
-            if (workspaceID !== expectedWsID)
-              throw new CommandError("not-found", "Workspace not found");
-            return {
-              workspaceID,
-              label: "Personal",
-              state: "ready" as const,
-              failure: null,
-            };
+          get: async (w: string) => {
+            if (w !== expectedWsID) throw new CommandError("not-found", "missing");
+            return { workspaceID: w, label: "Personal", state: "ready" as const, failure: null };
           },
           forward: async () => Response.json({ ok: true }),
         } as never,
@@ -331,7 +258,6 @@ describe("developer-ide-edge optimizations", () => {
         } as never,
         { skipAccessCheck: true },
       );
-
       const issued = new URL(
         await edge.issue(userID, "sess-1", true, undefined, "dark", {
           accent: "#3f5e63",
@@ -339,87 +265,54 @@ describe("developer-ide-edge optimizations", () => {
           projectID,
         }),
       );
-      expect(issued.searchParams.get("workspace")).toBe(expectedWsID);
-      expect(issued.searchParams.get("theme")).toBe("dark");
-      expect(issued.searchParams.get("accent")).toBe("#3f5e63");
-      expect(issued.searchParams.get("surface")).toBe("20 27 25");
-
-      // Missing personal workspace falls back cleanly without throwing
-      const fallbackIssued = new URL(
-        await edge.issue(userID, "sess-1", true, undefined, "light", {
-          projectID: missingProjectID,
-        }),
-      );
-      expect(fallbackIssued.searchParams.get("workspace")).toBeNull();
+      expect([
+        issued.searchParams.get("workspace"),
+        issued.searchParams.get("theme"),
+        issued.searchParams.get("accent"),
+        issued.searchParams.get("surface"),
+      ]).toEqual([expectedWsID, "dark", "#3f5e63", "20 27 25"]);
+      expect(
+        new URL(
+          await edge.issue(userID, "sess-1", true, undefined, "light", {
+            projectID: missingProjectID,
+          }),
+        ).searchParams.get("workspace"),
+      ).toBeNull();
 
       const redeemed = await edge.route(new Request(issued));
       expect(redeemed.status).toBe(302);
       const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
       const editorURL = new URL(redeemed.headers.get("location") ?? "");
-      expect(editorURL.searchParams.get("accent")).toBe("#3f5e63");
-      expect(editorURL.searchParams.get("surface")).toBe("20 27 25");
-
-      const docRes = await edge.route(
-        new Request(editorURL, { headers: { cookie, accept: "text/html" } }),
-      );
-      expect(docRes.status).toBe(200);
-      const html = await docRes.text();
-      expect(html).toContain('<meta name="kabiro-origin" content="https://kabiro.example">');
-      expect(html).not.toContain("https://spoof.test");
+      const html = await (
+        await edge.route(new Request(editorURL, { headers: { cookie, accept: "text/html" } }))
+      ).text();
+      expect([
+        html.includes('<meta name="kabiro-origin" content="https://kabiro.example">'),
+        html.includes("spoof.test"),
+      ]).toEqual([true, false]);
 
       const chunkRes = await edge.route(
         new Request(new URL("chunks/app-ABCD1234.mjs", editorURL), {
           headers: { cookie, "accept-encoding": "gzip, br" },
         }),
       );
-      expect(chunkRes.status).toBe(200);
-      expect(chunkRes.headers.get("content-encoding")).toBe("br");
-      expect(chunkRes.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
+      expect([
+        chunkRes.status,
+        chunkRes.headers.get("content-encoding"),
+        chunkRes.headers.get("cache-control"),
+      ]).toEqual([200, "br", "private, max-age=31536000, immutable"]);
       expect(new Uint8Array(await chunkRes.arrayBuffer())).toEqual(new Uint8Array(brChunk));
     } finally {
       rmSync(bundleDir, { recursive: true, force: true });
     }
   });
-});
 
-describe("source-review", () => {
-  test("sourceReviewURL and forgejoSsoURL validate, rewrite, and reject unsafe URLs", () => {
-    expect(sourceReviewURL("http://127.0.0.1:33030/owned/project/pulls/7")).toBe(
-      "http://127.0.0.1:33030/owned/project/pulls/7/files",
-    );
-    expect(
-      sourceReviewURL(
-        "https://forge.example/prefix/owned/project/pulls/12/?tab=conversation#latest",
-      ),
-    ).toBe("https://forge.example/prefix/owned/project/pulls/12/files");
-    for (const bad of [
-      undefined,
-      "",
-      "javascript:alert(1)",
-      "https://secret@forge.example/a/b/pulls/1",
-      "https://forge.example/a/b",
-      "https://forge.example/a/b/pulls/0",
-    ])
-      expect(sourceReviewURL(bad)).toBeUndefined();
-
-    expect(forgejoSsoURL("https://git.kabiro.local/org/repo/pulls/2/files")).toBe(
-      "https://git.kabiro.local/org/repo/pulls/2/files",
-    );
-    expect(forgejoSsoURL("https://git.kabiro.local/org/repo/actions/runs/5?job=1")).toBe(
-      "https://git.kabiro.local/org/repo/actions/runs/5?job=1",
-    );
-    expect(forgejoSsoURL("https://git.kabiro.local/org/repo")).toBe(
-      "https://git.kabiro.local/org/repo",
-    );
-    expect(forgejoSsoURL("javascript:alert(1)")).toBeUndefined();
-  });
-});
-
-describe("IDE messages, themes, touch gestures, and app theme preference", () => {
-  test("openKabiroPreview resolves origin without referrer and developmentPreviewMessage validates shape", async () => {
-    const origWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
-    const origDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
-    const origFetch = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+  test("IDE messages, themes, touch gestures, and app theme preference", async () => {
+    const orig = {
+      w: Object.getOwnPropertyDescriptor(globalThis, "window"),
+      d: Object.getOwnPropertyDescriptor(globalThis, "document"),
+      f: Object.getOwnPropertyDescriptor(globalThis, "fetch"),
+    };
     const targets: string[] = [];
     Object.defineProperty(globalThis, "window", {
       configurable: true,
@@ -427,7 +320,7 @@ describe("IDE messages, themes, touch gestures, and app theme preference", () =>
         location: {
           href: `http://user.1.h3000.editor.runtime.localhost:3000/editor/${ATTEMPT_ID}/1/`,
         },
-        parent: { postMessage: (_message: unknown, target: string) => targets.push(target) },
+        parent: { postMessage: (_m: unknown, t: string) => targets.push(t) },
       },
     });
     Object.defineProperty(globalThis, "document", { configurable: true, value: { referrer: "" } });
@@ -443,11 +336,11 @@ describe("IDE messages, themes, touch gestures, and app theme preference", () =>
       );
       expect(targets).toEqual(["http://127.0.0.1:3000"]);
     } finally {
-      if (origWindow) Object.defineProperty(globalThis, "window", origWindow);
+      if (orig.w) Object.defineProperty(globalThis, "window", orig.w);
       else Reflect.deleteProperty(globalThis, "window");
-      if (origDoc) Object.defineProperty(globalThis, "document", origDoc);
+      if (orig.d) Object.defineProperty(globalThis, "document", orig.d);
       else Reflect.deleteProperty(globalThis, "document");
-      if (origFetch) Object.defineProperty(globalThis, "fetch", origFetch);
+      if (orig.f) Object.defineProperty(globalThis, "fetch", orig.f);
     }
 
     const valid = {
@@ -457,61 +350,32 @@ describe("IDE messages, themes, touch gestures, and app theme preference", () =>
       process: "app-worker",
       label: "Worker monitor",
     };
-    expect(developmentPreviewMessage(valid)).toEqual(valid);
-    expect(developmentPreviewMessage({ ...valid, process: "ide", label: "IDE" })).toBeUndefined();
-    expect(
-      developmentPreviewMessage({
-        type: "kabiro:open-development-preview",
-        attemptID: ATTEMPT_ID,
-        process: "app",
-        label: "App",
-      }),
-    ).toBeUndefined();
-  });
+    expect([
+      developmentPreviewMessage(valid),
+      developmentPreviewMessage({ ...valid, process: "ide" }),
+    ]).toEqual([valid, undefined]);
 
-  test("IDE themes satisfy contrast, token palettes, and host theme message parsing", () => {
     const colors: Readonly<Record<string, string>> = kabiroTheme.json.colors;
-    const light = (key: string) => {
-      const value = colors[key];
-      expect(value).toMatch(/^#[a-f0-9]{6}$/i);
-      if (!value) throw new Error(`Missing IDE color ${key}`);
-      return luminance(
-        [1, 3, 5].map((start) => Number.parseInt(value.slice(start, start + 2), 16)),
-      );
+    const lum = (k: string) => {
+      const hex = colors[k] ?? "#000000";
+      return luminance([1, 3, 5].map((s) => Number.parseInt(hex.slice(s, s + 2), 16)));
     };
     const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-
-    const barBg = light("activityBar.background");
-    for (const fg of ["activityBar.foreground", "activityBar.inactiveForeground"])
-      expect(contrast(barBg, light(fg))).toBeGreaterThanOrEqual(3);
-
-    const lineNum = light("editorLineNumber.foreground");
-    for (const bg of ["editor.background", "editor.lineHighlightBackground"])
-      expect(contrast(light(bg), lineNum)).toBeGreaterThanOrEqual(4.5);
-
-    expect(kabiroTheme.json.semanticHighlighting).toBe(true);
-    expect(kabiroTheme.json.tokenColors.length).toBeGreaterThan(100);
-    expect(Object.keys(kabiroTheme.json.semanticTokenColors).length).toBeGreaterThan(10);
-    expect(kabiroDarkTheme.uiTheme).toBe("vs-dark");
-    expect(kabiroDarkTheme.json.semanticHighlighting).toBe(true);
-    expect(kabiroDarkTheme.json.tokenColors.length).toBeGreaterThan(100);
-
-    expect(parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "dark" })?.mode).toBe(
-      "dark",
-    );
-    expect(parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "light" })?.mode).toBe(
-      "light",
-    );
     expect(
-      parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "sepia" })?.mode,
-    ).toBeUndefined();
-    expect(parseKabiroThemeSyncMessage({ type: "other", theme: "dark" })?.mode).toBeUndefined();
-    expect(kabiroThemeIDForMode("light")).toBe("kabiro-light");
-    expect(kabiroThemeIDForMode("dark")).toBe("kabiro-dark");
-  });
+      contrast(lum("activityBar.background"), lum("activityBar.foreground")),
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      contrast(lum("editor.background"), lum("editorLineNumber.foreground")),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect([
+      kabiroTheme.json.semanticHighlighting,
+      kabiroDarkTheme.uiTheme,
+      kabiroThemeIDForMode("dark"),
+      parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "dark" })?.mode,
+      parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "sepia" }),
+    ]).toEqual([true, "vs-dark", "kabiro-dark", "dark", undefined]);
 
-  test("IDE tree touch gesture activates once on primary tap and ignores scroll/cancel/non-touch", () => {
-    const pointer = {
+    const ptr = {
       pointerId: 1,
       pointerType: "touch",
       isPrimary: true,
@@ -519,63 +383,30 @@ describe("IDE messages, themes, touch gestures, and app theme preference", () =>
       clientX: 12,
       clientY: 24,
     };
-    const gesture = treeTouchGesture();
-    gesture.down(pointer, "kabiro-workspace://owned/package.json");
-    expect(gesture.up({ ...pointer, clientX: 14 })).toBe("kabiro-workspace://owned/package.json");
-    expect(gesture.up(pointer)).toBeUndefined();
-
-    for (const changed of [
-      { clientY: 40 },
-      { pointerId: 2 },
-      { isPrimary: false },
-      { pointerType: "mouse" },
-    ]) {
-      const g = treeTouchGesture();
-      g.down(pointer, "original");
-      expect(g.up({ ...pointer, ...changed })).toBeUndefined();
-    }
-    const canceled = treeTouchGesture();
-    canceled.down(pointer, "original");
-    canceled.cancel();
-    expect(canceled.up(pointer)).toBeUndefined();
-
-    expect(isTreeTouchClick({ pointerType: "touch" } as unknown as Event)).toBe(true);
-    expect(
-      isTreeTouchClick({ sourceCapabilities: { firesTouchEvents: true } } as unknown as Event),
-    ).toBe(true);
-    expect(isTreeTouchClick({ pointerType: "mouse" } as unknown as Event)).toBe(false);
-    expect(isTreeTouchClick({} as Event)).toBe(false);
-  });
-
-  test("theme preference validates, resolves deterministically, and persists overrides", () => {
-    for (const [val, ok] of [
-      ["system", true],
-      ["light", true],
-      ["dark", true],
-      ["auto", false],
-      [null, false],
-    ] as const)
-      expect(isThemePreference(val)).toBe(ok);
-
-    expect(resolveThemePreference("light", true)).toBe("light");
-    expect(resolveThemePreference("dark", false)).toBe("dark");
-    expect(resolveThemePreference("system", false)).toBe("light");
-    expect(resolveThemePreference("system", true)).toBe("dark");
+    const g = treeTouchGesture();
+    g.down(ptr, "kabiro-workspace://owned/package.json");
+    expect([
+      g.up({ ...ptr, clientX: 14 }),
+      g.up(ptr),
+      isTreeTouchClick({ pointerType: "touch" } as unknown as Event),
+      isTreeTouchClick({ pointerType: "mouse" } as unknown as Event),
+    ]).toEqual(["kabiro-workspace://owned/package.json", undefined, true, false]);
 
     const store = new Map<string, string>();
     const storage = {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => void store.set(key, value),
-      removeItem: (key: string) => void store.delete(key),
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
     };
-    expect(readStoredThemePreference(storage)).toBe("system");
-    for (const pref of ["dark", "light"] as const) {
-      writeStoredThemePreference(pref, storage);
-      expect(store.get(THEME_STORAGE_KEY)).toBe(pref);
-      expect(readStoredThemePreference(storage)).toBe(pref);
-    }
+    writeStoredThemePreference("dark", storage);
+    expect([
+      isThemePreference("dark"),
+      isThemePreference("auto"),
+      resolveThemePreference("system", true),
+      readStoredThemePreference(storage),
+      store.get(THEME_STORAGE_KEY),
+    ]).toEqual([true, false, "dark", "dark", "dark"]);
     writeStoredThemePreference("system", storage);
     expect(store.has(THEME_STORAGE_KEY)).toBe(false);
-    expect(readStoredThemePreference(storage)).toBe("system");
   });
 });

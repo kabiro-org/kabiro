@@ -51,32 +51,30 @@ export type MCPConnection = {
 
 export const normalizeMCPTools = (raw: unknown): MCPTool[] =>
   Array.isArray(raw) ? (raw as MCPTool[]) : [];
-const normalizeAllowedTools = (raw: unknown): string[] =>
+const normalizeAllowed = (raw: unknown): string[] =>
   Array.isArray(raw) ? raw.filter((v): v is string => typeof v === "string") : [];
 export const filterAllowedTools = (tools: readonly MCPTool[], allowed: readonly string[]) => {
   const names = new Set(allowed);
   return tools.filter((t) => names.has(t.name));
 };
 export const parseCurrentMCPRevision = (
-  entry: Pick<
+  e: Pick<
     LibraryItemRow,
     "currentRevisionId" | "latestRevision" | "currentContent" | "currentContentDigest"
   >,
 ) =>
-  entry.currentRevisionId && entry.currentContent && entry.currentContentDigest
+  e.currentRevisionId && e.currentContent && e.currentContentDigest
     ? {
-        id: entry.currentRevisionId,
-        revision: entry.latestRevision,
-        content: entry.currentContent as MCPDefinition,
-        digest: entry.currentContentDigest,
+        id: e.currentRevisionId,
+        revision: e.latestRevision,
+        content: e.currentContent as MCPDefinition,
+        digest: e.currentContentDigest,
       }
     : null;
 
 const bumpVersion = () => ({
   connectionVersion: expression<number>`${libraryItem.connectionVersion}+1`,
 });
-const revisionDigest = (value: unknown) =>
-  createHash("sha256").update(canonicalJSON(value)).digest("hex");
 
 async function entryIn(db: DbExecutor, id: string): Promise<LibraryItemRow> {
   const [entry] = await db
@@ -101,7 +99,7 @@ async function authorizeIn(db: DbExecutor, id: string, userId: string) {
 }
 
 async function connectionIn(db: DbExecutor, id: string): Promise<MCPConnection> {
-  const [conn] = await db
+  const [c] = await db
     .select({
       id: libraryItem.id,
       revisionId: libraryItem.connectionRevisionId,
@@ -121,16 +119,16 @@ async function connectionIn(db: DbExecutor, id: string): Promise<MCPConnection> 
         isNotNull(libraryItem.connectionState),
       ),
     );
-  if (!conn?.state || !conn.revisionId || !conn.authorizedBy)
+  if (!c?.state || !c.revisionId || !c.authorizedBy)
     throw new CommandError("not-found", "MCP connection not found");
   return {
-    ...conn,
-    revisionId: conn.revisionId,
-    state: conn.state,
-    authorizedBy: conn.authorizedBy,
-    tools: normalizeMCPTools(conn.tools),
-    allowedTools: normalizeAllowedTools(conn.allowedTools),
-    projectGrants: (conn.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>,
+    ...c,
+    revisionId: c.revisionId,
+    state: c.state,
+    authorizedBy: c.authorizedBy,
+    tools: normalizeMCPTools(c.tools),
+    allowedTools: normalizeAllowed(c.allowedTools),
+    projectGrants: (c.projectGrants ?? {}) as Record<string, MCPProjectGrantRecord>,
   };
 }
 
@@ -151,39 +149,27 @@ async function revisionIn(db: DbExecutor, id: string) {
   return { ...match, libraryId: item.id };
 }
 
-async function usableIn(
-  db: DbExecutor,
-  connection: MCPConnection,
-  projectId: string,
-  userId: string,
-) {
+async function usableIn(db: DbExecutor, conn: MCPConnection, projectId: string, userId: string) {
   await projectAuthorityIn(db, userId, projectId);
-  await requireActiveAccountIn(db, connection.authorizedBy);
-  const entry = await entryIn(db, connection.id);
+  await requireActiveAccountIn(db, conn.authorizedBy);
+  const entry = await entryIn(db, conn.id);
   if (entry.scope === "personal") {
     if (entry.ownerId !== userId)
       throw new CommandError("forbidden", "Personal MCP access is private");
   } else if (entry.scope === "project") {
     if (entry.projectId !== projectId)
       throw new CommandError("forbidden", "MCP connection belongs to another Project");
-    await projectAuthorityIn(db, connection.authorizedBy, projectId, true);
-  } else if (
-    !(await isAdministratorIn(db, connection.authorizedBy)) ||
-    !connection.projectGrants[projectId]
-  )
+    await projectAuthorityIn(db, conn.authorizedBy, projectId, true);
+  } else if (!(await isAdministratorIn(db, conn.authorizedBy)) || !conn.projectGrants[projectId])
     throw new CommandError("forbidden", "This MCP connection has not been granted to the Project");
-  if (connection.state !== "ready")
+  if (conn.state !== "ready")
     throw new CommandError("conflict", "Reconnect or review the MCP connection before using it");
 }
 
-async function viewMCPLibraryIn(
-  db: DbExecutor,
-  userId: string,
-  projectId?: string,
-): Promise<MCPLibraryView> {
+async function viewIn(db: DbExecutor, userId: string, projectId?: string): Promise<MCPLibraryView> {
   const access = await libraryCapabilitiesIn(db, userId, projectId);
-  const entries = await listVisibleMCPServersIn(db, userId, projectId);
-  const mappedEntries = entries.flatMap((entry) => {
+  const rows = await listVisibleMCPServersIn(db, userId, projectId);
+  const entries = rows.flatMap((entry) => {
     const current = parseCurrentMCPRevision(entry);
     if (!current) return [];
     const editable = canEditLibraryEntry(entry, userId, access);
@@ -221,7 +207,7 @@ async function viewMCPLibraryIn(
                     inputSchema: { type: "object" as const },
                   }),
                 ),
-                allowedTools: normalizeAllowedTools(entry.allowedTools),
+                allowedTools: normalizeAllowed(entry.allowedTools),
                 projectGrants: grants,
                 editable,
               }
@@ -233,7 +219,7 @@ async function viewMCPLibraryIn(
     await listVisibleLibraryChoicesIn(
       db,
       "mcp",
-      entries.map((e) => e.id),
+      rows.map((e) => e.id),
       userId,
       projectId,
     )
@@ -247,10 +233,10 @@ async function viewMCPLibraryIn(
       state,
       version,
     }));
-  return { ...access, entries: mappedEntries, choices };
+  return { ...access, entries, choices };
 }
 
-async function validateMCPChoiceIn(
+async function validateChoiceIn(
   db: DbExecutor,
   userId: string,
   input: typeof mcpChoiceInput._output,
@@ -263,21 +249,22 @@ async function validateMCPChoiceIn(
     (input.scope === "personal" && input.state === "required")
   )
     throw new CommandError("forbidden", "You cannot change these MCP defaults");
-  const view = await viewMCPLibraryIn(db, userId, input.projectId);
-  const entry = view.entries.find((item) => item.id === input.libraryId);
-  const revision = entry?.current.id === input.revisionId ? entry.current : undefined;
-  if (!entry || !revision) throw new CommandError("not-found", "MCP revision not found");
+  const entry = (await viewIn(db, userId, input.projectId)).entries.find(
+    (i) => i.id === input.libraryId,
+  );
+  if (!entry || entry.current.id !== input.revisionId)
+    throw new CommandError("not-found", "MCP revision not found");
   if (input.scope !== "personal" && entry.scope === "personal")
     throw new CommandError("conflict", "Create a shared definition before setting shared defaults");
   if (input.scope === "system" && entry.scope !== "system")
     throw new CommandError("conflict", "Kabiro defaults require a Kabiro-owned entry");
-  if (!revision.content.roles.includes(input.role))
+  if (!entry.current.content.roles.includes(input.role))
     throw new CommandError("conflict", "MCP entry is unavailable for this work type");
   if (input.state === "enable" || input.state === "required") {
-    const connection = await connectionIn(db, input.libraryId);
-    if (connection.state !== "ready")
+    const conn = await connectionIn(db, input.libraryId);
+    if (conn.state !== "ready")
       throw new CommandError("conflict", "Connect this MCP server before enabling it");
-    if (input.projectId) await usableIn(db, connection, input.projectId, userId);
+    if (input.projectId) await usableIn(db, conn, input.projectId, userId);
   }
 }
 
@@ -287,9 +274,9 @@ export function createMCPLibrary(database: MCPDatabase) {
     connectionIn,
     revisionIn,
     usableIn,
-    viewIn: viewMCPLibraryIn,
+    viewIn,
     view: (userId: string, projectId?: string) =>
-      database.db.transaction((tx) => viewMCPLibraryIn(tx, userId, projectId)),
+      database.db.transaction((tx) => viewIn(tx, userId, projectId)),
     save: async (value: unknown, userId: string) => {
       const input = mcpSaveInput.parse(value);
       return database.db.transaction(async (db) => {
@@ -300,7 +287,7 @@ export function createMCPLibrary(database: MCPDatabase) {
           ...input,
           userId,
           storedContent: input.content,
-          digest: revisionDigest(input.content),
+          digest: createHash("sha256").update(canonicalJSON(input.content)).digest("hex"),
           fail: libraryFail,
           async verifyExisting(existing) {
             await authorizeIn(db, existing.id, userId);
@@ -313,8 +300,8 @@ export function createMCPLibrary(database: MCPDatabase) {
                 "MCP ownership cannot change; create a separate shared definition",
               );
           },
-          onInserted: (inserted) => notifyMCPItemInvalidationIn(db, inserted),
-          onUpdated: (updated) => notifyMCPItemInvalidationIn(db, updated),
+          onInserted: (r) => notifyMCPItemInvalidationIn(db, r),
+          onUpdated: (r) => notifyMCPItemInvalidationIn(db, r),
         });
         return { saved: true };
       });
@@ -328,7 +315,7 @@ export function createMCPLibrary(database: MCPDatabase) {
           userId,
           notFoundMessage: "MCP revision not found",
           fail: libraryFail,
-          beforeWrite: () => validateMCPChoiceIn(db, userId, input),
+          beforeWrite: () => validateChoiceIn(db, userId, input),
         });
         await notifyMCPItemInvalidationIn(db, result.updated);
         return { saved: true };
@@ -339,11 +326,11 @@ export function createMCPLibrary(database: MCPDatabase) {
     async review(id: string, userId: string, selected: string[]) {
       await database.db.transaction(async (db) => {
         await authorizeIn(db, id, userId);
-        const connection = await connectionIn(db, id);
-        if (connection.state !== "ready")
+        const conn = await connectionIn(db, id);
+        if (conn.state !== "ready")
           throw new CommandError("conflict", "Reconnect before updating enabled MCP tools");
-        const available = new Set(connection.tools.map((t) => t.name));
-        const allowedTools = [...new Set(selected.filter((name) => available.has(name)))];
+        const available = new Set(conn.tools.map((t) => t.name));
+        const allowedTools = [...new Set(selected.filter((n) => available.has(n)))];
         if (!allowedTools.length)
           throw new CommandError("conflict", "Select at least one available MCP tool");
         const updated = await updateMCPItemIn(
@@ -352,7 +339,7 @@ export function createMCPLibrary(database: MCPDatabase) {
           { connectionState: "ready", allowedTools, ...bumpVersion() },
           and(
             eq(libraryItem.connectionState, "ready"),
-            eq(libraryItem.connectionVersion, connection.version),
+            eq(libraryItem.connectionVersion, conn.version),
           ),
         );
         if (!updated)
@@ -421,12 +408,11 @@ export function createMCPLibrary(database: MCPDatabase) {
       role: MCPRole,
       personal = true,
     ) {
-      const view = await viewMCPLibraryIn(db, userId, projectId);
+      const view = await viewIn(db, userId, projectId);
       for (const entry of view.entries) {
         const choice = resolveScopedChoice(view.choices, entry.id, role, personal);
         if (!choice || choice.state === "disable") continue;
-        const conn = entry.connection;
-        if (conn?.state !== "ready") {
+        if (entry.connection?.state !== "ready") {
           if (choice.state === "required")
             throw new CommandError(
               "conflict",
@@ -434,7 +420,7 @@ export function createMCPLibrary(database: MCPDatabase) {
             );
           continue;
         }
-        const full = await connectionIn(db, conn.id);
+        const full = await connectionIn(db, entry.connection.id);
         await usableIn(db, full, projectId, userId);
         const payload = {
           turnId,
@@ -462,16 +448,15 @@ export function createMCPLibrary(database: MCPDatabase) {
         .where(eq(agentTurn.id, turnId));
       return Object.entries(row?.admittedMcp ?? {})
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([connectionId, payload]) => {
-          const decodedTools = normalizeMCPTools(payload["tools"]);
-          const rawAllowed = payload["allowedTools"];
+        .map(([connectionId, p]) => {
+          const decoded = normalizeMCPTools(p["tools"]);
           return {
             connectionId,
-            revisionId: String(payload["revisionId"] ?? ""),
-            tools: Array.isArray(rawAllowed)
-              ? filterAllowedTools(decodedTools, normalizeAllowedTools(rawAllowed))
-              : decodedTools,
-            required: Boolean(payload["required"]),
+            revisionId: String(p["revisionId"] ?? ""),
+            tools: Array.isArray(p["allowedTools"])
+              ? filterAllowedTools(decoded, normalizeAllowed(p["allowedTools"]))
+              : decoded,
+            required: Boolean(p["required"]),
           };
         });
     },

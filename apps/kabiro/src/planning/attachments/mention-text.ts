@@ -2,7 +2,6 @@ import { createSignal } from "solid-js";
 import type { AttachmentInput, AttachmentSummary } from "#domain/conversation";
 import { mentionText } from "#domain/ticket";
 
-// Composers show "@Name" while the stored Markdown keeps the exact person link.
 const CODE_SPAN_OR_FENCE =
   /(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|(?:^|\n)[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\k<fence>[ \t]*(?=\n|$)|$)/g;
 const PERSON_LINK_RE =
@@ -12,7 +11,6 @@ const chosen = new WeakMap<object, Array<{ label: string; id: string }>>();
 const WORD_CLASS = "\\p{L}\\p{N}_";
 const WORD_OR_AT = new RegExp(`[${WORD_CLASS}@]`, "u");
 
-/** Transforms text segments outside inline code spans and fenced code blocks. */
 export function replaceOutsideCode(text: string, transform: (segment: string) => string): string {
   let [result, index] = ["", 0];
   for (const code of text.matchAll(CODE_SPAN_OR_FENCE)) {
@@ -88,60 +86,32 @@ export const ACCEPTED_ATTACHMENTS = ".png,.jpg,.jpeg,.webp,.pdf,.docx,.txt,.md,.
 export const ACCEPTED_IMAGES = ".png,.jpg,.jpeg,.webp";
 
 export type AttachmentPrivacy = "save" | "autosave" | "send" | "personal" | "create" | "feedback";
-export type AttachmentLimits = { fileBytes: number; messageBytes: number };
-export type FileTransferState =
-  | { kind: "queued" | "preparing" | "processing" | "ready" | "failed" | "waiting" }
-  | { kind: "uploading"; loaded?: number | undefined; total?: number | undefined };
-export type FileTransfer = { key: string; name: string; state: FileTransferState };
-export type UploadPhase =
-  | { kind: "idle"; status?: string | undefined; error?: string | undefined }
-  | { kind: "uploading"; status: string; error?: string | undefined }
-  | { kind: "retryable"; error: string; retryFiles: File[] };
 export type UploadDraft = {
-  phase: UploadPhase;
+  busy: boolean;
+  status: string;
+  error: string;
+  retryFiles: File[];
   files: AttachmentSummary[];
-  queued: AttachmentSummary[];
   attempts: Map<string, string>;
-  transfers: FileTransfer[];
 };
 
-const emptyUploadDraft = (): UploadDraft => ({
-  phase: { kind: "idle" },
+const emptyDraft = (): UploadDraft => ({
+  busy: false,
+  status: "",
+  error: "",
+  retryFiles: [],
   files: [],
-  queued: [],
   attempts: new Map(),
-  transfers: [],
 });
-
-export const isDraftBusy = (draft: UploadDraft): boolean => draft.phase.kind === "uploading";
-export const draftStatus = (draft: UploadDraft, hasPreparedFiles: boolean): string =>
-  !isDraftBusy(draft) && !hasPreparedFiles
-    ? ""
-    : draft.phase.kind === "uploading"
-      ? draft.phase.status
-      : draft.phase.kind === "idle"
-        ? (draft.phase.status ?? "")
-        : "";
-export const draftError = (draft: UploadDraft): string => draft.phase.error ?? "";
-export const draftRetryFiles = (draft: UploadDraft): File[] =>
-  draft.phase.kind === "retryable" ? draft.phase.retryFiles : [];
 
 export type UploadDraftRegistry = ReturnType<typeof createUploadDraftRegistry>;
 
 export function createUploadDraftRegistry() {
   const [drafts, setDrafts] = createSignal<Record<string, UploadDraft>>({});
   return {
-    get: (key: string) => drafts()[key] ?? emptyUploadDraft(),
+    get: (key: string) => drafts()[key] ?? emptyDraft(),
     update: (key: string, patch: Partial<UploadDraft>) =>
-      setDrafts((cur) => ({ ...cur, [key]: { ...(cur[key] ?? emptyUploadDraft()), ...patch } })),
-    patchPhase: (key: string, updater: (phase: UploadPhase) => UploadPhase) =>
-      setDrafts((cur) => {
-        const draft = cur[key] ?? emptyUploadDraft();
-        return { ...cur, [key]: { ...draft, phase: updater(draft.phase) } };
-      }),
-    setError(key: string, error: string) {
-      this.patchPhase(key, (phase) => ({ ...phase, error }));
-    },
+      setDrafts((cur) => ({ ...cur, [key]: { ...(cur[key] ?? emptyDraft()), ...patch } })),
     clear: (key: string) =>
       setDrafts((cur) => {
         const { [key]: _, ...rest } = cur;
@@ -156,13 +126,6 @@ export const formatFileSize = (bytes: number): string =>
     : bytes >= 1024 * 1024
       ? `${+(bytes / 1024 / 1024).toFixed(1)} MiB`
       : `${Math.max(1, Math.ceil(bytes / 1024))} KiB`;
-
-export function formatFileUsage(bytes: number, maximum: number): string {
-  const mib = 1024 * 1024;
-  if (maximum < mib) return `${formatFileSize(bytes)} / ${formatFileSize(maximum)}`;
-  const used = bytes > 0 && bytes < mib / 10 ? "<0.1" : `${+(bytes / mib).toFixed(1)}`;
-  return `${used} / ${formatFileSize(maximum)}`;
-}
 
 const FILE_TYPES: Record<string, AttachmentInput["mediaType"]> = {
   png: "image/png",

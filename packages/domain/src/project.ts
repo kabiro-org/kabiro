@@ -12,7 +12,6 @@ import {
 } from "./schema-primitives";
 
 export type ProjectRole = "product-contributor" | "developer";
-
 export function projectCapabilities(
   role: ProjectRole | "system-manager" | undefined,
   manageProject = false,
@@ -76,9 +75,8 @@ export const environmentBundle = z.strictObject({
   variables: z.array(variableMetadata.extend({ value: secretValue }).strict()).max(256),
 });
 export type EnvironmentBundle = z.output<typeof environmentBundle>;
-
 export const environmentMetadata = (bundle: EnvironmentBundle): EnvironmentManifest => ({
-  variables: bundle.variables.map(({ value: _v, ...metadata }) => metadata),
+  variables: bundle.variables.map(({ value: _v, ...m }) => m),
 });
 
 export function replaceEnvironment(
@@ -86,11 +84,10 @@ export function replaceEnvironment(
   previous: EnvironmentBundle,
 ): EnvironmentBundle {
   return environmentBundle.parse({
-    variables: input.variables.map((variable) => {
-      const value =
-        variable.value ?? previous.variables.find((i) => i.name === variable.name)?.value;
+    variables: input.variables.map((v) => {
+      const value = v.value ?? previous.variables.find((i) => i.name === v.name)?.value;
       if (value === undefined) throw new Error("A new variable needs a value");
-      return { ...variable, value };
+      return { ...v, value };
     }),
   });
 }
@@ -168,7 +165,6 @@ export const publishRelease = z.strictObject({
   version: releaseVersion,
   notes: trimmedOpt(10_000),
 });
-
 export const releaseArtifact = z.strictObject({
   kind: z.enum(["image", "chart", "file"]),
   name: packageName,
@@ -176,7 +172,6 @@ export const releaseArtifact = z.strictObject({
   filename: fileName.optional(),
 });
 export type ReleaseArtifact = z.output<typeof releaseArtifact>;
-
 export const externalAccessInput = z.strictObject({
   commandID: z.uuid(),
   name: trimmed(100),
@@ -235,7 +230,6 @@ export function versionSuggestions(previous: string | null) {
     major: `${major + 1}.0.0`,
   };
 }
-
 export const releasePackageOwner = (projectID: string) =>
   `frp-${z.uuid().parse(projectID).replaceAll("-", "")}`;
 
@@ -251,7 +245,6 @@ export const repositoryMirrorRemove = z.strictObject({
   remoteName: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
   targetURL: nonEmpty(2048),
 });
-
 export type RepositoryMirror = {
   remoteName: string;
   targetURL: string;
@@ -267,7 +260,6 @@ export type RepositoryMirrorView = { projectID: string; mirrors: RepositoryMirro
 const unsafeChars = (v: string) =>
   [...v].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || ch === "\\");
 const isCleanHttpsUrl = (url: URL, raw: string) => isPlainUrl(url, "https:") && !unsafeChars(raw);
-
 export const isStarterProjectKind = (kind: string | null | undefined): kind is "starter" =>
   kind === "starter";
 
@@ -286,7 +278,6 @@ const projectSetupFields = z.strictObject({
   kind: z.enum(["starter", "import"]),
   sourceURL: sourceURLSchema,
 });
-
 export const projectSetupCreate = z.strictObject({
   name: trimmed(200),
   slug: z
@@ -300,7 +291,6 @@ export const projectSetupCreate = z.strictObject({
     .refine((v) => !unsafeChars(v))
     .optional(),
 });
-
 export type ProjectSetupFields = z.output<typeof projectSetupFields>;
 export type ProjectSetupView = {
   projectID: string;
@@ -337,7 +327,6 @@ export const setupFile = z.strictObject({
     message: "Setup file exceeds its 64000-byte size bound",
   }),
 });
-
 export type SetupInspectionView = {
   id: string;
   projectID: string;

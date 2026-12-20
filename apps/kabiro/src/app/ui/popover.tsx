@@ -13,7 +13,7 @@ export const Popover = PrimitivePopover;
 export const PopoverTrigger = PrimitivePopoverTrigger;
 export const PopoverClose = PrimitivePopoverClose;
 
-const SURFACE_FOCUSABLE_SELECTOR = "button:not(:disabled), a[href]";
+const FOCUSABLE = "button:not(:disabled), a[href]";
 const focusNoScroll = (el: HTMLElement | null | undefined) => el?.focus({ preventScroll: true });
 
 export const PopoverContent = (props: ComponentProps<typeof PrimitivePopoverContent>) => (
@@ -28,7 +28,7 @@ export const PopoverContent = (props: ComponentProps<typeof PrimitivePopoverCont
   />
 );
 
-const focusableMenuElements = (container: HTMLElement, selector: string): HTMLElement[] =>
+const visibleItems = (container: HTMLElement, selector: string) =>
   Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
     (el) =>
       !el.hasAttribute("disabled") &&
@@ -36,12 +36,11 @@ const focusableMenuElements = (container: HTMLElement, selector: string): HTMLEl
       el.getClientRects().length > 0,
   );
 
-function nextListIndex(index: number, length: number, key: string): number | undefined {
-  if (length <= 0) return undefined;
+function nextItemIndex(idx: number, len: number, key: string): number | undefined {
   if (key === "Home") return 0;
-  if (key === "End") return length - 1;
-  if (key === "ArrowDown") return index < 0 ? 0 : (index + 1) % length;
-  if (key === "ArrowUp") return index < 0 ? length - 1 : (index - 1 + length) % length;
+  if (key === "End") return len - 1;
+  if (key === "ArrowDown") return idx < 0 ? 0 : (idx + 1) % len;
+  if (key === "ArrowUp") return idx < 0 ? len - 1 : (idx - 1 + len) % len;
   return undefined;
 }
 
@@ -56,9 +55,9 @@ export function navigatePopoverList(
   },
 ): boolean {
   if (!container) return false;
-  const fromInput = event.target instanceof HTMLInputElement;
-  const items = focusableMenuElements(container, selector);
+  const items = visibleItems(container, selector);
   if (!items.length) return false;
+  const fromInput = event.target instanceof HTMLInputElement;
   if (fromInput && options?.selectFirstOnEnter && event.key === "Enter") {
     event.preventDefault();
     items[0]?.click();
@@ -80,10 +79,9 @@ export function navigatePopoverList(
     (!options?.allowFromInput || (event.key !== "ArrowDown" && event.key !== "ArrowUp"))
   )
     return false;
-  const index =
-    !fromInput && event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
-  if (!fromInput && options?.allowFromInput && index < 0) return false;
-  const next = nextListIndex(index, items.length, event.key);
+  const idx = !fromInput && event.target instanceof HTMLElement ? items.indexOf(event.target) : -1;
+  if (!fromInput && options?.allowFromInput && idx < 0) return false;
+  const next = nextItemIndex(idx, items.length, event.key);
   if (next === undefined) return false;
   event.preventDefault();
   focusNoScroll(items[next]);
@@ -110,42 +108,32 @@ export function bindSurfaceLayer(
   const ac = new AbortController();
   element.addEventListener(
     "keydown",
-    (event) => {
-      if (event.target instanceof HTMLInputElement) {
-        if (event.key !== "ArrowDown") return;
-        event.preventDefault();
-        focusNoScroll(
-          element.querySelector<HTMLElement>('[aria-current="true"], [aria-current="page"]') ??
-            focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0],
-        );
-        return;
-      }
-      navigatePopoverList(element, SURFACE_FOCUSABLE_SELECTOR, event, { allowFromInput: true });
-    },
+    (e) => navigatePopoverList(element, FOCUSABLE, e, { allowFromInput: true }),
     { signal: ac.signal },
   );
-  element.addEventListener(
-    "focusout",
-    () => {
-      if (options.closeOnFocusOut === false) return;
-      requestAnimationFrame(() => {
-        const active = document.activeElement;
-        if (!disposed && !element.contains(active) && active !== options.opener)
-          options.onDismiss();
-      });
-    },
-    { signal: ac.signal },
-  );
-  if (options.autoFocus !== false) {
+  if (options.closeOnFocusOut !== false)
+    element.addEventListener(
+      "focusout",
+      () =>
+        requestAnimationFrame(() => {
+          if (
+            !disposed &&
+            !element.contains(document.activeElement) &&
+            document.activeElement !== options.opener
+          )
+            options.onDismiss();
+        }),
+      { signal: ac.signal },
+    );
+  if (options.autoFocus !== false)
     queueMicrotask(() => {
-      if (disposed || !element.isConnected || element.contains(document.activeElement)) return;
-      focusNoScroll(
-        element.querySelector<HTMLElement>(
-          'input:not(:disabled), [aria-current="true"], [aria-current="page"], [aria-pressed="true"]',
-        ) ?? focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0],
-      );
+      if (!disposed && element.isConnected && !element.contains(document.activeElement))
+        focusNoScroll(
+          element.querySelector<HTMLElement>(
+            'input:not(:disabled), [aria-current="true"], [aria-current="page"], [aria-pressed="true"]',
+          ) ?? visibleItems(element, FOCUSABLE)[0],
+        );
     });
-  }
   return () => {
     disposed = true;
     ac.abort();

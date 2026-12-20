@@ -114,20 +114,17 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 		},
 		streams: map[string]streamSink{}, managers: childManagers{processes: procs},
 	}
-	var watchDone chan struct{}
+	watchDone := make(chan struct{})
 	defer func() {
 		cancelChild()
 		rt.setControl(nil)
 		if ctrl != nil {
 			_ = ctrl.Close()
 		}
-		if watchDone != nil {
-			<-watchDone
-		}
+		<-watchDone
 		rt.stopManagers(false)
 	}()
 	rt.applyAssignmentManagers(ctx, assignment)
-	watchDone = make(chan struct{})
 	go func() {
 		defer close(watchDone)
 		ticker := time.NewTicker(5 * time.Second)
@@ -148,8 +145,7 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 		rt.stopManagers(true)
 		var forkBackoff control.Backoff
 		for {
-			nextA, nextTok, forkErr := opts.onFork(ctx, newUID)
-			if forkErr == nil {
+			if nextA, nextTok, forkErr := opts.onFork(ctx, newUID); forkErr == nil {
 				assignment, token, activeUID = nextA, nextTok, newUID
 				procs.Reconfigure(assignment)
 				rt.applyAssignmentManagers(ctx, assignment)
@@ -215,21 +211,25 @@ func runChild(ctx context.Context, assignment protocol.Assignment, token string,
 		} else {
 			quickDisconnects = 0
 		}
+		var pause <-chan time.Time
 		if quickDisconnects > 1 {
-			select {
-			case <-ctx.Done():
-				return nil
-			case err := <-procs.Fatal():
-				return err
-			case <-time.After(50 * time.Millisecond):
-			}
-		} else {
-			select {
-			case <-ctx.Done():
-				return nil
-			case err := <-procs.Fatal():
-				return err
-			default:
+			pause = time.After(50 * time.Millisecond)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-procs.Fatal():
+			return err
+		case <-pause:
+		default:
+			if pause != nil {
+				select {
+				case <-ctx.Done():
+					return nil
+				case err := <-procs.Fatal():
+					return err
+				case <-pause:
+				}
 			}
 		}
 		for {

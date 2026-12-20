@@ -22,12 +22,11 @@ export type SetupProposal = {
 const PINS = imagePins as Record<string, string>;
 const SECRET_ENV = /(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|AUTH|CREDENTIAL|PRIVATE)(?:_|$)/i;
 const jsonFile = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
-
-function pin(name: string): string {
+const pin = (name: string) => {
   const value = PINS[name];
   if (!value) throw new Error(`Missing pinned image "${name}" in image-pins.json`);
   return value;
-}
+};
 
 function detectNode(
   pkg: PackageManifest | null,
@@ -48,36 +47,33 @@ function detectNode(
   return { image: pin("nodeWork"), major: 26 };
 }
 
-type StackSpec = {
-  stack: DetectedStack;
-  label: string;
-  image: string;
-  app: SystemContract["apps"][number];
-  verifyRun: string;
-};
-
-const stackSpec = (
-  stack: DetectedStack,
-  label: string,
-  image: string,
-  app: [id: string, label: string, command: string[], port: number],
-  verifyRun: string,
-): StackSpec => ({
-  stack,
-  label,
-  image,
-  app: { id: app[0], label: app[1], command: app[2], port: app[3], healthPath: "/" },
-  verifyRun,
-});
-
 function detectStack(
   paths: ReadonlySet<string>,
   pkg: PackageManifest | null,
   files: Readonly<Record<string, string | undefined>>,
-): StackSpec {
+) {
   const script = pkg?.scripts && !pkg.scripts["dev"] && pkg.scripts["start"] ? "start" : "dev";
+  const spec = (
+    stack: DetectedStack,
+    label: string,
+    image: string,
+    app: [string, string, string[], number],
+    verifyRun: string,
+  ) => ({
+    stack,
+    label,
+    image,
+    app: {
+      id: app[0],
+      label: app[1],
+      command: app[2],
+      port: app[3],
+      healthPath: "/",
+    } satisfies SystemContract["apps"][number],
+    verifyRun,
+  });
   const node = (stack: DetectedStack, pm: string, n = detectNode(pkg, files)) =>
-    stackSpec(
+    spec(
       stack,
       `Node ${n.major} (${pm})`,
       n.image,
@@ -87,7 +83,7 @@ function detectStack(
   if (paths.has("pnpm-lock.yaml") || paths.has("pnpm-workspace.yaml"))
     return node("node-pnpm", "pnpm");
   if (paths.has("bun.lock") || paths.has("bun.lockb"))
-    return stackSpec(
+    return spec(
       "node-bun",
       "Bun",
       pin("bunWork"),
@@ -96,7 +92,7 @@ function detectStack(
     );
   if (paths.has("package.json")) return node("node-npm", "npm");
   if (paths.has("go.mod"))
-    return stackSpec(
+    return spec(
       "go",
       "Go",
       pin("goWork"),
@@ -104,7 +100,7 @@ function detectStack(
       "go test ./...",
     );
   if ([...paths].some((p) => p.endsWith(".csproj") || p.endsWith(".sln")))
-    return stackSpec(
+    return spec(
       "dotnet",
       ".NET / C#",
       pin("dotnetWork"),
@@ -112,14 +108,14 @@ function detectStack(
       "dotnet test",
     );
   if (paths.has("pyproject.toml") || paths.has("requirements.txt"))
-    return stackSpec(
+    return spec(
       "python",
       "Python",
       pin("pythonWork"),
       ["app", "Python app", ["python3", "-m", "http.server", "8000"], 8000],
       "pytest",
     );
-  return stackSpec(
+  return spec(
     "node-npm",
     "Node.js",
     pin("nodeWork"),
@@ -153,10 +149,8 @@ export function proposeRepositorySetup(input: {
       ? (JSON.parse(input.existingFiles["package.json"]) as unknown)
       : null;
     rootPkg = parsed && typeof parsed === "object" ? (parsed as PackageManifest) : null;
-  } catch {
-    rootPkg = null;
-  }
-  const detected = detectStack(new Set(input.filePaths), rootPkg, input.existingFiles);
+  } catch {}
+  const d = detectStack(new Set(input.filePaths), rootPkg, input.existingFiles);
   const generated: Array<readonly [string, string]> = [
     [
       ".kabiro/actor-template.json",
@@ -164,7 +158,7 @@ export function proposeRepositorySetup(input: {
         containers: [
           {
             name: "work",
-            image: detected.image,
+            image: d.image,
             volumeMounts: [{ name: "source", mountPath: "/workspace" }],
           },
         ],
@@ -173,15 +167,11 @@ export function proposeRepositorySetup(input: {
     ],
     [
       ".kabiro/system.json",
-      jsonFile({
-        version: 1,
-        primaryApp: detected.app.id,
-        apps: [detected.app],
-      } satisfies SystemContract),
+      jsonFile({ version: 1, primaryApp: d.app.id, apps: [d.app] } satisfies SystemContract),
     ],
     [
       ".forgejo/workflows/kabiro-verification.yml",
-      `name: Kabiro Verification\non:\n  pull_request:\n\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - name: Run project checks\n        working-directory: \${{ env.KABIRO_CHECKOUT_ROOT }}\n        run: ${JSON.stringify(detected.verifyRun)}\n`,
+      `name: Kabiro Verification\non:\n  pull_request:\n\njobs:\n  verify:\n    runs-on: kabiro-verification\n    steps:\n      - name: Run project checks\n        working-directory: \${{ env.KABIRO_CHECKOUT_ROOT }}\n        run: ${JSON.stringify(d.verifyRun)}\n`,
     ],
   ];
   const files: SetupProposalFile[] = generated.map(([path, fallback]) => {
@@ -200,9 +190,9 @@ export function proposeRepositorySetup(input: {
     );
   const envVars = parseEnvVars(input.existingFiles[".env.example"]);
   return {
-    stack: detected.stack,
-    stackLabel: detected.label,
-    workImage: detected.image,
+    stack: d.stack,
+    stackLabel: d.label,
+    workImage: d.image,
     envHints: envVars.map((v) => v.name),
     envVars,
     apps: parseSystemContract(files[1]?.content ?? "").apps.map(({ id, label, port }) => ({

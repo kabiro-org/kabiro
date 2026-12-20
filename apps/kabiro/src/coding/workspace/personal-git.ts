@@ -95,31 +95,6 @@ export async function personalGitRepository(
   return { repository: active.repository, allowPush: active.allowPush };
 }
 
-const buildGitPayload = (
-  action: string,
-  input: z.infer<typeof mutationSchema>,
-  saved: Source,
-  isRemote: boolean,
-) => {
-  const { commandID, paths, message, ...rest } = input;
-  return {
-    action,
-    authorName: saved.authorName,
-    authorEmail: saved.authorEmail,
-    ...rest,
-    ...(message ? { message } : {}),
-    ...(paths?.length ? { paths } : {}),
-    ...(isRemote
-      ? {
-          repository: substrateKabiroURL(
-            `/internal/personal-git/${commandID}/${runtimeSourceCapability(`personal-git:${commandID}`)}`,
-            saved.binding,
-          ),
-        }
-      : {}),
-  };
-};
-
 export function createPersonalGit(
   database: Database,
   hub: Pick<RuntimeHub, "connected" | "parentOperation">,
@@ -163,7 +138,6 @@ export function createPersonalGit(
         ...(saved.baseSha ? { baseSha: saved.baseSha } : {}),
       }),
     });
-
   const enrich = (raw: unknown, saved: Source) =>
     workspaceGitStatus.parse({
       ...personalGitStatus.parse(raw),
@@ -181,8 +155,12 @@ export function createPersonalGit(
   ) {
     const current = saved ?? (await source(workspaceID, userID, false));
     try {
-      const res = await invoke(current, crypto.randomUUID(), payload);
-      return { saved: current, data: JSON.parse(res.data ?? "null") as unknown };
+      return {
+        saved: current,
+        data: JSON.parse(
+          (await invoke(current, crypto.randomUUID(), payload)).data ?? "null",
+        ) as unknown,
+      };
     } catch (cause) {
       if (cause instanceof CommandError) throw cause;
       throw new CommandError(
@@ -245,6 +223,32 @@ export function createPersonalGit(
       const input = mutationSchema.parse(raw);
       if (action === "commit" && !input.message.trim())
         throw new CommandError("invalid", "Enter a commit message");
+      const runMutation = async (saved: Awaited<ReturnType<typeof source>>, isRemote: boolean) => {
+        const { commandID, paths, message, ...rest } = input;
+        const payload = {
+          action,
+          authorName: saved.authorName,
+          authorEmail: saved.authorEmail,
+          ...rest,
+          ...(message ? { message } : {}),
+          ...(paths?.length ? { paths } : {}),
+          ...(isRemote
+            ? {
+                repository: substrateKabiroURL(
+                  `/internal/personal-git/${commandID}/${runtimeSourceCapability(`personal-git:${commandID}`)}`,
+                  saved.binding,
+                ),
+              }
+            : {}),
+        };
+        return enrich(JSON.parse((await invoke(saved, commandID, payload)).data ?? "null"), saved);
+      };
+      const mapMutationError = (cause: unknown): never => {
+        if (cause instanceof CommandError) throw cause;
+        if (cause instanceof RuntimeParentOperationError)
+          throw new CommandError("conflict", cause.message);
+        throw new CommandError("unavailable", "Git operation failed");
+      };
       return queue.run(workspaceID, async () => {
         const saved = await source(workspaceID, userID, true);
         if (PERSONAL_ONLY.has(action) && saved.kind !== "personal")
@@ -253,33 +257,23 @@ export function createPersonalGit(
             "Branch switching and remote sync are for personal Workspaces. Use Submit & Verify for tickets.",
           );
         const isRemote = REMOTE_ACTIONS.has(action);
-        const release = isRemote
-          ? (() => {
-              if (activeRemoteCommands.has(input.commandID))
-                throw new CommandError("conflict", "Git command ID is already in use");
-              activeRemoteCommands.set(input.commandID, {
-                workspaceID,
-                attemptID: saved.attemptID,
-                userID,
-                repository: saved.repositoryURL,
-                allowPush: action === "push",
-              });
-              return () => void activeRemoteCommands.delete(input.commandID);
-            })()
-          : undefined;
+        if (isRemote) {
+          if (activeRemoteCommands.has(input.commandID))
+            throw new CommandError("conflict", "Git command ID is already in use");
+          activeRemoteCommands.set(input.commandID, {
+            workspaceID,
+            attemptID: saved.attemptID,
+            userID,
+            repository: saved.repositoryURL,
+            allowPush: action === "push",
+          });
+        }
         try {
-          const payload = buildGitPayload(action, input, saved, isRemote);
-          return enrich(
-            JSON.parse((await invoke(saved, input.commandID, payload)).data ?? "null"),
-            saved,
-          );
+          return await runMutation(saved, isRemote);
         } catch (cause) {
-          if (cause instanceof CommandError) throw cause;
-          if (cause instanceof RuntimeParentOperationError)
-            throw new CommandError("conflict", cause.message);
-          throw new CommandError("unavailable", "Git operation failed");
+          return mapMutationError(cause);
         } finally {
-          release?.();
+          if (isRemote) activeRemoteCommands.delete(input.commandID);
         }
       });
     },
@@ -335,12 +329,7 @@ export async function readPersonalWorkspaceOverlay(
           }),
           readPath,
         );
-        if (res.ok) {
-          files.push({
-            path: relPath,
-            content: await res.text(),
-          });
-        }
+        if (res.ok) files.push({ path: relPath, content: await res.text() });
       } catch {}
     });
     return {

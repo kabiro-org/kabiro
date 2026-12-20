@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { changeIdentity, implementationInput } from "./change";
 import { parseSystemContract, SystemContractError } from "./system-contract";
 
-test("changeIdentity is deterministic and implementationInput enforces coding reasoning bounds", () => {
+test("changeIdentity, implementationInput, and System Contract validation", () => {
   const [t, a] = [crypto.randomUUID(), crypto.randomUUID()];
   expect(changeIdentity(t, a)).toEqual(changeIdentity(t, a));
   expect(changeIdentity(t, a).branchName).toMatch(/^kabiro\/change-[0-9a-f]{12}$/);
@@ -17,9 +17,7 @@ test("changeIdentity is deterministic and implementationInput enforces coding re
   for (const codingReasoning of ["none", "low", "", null])
     expect(implementationInput.safeParse({ ...base, codingReasoning }).success).toBe(false);
   expect(implementationInput.safeParse({ ...base, modelId: "unapproved" }).success).toBe(false);
-});
 
-test("System Contract parses valid declarations and rejects empty commands, unknown, duplicate, or missing apps", () => {
   const app = {
     id: "web",
     label: "Web",
@@ -30,7 +28,6 @@ test("System Contract parses valid declarations and rejects empty commands, unkn
   const valid = { version: 1, primaryApp: "web", apps: [app] };
   const parsed = parseSystemContract(JSON.stringify(valid));
   expect([parsed.primaryApp, parsed.apps]).toEqual(["web", [app]]);
-
   for (const bad of [
     { ...valid, apps: [{ ...app, command: "node src/server.mjs" }] },
     { ...valid, apps: [{ ...app, command: [] }] },

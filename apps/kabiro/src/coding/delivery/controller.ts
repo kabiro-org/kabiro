@@ -62,29 +62,15 @@ export function createDeliveryController(
     { baseRetryMs: 10_000 },
   );
 
-  function hasRetainedVerificationCompute(state: DeliveryState): boolean {
-    const v = state.verification;
-    if (!v) return false;
-    return Boolean(
-      v.runnerID || (v.runtimeState && !["stopped", "failed"].includes(v.runtimeState)),
-    );
-  }
-
-  function needsActiveCheckFollowUp(state: DeliveryState): boolean {
-    if (!state.commitSHA) return false;
-    if (state.hasActiveTurn) return true;
-    const v = state.verification;
-    if (!v || v.commitSHA !== state.commitSHA) return true;
-    if (v.runnerID || ["pending", "runner-starting", "running"].includes(v.state)) return true;
-    return (
-      v.state === "succeeded" &&
-      (!state.latestReview || ["pending", "running"].includes(state.latestReview.state))
-    );
-  }
-
   function needsDeliveryFollowUp(state: DeliveryState | null): boolean {
     if (!state) return false;
-    if (hasRetainedVerificationCompute(state) || state.state === "delivering") return true;
+    const v = state.verification;
+    if (
+      v?.runnerID ||
+      (v?.runtimeState && !["stopped", "failed"].includes(v.runtimeState)) ||
+      state.state === "delivering"
+    )
+      return true;
     if (state.state === "delivered") {
       const p = state.promotion;
       return Boolean(p && p.state !== "failed" && (!p.completedAt || p.lastError !== null));
@@ -96,7 +82,19 @@ export function createDeliveryController(
       nextDeliveryAction(state).kind === "noop"
     )
       return false;
-    return needsActiveCheckFollowUp(state);
+    if (!state.commitSHA) return false;
+    if (
+      state.hasActiveTurn ||
+      !v ||
+      v.commitSHA !== state.commitSHA ||
+      v.runnerID ||
+      ["pending", "runner-starting", "running"].includes(v.state)
+    )
+      return true;
+    return (
+      v.state === "succeeded" &&
+      (!state.latestReview || ["pending", "running"].includes(state.latestReview.state))
+    );
   }
 
   function reconcileTracked(changeID: string): Promise<boolean> {
@@ -124,11 +122,8 @@ export function createDeliveryController(
           if (followUp === "watch") {
             watch.reset(changeID);
             watch.schedule(changeID, 5_000);
-          } else if (followUp === "retry") {
-            watch.retry(changeID);
-          } else {
-            watch.reset(changeID);
-          }
+          } else if (followUp === "retry") watch.retry(changeID);
+          else watch.reset(changeID);
         }
       }
     })();
@@ -148,20 +143,17 @@ export function createDeliveryController(
     await notifyIf(
       db,
       await db.execute<{ id: string }>(query`
-        UPDATE kabiro.verification
-        SET review_id=${crypto.randomUUID()}::uuid,
-            review_state='pending',
-            review_base_sha=${change.baseSHA},
-            review_created_by=${change.userID}::uuid,
-            review_repair_command_id=${crypto.randomUUID()}::uuid,
-            review_focus_id=(
-              SELECT r.id FROM kabiro.verification r JOIN kabiro.agent_turn t ON t.id=r.review_turn_id
-              WHERE r.change_id=${change.id} AND r.commit_sha<>${change.commitSHA}
-                AND r.review_state IN ('passed','changes-requested')
-                AND t.state='completed' AND (r.review_state='passed' OR r.review_repair_prompted_at IS NOT NULL)
-              ORDER BY r.created_at DESC LIMIT 1
-            )
-        WHERE id=${ver.id}::uuid AND review_id IS NULL RETURNING id`),
+      UPDATE kabiro.verification
+      SET review_id=${crypto.randomUUID()}::uuid, review_state='pending', review_base_sha=${change.baseSHA},
+          review_created_by=${change.userID}::uuid, review_repair_command_id=${crypto.randomUUID()}::uuid,
+          review_focus_id=(
+            SELECT r.id FROM kabiro.verification r JOIN kabiro.agent_turn t ON t.id=r.review_turn_id
+            WHERE r.change_id=${change.id} AND r.commit_sha<>${change.commitSHA}
+              AND r.review_state IN ('passed','changes-requested') AND t.state='completed'
+              AND (r.review_state='passed' OR r.review_repair_prompted_at IS NOT NULL)
+            ORDER BY r.created_at DESC LIMIT 1
+          )
+      WHERE id=${ver.id}::uuid AND review_id IS NULL RETURNING id`),
       change.id,
     );
     const [review] = await db.execute<{
@@ -174,11 +166,9 @@ export function createDeliveryController(
       userID: string;
       sessionState: string | null;
     }>(query`
-      SELECT v.review_id AS id, v.review_turn_id AS "turnID", v.review_state AS state,
-        v.review_result AS result, v.review_repair_command_id AS "repairCommandID",
-        v.review_repair_prompted_at IS NOT NULL AS repaired,
-        COALESCE(v.review_created_by, v.created_by) AS "userID",
-        c.session_state AS "sessionState"
+      SELECT v.review_id AS id, v.review_turn_id AS "turnID", v.review_state AS state, v.review_result AS result,
+        v.review_repair_command_id AS "repairCommandID", v.review_repair_prompted_at IS NOT NULL AS repaired,
+        COALESCE(v.review_created_by, v.created_by) AS "userID", c.session_state AS "sessionState"
       FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id
       WHERE v.id=${ver.id} AND v.commit_sha=${change.commitSHA} AND v.review_id IS NOT NULL LIMIT 1`);
     if (
@@ -291,15 +281,12 @@ export function createDeliveryController(
       await notifyIf(
         db,
         await database.client<{ id: string }[]>`
-          UPDATE kabiro.change SET failure=${message}, version=version+1
-          WHERE id=${changeID} AND state NOT IN ('cancelled','delivered') AND failure IS DISTINCT FROM ${message} RETURNING id`,
+        UPDATE kabiro.change SET failure=${message}, version=version+1
+        WHERE id=${changeID} AND state NOT IN ('cancelled','delivered') AND failure IS DISTINCT FROM ${message} RETURNING id`,
         changeID,
       );
       const after = await loadDeliveryState(db, changeID).catch(() => null);
-      return {
-        progressed: false,
-        followUp: needsDeliveryFollowUp(after) ? "retry" : "none",
-      };
+      return { progressed: false, followUp: needsDeliveryFollowUp(after) ? "retry" : "none" };
     }
   }
 
@@ -307,17 +294,6 @@ export function createDeliveryController(
     if (!view) throw new CommandError("not-found", "Change not found");
     return view;
   };
-
-  async function resolvePullRequestMeta(
-    repo: ReturnType<typeof forgeRepositoryFromURL>,
-    change: DeliveryState,
-  ) {
-    const prNumber = prNum(change.pullRequestNumber);
-    const prUrl = change.pullRequestUrl || undefined;
-    if (prNumber) return { prNumber, prUrl };
-    const pr = await forge.getPullRequest(repo, change.defaultBranch, change.branchName);
-    return pr ? { prNumber: pr.number, prUrl: pr.url } : { prNumber: undefined, prUrl };
-  }
 
   const api = {
     async sweep(): Promise<boolean> {
@@ -342,19 +318,16 @@ export function createDeliveryController(
         SELECT DISTINCT id FROM (
           SELECT change_id AS id FROM kabiro.verification WHERE runtime_attempt_id=${attemptID}
           UNION ALL
-          SELECT id FROM kabiro.change
-          WHERE state IN ('delivering','delivered')
-            AND staging_promotion IS NOT NULL
-            AND (staging_promotion->>'completedAt') IS NULL
-            AND (staging_promotion->>'replacementRuntimeAttemptId')=${attemptID}
+          SELECT id FROM kabiro.change WHERE state IN ('delivering','delivered') AND staging_promotion IS NOT NULL
+            AND (staging_promotion->>'completedAt') IS NULL AND (staging_promotion->>'replacementRuntimeAttemptId')=${attemptID}
         ) matched`);
       await runBounded(rows, 4, (r) => reconcileTracked(r.id).then(() => {}));
     },
     async reconcileProject(projectID: string): Promise<void> {
       if (closed) return;
-      const rows = await db.execute<{ id: string }>(query`
-        SELECT id FROM kabiro.change
-        WHERE project_id=${projectID} AND head_sha IS NOT NULL AND state NOT IN ('cancelled','failed','delivered')`);
+      const rows = await db.execute<{ id: string }>(
+        query`SELECT id FROM kabiro.change WHERE project_id=${projectID} AND head_sha IS NOT NULL AND state NOT IN ('cancelled','failed','delivered')`,
+      );
       await runBounded(rows, 6, (r) => reconcileTracked(r.id).then(() => {}));
     },
     close() {
@@ -382,9 +355,9 @@ export function createDeliveryController(
         }
         try {
           await database.db.transaction(async (tx) => {
-            const [busy] = await tx.execute<{ id: string }>(query`
-              SELECT id FROM kabiro.change
-              WHERE project_id=${change.projectID} AND state='delivering' AND id<>${changeID} LIMIT 1`);
+            const [busy] = await tx.execute<{ id: string }>(
+              query`SELECT id FROM kabiro.change WHERE project_id=${change.projectID} AND state='delivering' AND id<>${changeID} LIMIT 1`,
+            );
             if (busy)
               throw new CommandError(
                 "conflict",
@@ -399,11 +372,10 @@ export function createDeliveryController(
               cur.approvedBy === userID
                 ? cur
                 : null;
-            const approvalID = reuse?.id ?? crypto.randomUUID();
             const approvalJson = reuse
               ? null
               : JSON.stringify({
-                  id: approvalID,
+                  id: crypto.randomUUID(),
                   verificationId: ver.id,
                   commitSha: ver.commitSHA,
                   approvedBy: userID,
@@ -411,17 +383,16 @@ export function createDeliveryController(
                   candidateReviewId: ver.reviewID,
                 });
             const createMerge = !fresh?.mergeState || fresh.mergeState === "failed";
-            const nextMergeID = createMerge ? crypto.randomUUID() : null;
             const transitioned = await notifyIf(
               tx,
               await tx.execute<{ id: string }>(query`
-                UPDATE kabiro.change
-                SET state='delivering', failure=NULL, version=version+1,
-                    delivery_approval=COALESCE(${approvalJson}::text::jsonb, delivery_approval),
-                    merge_id=CASE WHEN ${createMerge} THEN ${nextMergeID}::uuid ELSE merge_id END,
-                    merge_sha=CASE WHEN ${createMerge} THEN NULL ELSE merge_sha END,
-                    merge_state=CASE WHEN ${createMerge} THEN 'pending' ELSE merge_state END
-                WHERE id=${changeID} AND state='active' RETURNING id`),
+              UPDATE kabiro.change
+              SET state='delivering', failure=NULL, version=version+1,
+                  delivery_approval=COALESCE(${approvalJson}::text::jsonb, delivery_approval),
+                  merge_id=CASE WHEN ${createMerge} THEN ${createMerge ? crypto.randomUUID() : null}::uuid ELSE merge_id END,
+                  merge_sha=CASE WHEN ${createMerge} THEN NULL ELSE merge_sha END,
+                  merge_state=CASE WHEN ${createMerge} THEN 'pending' ELSE merge_state END
+              WHERE id=${changeID} AND state='active' RETURNING id`),
               changeID,
             );
             if (!transitioned)
@@ -488,12 +459,15 @@ export function createDeliveryController(
       if (!change) throw new CommandError("not-found", "Change not found");
       await projectDevelopmentAuthorityIn(db, userID, change.projectID);
       const repo = forgeRepositoryFromURL(change.repositoryURL);
-      const { prNumber, prUrl } = await resolvePullRequestMeta(repo, change);
-      const listed = prNumber ? await forge.listPullRequestFiles(repo, prNumber) : null;
+      const existingPr = prNum(change.pullRequestNumber);
+      const pr = existingPr
+        ? { number: existingPr, url: change.pullRequestUrl || undefined }
+        : await forge.getPullRequest(repo, change.defaultBranch, change.branchName);
+      const listed = pr?.number ? await forge.listPullRequestFiles(repo, pr.number) : null;
       const files = listed?.files ?? [];
       return {
-        ...(prNumber ? { pullRequestNumber: prNumber } : {}),
-        ...(prUrl ? { pullRequestUrl: prUrl } : {}),
+        ...(pr?.number ? { pullRequestNumber: pr.number } : {}),
+        ...(pr?.url ? { pullRequestUrl: pr.url } : {}),
         baseBranch: change.defaultBranch,
         headBranch: change.branchName,
         ...(change.commitSHA ? { headSha: change.commitSHA } : {}),

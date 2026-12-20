@@ -28,17 +28,14 @@ import {
 } from "./settings-state";
 import { EnvironmentEditor } from "./variable-row";
 
-type EnvironmentScope = {
-  readonly projectID: string;
-  readonly environment: ProjectEnvironment;
-};
+type EnvironmentScope = { readonly projectID: string; readonly environment: ProjectEnvironment };
 
 export function EnvironmentSettings(props: { projectID: string; navigation?: JSX.Element }) {
   const navigation = children(() => props.navigation);
   const [environment, setEnvironment] = createSignal<ProjectEnvironment>("development");
   const [search, setSearch] = createSignal("");
-  const [editingIndex, setEditingIndex] = createSignal<number | undefined>(undefined);
-  const [pendingSwitch, setPendingSwitch] = createSignal<ProjectEnvironment | undefined>(undefined);
+  const [editingIndex, setEditingIndex] = createSignal<number | undefined>();
+  const [pendingSwitch, setPendingSwitch] = createSignal<ProjectEnvironment | undefined>();
 
   const queryScope = createMemo<EnvironmentScope | undefined>(() =>
     props.projectID ? { projectID: props.projectID, environment: environment() } : undefined,

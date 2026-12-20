@@ -59,8 +59,7 @@ export function useReviewFeedback(options: {
     { readonly changeID: string; readonly attemptID?: string | undefined }
   >({
     scope: () => {
-      const changeID = options.changeID();
-      const attemptID = options.attemptID?.();
+      const [changeID, attemptID] = [options.changeID(), options.attemptID?.()];
       return changeID ? { changeID, ...(attemptID ? { attemptID } : {}) } : undefined;
     },
     readSource: ({ changeID }) => {
@@ -93,6 +92,7 @@ export function useReviewFeedback(options: {
     await query.reload();
     if (query.error()) throw new Error(query.error());
   };
+
   async function runMutation(kind: "feedback" | "update" | "send", execute: () => Promise<void>) {
     const scope = action.disposed() ? "" : scopeKey();
     const isCurrent = () => !action.disposed() && scopeKey() === scope;
@@ -124,6 +124,7 @@ export function useReviewFeedback(options: {
     );
     return result.ok;
   }
+
   return {
     query,
     action,
@@ -157,16 +158,16 @@ export function useReviewFeedback(options: {
             try {
               media = await protocolRequest(
                 {
-                  safeParse(value: unknown) {
-                    if (!value || typeof value !== "object") return { success: false as const };
-                    const rec = value as Record<string, unknown>;
-                    if (!isUuid(rec["id"])) return { success: false as const };
-                    if (rec["page"] !== undefined && typeof rec["page"] !== "string")
-                      return { success: false as const };
-                    return {
-                      success: true as const,
-                      data: { id: rec["id"], page: rec["page"] as string | undefined },
-                    };
+                  safeParse(v: unknown) {
+                    const r = v && typeof v === "object" ? (v as Record<string, unknown>) : null;
+                    return r &&
+                      isUuid(r["id"]) &&
+                      (r["page"] === undefined || typeof r["page"] === "string")
+                      ? {
+                          success: true as const,
+                          data: { id: r["id"] as string, page: r["page"] as string | undefined },
+                        }
+                      : { success: false as const };
                   },
                 },
                 `/api/changes/${changeID}/review/stills`,
@@ -235,19 +236,19 @@ const MESSAGE_BODY =
   "review-message-body markdown-body whitespace-normal [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_.kabiro-mention]:text-river-deep [&_.kabiro-mention]:font-medium [&_.kabiro-mention]:whitespace-normal [&_.kabiro-attachment-preview]:block [&_.kabiro-attachment-preview]:w-fit [&_.kabiro-attachment-preview]:max-w-full [&_.kabiro-attachment-preview]:text-river-deep [&_.kabiro-attachment-preview]:no-underline [&_.kabiro-attachment-preview]:rounded-control [&_.kabiro-attachment-preview:focus-visible]:outline-2 [&_.kabiro-attachment-preview:focus-visible]:outline-focus [&_.kabiro-attachment-preview:focus-visible]:outline-offset-1 [&_.kabiro-attachment-image]:block [&_.kabiro-attachment-image]:max-w-full [&_.kabiro-attachment-image]:max-h-[32rem] [&_.kabiro-attachment-image]:w-auto [&_.kabiro-attachment-image]:h-auto [&_.kabiro-attachment-image]:object-contain [&_.kabiro-attachment-preview_.kabiro-attachment-image]:my-0 [&_.attachment-image-action]:inline-flex [&_.attachment-image-action]:items-center [&_.attachment-image-action]:min-h-[var(--control-height)] [&_.attachment-image-action]:text-river-deep [&_.attachment-image-action]:font-sans [&_.attachment-image-action]:text-sm [&_.attachment-image-action]:font-medium [&_.attachment-image-action]:leading-[var(--leading-label)] [&_.attachment-image-action]:underline [&_.attachment-image-action]:underline-offset-[0.16em] [&_.kabiro-attachment-file]:inline-block [&_.kabiro-attachment-file]:max-w-full [&_.kabiro-attachment-file]:overflow-hidden [&_.kabiro-attachment-file]:text-ellipsis [&_.kabiro-attachment-file]:whitespace-nowrap [&_.kabiro-attachment-file]:align-middle [&_.kabiro-attachment-file]:p-3 [&_.kabiro-attachment-file]:text-river-deep [&_.kabiro-attachment-file]:bg-input [&_.kabiro-attachment-file]:border [&_.kabiro-attachment-file]:border-line-default [&_.kabiro-attachment-file]:rounded-control [&_.kabiro-attachment-file]:no-underline [&_.kabiro-attachment-file:hover]:bg-accent-strong [&_.kabiro-attachment-file:hover]:underline";
 
 function handleComposerKeyDown(
-  event: KeyboardEvent & { currentTarget: HTMLFormElement },
+  e: KeyboardEvent & { currentTarget: HTMLFormElement },
   disabled: boolean,
   hasText: boolean,
   onEscape?: () => void,
 ) {
   if (disabled) return;
-  if (event.key === "Escape" && onEscape) {
-    event.preventDefault();
-    event.stopPropagation();
+  if (e.key === "Escape" && onEscape) {
+    e.preventDefault();
+    e.stopPropagation();
     onEscape();
-  } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing && hasText) {
-    event.preventDefault();
-    event.currentTarget.requestSubmit();
+  } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && hasText) {
+    e.preventDefault();
+    e.currentTarget.requestSubmit();
   }
 }
 
@@ -265,7 +266,7 @@ function ReviewAttachmentTextarea(props: {
   ariaLabel?: string | undefined;
   placeholder: string;
   textareaRef: (el: HTMLTextAreaElement) => void;
-  onContentChange(value: string): void;
+  onContentChange(v: string): void;
   onAfterInput?: (() => void) | undefined;
 }) {
   let textarea: HTMLTextAreaElement | undefined;
@@ -353,10 +354,10 @@ export function ReviewComposer(props: {
     <form
       class={`review-composer flex flex-col gap-1.5 px-2.5 py-2 rounded-md transition-[border-color,background-color] duration-[var(--duration-fast)] ${props.inlineBar ? "is-inline-bar mb-1 border border-transparent bg-subpane shadow-none focus-within:border-line-default focus-within:bg-input" : props.plain ? "border border-line-subtle bg-subpane font-sans focus-within:border-line-default focus-within:bg-input" : "is-popover border border-line-subtle bg-popover shadow-float"}`}
       aria-label={t("workspace.reviewComposerAria")}
-      onSubmit={(event) => props.onSubmit(event)}
-      onKeyDown={(event) =>
+      onSubmit={(e) => props.onSubmit(e)}
+      onKeyDown={(e) =>
         handleComposerKeyDown(
-          event,
+          e,
           disabled(),
           Boolean(props.body.trim()),
           props.inlineBar ? undefined : (props.onDismiss ?? props.onCancel),
@@ -569,7 +570,7 @@ export function FeedbackItem(props: {
       </header>
       <div class="review-message-content ms-[calc(var(--space-6)+var(--space-2))] mt-1">
         <Show when={ann()}>
-          {(currentAnnotation) => (
+          {(cur) => (
             <div class="review-source relative flex items-baseline flex-wrap gap-x-3 text-xs text-river-deep">
               <Show when={props.canSeek}>
                 <button
@@ -590,7 +591,7 @@ export function FeedbackItem(props: {
                   aria-label={props.canSeek ? t("workspace.feedbackViewSavedFrameAria") : undefined}
                   title={t("workspace.feedbackContextSaved")}
                 >
-                  <Show when={!thumbnailFailed() && currentAnnotation().mediaId}>
+                  <Show when={!thumbnailFailed() && cur().mediaId}>
                     {(mediaID) => (
                       <img
                         class="review-context-thumbnail w-8 h-6 object-cover rounded-xs bg-subpane"
@@ -605,10 +606,10 @@ export function FeedbackItem(props: {
                     when={!props.canSeek}
                     fallback={<span class="sr-only">{t("workspace.feedbackSavedQaFrame")}</span>}
                   >
-                    {currentAnnotation().source === "preview"
-                      ? currentAnnotation().element
+                    {cur().source === "preview"
+                      ? cur().element
                         ? t("workspace.feedbackLivePreviewElement", {
-                            element: currentAnnotation().element ?? "",
+                            element: cur().element ?? "",
                           })
                         : t("workspace.feedbackLivePreview")
                       : timeSourceLabel()}
@@ -641,21 +642,21 @@ export function FeedbackItem(props: {
                     )}
                   </small>
                   <Show
-                    when={currentAnnotation().mediaId}
+                    when={cur().mediaId}
                     fallback={<p>{t("workspace.feedbackNoContextImage")}</p>}
                   >
                     {(mediaID) => (
                       <div class="review-saved-frame-window max-h-none overflow-visible my-2">
                         <FrameRegion
                           image={props.mediaURL(mediaID())}
-                          region={currentAnnotation().region}
+                          region={cur().region}
                           pinLabel={props.pinLabel}
                         />
                       </div>
                     )}
                   </Show>
-                  <small>{currentAnnotation().page}</small>
-                  <Show when={currentAnnotation().source === "preview"}>
+                  <small>{cur().page}</small>
+                  <Show when={cur().source === "preview"}>
                     <p class="review-context-note text-ink-muted text-xs">
                       {t("workspace.feedbackCapturedLivePreviewNote")}
                     </p>
@@ -736,14 +737,14 @@ export function FeedbackItem(props: {
           <Show when={replying()}>
             <form
               class="review-reply-composer flex items-end gap-1.5 mt-2 px-1.5 py-1 border border-line-subtle rounded-sm bg-subpane focus-within:border-line-default focus-within:bg-input [&>.attachment-composer]:flex-auto [&>.attachment-composer]:min-w-0 [&>.attachment-composer-shell]:flex-auto [&>.attachment-composer-shell]:min-w-0"
-              onKeyDown={(event) =>
-                handleComposerKeyDown(event, props.busy, Boolean(props.reply.trim()), () => {
+              onKeyDown={(e) =>
+                handleComposerKeyDown(e, props.busy, Boolean(props.reply.trim()), () => {
                   setReplying(false);
                   replyToggle?.focus();
                 })
               }
-              onSubmit={async (event) => {
-                event.preventDefault();
+              onSubmit={async (e) => {
+                e.preventDefault();
                 const submitted = props.reply;
                 if ((await props.onAction("reply", submitted)) && props.reply === submitted) {
                   props.onReply("");
@@ -794,14 +795,14 @@ const FrameRegion = (props: {
       draggable={false}
     />
     <Show when={props.region}>
-      {(region) => (
+      {(r) => (
         <span
-          class={`review-region absolute pointer-events-none border-2 border-river-deep ${region().width < 0.01 && region().height < 0.01 ? "is-point size-5 rounded-full -translate-x-1/2 -translate-y-1/2 bg-river-deep" : "bg-river-soft w-[var(--review-region-width)] h-[var(--review-region-height)]"}`}
+          class={`review-region absolute pointer-events-none border-2 border-river-deep ${r().width < 0.01 && r().height < 0.01 ? "is-point size-5 rounded-full -translate-x-1/2 -translate-y-1/2 bg-river-deep" : "bg-river-soft w-[var(--review-region-width)] h-[var(--review-region-height)]"}`}
           style={{
-            left: `${region().x * 100}%`,
-            top: `${region().y * 100}%`,
-            "--review-region-width": `${region().width * 100}%`,
-            "--review-region-height": `${region().height * 100}%`,
+            left: `${r().x * 100}%`,
+            top: `${r().y * 100}%`,
+            "--review-region-width": `${r().width * 100}%`,
+            "--review-region-height": `${r().height * 100}%`,
           }}
         />
       )}

@@ -6,7 +6,6 @@ import { Toggle, ToggleGroup } from "./tabs";
 const scopeKey = (v: unknown): string =>
   v === undefined ? "undefined" : typeof v === "object" ? JSON.stringify(v) : String(v);
 
-/** Solid 2.0 Settings draft store with derived baseline hydration and scope-switch reset. */
 export function createSettingsDraftStore<Draft extends object, Source, Scope = undefined>(options: {
   scope?: () => Scope;
   source: () => Source | undefined;
@@ -59,7 +58,10 @@ export function createSettingsDraftStore<Draft extends object, Source, Scope = u
     baseline: () => store.baseline,
     dirty: () => Boolean(options.isDirty?.(store.draft, store.baseline)),
     update: (updater: (draft: Draft) => void) => setStore((s) => updater(s.draft)),
-    patch: (partial: Partial<Draft>) => setStore((s) => void Object.assign(s.draft, partial)),
+    patch: (partial: Partial<Draft>) =>
+      setStore((s) => {
+        Object.assign(s.draft, partial);
+      }),
     sync(next: Source | undefined, targetScope: Scope = untrack(readScope)) {
       syncedScopeKey = next !== undefined ? scopeKey(targetScope) : undefined;
       setStore((s) => {
@@ -78,9 +80,9 @@ export type SettingsScopeOption<T extends string = string> = {
 };
 export type SettingsAuthorityTone = "personal" | "project" | "system" | "readonly";
 
-const CARD_SHELL_CLASS =
+const CARD_SHELL =
   "settings-card grid max-w-[var(--settings-canvas-max,52rem)] min-w-0 bg-transparent [.settings-card+&]:mt-7 [.settings-card+&]:border-t [.settings-card+&]:border-line-subtle [.settings-card+&]:pt-7 [.settings-section+&]:mt-7 [.settings-section+&]:border-t [.settings-section+&]:border-line-subtle [.settings-section+&]:pt-7";
-const CARD_FOOTER_CLASS =
+const CARD_FOOTER =
   "mt-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-line-subtle pt-3 [.settings-card-body:has(>.settings-rows:last-child)+&]:mt-0 [.settings-card-body:has(>.settings-rows:last-child)+&]:border-t-0";
 
 export const GALLERY_GRID_CLASS = {
@@ -88,7 +90,6 @@ export const GALLERY_GRID_CLASS = {
     "grid grid-cols-4 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-3 @max-[440px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4",
   mcp: "grid grid-cols-3 items-start gap-x-5 gap-y-6 @max-[680px]/skill-library:grid-cols-2 @max-[440px]/skill-library:gap-x-4 @max-[360px]/skill-library:grid-cols-1",
 } as const;
-
 export const SETTINGS_BODY_CLASS =
   "model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 @max-[760px]/workspace:px-4 @max-[760px]/workspace:pt-3 @max-[760px]/workspace:pb-5";
 
@@ -106,9 +107,7 @@ export const SettingsScopeTabs = <T extends string>(props: {
       deselectable={false}
       value={[props.value]}
       disabled={Boolean(props.disabled)}
-      onValueChange={([next]) => {
-        if (next && next !== props.value) props.onChange(next as T);
-      }}
+      onValueChange={([next]) => next && next !== props.value && props.onChange(next as T)}
     >
       <For each={props.options} keyed={(o) => o.id}>
         {(o) => (
@@ -155,7 +154,7 @@ export const SettingsCard = (props: {
   ariaLabel?: string | undefined;
   children: JSX.Element;
 }) => (
-  <section class={[CARD_SHELL_CLASS, props.class]} aria-label={props.ariaLabel}>
+  <section class={[CARD_SHELL, props.class]} aria-label={props.ariaLabel}>
     <Show when={props.title || props.description || props.actions}>
       <header class="settings-card-header flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2 pb-3">
         <div class="settings-card-heading grid min-w-0 flex-[1_1_16rem] gap-0.5">
@@ -179,7 +178,7 @@ export const SettingsCard = (props: {
     </Show>
     <div class="settings-card-body grid min-w-0 gap-3 py-0 empty:hidden">{props.children}</div>
     <Show when={props.footer || props.footerHint}>
-      <footer class={["settings-card-footer", CARD_FOOTER_CLASS]}>
+      <footer class={["settings-card-footer", CARD_FOOTER]}>
         <div class="settings-card-footer-hint min-w-0 flex-[1_1_14rem] text-xs leading-[var(--leading-body)] text-ink-muted">
           {props.footerHint}
         </div>
@@ -193,61 +192,35 @@ export const SettingsCard = (props: {
   </section>
 );
 
-const SkeletonBar = (props: { class: string; width?: string; minWidth?: string }) => (
-  <span
-    class={["settings-skeleton-bar", props.class]}
-    style={props.width ? { width: props.width, "min-width": props.minWidth } : undefined}
-    aria-hidden="true"
-  />
-);
-
 export const SettingsCardSkeleton = (props: {
   rows?: number;
   showHeader?: boolean;
   hasFooter?: boolean;
   label?: string;
 }) => (
-  <div class={CARD_SHELL_CLASS} role={props.label ? "status" : undefined} aria-busy="true">
+  <div class={CARD_SHELL} role={props.label ? "status" : undefined} aria-busy="true">
     <Show when={props.label}>
       <span class="sr-only">{props.label}</span>
     </Show>
-    <Show when={props.showHeader !== false}>
-      <div class="flex min-w-0 items-start justify-between gap-4 pb-3">
-        <div class="grid min-w-0 flex-1 gap-2">
-          <SkeletonBar class="h-4 w-40" />
-          <SkeletonBar class="h-3 w-72 max-w-full" />
-        </div>
-      </div>
-    </Show>
     <div class="grid min-w-0 divide-y divide-line-subtle border-y border-line-subtle">
       <Repeat count={Math.max(1, props.rows ?? 3)}>
-        {(i) => (
-          <div class="flex min-w-0 items-center justify-between gap-4 px-2 py-3.5">
-            <div class="grid min-w-0 flex-1 gap-1.5">
-              <SkeletonBar class="h-3.5" width={`${i % 2 === 0 ? 34 : 26}%`} minWidth="7rem" />
-              <SkeletonBar class="h-3" width={`${i % 2 === 0 ? 58 : 48}%`} minWidth="10rem" />
-            </div>
-            <SkeletonBar class="h-8 w-28 flex-none rounded-control" />
+        {() => (
+          <div class="flex items-center justify-between gap-4 px-2 py-3.5" aria-hidden="true">
+            <span class="settings-skeleton-bar h-3.5 w-1/2" />
+            <span class="settings-skeleton-bar h-8 w-24 rounded-control" />
           </div>
         )}
       </Repeat>
     </div>
-    <Show when={props.hasFooter}>
-      <div class={CARD_FOOTER_CLASS}>
-        <SkeletonBar class="h-3 w-52 max-w-full" />
-        <SkeletonBar class="h-8 w-24 rounded-control" />
-      </div>
-    </Show>
   </div>
 );
 
 export const SettingsScopeBarSkeleton = () => (
   <div
-    class="mb-4 flex min-h-[42px] flex-wrap items-center justify-between gap-3 border-b border-line-subtle pb-3"
+    class="mb-4 flex min-h-[42px] items-center justify-between border-b border-line-subtle pb-3"
     aria-hidden="true"
   >
-    <SkeletonBar class="h-9 w-64 max-w-full rounded-pill" />
-    <SkeletonBar class="h-6 w-36 rounded-pill" />
+    <span class="settings-skeleton-bar h-8 w-56 rounded-pill" />
   </div>
 );
 
@@ -255,13 +228,10 @@ export const SettingsGallerySkeleton = (props: { variant: "skills" | "mcp" }) =>
   <div class={GALLERY_GRID_CLASS[props.variant]} aria-busy="true">
     <Repeat count={props.variant === "skills" ? 8 : 6}>
       {() => (
-        <div class="grid min-w-0 gap-2" aria-hidden="true">
-          <SkeletonBar
-            class={`w-full ${props.variant === "skills" ? "aspect-[3/4] rounded-xs" : "aspect-[3/2] rounded-sm"}`}
-          />
-          <SkeletonBar class="mt-0.5 h-4 w-3/4" />
-          <SkeletonBar class="h-3 w-full" />
-        </div>
+        <span
+          class={`settings-skeleton-bar w-full ${props.variant === "skills" ? "aspect-[3/4] rounded-xs" : "aspect-[3/2] rounded-sm"}`}
+          aria-hidden="true"
+        />
       )}
     </Repeat>
   </div>

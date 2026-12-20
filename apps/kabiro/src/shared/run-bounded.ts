@@ -1,24 +1,14 @@
-/**
- * Runs an async worker over `items` with at most `limit` concurrent in-flight tasks.
- *
- * Stops scheduling new work on the first thrown error (or once `options.shouldStop()`
- * returns `true`), waits for already-running workers to settle, and rethrows the
- * first failure.
- */
 export async function runBounded<T>(
   items: readonly T[],
   limit: number,
   work: (item: T, index: number) => Promise<void>,
   options?: { shouldStop?: () => boolean },
 ): Promise<void> {
-  if (items.length === 0) return;
-  const concurrency = Math.max(1, Math.min(limit, items.length));
-  let cursor = 0;
-  let failed = false;
+  if (!items.length) return;
+  let [cursor, failed] = [0, false];
   let firstError: unknown;
-
   await Promise.all(
-    Array.from({ length: concurrency }, async () => {
+    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
       while (!failed && !options?.shouldStop?.()) {
         const index = cursor++;
         if (index >= items.length) return;
@@ -27,16 +17,12 @@ export async function runBounded<T>(
         try {
           await work(item, index);
         } catch (cause) {
-          if (!failed) {
-            failed = true;
-            firstError = cause;
-          }
+          if (!failed) [failed, firstError] = [true, cause];
           return;
         }
       }
     }),
   );
-
   if (failed) throw firstError;
 }
 
@@ -47,34 +33,30 @@ export function createWorkWatch<K = string>(
   let closed = false;
   const timers = new Map<K, ReturnType<typeof setTimeout>>();
   const retries = new Map<K, number>();
-  const maxRetries = options?.maxRetries ?? 6;
-  const baseRetryMs = options?.baseRetryMs ?? 5_000;
+  const [maxRetries, baseRetryMs] = [options?.maxRetries ?? 6, options?.baseRetryMs ?? 5_000];
 
   const clear = (key: K) => {
-    const existing = timers.get(key);
-    if (existing) {
-      clearTimeout(existing);
+    const t = timers.get(key);
+    if (t) {
+      clearTimeout(t);
       timers.delete(key);
     }
   };
   const schedule = (key: K, delayMs: number) => {
     if (closed || timers.has(key)) return;
-    const timer = setTimeout(() => {
+    const t = setTimeout(() => {
       timers.delete(key);
       if (!closed) run(key);
     }, delayMs);
-    timer.unref();
-    timers.set(key, timer);
+    t.unref();
+    timers.set(key, t);
   };
   return {
     schedule,
     retry(key: K) {
       if (closed) return;
       const attempt = (retries.get(key) ?? 0) + 1;
-      if (attempt > maxRetries) {
-        retries.delete(key);
-        return;
-      }
+      if (attempt > maxRetries) return void retries.delete(key);
       retries.set(key, attempt);
       clear(key);
       schedule(key, baseRetryMs * attempt);
@@ -86,7 +68,7 @@ export function createWorkWatch<K = string>(
     },
     close() {
       closed = true;
-      for (const timer of timers.values()) clearTimeout(timer);
+      for (const t of timers.values()) clearTimeout(t);
       timers.clear();
       retries.clear();
     },

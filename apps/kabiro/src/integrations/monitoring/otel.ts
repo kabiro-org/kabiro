@@ -9,8 +9,8 @@ export type OtelServiceTopologyDelta = {
   edges: ObservedOtelEdge[];
 };
 
-type RawRecord = Record<string, unknown>;
-type ParsedSpan = {
+type Raw = Record<string, unknown>;
+type Span = {
   traceId: string;
   spanId: string;
   parentSpanId: string;
@@ -18,8 +18,8 @@ type ParsedSpan = {
   durationMs: number;
   error: boolean;
   errorMessage: string | null;
-  attrs: RawRecord;
-  resourceAttrs: RawRecord;
+  attrs: Raw;
+  resourceAttrs: Raw;
 };
 type SvcAgg = {
   name: string;
@@ -40,31 +40,30 @@ type EdgeAgg = {
   durationSum: number;
 };
 
-const MAX_OBSERVED_SERVICES = 64;
-const MAX_OBSERVED_EDGES = 128;
-const OBSERVED_TTL_MS = 14 * 24 * 60 * 60 * 1000;
-const asArray = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-const weightedAvg = (pAvg: number, pN: number, nAvg: number, nN: number, total: number) =>
-  total > 0 ? Math.round((pAvg * pN + nAvg * nN) / total) : nAvg;
-const avgMs = (sum: number, count: number) => (count > 0 ? Math.round(sum / count) : 0);
+const MAX_SVCS = 64;
+const MAX_EDGES = 128;
+const TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const wAvg = (a1: number, n1: number, a2: number, n2: number, tot: number) =>
+  tot > 0 ? Math.round((a1 * n1 + a2 * n2) / tot) : a2;
 
 function mergeEntries<T extends { lastSeenAt: string }>(
   existing: readonly T[],
   incoming: readonly T[],
   cutoff: number,
   max: number,
-  keyOf: (entry: T) => string,
+  keyOf: (e: T) => string,
   combine: (prev: T, next: T) => T,
 ): T[] {
   const map = new Map<string, T>();
-  for (const entry of existing) {
-    const ts = Date.parse(entry.lastSeenAt);
-    if (!Number.isFinite(ts) || ts >= cutoff) map.set(keyOf(entry), { ...entry });
+  for (const e of existing) {
+    const ts = Date.parse(e.lastSeenAt);
+    if (!Number.isFinite(ts) || ts >= cutoff) map.set(keyOf(e), { ...e });
   }
-  for (const entry of incoming) {
-    const key = keyOf(entry);
-    const prev = map.get(key);
-    map.set(key, prev ? combine(prev, entry) : { ...entry });
+  for (const e of incoming) {
+    const k = keyOf(e);
+    const prev = map.get(k);
+    map.set(k, prev ? combine(prev, e) : { ...e });
   }
   return [...map.values()].sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt)).slice(0, max);
 }
@@ -74,24 +73,24 @@ export function mergeObservedOtelTopology(
   delta: OtelServiceTopologyDelta,
   nowMs = Date.now(),
 ): OtelServiceTopologyDelta {
-  const cutoff = nowMs - OBSERVED_TTL_MS;
+  const cutoff = nowMs - TTL_MS;
   return {
     services: mergeEntries(
       existing?.services ?? [],
       delta.services,
       cutoff,
-      MAX_OBSERVED_SERVICES,
+      MAX_SVCS,
       (s) => `${s.name.toLowerCase()}::${(s.environment ?? "").toLowerCase()}`,
-      (prev, s) => {
-        const runs = Math.min(100_000, prev.runs + s.runs);
+      (p, s) => {
+        const runs = Math.min(100_000, p.runs + s.runs);
         return {
-          ...prev,
+          ...p,
           ...s,
-          version: s.version ?? prev.version,
-          environment: s.environment ?? prev.environment,
+          version: s.version ?? p.version,
+          environment: s.environment ?? p.environment,
           runs,
-          errors: Math.min(100_000, prev.errors + s.errors),
-          avgDurationMs: weightedAvg(prev.avgDurationMs, prev.runs, s.avgDurationMs, s.runs, runs),
+          errors: Math.min(100_000, p.errors + s.errors),
+          avgDurationMs: wAvg(p.avgDurationMs, p.runs, s.avgDurationMs, s.runs, runs),
         };
       },
     ),
@@ -99,89 +98,79 @@ export function mergeObservedOtelTopology(
       existing?.edges ?? [],
       delta.edges,
       cutoff,
-      MAX_OBSERVED_EDGES,
+      MAX_EDGES,
       (e) => `${e.fromService.toLowerCase()}->${e.targetKind}:${e.toTarget.toLowerCase()}`,
-      (prev, e) => {
-        const count = Math.min(100_000, prev.count + e.count);
+      (p, e) => {
+        const count = Math.min(100_000, p.count + e.count);
         return {
-          ...prev,
+          ...p,
           ...e,
-          label: e.label ?? prev.label,
+          label: e.label ?? p.label,
           count,
-          errors: Math.min(100_000, prev.errors + e.errors),
-          avgDurationMs: weightedAvg(
-            prev.avgDurationMs,
-            prev.count,
-            e.avgDurationMs,
-            e.count,
-            count,
-          ),
+          errors: Math.min(100_000, p.errors + e.errors),
+          avgDurationMs: wAvg(p.avgDurationMs, p.count, e.avgDurationMs, e.count, count),
         };
       },
     ),
   };
 }
 
-function unwrapAnyValue(value: unknown): unknown {
-  const rec = asRecord(value);
-  if (!rec) return value;
-  if (typeof rec["stringValue"] === "string") return rec["stringValue"];
-  if (typeof rec["boolValue"] === "boolean") return rec["boolValue"];
-  if (typeof rec["doubleValue"] === "number") return rec["doubleValue"];
-  if (typeof rec["intValue"] === "number" || typeof rec["intValue"] === "string") {
-    const num = Number(rec["intValue"]);
-    return Number.isFinite(num) ? num : String(rec["intValue"]);
+function unwrapVal(v: unknown): unknown {
+  const r = asRecord(v);
+  if (!r) return v;
+  if (typeof r["stringValue"] === "string") return r["stringValue"];
+  if (typeof r["boolValue"] === "boolean") return r["boolValue"];
+  if (typeof r["doubleValue"] === "number") return r["doubleValue"];
+  if (typeof r["intValue"] === "number" || typeof r["intValue"] === "string") {
+    const n = Number(r["intValue"]);
+    return Number.isFinite(n) ? n : String(r["intValue"]);
   }
-  const arr = asRecord(rec["arrayValue"]);
-  if (arr && Array.isArray(arr["values"])) return arr["values"].map(unwrapAnyValue);
-  const kv = asRecord(rec["kvlistValue"]);
-  if (kv && Array.isArray(kv["values"])) return attributesMap(kv["values"]);
-  return undefined;
+  const a = asRecord(r["arrayValue"]);
+  if (a && Array.isArray(a["values"])) return a["values"].map(unwrapVal);
+  const kv = asRecord(r["kvlistValue"]);
+  return kv && Array.isArray(kv["values"]) ? attrsMap(kv["values"]) : undefined;
 }
 
-function attributesMap(entries: unknown): RawRecord {
-  const out: RawRecord = {};
-  for (const item of asArray(entries)) {
-    const rec = asRecord(item);
-    if (!rec || typeof rec["key"] !== "string") continue;
-    const unwrapped = unwrapAnyValue(rec["value"]);
-    if (unwrapped !== undefined) out[rec["key"]] = unwrapped;
+function attrsMap(entries: unknown): Raw {
+  const out: Raw = {};
+  for (const item of arr(entries)) {
+    const r = asRecord(item);
+    if (!r || typeof r["key"] !== "string") continue;
+    const u = unwrapVal(r["value"]);
+    if (u !== undefined) out[r["key"]] = u;
   }
   return out;
 }
 
-function firstString(attrs: RawRecord, ...keys: string[]): string | null {
-  for (const key of keys) {
-    const v = attrs[key];
+function firstStr(attrs: Raw, ...keys: string[]): string | null {
+  for (const k of keys) {
+    const v = attrs[k];
     if (typeof v === "string" && v.trim()) return v.trim();
     if (typeof v === "number" && Number.isFinite(v)) return String(v);
   }
   return null;
 }
 
-function spanErrorMessage(span: RawRecord, events: RawRecord[]): string | null {
+function spanErrMsg(span: Raw, events: Raw[]): string | null {
   const status = asRecord(span["status"]);
   if (typeof status?.["message"] === "string" && status["message"].trim())
     return redactSensitiveText(status["message"].trim()).slice(0, 600);
   for (const ev of events) {
     if (ev["name"] !== "exception") continue;
-    const msg = firstString(attributesMap(ev["attributes"]), "exception.message", "exception.type");
+    const msg = firstStr(attrsMap(ev["attributes"]), "exception.message", "exception.type");
     if (msg) return redactSensitiveText(msg).slice(0, 600);
   }
   return null;
 }
 
-function parseSingleSpan(span: RawRecord, resourceAttrs: RawRecord): ParsedSpan {
-  const events = asArray(span["events"])
+function parseSpan(span: Raw, resourceAttrs: Raw): Span {
+  const events = arr(span["events"])
     .map(asRecord)
-    .filter((e): e is RawRecord => e !== null);
-  const [startNs, endNs] = [
-    Number(span["startTimeUnixNano"] ?? 0),
-    Number(span["endTimeUnixNano"] ?? 0),
-  ];
+    .filter((e): e is Raw => e !== null);
+  const [sNs, eNs] = [Number(span["startTimeUnixNano"] ?? 0), Number(span["endTimeUnixNano"] ?? 0)];
   const code = asRecord(span["status"])?.["code"];
-  const str = (key: string, max: number) =>
-    typeof span[key] === "string" && span[key].trim() ? span[key].trim().slice(0, max) : "";
+  const str = (k: string, max: number) =>
+    typeof span[k] === "string" && span[k].trim() ? span[k].trim().slice(0, max) : "";
   return {
     traceId:
       str("traceId", 64) ||
@@ -190,55 +179,32 @@ function parseSingleSpan(span: RawRecord, resourceAttrs: RawRecord): ParsedSpan 
     parentSpanId: typeof span["parentSpanId"] === "string" ? span["parentSpanId"].trim() : "",
     name: str("name", 200) || "otel.span",
     durationMs:
-      Number.isFinite(startNs) && Number.isFinite(endNs) && endNs >= startNs && startNs > 0
-        ? Math.min(3_600_000, Math.max(0, Math.round((endNs - startNs) / 1_000_000)))
+      Number.isFinite(sNs) && Number.isFinite(eNs) && eNs >= sNs && sNs > 0
+        ? Math.min(3_600_000, Math.round((eNs - sNs) / 1_000_000))
         : 0,
     error:
       code === 2 ||
       code === "STATUS_CODE_ERROR" ||
       code === "ERROR" ||
       events.some((e) => e["name"] === "exception"),
-    errorMessage: spanErrorMessage(span, events),
-    attrs: attributesMap(span["attributes"]),
+    errorMessage: spanErrMsg(span, events),
+    attrs: attrsMap(span["attributes"]),
     resourceAttrs,
   };
 }
 
-function extractSpansByTrace(payload: unknown) {
-  const root = asRecord(payload);
-  if (!root || !Array.isArray(root["resourceSpans"]))
-    throw new Error("Send an OpenTelemetry OTLP/HTTP JSON payload with resourceSpans");
-  const byTrace = new Map<string, ParsedSpan[]>();
-  for (const rsItem of root["resourceSpans"].slice(0, 40)) {
-    const rs = asRecord(rsItem);
-    if (!rs) continue;
-    const resourceAttrs = attributesMap(asRecord(rs["resource"])?.["attributes"]);
-    for (const ssItem of asArray(rs["scopeSpans"]).slice(0, 40)) {
-      const ss = asRecord(ssItem);
-      if (!ss) continue;
-      for (const spanItem of asArray(ss["spans"]).slice(0, 200)) {
-        const span = asRecord(spanItem);
-        if (!span) continue;
-        const parsed = parseSingleSpan(span, resourceAttrs);
-        const list = byTrace.get(parsed.traceId);
-        if (list) list.push(parsed);
-        else byTrace.set(parsed.traceId, [parsed]);
-      }
-    }
-  }
-  return byTrace;
-}
-
-const normalizeDatastore = (raw: string) => {
-  const lower = raw.trim().toLowerCase();
-  if (lower.includes("postgres") || lower === "pg") return "postgres";
-  if (lower.includes("redis") || lower.includes("valkey")) return "redis";
-  return lower.slice(0, 60);
+const normDs = (raw: string) => {
+  const l = raw.trim().toLowerCase();
+  return l.includes("postgres") || l === "pg"
+    ? "postgres"
+    : l.includes("redis") || l.includes("valkey")
+      ? "redis"
+      : l.slice(0, 60);
 };
 
 function addEdge(
   edgeAgg: Map<string, EdgeAgg>,
-  span: ParsedSpan,
+  span: Span,
   edge: Pick<EdgeAgg, "fromService" | "toTarget" | "targetKind" | "kind" | "label">,
 ) {
   if (
@@ -250,29 +216,29 @@ function addEdge(
     return;
   const key = `${edge.fromService.toLowerCase()}->${edge.targetKind}:${edge.toTarget.toLowerCase()}`;
   const prev = edgeAgg.get(key) ?? { ...edge, count: 0, errors: 0, durationSum: 0 };
-  prev.count += 1;
-  if (span.error) prev.errors += 1;
+  prev.count++;
+  if (span.error) prev.errors++;
   prev.durationSum += span.durationMs;
   edgeAgg.set(key, prev);
 }
 
-function collectSpanTelemetry(
+function collectTelemetry(
   svcAgg: Map<string, SvcAgg>,
   edgeAgg: Map<string, EdgeAgg>,
   seen: Set<string>,
-  span: ParsedSpan,
+  span: Span,
   parentSvc: string | null,
 ) {
-  const svc = firstString(span.resourceAttrs, "service.name");
+  const svc = firstStr(span.resourceAttrs, "service.name");
   if (!svc) return;
-  const version = firstString(span.resourceAttrs, "service.version") ?? undefined;
+  const version = firstStr(span.resourceAttrs, "service.version") ?? undefined;
   const env =
-    firstString(span.resourceAttrs, "deployment.environment.name", "deployment.environment") ??
+    firstStr(span.resourceAttrs, "deployment.environment.name", "deployment.environment") ??
     undefined;
   const svcKey = `${svc.toLowerCase()}::${(env ?? "").toLowerCase()}`;
   if (!parentSvc || parentSvc !== svc || !seen.has(svcKey)) {
     seen.add(svcKey);
-    const entry = svcAgg.get(svcKey) ?? {
+    const e = svcAgg.get(svcKey) ?? {
       name: svc,
       ...(version ? { version } : {}),
       ...(env ? { environment: env } : {}),
@@ -280,12 +246,12 @@ function collectSpanTelemetry(
       errors: 0,
       durationSum: 0,
     };
-    entry.runs += 1;
-    if (span.error) entry.errors += 1;
-    entry.durationSum += span.durationMs;
-    if (version) entry.version = version;
-    if (env) entry.environment = env;
-    svcAgg.set(svcKey, entry);
+    e.runs++;
+    if (span.error) e.errors++;
+    e.durationSum += span.durationMs;
+    if (version) e.version = version;
+    if (env) e.environment = env;
+    svcAgg.set(svcKey, e);
   }
   if (parentSvc)
     addEdge(edgeAgg, span, {
@@ -296,19 +262,18 @@ function collectSpanTelemetry(
       label: "calls",
     });
   for (const sys of [
-    firstString(span.attrs, "db.system.name", "db.system"),
-    firstString(span.attrs, "messaging.system"),
-  ]) {
+    firstStr(span.attrs, "db.system.name", "db.system"),
+    firstStr(span.attrs, "messaging.system"),
+  ])
     if (sys)
       addEdge(edgeAgg, span, {
         fromService: svc,
-        toTarget: normalizeDatastore(sys),
+        toTarget: normDs(sys),
         targetKind: "datastore",
         kind: "uses",
         label: sys,
       });
-  }
-  const peer = firstString(span.attrs, "peer.service");
+  const peer = firstStr(span.attrs, "peer.service");
   if (peer)
     addEdge(edgeAgg, span, {
       fromService: svc,
@@ -319,15 +284,11 @@ function collectSpanTelemetry(
     });
 }
 
-function toErrorSignal(traceId: string, span: ParsedSpan): MonitoringSignal {
-  const service = firstString(span.resourceAttrs, "service.name") ?? "app";
-  const version = firstString(span.resourceAttrs, "service.version");
-  const env = firstString(
-    span.resourceAttrs,
-    "deployment.environment.name",
-    "deployment.environment",
-  );
-  const route = firstString(span.attrs, "http.route", "url.path", "http.target");
+function toErrorSignal(traceId: string, span: Span): MonitoringSignal {
+  const service = firstStr(span.resourceAttrs, "service.name") ?? "app";
+  const version = firstStr(span.resourceAttrs, "service.version");
+  const env = firstStr(span.resourceAttrs, "deployment.environment.name", "deployment.environment");
+  const route = firstStr(span.attrs, "http.route", "url.path", "http.target");
   return {
     fingerprint: monitoringDigest([
       "otel",
@@ -355,54 +316,67 @@ function toErrorSignal(traceId: string, span: ParsedSpan): MonitoringSignal {
   };
 }
 
+function extractSpansByTrace(payload: unknown) {
+  const root = asRecord(payload);
+  if (!root || !Array.isArray(root["resourceSpans"]))
+    throw new Error("Send an OpenTelemetry OTLP/HTTP JSON payload with resourceSpans");
+  const byTrace = new Map<string, Span[]>();
+  for (const rsItem of root["resourceSpans"].slice(0, 40)) {
+    const rs = asRecord(rsItem);
+    if (!rs) continue;
+    const resAttrs = attrsMap(asRecord(rs["resource"])?.["attributes"]);
+    for (const ss of arr(rs["scopeSpans"]).slice(0, 40).map(asRecord)) {
+      if (!ss) continue;
+      for (const sp of arr(ss["spans"]).slice(0, 200).map(asRecord)) {
+        if (!sp) continue;
+        const p = parseSpan(sp, resAttrs);
+        const list = byTrace.get(p.traceId);
+        if (list) list.push(p);
+        else byTrace.set(p.traceId, [p]);
+      }
+    }
+  }
+  return byTrace;
+}
+
 export function parseOtlpTraces(payload: unknown): {
   signals: MonitoringSignal[];
   serviceTelemetry: OtelServiceTopologyDelta;
 } {
   const byTrace = extractSpansByTrace(payload);
-  // Quantize lastSeenAt to 1-minute buckets to avoid SSE churn on steady-state OTLP batches.
   const nowIso = new Date(Math.floor(Date.now() / 60_000) * 60_000).toISOString();
-  const svcAgg = new Map<string, SvcAgg>();
-  const edgeAgg = new Map<string, EdgeAgg>();
-  const signals: MonitoringSignal[] = [];
-
+  const [svcAgg, edgeAgg, signals]: [
+    Map<string, SvcAgg>,
+    Map<string, EdgeAgg>,
+    MonitoringSignal[],
+  ] = [new Map(), new Map(), []];
   for (const [traceId, spans] of byTrace) {
-    const spanById = new Map(spans.map((s) => [s.spanId, s]));
+    const byId = new Map(spans.map((s) => [s.spanId, s]));
     const seen = new Set<string>();
     for (const span of spans) {
       if (span.error && signals.length < 25) signals.push(toErrorSignal(traceId, span));
-      const parent = span.parentSpanId ? spanById.get(span.parentSpanId) : undefined;
-      collectSpanTelemetry(
+      const parent = span.parentSpanId ? byId.get(span.parentSpanId) : undefined;
+      collectTelemetry(
         svcAgg,
         edgeAgg,
         seen,
         span,
-        parent ? firstString(parent.resourceAttrs, "service.name") : null,
+        parent ? firstStr(parent.resourceAttrs, "service.name") : null,
       );
     }
   }
-
+  const avg = (sum: number, n: number) => (n > 0 ? Math.round(sum / n) : 0);
   return {
     signals,
     serviceTelemetry: {
-      services: [...svcAgg.values()].slice(0, MAX_OBSERVED_SERVICES).map((s) => ({
-        name: s.name,
-        ...(s.version ? { version: s.version } : {}),
-        ...(s.environment ? { environment: s.environment } : {}),
-        runs: s.runs,
-        errors: s.errors,
-        avgDurationMs: avgMs(s.durationSum, s.runs),
+      services: [...svcAgg.values()].slice(0, MAX_SVCS).map(({ durationSum, ...s }) => ({
+        ...s,
+        avgDurationMs: avg(durationSum, s.runs),
         lastSeenAt: nowIso,
       })),
-      edges: [...edgeAgg.values()].slice(0, MAX_OBSERVED_EDGES).map((e) => ({
-        fromService: e.fromService,
-        toTarget: e.toTarget,
-        targetKind: e.targetKind,
-        kind: e.kind,
-        label: e.label,
-        count: e.count,
-        errors: e.errors,
-        avgDurationMs: avgMs(e.durationSum, e.count),
+      edges: [...edgeAgg.values()].slice(0, MAX_EDGES).map(({ durationSum, ...e }) => ({
+        ...e,
+        avgDurationMs: avg(durationSum, e.count),
         lastSeenAt: nowIso,
       })),
     },

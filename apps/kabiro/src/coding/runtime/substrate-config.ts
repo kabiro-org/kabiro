@@ -17,7 +17,6 @@ import { substrateDigestImageSchema } from "#runtime-kubernetes/substrate-projec
 import { withRuntimeSingleflight } from "../../platform/installation/maintenance";
 
 const inFlightOperations = new Set<Promise<unknown>>();
-
 export function trackNativeOperation<T>(operation: Promise<T>) {
   inFlightOperations.add(operation);
   const done = () => void inFlightOperations.delete(operation);
@@ -56,6 +55,7 @@ export const actorNameForAttempt = (attemptID: string) =>
   `runtime-${attemptID.replaceAll("-", "")}`;
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
+export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;
 
 const installationConfiguration = z.strictObject({
   connection: substrateConnection,
@@ -96,7 +96,6 @@ const installationConfiguration = z.strictObject({
   egressHosts: z.array(z.string().regex(/^[a-z0-9.-]+$/)),
   openRegistryEgress: z.boolean().optional(),
 });
-
 export type SubstrateInstallationConfiguration = z.infer<typeof installationConfiguration>;
 
 export function substrateInstallationConfiguration(
@@ -108,17 +107,6 @@ export function substrateInstallationConfiguration(
 
 const objectRecord = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-
-function defaultWorkloadImage(env: Record<string, string | undefined>): string | undefined {
-  const raw = env["KABIRO_RUNTIME_ARTIFACTS"]?.trim();
-  if (!raw) return undefined;
-  try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    return typeof parsed["runtime-host"] === "string" ? parsed["runtime-host"] : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 export function applyActorEdgeConfiguration(
   raw: Record<string, unknown>,
@@ -154,7 +142,14 @@ export function applyActorEdgeConfiguration(
   };
   const [ns, sa] = [env["KABIRO_NAMESPACE"], env["KABIRO_SERVICE_ACCOUNT"]];
   const derivedPrincipal = ns && sa ? `user:system:serviceaccount:${ns}:${sa}` : undefined;
-  const derivedWorkloadImage = defaultWorkloadImage(env);
+  let derivedWorkloadImage: string | undefined;
+  try {
+    const parsed = JSON.parse(env["KABIRO_RUNTIME_ARTIFACTS"]?.trim() || "null") as Record<
+      string,
+      unknown
+    > | null;
+    if (typeof parsed?.["runtime-host"] === "string") derivedWorkloadImage = parsed["runtime-host"];
+  } catch {}
   const { deployment: _d, database: _db, ...rest } = raw;
   return {
     ...rest,
@@ -188,7 +183,6 @@ export function configuredSubstrateInstallation() {
 }
 
 const persistentControlCache = new Map<string, SubstrateControl>();
-
 export function cachedPersistentControl(
   connection: SubstrateInstallationConfiguration["connection"],
 ): SubstrateControl {
@@ -209,12 +203,12 @@ export async function ensureSubstrateResources(input: {
   owner: SubstrateControl;
   projectID?: string;
 }): Promise<void> {
-  const { atespace, editorPrincipal, template, editor, owner } = input;
-  await withRuntimeSingleflight(`project-atespace:${input.projectID ?? atespace}`, () =>
-    owner.ensureAtespace(atespace, editorPrincipal),
+  await withRuntimeSingleflight(`project-atespace:${input.projectID ?? input.atespace}`, () =>
+    input.owner.ensureAtespace(input.atespace, input.editorPrincipal),
   );
-  await withRuntimeSingleflight(`project-template:${atespace}:${template.metadata.name}`, () =>
-    editor.ensureActorTemplateExists(template),
+  await withRuntimeSingleflight(
+    `project-template:${input.atespace}:${input.template.metadata.name}`,
+    () => input.editor.ensureActorTemplateExists(input.template),
   );
 }
 
@@ -246,15 +240,12 @@ export function applyProjectExecutionPolicy(
   return { ...base, egressHosts, ...(resources ? { resources } : {}) };
 }
 
-export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;
-
 export type SubstrateActorObservation = {
   engine: "substrate";
   actorUID?: string;
   state: string;
   version?: string;
 };
-
 export const substrateActorView = (actor: {
   metadata: { uid: string; version: string };
   status: { state: string };

@@ -39,16 +39,12 @@ export function segment(value: string) {
 
 export const repositoryPath = (repo: ForgeRepository) =>
   `repos/${segment(repo.owner)}/${segment(repo.name)}`;
-
 export const encodeRepoFilePath = (path: string) =>
   path.split("/").filter(Boolean).map(segment).join("/");
-
 export const hasInvalidRelativePath = (path: string) =>
   path.split("/").some((part) => !part || part === "." || part === "..") || path.includes("\\");
-
 export const basicAuth = (user: string, secret: string) =>
   `Basic ${Buffer.from(`${user}:${secret}`).toString("base64")}`;
-
 export const excerptBytes = (text: string, bytes: number) =>
   Buffer.from(text).subarray(0, bytes).toString("utf8");
 
@@ -63,7 +59,6 @@ async function onNotFound<T, F>(fn: () => Promise<T>, fallback: () => F): Promis
 
 export const nullOnNotFound = <T>(fn: () => Promise<T>): Promise<T | null> =>
   onNotFound(fn, () => null);
-
 export const requireFound = <T>(fn: () => Promise<T>, message: string): Promise<T> =>
   onNotFound(fn, () => {
     throw new Error(message);
@@ -204,16 +199,13 @@ export async function readBoundedResponseBytes(
   }
 }
 
-export async function boundedJson(
+export const boundedJson = async (
   response: Response,
   maxBytes: number,
   label: string,
   options?: { readonly allowEmpty?: boolean },
-): Promise<unknown> {
-  return JSON.parse(
-    (await readBoundedResponseBytes(response, maxBytes, label, options)).toString("utf8"),
-  );
-}
+): Promise<unknown> =>
+  JSON.parse((await readBoundedResponseBytes(response, maxBytes, label, options)).toString("utf8"));
 
 export function createForgeTransport(options: ForgeClientOptions): ForgeTransport {
   const request = options.fetch ?? fetch;
@@ -238,32 +230,23 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
     }
   }
 
-  async function throwHttpError(result: Response): Promise<never> {
-    const base = options.formatError?.(result.status);
+  async function response(path: string, init: RequestInit = {}) {
+    const res = await send(path, init);
+    if (res.ok) return res;
+    const base = options.formatError?.(res.status);
     let detail = "";
     if (!base) {
       try {
-        const parsed = JSON.parse(await result.text()) as { message?: unknown };
+        const parsed = JSON.parse(await res.text()) as { message?: unknown };
         if (typeof parsed.message === "string") detail = parsed.message.trim();
       } catch {}
     } else {
-      await result.text().catch(() => "");
+      await res.text().catch(() => "");
     }
     throw new ForgeHttpError(
-      result.status,
-      detail ? `Forge request failed with HTTP ${result.status}: ${detail}` : base,
+      res.status,
+      detail ? `Forge request failed with HTTP ${res.status}: ${detail}` : base,
     );
-  }
-
-  async function response(path: string, init: RequestInit = {}) {
-    const result = await send(path, init);
-    if (result.ok) return result;
-    return throwHttpError(result);
-  }
-
-  async function json<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await response(path, init);
-    return (await res.json()) as T;
   }
 
   const sendBody = (path: string, method: string, payload?: unknown, init: RequestInit = {}) =>
@@ -277,12 +260,13 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
     send,
     response,
     sendBody,
-    json,
+    json: async <T = unknown>(path: string, init?: RequestInit) =>
+      (await response(path, init)).json() as Promise<T>,
     jsonBody: async <T = unknown>(
       path: string,
       method: string,
       payload: unknown,
-      init: RequestInit = {},
+      init?: RequestInit,
     ) => (await sendBody(path, method, payload, init)).json() as Promise<T>,
     deleteOptional: async (path: string) => {
       await nullOnNotFound(() => response(path, { method: "DELETE" }));

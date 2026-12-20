@@ -1,8 +1,6 @@
 import { z } from "zod";
 import { createPendingRpcMap } from "./frame-transport";
 
-// Concrete process boundary to the official generated gRPC client. Vendor
-// protobuf types stay here, never in the Workspace/Attempt domain.
 export const SUBSTRATE_CONTROL_DEFAULTS = {
   bridge: "/usr/local/bin/kabiro-substrate-control",
   endpoint: "api.ate-system.svc:443",
@@ -37,15 +35,10 @@ export class SubstrateRPCError extends Error {
     super(message);
   }
 }
-
 export const isSubstrateRPCError = (error: unknown, code?: string): error is SubstrateRPCError =>
   error instanceof SubstrateRPCError && (code === undefined || error.code === code);
 
-type SubstrateCallOptions = {
-  signal?: AbortSignal | undefined;
-  timeoutMs?: number | undefined;
-};
-
+type SubstrateCallOptions = { signal?: AbortSignal | undefined; timeoutMs?: number | undefined };
 export type SubstrateCall = (
   method: string,
   request: unknown,
@@ -54,27 +47,24 @@ export type SubstrateCall = (
 
 const DEFAULT_RPC_TIMEOUT_MS = 180_000;
 const LIFECYCLE_RPC_TIMEOUT_MS = 10 * 60_000;
-const MIN_RPC_TIMEOUT_MS = 1_000;
-const BRIDGE_TIMEOUT_HEADROOM_MS = 5_000;
-
-function substrateMethodTimeoutMs(method: string): number {
-  return method === "SuspendActor" || method === "ResumeActor"
-    ? LIFECYCLE_RPC_TIMEOUT_MS
-    : DEFAULT_RPC_TIMEOUT_MS;
-}
 
 function clampTimeoutMs(method: string, requested?: number): number {
-  if (requested === undefined || !Number.isFinite(requested) || requested <= 0)
-    return substrateMethodTimeoutMs(method);
-  return Math.max(MIN_RPC_TIMEOUT_MS, Math.min(Math.round(requested), LIFECYCLE_RPC_TIMEOUT_MS));
+  const fallback =
+    method === "SuspendActor" || method === "ResumeActor"
+      ? LIFECYCLE_RPC_TIMEOUT_MS
+      : DEFAULT_RPC_TIMEOUT_MS;
+  if (requested === undefined || !Number.isFinite(requested) || requested <= 0) return fallback;
+  return Math.max(1_000, Math.min(Math.round(requested), LIFECYCLE_RPC_TIMEOUT_MS));
 }
 
 function abortError(signal: AbortSignal, method: string): Error {
-  const reason = signal.reason;
-  if (reason instanceof Error) return reason;
-  return new Error(
-    typeof reason === "string" && reason ? reason : `Native control RPC ${method} was aborted`,
-  );
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error(
+        typeof signal.reason === "string" && signal.reason
+          ? signal.reason
+          : `Native control RPC ${method} was aborted`,
+      );
 }
 
 async function readTextStream(stream: unknown, onChunk: (chunk: string) => boolean) {
@@ -84,11 +74,10 @@ async function readTextStream(stream: unknown, onChunk: (chunk: string) => boole
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      if (!onChunk(decoder.decode(value, { stream: true }))) return;
+      if (done || !onChunk(decoder.decode(value, { stream: true }))) return;
     }
   } catch {
-    // Ignore stream teardown errors during bridge shutdown.
+    /* Ignore stream teardown errors during bridge shutdown. */
   }
 }
 
@@ -111,12 +100,11 @@ class PersistentSubstrateBridge {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      // Do not hand Forgejo, model or human credentials to the bridge.
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
     });
     this.#child = child;
-    void readTextStream(child.stderr, (chunk) => {
-      if (this.#stderr.length < 4096) this.#stderr += chunk;
+    void readTextStream(child.stderr, (c) => {
+      if (this.#stderr.length < 4096) this.#stderr += c;
       return true;
     });
     void this.#readStdout(child.stdout);
@@ -147,8 +135,7 @@ class PersistentSubstrateBridge {
       }
       return true;
     });
-    const tail = buffer.trim();
-    if (tail) this.#handleLine(tail);
+    if (buffer.trim()) this.#handleLine(buffer.trim());
   }
 
   #handleLine(line: string) {
@@ -157,8 +144,7 @@ class PersistentSubstrateBridge {
       frame = JSON.parse(line) as typeof frame;
     } catch {
       this.#pending.failAll(new Error("Native control bridge emitted an invalid frame"));
-      this.close();
-      return;
+      return this.close();
     }
     if (
       !frame ||
@@ -169,36 +155,20 @@ class PersistentSubstrateBridge {
           typeof frame.error.message !== "string"))
     ) {
       this.#pending.failAll(new Error("Native control bridge emitted an unexpected frame"));
-      this.close();
-      return;
+      return this.close();
     }
     if (typeof frame.id !== "string" || !frame.id) {
-      // An ID-less error frame (e.g. a decode error) must not kill unrelated in-flight RPCs.
       if (frame.error) return;
       this.#pending.failAll(new Error("Native control bridge emitted an unexpected frame"));
-      this.close();
-      return;
+      return this.close();
     }
     const entry = this.#pending.take(frame.id);
     if (!entry) return;
-    if (frame.error) {
+    if (frame.error)
       entry.reject(
         new SubstrateRPCError(frame.error.code as string, frame.error.message as string),
       );
-      return;
-    }
-    entry.resolve(frame.result);
-  }
-
-  #sendCancel(id: string) {
-    const stdin = this.#child?.stdin;
-    if (this.#closed || !stdin || typeof stdin === "number") return;
-    try {
-      stdin.write(`${JSON.stringify({ id, cancel: true })}\n`);
-      void stdin.flush();
-    } catch {
-      // Ignore cancel write failures when bridge is already tearing down.
-    }
+    else entry.resolve(frame.result);
   }
 
   call(
@@ -210,8 +180,7 @@ class PersistentSubstrateBridge {
     if (this.#closed) return Promise.reject(new Error("Native control bridge is closed"));
     const signal = options?.signal;
     if (signal?.aborted) return Promise.reject(abortError(signal, method));
-    const child = this.#ensureStarted();
-    const stdin = child.stdin;
+    const stdin = this.#ensureStarted().stdin;
     if (!stdin || typeof stdin === "number")
       return Promise.reject(new Error("Native control bridge stdin is unavailable"));
     const id = crypto.randomUUID();
@@ -219,16 +188,20 @@ class PersistentSubstrateBridge {
     const entry = this.#pending.add(
       id,
       undefined,
-      timeoutMs + BRIDGE_TIMEOUT_HEADROOM_MS,
+      timeoutMs + 5_000,
       `Native control RPC ${method} timed out`,
     );
-    const onAbort = signal
-      ? () => {
-          this.#sendCancel(id);
-          this.#pending.cancel(id, abortError(signal, method), entry);
-        }
-      : undefined;
-    if (signal && onAbort) {
+    if (signal) {
+      const onAbort = () => {
+        if (!this.#closed)
+          try {
+            stdin.write(`${JSON.stringify({ id, cancel: true })}\n`);
+            void stdin.flush();
+          } catch {
+            /* tearing down */
+          }
+        this.#pending.cancel(id, abortError(signal, method), entry);
+      };
       signal.addEventListener("abort", onAbort, { once: true });
       void entry.promise.then(
         () => signal.removeEventListener("abort", onAbort),
@@ -253,15 +226,15 @@ class PersistentSubstrateBridge {
       try {
         if (child.stdin && typeof child.stdin !== "number") child.stdin.end();
       } catch {
-        // Ignore already-closed stdin.
+        /* closed */
       }
       if (child.exitCode === null) {
         child.kill("SIGTERM");
-        const killTimer = setTimeout(() => {
+        const t = setTimeout(() => {
           if (child.exitCode === null) child.kill("SIGKILL");
         }, 5_000);
-        killTimer.unref();
-        void child.exited.finally(() => clearTimeout(killTimer));
+        t.unref();
+        void child.exited.finally(() => clearTimeout(t));
       }
     }
     this.#pending.failAll(new Error("Native control bridge closed"));
@@ -278,31 +251,24 @@ export function closePersistentSubstrateBridges() {
   }
 }
 
-function persistentBridgeFor(path: string) {
-  let instance = persistentBridges.get(path);
-  if (!instance) {
-    if (!exitHookRegistered) {
-      exitHookRegistered = true;
-      process.once("exit", () => closePersistentSubstrateBridges());
-    }
-    instance = new PersistentSubstrateBridge(path, () => {
-      if (persistentBridges.get(path) === instance) persistentBridges.delete(path);
-    });
-    persistentBridges.set(path, instance);
-  }
-  return instance;
-}
-
-/**
- * Multiplexes Substrate control-plane RPCs over a single persistent
- * `kabiro-substrate-control` process with pooled HTTP/2 gRPC channels.
- */
 export function createPersistentSubstrateControl(
   configuration: SubstrateConnection,
 ): SubstrateCall {
   const { bridge, ...connection } = substrateConnection.parse(configuration);
-  return (method, request, options) =>
-    persistentBridgeFor(bridge).call(connection, method, request, options);
+  return (method, request, options) => {
+    let instance = persistentBridges.get(bridge);
+    if (!instance) {
+      if (!exitHookRegistered) {
+        exitHookRegistered = true;
+        process.once("exit", () => closePersistentSubstrateBridges());
+      }
+      instance = new PersistentSubstrateBridge(bridge, () => {
+        if (persistentBridges.get(bridge) === instance) persistentBridges.delete(bridge);
+      });
+      persistentBridges.set(bridge, instance);
+    }
+    return instance.call(connection, method, request, options);
+  };
 }
 
 export const nativeRuntime = z.object({
@@ -313,11 +279,7 @@ export const nativeRuntime = z.object({
   }),
 });
 
-type NativeResourceRef = {
-  atespace: string;
-  name: string;
-};
-
+type NativeResourceRef = { atespace: string; name: string };
 type NativeMetadata = {
   name: string;
   atespace?: string | undefined;
@@ -325,20 +287,12 @@ type NativeMetadata = {
   version: string;
   createTime: string;
 };
-
-type NativeActorTemplate = {
-  metadata: NativeMetadata;
-  [key: string]: unknown;
-};
-
 export type NativeActor = {
   metadata: NativeMetadata;
   actorTemplate: NativeResourceRef;
   workerSelector?: { matchLabels: Record<string, string> } | undefined;
   status: {
     state: string;
-    // A suspended Actor can release its worker assignment while its checkpoint
-    // remains attached to this node. Absence of the assignment is not detach.
     assignedNode?: string | undefined;
     crash?: { message: string; crashTime?: string | undefined } | undefined;
     lastAssignedGeneration?: number | undefined;
@@ -346,45 +300,33 @@ export type NativeActor = {
     workerAssignment?: { sandboxRuntime: NativeRuntime; [key: string]: unknown } | undefined;
   };
 };
-
-type NativeEgressRule = {
-  tlsPassthrough: {
-    hostnames: string[];
-    ports: { numbers: number[] };
-  };
-};
-
+type NativeEgressRule = { tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } };
 type NativeSuspendMode = "DURABILITY_MODE_ASYNCHRONOUS" | "DURABILITY_MODE_SYNCHRONOUS";
-
 type CreateActorInput = {
   metadata: NativeResourceRef;
   actorTemplate: NativeResourceRef;
   workerSelector?: { matchLabels: Record<string, string> } | undefined;
 };
-
 type DeleteResourceOptions = SubstrateCallOptions & {
   uid?: string | undefined;
   version?: string | undefined;
   throwOnError?: boolean | undefined;
 };
-
 type DeleteActorOptions = DeleteResourceOptions & {
   onObserved?: ((actor: NativeActor) => Promise<void>) | undefined;
 };
 
-export const isNativeActor = (value: unknown): value is NativeActor =>
-  typeof value === "object" &&
-  value !== null &&
-  typeof (value as NativeActor).metadata?.uid === "string" &&
-  typeof (value as NativeActor).status?.state === "string";
+export const isNativeActor = (v: unknown): v is NativeActor =>
+  typeof v === "object" &&
+  v !== null &&
+  typeof (v as NativeActor).metadata?.uid === "string" &&
+  typeof (v as NativeActor).status?.state === "string";
 
-function unwrapNativeActor(response: unknown): NativeActor | null {
+const unwrapNativeActor = (res: unknown): NativeActor | null => {
   const raw =
-    response && typeof response === "object" && "actor" in response
-      ? (response as { actor?: unknown }).actor
-      : response;
+    res && typeof res === "object" && "actor" in res ? (res as { actor?: unknown }).actor : res;
   return isNativeActor(raw) ? raw : null;
-}
+};
 
 export type SubstrateControl = {
   readonly call: SubstrateCall;
@@ -426,9 +368,9 @@ async function optionalRPC<T>(
 ): Promise<T | null> {
   try {
     return (await call(method, request, options)) as T;
-  } catch (error) {
-    if (isSubstrateRPCError(error, "NotFound")) return null;
-    throw error;
+  } catch (e) {
+    if (isSubstrateRPCError(e, "NotFound")) return null;
+    throw e;
   }
 }
 
@@ -440,62 +382,27 @@ async function idempotentCreate(
 ): Promise<void> {
   try {
     await call(method, request, options);
-  } catch (error) {
-    if (isSubstrateRPCError(error, "AlreadyExists")) return;
-    throw error;
+  } catch (e) {
+    if (!isSubstrateRPCError(e, "AlreadyExists")) throw e;
   }
 }
 
-async function createOrGet<T>(
+async function directDelete(
   call: SubstrateCall,
-  createMethod: string,
-  createRequest: unknown,
-  getMethod: string,
-  getRequest: unknown,
-  options?: SubstrateCallOptions,
-): Promise<T> {
-  options?.signal?.throwIfAborted();
-  try {
-    return (await call(createMethod, createRequest, options)) as T;
-  } catch (error) {
-    if (isSubstrateRPCError(error, "AlreadyExists")) {
-      const existing = await optionalRPC<T>(call, getMethod, getRequest, options);
-      if (existing) return existing;
-    }
-    throw error;
-  }
-}
-
-async function optimisticDelete<T extends { metadata?: { uid?: unknown; version?: unknown } }>(
-  call: SubstrateCall,
-  getMethod: string,
   deleteMethod: string,
   req: Record<string, unknown>,
-  options?: DeleteResourceOptions & { onObserved?: ((existing: T) => Promise<void>) | undefined },
+  options?: DeleteResourceOptions,
 ): Promise<boolean> {
   const rpcOpts =
     options?.signal || options?.timeoutMs !== undefined
       ? { signal: options.signal, timeoutMs: options.timeoutMs }
       : undefined;
-  const del = (uid: string, version: string) =>
-    call(deleteMethod, { ...req, options: { uid, version } }, rpcOpts);
+  const payload =
+    options?.uid && options.version
+      ? { ...req, options: { uid: options.uid, version: options.version } }
+      : req;
   try {
-    if (options?.uid && options.version) {
-      try {
-        await del(options.uid, options.version);
-        return true;
-      } catch (cause) {
-        if (isSubstrateRPCError(cause, "NotFound")) return true;
-        if (!isSubstrateRPCError(cause, "FailedPrecondition")) throw cause;
-      }
-    }
-    const existing = await optionalRPC<T>(call, getMethod, req, rpcOpts);
-    if (!existing) return true;
-    await options?.onObserved?.(existing);
-    const meta = existing.metadata;
-    if (typeof meta?.uid !== "string" || typeof meta?.version !== "string") return false;
-    if (options?.uid && !options.onObserved && meta.uid !== options.uid) return true;
-    await del(meta.uid, meta.version);
+    await call(deleteMethod, payload, rpcOpts);
     return true;
   } catch (cause) {
     if (isSubstrateRPCError(cause, "NotFound")) return true;
@@ -525,22 +432,30 @@ export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
     ensureActorTemplateExists: (actorTemplate, options) =>
       idempotentCreate(call, "CreateActorTemplate", { actorTemplate }, options),
     deleteActorTemplate: (ref, options) =>
-      optimisticDelete<NativeActorTemplate>(
-        call,
-        "GetActorTemplate",
-        "DeleteActorTemplate",
-        { actorTemplate: ref },
-        options,
-      ),
+      directDelete(call, "DeleteActorTemplate", { actorTemplate: ref }, options),
     getActor: (ref, options) => optionalRPC<NativeActor>(call, "GetActor", { actor: ref }, options),
-    ensureActor: (ref, actor, options) =>
-      createOrGet<NativeActor>(call, "CreateActor", { actor }, "GetActor", { actor: ref }, options),
+    async ensureActor(ref, actor, options) {
+      options?.signal?.throwIfAborted();
+      try {
+        return (await call("CreateActor", { actor }, options)) as NativeActor;
+      } catch (error) {
+        if (isSubstrateRPCError(error, "AlreadyExists")) {
+          const existing = await optionalRPC<NativeActor>(
+            call,
+            "GetActor",
+            { actor: ref },
+            options,
+          );
+          if (existing) return existing;
+        }
+        throw error;
+      }
+    },
     resumeActor: async (ref, options) =>
       unwrapNativeActor(await call("ResumeActor", { actor: ref }, options)),
     suspendActor: async (ref, mode = "DURABILITY_MODE_ASYNCHRONOUS", options) =>
       unwrapNativeActor(await call("SuspendActor", { actor: ref, options: { mode } }, options)),
-    deleteActor: (ref, options) =>
-      optimisticDelete<NativeActor>(call, "GetActor", "DeleteActor", { actor: ref }, options),
+    deleteActor: (ref, options) => directDelete(call, "DeleteActor", { actor: ref }, options),
     ensureActorEgressPolicy: (ref, rules, options) =>
       idempotentCreate(
         call,

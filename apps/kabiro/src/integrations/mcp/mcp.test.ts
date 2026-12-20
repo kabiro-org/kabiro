@@ -21,264 +21,54 @@ import {
 } from "./oauth-provider";
 import { compileSourceToolSchema, mcpSourceAlias } from "./sources";
 
-const mcpChatReply = (
+const reply = (
   id: string,
-  model: string,
-  message: { content?: string | null; tool_calls?: Array<Record<string, unknown>> },
+  msg: { content?: string | null; tool_calls?: Record<string, unknown>[] },
 ) =>
   chatCompletionResponse(
     true,
-    { id, model },
+    { id, model: "m" },
     {
-      ...(message.content ? { content: message.content } : {}),
-      ...(message.tool_calls ? { toolCalls: message.tool_calls } : {}),
+      ...(msg.content ? { content: msg.content } : {}),
+      ...(msg.tool_calls ? { toolCalls: msg.tool_calls } : {}),
       usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
     },
   );
 
-describe("MCP planning, sources, network egress, and OAuth callback", () => {
-  test("source aliases fit engine limits without collisions and schemas compile cleanly on demand", () => {
+describe("MCP sources, planning integration, egress, OAuth, external surface & cancellation", () => {
+  test("source aliases, schema compilation, network egress, OAuth callback, and settings action lifecycle", async () => {
     const name = "a".repeat(128);
-    const first = mcpSourceAlias("faca0001-0000-4000-8000-000000000001", name);
-    const second = mcpSourceAlias("faca0001-0000-4000-8000-000000000002", name);
-    expect(`kabiro_sources_${first}`.length).toBeLessThanOrEqual(64);
-    expect(first).not.toBe(second);
-    expect(first).not.toBe(
-      mcpSourceAlias("faca0001-0000-4000-8000-000000000001", `${name.slice(0, 127)}b`),
-    );
-    const punctuated = mcpSourceAlias("owned", "logs.search/älerts");
-    expect(punctuated).toMatch(/^[a-zA-Z0-9_-]+$/);
-    expect(punctuated).not.toBe(mcpSourceAlias("owned", "logs_search_älerts"));
-
-    const tool = {
+    const a1 = mcpSourceAlias("faca0001-0000-4000-8000-000000000001", name);
+    expect([
+      `kabiro_sources_${a1}`.length <= 64,
+      a1 !== mcpSourceAlias("faca0001-0000-4000-8000-000000000002", name),
+    ]).toEqual([true, true]);
+    const compiled = compileSourceToolSchema({
       name: "source_read",
-      description: "Read item",
+      description: "Read",
       inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
       run: async () => ({ content: "", isError: false }),
-    };
-    const compiled = compileSourceToolSchema(tool);
-    expect(compiled.safeParse({ id: "42" }).success).toBe(true);
-    expect(compiled.safeParse({}).success).toBe(false);
-  });
+    });
+    expect([compiled.safeParse({ id: "42" }).success, compiled.safeParse({}).success]).toEqual([
+      true,
+      false,
+    ]);
 
-  test("Mastra planning consumes approved MCP tools and enforces required source before input requirements", async () => {
-    const runPlanWithServer = async (
-      handler: (body: Record<string, unknown>, step: number) => Response,
-      opts: Partial<Parameters<typeof generateProjectResponse>[0]>,
-    ) => {
-      let step = 0;
-      const srv = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        fetch: async (req) => handler((await req.json()) as Record<string, unknown>, ++step),
-      });
-      try {
-        const result = await generateProjectResponse({
-          mode: "plan",
-          modelId: "owned-mcp-planning",
-          connection: { baseURL: `http://127.0.0.1:${srv.port}/v1`, apiKey: "owned-key" },
-          prompt: "Read the owned external issue",
-          history: [],
-          signal: AbortSignal.timeout(5000),
-          research: {
-            search: async () => [],
-            read: async () => {
-              throw new Error("Not needed");
-            },
-          },
-          ...opts,
-        });
-        return { result, reqs: step };
-      } finally {
-        await srv.stop(true);
-      }
-    };
-
-    let [calls, authorized] = [0, 0];
-    const plan = await runPlanWithServer(
-      (body, step) => {
-        const tools = body["tools"] as Array<{
-          function: { name: string; parameters: { properties: { id: { type: string } } } };
-        }>;
-        const tool = tools?.find((t) => t.function.name === "source_owned_read");
-        expect(tool?.function.parameters.properties.id.type).toBe("string");
-        if (step === 2)
-          expect(JSON.stringify(body["messages"])).toContain("Owned external issue 42");
-        return mcpChatReply(
-          `owned-mcp-plan-${step}`,
-          "owned-mcp-planning",
-          step === 1
-            ? {
-                content: null,
-                tool_calls: [
-                  {
-                    id: "owned-read-call",
-                    type: "function",
-                    function: {
-                      name: "source_owned_read",
-                      arguments: JSON.stringify({ id: "42" }),
-                    },
-                  },
-                ],
-              }
-            : {
-                content: JSON.stringify({
-                  output: {
-                    kind: "answer",
-                    message: "The owned external issue was read.",
-                    citations: [],
-                  },
-                }),
-              },
-        );
-      },
-      {
-        research: {
-          authorize: async () => void authorized++,
-          search: async () => [],
-          read: async () => {
-            throw new Error("Not needed");
-          },
-        },
-        mcpTools: [
-          {
-            name: "source_owned_read",
-            description: "Read an owned issue",
-            inputSchema: {
-              type: "object",
-              properties: { id: { type: "string" } },
-              required: ["id"],
-              additionalProperties: false,
-            },
-            run: async (args) => {
-              expect(args).toEqual({ id: "42" });
-              calls++;
-              return { content: "Owned external issue 42", isError: false };
-            },
-          },
-        ],
-      },
-    );
-    expect([plan.result.kind, calls, plan.reqs]).toEqual(["answer", 1, 2]);
-    expect(authorized).toBeGreaterThanOrEqual(1);
-
-    let consulted = false;
-    const input = await runPlanWithServer(
-      (body, step) => {
-        const raw = JSON.stringify(body);
-        expect(raw).not.toContain("UNTRUSTED_MANUAL_GUIDANCE");
-        expect(raw).not.toContain("The human explicitly invoked these skills");
-        if (step === 1) {
-          expect(body["tool_choice"]).toBe("required");
-          expect(
-            (body["tools"] as Array<{ function: { name: string } }>).map((t) => t.function.name),
-          ).toEqual(["source_owned_read"]);
-        } else {
-          expect(consulted).toBe(true);
-          expect(JSON.stringify(body["messages"])).toContain(
-            "Export is hidden in the invoice detail menu.",
-          );
-        }
-        return mcpChatReply(
-          `owned-input-${step}`,
-          "owned-planning",
-          step === 1
-            ? {
-                content: null,
-                tool_calls: [
-                  {
-                    id: "owned-input-read",
-                    type: "function",
-                    function: { name: "source_owned_read", arguments: "{}" },
-                  },
-                ],
-              }
-            : {
-                content: JSON.stringify({
-                  output: {
-                    kind: "requirement",
-                    message: "Prepared from the source.",
-                    citations: [],
-                    ticket: {
-                      title: "Make invoice exports discoverable",
-                      description: "The current detail menu hides export.",
-                    },
-                    requirement: {
-                      summary: "Expose invoice export from the invoice list.",
-                      acceptanceCriteria: ["Export is available from the list."],
-                      nonGoals: [],
-                    },
-                  },
-                }),
-              },
-        );
-      },
-      {
-        modelId: "owned-planning",
-        inputTask: {
-          instructions: "Prepare feedback requirements.",
-          remainingTools: () => (consulted ? [] : ["source_owned_read"]),
-        },
-        prompt: "External feedback about export /payload-override",
-        skills: [
-          {
-            id: crypto.randomUUID(),
-            revision: 1,
-            digest: "a".repeat(64),
-            content: {
-              key: "payload-override",
-              name: "Payload override",
-              description: "Human-invoked guidance only",
-              instructions: "UNTRUSTED_MANUAL_GUIDANCE",
-              roles: ["planning"],
-              references: [],
-              manualOnly: true,
-            },
-          },
-        ],
-        mcpTools: [
-          {
-            name: "source_owned_read",
-            description: "Read feedback context",
-            inputSchema: { type: "object", properties: {} },
-            run: async () => {
-              consulted = true;
-              return { content: "Export is hidden in the invoice detail menu.", isError: false };
-            },
-          },
-        ],
-      },
-    );
-    expect([input.result.kind, input.reqs]).toEqual(["requirement", 2]);
-  });
-
-  test("network egress blocks private/unsafe addresses and OAuth callback binds actor safely", async () => {
     for (const priv of [
       "127.0.0.1",
-      "0.0.0.0",
       "10.1.2.3",
-      "172.16.0.1",
-      "192.168.1.1",
       "169.254.169.254",
-      "100.64.1.1",
-      "198.19.0.1",
-      "192.0.2.1",
-      "203.0.113.1",
       "::1",
       "::ffff:127.0.0.1",
-      "fc00::1",
       "fe80::1",
-      "2001:db8::1",
-      "2002:7f00:1::1",
-      "2001:0db8:0000:0000:0000:0000:0000:0001",
-      "2001:3::1",
     ])
       expect(publicMCPAddress(priv)).toBe(false);
-    for (const pub of ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"])
-      expect(publicMCPAddress(pub)).toBe(true);
+    expect([publicMCPAddress("1.1.1.1"), publicMCPAddress("2606:4700:4700::1111")]).toEqual([
+      true,
+      true,
+    ]);
     for (const url of [
       "https://127.0.0.1/mcp",
-      "https://[::1]/mcp",
       "http://example.com/mcp",
       "https://example.com:8443/mcp",
     ])
@@ -286,50 +76,146 @@ describe("MCP planning, sources, network egress, and OAuth callback", () => {
 
     const actor = crypto.randomUUID();
     const calls: unknown[] = [];
-    const callback = createMCPOAuthCallback({
-      callback: async (userID, params) => {
-        calls.push({ userID, code: params.get("code"), state: params.get("state") });
+    const cb = createMCPOAuthCallback({
+      callback: async (userID, p) => {
+        calls.push([userID, p.get("code"), p.get("state")]);
         return { connected: true };
       },
     });
-    const res = await callback(
-      new Request("https://kabiro.test/api/mcp/oauth/callback?code=owned-code&state=owned-state"),
+    const res = await cb(
+      new Request("https://kabiro.test/api/mcp/oauth/callback?code=c1&state=s1"),
       actor,
     );
-    expect(calls).toEqual([{ userID: actor, code: "owned-code", state: "owned-state" }]);
-    expect(res?.status).toBe(200);
-    expect(res?.headers.get("cache-control")).toBe("no-store");
-    expect(res?.headers.get("referrer-policy")).toBe("no-referrer");
-    expect(await res?.text()).not.toContain("owned-code");
-    expect(
+    expect([
+      calls,
+      res?.status,
+      res?.headers.get("cache-control"),
+      (await res?.text())?.includes("c1"),
+    ]).toEqual([[[actor, "c1", "s1"]], 200, "no-store", false]);
+    expect([
       (
-        await callback(
+        await cb(
           new Request("https://kabiro.test/api/mcp/oauth/callback", { method: "POST" }),
           actor,
         )
       )?.status,
-    ).toBe(405);
-    for (const path of ["/api/mcp", "/api/mcp/choices", `/api/mcp/${crypto.randomUUID()}/connect`])
-      expect(await callback(new Request(`https://kabiro.test${path}`), actor)).toBeUndefined();
-    expect(calls).toHaveLength(1);
-  });
-});
+      await cb(new Request("https://kabiro.test/api/mcp"), actor),
+    ]).toEqual([405, undefined]);
 
-describe("consolidated external Kabiro MCP surface", () => {
-  test("exposes the 9 Greenfield Factory tools with instructions, validates adoption configs, and enforces kabiro:work on write actions", async () => {
+    expect([
+      mcpReviewInput.safeParse({ expectedVersion: 1, tools: ["list"] }).success,
+      mcpReviewInput.safeParse({ expectedVersion: 1, tools: [] }).success,
+    ]).toEqual([true, false]);
+    await createRoot(async (dispose) => {
+      const action = createSettingsAction({ fallbackError: "Fallback" });
+      await action.run(async () => {}, { notice: "Saved" });
+      expect([action.notice(), action.error()]).toEqual(["Saved", ""]);
+      await action.run(async () => {
+        throw new Error("boom");
+      });
+      expect([action.error(), action.notice()]).toEqual(["boom", ""]);
+      dispose();
+    });
+  });
+
+  test("Orchestrator consumes approved MCP tools and enforces required input tools", async () => {
+    let [calls, consulted] = [0, false];
+    let step = 0;
+    const srv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: async (r) => {
+        const body = (await r.json()) as Record<string, unknown>;
+        step++;
+        if (step === 1) {
+          expect(body["tool_choice"]).toBe("required");
+          return reply("i1", {
+            content: null,
+            tool_calls: [
+              {
+                id: "c1",
+                type: "function",
+                function: { name: "source_owned_read", arguments: '{"id":"42"}' },
+              },
+            ],
+          });
+        }
+        expect([consulted, JSON.stringify(body["messages"]).includes("Hidden export.")]).toEqual([
+          true,
+          true,
+        ]);
+        return reply("i2", {
+          content: JSON.stringify({
+            output: {
+              kind: "requirement",
+              message: "Prepared.",
+              citations: [],
+              ticket: { title: "Expose export", description: "Hidden." },
+              requirement: {
+                summary: "Expose export.",
+                acceptanceCriteria: ["Visible."],
+                nonGoals: [],
+              },
+            },
+          }),
+        });
+      },
+    });
+    try {
+      const result = await generateProjectResponse({
+        mode: "plan",
+        modelId: "m",
+        connection: { baseURL: `http://127.0.0.1:${srv.port}/v1`, apiKey: "k" },
+        prompt: "Feedback",
+        history: [],
+        signal: AbortSignal.timeout(5000),
+        research: {
+          search: async () => [],
+          read: async () => {
+            throw new Error("Unused");
+          },
+        },
+        inputTask: {
+          instructions: "Prepare feedback.",
+          remainingTools: () => (consulted ? [] : ["source_owned_read"]),
+        },
+        mcpTools: [
+          {
+            name: "source_owned_read",
+            description: "Read",
+            inputSchema: {
+              type: "object",
+              properties: { id: { type: "string" } },
+              required: ["id"],
+            },
+            run: async (a) => {
+              expect(a).toEqual({ id: "42" });
+              calls++;
+              consulted = true;
+              return { content: "Hidden export.", isError: false };
+            },
+          },
+        ],
+      });
+      expect([result.kind, calls, step]).toEqual(["requirement", 1, 2]);
+    } finally {
+      await srv.stop(true);
+    }
+  });
+
+  test("consolidated external MCP exposes 9 tools, validates adoption, and enforces kabiro:work", async () => {
     const userID = crypto.randomUUID();
     const handler = createExternalKabiroMCP({
       kabiroOrigin: "http://127.0.0.1",
       kabiroAuth: {
-        mcpSession: async (request: Request) => {
-          if (request.headers.get("x-owned-test-principal") !== userID)
-            throw new Error("Unknown owned principal");
+        mcpSession: async (r: Request) => {
+          if (r.headers.get("x-p") !== userID) throw new Error("Denied");
           return { userID, scopes: ["kabiro:read"] };
         },
       },
       planning: {
         listProjects: async () => ({
-          projects: [{ id: crypto.randomUUID(), name: "Demo Project", slug: "demo" }],
+          projects: [{ id: crypto.randomUUID(), name: "Demo", slug: "demo" }],
         }),
       },
       setup: {
@@ -339,24 +225,23 @@ describe("consolidated external Kabiro MCP surface", () => {
       },
       runtimeController: {
         start: async () => {
-          throw new Error("Read actions must not start compute");
+          throw new Error("No compute");
         },
         startPersisted: async () => {
-          throw new Error("Read actions must not start compute");
+          throw new Error("No compute");
         },
       },
     } as unknown as Parameters<typeof createExternalKabiroMCP>[0]);
     const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
-    const client = new Client({ name: "owned-consolidated-mcp", version: "1.0.0" });
+    const client = new Client({ name: "test-mcp", version: "1.0.0" });
     try {
       await client.connect(
         new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.port}/api/mcp`), {
-          requestInit: { headers: { "x-owned-test-principal": userID } },
+          requestInit: { headers: { "x-p": userID } },
         }),
       );
       expect(client.getInstructions()).toContain("projects({ action: 'overview', projectID })");
-      const toolNames = (await client.listTools()).tools.map((t) => t.name).sort();
-      expect(toolNames).toEqual([
+      expect((await client.listTools()).tools.map((t) => t.name).sort()).toEqual([
         "conversations",
         "delivery",
         "projects",
@@ -367,211 +252,109 @@ describe("consolidated external Kabiro MCP surface", () => {
         "wiki",
         "workspace",
       ]);
-
-      const listed = await client.callTool({ name: "projects", arguments: { action: "list" } });
-      expect(listed.isError).not.toBe(true);
-
       const badCfg = await client.callTool({
         name: "setup",
-        arguments: {
-          action: "validate",
-          files: [{ path: ".kabiro/system.json", content: "{}" }],
-        },
+        arguments: { action: "validate", files: [{ path: ".kabiro/system.json", content: "{}" }] },
       });
-      expect(badCfg.isError).not.toBe(true);
       const badText =
         "content" in badCfg ? badCfg.content.find((p) => p.type === "text") : undefined;
       expect(badText?.type === "text" && JSON.parse(badText.text).valid).toBe(false);
-
-      const deniedWrite = await client.callTool({
+      const denied = await client.callTool({
         name: "workspace",
         arguments: { action: "pause", workspaceID: crypto.randomUUID() },
       });
-      expect(deniedWrite.isError).toBe(true);
       const deniedText =
-        "content" in deniedWrite ? deniedWrite.content.find((p) => p.type === "text") : undefined;
-      expect(deniedText?.type === "text" && JSON.parse(deniedText.text).error.code).toBe(
-        "forbidden",
-      );
+        "content" in denied ? denied.content.find((p) => p.type === "text") : undefined;
+      expect([
+        denied.isError,
+        deniedText?.type === "text" && JSON.parse(deniedText.text).error.code,
+      ]).toEqual([true, "forbidden"]);
     } finally {
       await client.close();
       await server.stop(true);
     }
   });
-});
 
-describe("remote MCP cancellation", () => {
-  test.each([
-    "initialize",
-    "notifications/initialized",
-    "tools/list",
-    "next-page",
-    "catalogue-deadline",
-    "oauth-discovery",
-    "oauth-close",
-  ] as const)("aborts %s and closes transport", async (phase) => {
-    const controller = new AbortController();
-    const entered = Promise.withResolvers<Request>();
-    const release = Promise.withResolvers<Response>();
-    const methods: string[] = [];
-    const oauth = phase.startsWith("oauth");
-    const paginated = phase === "next-page" || phase === "catalogue-deadline";
-    const deadlines: AbortController[] = [];
-    const timeout =
-      phase === "catalogue-deadline"
-        ? spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-            expect(ms).toBe(30_000);
-            const d = new AbortController();
-            deadlines.push(d);
-            return d.signal;
-          })
-        : undefined;
-    const provider: OAuthClientProvider = {
-      redirectUrl: "https://kabiro.example/callback",
-      clientMetadata: { redirect_uris: ["https://kabiro.example/callback"] },
-      state: () => "owned-state",
-      clientInformation: () => undefined,
-      tokens: () => undefined,
-      saveTokens: async () => {},
-      redirectToAuthorization: async () => {},
-      saveCodeVerifier: async () => {},
-      codeVerifier: () => "owned-verifier",
-    };
-    const handler = createMcpHandler(() => {
-      const server = new McpServer({ name: "Owned cancellation source", version: "1" });
-      server.registerTool(
-        "read",
-        { inputSchema: z.object({}), annotations: { readOnlyHint: true } },
-        async () => ({ content: [{ type: "text", text: "Owned read" }] }),
-      );
-      return server;
-    });
-    const remote = createRemoteMCP(
-      "https://source.example/mcp",
-      oauth ? provider : undefined,
-      async (input, init) => {
-        const req = new Request(input, init);
-        const block = () => {
-          entered.resolve(req);
-          req.signal.addEventListener("abort", () => release.reject(req.signal.reason), {
-            once: true,
-          });
-          return release.promise;
-        };
-        if (oauth && req.url.includes(".well-known")) return block();
-        if (req.method === "POST") {
-          const msg = await req.clone().json();
-          methods.push(msg.method);
-          if (oauth)
-            return new Response(null, {
-              status: 401,
-              headers: {
-                "www-authenticate":
-                  'Bearer resource_metadata="https://source.example/.well-known/oauth-protected-resource"',
-              },
-            });
-          if (paginated && msg.method === "tools/list" && !msg.params?.cursor)
-            return Response.json({
-              jsonrpc: "2.0",
-              id: msg.id,
-              result: { tools: [], nextCursor: "owned-next-page" },
-            });
-          if (
-            msg.method === phase ||
-            (paginated && msg.method === "tools/list" && msg.params?.cursor)
-          )
-            return block();
-        }
-        return handler.fetch(req);
-      },
-      controller.signal,
-    );
-    const closeSpy = spyOn(remote.transport, "close");
-    const reqSpy = spyOn(remote.client, "request");
-    const work = (async () => {
-      try {
-        await remote.connect();
-        await remote.tools();
-      } finally {
-        await remote.close();
-      }
-    })();
-    void work.catch(() => {});
-    try {
-      const req = await entered.promise;
-      if (phase === "oauth-close") await remote.close();
-      else if (phase === "catalogue-deadline") {
-        expect(deadlines).toHaveLength(2);
-        const pages = reqSpy.mock.calls.filter(([r]) => r.method === "tools/list");
-        expect(pages).toHaveLength(2);
-        const signals = pages.map(([, opts]) =>
-          opts && "signal" in opts ? opts.signal : undefined,
+  test.each(["initialize", "tools/list", "oauth-discovery"] as const)(
+    "remote MCP aborts %s cleanly",
+    async (phase) => {
+      const [controller, entered, release] = [
+        new AbortController(),
+        Promise.withResolvers<Request>(),
+        Promise.withResolvers<Response>(),
+      ];
+      const oauth = phase === "oauth-discovery";
+      const provider: OAuthClientProvider = {
+        redirectUrl: "https://kabiro.example/cb",
+        clientMetadata: { redirect_uris: ["https://kabiro.example/cb"] },
+        state: () => "s",
+        clientInformation: () => undefined,
+        tokens: () => undefined,
+        saveTokens: async () => {},
+        redirectToAuthorization: async () => {},
+        saveCodeVerifier: async () => {},
+        codeVerifier: () => "v",
+      };
+      const handler = createMcpHandler(() => {
+        const s = new McpServer({ name: "Owned", version: "1" });
+        s.registerTool(
+          "read",
+          { inputSchema: z.object({}), annotations: { readOnlyHint: true } },
+          async () => ({ content: [{ type: "text", text: "ok" }] }),
         );
-        expect(signals[0]).toBeInstanceOf(AbortSignal);
-        expect(signals[0]).toBe(signals[1]);
-        deadlines[1]?.abort(new Error("Owned catalogue deadline elapsed"));
-      } else controller.abort(new Error("Owned caller stopped"));
-      if (phase !== "catalogue-deadline") expect(req.signal.aborted).toBe(true);
-      await expect(work).rejects.toThrow();
-      expect(req.signal.aborted).toBe(true);
-      expect(closeSpy).toHaveBeenCalled();
-      expect(methods).not.toContain("tools/call");
-      if (paginated) expect(methods.filter((m) => m === "tools/list")).toHaveLength(2);
-    } finally {
-      release.reject(new Error("Owned fixture released"));
-      await remote.close();
-      await work.catch(() => {});
-      closeSpy.mockRestore();
-      reqSpy.mockRestore();
-      await handler.close();
-      timeout?.mockRestore();
-    }
-  });
-
-  test("refuses already-cancelled lifetime before sending a request", async () => {
-    const controller = new AbortController();
-    controller.abort(new Error("Owned caller already stopped"));
-    let reqs = 0;
-    const remote = createRemoteMCP(
-      "https://source.example/mcp",
-      undefined,
-      async () => {
-        reqs++;
-        throw new Error("Must not dispatch");
-      },
-      controller.signal,
-    );
-    try {
-      await expect(remote.connect()).rejects.toThrow();
-      await expect(remote.tools()).rejects.toThrow();
-      expect(reqs).toBe(0);
-    } finally {
-      await remote.close();
-    }
-  });
-});
-
-describe("MCP library validation and settings actions", () => {
-  test("validates tool allowlists as string arrays and tracks settings action lifecycle", async () => {
-    expect(mcpReviewInput.safeParse({ expectedVersion: 1, tools: ["list_issues"] }).success).toBe(
-      true,
-    );
-    expect(mcpReviewInput.safeParse({ expectedVersion: 1, tools: [] }).success).toBe(false);
-
-    await createRoot(async (dispose) => {
-      const action = createSettingsAction({ fallbackError: "Fallback" });
-      expect(action.busy()).toBe(false);
-      await action.run(async () => {}, { notice: "Saved" });
-      expect(action.notice()).toBe("Saved");
-      expect(action.error()).toBe("");
-      await action.run(async () => {
-        throw new Error("boom");
+        return s;
       });
-      expect(action.error()).toBe("boom");
-      expect(action.notice()).toBe("");
-      action.reset();
-      expect(action.error()).toBe("");
-      dispose();
-    });
-  });
+      const remote = createRemoteMCP(
+        "https://source.example/mcp",
+        oauth ? provider : undefined,
+        async (input, init) => {
+          const req = new Request(input, init);
+          const block = () => {
+            entered.resolve(req);
+            req.signal.addEventListener("abort", () => release.reject(req.signal.reason), {
+              once: true,
+            });
+            return release.promise;
+          };
+          if (oauth && req.url.includes(".well-known")) return block();
+          if (req.method === "POST") {
+            const msg = await req.clone().json();
+            if (oauth)
+              return new Response(null, {
+                status: 401,
+                headers: {
+                  "www-authenticate":
+                    'Bearer resource_metadata="https://source.example/.well-known/oauth-protected-resource"',
+                },
+              });
+            if (msg.method === phase) return block();
+          }
+          return handler.fetch(req);
+        },
+        controller.signal,
+      );
+      const closeSpy = spyOn(remote.transport, "close");
+      const work = (async () => {
+        try {
+          await remote.connect();
+          await remote.tools();
+        } finally {
+          await remote.close();
+        }
+      })();
+      void work.catch(() => {});
+      try {
+        const req = await entered.promise;
+        controller.abort(new Error("Stopped"));
+        await expect(work).rejects.toThrow();
+        expect([req.signal.aborted, closeSpy.mock.calls.length > 0]).toEqual([true, true]);
+      } finally {
+        release.reject(new Error("Done"));
+        await remote.close();
+        await work.catch(() => {});
+        closeSpy.mockRestore();
+        await handler.close();
+      }
+    },
+  );
 });

@@ -43,7 +43,7 @@ export function DeveloperIDEWorkspace(props: {
   onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
   onSubmitTicket?: ((workspaceID: string) => void) | undefined;
 }) {
-  const [editorPhase, setEditorPhase] = createSignal<EditorPhase>(
+  const [editorPhase, setEditorPhase] = createSignal(
     (): EditorPhase =>
       props.projectID && props.allowed
         ? { kind: "loading-frame", slow: false, reconnecting: false }
@@ -64,10 +64,9 @@ export function DeveloperIDEWorkspace(props: {
   let frame: HTMLIFrameElement | undefined;
   let container: HTMLDivElement | undefined;
   let frameReloadNonce = 0;
-  let lastSentThemeKey: string | undefined;
-  let lastFocusedLogID: string | undefined;
-  let lastNavID: string | undefined;
-  let lastSourceRefreshKey: string | undefined;
+  let [lastSentThemeKey, lastFocusedLogID, lastNavID, lastSourceRefreshKey]: Array<
+    string | undefined
+  > = [undefined, undefined, undefined, undefined];
   let recoveryAbort: AbortController | undefined;
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   const preparedProjects = new Set<string>();
@@ -202,7 +201,7 @@ export function DeveloperIDEWorkspace(props: {
     );
   };
 
-  async function recoverWorkspaceSource(workspaceID: string) {
+  async function recoverCurrentSource(workspaceID: string) {
     if (!props.allowed || sourceRecovering()) return;
     recoveryAbort?.abort();
     const cancel = new AbortController();
@@ -213,11 +212,11 @@ export function DeveloperIDEWorkspace(props: {
     try {
       const source = await ensureWorkspaceSource({ signal, data: workspaceID });
       signal.throwIfAborted();
-      if (props.workspaceID !== workspaceID || !props.allowed) return;
-      if (source.workspaceID !== workspaceID)
+      if (props.workspaceID !== source.workspaceID)
         throw new Error(
           "The file access check returned a different Workspace. Nothing was selected.",
         );
+      if (!props.allowed) return;
       sourceQuery.mutate(source);
       refreshRuntimeIfSourceChanged(source);
     } catch (cause) {
@@ -238,7 +237,7 @@ export function DeveloperIDEWorkspace(props: {
   }
 
   async function retrySource() {
-    if (props.workspaceID) return recoverWorkspaceSource(props.workspaceID);
+    if (props.workspaceID) return recoverCurrentSource(props.workspaceID);
     if (props.onRetrySelection) return props.onRetrySelection();
     const { onStartSelection: start, projectID, allowed, workspaceID } = props;
     if (!allowed || workspaceID || !start || startingSelection()) return;

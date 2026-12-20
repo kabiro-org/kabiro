@@ -19,7 +19,6 @@ import {
 
 export const nonTicketConversationSpaceInput = z.enum(["project", "system"]);
 export type NonTicketConversationSpace = z.infer<typeof nonTicketConversationSpaceInput>;
-
 export const responseLocaleInput = z.enum(["en", "de"]);
 export type ResponseLocale = z.infer<typeof responseLocaleInput>;
 
@@ -31,7 +30,7 @@ export const studioFocusInput = z.strictObject({
   subtitle: trimmedOpt(160).optional(),
   meta: z
     .record(nonEmpty(40), z.string().max(240))
-    .refine((obj) => Object.keys(obj).length <= 12, "Too many focus metadata entries")
+    .refine((o) => Object.keys(o).length <= 12, "Too many focus metadata entries")
     .optional(),
 });
 export type StudioFocus = z.infer<typeof studioFocusInput>;
@@ -64,26 +63,25 @@ export const epicProposalInput = z
     const members = new Map(proposal.members.map((m) => [m.key, m]));
     if (members.size !== proposal.members.length) issue("Member keys must be unique");
     const reused = new Set<string>();
-    for (const member of proposal.members) {
-      if (Boolean(member.existingTicketId) !== Boolean(member.expectedVersion))
+    for (const m of proposal.members) {
+      if (Boolean(m.existingTicketId) !== Boolean(m.expectedVersion))
         issue("Reused Tickets require their observed version");
-      if (member.existingTicketId) {
-        if (reused.has(member.existingTicketId)) issue("Reuse each Ticket once");
-        reused.add(member.existingTicketId);
+      if (m.existingTicketId) {
+        if (reused.has(m.existingTicketId)) issue("Reuse each Ticket once");
+        reused.add(m.existingTicketId);
       }
       const visited = new Set<string>();
-      const walk = (key: string): boolean => {
-        if (key === member.key) return true;
-        if (visited.has(key)) return false;
-        visited.add(key);
-        return members.get(key)?.dependsOn.some(walk) ?? false;
+      const walk = (k: string): boolean => {
+        if (k === m.key) return true;
+        if (visited.has(k)) return false;
+        visited.add(k);
+        return members.get(k)?.dependsOn.some(walk) ?? false;
       };
-      if (member.dependsOn.some((key) => !members.has(key) || walk(key)))
+      if (m.dependsOn.some((k) => !members.has(k) || walk(k)))
         issue("Dependencies must name members and cannot cycle");
     }
   });
 export type EpicProposal = z.infer<typeof epicProposalInput>;
-
 export const confirmEpicProposalInput = z.strictObject({
   commandId: z.uuid(),
   proposal: epicProposalInput,
@@ -174,9 +172,12 @@ export const interviewAnswerCommandInput = z.strictObject({
   locale: responseLocaleInput.optional(),
 });
 
-const citations = () => z.array(sourceCitationInput).max(12).default([]);
 const outputVariant = <K extends string, S extends z.ZodRawShape>(kind: K, shape: S) =>
-  z.strictObject({ kind: z.literal(kind), citations: citations(), ...shape });
+  z.strictObject({
+    kind: z.literal(kind),
+    citations: z.array(sourceCitationInput).max(12).default([]),
+    ...shape,
+  });
 
 export const projectAgentOutput = z.discriminatedUnion("kind", [
   outputVariant("answer", { message: trimmed(12_000) }),
@@ -275,7 +276,6 @@ export const attachmentInput = z.strictObject({
   draftId: z.uuid().optional(),
 });
 export type AttachmentInput = z.infer<typeof attachmentInput>;
-
 export const attachmentLimits = {
   fileBytes: 10 * 1024 * 1024,
   messageBytes: 20 * 1024 * 1024,
@@ -331,7 +331,6 @@ export const attachmentToolCallInput = z.discriminatedUnion("name", [
   toolCall("attachment_list", attachmentListInput),
   toolCall("attachment_read", attachmentReadInput),
 ]);
-
 export const attachmentToolCatalogue = buildToolCatalogue(
   attachmentToolCallInput,
   {
@@ -350,7 +349,6 @@ type ClarificationEntry = {
   inReplyToEntryId?: string | null | undefined;
   payload?: Record<string, unknown> | undefined;
 };
-
 export const supersedesClarification = (e: ClarificationEntry) =>
   e.kind === "question" || e.kind === "requirement" || e.kind === "user-message";
 
@@ -390,25 +388,20 @@ export const projectReadInput = z.strictObject({
 
 export function isStructuredOutputFailure(cause: unknown) {
   if (cause instanceof z.ZodError) return true;
-  const parsed = z.object({ id: z.string() }).safeParse(cause);
+  const id = (cause as { id?: unknown } | null)?.id;
   return (
-    parsed.success &&
-    [
-      "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED",
-      "STRUCTURED_OUTPUT_OBJECT_UNDEFINED",
-      "STRUCTURED_OUTPUT_TRUNCATED",
-    ].includes(parsed.data.id)
+    id === "STRUCTURED_OUTPUT_SCHEMA_VALIDATION_FAILED" ||
+    id === "STRUCTURED_OUTPUT_OBJECT_UNDEFINED" ||
+    id === "STRUCTURED_OUTPUT_TRUNCATED"
   );
 }
 
 export type AgentTurnState =
   "pending" | "dispatching" | "running" | "completed" | "failed" | "stopped";
-
 export type ProjectAgentProgress = {
   phase: "guidance" | "thinking" | "searching" | "reading" | "validating";
   completedLookups: number;
 };
-
 export type TurnObservation = {
   id: string;
   commandId: string;
@@ -422,7 +415,6 @@ export type TurnObservation = {
   progress?: ProjectAgentProgress | undefined;
   skills: Array<{ id: string; name: string; revision: number; digest: string; loaded: boolean }>;
 };
-
 export type ConversationEntry = {
   id: string;
   ordinal: number;
@@ -436,7 +428,6 @@ export type ConversationEntry = {
   requirementRevisionId?: string | undefined;
   createdAt: string;
 };
-
 export type ConversationView = {
   id: string;
   projectId: string;
@@ -448,7 +439,6 @@ export type ConversationView = {
   entries: ConversationEntry[];
   turn?: TurnObservation | undefined;
 };
-
 export type ConversationStreamEvent =
   | { type: "admitted"; turnId: string }
   | { type: "heartbeat" }

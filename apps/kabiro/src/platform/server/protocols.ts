@@ -27,14 +27,14 @@ import {
 } from "./http";
 
 export type KabiroProtocolServices = KabiroApplication;
-type AuthenticatedSession = NonNullable<Awaited<ReturnType<KabiroApplication["requireSession"]>>>;
+type AuthSession = NonNullable<Awaited<ReturnType<KabiroApplication["requireSession"]>>>;
 
 export const RUNTIME_ROUTE_RE =
   /^\/runtime\/([0-9a-f-]+)\/(?:(app)|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))(\/.*)?$/;
 const RUNTIME_ACCESS_RE =
   /^\/runtime\/([0-9a-f-]+)\/(app|preview\/(app(?:-[a-z][a-z0-9-]{0,26})?))\//;
-const READ_ONLY_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-const WIKI_SOURCE_EVENT_RE = /^\/api\/wiki\/source-events\/([0-9a-f-]{36})$/;
+const READ_ONLY = new Set(["GET", "HEAD", "OPTIONS"]);
+const WIKI_EVENT_RE = /^\/api\/wiki\/source-events\/([0-9a-f-]{36})$/;
 const UUID_RE = /^[a-f0-9-]{36}$/;
 const NO_STORE = { "cache-control": "no-store" } as const;
 
@@ -51,15 +51,14 @@ const paramMatch = (url: URL, name: string, re: RegExp) => {
 
 async function handleDeveloperIdeAccess(
   edge: KabiroApplication["developerIDEEdge"],
-  session: AuthenticatedSession,
+  session: AuthSession,
   url: URL,
-): Promise<Response> {
+) {
   const workspaceID = url.searchParams.get("workspace") ?? undefined;
   if (workspaceID && !UUID_RE.test(workspaceID))
     return json({ error: "Workspace identity is invalid" }, 400);
   const projectID = workspaceID ? undefined : paramMatch(url, "project", UUID_RE);
   const t = url.searchParams.get("theme");
-  const theme = t === "dark" || t === "light" ? t : undefined;
   const accent = paramMatch(url, "accent", IDE_ACCENT_PATTERN);
   const surface = paramMatch(url, "surface", IDE_SURFACE_PATTERN);
   const extras =
@@ -70,22 +69,25 @@ async function handleDeveloperIdeAccess(
           ...(projectID ? { projectID } : {}),
         }
       : undefined;
-  const location = await edge.issue(
-    session.user.id,
-    session.session.id,
-    url.searchParams.get("embed") === "1",
-    workspaceID,
-    theme,
-    extras,
+  return redirect(
+    (
+      await edge.issue(
+        session.user.id,
+        session.session.id,
+        url.searchParams.get("embed") === "1",
+        workspaceID,
+        t === "dark" || t === "light" ? t : undefined,
+        extras,
+      )
+    ).toString(),
   );
-  return redirect(location.toString());
 }
 
 async function handleRuntimeAccess(
   services: KabiroApplication & {
     requireRuntime?: (uid: string, aid: string, ch?: "app" | "ide") => Promise<string>;
   },
-  session: AuthenticatedSession,
+  session: AuthSession,
   url: URL,
 ): Promise<Response> {
   const path = url.searchParams.get("path");
@@ -125,9 +127,11 @@ export function createApiProtocol(services: KabiroApplication) {
     ["/api/voice/", services.voiceRoutes],
   ];
 
-  async function dispatchAuth(request: Request, url: URL, session: AuthenticatedSession) {
+  async function dispatchAuthed(request: Request, url: URL, session: AuthSession) {
     const { pathname } = url;
     const uid = session.user.id;
+    if (pathname.startsWith("/api/attachments/"))
+      return (await services.attachmentRoutes(request, uid)) ?? new Response(null, { status: 404 });
     if (pathname === "/api/events/invalidation")
       return services.readInvalidationRoutes?.(request, uid);
     if (pathname === "/api/mcp/oauth/callback") return services.mcpOAuthCallback(request, uid);
@@ -143,12 +147,12 @@ export function createApiProtocol(services: KabiroApplication) {
   return wrapProtocolHandler(services.kabiroOrigin, async (request, url) => {
     const { pathname } = url;
     if (!pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
-    const isMutation = !READ_ONLY_METHODS.has(request.method);
+    const isMutation = !READ_ONLY.has(request.method);
     if (isMutation && !pathname.startsWith("/api/auth/")) {
       const blocked = await requireNotInMaintenance(services.database, services.helmRelease);
       if (blocked) return blocked;
     }
-    const sourceEvent = pathname.match(WIKI_SOURCE_EVENT_RE);
+    const sourceEvent = pathname.match(WIKI_EVENT_RE);
     if (sourceEvent?.[1]) return services.wikiSourceUpdates.receive(request, sourceEvent[1]);
     if (pathname.startsWith("/api/auth/")) return services.kabiroAuth.handler(request);
     if (pathname === "/api/mcp") return services.externalMCP(request);
@@ -158,12 +162,7 @@ export function createApiProtocol(services: KabiroApplication) {
     }
     const session = await services.requireSession(request);
     if (!session) return json({ error: "Authentication required" }, 401);
-    if (pathname.startsWith("/api/attachments/"))
-      return (
-        (await services.attachmentRoutes(request, session.user.id)) ??
-        new Response(null, { status: 404 })
-      );
-    return (await dispatchAuth(request, url, session)) ?? json({ error: "Not found" }, 404);
+    return (await dispatchAuthed(request, url, session)) ?? json({ error: "Not found" }, 404);
   });
 }
 
@@ -202,23 +201,22 @@ export function createInternalProtocol(services: KabiroApplication) {
       (req, m) => relayModel(req, m[1] as string, m[2] as string),
     ],
     [
-      /^\/internal\/personal-git\/([a-f0-9-]{36})\/([a-f0-9]{64})(\/.*)?$/,
+      /^\/internal\/(personal-git|runtime-source)\/([a-z0-9-]+)\/([0-9a-f]{64})(\/.*)?$/,
       async (req, m) => {
-        const [, id, cap] = m as [string, string, string];
-        if (!validRuntimeSourceCapability(`personal-git:${id}`, cap)) return notFound();
-        const target = await personalGitRepository(database, id);
-        return target
-          ? serveRuntimeRepository(req, target.repository, `/internal/personal-git/${id}/${cap}`, {
-              allowPush: target.allowPush,
-              ...(forgeConfig ? { forgeConfig } : {}),
-            })
-          : notFound();
-      },
-    ],
-    [
-      /^\/internal\/runtime-source\/([a-z0-9-]+)\/([0-9a-f]{64})(\/.*)?$/,
-      async (req, m) => {
-        const [, id, cap] = m as [string, string, string];
+        const [, kind, id, cap] = m as [string, "personal-git" | "runtime-source", string, string];
+        if (kind === "personal-git") {
+          if (!UUID_RE.test(id) || !validRuntimeSourceCapability(`personal-git:${id}`, cap))
+            return notFound();
+          const target = await personalGitRepository(database, id);
+          return target
+            ? serveRuntimeRepository(
+                req,
+                target.repository,
+                `/internal/personal-git/${id}/${cap}`,
+                { allowPush: target.allowPush, ...(forgeConfig ? { forgeConfig } : {}) },
+              )
+            : notFound();
+        }
         if (!validRuntimeSourceCapability(id, cap)) return notFound();
         const repoUrl = await database.db
           .transaction((tx) => authorizeRuntimeSourceIn(tx, id))
@@ -253,13 +251,25 @@ export function createRuntimeProtocol(services: KabiroApplication) {
     typeof runtimeHub.ready === "function" &&
     runtimeHub.ready(id) &&
     (typeof runtimeHub.use !== "function" || runtimeHub.use(id));
+  const appAccessRequired = (req: Request, url: URL) => {
+    if (
+      runtimeDocumentRequest(req) &&
+      req.headers.get("sec-fetch-dest") === "document" &&
+      !url.searchParams.has("kabiro-grant")
+    ) {
+      const access = new URL("/api/runtime-access", kabiroOrigin);
+      access.searchParams.set("path", `${url.pathname}${url.search}`);
+      return redirect(access.href);
+    }
+    return json({ error: "Runtime access required" }, 401);
+  };
   const ensureReady = async (req: Request, id: string, token: string) =>
     hubReady(id) ||
     (runtimeDocumentRequest(req) && (await demandRuntime(id, await runtimeAccess.user(token)))) ||
     (await runtimeReady(id));
 
   async function forwardToRuntime(
-    req: Request,
+    request: Request,
     url: URL,
     t: {
       id: string;
@@ -270,34 +280,21 @@ export function createRuntimeProtocol(services: KabiroApplication) {
       scoped: boolean;
     },
   ) {
-    if (req.method === "GET" && t.suffix === "/__kabiro/review-bridge.js")
+    if (request.method === "GET" && t.suffix === "/__kabiro/review-bridge.js")
       return previewBridgeResponse(kabiroOrigin);
     if (typeof runtimeAccess.has === "function" && !runtimeAccess.has(t.token))
       throw new CommandError("forbidden", "Runtime access revoked");
     const res = await runtimeHub.request(
       t.id,
       t.ch,
-      req,
+      request,
       `${t.suffix || "/"}${url.search}`,
       t.token,
       t.scoped,
     );
     return res.headers.get("x-kabiro-runtime-unavailable") === "1"
-      ? previewAttachmentFailure(req, kabiroOrigin, res)
+      ? previewAttachmentFailure(request, kabiroOrigin, res)
       : scopeRuntimeEmbedding(res, kabiroOrigin, `${t.base}/__kabiro/review-bridge.js`);
-  }
-
-  function appAccessRequired(request: Request, url: URL) {
-    if (
-      runtimeDocumentRequest(request) &&
-      request.headers.get("sec-fetch-dest") === "document" &&
-      !url.searchParams.has("kabiro-grant")
-    ) {
-      const access = new URL("/api/runtime-access", kabiroOrigin);
-      access.searchParams.set("path", `${url.pathname}${url.search}`);
-      return redirect(access.href);
-    }
-    return json({ error: "Runtime access required" }, 401);
   }
 
   async function handleActivity(request: Request, url: URL, id: string, token: string) {
@@ -351,23 +348,6 @@ function createHealthProtocol(
   stateDir = process.env["KABIRO_STATE_DIRECTORY"] ?? "/var/lib/kabiro",
 ) {
   const readyFile = process.env["KABIRO_READY_FILE"] || resolve(stateDir, "kubernetes-ready.json");
-  async function databaseReachable(): Promise<boolean> {
-    if (!database?.client || typeof database.client !== "function") return true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        database.client`SELECT 1`.then(
-          () => true,
-          () => false,
-        ),
-        new Promise<boolean>((done) => {
-          timer = setTimeout(() => done(false), 1_000);
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  }
   return wrapProtocolHandler(kabiroOrigin, async (request, url) => {
     if (url.pathname !== "/health/ready") return notFound();
     if (request.method !== "GET" && request.method !== "HEAD")
@@ -377,8 +357,19 @@ function createHealthProtocol(
         .then((text) => JSON.parse(text)?.startupID === startupID)
         .catch(() => false);
       if (!completed) return json({ ready: false }, 503, NO_STORE);
-      if (!(await databaseReachable()))
-        return json({ ready: false, database: "unavailable" }, 503, NO_STORE);
+      if (database?.client && typeof database.client === "function") {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const ok = await Promise.race([
+          database.client`SELECT 1`.then(
+            () => true,
+            () => false,
+          ),
+          new Promise<boolean>((done) => {
+            timer = setTimeout(() => done(false), 1_000);
+          }),
+        ]).finally(() => clearTimeout(timer));
+        if (!ok) return json({ ready: false, database: "unavailable" }, 503, NO_STORE);
+      }
     }
     return json({ ready: true }, 200, {
       "x-open-kabiro": "ready",

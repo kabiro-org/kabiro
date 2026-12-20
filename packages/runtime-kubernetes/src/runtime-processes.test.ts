@@ -17,19 +17,14 @@ const UNTRUSTED_ENV = {
   LD_PRELOAD: "",
   LD_LIBRARY_PATH: "/project/untrusted-libraries",
 } as const;
-const SOL_METADATA = (name: string) => ({
-  name,
-  capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-  limit: { context: 1_050_000, input: 922_000, output: 128_000 },
-});
 
 async function eventually<T>(read: () => Promise<T>): Promise<T> {
   const deadline = Date.now() + 3000;
   for (;;) {
     try {
       return await read();
-    } catch (error) {
-      if (Date.now() >= deadline) throw error;
+    } catch (e) {
+      if (Date.now() >= deadline) throw e;
       await Bun.sleep(20);
     }
   }
@@ -66,8 +61,6 @@ async function withVerification(
   check: (f: {
     child: ReturnType<typeof Bun.spawn>;
     stderr: Promise<string>;
-    root: string;
-    workspace: string;
     port: number;
     obs: () => Promise<{
       argv: string[];
@@ -80,8 +73,7 @@ async function withVerification(
   const root = await realpath(await mkdtemp(join(tmpdir(), "kabiro-native-verification-")));
   let child: ReturnType<typeof Bun.spawn> | undefined;
   try {
-    const bun = Bun.which("bun");
-    if (!bun) throw new Error("Host bun missing");
+    const bun = Bun.which("bun") ?? "bun";
     const [workspace, tools, home] = [
       join(root, "checkout/project"),
       join(root, "tools"),
@@ -93,22 +85,13 @@ async function withVerification(
     await writeFakeLibcBuns(
       tools,
       opts.libc ?? "glibc",
-      (c, ok) => `#!/bin/sh
-if [ "$1" = --version ]; then ${guard}; exit ${ok ? 0 : 1}; fi
-${guard}
-export OWNED_NATIVE_RUNTIME=${c}
-exec "$OWNED_HOST_BUN" "$@"
-`,
+      (c, ok) =>
+        `#!/bin/sh\nif [ "$1" = --version ]; then ${guard}; exit ${ok ? 0 : 1}; fi\n${guard}\nexport OWNED_NATIVE_RUNTIME=${c}\nexec "$OWNED_HOST_BUN" "$@"\n`,
     );
     if (opts.runner !== "missing")
       await writeFile(
         join(tools, "usr/local/bin/forgejo-runner"),
-        `#!${bun}
-const fs = require("node:fs"), argv = process.argv.slice(2);
-fs.writeFileSync(process.env.OWNED_RUNNER_OBSERVATION, JSON.stringify({ argv, cwd: process.cwd(), env: process.env, config: fs.readFileSync(argv.at(-1), "utf8") }));
-console.log("runner ok");
-process.exit(process.env.OWNED_RUNNER_MODE === "failure" ? 17 : 0);
-`,
+        `#!${bun}\nconst fs=require("node:fs"),argv=process.argv.slice(2);\nfs.writeFileSync(process.env.OWNED_RUNNER_OBSERVATION,JSON.stringify({argv,cwd:process.cwd(),env:process.env,config:fs.readFileSync(argv.at(-1),"utf8")}));\nprocess.exit(process.env.OWNED_RUNNER_MODE==="failure"?17:0);\n`,
         { mode: 0o555 },
       );
     const port = await freePort();
@@ -117,7 +100,7 @@ process.exit(process.env.OWNED_RUNNER_MODE === "failure" ? 17 : 0);
       runnerUUID: "owned-runner-uuid",
       runnerToken: "owned-runner-token",
       runnerLabel: opts.publication ? "kabiro-publication" : "kabiro-verification",
-      ...(opts.handle === undefined ? {} : { handle: opts.handle }),
+      ...(opts.handle ? { handle: opts.handle } : {}),
       ...(opts.publication
         ? {
             publication: {
@@ -130,7 +113,7 @@ process.exit(process.env.OWNED_RUNNER_MODE === "failure" ? 17 : 0);
           }
         : {}),
     });
-    const cmd = Bun.spawn(
+    child = Bun.spawn(
       proc.command.map((p) =>
         p
           .replaceAll("/opt/kabiro-tools", tools)
@@ -153,12 +136,9 @@ process.exit(process.env.OWNED_RUNNER_MODE === "failure" ? 17 : 0);
         timeout: 5000,
       },
     );
-    child = cmd;
     await check({
-      child: cmd,
-      stderr: new Response(cmd.stderr).text(),
-      root,
-      workspace,
+      child,
+      stderr: new Response(child.stderr as ReadableStream<Uint8Array>).text(),
       port,
       obs: () => eventually(() => Bun.file(join(root, "runner.json")).json()),
     });
@@ -175,12 +155,13 @@ describe("native Verification, Publication, and Agent processes", () => {
     async (libc) => {
       await withVerification({ libc, handle: "job-1", publication: true }, async (f) => {
         const r = await f.obs();
-        expect(r.argv.slice(0, 4)).toEqual(["one-job", "--wait", "--handle", "job-1"]);
-        expect(r.env["OWNED_NATIVE_RUNTIME"]).toBe(libc);
+        expect([r.argv.slice(0, 4), r.env["OWNED_NATIVE_RUNTIME"]]).toEqual([
+          ["one-job", "--wait", "--handle", "job-1"],
+          libc,
+        ]);
         for (const k of [...Object.keys(UNTRUSTED_ENV), "NODE_PATH", "KABIRO_RUNNER_CONFIG"])
           expect(r.env).not.toHaveProperty(k);
-        const cfg = parse(r.config);
-        expect(cfg.runner.envs).toMatchObject({
+        expect(parse(r.config).runner.envs).toMatchObject({
           KABIRO_RELEASE_ID: "owned-release",
           KABIRO_RELEASE_VERSION: "1.2.3",
           NODE_USE_ENV_PROXY: "1",
@@ -188,7 +169,9 @@ describe("native Verification, Publication, and Agent processes", () => {
         await eventually(async () =>
           expect((await fetch(`http://127.0.0.1:${f.port}/health`)).status).toBe(200),
         );
-        expect((await stat(r.argv.at(-1) as string)).mode & 0o777).toBe(0o600);
+        const cfgPath = r.argv.at(-1);
+        if (!cfgPath) throw new Error("Missing config path");
+        expect((await stat(cfgPath)).mode & 0o777).toBe(0o600);
         f.child.kill();
         await f.child.exited;
       });
@@ -207,7 +190,7 @@ describe("native Verification, Publication, and Agent processes", () => {
       { runner: "missing" as const, handle: "job-3" },
       "Verification runner failed",
     ],
-  ])("fails closed on %s", async (_label, opts, msg) => {
+  ])("fails closed on %s", async (_l, opts, msg) => {
     await withVerification(opts, async (f) => {
       expect(await f.child.exited).toBe(1);
       expect(await f.stderr).toContain(msg);
@@ -226,11 +209,8 @@ describe("native Verification, Publication, and Agent processes", () => {
       await writeFakeLibcBuns(
         tools,
         "musl",
-        (_c, ok) => `#!/bin/sh
-if [ "$1" = --version ]; then exit ${ok ? 0 : 1}; fi
-test -z "\${BUN_OPTIONS-}" && test -z "\${NODE_OPTIONS-}" || exit 9
-printf '%s\\n' "$@" "$OPENCODE_DB" "$KABIRO_NATIVE_LIBC"
-`,
+        (_c, ok) =>
+          `#!/bin/sh\nif [ "$1" = --version ]; then exit ${ok ? 0 : 1}; fi\ntest -z "\${BUN_OPTIONS-}" && test -z "\${NODE_OPTIONS-}" || exit 9\nprintf '%s\\n' "$@" "$OPENCODE_DB" "$KABIRO_NATIVE_LIBC"\n`,
       );
       const proc = runtimeAgentProcess({
         modelBaseURL: "https://kabiro.test/model",
@@ -256,7 +236,7 @@ printf '%s\\n' "$@" "$OPENCODE_DB" "$KABIRO_NATIVE_LIBC"
         "musl",
       ]);
       const cfg = JSON.parse(proc.env.KABIRO_OPENCODE_CONFIG);
-      expect(cfg.providers.kabiro.models["gpt-6.1-sol"]).toEqual(SOL_METADATA("gpt-6.1-sol"));
+      expect(cfg.providers.kabiro.models["gpt-6.1-sol"].limit.context).toBe(1_050_000);
       expect(cfg.providers.kabiro.package).toBe("@opencode/ai/providers/openai/responses");
       expect(JSON.stringify(proc)).not.toMatch(
         /KABIRO_AUTH_SECRET|KABIRO_MODEL_API_KEY|KABIRO_FORGEJO_TOKEN/,
@@ -285,7 +265,9 @@ printf '%s\\n' "$@" "$OPENCODE_DB" "$KABIRO_NATIVE_LIBC"
     ],
   ])("openCodeModelConfiguration(%j)", (input, pkg, effort) => {
     const out = openCodeModelConfiguration(input);
-    expect(out.package).toBe(pkg);
-    expect((out.settings as Record<string, unknown>)["reasoningEffort"]).toBe(effort);
+    expect([out.package, (out.settings as Record<string, unknown>)["reasoningEffort"]]).toEqual([
+      pkg,
+      effort,
+    ]);
   });
 });

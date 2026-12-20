@@ -7,12 +7,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
 type SourceRequest struct {
@@ -31,7 +30,37 @@ var (
 	ChannelPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 	EnvNamePattern  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 	UUIDPattern     = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	serviceName     = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.svc$`)
 )
+
+func ValidRepositoryURL(value string) bool {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.User != nil || strings.ContainsAny(value, "\r\n\x00") {
+		return false
+	}
+	switch parsed.Scheme {
+	case "https":
+		return parsed.Host != ""
+	case "file":
+		return parsed.Host == "" && filepath.IsAbs(parsed.Path)
+	case "http":
+		return PrivateHost(parsed.Hostname())
+	default:
+		return false
+	}
+}
+
+func PrivateHost(host string) bool {
+	if host == "host.orb.internal" || host == "localhost" || serviceName.MatchString(host) {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsPrivate() || addr.IsLoopback()
+}
 
 type Assignment struct {
 	Version            int               `json:"version"`
@@ -88,14 +117,14 @@ func (a Assignment) Validate() error {
 			return errors.New("checkout folder must be a clean absolute ancestor of the workspace folder")
 		}
 	}
-	if !repositoryurl.Valid(a.RepositoryURL) {
+	if !ValidRepositoryURL(a.RepositoryURL) {
 		return errors.New("repository URL must use HTTPS, file, or a private Kabiro endpoint without credentials")
 	}
 	if filepath.IsAbs(a.ActorTemplatePath) || filepath.Clean(a.ActorTemplatePath) != a.ActorTemplatePath || strings.HasPrefix(a.ActorTemplatePath, "..") {
 		return errors.New("Project ActorTemplate path must stay within the workspace")
 	}
 	ctrl, err := url.Parse(a.ControlURL)
-	if err != nil || (ctrl.Scheme != "ws" && ctrl.Scheme != "wss") || ctrl.Host == "" || ctrl.User != nil || (ctrl.Scheme == "ws" && !repositoryurl.PrivateHost(ctrl.Hostname())) {
+	if err != nil || (ctrl.Scheme != "ws" && ctrl.Scheme != "wss") || ctrl.Host == "" || ctrl.User != nil || (ctrl.Scheme == "ws" && !PrivateHost(ctrl.Hostname())) {
 		return errors.New("control URL is invalid or requires wss")
 	}
 	if len(a.Channels) == 0 {
@@ -103,11 +132,8 @@ func (a Assignment) Validate() error {
 	}
 	seenCh := make(map[string]bool, len(a.Channels))
 	for _, ch := range a.Channels {
-		if ch.Name == "" {
-			return errors.New("channel name is required")
-		}
-		if seenCh[ch.Name] {
-			return fmt.Errorf("channel %q is duplicated", ch.Name)
+		if ch.Name == "" || seenCh[ch.Name] {
+			return fmt.Errorf("channel %q is missing or duplicated", ch.Name)
 		}
 		seenCh[ch.Name] = true
 		if ch.Kind == "ide" {
@@ -120,11 +146,8 @@ func (a Assignment) Validate() error {
 	}
 	seenProc := make(map[string]bool, len(a.Processes))
 	for _, proc := range a.Processes {
-		if proc.Name == "" || len(proc.Command) == 0 {
-			return fmt.Errorf("process %q is invalid", proc.Name)
-		}
-		if seenProc[proc.Name] {
-			return fmt.Errorf("process %q is duplicated", proc.Name)
+		if proc.Name == "" || len(proc.Command) == 0 || seenProc[proc.Name] {
+			return fmt.Errorf("process %q is invalid or duplicated", proc.Name)
 		}
 		seenProc[proc.Name] = true
 		for k, v := range proc.Env {
@@ -138,16 +161,13 @@ func (a Assignment) Validate() error {
 
 func ValidateTarget(value string) error {
 	t, err := url.Parse(value)
-	if err != nil || t.Scheme != "http" || t.Host == "" || t.User != nil || t.RawQuery != "" || t.Fragment != "" {
-		return errors.New("target must be an absolute local HTTP URL")
+	if err != nil || t.Scheme != "http" || t.Host == "" || t.User != nil || t.RawQuery != "" || t.Fragment != "" || t.Port() == "" || (t.Path != "" && t.Path != "/") {
+		return errors.New("target must be an absolute local HTTP URL with a port and no path")
 	}
 	if host := t.Hostname(); host != "localhost" {
 		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 			return errors.New("target host must be loopback")
 		}
-	}
-	if t.Port() == "" || (t.Path != "" && t.Path != "/") {
-		return errors.New("target must include a port and no path")
 	}
 	return nil
 }

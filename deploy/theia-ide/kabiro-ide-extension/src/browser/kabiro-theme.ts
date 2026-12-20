@@ -5,26 +5,32 @@ type ColorGroup = readonly [light: string, dark: string, keys: string];
 
 const expand = (groups: readonly ColorGroup[], idx: 0 | 1): Record<string, string> => {
   const out: Record<string, string> = {};
-  for (const [light, dark, keys] of groups) {
-    const color = idx === 0 ? light : dark;
-    for (const k of keys.split(" ")) out[k] = color;
-  }
+  for (const [light, dark, keys] of groups)
+    for (const k of keys.split(" ")) out[k] = idx === 0 ? light : dark;
   return out;
 };
 
 const UI_GROUPS: readonly ColorGroup[] = [
-  ["#f7f5ef", "#151a17", "editor.background breadcrumb.background panel.background"],
-  ["#f7f5ef", "#151a17", "terminal.background tab.activeBackground"],
+  [
+    "#f7f5ef",
+    "#151a17",
+    "editor.background breadcrumb.background panel.background terminal.background tab.activeBackground",
+  ],
   ["#f7f5ef", "#171d1a", "menu.background dropdown.background"],
   ["#1d211d", "#e7ece7", "editor.foreground terminal.foreground menu.foreground"],
-  ["#1d211d", "#f3f5f1", "breadcrumb.focusForeground sideBarSectionHeader.foreground"],
-  ["#1d211d", "#f3f5f1", "panelTitle.activeForeground input.foreground tab.activeForeground"],
+  [
+    "#1d211d",
+    "#f3f5f1",
+    "breadcrumb.focusForeground sideBarSectionHeader.foreground panelTitle.activeForeground input.foreground tab.activeForeground",
+  ],
   ["#efede5", "#1c231f", "editor.lineHighlightBackground"],
   ["#cfdcd9", "#284042", "editor.selectionBackground terminal.selectionBackground"],
   ["#e2e7e2", "#1f2c2a", "editor.inactiveSelectionBackground"],
-  ["#3f5e63", "#7ec4cc", "editorCursor.foreground editorBracketHighlight.foreground1"],
-  ["#3f5e63", "#7ec4cc", "breadcrumb.activeSelectionForeground activityBar.foreground"],
-  ["#3f5e63", "#7ec4cc", "panelTitle.activeBorder focusBorder terminalCursor.foreground"],
+  [
+    "#3f5e63",
+    "#7ec4cc",
+    "editorCursor.foreground editorBracketHighlight.foreground1 breadcrumb.activeSelectionForeground activityBar.foreground panelTitle.activeBorder focusBorder terminalCursor.foreground",
+  ],
   ["#616961", "#677269", "editorLineNumber.foreground"],
   ["#1d211d", "#d7dfd8", "editorLineNumber.activeForeground"],
   ["#8c6d35", "#d8ba7c", "editorBracketHighlight.foreground2"],
@@ -37,11 +43,17 @@ const UI_GROUPS: readonly ColorGroup[] = [
   ["#f1efe8", "#181e1b", "editorStickyScroll.background"],
   ["#e8e7df", "#202824", "editorStickyScrollHover.background"],
   ["#616961", "#929d93", "breadcrumb.foreground"],
-  ["#efeee8", "#111613", "sideBar.background tab.inactiveBackground"],
-  ["#efeee8", "#111613", "editorGroupHeader.tabsBackground"],
+  [
+    "#efeee8",
+    "#111613",
+    "sideBar.background tab.inactiveBackground editorGroupHeader.tabsBackground",
+  ],
   ["#2a302a", "#d5ddd6", "sideBar.foreground"],
-  ["#deddd5", "#222a25", "sideBar.border activityBar.border statusBar.border"],
-  ["#deddd5", "#222a25", "panel.border tab.border editorGroupHeader.tabsBorder"],
+  [
+    "#deddd5",
+    "#222a25",
+    "sideBar.border activityBar.border statusBar.border panel.border tab.border editorGroupHeader.tabsBorder",
+  ],
   ["#e9e8e1", "#141a17", "sideBarSectionHeader.background"],
   ["#e9e8e1", "#0f1411", "activityBar.background"],
   ["#616961", "#7c887e", "activityBar.inactiveForeground"],
@@ -111,11 +123,16 @@ export const kabiroDarkTheme = buildTheme(
   "vs-dark",
   everforestDark,
   1,
-  { "editorWidget.background": "#171d1a", "editorWidget.border": "#2b3530" },
+  {
+    "editorWidget.background": "#171d1a",
+    "editorWidget.border": "#2b3530",
+  },
 );
 
-const kabiroTerminalTheme = expand(TERMINAL_GROUPS, 0);
-const kabiroDarkTerminalTheme = expand(TERMINAL_GROUPS, 1);
+const [kabiroTerminalTheme, kabiroDarkTerminalTheme] = [
+  expand(TERMINAL_GROUPS, 0),
+  expand(TERMINAL_GROUPS, 1),
+];
 
 export type KabiroThemeMode = "light" | "dark";
 export interface KabiroThemeSync {
@@ -133,7 +150,7 @@ const buildSync = (
 ): KabiroThemeSync => {
   const accent = matchTrimmed(rawAccent, /^#[0-9a-f]{3,8}$/i);
   const surfaceRGB = matchTrimmed(rawSurface, /^\d{1,3}\s+\d{1,3}\s+\d{1,3}$/);
-  return { mode, ...(accent ? { accent } : {}), ...(surfaceRGB ? { surfaceRGB } : {}) };
+  return { mode, ...(accent && { accent }), ...(surfaceRGB && { surfaceRGB }) };
 };
 
 export const kabiroTerminalThemeForMode = (
@@ -141,8 +158,8 @@ export const kabiroTerminalThemeForMode = (
   opts?: { accent?: string; transparent?: boolean },
 ) => ({
   ...(mode === "dark" ? kabiroDarkTerminalTheme : kabiroTerminalTheme),
-  ...(opts?.accent ? { cursor: opts.accent } : {}),
-  ...(opts?.transparent ? { background: "rgba(0, 0, 0, 0)" } : {}),
+  ...(opts?.accent && { cursor: opts.accent }),
+  ...(opts?.transparent && { background: "rgba(0, 0, 0, 0)" }),
 });
 
 export const kabiroThemeIDForMode = (mode: KabiroThemeMode): string =>

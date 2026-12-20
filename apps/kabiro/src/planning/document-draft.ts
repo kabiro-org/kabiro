@@ -3,89 +3,51 @@ import { createAutosaveTimer, removeLocalDraft } from "./local-draft";
 
 export { removeLocalDraft };
 
-type DocumentSavePhase = "idle" | "dirty" | "saving" | "saved" | "conflict" | "failed";
+export type DocumentSavePhase = "idle" | "dirty" | "saving" | "saved" | "conflict" | "failed";
 type SaveStatus = { phase: DocumentSavePhase; error: string; wasEditing?: boolean };
-type Submission<TValue, TBase> = { key: string; value: TValue; base: TBase };
-type Settle<TValue, TBase> =
-  | { base: TBase; value?: TValue; phase?: DocumentSavePhase; reschedule?: boolean }
+type Submission<V, B> = { key: string; value: V; base: B };
+type Settle<V, B> =
+  | { base: B; value?: V; phase?: DocumentSavePhase; reschedule?: boolean }
   | { conflict: string }
   | { error: string; phase?: "dirty" | "failed" }
   | undefined;
 
-export type VersionedDraftOptions<TValue, TBase, TSaved = unknown> = {
+export type VersionedDraftOptions<V, B, S = unknown> = {
   initialPhase?: DocumentSavePhase;
   autosaveMs?: number;
   activeKey: () => string | undefined;
-  initialValue: TValue;
-  initialBase: TBase;
-  isDirty?: (value: TValue, base: TBase) => boolean;
+  initialValue: V;
+  initialBase: B;
+  isDirty?: (value: V, base: B) => boolean;
   canAutosave?: () => boolean;
-  canSave?: (value: TValue, base: TBase) => boolean;
-  validate?: (value: TValue, base: TBase) => string | undefined;
-  persistLocal?: (key: string, value: TValue, base: TBase, dirty: boolean) => void;
-  save?: (value: TValue, base: TBase, key: string) => Promise<TSaved>;
-  onSaved?: (
-    saved: TSaved,
-    sub: Submission<TValue, TBase>,
-    isActive: boolean,
-  ) => Settle<TValue, TBase>;
+  canSave?: (value: V, base: B) => boolean;
+  validate?: (value: V, base: B) => string | undefined;
+  persistLocal?: (key: string, value: V, base: B, dirty: boolean) => void;
+  save?: (value: V, base: B, key: string) => Promise<S>;
+  onSaved?: (saved: S, sub: Submission<V, B>, isActive: boolean) => Settle<V, B>;
   onError?: (
     cause: unknown,
-    sub: Submission<TValue, TBase>,
+    sub: Submission<V, B>,
     isActive: boolean,
     wasEditing: boolean,
-  ) => Settle<TValue, TBase>;
+  ) => Settle<V, B>;
   onDispose?: () => void;
 };
 
-export type VersionedDraft<TValue, TBase> = {
-  value: () => TValue;
-  base: () => TBase;
-  phase: () => DocumentSavePhase;
-  error: () => string;
-  dirty: () => boolean;
-  saving: () => boolean;
-  conflict: () => boolean;
-  saved: () => boolean;
-  editing: () => boolean;
-  setValue: (next: TValue, options?: { schedule?: boolean; markDirty?: boolean }) => void;
-  setBase: (next: TBase) => void;
-  replace: (nextValue: TValue, nextBase: TBase, phase?: DocumentSavePhase, error?: string) => void;
-  rebase: (nextBase: TBase, phase?: DocumentSavePhase) => void;
-  schedule: () => void;
-  cancel: () => void;
-  save: () => Promise<boolean>;
-  inFlight: (key: string) => Submission<TValue, TBase> | undefined;
-  markIdle: (err?: string) => void;
-  markDirty: (err?: string) => void;
-  markSaving: (wasEditing?: boolean) => void;
-  setError: (err: string) => void;
-  resetPhase: (nextPhase?: DocumentSavePhase, err?: string) => void;
-};
-
-/** Unified versioned document draft primitive: base tracking, dirty derivation, optional persistence, debounced autosave, explicit submit, and echo suppression. */
-export function createVersionedDraft<TValue, TBase, TSaved = unknown>(
-  options: VersionedDraftOptions<TValue, TBase, TSaved>,
-): VersionedDraft<TValue, TBase> {
-  const [value, setRawValue] = createSignal<TValue>(options.initialValue as never);
-  const [base, setBase] = createSignal<TBase>(options.initialBase as never);
+export function createVersionedDraft<V, B, S = unknown>(options: VersionedDraftOptions<V, B, S>) {
+  const [value, setRawValue] = createSignal<V>(options.initialValue as never);
+  const [base, setBase] = createSignal<B>(options.initialBase as never);
   const [status, setStatus] = createSignal<SaveStatus>({
     phase: options.initialPhase ?? "idle",
     error: "",
   });
-  const inFlightMap = new Map<string, Submission<TValue, TBase>>();
+  const inFlightMap = new Map<string, Submission<V, B>>();
   const timer =
     options.autosaveMs !== undefined
       ? createAutosaveTimer(options.autosaveMs, () => void save())
       : undefined;
 
   const phase = () => status().phase;
-  const error = () => status().error;
-  const saving = () => status().phase === "saving";
-  const conflict = () => status().phase === "conflict";
-  const saved = () => status().phase === "saved";
-  const dirty = () =>
-    options.isDirty ? options.isDirty(value(), base()) : status().phase === "dirty";
   const editing = () => {
     const s = status();
     return (
@@ -95,20 +57,16 @@ export function createVersionedDraft<TValue, TBase, TSaved = unknown>(
       (s.phase === "saving" && Boolean(s.wasEditing))
     );
   };
-
-  const persistCurrent = (nextVal = untrack(value), nextBase = untrack(base)) => {
+  const persist = (v = untrack(value), b = untrack(base)) => {
     const key = untrack(options.activeKey);
-    if (!key || !options.persistLocal) return;
-    options.persistLocal(
-      key,
-      nextVal,
-      nextBase,
-      options.isDirty ? options.isDirty(nextVal, nextBase) : untrack(editing),
-    );
+    if (key && options.persistLocal)
+      options.persistLocal(key, v, b, options.isDirty ? options.isDirty(v, b) : untrack(editing));
   };
-
   const cancel = () => timer?.cancel();
-  const markIdle = (err = "") => setStatus({ phase: "idle", error: err });
+  const resetPhase = (nextPhase: DocumentSavePhase = "idle", err = "") => {
+    cancel();
+    setStatus({ phase: nextPhase, error: err });
+  };
   const markDirty = (err = "") =>
     setStatus((prev) =>
       prev.phase === "conflict"
@@ -117,50 +75,16 @@ export function createVersionedDraft<TValue, TBase, TSaved = unknown>(
           ? { phase: "saving", error: "", wasEditing: true }
           : { phase: "dirty", error: err },
     );
-  const markSaving = (wasEditing = untrack(editing)) =>
-    setStatus({ phase: "saving", error: "", wasEditing });
-  const setError = (err: string) => setStatus((prev) => ({ ...prev, error: err }));
-  const resetPhase = (nextPhase: DocumentSavePhase = "idle", err = "") => {
-    cancel();
-    setStatus({ phase: nextPhase, error: err });
-  };
 
   function schedule() {
     if (!timer) return;
     timer.cancel();
     if (!untrack(options.activeKey)) return;
-    persistCurrent();
+    persist();
     if (!options.canAutosave || options.canAutosave()) timer.schedule();
   }
 
-  function setValue(next: TValue, opts?: { schedule?: boolean; markDirty?: boolean }) {
-    setRawValue(() => next);
-    if (opts?.markDirty !== false) markDirty();
-    persistCurrent(next, untrack(base));
-    if (opts?.schedule !== false && timer) schedule();
-  }
-
-  function replace(
-    nextValue: TValue,
-    nextBase: TBase,
-    nextPhase: DocumentSavePhase = "idle",
-    err = "",
-  ) {
-    cancel();
-    setBase(() => nextBase);
-    setRawValue(() => nextValue);
-    setStatus({ phase: nextPhase, error: err });
-    persistCurrent(nextValue, nextBase);
-  }
-
-  function rebase(nextBase: TBase, nextPhase: DocumentSavePhase = "dirty") {
-    cancel();
-    setBase(() => nextBase);
-    setStatus({ phase: nextPhase, error: "" });
-    persistCurrent(untrack(value), nextBase);
-  }
-
-  function applySettlement(outcome: Settle<TValue, TBase>, isActive: boolean, wasEditing: boolean) {
+  function settle(outcome: Settle<V, B>, isActive: boolean, wasEditing: boolean) {
     if (!isActive) return { ok: true, reschedule: false };
     if (!outcome) {
       if (untrack(phase) === "saving") resetPhase(wasEditing ? "dirty" : "idle");
@@ -168,66 +92,54 @@ export function createVersionedDraft<TValue, TBase, TSaved = unknown>(
     }
     if ("conflict" in outcome) {
       setStatus({ phase: "conflict", error: outcome.conflict });
-      persistCurrent();
+      persist();
       return { ok: false, reschedule: false };
     }
     if ("error" in outcome) {
       resetPhase(outcome.phase ?? "failed", outcome.error);
-      persistCurrent();
+      persist();
       return { ok: false, reschedule: false };
     }
     setBase(() => outcome.base);
-    if ("value" in outcome && outcome.value !== undefined)
-      setRawValue(() => outcome.value as TValue);
+    if ("value" in outcome && outcome.value !== undefined) setRawValue(() => outcome.value as V);
     setStatus({ phase: outcome.phase ?? (outcome.reschedule ? "dirty" : "saved"), error: "" });
-    persistCurrent();
+    persist();
     return { ok: true, reschedule: Boolean(outcome.reschedule) };
   }
 
-  function prepareSubmission(): Submission<TValue, TBase> | undefined {
+  async function save(): Promise<boolean> {
     const key = untrack(options.activeKey);
-    if (!key || inFlightMap.has(key)) return undefined;
+    if (!options.save || !key || inFlightMap.has(key)) return false;
     cancel();
-    const curValue = untrack(value);
-    const curBase = untrack(base);
-    if (options.canSave && !options.canSave(curValue, curBase)) return undefined;
+    const [curValue, curBase] = [untrack(value), untrack(base)];
+    if (options.canSave && !options.canSave(curValue, curBase)) return false;
     const validationError = options.validate?.(curValue, curBase);
     if (validationError) {
       resetPhase("dirty", validationError);
-      return undefined;
+      return false;
     }
-    return { key, value: curValue, base: curBase };
-  }
-
-  async function save(): Promise<boolean> {
-    if (!options.save) return false;
-    const sub = prepareSubmission();
-    if (!sub) return false;
+    const sub: Submission<V, B> = { key, value: curValue, base: curBase };
     const wasEditing = untrack(editing);
-    inFlightMap.set(sub.key, sub);
-    markSaving(wasEditing);
+    inFlightMap.set(key, sub);
+    setStatus({ phase: "saving", error: "", wasEditing });
     let reschedule = false;
     try {
-      const result = await options.save(sub.value, sub.base, sub.key);
-      const isActive = untrack(options.activeKey) === sub.key;
-      const settled = applySettlement(
-        options.onSaved?.(result, sub, isActive),
-        isActive,
-        wasEditing,
-      );
-      reschedule = settled.reschedule;
-      return settled.ok;
+      const result = await options.save(curValue, curBase, key);
+      const isActive = untrack(options.activeKey) === key;
+      const out = settle(options.onSaved?.(result, sub, isActive), isActive, wasEditing);
+      reschedule = out.reschedule;
+      return out.ok;
     } catch (cause) {
-      const isActive = untrack(options.activeKey) === sub.key;
+      const isActive = untrack(options.activeKey) === key;
       if (options.onError) {
-        applySettlement(options.onError(cause, sub, isActive, wasEditing), isActive, wasEditing);
+        settle(options.onError(cause, sub, isActive, wasEditing), isActive, wasEditing);
         return false;
       }
       if (isActive) resetPhase(wasEditing ? "dirty" : "idle");
       throw cause;
     } finally {
-      inFlightMap.delete(sub.key);
-      if (reschedule && untrack(options.activeKey) === sub.key) schedule();
+      inFlightMap.delete(key);
+      if (reschedule && untrack(options.activeKey) === key) schedule();
     }
   }
 
@@ -240,24 +152,43 @@ export function createVersionedDraft<TValue, TBase, TSaved = unknown>(
     value,
     base,
     phase,
-    error,
-    dirty,
-    saving,
-    conflict,
-    saved,
+    error: () => status().error,
+    dirty: () => (options.isDirty ? options.isDirty(value(), base()) : status().phase === "dirty"),
+    saving: () => status().phase === "saving",
+    conflict: () => status().phase === "conflict",
+    saved: () => status().phase === "saved",
     editing,
-    setValue,
+    setValue(next: V, opts?: { schedule?: boolean; markDirty?: boolean }) {
+      setRawValue(() => next);
+      if (opts?.markDirty !== false) markDirty();
+      persist(next, untrack(base));
+      if (opts?.schedule !== false && timer) schedule();
+    },
     setBase,
-    replace,
-    rebase,
+    replace(nextValue: V, nextBase: B, nextPhase: DocumentSavePhase = "idle", err = "") {
+      cancel();
+      setBase(() => nextBase);
+      setRawValue(() => nextValue);
+      setStatus({ phase: nextPhase, error: err });
+      persist(nextValue, nextBase);
+    },
+    rebase(nextBase: B, nextPhase: DocumentSavePhase = "dirty") {
+      cancel();
+      setBase(() => nextBase);
+      setStatus({ phase: nextPhase, error: "" });
+      persist(untrack(value), nextBase);
+    },
     schedule,
     cancel,
     save,
     inFlight: (key: string) => inFlightMap.get(key),
-    markIdle,
+    markIdle: (err = "") => setStatus({ phase: "idle", error: err }),
     markDirty,
-    markSaving,
-    setError,
+    markSaving: (wasEditing = untrack(editing)) =>
+      setStatus({ phase: "saving", error: "", wasEditing }),
+    setError: (err: string) => setStatus((prev) => ({ ...prev, error: err })),
     resetPhase,
   };
 }
+
+export type VersionedDraft<V, B> = ReturnType<typeof createVersionedDraft<V, B, unknown>>;

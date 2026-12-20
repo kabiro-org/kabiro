@@ -1,64 +1,32 @@
 import type { CodingReasoning, ModelProvider } from "#domain/models";
 
-// Fixed Kabiro tools from the native read-only image volume. This selects a
-// shipped ABI, never a Project executable, copied payload or runtime provider.
-function nativeToolShell() {
-  return `unset BUN_OPTIONS BUN_INSPECT NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
-for kabiro_var in $(env | awk -F= '/^(BUN_INSPECT|BUN_CONFIG|LD_)[A-Za-z0-9_]*=/ {print $1}' 2>/dev/null); do unset "$kabiro_var"; done
-unset kabiro_var
-kabiro_runtime=
-kabiro_libc=
-for kabiro_musl in /lib/ld-musl-*.so.1; do
-  if [ -e "$kabiro_musl" ] && [ -x /opt/kabiro-tools/opt/kabiro/opencode/musl/bun ]; then
-    kabiro_libc=musl
-    kabiro_runtime=/opt/kabiro-tools/opt/kabiro/opencode/musl/bun
-    break
-  fi
+const NATIVE_TOOL_SHELL = `unset BUN_OPTIONS BUN_INSPECT NODE_OPTIONS NODE_PATH LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH
+for v in $(env | awk -F= '/^(BUN_INSPECT|BUN_CONFIG|LD_)[A-Za-z0-9_]*=/ {print $1}' 2>/dev/null); do unset "$v"; done
+unset v; kabiro_runtime=; kabiro_libc=
+for m in /lib/ld-musl-*.so.1; do
+  [ -e "$m" ] && [ -x /opt/kabiro-tools/opt/kabiro/opencode/musl/bun ] && { kabiro_libc=musl; kabiro_runtime=/opt/kabiro-tools/opt/kabiro/opencode/musl/bun; break; }
 done
-unset kabiro_musl
 if [ -z "$kabiro_runtime" ]; then
-  for kabiro_glibc in /lib/*/libc.so.6 /lib64/ld-linux-*.so.* /lib/ld-linux-*.so.*; do
-    if [ -e "$kabiro_glibc" ] && [ -x /opt/kabiro-tools/opt/kabiro/opencode/glibc/bun ]; then
-      kabiro_libc=glibc
-      kabiro_runtime=/opt/kabiro-tools/opt/kabiro/opencode/glibc/bun
-      break
-    fi
+  for g in /lib/*/libc.so.6 /lib64/ld-linux-*.so.* /lib/ld-linux-*.so.*; do
+    [ -e "$g" ] && [ -x /opt/kabiro-tools/opt/kabiro/opencode/glibc/bun ] && { kabiro_libc=glibc; kabiro_runtime=/opt/kabiro-tools/opt/kabiro/opencode/glibc/bun; break; }
   done
-  unset kabiro_glibc
 fi
 if [ -z "$kabiro_runtime" ]; then
-  for kabiro_try in glibc musl; do
-    kabiro_candidate="/opt/kabiro-tools/opt/kabiro/opencode/$kabiro_try/bun"
-    if "$kabiro_candidate" --version >/dev/null 2>&1; then
-      kabiro_libc="$kabiro_try"
-      kabiro_runtime="$kabiro_candidate"
-      break
-    fi
+  for c in glibc musl; do
+    cand="/opt/kabiro-tools/opt/kabiro/opencode/$c/bun"
+    "$cand" --version >/dev/null 2>&1 && { kabiro_libc="$c"; kabiro_runtime="$cand"; break; }
   done
-  unset kabiro_try kabiro_candidate
 fi
-if [ -z "$kabiro_runtime" ]; then
-  printf '%s\\n' 'Kabiro bun requires the read-only tools image and a supported glibc or musl Project runtime.' >&2
-  exit 1
-fi`;
-}
+[ -n "$kabiro_runtime" ] || { printf '%s\\n' 'Kabiro bun requires the read-only tools image and a supported glibc or musl Project runtime.' >&2; exit 1; }`;
 
-// Reviewed Azure model/version: gpt-6.1-sol-2026-09-29. Keep the selected
-// deployment's native context independent of a retained models.dev cache.
-// https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning
-function openCodeModelMetadata(provider: ModelProvider | undefined, modelID: string) {
-  if (
-    (provider ?? "openai") === "openai" &&
-    ["gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"].includes(modelID)
-  )
-    return {
-      name: modelID,
-      capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-      limit: { context: 1_050_000, input: 922_000, output: 128_000 },
-    };
-  // A deployment alias is not proof of its underlying model or capabilities.
-  return { name: modelID };
-}
+const openCodeModelMetadata = (provider: ModelProvider | undefined, modelID: string) =>
+  (provider ?? "openai") === "openai" && ["gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"].includes(modelID)
+    ? {
+        name: modelID,
+        capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+        limit: { context: 1_050_000, input: 922_000, output: 128_000 },
+      }
+    : { name: modelID };
 
 const PROVIDER_PACKAGES: Record<Exclude<ModelProvider, "openai">, string> = {
   anthropic: "@opencode/ai/providers/anthropic",
@@ -66,8 +34,6 @@ const PROVIDER_PACKAGES: Record<Exclude<ModelProvider, "openai">, string> = {
   google: "@opencode/ai/providers/google",
 };
 
-// Used by both the native access probe and the runtime composition. Absence of
-// reasoning identifies a frozen historical configuration, never a new default.
 export function openCodeModelConfiguration(input: {
   provider?: ModelProvider;
   modelID: string;
@@ -102,7 +68,6 @@ interface RuntimeAgentConfiguration {
   readonly browserToken: string;
 }
 
-// The pinned OpenCode process inside the native Work container.
 export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
   const modelConfig = openCodeModelConfiguration(agent);
   return {
@@ -112,13 +77,10 @@ export function runtimeAgentProcess(agent: RuntimeAgentConfiguration) {
       "-c",
       `umask 077; git_dir=$(git rev-parse --absolute-git-dir) || exit; export OPENCODE_DB="$git_dir/kabiro-opencode.db"
 [ -f "$OPENCODE_DB" ] || cp /opt/kabiro-tools/opt/kabiro/opencode/server/template.db "$OPENCODE_DB" 2>/dev/null || true
-${nativeToolShell()}
-export KABIRO_NATIVE_LIBC="$kabiro_libc"
-export KABIRO_OPENCODE_CONFIG_DIR=/opt/kabiro-tools/opt/kabiro/opencode/server/config
+${NATIVE_TOOL_SHELL}
+export KABIRO_NATIVE_LIBC="$kabiro_libc" KABIRO_OPENCODE_CONFIG_DIR=/opt/kabiro-tools/opt/kabiro/opencode/server/config
 kabiro_aot="/opt/kabiro-tools/opt/kabiro/opencode/server/opencode-server-$kabiro_libc.aot"
-if [ -f "$kabiro_aot" ]; then
-  exec "$kabiro_runtime" --aot-program-file "$kabiro_aot"
-fi
+[ -f "$kabiro_aot" ] && exec "$kabiro_runtime" --aot-program-file "$kabiro_aot"
 kabiro_entry=/opt/kabiro-tools/opt/kabiro/opencode/server/dist/server.js
 [ -f "$kabiro_entry" ] || kabiro_entry=/opt/kabiro-tools/opt/kabiro/opencode/server/server.mjs
 exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install "$kabiro_entry"`,
@@ -156,54 +118,27 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install "$kabiro_en
   };
 }
 
-// Runs inside the native Work container. The upstream runner stays unmodified;
-// its failure must terminate Kabiro-owned managed process, not leave a healthy shell.
 const verificationSupervisor = `
-const { spawn } = require("node:child_process");
-const { openSync, writeFileSync } = require("node:fs");
-const directory = require("node:os").homedir() + "/.kabiro-runner/";
-let config = process.env.KABIRO_RUNNER_CONFIG;
-// The Connector starts this process in the selected checkout, after Work path remapping.
-config = config.replace("  envs:\\n", envs => {
+const { spawn } = require("node:child_process"), { openSync, writeFileSync } = require("node:fs");
+const dir = require("node:os").homedir() + "/.kabiro-runner/";
+let cfg = process.env.KABIRO_RUNNER_CONFIG.replace("  envs:\\n", envs => {
   process.env.KABIRO_CHECKOUT_ROOT = process.cwd();
-  let values = "    KABIRO_CHECKOUT_ROOT: " + JSON.stringify(process.env.KABIRO_CHECKOUT_ROOT) + "\\n";
-  if (config.includes("    KABIRO_RELEASE_ID: ")) {
+  let v = "    KABIRO_CHECKOUT_ROOT: " + JSON.stringify(process.env.KABIRO_CHECKOUT_ROOT) + "\\n";
+  if (process.env.KABIRO_RUNNER_CONFIG.includes("    KABIRO_RELEASE_ID: ")) {
     process.env.KABIRO_RELEASE_SOURCE = process.env.KABIRO_CHECKOUT_ROOT;
-    values += "    KABIRO_RELEASE_SOURCE: " + JSON.stringify(process.env.KABIRO_RELEASE_SOURCE) + "\\n";
+    v += "    KABIRO_RELEASE_SOURCE: " + JSON.stringify(process.env.KABIRO_RELEASE_SOURCE) + "\\n";
   }
-  return envs + values;
+  return envs + v;
 });
-writeFileSync(directory + "config.yml", config, { mode: 0o600 });
-const runnerEnv = { ...process.env };
-delete runnerEnv.KABIRO_RUNNER_CONFIG;
-delete process.env.KABIRO_RUNNER_CONFIG;
-const log = openSync(directory + "runner.log", "a", 0o600);
-const runner = spawn("/opt/kabiro-tools/usr/local/bin/forgejo-runner", ["one-job", "--wait", ...(process.env.KABIRO_RUNNER_HANDLE ? ["--handle", process.env.KABIRO_RUNNER_HANDLE] : []), "--config", directory + "config.yml"], {
-  env: runnerEnv,
-  stdio: ["ignore", log, log],
-});
+writeFileSync(dir + "config.yml", cfg, { mode: 0o600 });
+const env = { ...process.env }; delete env.KABIRO_RUNNER_CONFIG; delete process.env.KABIRO_RUNNER_CONFIG;
+const log = openSync(dir + "runner.log", "a", 0o600);
+const runner = spawn("/opt/kabiro-tools/usr/local/bin/forgejo-runner", ["one-job", "--wait", ...(process.env.KABIRO_RUNNER_HANDLE ? ["--handle", process.env.KABIRO_RUNNER_HANDLE] : []), "--config", dir + "config.yml"], { env, stdio: ["ignore", log, log] });
 let healthy = false;
-const server = require("node:http").createServer((request, response) => {
-  response.writeHead(request.url === "/health" ? (healthy ? 200 : 503) : 404);
-  response.end();
-});
-function fail() {
-  healthy = false;
-  console.error("Verification runner failed; inspect its runtime log");
-  runner.kill();
-  setTimeout(() => process.exit(1), 500).unref();
-  server.close(() => process.exit(1));
-  server.closeAllConnections?.();
-}
-runner.once("spawn", () => { healthy = true; });
-runner.once("error", fail);
-runner.once("exit", code => {
-  if (code !== 0) fail();
-  // A completed one-job runner keeps the channel until Kabiro records the exact verdict and Stops.
-});
-server.once("error", fail);
-server.listen(4500, "127.0.0.1");
-`;
+const server = require("node:http").createServer((req, res) => { res.writeHead(req.url === "/health" ? (healthy ? 200 : 503) : 404); res.end(); });
+const fail = () => { healthy = false; console.error("Verification runner failed; inspect its runtime log"); runner.kill(); setTimeout(() => process.exit(1), 500).unref(); server.close(() => process.exit(1)); server.closeAllConnections?.(); };
+runner.once("spawn", () => { healthy = true; }); runner.once("error", fail); runner.once("exit", c => { if (c !== 0) fail(); });
+server.once("error", fail); server.listen(4500, "127.0.0.1");`;
 
 interface RuntimeVerification {
   readonly forgeURL: string;
@@ -220,22 +155,19 @@ interface RuntimeVerification {
   };
 }
 
-// The pinned one-job owner inside the Substrate-owned native Work container.
 export function runtimeVerificationProcess(input: RuntimeVerification) {
-  const publication = input.publication;
-  const registryURL = publication ? new URL(publication.registryURL ?? input.forgeURL) : undefined;
-  const publicationEnvironment =
-    publication && registryURL
+  const pub = input.publication;
+  const reg = pub ? new URL(pub.registryURL ?? input.forgeURL) : undefined;
+  const pubEnv =
+    pub && reg
       ? {
-          // Node's fetch must use the existing native egress proxy. This enables
-          // its standard proxy support without changing destinations or TLS trust.
           NODE_USE_ENV_PROXY: "1",
-          KABIRO_RELEASE_ID: publication.id,
-          KABIRO_RELEASE_VERSION: publication.version,
-          KABIRO_RELEASE_CREDENTIAL_URL: publication.credentialURL,
-          KABIRO_RELEASE_CREDENTIAL_TOKEN: publication.credentialToken,
-          KABIRO_RELEASE_REGISTRY: registryURL.host,
-          KABIRO_RELEASE_REGISTRY_URL: registryURL.origin,
+          KABIRO_RELEASE_ID: pub.id,
+          KABIRO_RELEASE_VERSION: pub.version,
+          KABIRO_RELEASE_CREDENTIAL_URL: pub.credentialURL,
+          KABIRO_RELEASE_CREDENTIAL_TOKEN: pub.credentialToken,
+          KABIRO_RELEASE_REGISTRY: reg.host,
+          KABIRO_RELEASE_REGISTRY_URL: reg.origin,
         }
       : {};
   return {
@@ -243,13 +175,11 @@ export function runtimeVerificationProcess(input: RuntimeVerification) {
     command: [
       "/bin/sh",
       "-c",
-      `umask 077; mkdir -p "$HOME/.kabiro-runner" || exit
-${nativeToolShell()}
-exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install -e '${verificationSupervisor}'`,
+      `umask 077; mkdir -p "$HOME/.kabiro-runner" || exit\n${NATIVE_TOOL_SHELL}\nexec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install -e '${verificationSupervisor}'`,
     ],
     env: {
       ...(input.handle ? { KABIRO_RUNNER_HANDLE: input.handle } : {}),
-      ...publicationEnvironment,
+      ...pubEnv,
       KABIRO_RUNNER_CONFIG: [
         "log:",
         "  level: info",
@@ -259,9 +189,7 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install -e '${verif
         "  timeout: 30m",
         "  shutdown_timeout: 1m",
         "  envs:",
-        ...Object.entries(publicationEnvironment).map(
-          ([key, value]) => `    ${key}: ${JSON.stringify(value)}`,
-        ),
+        ...Object.entries(pubEnv).map(([k, v]) => `    ${k}: ${JSON.stringify(v)}`),
         "cache:",
         "  enabled: false",
         "host:",
@@ -275,9 +203,7 @@ exec "$kabiro_runtime" --config=/dev/null --no-env-file --no-install -e '${verif
         "      fetch_interval: 250ms",
         "      labels:",
         `        - ${JSON.stringify(`${input.runnerLabel}:host`)}`,
-        ...(publication
-          ? [`        - ${JSON.stringify(`kabiro-release-${publication.id}:host`)}`]
-          : []),
+        ...(pub ? [`        - ${JSON.stringify(`kabiro-release-${pub.id}:host`)}`] : []),
         "",
       ].join("\n"),
     },

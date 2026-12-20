@@ -14,8 +14,21 @@ export function startKabiroLifecycle(app: KabiroApplication) {
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const running = new Set<Promise<void>>();
 
-  // 1x startup crash-recovery pass for active event-driven controllers (zero ongoing idle polling).
-  const startupRecovery: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
+  const track = (failure: string, run: () => Promise<unknown>, onDone?: () => void) => {
+    const p: Promise<void> = Promise.resolve()
+      .then(run)
+      .then(
+        () => {},
+        (cause) => logFailure(failure, cause),
+      )
+      .finally(() => {
+        running.delete(p);
+        onDone?.();
+      });
+    running.add(p);
+  };
+
+  const startup: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
     ["Delivery startup recovery failed", () => app.deliveryController.sweep()],
     [
       "Retained Build startup recovery failed",
@@ -32,23 +45,9 @@ export function startKabiroLifecycle(app: KabiroApplication) {
     ],
     ["Release startup recovery failed", () => app.releaseController.recover()],
   ];
-  for (const [failure, run] of startupRecovery) {
-    const p: Promise<void> = Promise.resolve()
-      .then(run)
-      .then(
-        () => {},
-        (cause) => logFailure(failure, cause),
-      )
-      .finally(() => {
-        running.delete(p);
-      });
-    running.add(p);
-  }
+  for (const [failure, run] of startup) track(failure, run);
 
-  // Only low-frequency retention GC and slow safety-net maintenance run periodically.
-  // All active workflows (delivery, agent, monitoring, browser cleanup, change, release, idle compute)
-  // are event-/webhook-/timer-driven -> 0 idle DB queries per minute.
-  const tasks: ReadonlyArray<readonly [string, () => Promise<unknown>, number]> = [
+  const periodic: ReadonlyArray<readonly [string, () => Promise<unknown>, number]> = [
     ["Editor access refresh failed", () => app.developerIDEEdge.sweep(), 5 * MINUTE],
     ["Review media retention is unavailable", () => app.reviewMedia.sweep(), HOUR],
     ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), HOUR],
@@ -61,27 +60,18 @@ export function startKabiroLifecycle(app: KabiroApplication) {
       6 * HOUR,
     ],
   ];
-
-  for (const [failure, run, everyMs] of tasks) {
+  for (const [failure, run, everyMs] of periodic) {
     const tick = () => {
       if (stopping) return;
-      const p: Promise<void> = Promise.resolve()
-        .then(run)
-        .then(
-          () => {},
-          (cause) => logFailure(failure, cause),
-        )
-        .finally(() => {
-          running.delete(p);
-          if (stopping) return;
-          const timer = setTimeout(() => {
-            timers.delete(timer);
-            tick();
-          }, everyMs);
-          timer.unref();
-          timers.add(timer);
-        });
-      running.add(p);
+      track(failure, run, () => {
+        if (stopping) return;
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          tick();
+        }, everyMs);
+        timer.unref();
+        timers.add(timer);
+      });
     };
     tick();
   }

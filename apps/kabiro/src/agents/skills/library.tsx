@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Repeat, Show, untrack } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import {
   type LibraryChoice,
   type LibraryCoverKey,
@@ -94,9 +94,7 @@ function SkillDetail(props: {
       onSaveCover={(key) => props.onSaveCover(props.entry, key)}
       title={rev().content.name}
       description={rev().content.description}
-      origin={`${localizedLibraryScope(props.entry.scope)} · ${t("common.versionNumber", {
-        version: rev().revision,
-      })} · /${rev().content.key}`}
+      origin={`${localizedLibraryScope(props.entry.scope)} · ${t("common.versionNumber", { version: rev().revision })} · /${rev().content.key}`}
       onClose={props.onClose}
       canEdit={props.entry.editable}
       editLabel={t("settingsOps.skillsEditSkill")}
@@ -311,44 +309,10 @@ function SkillEditor(props: {
       <label class="model-checkbox flex! items-center gap-2">
         <Checkbox
           checked={content().manualOnly ?? false}
-          onCheckedChange={(checked) => update({ manualOnly: checked === true })}
+          onCheckedChange={(c) => update({ manualOnly: c === true })}
         />
         {t("settingsOps.skillsManualOnlyCheckbox", { key: content().key })}
       </label>
-      <Repeat count={content().references.length}>
-        {(i) => (
-          <label>
-            {content().references[i]?.path}
-            <Textarea
-              rows={4}
-              value={content().references[i]?.body ?? ""}
-              disabled={saveAction.busy()}
-              onValueChange={(body) =>
-                update({
-                  references: content().references.map((v, idx) =>
-                    idx === i ? { ...v, body } : v,
-                  ),
-                })
-              }
-            />
-          </label>
-        )}
-      </Repeat>
-      <button
-        type="button"
-        class="quiet-button justify-self-start"
-        disabled={saveAction.busy() || content().references.length >= 8}
-        onClick={() =>
-          update({
-            references: [
-              ...content().references,
-              { path: `references/note-${content().references.length + 1}.md`, body: "" },
-            ],
-          })
-        }
-      >
-        {t("settingsOps.skillsAddReference")}
-      </button>
       <Show when={saveAction.error()}>
         <p role="alert">{saveAction.error()}</p>
       </Show>
@@ -573,7 +537,7 @@ export function SkillLibrary(props: {
           </Show>
         }
       >
-        <For each={entries()} keyed={(entry) => entry.id}>
+        <For each={entries()} keyed={(e) => e.id}>
           {(entry) => {
             const badge = () => entryBadge(entry(), view()?.choices ?? [], scope());
             return (

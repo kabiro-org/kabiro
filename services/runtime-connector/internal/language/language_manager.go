@@ -204,10 +204,11 @@ func (m *Manager) Attach(msg protocol.Message) bool {
 		err = cmd.Start()
 	}
 	if err != nil {
-		for _, c := range []io.Closer{input, output} {
-			if c != nil {
-				_ = c.Close()
-			}
+		if input != nil {
+			_ = input.Close()
+		}
+		if output != nil {
+			_ = output.Close()
 		}
 		m.fail(msg.StreamID, "Language tools could not start in this Project.")
 		return false
@@ -224,18 +225,15 @@ func (m *Manager) Attach(msg protocol.Message) bool {
 		return false
 	}
 	m.sessions[msg.StreamID] = sess
-	m.readers.Add(2)
 	m.mutex.Unlock()
 	if m.send(protocol.Message{Type: "websocket-ready", StreamID: msg.StreamID}) != nil {
 		m.Close(msg.StreamID)
 		_ = output.Close()
 		_ = cmd.Wait()
-		m.readers.Done()
-		m.readers.Done()
 		return false
 	}
-	go func() { defer m.readers.Done(); m.read(msg.StreamID, sess, output) }()
-	go func() { defer m.readers.Done(); m.writeLoop(msg.StreamID, sess) }()
+	m.readers.Go(func() { m.read(msg.StreamID, sess, output) })
+	m.readers.Go(func() { m.writeLoop(msg.StreamID, sess) })
 	return true
 }
 
@@ -259,11 +257,8 @@ func (m *Manager) Write(msg protocol.Message) (bool, error) {
 		return false, nil
 	}
 	body, err := msg.PayloadBytes()
-	if err != nil || len(body) > maxLanguageBytes || msg.MessageType != websocket.TextMessage {
-		return true, errors.New("invalid language message")
-	}
 	var value map[string]any
-	if json.Unmarshal(body, &value) != nil || value["jsonrpc"] != "2.0" {
+	if err != nil || len(body) > maxLanguageBytes || msg.MessageType != websocket.TextMessage || json.Unmarshal(body, &value) != nil || value["jsonrpc"] != "2.0" {
 		return true, errors.New("invalid language message")
 	}
 	if value["method"] == "initialize" {
@@ -288,11 +283,8 @@ func (m *Manager) read(streamID string, s *languageSession, output io.ReadCloser
 	reader := bufio.NewReaderSize(output, 8<<10)
 	for {
 		body, err := readLanguageMessage(reader)
-		if err != nil {
-			break
-		}
 		var value map[string]any
-		if json.Unmarshal(body, &value) != nil {
+		if err != nil || json.Unmarshal(body, &value) != nil {
 			break
 		}
 		if method, ok := value["method"].(string); ok {

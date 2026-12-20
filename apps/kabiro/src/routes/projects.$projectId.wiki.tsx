@@ -1,11 +1,6 @@
 import { createFileRoute, Outlet } from "@tanstack/solid-router";
 import { onCleanup } from "solid-js";
-import {
-  type DesktopShellContextValue,
-  useDesktopAssistant,
-  useDesktopShell,
-  useStudioWindowChrome,
-} from "../app/desktop/desktop-space-state";
+import { useDesktopShell, useStudioWindowChrome } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
 import { isUuid } from "../app/navigation/params";
 import {
@@ -25,30 +20,6 @@ const KnowledgeWorkspace = definePanel(
   async () => (await import("../planning/knowledge/knowledge-workspace")).KnowledgeWorkspace,
 );
 
-function createTicketFromWikiSelection(
-  openTicketDraft: DesktopShellContextValue["commands"]["projectCommands"]["openTicketDraft"],
-  selectedText: string,
-  pageTitle?: string,
-) {
-  const firstLine = (
-    selectedText
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find(Boolean) ?? selectedText.trim()
-  )
-    .replace(/^[-*•#>\d.\s[\]xX]+/, "")
-    .trim()
-    .slice(0, 140);
-  const body = pageTitle
-    ? `${selectedText.trim()}\n\n${t("desktop.createdFromWiki", { pageTitle })}`
-    : selectedText.trim();
-  openTicketDraft({
-    id: crypto.randomUUID(),
-    title: firstLine || t("desktop.followUpFromWiki"),
-    description: body.slice(0, 10_000),
-  });
-}
-
 function WikiRouteView() {
   const params = Route.useParams();
   const {
@@ -57,35 +28,14 @@ function WikiRouteView() {
     permissions,
     pending,
     mutate,
-    controllers: { knowledge, urlSync },
-    commands: { projectCommands, runtimeNavigation },
+    knowledge,
+    urlSync,
+    commands: { projectCommands, spaceActions },
   } = useDesktopShell();
-  const { agentState } = useDesktopAssistant();
   const windowChrome = useStudioWindowChrome();
   const preloads = usePreloadStore();
-
   let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
-  onCleanup(() => {
-    if (prefetchTimer !== undefined) clearTimeout(prefetchTimer);
-  });
-
-  const prefetchPage = (pageId: string) => {
-    if (prefetchTimer !== undefined) clearTimeout(prefetchTimer);
-    const projectId = params().projectId;
-    const userId = bootstrap.session.user.id;
-    if (!preloads || !isUuid(projectId) || !isUuid(pageId)) return;
-    prefetchTimer = setTimeout(() => {
-      prefetchTimer = undefined;
-      void preloads.preload(queryKeys.planningPage(userId, projectId, pageId), (signal) =>
-        getPlanningKnowledgePage({ signal, data: { projectId, id: pageId } }),
-      );
-    }, 80);
-  };
-
-  const openPersonalIDE = () => {
-    const target = agentState.ideTargets().find((e) => e.kind === "personal");
-    if (target) void runtimeNavigation.openIDETarget(target);
-  };
+  onCleanup(() => clearTimeout(prefetchTimer));
 
   return (
     <div class="knowledge-tab-panel col-span-full flex h-full min-h-0 min-w-0 flex-col overflow-hidden">
@@ -95,7 +45,7 @@ function WikiRouteView() {
         userID={bootstrap.session.user.id}
         repositoryURL={browserRepository() ?? ""}
         canDevelop={permissions.canDevelopProject()}
-        onOpenIDE={openPersonalIDE}
+        onOpenIDE={() => void spaceActions.openPersonalIDE(false)}
         drafts={knowledge.drafts}
         pages={knowledge.pages.data() ?? []}
         loading={knowledge.loading()}
@@ -107,10 +57,22 @@ function WikiRouteView() {
         searchQuery={knowledge.query()}
         pending={pending()}
         onSelectPage={urlSync.selectKnowledgePage}
-        onPrefetchPage={prefetchPage}
+        onPrefetchPage={(pageId) => {
+          clearTimeout(prefetchTimer);
+          const [projectId, userId] = [params().projectId, bootstrap.session.user.id];
+          if (!preloads || !isUuid(projectId) || !isUuid(pageId)) return;
+          prefetchTimer = setTimeout(() => {
+            prefetchTimer = undefined;
+            void preloads.preload(queryKeys.planningPage(userId, projectId, pageId), (signal) =>
+              getPlanningKnowledgePage({ signal, data: { projectId, id: pageId } }),
+            );
+          }, 80);
+        }}
         onOpenDocument={(path) => void urlSync.openDocument(path)}
         onLoadDocuments={knowledge.loadDocuments}
-        onGenerate={() => void mutate(knowledge.generate)}
+        onGenerate={() => {
+          void mutate(knowledge.generate);
+        }}
         onSearch={(q) => knowledge.search(q)}
         onSavePage={knowledge.save}
         onSources={async (pageID) => (await getKnowledgeSources({ data: pageID })).citations}
@@ -135,9 +97,25 @@ function WikiRouteView() {
             icon,
           });
         }}
-        onCreateTicketFromSelection={(text, title) =>
-          createTicketFromWikiSelection(projectCommands.openTicketDraft, text, title)
-        }
+        onCreateTicketFromSelection={(text, pageTitle) => {
+          const firstLine = (
+            text
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .find(Boolean) ?? text.trim()
+          )
+            .replace(/^[-*•#>\d.\s[\]xX]+/, "")
+            .trim()
+            .slice(0, 140);
+          const body = pageTitle
+            ? `${text.trim()}\n\n${t("desktop.createdFromWiki", { pageTitle })}`
+            : text.trim();
+          projectCommands.openTicketDraft({
+            id: crypto.randomUUID(),
+            title: firstLine || t("desktop.followUpFromWiki"),
+            description: body.slice(0, 10_000),
+          });
+        }}
       />
       <Outlet />
     </div>

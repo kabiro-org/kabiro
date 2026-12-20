@@ -8,8 +8,8 @@ import {
   repositoryPath,
 } from "./forge-http";
 
-type SetupRepositoryResponse = { default_branch: string; empty?: boolean; description?: string };
-const toSetupRepository = (v: SetupRepositoryResponse) => ({
+type SetupRepoRes = { default_branch: string; empty?: boolean; description?: string };
+const toSetupRepo = (v: SetupRepoRes) => ({
   defaultBranch: v.default_branch,
   empty: v.empty === true,
   description: v.description ?? "",
@@ -19,7 +19,7 @@ export function createForgeSetup(transport: ForgeTransport) {
   return {
     setupRepository: (repo: ForgeRepository) =>
       nullOnNotFound(async () =>
-        toSetupRepository(await transport.json<SetupRepositoryResponse>(repositoryPath(repo))),
+        toSetupRepo(await transport.json<SetupRepoRes>(repositoryPath(repo))),
       ),
     deleteRepository: (repo: ForgeRepository) => transport.deleteOptional(repositoryPath(repo)),
     async createSetupRepository(input: {
@@ -54,12 +54,14 @@ export function createForgeSetup(transport: ForgeTransport) {
             private: true,
             auto_init: false,
           };
-      return toSetupRepository(
-        await transport.jsonBody<SetupRepositoryResponse>(
+      return toSetupRepo(
+        await transport.jsonBody<SetupRepoRes>(
           input.sourceURL ? "repos/migrate" : "user/repos",
           "POST",
           payload,
-          { signal: AbortSignal.timeout(input.sourceURL ? 300_000 : 10_000) },
+          {
+            signal: AbortSignal.timeout(input.sourceURL ? 300_000 : 10_000),
+          },
         ),
       );
     },
@@ -88,7 +90,7 @@ export function createForgeSetup(transport: ForgeTransport) {
   };
 }
 
-type HookResponse = {
+type HookRes = {
   id: number;
   active: boolean;
   events: string[];
@@ -98,16 +100,16 @@ type HookResponse = {
 };
 
 export function createForgeHooks(transport: ForgeTransport) {
-  const saveHook = async (
+  const save = async (
     repo: ForgeRepository,
     id: number | null,
-    targetURL: string,
+    url: string,
     secret: string,
     branch: string,
     events: string[],
   ) =>
     (
-      await transport.jsonBody<HookResponse>(
+      await transport.jsonBody<HookRes>(
         `${repositoryPath(repo)}/hooks${id === null ? "" : `/${id}`}`,
         id === null ? "POST" : "PATCH",
         {
@@ -115,7 +117,7 @@ export function createForgeHooks(transport: ForgeTransport) {
           active: true,
           events,
           branch_filter: branch,
-          config: { url: targetURL, content_type: "json", secret },
+          config: { url, content_type: "json", secret },
         },
       )
     ).id;
@@ -126,10 +128,10 @@ export function createForgeHooks(transport: ForgeTransport) {
         maxPages: 20,
         overflowMessage: "Repository hook inventory exceeds the supported limit",
         async fetchPage(page) {
-          const values = await transport.json<HookResponse[]>(
+          const vals = await transport.json<HookRes[]>(
             `${repositoryPath(repo)}/hooks?limit=50&page=${page}`,
           );
-          return values.map((v) => ({
+          return vals.map((v) => ({
             id: v.id,
             active: v.active,
             events: v.events,
@@ -140,26 +142,26 @@ export function createForgeHooks(transport: ForgeTransport) {
       }),
     createPushHook: (
       repo: ForgeRepository,
-      targetURL: string,
+      url: string,
       secret: string,
       branch: string,
-      events: string[] = ["push"],
-    ) => saveHook(repo, null, targetURL, secret, branch, events),
+      events = ["push"],
+    ) => save(repo, null, url, secret, branch, events),
     configurePushHook: (
       repo: ForgeRepository,
       id: number,
-      targetURL: string,
+      url: string,
       secret: string,
       branch: string,
-      events: string[] = ["push"],
-    ) => saveHook(repo, id, targetURL, secret, branch, events),
+      events = ["push"],
+    ) => save(repo, id, url, secret, branch, events),
   };
 }
 
 export function createForgeActions(transport: ForgeTransport) {
   return {
     async listActionRuns(repo: ForgeRepository, commitSha: string) {
-      const value = await transport.json<{
+      const { workflow_runs } = await transport.json<{
         workflow_runs: Array<{
           id: number;
           html_url: string;
@@ -169,8 +171,7 @@ export function createForgeActions(transport: ForgeTransport) {
           status: string;
         }>;
       }>(`${repositoryPath(repo)}/actions/runs?head_sha=${encodeURIComponent(commitSha)}&limit=20`);
-      // Forgejo's event filter omits synchronized PR runs. Check the returned exact context here.
-      return value.workflow_runs
+      return workflow_runs
         .filter((r) => r.commit_sha === commitSha && r.event === "pull_request")
         .map(
           (r): ActionRunState => ({
@@ -208,10 +209,9 @@ export function createForgeActions(transport: ForgeTransport) {
           j.runs_on.includes("kabiro-verification") &&
           ["waiting", "running"].includes(j.status),
       );
-      const selected = eligible.at(0);
-      if (eligible.length !== 1 || !selected)
+      if (eligible.length !== 1 || !eligible[0])
         throw new Error("Verification requires one exact native job handle before runner creation");
-      return selected.handle;
+      return eligible[0].handle;
     },
     registerEphemeralRunner: (repo: ForgeRepository, name: string): Promise<RunnerRegistration> =>
       transport.jsonBody<RunnerRegistration>(`${repositoryPath(repo)}/actions/runners`, "POST", {

@@ -44,12 +44,10 @@ func (q *WriteQueue[T]) Pop() (T, bool) {
 	case <-q.done:
 		return zero, false
 	case item := <-q.items:
-		select {
-		case <-q.done:
+		if q.Closed() {
 			return zero, false
-		default:
-			return item, true
 		}
+		return item, true
 	}
 }
 
@@ -85,41 +83,32 @@ func (w *BoundedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	rem := w.limit - w.written
-	write := func(b []byte) (int, error) {
-		if w.target != nil {
-			return w.target.Write(b)
-		}
-		return w.buf.Write(b)
+	dst := w.target
+	if dst == nil {
+		dst = &w.buf
 	}
 	if w.errOnOverflow != nil {
 		if len(p) > rem {
 			w.truncated = true
 			return 0, w.errOnOverflow
 		}
-		n, err := write(p)
+		n, err := dst.Write(p)
 		w.written += n
 		return n, err
 	}
 	if rem <= 0 {
-		if len(p) > 0 {
-			w.truncated = true
-		}
+		w.truncated = w.truncated || len(p) > 0
 		return len(p), nil
 	}
 	chunk := p
 	if len(chunk) > rem {
 		chunk, w.truncated = chunk[:rem], true
 	}
-	n, _ := write(chunk)
+	n, _ := dst.Write(chunk)
 	w.written += n
 	return len(p), nil
 }
 
-func (w *BoundedWriter) Bytes() []byte {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return bytes.Clone(w.buf.Bytes())
-}
 func (w *BoundedWriter) String() string  { w.mu.Lock(); defer w.mu.Unlock(); return w.buf.String() }
 func (w *BoundedWriter) Truncated() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.truncated }
 
@@ -135,28 +124,14 @@ func (t *TailBuffer) Append(data []byte, maxBytes int) {
 		return
 	}
 	if len(data) >= maxBytes {
-		tail := data[len(data)-maxBytes:]
-		if cap(t.Data) < maxBytes {
-			t.Data = make([]byte, maxBytes, maxBytes*2)
-		} else {
-			t.Data = t.Data[:maxBytes]
-		}
-		copy(t.Data, tail)
+		t.Data = append(t.Data[:0], data[len(data)-maxBytes:]...)
 		return
 	}
-	if len(t.Data)+len(data) <= maxBytes {
-		t.Data = append(t.Data, data...)
-		return
+	t.Data = append(t.Data, data...)
+	if excess := len(t.Data) - maxBytes; excess > 0 {
+		copy(t.Data, t.Data[excess:])
+		t.Data = t.Data[:maxBytes]
 	}
-	if len(t.Data)+len(data) <= cap(t.Data) {
-		t.Data = append(t.Data, data...)
-		t.Data = t.Data[len(t.Data)-maxBytes:]
-		return
-	}
-	keep, next := maxBytes-len(data), make([]byte, maxBytes, maxBytes*2)
-	copy(next, t.Data[len(t.Data)-keep:])
-	copy(next[keep:], data)
-	t.Data = next
 }
 
 func (t *TailBuffer) Read(cursor, maxChunk uint64) (chunk []byte, from, next uint64, lost bool) {

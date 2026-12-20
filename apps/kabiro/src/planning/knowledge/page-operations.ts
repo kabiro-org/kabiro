@@ -27,7 +27,7 @@ export async function editKnowledgeIn(
   revisionID: string = crypto.randomUUID(),
 ) {
   knowledgeEditInput.parse(input);
-  const activePage = and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active"));
+  const active = and(eq(knowledgePage.id, pageID), eq(knowledgePage.state, "active"));
   const [page] = await db
     .select({
       projectId: knowledgePage.projectId,
@@ -37,7 +37,7 @@ export async function editKnowledgeIn(
       version: knowledgePage.version,
     })
     .from(knowledgePage)
-    .where(activePage);
+    .where(active);
   if (!page) throw new CommandError("not-found", "Wiki page not found");
   await projectAuthorityIn(db, userID, page.projectId);
   if (page.title === input.title && page.body === input.body)
@@ -66,7 +66,7 @@ export async function editKnowledgeIn(
       updatedAt: expression`now()`,
       updatedBy: userID,
     })
-    .where(and(activePage, eq(knowledgePage.version, input.expectedVersion)))
+    .where(and(active, eq(knowledgePage.version, input.expectedVersion)))
     .returning({ id: knowledgePage.id });
   if (!updated) throw new CommandError("conflict", "Wiki Page changed. Reload it before saving.");
   await notifyInvalidation(db, { projectId: page.projectId, scope: "knowledge" });
@@ -90,7 +90,7 @@ export async function moveKnowledgePage(
     columns: { id: true, parentId: true, sortOrder: true, version: true, title: true },
     where: { projectId: args.projectId, state: "active" },
   });
-  const current = pages.find((page) => page.id === args.pageId);
+  const current = pages.find((p) => p.id === args.pageId);
   if (!current || current.version !== args.expectedVersion)
     throw new CommandError("conflict", "Wiki page order changed. Try again.");
   let order: string[];
@@ -104,21 +104,19 @@ export async function moveKnowledgePage(
       msg,
     );
   }
-  const byId = new Map(pages.map((page) => [page.id, page]));
-  const updates: Array<{ id: string; sortOrder: number }> = [];
+  const byId = new Map(pages.map((p) => [p.id, p]));
+  const updates = order
+    .map((id, sortOrder) => ({ id, sortOrder, page: byId.get(id) }))
+    .filter(
+      (u) => u.page && (u.page.sortOrder !== u.sortOrder || u.page.parentId !== args.parentId),
+    );
   let nextVersion = current.version;
-  for (const [sortOrder, id] of order.entries()) {
-    const page = byId.get(id);
-    if (page && (page.sortOrder !== sortOrder || page.parentId !== args.parentId)) {
-      updates.push({ id, sortOrder });
-      if (id === args.pageId) nextVersion = page.version + 1;
-    }
-  }
-  if (updates.length > 0) {
+  if (updates.length) {
     const now = new Date();
     await Promise.all(
-      updates.map((u) =>
-        db
+      updates.map((u) => {
+        if (u.id === args.pageId && u.page) nextVersion = u.page.version + 1;
+        return db
           .update(knowledgePage)
           .set({
             parentId: args.parentId,
@@ -132,8 +130,8 @@ export async function moveKnowledgePage(
               eq(knowledgePage.projectId, args.projectId),
               eq(knowledgePage.state, "active"),
             ),
-          ),
-      ),
+          );
+      }),
     );
     await notifyInvalidation(db, { projectId: args.projectId, scope: "knowledge" });
   }
@@ -188,8 +186,8 @@ function searchSnippet(body: string, terms: readonly string[]) {
     .replaceAll(/\s+/g, " ")
     .trim();
   const lower = text.toLocaleLowerCase();
-  const positions = terms.map((term) => lower.indexOf(term)).filter((p) => p >= 0);
-  const start = Math.max(0, (positions.length ? Math.min(...positions) : 0) - 50);
+  const pos = terms.map((term) => lower.indexOf(term)).filter((p) => p >= 0);
+  const start = Math.max(0, (pos.length ? Math.min(...pos) : 0) - 50);
   const excerpt = text.slice(start, start + 180);
   return `${start ? "…" : ""}${excerpt}${start + excerpt.length < text.length ? "…" : ""}`;
 }
@@ -197,21 +195,25 @@ function searchSnippet(body: string, terms: readonly string[]) {
 export function createKnowledgePages(database: KnowledgeDatabase, repository: KnowledgeRepository) {
   async function searchDocuments(projectID: string, terms: string[]) {
     const current = await repository.inventory(projectID);
-    const matches: Array<KnowledgeSearchResult & { rank: number }> = [];
-    for (const file of current.files) {
-      if (!isMarkdownDocument(file)) continue;
-      const title = repositoryTitle(file.path);
-      if (!terms.every((t) => `${file.path} ${title}`.toLocaleLowerCase().includes(t))) continue;
-      matches.push({
-        id: `document:${file.path}`,
-        kind: "document",
-        title,
-        path: file.path,
-        snippet: file.path,
-        rank: terms.every((t) => title.toLocaleLowerCase().includes(t)) ? 2 : 1,
-      });
-    }
-    return matches.sort((a, b) => b.rank - a.rank || a.path.localeCompare(b.path)).slice(0, 50);
+    return current.files
+      .filter(isMarkdownDocument)
+      .flatMap((file) => {
+        const title = repositoryTitle(file.path);
+        return terms.every((t) => `${file.path} ${title}`.toLocaleLowerCase().includes(t))
+          ? [
+              {
+                id: `document:${file.path}`,
+                kind: "document" as const,
+                title,
+                path: file.path,
+                snippet: file.path,
+                rank: terms.every((t) => title.toLocaleLowerCase().includes(t)) ? 2 : 1,
+              },
+            ]
+          : [];
+      })
+      .sort((a, b) => b.rank - a.rank || a.path.localeCompare(b.path))
+      .slice(0, 50);
   }
 
   return {
