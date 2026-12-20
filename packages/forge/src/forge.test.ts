@@ -480,44 +480,6 @@ test.each([
   ]);
 });
 
-test("forge transport negotiates ETag 304 Not Modified and clears ETag cache on mutations", async () => {
-  let [responses200, responses304] = [0, 0];
-  let etag = '"v1"';
-  let head = sha;
-  const cli = mk(async (u, init) => {
-    const p = new URL(String(u)).pathname;
-    const method = init?.method ?? "GET";
-    if (method === "POST") {
-      etag = '"v2"';
-      head = shaB;
-      return J({ commit: { sha: shaB } });
-    }
-    const inm = new Headers(init?.headers).get("if-none-match");
-    if (inm === etag) {
-      responses304++;
-      return new Response(null, { status: 304, headers: { etag } });
-    }
-    if (p.includes("/branches/main")) {
-      responses200++;
-      return new Response(JSON.stringify({ name: "main", commit: { id: head } }), {
-        headers: { "content-type": "application/json", etag },
-      });
-    }
-    return S(404);
-  });
-  expect(await cli.getBranch(repo, "main")).toEqual({ name: "main", headSha: sha });
-  expect(await cli.getBranch(repo, "main")).toEqual({ name: "main", headSha: sha });
-  expect([responses200, responses304]).toEqual([1, 1]);
-  await cli.upsertFiles({
-    repository: repo,
-    branch: "main",
-    message: "bump",
-    files: [{ path: "a.txt", content: "hi" }],
-  });
-  expect(await cli.getBranch(repo, "main")).toEqual({ name: "main", headSha: shaB });
-  expect([responses200, responses304]).toEqual([2, 1]);
-});
-
 test("listPullRequestFiles normalizes status, truncates large patches, and handles 404", async () => {
   const largePatch = `+${"a".repeat(70_000)}`;
   const cli = mk(async (u) =>

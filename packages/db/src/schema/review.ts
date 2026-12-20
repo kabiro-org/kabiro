@@ -102,6 +102,14 @@ export const reviewMedia = kabiroSchema.table(
   ],
 );
 
+export type ReviewFeedbackMessageRecord = {
+  id: string;
+  authorId: string;
+  author: string;
+  body: string;
+  createdAt: string;
+};
+
 export const reviewFeedback = kabiroSchema.table(
   "review_feedback",
   {
@@ -118,29 +126,10 @@ export const reviewFeedback = kabiroSchema.table(
     commitSha: text("commit_sha").notNull(),
     annotation: jsonb("annotation"),
     mediaId: uuid("media_id").references(() => reviewMedia.id),
+    messages: jsonb("messages").$type<ReviewFeedbackMessageRecord[]>().default([]).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
     index("review_feedback_change_idx").on(t.changeId, t.createdAt),
-  ],
-);
-
-export const reviewFeedbackMessage = kabiroSchema.table(
-  "review_feedback_message",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    feedbackId: uuid("feedback_id")
-      .notNull()
-      .references(() => reviewFeedback.id, { onDelete: "cascade" }),
-    authorId: uuid("author_id")
-      .notNull()
-      .references(() => authUser.id),
-    body: text("body").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .default(sql`clock_timestamp()`)
-      .notNull(),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    index("review_feedback_message_feedback_idx").on(t.feedbackId, t.createdAt, t.id),
   ],
 );

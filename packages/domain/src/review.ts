@@ -152,15 +152,6 @@ export const candidateReviewPermissions = [
   ].map((action) => ({ action, resource: "*", effect: "allow" as const })),
 ];
 
-export const reviewNeedsBrowser = (paths: readonly string[]) =>
-  paths.some(
-    (p) =>
-      /\.(tsx|jsx|html|css|scss|sass|less|pcss|vue|svelte|astro|ejs|hbs|pug|erb|jinja2?|twig|templ)$/i.test(
-        p,
-      ) ||
-      /(?:^|\/)(?:pages|routes|components|views|hooks|stores|client|frontend)\/.*\.[jt]s$/i.test(p),
-  );
-
 export const candidateReviewInstructions = (input: {
   commitSHA: string;
   baseSHA: string;

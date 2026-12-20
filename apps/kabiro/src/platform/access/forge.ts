@@ -1,15 +1,14 @@
 import { and, eq, sql as typedSQL } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { change as changeTable, project as projectTable } from "#db/schema";
-import type { createForgejoAccess } from "#forge/access";
-import { VERIFICATION_WORKFLOW_PATH } from "#forge/forge";
+import { type createForgejoClient, VERIFICATION_WORKFLOW_PATH } from "#forge/forge";
 import { createKeyedQueue } from "../../shared/singleflight";
 
 const forgeKeyQueue = createKeyedQueue();
 
 export function createForgeAccessReconciliation(options: {
   database: ReturnType<typeof createDatabase>;
-  forge: ReturnType<typeof createForgejoAccess>;
+  forge: Pick<ReturnType<typeof createForgejoClient>, "protectBranch">;
   owner: string;
 }) {
   const { database, forge, owner } = options;

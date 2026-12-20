@@ -255,7 +255,6 @@ test("delivery cleanup progress and delivery queue blocker", () => {
     deliveryBlocker(own, [oth("a"), oth("own", "pending")]),
     deliveryBlocker(own, [oth("a", "executing")]),
     deliveryBlocker(own, [oth("a", "executing"), oth("b", "succeeded", "failed")]),
-    deliveryBlocker(own, [oth("a", "ambiguous")])?.reason,
     deliveryBlocker({ id: "own", mergeState: "executing" }, [oth("a", "executing")]),
   ]).toEqual([
     undefined,
@@ -263,7 +262,6 @@ test("delivery cleanup progress and delivery queue blocker", () => {
     undefined,
     { ticketId: "ticket-a", reason: "in-progress" },
     { ticketId: "ticket-b", reason: "promotion-failed" },
-    "merge-unconfirmed",
     undefined,
   ]);
 });

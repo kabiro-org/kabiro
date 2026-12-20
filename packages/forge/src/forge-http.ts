@@ -215,31 +215,11 @@ export async function boundedJson(
   );
 }
 
-const ETAG_MAX_ENTRIES = 256;
-const ETAG_MAX_ITEM_BYTES = 128 * 1024;
-const ETAG_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
-
 export function createForgeTransport(options: ForgeClientOptions): ForgeTransport {
   const request = options.fetch ?? fetch;
   const baseURL = new URL(options.apiURL.endsWith("/") ? options.apiURL : `${options.apiURL}/`);
-  const etagCache = new Map<string, { etag: string; value: unknown; weight: number }>();
-  let etagTotalBytes = 0;
-
-  function clearEtagCache() {
-    etagCache.clear();
-    etagTotalBytes = 0;
-  }
-
-  function deleteEtag(path: string) {
-    const prev = etagCache.get(path);
-    if (!prev) return;
-    etagTotalBytes -= prev.weight;
-    etagCache.delete(path);
-  }
 
   async function send(path: string, init: RequestInit = {}) {
-    const method = (init.method ?? "GET").toUpperCase();
-    if (method !== "GET" && method !== "HEAD") clearEtagCache();
     const headers = new Headers(init.headers);
     if (!headers.has("accept")) headers.set("accept", "application/json");
     headers.set("authorization", `Bearer ${options.token}`);
@@ -281,57 +261,9 @@ export function createForgeTransport(options: ForgeClientOptions): ForgeTranspor
     return throwHttpError(result);
   }
 
-  function storeEtag(path: string, etag: string | null, value: unknown, weight: number) {
-    deleteEtag(path);
-    if (!etag || weight > ETAG_MAX_ITEM_BYTES) return;
-    while (
-      etagCache.size >= ETAG_MAX_ENTRIES ||
-      (etagCache.size > 0 && etagTotalBytes + weight > ETAG_MAX_TOTAL_BYTES)
-    ) {
-      const oldest = etagCache.keys().next().value;
-      if (oldest === undefined) break;
-      deleteEtag(oldest);
-    }
-    etagCache.set(path, { etag, value: structuredClone(value), weight });
-    etagTotalBytes += weight;
-  }
-
-  async function parseJsonWithWeight<T>(res: Response): Promise<{ parsed: T; weight: number }> {
-    const text = await res.text();
-    return { parsed: JSON.parse(text) as T, weight: Buffer.byteLength(text) };
-  }
-
-  async function conditionalJson<T>(
-    path: string,
-    init: RequestInit,
-    cached: { etag: string; value: unknown; weight: number },
-  ): Promise<T> {
-    const headers = new Headers(init.headers);
-    headers.set("if-none-match", cached.etag);
-    const conditional = await send(path, { ...init, headers });
-    if (conditional.status === 304) {
-      const freshEtag = conditional.headers.get("etag") ?? cached.etag;
-      etagCache.delete(path);
-      etagCache.set(path, { ...cached, etag: freshEtag });
-      return structuredClone(cached.value) as T;
-    }
-    if (!conditional.ok) {
-      deleteEtag(path);
-      return throwHttpError(conditional);
-    }
-    const { parsed, weight } = await parseJsonWithWeight<T>(conditional);
-    storeEtag(path, conditional.headers.get("etag"), parsed, weight);
-    return parsed;
-  }
-
   async function json<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
-    const method = (init.method ?? "GET").toUpperCase();
-    const cached = method === "GET" ? etagCache.get(path) : undefined;
-    if (cached) return conditionalJson<T>(path, init, cached);
     const res = await response(path, init);
-    const { parsed, weight } = await parseJsonWithWeight<T>(res);
-    if (method === "GET") storeEtag(path, res.headers.get("etag"), parsed, weight);
-    return parsed;
+    return (await res.json()) as T;
   }
 
   const sendBody = (path: string, method: string, payload?: unknown, init: RequestInit = {}) =>

@@ -65,11 +65,6 @@ type OAuthFlowState = {
   status: "pending" | "exchanging";
   expiresAt: number;
 };
-type CachedSecretEntry = {
-  connectionId: string;
-  material: Material;
-  expiresAt: number;
-};
 type MCPConnectionContext = {
   database: MCPDatabase;
   secrets: MCPSecrets;
@@ -78,26 +73,8 @@ type MCPConnectionContext = {
   fetcher: FetchLike;
   now: () => number;
   oauthFlows: Map<string, OAuthFlowState>;
-  secretCache?: Map<string, CachedSecretEntry>;
-  secretCacheEpoch?: Map<string, number>;
   serializeConnection: <T>(connectionId: string, fn: () => Promise<T>) => Promise<T>;
 };
-
-const MCP_SECRET_CACHE_TTL_MS = 60_000;
-
-function invalidateCachedSecret(ctx: MCPConnectionContext, secretKey: string) {
-  if (ctx.secretCacheEpoch) {
-    if (ctx.secretCacheEpoch.size >= 512 && !ctx.secretCacheEpoch.has(secretKey)) {
-      const oldest = ctx.secretCacheEpoch.keys().next().value;
-      if (oldest !== undefined) ctx.secretCacheEpoch.delete(oldest);
-    }
-    ctx.secretCacheEpoch.set(secretKey, (ctx.secretCacheEpoch.get(secretKey) ?? 0) + 1);
-  }
-  if (ctx.secretCache) {
-    for (const k of ctx.secretCache.keys())
-      if (k.startsWith(`${secretKey}:`)) ctx.secretCache.delete(k);
-  }
-}
 
 const assertConnectionActive = (
   connection: { state: string },
@@ -219,7 +196,6 @@ async function persistMaterial(
   );
   const secretKey = mcpSecretKey(id);
   await ctx.secrets.put(secretKey, { connectionId: id, material: value });
-  invalidateCachedSecret(ctx, secretKey);
   const committed = await ctx.database.db.transaction(async (db) => {
     const [updated] = await db
       .update(libraryItem)
@@ -362,34 +338,16 @@ function createOAuthProvider(
   return { provider, redirect: () => redirect };
 }
 
-async function readCachedMaterial(
+async function readMaterial(
   ctx: MCPConnectionContext,
   id: string,
   secretKey: string | null,
-  connectionVersion: number,
 ): Promise<Material> {
   if (!secretKey) return {};
-  const now = ctx.now();
-  const cacheKey = `${secretKey}:${connectionVersion}`;
-  const cached = ctx.secretCache?.get(cacheKey);
-  if (cached && cached.connectionId === id && now < cached.expiresAt) return { ...cached.material };
-  const epochBefore = ctx.secretCacheEpoch?.get(secretKey) ?? 0;
   const stored = await ctx.secrets.read(secretKey);
   if (!stored || stored.connectionId !== id)
     throw new CommandError("unavailable", "The MCP credential is unavailable");
-  const material = stored.material as Material;
-  if (ctx.secretCache && (ctx.secretCacheEpoch?.get(secretKey) ?? 0) === epochBefore) {
-    if (ctx.secretCache.size >= 128) {
-      const oldest = ctx.secretCache.keys().next().value;
-      if (oldest !== undefined) ctx.secretCache.delete(oldest);
-    }
-    ctx.secretCache.set(cacheKey, {
-      connectionId: id,
-      material: { ...material },
-      expiresAt: ctx.now() + MCP_SECRET_CACHE_TTL_MS,
-    });
-  }
-  return { ...material };
+  return { ...(stored.material as Material) };
 }
 
 async function createRemoteConnection(
@@ -424,7 +382,7 @@ async function createRemoteConnection(
     );
   const revision = row.currentRevisionId === row.revisionId ? parseCurrentMCPRevision(row) : null;
   if (!revision) throw new CommandError("not-found", "MCP revision not found");
-  const data = await readCachedMaterial(ctx, id, row.secretKey, row.connectionVersion);
+  const data = await readMaterial(ctx, id, row.secretKey);
   if (revision.content.authentication === "oauth") {
     const oauth = createOAuthProvider(ctx, id, data, state, flow);
     return {
@@ -597,15 +555,12 @@ export function createMCPConnections(
   fetcher: FetchLike = secureMCPFetch,
   now: () => number = Date.now,
 ) {
-  const secretCache = new Map<string, CachedSecretEntry>();
-  const secretCacheEpoch = new Map<string, number>();
   const baseLibrary = createMCPLibrary(database);
   const library: typeof baseLibrary = {
     ...baseLibrary,
     disconnect: async (id, userId) => {
       const result = await baseLibrary.disconnect(id, userId);
       const secretKey = mcpSecretKey(id);
-      invalidateCachedSecret(ctx, secretKey);
       if (secrets.configured && secrets.delete) await secrets.delete(secretKey).catch(() => {});
       return result;
     },
@@ -618,8 +573,6 @@ export function createMCPConnections(
     fetcher,
     now,
     oauthFlows: new Map<string, OAuthFlowState>(),
-    secretCache,
-    secretCacheEpoch,
     serializeConnection: createKeyedQueue().run,
   };
 

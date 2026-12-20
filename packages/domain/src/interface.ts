@@ -78,7 +78,6 @@ const BOARD_STATUS_LABELS = {
   "independent-review": "Independent review",
   "change-starting": "Change starting",
   "change-failed": "Change failed",
-  "needs-attention": "Needs attention",
   implementation: "Implementation",
   "implementation-paused": "Implementation paused",
   stopped: "Stopped",
@@ -179,7 +178,7 @@ export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history
 export const ticketBoardStatus = (input: TicketBoardInput): string =>
   BOARD_STATUS_LABELS[ticketBoardStatusCode(input)];
 
-type DeliveryBlockReason = "promotion-failed" | "merge-unconfirmed" | "in-progress";
+type DeliveryBlockReason = "promotion-failed" | "in-progress";
 export type DeliveryBlock = { title: string; reason: DeliveryBlockReason };
 
 export function deliveryBlocker(
@@ -202,14 +201,10 @@ export function deliveryBlocker(
     )
       continue;
     const reason: DeliveryBlockReason =
-      c.promotionState === "failed"
-        ? "promotion-failed"
-        : c.mergeState === "ambiguous"
-          ? "merge-unconfirmed"
-          : "in-progress";
+      c.promotionState === "failed" ? "promotion-failed" : "in-progress";
     if (!reasons.has(reason)) reasons.set(reason, c.ticketId);
   }
-  for (const reason of ["promotion-failed", "merge-unconfirmed", "in-progress"] as const) {
+  for (const reason of ["promotion-failed", "in-progress"] as const) {
     const ticketId = reasons.get(reason);
     if (ticketId) return { ticketId, reason };
   }

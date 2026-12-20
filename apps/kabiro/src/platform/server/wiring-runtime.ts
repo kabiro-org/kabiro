@@ -4,7 +4,6 @@ import { createKabiroAuth } from "#auth/server";
 import type { createDatabase } from "#db/client";
 import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
 import { runtimeAttempt } from "#db/schema";
-import { createForgejoAccess } from "#forge/access";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
 import { createBuildBrowserController } from "../../agents/agent/browser-controller";
@@ -124,7 +123,7 @@ export async function wirePlatform({ config, database, refs }: Omit<WiringBase, 
     forgeAccess: adminToken
       ? createForgeAccessReconciliation({
           database,
-          forge: createForgejoAccess({ apiURL, token: adminToken }),
+          forge: createForgejoClient({ apiURL, token: adminToken }),
           owner,
         })
       : undefined,

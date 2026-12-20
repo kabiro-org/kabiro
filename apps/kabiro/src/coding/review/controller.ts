@@ -1,14 +1,14 @@
-import { and, asc, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import {
   agentTurn,
+  authUser,
   candidateReview,
   change,
   reviewFeedback,
-  reviewFeedbackMessage,
   reviewMedia,
   runtimeAttempt,
 } from "#db/schema";
@@ -56,12 +56,7 @@ async function feedbackIn(db: DbExecutor, changeID: string) {
         WHEN dispatch.state IN ('pending','dispatching','running') THEN 'running'
         ELSE 'sent'
       END AS "correctionState",
-      COALESCE((SELECT jsonb_agg(jsonb_build_object(
-        'id',message.id,'author',person.name,'body',message.body,'createdAt',message.created_at::text)
-        ORDER BY message.created_at,message.id)
-        FROM kabiro.review_feedback_message message
-        JOIN auth."user" person ON person.id=message.author_id
-        WHERE message.feedback_id=feedback.id),'[]'::jsonb) AS messages
+      COALESCE(feedback.messages, '[]'::jsonb) AS messages
     FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
     LEFT JOIN latest_dispatch dispatch ON dispatch.feedback_id=feedback.id::text
     WHERE feedback.change_id=${changeID} ORDER BY feedback.created_at,feedback.id`)) as unknown as ReviewFeedback[];
@@ -92,12 +87,24 @@ async function appendMessageAndNotify(
   tx: DbExecutor,
   p: { changeID: string; projectID: string; feedbackId: string; userID: string; body: string },
 ) {
-  await tx.insert(reviewFeedbackMessage).values({
+  const [user] = await tx
+    .select({ name: authUser.name })
+    .from(authUser)
+    .where(eq(authUser.id, p.userID))
+    .limit(1);
+  const entry = {
     id: crypto.randomUUID(),
-    feedbackId: p.feedbackId,
     authorId: p.userID,
+    author: user?.name ?? "",
     body: p.body,
-  });
+    createdAt: new Date().toISOString(),
+  };
+  await tx
+    .update(reviewFeedback)
+    .set({
+      messages: query`${reviewFeedback.messages} || ${JSON.stringify([entry])}::jsonb`,
+    })
+    .where(eq(reviewFeedback.id, p.feedbackId));
   await bindAttachmentReferencesIn(tx, {
     projectId: p.projectID,
     actorId: p.userID,
@@ -137,6 +144,7 @@ async function executeFeedbackToolInTx(
       mediaID: reviewFeedback.mediaId,
       commitSha: reviewFeedback.commitSha,
       annotation: reviewFeedback.annotation,
+      messages: reviewFeedback.messages,
     })
     .from(reviewFeedback)
     .where(and(eq(reviewFeedback.id, selected.id), eq(reviewFeedback.changeId, bundle.changeID)));
@@ -146,11 +154,7 @@ async function executeFeedbackToolInTx(
   if (feedback.version !== selected.version && !alreadyImplemented)
     throw new CommandError("conflict", "Thread changed. Ask the human to request a new revision.");
   if (call.name !== "feedback_implemented") {
-    const messages = await tx
-      .select({ body: reviewFeedbackMessage.body })
-      .from(reviewFeedbackMessage)
-      .where(eq(reviewFeedbackMessage.feedbackId, feedback.id))
-      .orderBy(asc(reviewFeedbackMessage.createdAt), asc(reviewFeedbackMessage.id));
+    const messages = Array.isArray(feedback.messages) ? feedback.messages : [];
     const text = JSON.stringify({
       id: feedback.id,
       commit: feedback.commitSha,

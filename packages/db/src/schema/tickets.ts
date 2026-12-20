@@ -178,11 +178,6 @@ export const ticket = kabiroSchema.table(
       .on(t.sourceTicketId)
       .where(sql`${t.sourceTicketId} IS NOT NULL`),
     index("ticket_project_updated_idx").on(t.projectId, t.updatedAt, t.id),
-    index("ticket_active_board_idx")
-      .on(t.projectId, t.updatedAt, t.id)
-      .where(
-        sql`${t.trashedAt} IS NULL AND ${t.convertedToEpicId} IS NULL AND ${t.state} NOT IN ('done'::text, 'cancelled'::text)`,
-      ),
     index("ticket_research_idx").using(
       "gin",
       sql`research_vector(title, description) tsvector_ops`,

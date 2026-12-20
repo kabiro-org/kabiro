@@ -155,10 +155,7 @@ export function createModelConnections(
   discover: typeof discoverProviderModels = discoverProviderModels,
 ) {
   const endpointOrigins = [...new Set(allowedOrigins)];
-  const [resolvedCache, discoveredCache] = [
-    new Map<string, ResolvedModelConnection>(),
-    new Map<string, string[]>(),
-  ];
+  const discoveredCache = new Map<string, string[]>();
   const setBounded = <V>(map: Map<string, V>, key: string, value: V) => {
     if (map.size >= 256 && !map.has(key)) {
       const oldest = map.keys().next().value;
@@ -168,9 +165,6 @@ export function createModelConnections(
   };
 
   async function resolve(connectionID: string, version?: number): Promise<ResolvedModelConnection> {
-    const cacheKey = `${connectionID}:${version ?? "latest"}`;
-    const cached = resolvedCache.get(cacheKey);
-    if (cached) return { ...cached };
     const row = await readConnection(database.db, connectionID, version);
     if (
       !row ||
@@ -184,13 +178,11 @@ export function createModelConnections(
     const stored = await secrets.read(row.secretKey);
     if (!stored)
       throw new CommandError("unavailable", "The admitted model credential is unavailable");
-    const resolved: ResolvedModelConnection = {
+    return {
       provider: stored.provider,
       baseURL: row.endpoint,
       apiKey: stored.apiKey,
     };
-    setBounded(resolvedCache, cacheKey, resolved);
-    return { ...resolved };
   }
 
   return {
@@ -402,8 +394,8 @@ export function createModelConnections(
         }
       });
       const prefix = `${input.connectionID}:`;
-      for (const map of [resolvedCache, discoveredCache])
-        for (const key of map.keys()) if (key.startsWith(prefix)) map.delete(key);
+      for (const key of discoveredCache.keys())
+        if (key.startsWith(prefix)) discoveredCache.delete(key);
       setBounded(discoveredCache, `${input.connectionID}:${nextVersion}`, [...effectiveDiscovered]);
       return toConnectionView(input.connectionID, {
         version: nextVersion,

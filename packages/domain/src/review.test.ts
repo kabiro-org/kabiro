@@ -88,9 +88,6 @@ test("candidate review instructions, tools, calls, refs, and verdict invariants"
       observed: "Validation message rendered.",
     }),
   ).toBe(true);
-  expect(C.reviewNeedsBrowser(["src/server.ts", "test/server.test.ts"])).toBe(false);
-  for (const p of "src/app.tsx styles/main.css index.html App.vue".split(" "))
-    expect(C.reviewNeedsBrowser([p])).toBe(true);
 
   for (const n of "review_execution review_finding_report shell subagent edit write eval".split(
     " ",

@@ -644,7 +644,7 @@ test("connectionLabel, role access status, and save error formatting", () => {
   }
 });
 
-test("model connection resolve() isolates cache by version, rejects version mismatch, and invalidates all versions on save()", async () => {
+test("model connection resolve() reads directly by version, rejects version mismatch, and returns updated key after save()", async () => {
   const [dialect, connA, connB, managerID] = [new PgDialect(), uid(), uid(), uid()];
   const rows: Array<{
     connectionId: string;
@@ -663,11 +663,10 @@ test("model connection resolve() isolates cache by version, rejects version mism
     rows.push({ connectionId: id, version, provider, endpoint, secretKey });
     stored.set(secretKey, { commandID: uid(), connectionID: id, provider, endpoint, apiKey });
   }
-  let [dbReads, secretReads, mismatch] = [0, 0, false];
+  let mismatch = false;
   const accs = [{ id: managerID, disabledAt: null, administratorSince: new Date() }];
   const accRes = () => Object.assign(Promise.resolve(accs), { for: () => Promise.resolve(accs) });
   const query = async (condition: SQL) => {
-    dbReads += 1;
     const { params } = dialect.sqlToQuery(condition);
     const id = String(params[0] ?? "");
     const ver = typeof params[1] === "number" ? params[1] : undefined;
@@ -702,12 +701,9 @@ test("model connection resolve() isolates cache by version, rejects version mism
   const client = Object.assign(fakeDb, {
     begin: async <T>(fn: (tx: unknown) => Promise<T>) => fn(fakeDb),
   });
-  const onRead = () => {
-    secretReads += 1;
-  };
   const conns = createModelConnections(
     { db: fakeDb, client } as never,
-    createMemorySecrets(stored, { onRead }),
+    createMemorySecrets(stored),
     [],
     undefined,
     async () => ["gpt-5.4", "proxy-model-1"],
@@ -715,40 +711,30 @@ test("model connection resolve() isolates cache by version, rejects version mism
   const keyOf = async (id: string, ver?: number) => (await conns.resolve(id, ver)).apiKey;
   const unavail = "The admitted model connection is unavailable";
 
-  const [a1, a1Hit] = [await keyOf(connA, 1), await keyOf(connA, 1)];
-  expect([a1, a1Hit, dbReads, secretReads]).toEqual(["secret-a-v1", "secret-a-v1", 1, 1]);
-  const [a2, aLatest, b1] = [await keyOf(connA, 2), await keyOf(connA), await keyOf(connB, 1)];
-  expect([a2, aLatest, b1, dbReads, secretReads]).toEqual([
-    "secret-a-v2",
-    "secret-a-v2",
-    "secret-b-v1",
-    4,
-    4,
-  ]);
+  expect([
+    await keyOf(connA, 1),
+    await keyOf(connA, 2),
+    await keyOf(connA),
+    await keyOf(connB, 1),
+  ]).toEqual(["secret-a-v1", "secret-a-v2", "secret-a-v2", "secret-b-v1"]);
   await expect(conns.resolve(connA, 99)).rejects.toThrow(unavail);
   mismatch = true;
   await expect(conns.resolve(connA, 3)).rejects.toThrow(unavail);
   mismatch = false;
 
-  const saveIn = {
+  const savedV3 = await conns.save(managerID, {
     commandID: uid(),
     connectionID: connA,
     version: 2,
     provider: "openai" as const,
     endpoint: null,
     apiKey: "secret-a-v3",
-  };
-  const savedV3 = await conns.save(managerID, saveIn);
+  });
   expect([savedV3.version, savedV3.discoveredModels]).toEqual([3, ["gpt-5.4", "proxy-model-1"]]);
-
-  const [db0, sec0] = [dbReads, secretReads];
-  expect([await keyOf(connB, 1), dbReads, secretReads]).toEqual(["secret-b-v1", db0, sec0]);
-  const [a3, a1After] = [await keyOf(connA), await keyOf(connA, 1)];
-  expect([a3, a1After, dbReads, secretReads]).toEqual([
+  expect([await keyOf(connB, 1), await keyOf(connA), await keyOf(connA, 1)]).toEqual([
+    "secret-b-v1",
     "secret-a-v3",
     "secret-a-v1",
-    db0 + 2,
-    sec0 + 2,
   ]);
 });
 

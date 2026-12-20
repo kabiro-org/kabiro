@@ -327,8 +327,16 @@ test(
         await up("stale.txt", enc("Stale")),
       ];
       const staleFb = uid();
-      await sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha) VALUES(${staleFb},${f.changeID},${f.userID},'comment',${sha("a")})`;
-      await sql`INSERT INTO kabiro.review_feedback_message(id,feedback_id,author_id,body) VALUES(${uid()},${staleFb},${f.userID},${attachmentMarkdown(stale)})`;
+      const staleMessages = JSON.stringify([
+        {
+          id: uid(),
+          authorId: f.userID,
+          author: "User",
+          body: attachmentMarkdown(stale),
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      await sql`INSERT INTO kabiro.review_feedback(id,change_id,author_id,kind,commit_sha,messages) VALUES(${staleFb},${f.changeID},${f.userID},'comment',${sha("a")},${staleMessages}::jsonb)`;
       await comment("comment", `Evidence for ${f.commit}.\n${attachmentMarkdown(current)}`);
       const active = await f.activeReview();
       expect(

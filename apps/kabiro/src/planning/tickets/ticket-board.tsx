@@ -38,7 +38,6 @@ const BOARD_STATUS_CODE_KEYS: Readonly<Record<TicketBoardStatusCode, Translation
   "independent-review": "tickets.statusIndependentReview",
   "change-starting": "tickets.statusChangeStarting",
   "change-failed": "tickets.statusChangeFailed",
-  "needs-attention": "common.actionNeeded",
   implementation: "common.building",
   "implementation-paused": "tickets.statusImplementationPaused",
   stopped: "common.stopped",
