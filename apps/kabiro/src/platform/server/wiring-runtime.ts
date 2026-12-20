@@ -172,6 +172,8 @@ export async function wireRuntime({
       if (phase === "ready") {
         await refs.onRuntimeReady(attemptID);
         await buildBrowserControllerRef?.recover(attemptID);
+      } else if (phase === "failed" || phase === "stopped") {
+        await refs.onRuntimeReady(attemptID);
       }
     } catch (cause) {
       logFailure("Runtime work reconciliation needs another observation", cause, {

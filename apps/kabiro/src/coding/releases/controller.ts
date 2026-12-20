@@ -17,7 +17,7 @@ import { timingSafeEqualString } from "../../agents/turn-authority/api";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
-import { runBounded } from "../../shared/run-bounded";
+import { createWorkWatch, runBounded } from "../../shared/run-bounded";
 import { reconcileEphemeralJob, teardownEphemeralRunnerResources } from "../delivery/api";
 import {
   createReleaseAccessGrants,
@@ -39,13 +39,42 @@ type ReleaseRow = Omit<typeof projectRelease.$inferSelect, "contract" | "artifac
   artifacts: ReleaseArtifact[];
 };
 
+const projectReleaseColumns = {
+  id: projectRelease.id,
+  projectId: projectRelease.projectId,
+  commandId: projectRelease.commandId,
+  version: projectRelease.version,
+  commitSha: projectRelease.commitSha,
+  contract: projectRelease.contract,
+  notes: projectRelease.notes,
+  state: projectRelease.state,
+  createdBy: projectRelease.createdBy,
+  createdAt: projectRelease.createdAt,
+  publishedAt: projectRelease.publishedAt,
+  endedAt: projectRelease.endedAt,
+  runId: projectRelease.runId,
+  runUrl: projectRelease.runUrl,
+  releaseUrl: projectRelease.releaseUrl,
+  artifacts: projectRelease.artifacts,
+  runnerId: projectRelease.runnerId,
+  runnerUuid: projectRelease.runnerUuid,
+  runnerToken: projectRelease.runnerToken,
+  jobHandle: projectRelease.jobHandle,
+  runtimeAttemptId: projectRelease.runtimeAttemptId,
+  attemptCompletedAt: projectRelease.attemptCompletedAt,
+  failure: projectRelease.failure,
+} as const;
+
 export function createReleaseController(options: ReleaseControllerOptions) {
   const { database, forge, publication, runtime, secrets } = options;
   const grants = createReleaseAccessGrants(options);
   const { authorize, lock, project, revoke } = grants;
 
   async function record(id: string): Promise<ReleaseRow | undefined> {
-    const [row] = await database.db.select().from(projectRelease).where(eq(projectRelease.id, id));
+    const [row] = await database.db
+      .select(projectReleaseColumns)
+      .from(projectRelease)
+      .where(eq(projectRelease.id, id));
     return row
       ? {
           ...row,
@@ -190,32 +219,29 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       ...row.contract.images.map((n) => ["image", n] as const),
       ...(row.contract.chart ? [["chart", row.contract.chart] as const] : []),
     ];
-    const artifacts: ReleaseArtifact[] = [
-      ...(await Promise.all(
-        targets.map(async ([kind, name]) => {
-          const obs = await publication.manifest(owner, name, row.version, cred.username, token);
-          if ((kind === "chart") !== obs.helm)
-            throw new Error("Artifact type differs from the release contract");
-          return releaseArtifact.parse({ kind, name, digest: obs.digest });
-        }),
-      )),
-      ...(await Promise.all(
-        row.contract.files.map(async (f) =>
-          releaseArtifact.parse({
-            kind: "file",
-            ...f,
-            digest: await publication.genericFile(
-              owner,
-              f.name,
-              row.version,
-              f.filename,
-              cred.username,
-              token,
-            ),
-          }),
+    const imageArtifacts = new Array<ReleaseArtifact>(targets.length);
+    await runBounded(targets, 4, async ([kind, name], idx) => {
+      const obs = await publication.manifest(owner, name, row.version, cred.username, token);
+      if ((kind === "chart") !== obs.helm)
+        throw new Error("Artifact type differs from the release contract");
+      imageArtifacts[idx] = releaseArtifact.parse({ kind, name, digest: obs.digest });
+    });
+    const fileArtifacts = new Array<ReleaseArtifact>(row.contract.files.length);
+    await runBounded(row.contract.files, 4, async (f, idx) => {
+      fileArtifacts[idx] = releaseArtifact.parse({
+        kind: "file",
+        ...f,
+        digest: await publication.genericFile(
+          owner,
+          f.name,
+          row.version,
+          f.filename,
+          cred.username,
+          token,
         ),
-      )),
-    ];
+      });
+    });
+    const artifacts: ReleaseArtifact[] = [...imageArtifacts, ...fileArtifacts];
     await database.db
       .update(projectRelease)
       .set({ artifacts })
@@ -256,15 +282,15 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         },
       );
       await cleanup(row);
-      return false;
+      return "terminal" as const;
     }
     if (observed.status !== "success") {
       await advanceRun(repository, row);
-      return false;
+      return row.state === "failed" ? ("terminal" as const) : ("pending" as const);
     }
     await patchRelease(row, {}, { state: "checking" });
     await verifyArtifacts(row);
-    return true;
+    return "ready" as const;
   }
 
   async function publishTag(repository: ForgeRepository, row: ReleaseRow) {
@@ -306,20 +332,46 @@ export function createReleaseController(options: ReleaseControllerOptions) {
     await notifyReleaseInvalidation(database.db, row.projectId);
   }
 
-  const reconcileOne = (id: string) =>
-    lock(id, async (db) => {
+  const watch = createWorkWatch<string>(
+    (id) => void reconcileOne(id).catch(reportFailure("Release reconciliation")),
+    { baseRetryMs: 15_000 },
+  );
+  const isAuthRevocationError = (cause: unknown) =>
+    cause instanceof CommandError && ["forbidden", "not-found"].includes(cause.code);
+
+  async function cleanupTerminalRelease(id: string, row: ReleaseRow) {
+    try {
+      await cleanup(row);
+      watch.reset(id);
+    } catch {
+      watch.retry(id);
+    }
+  }
+
+  const reconcileOne = (id: string) => {
+    watch.clear(id);
+    return lock(id, async (db) => {
       const row = await record(id);
       if (!row) return;
-      if (row.endedAt !== null || ["published", "failed"].includes(row.state)) return cleanup(row);
+      if (row.endedAt !== null || ["published", "failed"].includes(row.state))
+        return cleanupTerminalRelease(id, row);
       try {
         await authorize(db, row.createdBy, row.projectId);
         const { repository } = await project(row.projectId);
-        if (row.contract && !(await reconcileContract(repository, row))) return;
+        if (row.contract) {
+          const outcome = await reconcileContract(repository, row);
+          watch.reset(id);
+          if (outcome === "pending") return watch.schedule(id, 10_000);
+          if (outcome === "terminal") return;
+        }
         await publishTag(repository, row);
+        watch.reset(id);
       } catch (cause) {
         await failReconcile(row, cause);
+        if (!isAuthRevocationError(cause)) watch.retry(id);
       }
     });
+  };
 
   return {
     async view(userID: string, projectID: string) {
@@ -415,7 +467,14 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       return grants.runProjectLock(projectID, async () => {
         await authorize(database.db, userID, projectID);
         const [prev] = await database.db
-          .select()
+          .select({
+            id: projectRelease.id,
+            projectId: projectRelease.projectId,
+            createdBy: projectRelease.createdBy,
+            commitSha: projectRelease.commitSha,
+            version: projectRelease.version,
+            notes: projectRelease.notes,
+          })
           .from(projectRelease)
           .where(eq(projectRelease.commandId, cmd.commandID));
         if (prev) {
@@ -481,8 +540,9 @@ export function createReleaseController(options: ReleaseControllerOptions) {
         throw new CommandError("not-found", "Release not found");
       await reconcileOne(id);
     },
-    end: (userID: string, projectID: string, id: string) =>
-      lock(id, async (db) => {
+    end: (userID: string, projectID: string, id: string) => {
+      watch.reset(id);
+      return lock(id, async (db) => {
         await authorize(db, userID, projectID);
         const row = await record(id);
         if (!row || row.projectId !== projectID)
@@ -495,7 +555,8 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           WHERE id=${id} AND state<>'published'`);
         await notifyReleaseInvalidation(db, projectID);
         await cleanup(row);
-      }),
+      });
+    },
     createAccess: grants.createAccess,
     rotateAccess: grants.rotateAccess,
     revokeAccess: grants.revokeAccess,
@@ -588,5 +649,6 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       );
       return reconciled > 0;
     },
+    close: watch.close,
   };
 }

@@ -71,6 +71,8 @@ function createAgentCandidates(
       ),
     );
 
+  const committedListeners = new Set<(changeID: string) => void>();
+
   async function performCommit(turnID: string) {
     if (isClosed()) return;
     const [row] = await database.db
@@ -81,7 +83,7 @@ function createAgentCandidates(
         branchName: change.branchName,
         baseSHA: change.baseSha,
         headSHA: change.headSha,
-        mergeParentSHA: query<string | null>`${change.meta}->>'integrationConflictBaseSha'`,
+        mergeParentSHA: change.integrationConflictBaseSha,
         ticketTitle: ticket.title,
         repositoryURL: project.repositoryUrl,
         nativeIntent: runtimeAttempt.spec,
@@ -121,11 +123,13 @@ function createAgentCandidates(
           password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
         },
       );
+      let didCommit = false;
       await turns.observeCommit(row.id, async (tx) => {
         await tx
           .update(agentTurn)
           .set({
-            meta: query`${agentTurn.meta} || jsonb_build_object('committedSha', ${commitSHA}::text, 'committedAt', now()::text)`,
+            committedSha: commitSHA,
+            committedAt: query`now()`,
           })
           .where(eq(agentTurn.id, row.id));
         const [committed] = await tx
@@ -136,7 +140,10 @@ function createAgentCandidates(
             failure: null,
             ...(mergeParentSha ? { integrationBaseSha: mergeParentSha } : {}),
             sessionState: "committed",
-            meta: query`${change.meta} || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent', 'integrationConflictBaseSha', NULL::text, 'sessionLastError', NULL::text)`,
+            committedAt: query`now()`,
+            commitSource: "agent",
+            integrationConflictBaseSha: null,
+            sessionLastError: null,
             sessionUpdatedAt: query`now()`,
           })
           .where(
@@ -147,8 +154,12 @@ function createAgentCandidates(
             ),
           )
           .returning({ id: change.id });
-        if (committed) await notifyChangeById(tx, row.changeID);
+        if (committed) {
+          didCommit = true;
+          await notifyChangeById(tx, row.changeID);
+        }
       });
+      if (didCommit) for (const listener of committedListeners) listener(row.changeID);
     } catch (cause) {
       if (
         cause instanceof RuntimeParentOperationError &&
@@ -160,14 +171,14 @@ function createAgentCandidates(
           await tx
             .update(agentTurn)
             .set({
-              meta: query`${agentTurn.meta} || jsonb_build_object('emptyCommitSummary', ${diagnostic}::text)`,
+              emptyCommitSummary: diagnostic,
             })
             .where(eq(agentTurn.id, row.id));
           const [waited] = await tx
             .update(change)
             .set({
               sessionState: "waiting",
-              meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${diagnostic}::text)`,
+              sessionLastError: diagnostic,
               sessionUpdatedAt: query`now()`,
             })
             .where(waitingSession(tx, target))
@@ -184,7 +195,7 @@ function createAgentCandidates(
             failure: detail,
             sessionState: "failed",
             submittedCommitSha: null,
-            meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${detail}::text)`,
+            sessionLastError: detail,
             sessionUpdatedAt: query`now()`,
           })
           .where(waitingSession(tx, target, true))
@@ -195,6 +206,10 @@ function createAgentCandidates(
   }
 
   return {
+    onCommitted(listener: (changeID: string) => void) {
+      committedListeners.add(listener);
+      return () => committedListeners.delete(listener);
+    },
     async commitTurn(turnID: string) {
       if (isClosed()) return;
       const existing = committing.get(turnID);
@@ -413,6 +428,8 @@ export function createAgentController(
         await admission.admitIn(tx, changeID, userID, { kind: "change-prompt", commandId, text })
       ).turn.id;
     },
+    onCandidateCommitted: (listener: (changeID: string) => void) =>
+      candidates.onCommitted(listener),
     review: (changeID: string, reviewID: string, userID: string) =>
       admitAndDispatch(changeID, () => admitReview(changeID, reviewID, userID)),
     async stop(changeID: string) {

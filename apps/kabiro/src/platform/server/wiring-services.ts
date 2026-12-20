@@ -111,12 +111,6 @@ export async function wireProductAndServices({
     },
     turnMcpBinding,
   );
-  refs.bindAgent({
-    stopCoding: (changeID) => agentController.stop(changeID),
-    onRuntimeActivity: () => agentController.runtimeActivityChanged(),
-    onRuntimeReady: async (attemptID) =>
-      void (await agentController.dispatchPending({ attemptID })),
-  });
 
   const changeController = createChangeController(
     database,
@@ -139,6 +133,22 @@ export async function wireProductAndServices({
     { client: forgeClient, owner },
     createChangeIntegration(database, runtimeHub, agentController, runtimeController),
   );
+  agentController.onCandidateCommitted(
+    (changeID) => void deliveryController.reconcile(changeID).catch(() => {}),
+  );
+  runtime.workspaceSubmission.onCommitted(
+    (changeID) => void deliveryController.reconcile(changeID).catch(() => {}),
+  );
+  refs.bindAgent({
+    stopCoding: (changeID) => agentController.stop(changeID),
+    onRuntimeActivity: () => agentController.runtimeActivityChanged(),
+    onRuntimeReady: async (attemptID) => {
+      await Promise.allSettled([
+        agentController.dispatchPending({ attemptID }),
+        deliveryController.reconcileAttempt(attemptID),
+      ]);
+    },
+  });
   const ticketTrash = createTicketTrashController(
     database,
     runtimeController,
@@ -202,9 +212,20 @@ export async function wireProductAndServices({
     owner,
     receiverURL: config.wiki.receiverURL,
     signingKey: config.wiki.webhookSecret ?? runtimeSecret,
-    reconcile: (id) => knowledgeController.reconcile(id),
+    reconcile: async (id) => {
+      await Promise.allSettled([
+        knowledgeController.reconcile(id),
+        deliveryController.reconcileProject(id),
+      ]);
+    },
     hookEvents: ORCHESTRATOR_FORGE_EVENTS,
-    onRepositoryEvent: (event) => orchestratorTriggers.handleForgeEvent(event),
+    onRepositoryEvent: async (event) => {
+      if (event.event === "pull_request")
+        void deliveryController
+          .reconcileProject(event.projectID)
+          .catch(reportFailure("Delivery webhook reconciliation"));
+      return orchestratorTriggers.handleForgeEvent(event);
+    },
   });
 
   const findProject = async (projectID: string) => {

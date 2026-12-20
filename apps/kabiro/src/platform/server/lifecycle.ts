@@ -9,41 +9,51 @@ const HOUR = 60 * MINUTE;
 
 export function startKabiroLifecycle(app: KabiroApplication) {
   app.observeRecoveredRuntimes();
-  if (!app.idleCompute.sweep) app.idleCompute.start();
 
   let stopping = false;
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const running = new Set<Promise<void>>();
 
-  const tasks: ReadonlyArray<readonly [string, () => Promise<unknown>, number]> = [
-    ["Delivery observation failed", () => app.deliveryController.sweep(), 5_000],
+  // 1x startup crash-recovery pass for active event-driven controllers (zero ongoing idle polling).
+  const startupRecovery: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [
+    ["Delivery startup recovery failed", () => app.deliveryController.sweep()],
     [
-      "Retained Build admission failed",
+      "Retained Build startup recovery failed",
       async () => (await app.agentController?.dispatchPending()) ?? false,
-      5_000,
     ],
-    ["Input observation failed", () => app.monitoringWorker.sweep(), 10_000],
+    ["Input startup recovery failed", () => app.monitoringWorker.sweep()],
     [
-      "Browser cleanup observation is unavailable",
+      "Browser cleanup startup recovery failed",
       () => app.buildBrowserController.reconcileCleanup(),
-      10_000,
     ],
     [
-      "Change branch recovery failed",
+      "Change branch startup recovery failed",
       async () => (await app.changeController?.recover()) ?? false,
-      10_000,
     ],
-    ["Release observation is unavailable", () => app.releaseController.recover(), 15_000],
-    [
-      "Idle compute reconciliation failed",
-      async () => (await app.idleCompute.sweep?.()) ?? false,
-      30_000,
-    ],
-    ["Editor access refresh failed", () => app.developerIDEEdge.sweep(), 30_000],
-    ["Review media retention is unavailable", () => app.reviewMedia.sweep(), MINUTE],
-    ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), MINUTE],
-    ["Wiki reconciliation failed", () => app.knowledgeController.reconcile(), 15 * MINUTE],
-    ["Wiki hook reconciliation failed", () => app.wikiSourceUpdates.repair(), 15 * MINUTE],
+    ["Release startup recovery failed", () => app.releaseController.recover()],
+  ];
+  for (const [failure, run] of startupRecovery) {
+    const p: Promise<void> = Promise.resolve()
+      .then(run)
+      .then(
+        () => {},
+        (cause) => logFailure(failure, cause),
+      )
+      .finally(() => {
+        running.delete(p);
+      });
+    running.add(p);
+  }
+
+  // Only low-frequency retention GC and slow safety-net maintenance run periodically.
+  // All active workflows (delivery, agent, monitoring, browser cleanup, change, release, idle compute)
+  // are event-/webhook-/timer-driven -> 0 idle DB queries per minute.
+  const tasks: ReadonlyArray<readonly [string, () => Promise<unknown>, number]> = [
+    ["Editor access refresh failed", () => app.developerIDEEdge.sweep(), 5 * MINUTE],
+    ["Review media retention is unavailable", () => app.reviewMedia.sweep(), HOUR],
+    ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), HOUR],
+    ["Wiki reconciliation failed", () => app.knowledgeController.reconcile(), HOUR],
+    ["Wiki hook reconciliation failed", () => app.wikiSourceUpdates.repair(), HOUR],
     ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
     [
       "Usage journal retention cleanup failed",
@@ -90,6 +100,9 @@ export function startKabiroLifecycle(app: KabiroApplication) {
         app.workspaceSubmission.close(),
         app.monitoringWorker.close(),
         app.deliveryController.close(),
+        app.buildBrowserController.close?.(),
+        app.changeController?.close(),
+        app.releaseController.close?.(),
         app.projectAgentController.shutdown(),
         app.knowledgeController.close(),
         app.setupReadiness.close(),

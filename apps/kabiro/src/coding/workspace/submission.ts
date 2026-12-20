@@ -44,22 +44,26 @@ export function createWorkspaceSubmission(
 ) {
   const pending = new Set<Promise<unknown>>();
   const queue = createKeyedQueue();
+  const committedListeners = new Set<(changeID: string) => void>();
   let closing = false;
+  const notifyCommitted = (changeID: string) => {
+    for (const listener of committedListeners) listener(changeID);
+  };
 
   const findSubmission = async (id: string) =>
     (
       await database.db
         .select({
-          requestID: query<string>`${change.meta}->'submission'->>'id'`,
-          workspaceID: query<string>`${change.meta}->'submission'->>'workspaceId'`,
+          requestID: query<string>`${change.submissionId}::text`,
+          workspaceID: query<string>`${change.submissionWorkspaceId}::text`,
           changeID: change.id,
-          attemptID: query<string>`coalesce(${change.meta}->'submission'->>'attemptId', ${change.runtimeAttemptId}::text)`,
-          submittedBy: query<string>`${change.meta}->'submission'->>'actorId'`,
-          state: query<string>`coalesce(${change.meta}->'submission'->>'state', 'failed')`,
-          commitSHA: query<string | null>`${change.meta}->'submission'->>'commitSha'`,
+          attemptID: query<string>`coalesce(${change.submissionAttemptId}, ${change.runtimeAttemptId})::text`,
+          submittedBy: query<string>`${change.submissionActorId}::text`,
+          state: query<string>`coalesce(${change.submissionState}, 'failed')`,
+          commitSHA: change.submissionCommitSha,
         })
         .from(change)
-        .where(query`${change.meta}->'submission'->>'id' = ${id}::text`)
+        .where(eq(change.submissionId, id))
         .limit(1)
     )[0] ?? null;
 
@@ -210,17 +214,16 @@ export function createWorkspaceSubmission(
                 failure: null,
                 sessionState: query`CASE WHEN ${change.sessionState} IS NULL THEN NULL ELSE 'committed' END`,
                 sessionUpdatedAt: query`CASE WHEN ${change.sessionState} IS NULL THEN ${change.sessionUpdatedAt} ELSE now() END`,
-                meta: query`${change.meta} || jsonb_build_object(
-                  'committedAt', now()::text, 'commitSource', 'workspace',
-                  'integrationConflictBaseSha', NULL::text,
-                  'submission', jsonb_build_object('createdAt', now()::text) || ${JSON.stringify({
-                    id: input.requestID,
-                    workspaceId: input.workspaceID,
-                    actorId: userID,
-                    attemptId: saved.attemptID,
-                    state: "succeeded",
-                    commitSha: commitSHA,
-                  })}::text::jsonb)`,
+                committedAt: query`now()`,
+                commitSource: "workspace",
+                integrationConflictBaseSha: null,
+                submissionId: input.requestID,
+                submissionWorkspaceId: input.workspaceID,
+                submissionActorId: userID,
+                submissionAttemptId: saved.attemptID,
+                submissionState: "succeeded",
+                submissionCommitSha: commitSHA,
+                submissionCreatedAt: query`now()`,
               })
               .where(eq(change.id, saved.changeID));
             if (locked.available)
@@ -236,6 +239,7 @@ export function createWorkspaceSubmission(
                 );
             await notifyChangeById(tx, saved.changeID);
           });
+          notifyCommitted(saved.changeID);
           return {
             requestID: input.requestID,
             workspaceID: input.workspaceID,
@@ -257,8 +261,12 @@ export function createWorkspaceSubmission(
     async observe(userID: string, id: string) {
       const record = await findSubmission(z.uuid().parse(id));
       if (!record) throw new CommandError("not-found", "Workspace submission not found");
-      await database.db.transaction((tx) => workspaceAuthorityIn(tx, record.workspaceID, userID));
+      await workspaceAuthorityIn(database.db, record.workspaceID, userID);
       return record;
+    },
+    onCommitted(listener: (changeID: string) => void) {
+      committedListeners.add(listener);
+      return () => committedListeners.delete(listener);
     },
     async close() {
       closing = true;

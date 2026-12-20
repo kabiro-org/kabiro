@@ -277,10 +277,21 @@ export function createMonitoringController(
     string,
     { structureKey: string; lastFlushAt: number; pending?: OtelServiceTopologyDelta }
   >();
+  const setOtelState = (
+    projectId: string,
+    value: { structureKey: string; lastFlushAt: number; pending?: OtelServiceTopologyDelta },
+  ) => {
+    otelState.delete(projectId);
+    if (otelState.size >= 256) {
+      const oldest = otelState.keys().next().value;
+      if (oldest !== undefined) otelState.delete(oldest);
+    }
+    otelState.set(projectId, value);
+  };
 
   return {
     authorityIn,
-    authorize: (incidentId: string) => database.db.transaction((tx) => authorityIn(tx, incidentId)),
+    authorize: (incidentId: string) => authorityIn(database.db, incidentId),
     authenticate,
     resetRateLimit: (hookId?: string) => rateLimiter.reset(hookId),
 
@@ -482,7 +493,7 @@ export function createMonitoringController(
                   monitoringScopes(preview.projectId, ["system", "inputs"]),
                 );
               }
-              otelState.set(preview.projectId, {
+              setOtelState(preview.projectId, {
                 structureKey: otelStructureKey(merged),
                 lastFlushAt: now,
               });

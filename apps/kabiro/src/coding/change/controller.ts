@@ -30,6 +30,7 @@ import type { CodingReasoning } from "#domain/models";
 import { type createForgejoClient, ForgeConflictError, isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { createWorkWatch } from "../../shared/run-bounded";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/contracts";
@@ -80,14 +81,14 @@ export type ChangeView = {
 function changeViewQuery(db: Database["db"], filter?: SQL) {
   const { turn, verification: verified } = latestChangeLaterals(db);
   const superseded = and(
-    query`${changeTable.meta}->>'commitSource' = 'workspace'`,
-    query`${changeTable.meta}->'submission'->>'state' = 'succeeded'`,
-    query`${changeTable.meta}->'submission'->>'commitSha' = ${changeTable.headSha}`,
+    eq(changeTable.commitSource, "workspace"),
+    eq(changeTable.submissionState, "succeeded"),
+    eq(changeTable.submissionCommitSha, changeTable.headSha),
     eq(changeTable.sessionState, "committed"),
     isNull(changeTable.cancelRequestedAt),
     ne(query<string>`${turn.input}->>'kind'`, "change-review"),
     inArray(turn.state, ["completed", "failed", "stopped"]),
-    lt(turn.updatedAt, query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`),
+    lt(turn.updatedAt, changeTable.submissionCreatedAt),
   );
   const failedVerification = alias(runtimeAttempt, "failed_verification");
   return db
@@ -119,7 +120,7 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       >`(${deliveryApprovedAtSql(verified.id, verified.commitSha)})::text`,
       mergeState: query<
         string | null
-      >`CASE WHEN ${changeTable.meta}->'merge'->>'commitSha' = ${verified.commitSha} THEN ${changeTable.meta}->'merge'->>'state' END`,
+      >`CASE WHEN ${changeTable.mergeCommitSha} = ${verified.commitSha} THEN ${changeTable.mergeState} END`,
       promotionState: query<string | null>`${changeTable.stagingPromotion}->>'state'`,
     })
     .from(changeTable)
@@ -363,6 +364,14 @@ export function createChangeController(
     await forge.ensureBranch(repository, row.branchName, row.baseSha);
   }
 
+  const activateWatch = createWorkWatch<string>(
+    (changeID) =>
+      void activateBranch(changeID)
+        .then((ok) => (ok ? onReady?.(changeID) : undefined))
+        .catch(reportFailure("Change branch retry")),
+    { baseRetryMs: 10_000 },
+  );
+
   async function activateBranch(
     changeID: string,
     defaultBranch?: { name: string; headSha: string },
@@ -387,11 +396,17 @@ export function createChangeController(
         .set({ state: "active", version: query`${changeTable.version} + 1` })
         .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "starting")))
         .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
-      if (activated)
+      if (activated) {
+        activateWatch.reset(changeID);
         await notifyChangeIn(database.db, activated.projectId, changeID, activated.ticketId);
+      }
       return Boolean(activated);
     } catch (cause) {
-      if (isTransientForgeError(cause)) return false;
+      if (isTransientForgeError(cause)) {
+        activateWatch.retry(changeID);
+        return false;
+      }
+      activateWatch.reset(changeID);
       const message = cause instanceof Error ? cause.message : "branch creation failed";
       const [failed] = await database.db
         .update(changeTable)
@@ -458,6 +473,7 @@ export function createChangeController(
       return change;
     },
     async cancel(changeID: string) {
+      activateWatch.reset(changeID);
       const [cancelled] = await database.db
         .update(changeTable)
         .set({ cancelRequestedAt: query`now()`, version: query`${changeTable.version} + 1` })
@@ -485,6 +501,7 @@ export function createChangeController(
         .limit(200),
     close() {
       closed = true;
+      activateWatch.close();
     },
   };
 }

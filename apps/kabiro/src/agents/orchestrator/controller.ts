@@ -217,7 +217,7 @@ export function createProjectAgentController(
         conversationID: current.id,
         ...(current.contextId ? { contextID: current.contextId } : {}),
       }),
-      database.db.transaction((tx) => contextsIn(tx, current.id)),
+      contextsIn(database.db, current.id),
       readArchive(),
     ]);
     return {

@@ -25,9 +25,11 @@ import {
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { createReviewMedia, maximumRecordingBytes } from "../../coding/review/api";
 import type { createSubstrateBrowsers } from "../../coding/runtime/api";
+import { createWorkWatch } from "../../shared/run-bounded";
 import { reportFailure } from "../../platform/server/failure-log";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import {
   createAgentTurnStore,
   DISPATCHED_TURN_STATES,
@@ -42,7 +44,7 @@ type BrowserNativeClient = Pick<
   Partial<
     Pick<
       ReturnType<typeof createSubstrateBrowsers>,
-      "downloadRecording" | "inspect" | "httpObservations"
+      "openRecordingStream" | "downloadRecording" | "inspect" | "httpObservations"
     >
   >;
 type BrowserSession = {
@@ -228,6 +230,46 @@ function recordObservationCue(
   }
 }
 
+function verifyWebMStream(
+  body: ReadableStream<Uint8Array>,
+  expectedBytes: number,
+): ReadableStream<Uint8Array> {
+  const header = new Uint8Array(4);
+  let headerFilled = 0;
+  let seenBytes = 0;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        seenBytes += chunk.byteLength;
+        if (seenBytes > expectedBytes)
+          return controller.error(new CommandError("conflict", "Recording exceeds declared size"));
+        if (headerFilled < 4) {
+          const take = Math.min(4 - headerFilled, chunk.byteLength);
+          header.set(chunk.subarray(0, take), headerFilled);
+          headerFilled += take;
+          if (headerFilled < 4) return;
+          const magic =
+            (((header[0] ?? 0) << 24) |
+              ((header[1] ?? 0) << 16) |
+              ((header[2] ?? 0) << 8) |
+              (header[3] ?? 0)) >>>
+            0;
+          if (magic !== 0x1a45dfa3)
+            return controller.error(new CommandError("conflict", "Recording is not WebM"));
+          controller.enqueue(header.slice());
+          if (take < chunk.byteLength) controller.enqueue(chunk.subarray(take));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+      flush(controller) {
+        if (headerFilled < 4 || seenBytes !== expectedBytes)
+          controller.error(new CommandError("conflict", "Recording is not WebM"));
+      },
+    }),
+  );
+}
+
 function parseWorkerResult(data: string | undefined) {
   if (!data) throw new CommandError("conflict", "Browser result unavailable");
   const parsed = workerResultInput.safeParse(JSON.parse(data));
@@ -352,12 +394,23 @@ export function createBuildBrowserController(
         : AbortSignal.timeout(45_000);
       const output = await dispatch(session, "browser-recording-finish", undefined, finishSignal);
       const manifest = recordingManifestInput.parse(JSON.parse(output.data ?? ""));
-      if (!native.downloadRecording)
-        throw new Error("Native Browser recording download is unavailable");
-      const bytes = await native.downloadRecording(session, manifest.bytes, finishSignal);
-      if (bytes.byteLength !== manifest.bytes || bytes.readUInt32BE(0) !== 0x1a45dfa3)
-        throw new Error("Recording is not WebM");
-      const proof = await media.stage(recording.id, bytes);
+      let proof: { id: string; bytes: number };
+      if (native.openRecordingStream && media.stageStream) {
+        const opened = await native.openRecordingStream(session, manifest.bytes, finishSignal);
+        if (opened.contentLength !== undefined && opened.contentLength !== manifest.bytes) {
+          await opened.body.cancel().catch(() => {});
+          throw new Error("Recording size does not match manifest");
+        }
+        const verified = verifyWebMStream(opened.body, manifest.bytes);
+        proof = await media.stageStream(recording.id, verified, manifest.bytes, finishSignal);
+      } else {
+        if (!native.downloadRecording)
+          throw new Error("Native Browser recording download is unavailable");
+        const bytes = await native.downloadRecording(session, manifest.bytes, finishSignal);
+        if (bytes.byteLength !== manifest.bytes || bytes.readUInt32BE(0) !== 0x1a45dfa3)
+          throw new Error("Recording is not WebM");
+        proof = await media.stage(recording.id, bytes);
+      }
       signal?.throwIfAborted();
       const rawCues = sessionStates.get(session.id)?.cues ?? [];
       const cues = rawCues.length
@@ -383,6 +436,8 @@ export function createBuildBrowserController(
     }
   }
 
+  const cleanupWatch = createWorkWatch<string>((id) => void closeSession(id).catch(() => {}));
+
   async function closeSession(id: string, cause?: unknown) {
     sessionStates.delete(id);
     const failure = classifyBrowserFailure(cause);
@@ -404,7 +459,10 @@ export function createBuildBrowserController(
       { kind: "session", sessionID: id },
       "Recording interrupted. App observations and QA results are retained separately.",
     );
-    await native.close(toBrowserSession(row)).catch(() => {});
+    await native.close(toBrowserSession(row)).then(
+      () => cleanupWatch.reset(id),
+      () => cleanupWatch.retry(id),
+    );
   }
 
   async function closeSessionsWhere(where: ReturnType<typeof and> | typeof NEEDS_CLEANUP) {
@@ -412,7 +470,7 @@ export function createBuildBrowserController(
       .select({ id: browserSession.id })
       .from(browserSession)
       .where(where);
-    await Promise.all(sessions.map(({ id }) => closeSession(id)));
+    await runBounded(sessions, 4, ({ id }) => closeSession(id));
     return sessions.length > 0;
   }
 
@@ -684,5 +742,6 @@ export function createBuildBrowserController(
           : and(eq(browserSession.runtimeAttemptId, attemptID), CLOSED_NEEDS_NATIVE_CLEANUP),
       );
     },
+    close: cleanupWatch.close,
   };
 }

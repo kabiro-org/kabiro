@@ -44,6 +44,7 @@ type AttemptRecord = {
   processes: Map<string, RuntimeProcessSnapshot>;
   appChannels: Set<string>;
   activity?: { lastUse: number; terminalsIdle: boolean; terminalObservedAt: number };
+  idleTimer?: Timer;
   updateWaiters: Set<() => void>;
 };
 
@@ -57,6 +58,9 @@ export class RuntimeHub {
   readonly #cmdListeners = new Set<(id: string, data: string) => void>();
   readonly #appRunning: Array<(id: string, app: string) => void> = [];
   readonly #connListeners = new Set<(id: string, ev: RuntimeConnectivityEvent) => void>();
+  #idleWatcher:
+    | { idleMS: number; quietMS: number; onIdle: (id: string) => Promise<boolean> }
+    | undefined;
   readonly #attempts = new Map<string, AttemptRecord>();
   readonly #pendingParent = createPendingRpcMap<ParentOperationResult, OpMeta>();
   readonly #pendingChild = createPendingRpcMap<string | undefined, OpMeta>();
@@ -126,12 +130,62 @@ export class RuntimeHub {
       this.#attempts.delete(id);
   }
 
+  #clearIdleTimer(r: AttemptRecord) {
+    if (r.idleTimer) {
+      clearTimeout(r.idleTimer);
+      delete r.idleTimer;
+    }
+  }
+
+  #scheduleIdleCheck(id: string, minDelayMS = 1_000) {
+    const r = this.#attempts.get(id);
+    if (!r) return;
+    this.#clearIdleTimer(r);
+    const watcher = this.#idleWatcher;
+    if (!watcher || !this.connected(id) || watcher.idleMS <= 0) return;
+    const waitMS = this.attended(id) ? watcher.idleMS : Math.min(watcher.quietMS, watcher.idleMS);
+    const elapsed = r.activity ? Math.max(0, this.#now() - r.activity.lastUse) : 0;
+    const delay = Math.max(minDelayMS, waitMS - elapsed + 250);
+    r.idleTimer = setTimeout(() => {
+      delete r.idleTimer;
+      if (!this.connected(id) || this.#idleWatcher !== watcher) return;
+      if (!this.isIdle(id, watcher.idleMS, watcher.quietMS)) {
+        this.#scheduleIdleCheck(id, 15_000);
+        return;
+      }
+      void watcher.onIdle(id).then(
+        (paused) => {
+          if (!paused && this.connected(id) && this.#idleWatcher === watcher)
+            this.#scheduleIdleCheck(id, 30_000);
+        },
+        () => {
+          if (this.connected(id) && this.#idleWatcher === watcher)
+            this.#scheduleIdleCheck(id, 30_000);
+        },
+      );
+    }, delay);
+    r.idleTimer.unref();
+  }
+
+  watchIdle(idleMS: number, quietMS: number, onIdle: (id: string) => Promise<boolean>): () => void {
+    const watcher = { idleMS, quietMS, onIdle };
+    this.#idleWatcher = watcher;
+    for (const id of this.#attempts.keys()) this.#scheduleIdleCheck(id);
+    return () => {
+      if (this.#idleWatcher === watcher) {
+        this.#idleWatcher = undefined;
+        for (const r of this.#attempts.values()) this.#clearIdleTimer(r);
+      }
+    };
+  }
+
   #touch(id: string) {
     const r = this.#attempts.get(id);
     if (!r) return;
     const now = this.#now();
     if (r.activity) r.activity.lastUse = now;
     else r.activity = { lastUse: now, terminalsIdle: false, terminalObservedAt: now };
+    this.#scheduleIdleCheck(id);
   }
 
   #requireBrowserAppChannel(id: string, ch: string) {
@@ -142,6 +196,10 @@ export class RuntimeHub {
 
   connected = (id: string) =>
     Boolean(this.#attempts.get(id)?.parent && this.#attempts.get(id)?.child);
+  hasConnectedAttempts = () => {
+    for (const r of this.#attempts.values()) if (r.parent && r.child) return true;
+    return false;
+  };
   parentConnected = (id: string) => Boolean(this.#attempts.get(id)?.parent);
   sourceConnected = (id: string) => {
     const r = this.#attempts.get(id);
@@ -329,12 +387,18 @@ export class RuntimeHub {
   }
 
   close(socket: WS) {
-    if (socket.data.kind === "browser") return this.#streams.closeBrowser(socket);
+    if (socket.data.kind === "browser") {
+      const id = socket.data.attemptID;
+      this.#streams.closeBrowser(socket);
+      this.#scheduleIdleCheck(id);
+      return;
+    }
     const { attemptID: id, role } = socket.data;
     const r = this.#attempts.get(id);
     if (!r || r[role] !== socket) return;
     const wasConnected = this.connected(id);
     delete r[role];
+    this.#clearIdleTimer(r);
     if (role === "parent") {
       r.sourceParent = false;
       if (r.processes.delete("setup")) this.processEvents.changed(id);
@@ -664,6 +728,7 @@ export class RuntimeHub {
     const r = this.#attempts.get(id);
     if (r) {
       this.#attempts.delete(id);
+      this.#clearIdleTimer(r);
       for (const role of ["parent", "child"] as const)
         if (r.disconnectTimers[role]) clearTimeout(r.disconnectTimers[role]);
       const wasConnected = Boolean(r.parent && r.child);
@@ -705,9 +770,11 @@ export class RuntimeHub {
     const { terminalCount: count, terminalBusy: busy } = msg;
     const idle = isBoundedInt(count, 8) && isBoundedInt(busy, count) && count === 0 && busy === 0;
     const now = this.#now();
+    const becameIdle = idle && !a.terminalsIdle;
     if (!idle || !a.terminalsIdle) a.lastUse = now;
     a.terminalsIdle = idle;
     a.terminalObservedAt = now;
+    if (becameIdle || !idle) this.#scheduleIdleCheck(id);
   }
 
   #process(id: string, name: string) {

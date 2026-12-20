@@ -213,29 +213,30 @@ describe("startKabiroLifecycle scheduling, backoff, gating, and drain", () => {
 
     const log = spyOn(console, "error").mockImplementation(() => {});
     const timers2 = stubTimers();
-    let [errCalls, slowRuns, fastRuns] = [0, 0, 0];
+    let [errCalls, startupRuns, ideRuns, hourlyRuns] = [0, 0, 0, 0];
     const close2 = startKabiroLifecycle(
       makeLifecycleApp({
         monitoringWorker: {
           sweep: async () => {
-            fastRuns++;
             if (++errCalls === 1) throw new Error("provider refused token=sk-secret-value");
             return true;
           },
           close: async () => {},
         },
-        releaseController: { recover: async () => void slowRuns++ },
+        releaseController: { recover: async () => void startupRuns++ },
+        developerIDEEdge: { sweep: async () => void ideRuns++ },
+        reviewMedia: { sweep: async () => void hourlyRuns++ },
       }).application,
     );
     try {
       await timers2.flushMicrotasks();
-      for (let i = 0; i < 2; i++) expect(await timers2.fire(10_000)).toBe(10_000);
+      expect(await timers2.fire(10_000)).toBeUndefined();
+      expect(await timers2.fire(300_000)).toBe(300_000);
       const logged = log.mock.calls.flat().join(" ");
-      expect(logged).toContain("Input observation failed");
+      expect(logged).toContain("Input startup recovery failed");
       expect(logged).toContain("provider refused");
       expect(logged).not.toContain("sk-secret-value");
-      expect(slowRuns).toBe(1);
-      expect(fastRuns).toBeGreaterThanOrEqual(2);
+      expect([startupRuns, ideRuns, hourlyRuns]).toEqual([1, 2, 1]);
     } finally {
       await close2();
       timers2.restore();

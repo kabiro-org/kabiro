@@ -1,9 +1,12 @@
-import { gunzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import { z } from "zod";
 import { json, readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { AuthenticatedHookPreview, createMonitoringController } from "./controller";
 import { monitoringSignals } from "./payload";
+
+const gunzipAsync = promisify(gunzip);
 
 type MonitoringController = ReturnType<typeof createMonitoringController>;
 
@@ -27,7 +30,7 @@ async function readPayloadBody(request: Request, maxBytes: number, gzip: boolean
   let raw = Buffer.from(body.bytes);
   if (gzip) {
     try {
-      raw = gunzipSync(raw, { maxOutputLength: maxBytes });
+      raw = await gunzipAsync(raw, { maxOutputLength: maxBytes });
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException)?.code === "ERR_BUFFER_TOO_LARGE")
         throw new CommandError("conflict", "Webhook body is too large");

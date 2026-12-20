@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { change, ticket } from "#db/schema";
 import { broadcastWorkerGateIn } from "../conversations/api";
@@ -6,6 +6,7 @@ import { deterministicUuidV5 } from "../turn-authority/api";
 import type { Database } from "./controller-types";
 
 export const ORCHESTRATOR_FORGE_EVENTS = [
+  "push",
   "pull_request",
   "pull_request_comment",
   "pull_request_review_approved",
@@ -171,10 +172,7 @@ export function createOrchestratorTriggerRouter(deps: {
           ? await lookupChange(input.projectID, eq(change.branchName, headRef))
           : undefined) ??
         (prNumber !== undefined
-          ? await lookupChange(
-              input.projectID,
-              eq(query<string>`${change.meta}->'pullRequest'->>'number'`, String(prNumber)),
-            )
+          ? await lookupChange(input.projectID, eq(change.pullRequestNumber, prNumber))
           : undefined);
       if (!subscribed) return { disposition: "ignored" };
       return dispatchOutcome(

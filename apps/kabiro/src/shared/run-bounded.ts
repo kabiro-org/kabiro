@@ -39,3 +39,56 @@ export async function runBounded<T>(
 
   if (failed) throw firstError;
 }
+
+export function createWorkWatch<K = string>(
+  run: (key: K) => void,
+  options?: { readonly maxRetries?: number; readonly baseRetryMs?: number },
+) {
+  let closed = false;
+  const timers = new Map<K, ReturnType<typeof setTimeout>>();
+  const retries = new Map<K, number>();
+  const maxRetries = options?.maxRetries ?? 6;
+  const baseRetryMs = options?.baseRetryMs ?? 5_000;
+
+  const clear = (key: K) => {
+    const existing = timers.get(key);
+    if (existing) {
+      clearTimeout(existing);
+      timers.delete(key);
+    }
+  };
+  const schedule = (key: K, delayMs: number) => {
+    if (closed || timers.has(key)) return;
+    const timer = setTimeout(() => {
+      timers.delete(key);
+      if (!closed) run(key);
+    }, delayMs);
+    timer.unref();
+    timers.set(key, timer);
+  };
+  return {
+    schedule,
+    retry(key: K) {
+      if (closed) return;
+      const attempt = (retries.get(key) ?? 0) + 1;
+      if (attempt > maxRetries) {
+        retries.delete(key);
+        return;
+      }
+      retries.set(key, attempt);
+      clear(key);
+      schedule(key, baseRetryMs * attempt);
+    },
+    clear,
+    reset(key: K) {
+      clear(key);
+      retries.delete(key);
+    },
+    close() {
+      closed = true;
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      retries.clear();
+    },
+  };
+}

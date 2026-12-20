@@ -152,10 +152,10 @@ export function createMonitoringWorker(
         };
       });
     } catch (cause) {
-      if (isUniqueViolation(cause)) return null;
+      if (isUniqueViolation(cause)) return { kind: "busy" as const };
       if (cause instanceof CommandError) {
         await settleFailure(incident.id, cause.message);
-        return null;
+        return { kind: "blocked" as const };
       }
       throw cause;
     }
@@ -232,10 +232,24 @@ export function createMonitoringWorker(
     });
   }
 
+  async function scheduleNextQueued(projectId: string) {
+    if (closed) return;
+    const [more] = await database.db
+      .select({ id: monitoringIncident.id })
+      .from(monitoringIncident)
+      .where(
+        and(eq(monitoringIncident.projectId, projectId), eq(monitoringIncident.state, "queued")),
+      )
+      .limit(1)
+      .catch(() => []);
+    if (more) void project(projectId);
+  }
+
   async function runProject(projectId: string) {
     if (closed || running.has(projectId)) return;
     const controller = new AbortController();
     running.set(projectId, controller);
+    let processed = false;
     try {
       if (await hasBusyProjectIncidentIn(database.db, projectId)) return;
       const [incident] = await database.db
@@ -254,7 +268,12 @@ export function createMonitoringWorker(
         .limit(1);
       if (!incident) return;
       const admitted = await admitDiagnosis(incident);
-      if (!admitted) return;
+      if (!admitted || "kind" in admitted) {
+        if (admitted && "kind" in admitted && admitted.kind === "blocked") processed = true;
+        return;
+      }
+      processed = true;
+      const runSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
       try {
         const { authority } = admitted;
         const connection = admitted.reference
@@ -274,8 +293,8 @@ export function createMonitoringWorker(
             mcp: input.mcp,
             skills: await skills.load(admitted.skillAssignment.revisionIds),
             skillAssignment: admitted.skillAssignment,
-            signal: controller.signal,
-            authorize: async () => controller.signal.throwIfAborted(),
+            signal: runSignal,
+            authorize: async () => runSignal.throwIfAborted(),
             usage: recordedModelUsage(database, {
               id: monitoringUsageId(incident.id),
               projectID: incident.projectId,
@@ -292,6 +311,7 @@ export function createMonitoringWorker(
       }
     } finally {
       running.delete(projectId);
+      if (processed) void scheduleNextQueued(projectId);
     }
   }
 
@@ -303,7 +323,7 @@ export function createMonitoringWorker(
     return task;
   }
 
-  async function sweep(): Promise<boolean> {
+  async function sweep(expireAllDiagnosing = false): Promise<boolean> {
     if (closed) return false;
     if (sweeping) return true;
     sweeping = true;
@@ -312,13 +332,17 @@ export function createMonitoringWorker(
         .update(monitoringIncident)
         .set({
           state: "blocked",
-          reason: "Diagnosis timed out before completing. No automatic retry was started.",
+          reason: expireAllDiagnosing
+            ? "Diagnosis was interrupted by a restart before completing."
+            : "Diagnosis timed out before completing. No automatic retry was started.",
         })
         .where(
-          and(
-            eq(monitoringIncident.state, "diagnosing"),
-            lt(monitoringIncident.startedAt, query`now() - interval '10 minutes'`),
-          ),
+          expireAllDiagnosing
+            ? eq(monitoringIncident.state, "diagnosing")
+            : and(
+                eq(monitoringIncident.state, "diagnosing"),
+                lt(monitoringIncident.startedAt, query`now() - interval '10 minutes'`),
+              ),
         )
         .returning({ id: monitoringIncident.id, projectId: monitoringIncident.projectId });
       if (expired.length) {
@@ -361,8 +385,8 @@ export function createMonitoringWorker(
 
   return {
     project,
-    sweep,
-    recover: async () => void (await sweep()),
+    sweep: () => sweep(false),
+    recover: async () => void (await sweep(true)),
     close() {
       closed = true;
       for (const controller of running.values()) controller.abort();
