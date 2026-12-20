@@ -36,7 +36,7 @@ export async function signInAs(
     waitFor?: "desktop" | "dock" | "none";
   },
 ) {
-  await page.goto(credentials.baseURL ?? "/");
+  await page.goto(credentials.baseURL ?? "/", { waitUntil: "networkidle" });
   await page.getByLabel("Email", { exact: true }).fill(credentials.email);
   await page.getByLabel("Password", { exact: true }).fill(credentials.password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();

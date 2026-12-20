@@ -47,6 +47,13 @@ test(
         f.database,
         {
           ...objects,
+          async open(k, opts) {
+            if (blockRead) {
+              rStart.resolve();
+              await rDone.promise;
+            }
+            return objects.open(k, opts);
+          },
           async read(k) {
             if (blockRead) {
               rStart.resolve();

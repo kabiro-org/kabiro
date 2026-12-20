@@ -154,12 +154,14 @@ describe("Parallel delivery coordination, integration & recovery", () => {
           await sql`UPDATE kabiro.change SET head_sha=${commitSha},state='active',session_state='committed' WHERE id=${f.changeID}`;
           const verificationID = await seedVerification(sql, f.changeID, commitSha, f.userID, {
             state: "pending",
-            meta: { runnerUuid: uid(), runnerToken: "tok", runnerJobHandle: "job-1" },
+            runnerUuid: uid(),
+            runnerToken: "tok",
+            runnerJobHandle: "job-1",
           });
           const attemptID = await native.startVerification(verificationID, f.userID);
           await native.stop(attemptID);
           await sql`UPDATE kabiro.verification SET state='failed',completed_at=now(),
-          meta=meta || jsonb_build_object('diagnosis',${JSON.stringify({ kind: "execution-failed", runtimeAttemptId: attemptID, summary: "no space", jobs: [] })}::text::jsonb)
+          diagnosis=${JSON.stringify({ kind: "execution-failed", runtimeAttemptId: attemptID, summary: "no space", jobs: [] })}::text::jsonb
           WHERE id=${verificationID}`;
 
           expect(
@@ -175,7 +177,7 @@ describe("Parallel delivery coordination, integration & recovery", () => {
             )[0],
           ).toEqual({ state: "pending", runtimeAttemptId: null });
 
-          await sql`UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerUuid',${uid()}::text,'runnerToken','tok-2') WHERE id=${verificationID}`;
+          await sql`UPDATE kabiro.verification SET runner_uuid=${uid()}, runner_token='tok-2' WHERE id=${verificationID}`;
           expect(await native.startVerification(verificationID, f.userID)).toBe(
             runtimeIdentity(verificationID, 2).attemptID,
           );
@@ -195,18 +197,12 @@ describe("Parallel delivery coordination, integration & recovery", () => {
             ),
             replacementRuntimeAttemptId: failedReplacementID,
           });
-          const mergeMeta = JSON.stringify({
-            merge: {
-              id: uid(),
-              approvalId: uid(),
-              commitSha,
-              baseSha: baseSHA,
-              pullRequestNumber: 1,
-              mergeSha: commitSha,
-              state: "succeeded",
-            },
-          });
-          await sql`UPDATE kabiro.change SET state='delivering', meta=meta || ${mergeMeta}::text::jsonb, staging_promotion=${promoJson}::text::jsonb WHERE id=${f.changeID}`;
+          await sql`UPDATE kabiro.change
+            SET state='delivering',
+                merge_id=${uid()}, merge_approval_id=${uid()}, merge_commit_sha=${commitSha},
+                merge_base_sha=${baseSHA}, merge_pull_request_number=1, merge_sha=${commitSha}, merge_state='succeeded',
+                staging_promotion=${promoJson}::text::jsonb
+            WHERE id=${f.changeID}`;
 
           const retryCmd = uid();
           const retryPromo = () =>

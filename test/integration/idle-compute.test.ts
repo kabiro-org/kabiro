@@ -176,11 +176,11 @@ test.each(["pending", "accounting-wait", "recent-verdict", "old-verdict"] as con
   (kind) =>
     withIdleHost(async ({ database, owned, track }) => {
       const [verificationID, pending] = [uid(), kind === "pending" || kind === "accounting-wait"];
-      await database.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,updated_at,completed_at,created_by,meta)
+      await database.client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,updated_at,completed_at,created_by,runner_uuid,runner_token,runner_job_handle)
         VALUES(${verificationID},${owned.changeID},${sha("a")},1,1,${pending ? "pending" : "failed"},
           CASE WHEN ${kind === "recent-verdict"} THEN now() ELSE now()-interval '2 hours' END,
           CASE WHEN ${pending} THEN NULL ELSE now() END,${owned.userID},
-          ${JSON.stringify({ runnerUuid: uid(), runnerToken: "tok", runnerJobHandle: `idle-${verificationID}` })}::text::jsonb)`;
+          ${uid()},'tok',${`idle-${verificationID}`})`;
       if (kind === "accounting-wait") {
         const attemptID = runtimeIdentity(verificationID, 1).attemptID;
         await database.client.begin(async (sql) => {
@@ -243,7 +243,7 @@ test(
         await warm.sweep();
         expect(paused).toEqual([]);
         await f.database
-          .client`UPDATE kabiro.change SET meta=meta||jsonb_build_object('committedAt',(now()-interval '31 minutes')::text), session_updated_at=now()-interval '31 minutes' WHERE id=${f.changeID}`;
+          .client`UPDATE kabiro.change SET committed_at=now()-interval '31 minutes', session_updated_at=now()-interval '31 minutes' WHERE id=${f.changeID}`;
         await f.database
           .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,created_by,state) SELECT ${uid()},${f.changeID},${sha("a")},1,created_by,'pending' FROM kabiro.change WHERE id=${f.changeID}`;
         await warm.sweep();

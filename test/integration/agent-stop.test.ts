@@ -12,7 +12,7 @@ const stopOf = (owned: Pick<Owned, "database" | "hub">) =>
   createChangeAgentStop(owned.database, owned.hub);
 const clearSession = (owned: Owned) =>
   owned.database
-    .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,meta=meta - 'sessionLastError' WHERE id=${owned.changeID}`;
+    .client`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_last_error=NULL WHERE id=${owned.changeID}`;
 
 describe("Agent Stop", () => {
   test.each(["before Session", "retained Session"] as const)(

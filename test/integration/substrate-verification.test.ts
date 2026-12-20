@@ -117,8 +117,8 @@ test(
                 let runtime = controller(configuration);
                 await sql`UPDATE kabiro.change SET state='active',head_sha=${revision} WHERE id=${f.changeID}`;
                 await sql`UPDATE kabiro.project SET repository_url=${repository} WHERE id=${f.projectID}`;
-                await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
-                VALUES(${verificationID},${f.changeID},${revision},1,1,${f.userID},${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-private-runner-token", runnerJobHandle: "owned-exact-job" })}::text::jsonb)`;
+                await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
+                VALUES(${verificationID},${f.changeID},${revision},1,1,${f.userID},${uid()},'owned-private-runner-token','owned-exact-job')`;
 
                 await expect(runtime.startVerification(verificationID, uid())).rejects.toThrow();
                 expect(store.creates.size).toBe(0);
@@ -212,7 +212,7 @@ test(
                   1,
                 ]);
 
-                await sql`UPDATE kabiro.verification SET state='pending',runtime_attempt_id=NULL,meta=meta||jsonb_build_object('runnerUuid',${uid()}::text,'runnerToken','owned-successor-token','retryablePredecessorAttemptId',${attemptID}::text) WHERE id=${verificationID}`;
+                await sql`UPDATE kabiro.verification SET state='pending',runtime_attempt_id=NULL,runner_uuid=${uid()},runner_token='owned-successor-token' WHERE id=${verificationID}`;
                 const successorID = runtimeIdentity(verificationID, 2).attemptID;
                 provisioningAttemptID = successorID;
                 expect(await runtime.startVerification(verificationID, f.userID)).toMatchObject({
@@ -242,8 +242,8 @@ test(
                 await sql`UPDATE kabiro.change SET head_sha=${distinctRevision} WHERE id=${f.changeID}`;
                 verificationID = uid();
                 provisioningAttemptID = runtimeIdentity(verificationID, 1).attemptID;
-                await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
-                VALUES(${verificationID},${f.changeID},${distinctRevision},2,102,${f.userID},${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-distinct-runner-token", runnerJobHandle: "owned-distinct-job" })}::text::jsonb)`;
+                await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
+                VALUES(${verificationID},${f.changeID},${distinctRevision},2,102,${f.userID},${uid()},'owned-distinct-runner-token','owned-distinct-job')`;
                 runtime = controller(configuration);
                 expect((await runtime.startVerification(verificationID, f.userID))?.id).toBe(
                   provisioningAttemptID,
@@ -302,7 +302,7 @@ test.each(
           await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id IN (${coding.id},${personal.id},${staging.id})`;
           await seedCommittedSession(sql, owned.changeID, coding.id, "ses_owned_cancellation");
           const commitSHA = sha("d");
-          await sql`UPDATE kabiro.change SET head_sha=${commitSHA}, submitted_commit_sha=${commitSHA}, failure=NULL, meta=meta || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent') WHERE id=${owned.changeID}`;
+          await sql`UPDATE kabiro.change SET head_sha=${commitSHA}, submitted_commit_sha=${commitSHA}, failure=NULL, committed_at=now(), commit_source='agent' WHERE id=${owned.changeID}`;
           await seedChangePullRequest(sql, owned.changeID, commitSHA, {
             repositoryName: "build",
             title: "Owned",
@@ -408,7 +408,7 @@ test.each(
           await delivery.reconcile(owned.changeID);
           const verifications = await sql<
             Array<{ state: string; runnerID: string | null }>
-          >`SELECT state,meta->>'runnerId' AS "runnerID" FROM kabiro.verification WHERE change_id=${owned.changeID}`;
+          >`SELECT state,runner_id::text AS "runnerID" FROM kabiro.verification WHERE change_id=${owned.changeID}`;
           expect([
             starts,
             verifications.every((v) => v.state === "cancelled" && v.runnerID === null),
@@ -471,8 +471,8 @@ test.each(["verification", "change", "trashed", "restored-stop"] as const)(
         ];
         owned.calls.splice(0);
         const verificationID = uid();
-        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
-          VALUES(${verificationID},${owned.changeID},${sha("d")},1,1,${owned.userID},${JSON.stringify({ runnerUuid: uid(), runnerToken: "owned-token", runnerJobHandle: "owned-exact-job" })}::text::jsonb)`;
+        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
+          VALUES(${verificationID},${owned.changeID},${sha("d")},1,1,${owned.userID},${uid()},'owned-token','owned-exact-job')`;
         if (cancelled === "verification")
           await sql`UPDATE kabiro.verification SET state='cancelled',completed_at=now() WHERE id=${verificationID}`;
         else if (cancelled === "change")

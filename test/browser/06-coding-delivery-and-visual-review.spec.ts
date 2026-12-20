@@ -62,11 +62,12 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
   await sql`
     INSERT INTO kabiro.change (
       id, project_id, ticket_id, state, branch_name, base_sha, head_sha, submitted_commit_sha,
-      session_state, session_updated_at, approved_requirement_revision_id, created_by, meta
+      session_state, session_updated_at, approved_requirement_revision_id, created_by,
+      pull_request_number, pull_request_url, pull_request_state
     ) VALUES (
       ${changeID}, ${projectID}, ${ticketID}, 'active', ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${baseSha}, ${headSha}, ${headSha},
       'committed', now(), ${reqRevID}, ${session.userID},
-      ${JSON.stringify({ pullRequest: { number: 7, url: "https://forge.invalid/owned/repo/pulls/7", state: "open" } })}::text::jsonb
+      7, 'https://forge.invalid/owned/repo/pulls/7', 'succeeded'
     )`;
   await sql`
     INSERT INTO kabiro.verification (id, change_id, commit_sha, pull_request_number, state, summary, created_by, completed_at)

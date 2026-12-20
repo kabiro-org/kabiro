@@ -102,9 +102,7 @@ export async function openIdeCodingPanel(page: Page, projectID: string) {
   });
   await page.locator(".dock-orchestrator-button").click();
   await expect(page.locator(".stage-pane-chat")).toBeVisible();
-  const panel = page.locator(".agent-panel");
-  await panel.getByRole("button", { name: /Open IDE/ }).click();
-  return panel;
+  return page.locator(".agent-panel");
 }
 
 export const mockIDEHtml = (parentOrigin: string) =>

@@ -21,7 +21,7 @@ test(
         const intents = await sql<{ promptID: string; text: string }[]>`
         SELECT coding_prompt_id AS "promptID", input->>'text' AS text
         FROM kabiro.agent_turn WHERE change_id=${owned.changeID} AND coding_prompt_id IS NOT NULL
-        ORDER BY (meta->>'codingIntentCreatedAt')::timestamptz,id`;
+        ORDER BY coding_intent_created_at,id`;
         return Response.json({
           data: intents
             .flatMap((intent, i) => [
@@ -77,7 +77,7 @@ test(
         (
           await sql<
             { sha: string | null }[]
-          >`SELECT meta->>'committedSha' AS sha FROM kabiro.agent_turn WHERE id=${firstID}`
+          >`SELECT committed_sha AS sha FROM kabiro.agent_turn WHERE id=${firstID}`
         )[0]?.sha,
       ).toBe(sha("d"));
 

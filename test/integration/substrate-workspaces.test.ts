@@ -321,7 +321,13 @@ test(
         const writeReq = () =>
           new Request("https://kabiro.test/source/write", {
             method: "POST",
-            body: JSON.stringify({ path: "private.txt", content: "b3duZWQ=" }),
+            headers: {
+              "content-type": "application/octet-stream",
+              "x-kabiro-source-raw": "1",
+              "x-kabiro-source-path": "private.txt",
+              "x-kabiro-source-version": "",
+            },
+            body: new TextEncoder().encode("owned"),
           });
         expect((await source.forward(f.workspaceID, f.userID, "write", writeReq())).status).toBe(
           200,

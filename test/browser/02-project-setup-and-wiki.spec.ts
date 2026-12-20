@@ -136,6 +136,13 @@ test.describe("document lazy loading and live Wiki editing", () => {
     page,
   }) => {
     const assets: Array<{ path: string; encoding: string; bytes: number; cache: string }> = [];
+    const artRequests = new Set<string>();
+    const ideAccessRequests: string[] = [];
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/art/") && path.endsWith(".jpg")) artRequests.add(path);
+      if (path === "/api/developer-ide/access") ideAccessRequests.push(path);
+    });
     page.on("response", (response) => {
       const path = new URL(response.url()).pathname;
       if (!path.startsWith("/assets/") || !path.endsWith(".js")) return;
@@ -151,6 +158,7 @@ test.describe("document lazy loading and live Wiki editing", () => {
     const { projectId } = await session.addProject({
       name: "Document loading",
       slugPrefix: "document-loading",
+      desktopBackgroundKey: "gulf-of-marseille",
     });
 
     await page.setViewportSize({ width: 1440, height: 960 });
@@ -160,6 +168,14 @@ test.describe("document lazy loading and live Wiki editing", () => {
     ).toBeVisible();
     await expect(page.getByRole("region", { name: "Ticket board", exact: true })).toBeVisible();
     expect(assets.some((asset) => asset.path.includes("/document-engine-"))).toBe(false);
+    expect([...artRequests]).toEqual(["/art/gulf-of-marseille.jpg"]);
+    expect(ideAccessRequests).toEqual([]);
+
+    artRequests.clear();
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Ticket board", exact: true })).toBeVisible();
+    expect([...artRequests].every((path) => path === "/art/gulf-of-marseille.jpg")).toBe(true);
+    expect(ideAccessRequests).toEqual([]);
 
     await page.getByRole("button", { name: "New ticket", exact: true }).click();
     const description = page.getByRole("textbox", { name: "Ticket description", exact: true });

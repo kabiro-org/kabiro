@@ -121,7 +121,7 @@ describe("Agent outcomes", () => {
           expect(prematureSummary).not.toContain("Changed source is submitted");
           expect(
             (
-              await sql`SELECT meta->>'committedSha' AS sha, meta->>'emptyCommitSummary' AS error FROM kabiro.agent_turn WHERE id=${accepted.turn?.id ?? ""}`
+              await sql`SELECT committed_sha AS sha, empty_commit_summary AS error FROM kabiro.agent_turn WHERE id=${accepted.turn?.id ?? ""}`
             )[0],
           ).toEqual({ sha: null, error: diagnostic });
           expect(

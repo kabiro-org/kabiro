@@ -324,7 +324,7 @@ test.each(["unmerged", "passed", "capacity-refused"] as const)(
       });
 
       if (scenario === "unmerged") {
-        await sql`UPDATE kabiro.change SET meta = jsonb_set(meta, '{merge,state}', '"failed"'::jsonb) WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.change SET merge_state = 'failed' WHERE id=${f.changeID}`;
         await expect(runtime.startStagingReplacement(promotionID, f.userID)).rejects.toThrow(
           "approved exact-commit",
         );

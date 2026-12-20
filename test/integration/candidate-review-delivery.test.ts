@@ -356,8 +356,8 @@ describe("Candidate review delivery, source tools, and verification diagnostics"
             },
           ],
         };
-        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at,meta)
-        VALUES(${failedVerificationID},${f.changeID},${sha("e")},1,7,${f.userID},'failed',${diag.summary},now(),${JSON.stringify({ diagnosis: diag })}::text::jsonb)`;
+        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at,diagnosis)
+        VALUES(${failedVerificationID},${f.changeID},${sha("e")},1,7,${f.userID},'failed',${diag.summary},now(),${JSON.stringify(diag)}::text::jsonb)`;
         const repair = await createChangeAdmission(f.database, buildModelID).admit(
           f.changeID,
           f.userID,

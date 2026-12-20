@@ -75,6 +75,15 @@ async function ownedBrowser() {
                 }),
               };
             },
+            openRecordingStream: async () => ({
+              body: new ReadableStream<Uint8Array<ArrayBuffer>>({
+                start(c) {
+                  c.enqueue(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]));
+                  c.close();
+                },
+              }),
+              contentLength: 8,
+            }),
             downloadRecording: async () => Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]),
             close: () => void emitted.push("disconnect"),
           };

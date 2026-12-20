@@ -198,8 +198,12 @@ test("fresh Workspace through authenticated KabiroApplication: native provisioni
         (
           await fetch(`${base}/api/workspaces/${workspaceID}/source/read`, {
             method: "POST",
-            headers: { cookie, origin: base, "content-type": "application/json" },
-            body: JSON.stringify({ path: "server.mjs" }),
+            headers: {
+              cookie,
+              origin: base,
+              "x-kabiro-source-raw": "1",
+              "x-kabiro-source-path": "server.mjs",
+            },
           })
         ).status === 200,
       Boolean,

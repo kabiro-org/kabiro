@@ -196,8 +196,8 @@ async function isolatedEntryFixture(
         secretKey: kind === "publication" ? null : scope.secretKey,
       };
       if (kind === "verification")
-        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,meta)
-          VALUES(${ownerID},${f.changeID},${sha("a")},1,1,${f.userID},${JSON.stringify({ runnerUuid: runnerUUID, runnerToken: "owned-runner-token", runnerJobHandle: "owned-entry-job" })}::text::jsonb)`;
+        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
+          VALUES(${ownerID},${f.changeID},${sha("a")},1,1,${f.userID},${runnerUUID},'owned-runner-token','owned-entry-job')`;
       else if (kind === "publication")
         await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,notes,state,run_id,runner_uuid,runner_token,job_handle,created_by)
           VALUES(${ownerID},${f.projectID},${uid()},'1.0.0',${sha("a")},'Pub','running',1,${runnerUUID},'owned-runner-token','owned-entry-job',${f.userID})`;

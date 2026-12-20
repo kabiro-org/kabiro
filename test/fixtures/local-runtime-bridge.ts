@@ -142,11 +142,28 @@ async function toWireStat(full: string) {
   };
 }
 
+function decodeBinaryStreamData(raw: Uint8Array): { streamId: string; payload: Uint8Array } | null {
+  if (raw.byteLength < 2 || raw[0] !== 0x01) return null;
+  const idLen = raw[1] ?? 0;
+  if (idLen === 0 || 2 + idLen > raw.byteLength) return null;
+  const streamId = new TextDecoder().decode(raw.subarray(2, 2 + idLen));
+  return { streamId, payload: raw.subarray(2 + idLen) };
+}
+
+function headerValue(headers: Record<string, string> | undefined, name: string): string {
+  if (!headers) return "";
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === name.toLowerCase()) return v;
+  }
+  return "";
+}
+
 async function handleSourceHttp(
   ws: WebSocket,
   streamId: string,
   path: string,
-  bodyBase64: string,
+  rawBody: Uint8Array,
+  headers: Record<string, string> | undefined,
   dir: string,
 ) {
   const op = path.split("?")[0]?.split("/").filter(Boolean).at(-1) ?? "";
@@ -161,9 +178,76 @@ async function handleSourceHttp(
     );
     return;
   }
+  if (op === "read" || op === "write") {
+    let rel: string;
+    try {
+      rel = decodeURIComponent(headerValue(headers, "x-kabiro-source-path"));
+    } catch {
+      return sendHttpResponse(ws, streamId, 400, JSON.stringify({ error: "Invalid source path" }));
+    }
+    const full = safePath(dir, rel);
+    if (!full)
+      return sendHttpResponse(ws, streamId, 403, JSON.stringify({ error: "Forbidden path" }));
+    try {
+      if (op === "read") {
+        const bytes = await readFile(full);
+        const st = await toWireStat(full);
+        const version = sha256Hex(bytes);
+        const etag = `"${version}"`;
+        const inm = headerValue(headers, "if-none-match");
+        const respHeaders: Record<string, string[]> = {
+          "cache-control": ["private, no-cache"],
+          etag: [etag],
+          "x-kabiro-source-version": [version],
+          "x-kabiro-source-size": [String(st.size)],
+          "x-kabiro-source-mtime": [String(st.mtime)],
+          "x-kabiro-source-ctime": [String(st.ctime)],
+        };
+        if (
+          inm?.split(",").some((p) => {
+            const t = p.trim().replace(/^W\//, "");
+            return t === "*" || t === etag;
+          })
+        ) {
+          return sendHttpResponse(ws, streamId, 304, new Uint8Array(0), respHeaders);
+        }
+        respHeaders["content-type"] = ["application/octet-stream"];
+        respHeaders["content-length"] = [String(bytes.byteLength)];
+        return sendHttpResponse(ws, streamId, 200, bytes, respHeaders);
+      }
+      const expected = headerValue(headers, "x-kabiro-source-version");
+      const existing = await readFile(full).catch(() => null);
+      if (existing && expected && sha256Hex(existing) !== expected) {
+        return sendHttpResponse(
+          ws,
+          streamId,
+          409,
+          JSON.stringify({ error: "Source changed. Reload before saving." }),
+        );
+      }
+      await mkdir(dirname(full), { recursive: true });
+      await writeFile(full, rawBody);
+      const st = await toWireStat(full);
+      return sendHttpResponse(
+        ws,
+        streamId,
+        200,
+        JSON.stringify({ ...st, version: sha256Hex(rawBody) }),
+      );
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const status = code === "ENOENT" ? 404 : code === "EACCES" ? 403 : 500;
+      return sendHttpResponse(
+        ws,
+        streamId,
+        status,
+        JSON.stringify({ error: err instanceof Error ? err.message : "Source error" }),
+      );
+    }
+  }
   let payload: Record<string, unknown> = {};
   try {
-    const raw = Buffer.from(bodyBase64 || "", "base64").toString("utf8");
+    const raw = Buffer.from(rawBody).toString("utf8");
     if (raw.trim()) payload = JSON.parse(raw) as Record<string, unknown>;
   } catch {
     return sendHttpResponse(ws, streamId, 400, JSON.stringify({ error: "Invalid JSON" }));
@@ -193,38 +277,6 @@ async function handleSourceHttp(
         streamId,
         200,
         JSON.stringify({ files: await listAllFiles(dir) }),
-      );
-    }
-    if (op === "read") {
-      const bytes = await readFile(full);
-      const st = await toWireStat(full);
-      return sendHttpResponse(
-        ws,
-        streamId,
-        200,
-        JSON.stringify({ ...st, content: bytes.toString("base64"), version: sha256Hex(bytes) }),
-      );
-    }
-    if (op === "write") {
-      const content = Buffer.from(String(payload["content"] ?? ""), "base64");
-      const expected = typeof payload["version"] === "string" ? payload["version"] : "";
-      const existing = await readFile(full).catch(() => null);
-      if (existing && expected && sha256Hex(existing) !== expected) {
-        return sendHttpResponse(
-          ws,
-          streamId,
-          409,
-          JSON.stringify({ error: "Source changed. Reload before saving." }),
-        );
-      }
-      await mkdir(dirname(full), { recursive: true });
-      await writeFile(full, content);
-      const st = await toWireStat(full);
-      return sendHttpResponse(
-        ws,
-        streamId,
-        200,
-        JSON.stringify({ ...st, content: content.toString("base64"), version: sha256Hex(content) }),
       );
     }
     if (op === "mkdir") {
@@ -387,17 +439,52 @@ async function connectActor(actor: ActorInfo) {
       }),
     );
   });
+  const pendingBodies = new Map<
+    string,
+    { path: string; headers: Record<string, string> | undefined; chunks: Uint8Array[] }
+  >();
   parent.addEventListener("message", (ev) => {
-    if (typeof ev.data !== "string") return;
+    if (typeof ev.data !== "string") {
+      const raw =
+        ev.data instanceof ArrayBuffer
+          ? new Uint8Array(ev.data)
+          : ArrayBuffer.isView(ev.data)
+            ? new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength)
+            : null;
+      const frame = raw ? decodeBinaryStreamData(raw) : null;
+      if (frame) pendingBodies.get(frame.streamId)?.chunks.push(frame.payload);
+      return;
+    }
     const msg = JSON.parse(ev.data) as Record<string, unknown>;
     if (msg["type"] === "http-request" && msg["channel"] === "source") {
-      void handleSourceHttp(
-        parent,
-        String(msg["streamId"]),
-        String(msg["path"] ?? ""),
-        String(msg["data"] ?? ""),
-        dir,
-      );
+      const streamId = String(msg["streamId"]);
+      const reqPath = String(msg["path"] ?? "");
+      const reqHeaders =
+        msg["headers"] && typeof msg["headers"] === "object"
+          ? (msg["headers"] as Record<string, string>)
+          : undefined;
+      if (msg["bodyStream"] === true) {
+        pendingBodies.set(streamId, { path: reqPath, headers: reqHeaders, chunks: [] });
+      } else {
+        const bytes = Buffer.from(String(msg["data"] ?? ""), "base64");
+        void handleSourceHttp(parent, streamId, reqPath, bytes, reqHeaders, dir);
+      }
+    } else if (msg["type"] === "stream-end") {
+      const streamId = String(msg["streamId"]);
+      const pending = pendingBodies.get(streamId);
+      if (pending) {
+        pendingBodies.delete(streamId);
+        void handleSourceHttp(
+          parent,
+          streamId,
+          pending.path,
+          Buffer.concat(pending.chunks),
+          pending.headers,
+          dir,
+        );
+      }
+    } else if (msg["type"] === "stream-close") {
+      pendingBodies.delete(String(msg["streamId"]));
     } else if (msg["type"] === "operation-request" && msg["action"] === "workspace-git") {
       void handleWorkspaceGit(dir, String(msg["data"] ?? "{}")).then(
         (data) =>

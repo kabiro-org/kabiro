@@ -211,17 +211,14 @@ export async function waitForInvalidation(
 export async function seedChangePullRequest(
   sql: SqlExecutor,
   changeId: string,
-  commitSha: string,
+  _commitSha: string,
   opts: { repositoryName?: string; title?: string; url?: string } = {},
 ) {
-  await sql`UPDATE kabiro.change SET meta = meta || jsonb_build_object(
-    'pullRequest', jsonb_build_object(
-      'id', ${uid()}::text, 'state', 'succeeded', 'repositoryOwner', 'owned', 'repositoryName', ${opts.repositoryName ?? "review"}::text,
-      'baseBranch', 'main', 'headBranch', branch_name, 'commitSha', ${commitSha}::text,
-      'title', ${opts.title ?? "Owned candidate"}::text, 'body', '', 'number', 1, 'url', ${opts.url ?? "https://forge.invalid/owned/review/pulls/1"}::text,
-      'error', NULL::text, 'createdBy', created_by::text, 'createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text
-    )
-  ) WHERE id=${changeId}`;
+  await sql`UPDATE kabiro.change
+    SET pull_request_number = 1,
+        pull_request_url = ${opts.url ?? "https://forge.invalid/owned/review/pulls/1"}::text,
+        pull_request_state = 'succeeded'
+    WHERE id=${changeId}`;
 }
 
 async function withDisposable<R extends Disposable, T>(
@@ -672,13 +669,17 @@ export async function seedVerification(
     pullRequestNumber?: number;
     actionRunId?: number;
     summary?: string | null;
-    meta?: Record<string, unknown>;
+    runnerId?: number | null;
+    runnerUuid?: string | null;
+    runnerToken?: string | null;
+    runnerJobHandle?: string | null;
+    diagnosis?: Record<string, unknown> | null;
   } = {},
 ): Promise<string> {
   const [id, state] = [opts.id ?? uid(), opts.state ?? "succeeded"];
   const done = state === "succeeded" || state === "failed";
-  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,meta)
-    VALUES(${id},${changeId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${done ? sql`now()` : null},${JSON.stringify(opts.meta ?? {})}::text::jsonb)`;
+  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,runner_id,runner_uuid,runner_token,runner_job_handle,diagnosis)
+    VALUES(${id},${changeId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${done ? sql`now()` : null},${opts.runnerId ?? null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null},${opts.diagnosis ? JSON.stringify(opts.diagnosis) : null}::text::jsonb)`;
   return id;
 }
 
@@ -733,13 +734,14 @@ export async function seedApprovalAndMerge(
     SET delivery_approval = ${approval}::text::jsonb,
       state = COALESCE(${opts.changeState ?? null}::text, state),
       staging_promotion = COALESCE(${opts.stagingPromotion ?? null}::text::jsonb, staging_promotion),
-      meta = meta || jsonb_build_object('merge', jsonb_build_object(
-        'id', ${uid()}::text, 'state', ${opts.mergeState}::text, 'approvalId', ${approvalID}::text,
-        'commitSha', ${opts.commitSha}::text, 'baseSha', ${opts.baseSha ?? sha("a")}::text, 'pullRequestNumber', 1,
-        'mergeSha', CASE WHEN ${opts.mergeState}='succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END,
-        'error', NULL::text, 'createdBy', ${opts.userID}::text, 'createdAt', now()::text, 'updatedAt', now()::text,
-        'completedAt', CASE WHEN ${opts.mergeState}='succeeded' THEN now()::text ELSE NULL::text END
-      ))
+      pull_request_number = COALESCE(pull_request_number, 1),
+      merge_id = ${uid()}::uuid,
+      merge_state = ${opts.mergeState}::text,
+      merge_approval_id = ${approvalID}::uuid,
+      merge_commit_sha = ${opts.commitSha}::text,
+      merge_base_sha = ${opts.baseSha ?? sha("a")}::text,
+      merge_pull_request_number = 1,
+      merge_sha = CASE WHEN ${opts.mergeState}='succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END
     WHERE id=${opts.changeID}`;
   return approvalID;
 }

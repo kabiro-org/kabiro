@@ -144,8 +144,12 @@ test("Contributor role is fenced from System dock access", async ({ page, browse
 
     await contributorPage.goto(`/projects/${projectID}`, { waitUntil: "domcontentloaded" });
     await expect(
-      contributorPage.getByRole("button", { name: "System", exact: true }),
-    ).toBeDisabled();
+      contributorPage.getByRole("button", { name: "Home", exact: true }).first(),
+    ).toBeVisible();
+    await expect(contributorPage.getByRole("button", { name: "System", exact: true })).toHaveCount(
+      0,
+    );
+    await expect(contributorPage.getByRole("button", { name: "IDE", exact: true })).toHaveCount(0);
   } finally {
     await contributorContext.close();
   }

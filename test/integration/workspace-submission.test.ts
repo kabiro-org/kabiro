@@ -104,7 +104,7 @@ test.each([
         expect(calls).toEqual(["git-prepare-commit"]);
         expect(
           await f.database
-            .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND meta->'submission' IS NOT NULL`,
+            .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND submission_id IS NOT NULL`,
         ).toHaveLength(0);
         expect(await f.database.client`SELECT id FROM kabiro.agent_turn`).toHaveLength(0);
         expect(await approvalCount(f)).toHaveLength(0);
@@ -127,8 +127,8 @@ test.each([
           ),
         ).rejects.toMatchObject({ code: "conflict", status: 409, message: rejection });
         const [saved] = await f.database.client<Record<string, unknown>[]>`
-          SELECT head_sha AS head, failure AS "commitError", meta->'submission'->>'id' AS "submissionID",
-            meta->'submission'->>'state' AS "submissionState", meta->'submission'->>'commitSha' AS "submissionCommit"
+          SELECT head_sha AS head, failure AS "commitError", submission_id::text AS "submissionID",
+            submission_state AS "submissionState", submission_commit_sha AS "submissionCommit"
           FROM kabiro.change WHERE id=${f.changeID}`;
         expect(saved).toEqual({
           head: commit,
@@ -189,7 +189,7 @@ test("shared submission confirms Kabiro branch writer, lets collaborator replay 
       expect(await service.submit(peer, input)).toEqual(result);
       expect(calls).toEqual(["git-prepare-commit", "control-writer-confirmed", "git-push"]);
       const [saved] = await f.database.client<{ head: string; source: string }[]>`
-        SELECT head_sha AS head, meta->>'commitSource' AS source FROM kabiro.change WHERE id=${f.changeID}`;
+        SELECT head_sha AS head, commit_source AS source FROM kabiro.change WHERE id=${f.changeID}`;
       expect(saved).toEqual({ head: commit, source: "workspace" });
       expect(await approvalCount(f)).toHaveLength(0);
     },
@@ -227,7 +227,7 @@ test.each([
         expect(calls).toEqual([]);
         expect(
           await f.database
-            .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND meta->'submission' IS NOT NULL`,
+            .client`SELECT id FROM kabiro.change WHERE id=${f.changeID} AND submission_id IS NOT NULL`,
         ).toHaveLength(0);
       },
     );
@@ -245,7 +245,7 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
         beforeCreate: async () => {
           const sql = f.database.client;
           if (previousSession === "absent")
-            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,meta=meta - 'sessionLastError' WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_last_error=NULL WHERE id=${f.changeID}`;
           else
             await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"},session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
