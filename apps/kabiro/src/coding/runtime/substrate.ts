@@ -238,7 +238,7 @@ export function createSubstrateLifecycle(deps: SubstrateLifecycleDeps) {
       const [active] = await db.execute<{ id: string }>(expression`
         SELECT a.id FROM kabiro.runtime_attempt a WHERE a.id=${row.id}
           AND (EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running'))
-            OR EXISTS(SELECT 1 FROM kabiro.change s WHERE s.session_runtime_attempt_id=a.id AND s.session_state IN ('starting','working')))`);
+            OR EXISTS(SELECT 1 FROM kabiro.change s WHERE s.runtime_attempt_id=a.id AND s.session_state IN ('starting','working')))`);
       if (active)
         throw new CommandError(
           "conflict",

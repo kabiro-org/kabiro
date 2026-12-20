@@ -109,7 +109,7 @@ export async function fixture(
           '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{}}'::jsonb)`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
       await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-      await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, session_runtime_attempt_id=${attemptID}, opencode_session_id=${sessionID}, session_state='committed', session_updated_at=now() WHERE id=${changeID}`;
+      await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, opencode_session_id=${sessionID}, session_state='committed', session_updated_at=now() WHERE id=${changeID}`;
     })
     .catch(async (cause: unknown) => {
       try {

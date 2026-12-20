@@ -320,7 +320,7 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
           eq(change.sessionActiveTurnId, ctx.turnID),
           ne(change.sessionState, "stopped"),
           eq(change.opencodeSessionId, sessionID),
-          eq(change.sessionRuntimeAttemptId, ctx.attemptID),
+          eq(change.runtimeAttemptId, ctx.attemptID),
           exists(
             database.db
               .select({ id: agentTurn.id })

@@ -82,7 +82,6 @@ export const change = kabiroSchema.table(
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     failure: text("failure"),
     runtimeAttemptId: uuid("runtime_attempt_id"),
-    sessionRuntimeAttemptId: uuid("session_runtime_attempt_id"),
     opencodeSessionId: text("opencode_session_id"),
     sessionState: text("session_state").$type<ChangeAgentState>(),
     sessionUpdatedAt: timestamp("session_updated_at", { withTimezone: true }),
@@ -128,11 +127,6 @@ export const change = kabiroSchema.table(
       columns: [t.runtimeAttemptId],
       foreignColumns: [runtimeAttempt.id],
       name: "change_runtime_attempt_id_fkey",
-    }),
-    foreignKey({
-      columns: [t.sessionRuntimeAttemptId],
-      foreignColumns: [runtimeAttempt.id],
-      name: "change_session_runtime_attempt_id_fkey",
     }),
     foreignKey({
       columns: [t.sessionActiveTurnId],

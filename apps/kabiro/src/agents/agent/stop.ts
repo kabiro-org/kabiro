@@ -25,7 +25,7 @@ export async function requireStoppedAgentInputsIn(db: DbExecutor, attemptID: str
       EXISTS(SELECT 1 FROM kabiro.agent_turn turn
         WHERE turn.change_id = attempt.change_id AND turn.state IN ('pending','dispatching','running'))
       OR EXISTS(SELECT 1 FROM kabiro.change session
-        WHERE session.id = attempt.change_id AND session.session_runtime_attempt_id = attempt.id
+        WHERE session.id = attempt.change_id AND session.runtime_attempt_id = attempt.id
           AND session.session_state IS NOT NULL
           AND session.session_state NOT IN ('committed','stopped'))
     )`);
@@ -105,7 +105,7 @@ export function createChangeAgentStop(database: Database, hub: RuntimeHub) {
           turnState: agentTurn.state,
         })
         .from(changeTable)
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
+        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
         .leftJoin(agentTurn, eq(agentTurn.id, changeTable.sessionActiveTurnId))
         .where(eq(changeTable.id, changeID));
       if (current?.sessionState !== "stopped") return;

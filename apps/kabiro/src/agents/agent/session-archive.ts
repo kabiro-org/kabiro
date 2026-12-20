@@ -92,7 +92,7 @@ export function createSessionArchives(database: Database, client: (attemptID: st
             eq(change.id, target.changeID),
             eq(change.sessionActiveTurnId, target.turnID),
             eq(change.opencodeSessionId, target.sessionID),
-            eq(change.sessionRuntimeAttemptId, target.runtimeAttemptID),
+            eq(change.runtimeAttemptId, target.runtimeAttemptID),
           ),
         )
         .limit(1);

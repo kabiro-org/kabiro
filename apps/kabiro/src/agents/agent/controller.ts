@@ -54,7 +54,7 @@ function createAgentCandidates(
       eq(change.id, target.changeID),
       eq(change.sessionState, "waiting"),
       eq(change.sessionActiveTurnId, target.id),
-      eq(change.sessionRuntimeAttemptId, target.attemptID),
+      eq(change.runtimeAttemptId, target.attemptID),
       requireCurrent ? eq(change.runtimeAttemptId, target.attemptID) : undefined,
       exists(
         db

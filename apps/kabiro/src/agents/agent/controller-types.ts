@@ -121,7 +121,7 @@ export async function readAgentRow(
       branchName: changeTable.branchName,
       baseSHA: changeTable.baseSha,
       headSHA: changeTable.headSha,
-      runtimeAttemptID: changeTable.sessionRuntimeAttemptId,
+      runtimeAttemptID: changeTable.runtimeAttemptId,
       runtimeState: runtimeAttempt.state,
       state: changeTable.sessionState,
       sessionID: changeTable.opencodeSessionId,
@@ -133,7 +133,7 @@ export async function readAgentRow(
     })
     .from(changeTable)
     .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.sessionRuntimeAttemptId))
+    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
     .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.sessionState)));
   if (!row?.runtimeAttemptID || !row.state) return null;
   return { ...row, runtimeAttemptID: row.runtimeAttemptID, state: row.state };

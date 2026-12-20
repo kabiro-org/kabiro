@@ -244,7 +244,7 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
         beforeCreate: async () => {
           const sql = f.database.client;
           if (previousSession === "absent")
-            await sql`UPDATE kabiro.change SET session_state=NULL,session_runtime_attempt_id=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_last_error=NULL WHERE id=${f.changeID}`;
+            await sql`UPDATE kabiro.change SET session_state=NULL,opencode_session_id=NULL,session_updated_at=NULL,session_active_turn_id=NULL,session_last_error=NULL WHERE id=${f.changeID}`;
           else
             await sql`UPDATE kabiro.change SET session_state=${["failed", "waiting"].includes(previousSession) ? previousSession : "stopped"},session_updated_at=clock_timestamp() WHERE id=${f.changeID}`;
           await sql`UPDATE kabiro.change SET state='failed',failure='Previous Coding failed' WHERE id=${f.changeID}`;
@@ -380,7 +380,7 @@ test.each(["absent", "stopped", "failed", "waiting", "later-stop"] as const)(
           await delivery.sweep();
           expect([reviewTurns.length, revokedRunners]).toEqual([1, [42]]);
           const sessions = await sql<{ state: string; session: string; attempt: string }[]>`
-            SELECT session_state AS state,opencode_session_id AS session,session_runtime_attempt_id AS attempt
+            SELECT session_state AS state,opencode_session_id AS session,runtime_attempt_id AS attempt
             FROM kabiro.change WHERE id=${f.changeID} AND session_state IS NOT NULL`;
           expect([...sessions]).toEqual(
             previousSession === "absent"

@@ -38,7 +38,7 @@ const seedCommittedSession = (
   attemptID: string,
   sessionID: string,
 ) =>
-  sql`UPDATE kabiro.change SET state='active',session_runtime_attempt_id=${attemptID},opencode_session_id=${sessionID},session_state='committed',session_updated_at=now() WHERE id=${changeID}`;
+  sql`UPDATE kabiro.change SET state='active',runtime_attempt_id=${attemptID},opencode_session_id=${sessionID},session_state='committed',session_updated_at=now() WHERE id=${changeID}`;
 
 test(
   "native Verification provisions isolated Actor, handles capacity retry, preserves workloadImage on upgrade, and cleans up on stop",

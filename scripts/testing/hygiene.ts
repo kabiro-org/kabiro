@@ -79,7 +79,7 @@ const PROD_RULES: readonly Rule[] = [
     "dropped legacy table reference forbidden",
   ],
   [
-    /\b(?:pull_request_state|merge_approval_id|merge_pull_request_number|merge_base_sha|merge_commit_sha|submission_workspace_id|submission_attempt_id|submission_state|submission_commit_sha|submission_created_at)\b/,
+    /\b(?:pull_request_state|merge_approval_id|merge_pull_request_number|merge_base_sha|merge_commit_sha|submission_workspace_id|submission_attempt_id|submission_state|submission_commit_sha|submission_created_at|session_runtime_attempt_id)\b/,
     "dropped change scar column forbidden",
   ],
   [/\b(?:resolvedCache|secretCache|secretCacheEpoch)\b/, "OpenBao secret TTL cache forbidden"],

@@ -40,7 +40,7 @@ function periodicIdleSQL(reviewMS: number) {
         AND (s.state='working' OR s.active_prompt_id IS NOT NULL)))
     OR (w.kind='ticket'
       AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=a.change_id AND t.state IN ('pending','dispatching','running'))
-      AND NOT EXISTS(SELECT 1 FROM kabiro.change s WHERE (s.id=a.change_id OR s.session_runtime_attempt_id=a.id) AND s.session_state IN ('starting','working'))
+      AND NOT EXISTS(SELECT 1 FROM kabiro.change s WHERE (s.id=a.change_id OR s.runtime_attempt_id=a.id) AND s.session_state IN ('starting','working'))
       ${reviewGuard})
   )`;
 }

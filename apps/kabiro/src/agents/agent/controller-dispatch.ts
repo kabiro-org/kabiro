@@ -226,7 +226,6 @@ export function createAgentDispatcher(deps: AgentDispatchDeps) {
       await tx
         .update(changeTable)
         .set({
-          sessionRuntimeAttemptId: attemptID,
           opencodeSessionId: ctx.intent.sessionID,
           sessionState: "starting",
           sessionActiveTurnId: ctx.turnID,

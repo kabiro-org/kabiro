@@ -252,7 +252,7 @@ export function createModelRelay(
       .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
       .where(
         and(
-          eq(change.sessionRuntimeAttemptId, attemptID),
+          eq(change.runtimeAttemptId, attemptID),
           inArray(change.sessionState, ["starting", "working"]),
           inArray(agentTurn.state, DISPATCHED_TURN_STATES),
         ),

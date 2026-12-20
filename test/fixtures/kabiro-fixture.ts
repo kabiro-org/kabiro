@@ -51,7 +51,7 @@ export async function deleteKabiroProject(
       for (const table of CHANGE_CHILD_TABLES)
         await tx`DELETE FROM kabiro.${tx(table)} WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
       await tx`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = NULL WHERE project_id = ${projectID}`;
-      await tx`UPDATE kabiro.change SET runtime_attempt_id = NULL, session_runtime_attempt_id = NULL, session_active_turn_id = NULL WHERE project_id = ${projectID}`;
+      await tx`UPDATE kabiro.change SET runtime_attempt_id = NULL, session_active_turn_id = NULL WHERE project_id = ${projectID}`;
       await tx`UPDATE kabiro.verification SET runtime_attempt_id = NULL WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
       await tx`UPDATE kabiro.conversation_entry SET in_reply_to_entry_id = NULL, requirement_revision_id = NULL WHERE conversation_id IN (SELECT id FROM kabiro.ticket_conversation WHERE project_id = ${projectID})`;
       await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id = NULL, approved_technical_design_revision_id = NULL, requirement_approved_by = NULL, requirement_approved_at = NULL WHERE project_id = ${projectID}`;
