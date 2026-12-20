@@ -332,10 +332,6 @@ describe("response stream & conversation service", () => {
     mode: "plan",
     version: 1,
     contextId: null,
-    activeCodingContextId: null,
-    isActiveCoding: false,
-    contexts: [],
-    codingHistory: null,
     entries: [],
   };
   const turnId = uid();
@@ -395,7 +391,6 @@ describe("response stream & conversation service", () => {
         requireProject: async () => {},
         controller: {
           get: res,
-          newConversation: res,
           message: res,
           observe: res,
           stop: res,
@@ -411,16 +406,6 @@ describe("response stream & conversation service", () => {
       ...conversation,
       projectId: pid,
       version: 3,
-      contexts: [
-        {
-          id: uid(),
-          kind: "research",
-          title: "Owned",
-          ordinal: 1,
-          original: true,
-          createdAt: ts,
-        },
-      ],
       entries: [
         {
           id: uid(),
@@ -441,7 +426,13 @@ describe("response stream & conversation service", () => {
 
     const empty = mkSvc(null);
     expect(await empty.get(userID, pid, {})).toBeNull();
-    await expect(empty.newConversation(userID, pid, { commandId: uid() })).rejects.toMatchObject({
+    await expect(
+      empty.answer(userID, pid, {
+        commandId: uid(),
+        questionEntryId: uid(),
+        answer: { selectedOptionIds: [], customText: "yes" },
+      }),
+    ).rejects.toMatchObject({
       code: "unavailable",
       status: 503,
     });

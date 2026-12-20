@@ -166,8 +166,6 @@ export const conversationMessageInput = z
   })
   .refine((v) => !v.intent || !!v.ticketId, { message: "An Interview requires a Ticket" });
 
-export const newConversationInput = z.strictObject(conversationTargetFields);
-
 export const interviewAnswerCommandInput = z.strictObject({
   ...conversationTargetFields,
   questionEntryId: z.uuid(),
@@ -447,22 +445,6 @@ export type ConversationView = {
   mode: ConversationMode;
   version: number;
   contextId: string | null;
-  activeCodingContextId: string | null;
-  isActiveCoding: boolean;
-  contexts: Array<{
-    id: string;
-    kind: "research" | "coding";
-    title: string;
-    ordinal: number;
-    original: boolean;
-    createdAt: string;
-  }>;
-  codingHistory: {
-    messages: AgentMessage[];
-    admittedMessages: AgentMessage[];
-    messagesAvailable: boolean;
-    turn: TurnObservation | null;
-  } | null;
   entries: ConversationEntry[];
   turn?: TurnObservation | undefined;
 };

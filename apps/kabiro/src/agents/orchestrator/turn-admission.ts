@@ -41,10 +41,6 @@ export type ProjectKnowledgeTools = Pick<
   ReturnType<typeof createKnowledgeController>,
   "codePaths" | "code"
 > & { headCommit?: (projectID: string, userID: string) => Promise<string> };
-export type RetainedMessagesReader = (
-  conversationID: string,
-  contextID?: string,
-) => Promise<{ messages: unknown[]; messagesAvailable: boolean } | undefined>;
 export type ProjectTurnRequest =
   | Omit<Extract<AgentTurnCommand, { kind: "project-message" }>, "conversationId">
   | Omit<Extract<AgentTurnCommand, { kind: "project-answer" }>, "conversationId">;
@@ -345,7 +341,7 @@ async function admitProjectTurnInTransaction(
     request.createdBy,
     request.space,
   );
-  const current = await lockConversation(tx, root.id, request.contextId);
+  const current = await lockConversation(tx, root.id);
   if (!current) throw new CommandError("conflict", "This conversation is read-only.");
   if (current.mode === "build")
     throw new CommandError("conflict", "Build messages belong to the Change Agent");

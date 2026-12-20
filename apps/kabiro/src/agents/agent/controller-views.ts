@@ -1,16 +1,7 @@
 import { and, desc, eq, sql as expression, gt, inArray, isNotNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import {
-  agentTurn,
-  change as changeTable,
-  conversationContext,
-  runtimeAttempt,
-  ticketConversation,
-} from "#db/schema";
+import { agentTurn, change as changeTable, runtimeAttempt } from "#db/schema";
 import type { RuntimeHub } from "../../coding/runtime/api";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { CommandError } from "../../shared/command-error";
-import { asRecord } from "../models/inference-contracts";
 import type { AgentTodoItem } from "./contracts";
 import {
   type AgentActivity,
@@ -19,7 +10,6 @@ import {
   type Database,
   readAgentRow,
 } from "./controller-types";
-import { createCodingContexts } from "./conversation-contexts";
 import {
   extractOpenCodeTodos,
   navigationMessages,
@@ -27,11 +17,7 @@ import {
   readOpenCodePageMessages,
 } from "./message-projection";
 import { createAttemptOpenCodeClient, readOpenCodeWorkspace } from "./opencode-adapter";
-import {
-  listOpenCodeSessionMessages,
-  parseRetainedMessages,
-  readTurnPromptInputs,
-} from "./session-archive";
+import { listOpenCodeSessionMessages } from "./session-archive";
 import { readTurnObservation } from "./turn-observation";
 
 const NO_SESSION_STATE: Record<string, "stopped" | "failed"> = {
@@ -116,52 +102,6 @@ export function createAgentViews(deps: {
           .limit(1)
       )[0] ?? null
     );
-  }
-
-  async function retainedMessages(conversationID: string, contextID?: string) {
-    const [match] = await database.db
-      .select({
-        id: conversationContext.id,
-        changeId: conversationContext.changeId,
-        original: conversationContext.original,
-        nativeSessionId: conversationContext.nativeSessionId,
-        transcript: conversationContext.transcript,
-      })
-      .from(conversationContext)
-      .where(
-        and(
-          eq(conversationContext.conversationId, conversationID),
-          eq(conversationContext.kind, "coding"),
-          contextID === undefined
-            ? eq(conversationContext.original, true)
-            : eq(conversationContext.id, contextID),
-        ),
-      )
-      .limit(1);
-    if (!match?.changeId) return;
-    const saved = asRecord(match.transcript);
-    if (saved) {
-      const messages = parseRetainedMessages(saved);
-      if (messages.length > 0 || saved["messagesAvailable"] === true)
-        return { messages, messagesAvailable: true };
-    }
-    if (!match.nativeSessionId) return;
-    const attempt = await resolveWorkspaceAttempt(match.changeId);
-    if (!attempt || !hub.connected(attempt.id)) return;
-    try {
-      const promptInputs = await readTurnPromptInputs(database, {
-        changeID: match.changeId,
-        contextID: match.original ? null : match.id,
-      });
-      const { messages } = await listOpenCodeSessionMessages(
-        createAttemptOpenCodeClient(hub, attempt.id),
-        match.nativeSessionId,
-        promptInputs,
-      );
-      return { messages, messagesAvailable: true };
-    } catch {
-      return;
-    }
   }
 
   async function loadLiveSessionMessages(
@@ -277,21 +217,7 @@ export function createAgentViews(deps: {
         at: expression<number>`EXTRACT(EPOCH FROM ${agentTurn.createdAt})::float8 * 1000`,
       })
       .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.changeId, changeID),
-          isNotNull(agentTurn.codingPromptId),
-          expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM (${database.db
-            .select({
-              contextID: expression<
-                string | null
-              >`${ticketConversation.activeCodingContextId}::text`,
-            })
-            .from(ticketConversation)
-            .innerJoin(changeTable, eq(changeTable.ticketId, ticketConversation.ticketId))
-            .where(eq(changeTable.id, changeID))})`,
-        ),
-      )
+      .where(and(eq(agentTurn.changeId, changeID), isNotNull(agentTurn.codingPromptId)))
       .orderBy(desc(agentTurn.codingIntentCreatedAt), desc(agentTurn.id))
       .limit(100);
 
@@ -493,29 +419,6 @@ export function createAgentViews(deps: {
   }
 
   return {
-    retainedMessages,
     get,
-    async newConversation(
-      changeID: string,
-      userID: string,
-      commandID: string,
-      expectedContextID: string | null,
-    ) {
-      await database.db.transaction(async (tx) => {
-        const [ch] = await tx
-          .select({ projectID: changeTable.projectId })
-          .from(changeTable)
-          .where(eq(changeTable.id, changeID));
-        if (!ch) throw new CommandError("not-found", "Change not found");
-        await projectDevelopmentAuthorityIn(tx, userID, ch.projectID);
-      });
-      const snapshot = await get(changeID, undefined, true, true);
-      return createCodingContexts(database)(changeID, userID, commandID, expectedContextID, {
-        messages: snapshot.messages,
-        admittedMessages: snapshot.admittedMessages ?? [],
-        messagesAvailable: snapshot.messagesAvailable,
-        turn: snapshot.turn ?? null,
-      });
-    },
   };
 }

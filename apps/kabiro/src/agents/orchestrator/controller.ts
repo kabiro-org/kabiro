@@ -24,13 +24,7 @@ import { CommandError } from "../../shared/command-error";
 import { createAgentTurnStore, readTurnObservation } from "../agent/api";
 import {
   type ConversationRow,
-  contextCommandIn,
-  contextsIn,
-  contextTranscriptIn,
-  ensureConversationIn,
   findConversation,
-  insertContextIn,
-  lockConversation,
   readConversation,
   readConversationEntries,
 } from "../conversations/api";
@@ -51,7 +45,6 @@ import {
   type ProjectKnowledgeTools,
   type ProjectResponseObserver,
   type ProjectTurnRequest,
-  type RetainedMessagesReader,
   type WorkerCoordinator,
 } from "./turn-admission";
 import { executeProjectTurn } from "./turn-execution";
@@ -112,7 +105,7 @@ export function createProjectAgentController(
   database: ProjectAgentDatabase,
   knowledge?: ProjectKnowledgeTools,
   mcp?: ReturnType<typeof createMCPConnections>,
-  retainedMessages?: RetainedMessagesReader,
+  _unusedRetainedMessages?: unknown,
   deps?: {
     modelSettings?: ReturnType<typeof createModelSettingsController>;
     modelConnections?: ReturnType<typeof createModelConnections>;
@@ -199,36 +192,15 @@ export function createProjectAgentController(
   ): Promise<ConversationView | null> {
     if (!current) return null;
     const developer = await canDevelopIn(database.db, userID, current.projectId);
-    const isActiveCoding =
-      current.mode === "build" &&
-      (current.contextId ?? null) === (current.activeCodingContextId ?? null);
-    const readArchive = async () => {
-      if (!developer || current.mode !== "build" || isActiveCoding) return null;
-      const archive = await contextTranscriptIn(database.db, current.id, current.contextId);
-      if (!archive) return null;
-      if (archive.transcript["messagesAvailable"] === true || !retainedMessages)
-        return archive.transcript;
-      const observed = await retainedMessages(current.id, current.contextId);
-      return observed ? { ...archive.transcript, ...observed } : archive.transcript;
-    };
-    const [history, turn, contexts, codingHistory] = await Promise.all([
-      readConversationEntries(database, current.id, current.contextId, { stripContext: true }),
-      readTurnObservation(database, {
-        conversationID: current.id,
-        ...(current.contextId ? { contextID: current.contextId } : {}),
-      }),
-      contextsIn(database.db, current.id),
-      readArchive(),
+    const [history, turn] = await Promise.all([
+      readConversationEntries(database, current.id, undefined, { stripContext: true }),
+      readTurnObservation(database, { conversationID: current.id }),
     ]);
     return {
       ...current,
       version: Number(current.version),
       ticketId: current.ticketId ?? undefined,
-      contextId: current.contextId ?? null,
-      activeCodingContextId: current.activeCodingContextId ?? null,
-      contexts,
-      codingHistory: codingHistory as ConversationView["codingHistory"],
-      isActiveCoding,
+      contextId: null,
       entries: filterVisibleEntries(history, developer).map((entry) => ({
         ...entry,
         ordinal: Number(entry.ordinal),
@@ -268,18 +240,8 @@ export function createProjectAgentController(
     observer?.admitted(turn.id);
     await respond(turn, observer);
     if (!turn.command.conversationId) throw new Error("Project conversation required");
-    return view(
-      await readConversation(database, turn.command.conversationId, turn.command.contextId),
-      userID,
-    );
+    return view(await readConversation(database, turn.command.conversationId), userID);
   }
-
-  const resolveContextID = async (rootID: string, contextID: string | undefined) =>
-    contextID === "original"
-      ? undefined
-      : (contextID ??
-        (await readConversation(database, rootID))?.activeCodingContextId ??
-        undefined);
 
   async function resolveConversationTurn(input: ProjectTurnScopeInput) {
     await projectAuthorityIn(database.db, input.userId, input.projectId);
@@ -291,17 +253,15 @@ export function createProjectAgentController(
       input.space,
     );
     if (!root) throw new CommandError("not-found", "Conversation not found");
-    const resolvedContextID = await resolveContextID(root.id, input.contextId);
     const record = await turns.get(input.turnId);
     if (
       !record ||
       record.authority.mode === "build" ||
       record.command.projectId !== input.projectId ||
-      record.command.conversationId !== root.id ||
-      (record.command.contextId ?? undefined) !== resolvedContextID
+      record.command.conversationId !== root.id
     )
       throw new CommandError("not-found", "Conversation turn not found");
-    return { root, resolvedContextID, record };
+    return { root, resolvedContextID: undefined, record };
   }
 
   async function resolveProjectHeadCommit(projectID: string, userID: string): Promise<string> {
@@ -417,47 +377,13 @@ export function createProjectAgentController(
       projectID: string,
       ticketID: string | undefined,
       userID: string,
-      contextID?: string,
+      _contextID?: string,
       space?: NonTicketConversationSpace,
     ) {
       await projectAuthorityIn(database.db, userID, projectID);
       const root = await findConversation(database, projectID, ticketID, userID, space);
       if (!root) return null;
-      return view(
-        await readConversation(database, root.id, await resolveContextID(root.id, contextID)),
-        userID,
-      );
-    },
-    async newConversation(
-      projectID: string,
-      ticketID: string | undefined,
-      userID: string,
-      commandID: string,
-      space?: NonTicketConversationSpace,
-    ) {
-      const id = await database.db.transaction(async (tx) => {
-        const root = await ensureConversationIn(tx, projectID, ticketID, userID, space);
-        await lockConversation(tx, root.id);
-        const previous = await contextCommandIn(tx, {
-          conversationID: root.id,
-          commandID,
-          createdBy: userID,
-          kind: "research",
-        });
-        if (previous) return previous;
-        const contextID = crypto.randomUUID();
-        await insertContextIn(tx, {
-          id: contextID,
-          conversationID: root.id,
-          commandID,
-          kind: "research",
-          title: "New conversation",
-          createdBy: userID,
-          mode: "plan",
-        });
-        return contextID;
-      });
-      return this.get(projectID, ticketID, userID, id, space);
+      return view(await readConversation(database, root.id), userID);
     },
     async message(input: ProjectMessageInput) {
       const sourceCommit = await resolveMessageSourceCommit(input);
@@ -497,7 +423,7 @@ export function createProjectAgentController(
         input.userId,
       ),
     async observe(input: ProjectObserveInput) {
-      const { root, resolvedContextID } = await resolveConversationTurn(input);
+      const { root } = await resolveConversationTurn(input);
       const active = activeTurns.get(input.turnId);
       if (active) {
         await projectAuthorityIn(database.db, input.userId, input.projectId);
@@ -515,10 +441,10 @@ export function createProjectAgentController(
         }
         if (input.signal.aborted) return null;
       }
-      return view(await readConversation(database, root.id, resolvedContextID), input.userId);
+      return view(await readConversation(database, root.id), input.userId);
     },
     async stop(input: ProjectTurnScopeInput) {
-      const { root, resolvedContextID, record } = await resolveConversationTurn(input);
+      const { root, record } = await resolveConversationTurn(input);
       if (record.command.ticketId === null && record.command.createdBy !== input.userId)
         throw new CommandError("forbidden", "You can only stop your own Project chat turn.");
       const active = activeTurns.get(input.turnId);
@@ -530,7 +456,7 @@ export function createProjectAgentController(
         if (dispatched)
           await turns.settle(dispatched.id, "stopped", "Stopped by user. Your input is saved.");
       }
-      return view(await readConversation(database, root.id, resolvedContextID), input.userId);
+      return view(await readConversation(database, root.id), input.userId);
     },
   };
 }

@@ -184,7 +184,6 @@ test.each([true, false])(
         },
         start: unused,
         stop: unused,
-        newConversation: unused,
         prompt: unused,
         subscribeActivity(_id, wake) {
           notify = wake;

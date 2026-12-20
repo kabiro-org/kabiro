@@ -439,8 +439,6 @@ export function createAgentController(
       await stop.confirm(changeID).catch(() => {});
       return views.get(changeID);
     },
-    retainedMessages: views.retainedMessages,
-    newConversation: views.newConversation,
     get: views.get,
   };
 }

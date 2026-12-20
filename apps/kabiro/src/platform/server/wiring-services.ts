@@ -166,7 +166,7 @@ export async function wireProductAndServices({
     database,
     knowledgeController,
     mcpConnections,
-    (cid, ctx) => agentController.retainedMessages(cid, ctx),
+    undefined,
     {
       ...modelOpts,
       forge: forgeClient,

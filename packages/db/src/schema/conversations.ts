@@ -2,10 +2,8 @@ import type { JsonObject } from "#domain/schema-primitives";
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   foreignKey,
   index,
-  integer,
   jsonb,
   type PgTableExtraConfigValue,
   text,
@@ -44,7 +42,7 @@ export const ticketConversation = kabiroSchema.table(
       .references(() => authUser.id),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-    activeCodingContextId: uuid("active_coding_context_id"),
+    codingTranscript: jsonb("coding_transcript").$type<Record<string, unknown> | null>(),
   },
   (t): PgTableExtraConfigValue[] => [
     index("ticket_conversation_project_ticket_idx")
@@ -56,35 +54,6 @@ export const ticketConversation = kabiroSchema.table(
     uniqueIndex("ticket_conversation_ticket_uidx")
       .on(t.ticketId)
       .where(sql`${t.ticketId} IS NOT NULL`),
-  ],
-);
-
-export const conversationContext = kabiroSchema.table(
-  "conversation_context",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    conversationId: uuid("conversation_id")
-      .notNull()
-      .references(() => ticketConversation.id, { onDelete: "cascade" }),
-    commandId: uuid("command_id").notNull(),
-    kind: text("kind").$type<"research" | "coding">().notNull(),
-    mode: text("mode").$type<ConversationMode>().notNull(),
-    ordinal: integer("ordinal").notNull(),
-    title: text("title").notNull(),
-    createdBy: uuid("created_by")
-      .notNull()
-      .references(() => authUser.id),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    changeId: uuid("change_id"),
-    nativeSessionId: text("native_session_id"),
-    previousContextId: uuid("previous_context_id"),
-    original: boolean("original").default(false).notNull(),
-    archivedSession: jsonb("archived_session"),
-    transcript: jsonb("transcript").$type<Record<string, unknown> | null>(),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    unique("conversation_context_command_id_key").on(t.commandId),
-    unique("conversation_context_conv_ordinal_key").on(t.conversationId, t.ordinal),
   ],
 );
 

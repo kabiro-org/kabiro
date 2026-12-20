@@ -1,15 +1,12 @@
 import { expect, test } from "bun:test";
-import { sql as expression } from "drizzle-orm";
-import { createCodingContexts } from "../../apps/kabiro/src/agents/agent/conversation-contexts";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
-import { ensureConversationIn } from "../../apps/kabiro/src/agents/conversations/store";
 import { fixture } from "../fixtures/change-agent-turns";
 import { sha, uid, withOwnedResource } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
 
 test(
-  "offline transcript projection never blocks settlement, retains assistant/tool history, and isolates archived contexts",
+  "offline transcript projection never blocks settlement and retains assistant/tool history",
   () =>
     withOwnedResource(fixture, async (owned) => {
       const sql = owned.database.client;
@@ -81,7 +78,7 @@ test(
         )[0]?.sha,
       ).toBe(sha("d"));
 
-      await sql`UPDATE kabiro.conversation_context SET transcript=NULL WHERE change_id=${owned.changeID}`;
+      await sql`UPDATE kabiro.ticket_conversation SET coding_transcript=NULL WHERE ticket_id=${owned.ticketID}`;
       const ref = {
         changeID: owned.changeID,
         turnID: firstID,
@@ -116,42 +113,6 @@ test(
         { sessionID: "different-session" },
       ])
         expect(await archives.retainedMessages({ ...ref, ...mismatch })).toBeUndefined();
-
-      const conversationID = await owned.database.db.transaction(async (tx) => {
-        const conv = await ensureConversationIn(tx, owned.projectID, owned.ticketID, owned.userID);
-        await tx.execute(
-          expression`UPDATE kabiro.ticket_conversation SET mode='build' WHERE id=${conv.id}`,
-        );
-        await tx.execute(
-          expression`UPDATE kabiro.change SET session_runtime_attempt_id=${owned.attemptID},opencode_session_id=${owned.sessionID},session_state='committed',session_updated_at=now(),session_active_turn_id=${firstID} WHERE id=${owned.changeID}`,
-        );
-        return conv.id;
-      });
-      const next = await createCodingContexts(owned.database)(
-        owned.changeID,
-        owned.userID,
-        uid(),
-        null,
-        {
-          turn: { id: firstID },
-          messages: [],
-          messagesAvailable: false,
-        },
-      );
-      const [ctx] = await sql<
-        { id: string }[]
-      >`SELECT id FROM kabiro.conversation_context WHERE conversation_id=${conversationID} AND original`;
-      if (!ctx) throw new Error("Archived context missing");
-      expect(await archives.retainedMessages(ctx.id)).toMatchObject({
-        messagesAvailable: true,
-        messages: expectedMessages,
-      });
-      expect([
-        await archives.retainedMessages(next),
-        await archives.retainedMessages(ref),
-        await archives.retainedMessages(uid()),
-        listCalls,
-      ]).toEqual([undefined, undefined, undefined, 1]);
     }),
   60_000,
 );

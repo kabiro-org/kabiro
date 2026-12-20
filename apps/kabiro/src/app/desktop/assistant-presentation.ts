@@ -55,8 +55,6 @@ export function createAssistantPresentation(dependencies: {
   const conversationMode = (): ConversationMode => {
     if (!assistantTicketID()) return "plan";
     const conv = conversation();
-    if (conv?.contexts.find((c) => c.id === conv.contextId)?.kind === "research")
-      return conv.mode ?? "plan";
     return conv?.mode === "build"
       ? "build"
       : assistantContext({ ticketChangeId: threadChange()?.id });
@@ -84,8 +82,7 @@ export function createAssistantPresentation(dependencies: {
   const currentInterviewQuestion = createMemo(() =>
     unansweredClarification(conversation()?.entries ?? []),
   );
-  const historicalCoding = () =>
-    conversation()?.mode === "build" && !conversation()?.isActiveCoding;
+  const historicalCoding = () => false;
   const agentCanRun = () => {
     const change = threadChange();
     if (!change || (detail()?.ticket.id === assistantTicketID() && detail()?.ticket.trashedAt))
@@ -108,18 +105,8 @@ export function createAssistantPresentation(dependencies: {
     latestRevision,
     conversationMode,
     historicalCoding,
-    canPromptBuild: () => {
-      const cur = conversation();
-      const separate =
-        cur?.contexts.some((c) => c.id === cur.contextId && c.kind === "coding" && !c.original) ??
-        false;
-      return (
-        conversationMode() === "build" &&
-        agentCanRun() &&
-        !historicalCoding() &&
-        (separate || !buildAgentNeedsStart(agentState.agent()))
-      );
-    },
+    canPromptBuild: () =>
+      conversationMode() === "build" && agentCanRun() && !buildAgentNeedsStart(agentState.agent()),
     pendingInterview: () =>
       store.pendingInterviewAnswer?.key !== assistantKey() &&
       conversationMode() === "plan" &&
@@ -166,12 +153,7 @@ export function createAssistantPresentation(dependencies: {
         conversationTimeline(
           conversation()?.entries ?? [],
           assistantTicketID() && threadChange() && conversationMode() === "build"
-            ? historicalCoding()
-              ? [
-                  ...(conversation()?.codingHistory?.messages ?? []),
-                  ...(conversation()?.codingHistory?.admittedMessages ?? []),
-                ]
-              : [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
+            ? [...agentState.agent().messages, ...(agentState.agent().admittedMessages ?? [])]
             : [],
         ),
       ),

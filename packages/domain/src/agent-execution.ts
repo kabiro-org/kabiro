@@ -345,8 +345,3 @@ export type AgentTurnRecord = {
   state: AgentTurnState;
   outcomeSummary: string | null;
 };
-
-export const newCodingConversationInput = z.strictObject({
-  commandId: z.uuid(),
-  contextId: z.uuid().nullable(),
-});

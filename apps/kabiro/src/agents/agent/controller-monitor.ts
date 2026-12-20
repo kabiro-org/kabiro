@@ -157,15 +157,12 @@ export function createAgentMonitor(deps: AgentMonitorDeps): {
     activity.notifyActivity(changeID);
     if (session.sessionID && session.runtimeAttemptID)
       activity.run(
-        archives.snapshotTurn(
-          {
-            changeID,
-            turnID,
-            runtimeAttemptID: session.runtimeAttemptID,
-            sessionID: session.sessionID,
-          },
-          reviewTurn?.command.contextId ?? null,
-        ),
+        archives.snapshotTurn({
+          changeID,
+          turnID,
+          runtimeAttemptID: session.runtimeAttemptID,
+          sessionID: session.sessionID,
+        }),
       );
     if (!reviewAuthority) await candidates.commitTurn(turnID);
   }

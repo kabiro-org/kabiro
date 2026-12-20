@@ -108,7 +108,6 @@ export function createReviewAdmission(
               techDesignMeta: techDesign.meta,
               conversationID: ticketConversation.id,
               conversationVersion: ticketConversation.version,
-              contextID: ticketConversation.activeCodingContextId,
               baseSHA: candidateReview.baseSha,
               commitSHA: candidateReview.commitSha,
               verificationID: candidateReview.verificationId,
@@ -219,7 +218,6 @@ export function createReviewAdmission(
               projectId: row.projectID,
               conversationId: row.conversationID,
               createdBy: userID,
-              ...(row.contextID ? { contextId: row.contextID } : {}),
             },
             authority: {
               ...authority,

@@ -1,10 +1,6 @@
 import type { z } from "zod";
 import type { createDatabase } from "#db/client";
-import type {
-  changeAgentPromptInput,
-  changeAgentStartInput,
-  newCodingConversationInput,
-} from "#domain/agent-execution";
+import type { changeAgentPromptInput, changeAgentStartInput } from "#domain/agent-execution";
 import { requireChangeAccessIn } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import { waitAbortable } from "../../shared/event-stream";
@@ -145,7 +141,7 @@ export function createAgentService({
   database: ReturnType<typeof createDatabase>;
   controller: Pick<
     ReturnType<typeof createAgentController>,
-    "get" | "start" | "stop" | "newConversation" | "prompt" | "subscribeActivity"
+    "get" | "start" | "stop" | "prompt" | "subscribeActivity"
   >;
 }) {
   const project = (value: Awaited<ReturnType<typeof controller.get>>, developer: boolean) =>
@@ -192,21 +188,6 @@ export function createAgentService({
       ),
     stop: (userID: string, changeID: string) =>
       runProjected(userID, changeID, false, () => controller.stop(changeID)),
-    async newConversation(
-      userID: string,
-      changeID: string,
-      input: z.output<typeof newCodingConversationInput>,
-    ) {
-      await requireChangeAccessIn(database.db, userID, changeID);
-      return {
-        contextId: await controller.newConversation(
-          changeID,
-          userID,
-          input.commandId,
-          input.contextId,
-        ),
-      };
-    },
     prompt: (userID: string, changeID: string, input: z.output<typeof changeAgentPromptInput>) =>
       runProjected(userID, changeID, true, () =>
         controller.prompt(changeID, input.text, userID, input.commandId, false, input.contextId),

@@ -76,20 +76,9 @@ export const agentTurn = kabiroSchema.table(
     index("agent_turn_coding_intent_idx")
       .on(t.changeId, t.codingIntentCreatedAt, t.id)
       .where(sql`${t.codingIntentCreatedAt} IS NOT NULL`),
-    index("agent_turn_review_batch_idx")
-      .on(t.changeId, t.createdAt, t.id)
-      .where(sql`${t.reviewFeedbackBatch} IS NOT NULL`),
     uniqueIndex("agent_turn_active_boundary_uidx")
-      .on(
-        t.projectId,
-        sql`(CASE WHEN ${t.changeId} IS NULL AND (${t.input} ->> 'contextId'::text) IS NOT NULL THEN 'context:'::text || (${t.input} ->> 'contextId'::text) ELSE COALESCE(${t.ticketId}::text, 'draft:'::text || ${t.createdBy}::text) END)`,
-      )
+      .on(t.projectId, sql`COALESCE(${t.ticketId}::text, 'draft:'::text || ${t.createdBy}::text)`)
       .where(sql`${t.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text])`),
-    uniqueIndex("agent_turn_unresolved_change_boundary_uidx")
-      .on(t.projectId, t.ticketId)
-      .where(
-        sql`${t.changeId} IS NOT NULL AND ${t.state} = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text])`,
-      ),
     foreignKey({
       columns: [t.changeId],
       foreignColumns: [change.id],

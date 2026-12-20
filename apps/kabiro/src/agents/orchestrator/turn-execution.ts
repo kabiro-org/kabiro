@@ -319,7 +319,7 @@ async function tryAdvanceInterviewRound(
     "completed",
     "Answer saved. Next question ready.",
     async (tx) => {
-      const current = await lockConversation(tx, conversationID, command.contextId);
+      const current = await lockConversation(tx, conversationID);
       if (!current || current.version !== owner.authority.conversationVersion)
         throw new CommandError("conflict", "Interview changed");
       const carry = Object.fromEntries(

@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, libraryItem, modelConnection, ticketConversation } from "#db/schema";
+import { agentTurn, libraryItem, modelConnection } from "#db/schema";
 import type { AgentTurnAuthority } from "#domain/agent-execution";
 import type { TurnObservation } from "#domain/conversation";
 
@@ -9,26 +9,13 @@ export async function readTurnObservation(
   target: { changeID: string; turnID?: string } | { conversationID: string; contextID?: string },
 ) {
   const db = database.db;
-  const contextID = sql<string | null>`${agentTurn.input}->>'contextId'`;
   const scope =
     "changeID" in target
       ? and(
           eq(agentTurn.changeId, target.changeID),
-          target.turnID != null
-            ? eq(agentTurn.id, target.turnID)
-            : sql`${contextID} IS NOT DISTINCT FROM (${db
-                .select({
-                  id: sql<string | null>`${ticketConversation.activeCodingContextId}::text`,
-                })
-                .from(ticketConversation)
-                .innerJoin(change, eq(change.ticketId, ticketConversation.ticketId))
-                .where(eq(change.id, target.changeID))})`,
+          target.turnID != null ? eq(agentTurn.id, target.turnID) : undefined,
         )
-      : and(
-          eq(agentTurn.conversationId, target.conversationID),
-          sql`${contextID} IS NOT DISTINCT FROM ${target.contextID ?? null}`,
-          isNull(agentTurn.changeId),
-        );
+      : and(eq(agentTurn.conversationId, target.conversationID), isNull(agentTurn.changeId));
   const [row] = await db
     .select({
       id: agentTurn.id,

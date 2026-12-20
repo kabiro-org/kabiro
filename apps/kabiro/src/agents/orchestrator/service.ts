@@ -4,7 +4,6 @@ import type {
   confirmEpicProposalInput,
   conversationMessageInput,
   interviewAnswerCommandInput,
-  newConversationInput,
 } from "#domain/conversation";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -21,7 +20,7 @@ export function createConversationService(options: {
   requireProject?: (userId: string, projectId: string) => Promise<unknown>;
   controller: Pick<
     ReturnType<typeof createProjectAgentController>,
-    "get" | "newConversation" | "message" | "observe" | "stop" | "answer" | "confirmEpic"
+    "get" | "message" | "observe" | "stop" | "answer" | "confirmEpic"
   >;
 }) {
   const { database, controller } = options;
@@ -48,20 +47,6 @@ export function createConversationService(options: {
   return {
     get: (userId: string, projectId: string, input: z.output<typeof conversationReadInput>) =>
       controller.get(projectId, input.ticketId, userId, input.contextId, input.space),
-    newConversation: async (
-      userId: string,
-      projectId: string,
-      input: z.output<typeof newConversationInput>,
-    ) =>
-      required(
-        await controller.newConversation(
-          projectId,
-          input.ticketId,
-          userId,
-          input.commandId,
-          input.space,
-        ),
-      ),
     message: (
       userId: string,
       projectId: string,

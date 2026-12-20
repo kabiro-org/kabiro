@@ -215,25 +215,6 @@ CREATE TABLE "kabiro"."change" (
 	CONSTRAINT "change_branch_name_check" CHECK ("branch_name" ~ '^kabiro/change-[0-9a-f]{12}$'::text)
 );
 
-CREATE TABLE "kabiro"."conversation_context" (
-	"id" uuid PRIMARY KEY,
-	"conversation_id" uuid NOT NULL,
-	"command_id" uuid NOT NULL CONSTRAINT "conversation_context_command_id_key" UNIQUE,
-	"kind" text NOT NULL,
-	"mode" text NOT NULL,
-	"ordinal" integer NOT NULL,
-	"title" text NOT NULL,
-	"created_by" uuid NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"change_id" uuid,
-	"native_session_id" text,
-	"previous_context_id" uuid,
-	"original" boolean DEFAULT false NOT NULL,
-	"archived_session" jsonb,
-	"transcript" jsonb,
-	CONSTRAINT "conversation_context_conv_ordinal_key" UNIQUE("conversation_id","ordinal")
-);
-
 CREATE TABLE "kabiro"."conversation_entry" (
 	"id" uuid PRIMARY KEY,
 	"conversation_id" uuid NOT NULL,
@@ -635,7 +616,7 @@ CREATE TABLE "kabiro"."ticket_conversation" (
 	"created_by" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"active_coding_context_id" uuid
+	"coding_transcript" jsonb
 );
 
 CREATE TABLE "kabiro"."ticket_dependency" (
@@ -741,9 +722,7 @@ CREATE INDEX "agent_turn_project_state_idx" ON "kabiro"."agent_turn" ("project_i
 CREATE INDEX "agent_turn_project_created_by_idx" ON "kabiro"."agent_turn" ("project_id","created_by");
 CREATE INDEX "agent_turn_coding_runtime_attempt_idx" ON "kabiro"."agent_turn" ("coding_runtime_attempt_id") WHERE "coding_runtime_attempt_id" IS NOT NULL;
 CREATE INDEX "agent_turn_coding_intent_idx" ON "kabiro"."agent_turn" ("change_id","coding_intent_created_at","id") WHERE "coding_intent_created_at" IS NOT NULL;
-CREATE INDEX "agent_turn_review_batch_idx" ON "kabiro"."agent_turn" ("change_id","created_at","id") WHERE "review_feedback_batch" IS NOT NULL;
-CREATE UNIQUE INDEX "agent_turn_active_boundary_uidx" ON "kabiro"."agent_turn" ("project_id",(CASE WHEN "change_id" IS NULL AND ("input" ->> 'contextId'::text) IS NOT NULL THEN 'context:'::text || ("input" ->> 'contextId'::text) ELSE COALESCE("ticket_id"::text, 'draft:'::text || "created_by"::text) END)) WHERE "state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]);
-CREATE UNIQUE INDEX "agent_turn_unresolved_change_boundary_uidx" ON "kabiro"."agent_turn" ("project_id","ticket_id") WHERE "change_id" IS NOT NULL AND "state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]);
+CREATE UNIQUE INDEX "agent_turn_active_boundary_uidx" ON "kabiro"."agent_turn" ("project_id",COALESCE("ticket_id"::text, 'draft:'::text || "created_by"::text)) WHERE "state" = ANY (ARRAY['pending'::text, 'dispatching'::text, 'running'::text]);
 CREATE INDEX "attachment_project_storage" ON "kabiro"."attachment" ("project_id","state");
 CREATE INDEX "attachment_sweep_idx" ON "kabiro"."attachment" ("created_at","id") WHERE "state" <> 'deleted'::text;
 CREATE INDEX "auth_account_user_idx" ON "auth"."account" ("user_id");
@@ -862,8 +841,6 @@ ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_created_by_user_id_fkey" FO
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id");
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_runtime_attempt_id_fkey" FOREIGN KEY ("session_runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id");
 ALTER TABLE "kabiro"."change" ADD CONSTRAINT "change_session_active_turn_id_fkey" FOREIGN KEY ("session_active_turn_id") REFERENCES "kabiro"."agent_turn"("id");
-ALTER TABLE "kabiro"."conversation_context" ADD CONSTRAINT "conversation_context_B1ovFRavZsK8_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."conversation_context" ADD CONSTRAINT "conversation_context_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_conversation_id_ticket_conversation_id_fkey" FOREIGN KEY ("conversation_id") REFERENCES "kabiro"."ticket_conversation"("id") ON DELETE CASCADE;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_dTH2aLSulPUR_fkey" FOREIGN KEY ("requirement_revision_id") REFERENCES "kabiro"."ticket_revision"("id") ON DELETE RESTRICT;
 ALTER TABLE "kabiro"."conversation_entry" ADD CONSTRAINT "conversation_entry_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");

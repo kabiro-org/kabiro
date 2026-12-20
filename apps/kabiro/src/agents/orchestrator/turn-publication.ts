@@ -101,7 +101,7 @@ export async function persistProjectOutput(
   const { command, authority } = turn;
   if (authority.mode === "build" || !command.conversationId)
     throw new Error("Project turn required");
-  const current = await lockConversation(db, command.conversationId, command.contextId);
+  const current = await lockConversation(db, command.conversationId);
   if (
     !current ||
     current.mode !== authority.mode ||

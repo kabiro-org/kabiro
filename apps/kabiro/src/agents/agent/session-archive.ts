@@ -1,7 +1,7 @@
 import { and, eq, isNotNull, sql } from "drizzle-orm";
-import type { createDatabase, DbExecutor } from "#db/client";
-import { agentTurn, change, conversationContext, ticketConversation } from "#db/schema";
-import { archiveContextIn, ensureConversationIn, insertContextIn } from "../conversations/api";
+import type { createDatabase } from "#db/client";
+import { agentTurn, change, ticketConversation } from "#db/schema";
+import { ensureConversationIn } from "../conversations/api";
 import { asRecord } from "../models/inference-contracts";
 import { agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
@@ -32,74 +32,9 @@ export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
   });
 }
 
-export async function upsertCodingContextArchiveIn(
-  tx: DbExecutor,
-  params: {
-    conversationID: string;
-    contextID: string | null;
-    changeID: string;
-    createdBy: string;
-    nativeSessionID: string | null;
-    session?: unknown;
-    transcript: Record<string, unknown>;
-    mergeExisting?: (existing: unknown) => Record<string, unknown>;
-  },
-) {
-  const [existing] = await tx
-    .select({ id: conversationContext.id, transcript: conversationContext.transcript })
-    .from(conversationContext)
-    .where(
-      and(
-        eq(conversationContext.conversationId, params.conversationID),
-        eq(conversationContext.kind, "coding"),
-        params.contextID
-          ? eq(conversationContext.id, params.contextID)
-          : eq(conversationContext.original, true),
-      ),
-    )
-    .limit(1);
-  const transcript = params.mergeExisting
-    ? params.mergeExisting(existing?.transcript)
-    : params.transcript;
-  if (existing) {
-    if (params.session !== undefined) {
-      await archiveContextIn(tx, params.conversationID, existing.id, {
-        session: params.session,
-        transcript,
-      });
-    } else {
-      await tx
-        .update(conversationContext)
-        .set({
-          transcript,
-          ...(params.nativeSessionID
-            ? {
-                nativeSessionId: sql`COALESCE(${conversationContext.nativeSessionId}, ${params.nativeSessionID}::text)`,
-              }
-            : {}),
-        })
-        .where(eq(conversationContext.id, existing.id));
-    }
-    return;
-  }
-  await insertContextIn(tx, {
-    id: crypto.randomUUID(),
-    conversationID: params.conversationID,
-    commandID: crypto.randomUUID(),
-    kind: "coding",
-    title: "Original Coding conversation",
-    createdBy: params.createdBy,
-    changeID: params.changeID,
-    nativeSessionID: params.nativeSessionID,
-    original: true,
-    archive: { session: params.session ?? null, transcript },
-    mode: "build",
-  });
-}
-
-export async function readTurnPromptInputs(
+async function readTurnPromptInputs(
   database: Database,
-  params: { changeID: string; contextID: string | null; sessionID?: string },
+  params: { changeID: string; sessionID?: string },
 ): Promise<Map<string, string | null>> {
   const rows = await database.db
     .select({
@@ -116,7 +51,6 @@ export async function readTurnPromptInputs(
         params.sessionID !== undefined
           ? eq(agentTurn.codingSessionId, params.sessionID)
           : undefined,
-        sql<boolean>`(${agentTurn.input}->>'contextId') IS NOT DISTINCT FROM ${params.contextID}::text`,
       ),
     );
   return new Map(rows.map((r) => [r.promptID, r.text]));
@@ -148,35 +82,11 @@ export async function listOpenCodeSessionMessages(
 
 export function createSessionArchives(database: Database, client: (attemptID: string) => Client) {
   return {
-    async retainedMessages(target: string | CurrentTranscript) {
-      if (typeof target === "string") {
-        const [ctx] = await database.db
-          .select({ transcript: conversationContext.transcript })
-          .from(conversationContext)
-          .where(and(eq(conversationContext.id, target), eq(conversationContext.kind, "coding")))
-          .limit(1);
-        const rec = asRecord(ctx?.transcript);
-        if (!rec) return undefined;
-        const messages = parseRetainedMessages(rec);
-        return messages.length > 0 || rec["messagesAvailable"] === true
-          ? { messages, messagesAvailable: true }
-          : undefined;
-      }
+    async retainedMessages(target: CurrentTranscript) {
       const [row] = await database.db
-        .select({ transcript: conversationContext.transcript })
+        .select({ transcript: ticketConversation.codingTranscript })
         .from(change)
         .innerJoin(ticketConversation, eq(ticketConversation.ticketId, change.ticketId))
-        .innerJoin(
-          conversationContext,
-          and(
-            eq(conversationContext.conversationId, ticketConversation.id),
-            eq(conversationContext.kind, "coding"),
-            sql<boolean>`CASE
-              WHEN ${ticketConversation.activeCodingContextId} IS NULL THEN ${conversationContext.original}
-              ELSE ${conversationContext.id} = ${ticketConversation.activeCodingContextId}
-            END`,
-          ),
-        )
         .where(
           and(
             eq(change.id, target.changeID),
@@ -198,12 +108,11 @@ export function createSessionArchives(database: Database, client: (attemptID: st
       return { messages: parseRetainedMessages(rec), messagesAvailable: true };
     },
 
-    async snapshotTurn(target: CurrentTranscript, contextID: string | null = null) {
+    async snapshotTurn(target: CurrentTranscript) {
       try {
         const inputs = await readTurnPromptInputs(database, {
           changeID: target.changeID,
           sessionID: target.sessionID,
-          contextID,
         });
         const { messages } = await listOpenCodeSessionMessages(
           client(target.runtimeAttemptID),
@@ -219,19 +128,6 @@ export function createSessionArchives(database: Database, client: (attemptID: st
           messagesAvailable: true,
         };
         await database.db.transaction(async (tx) => {
-          if (contextID) {
-            await tx
-              .update(conversationContext)
-              .set({ transcript })
-              .where(
-                and(
-                  eq(conversationContext.id, contextID),
-                  eq(conversationContext.changeId, target.changeID),
-                  eq(conversationContext.kind, "coding"),
-                ),
-              );
-            return;
-          }
           const [ch] = await tx
             .select({
               projectId: change.projectId,
@@ -248,14 +144,10 @@ export function createSessionArchives(database: Database, client: (attemptID: st
             ch.ticketId,
             ch.createdBy,
           );
-          await upsertCodingContextArchiveIn(tx, {
-            conversationID: conversation.id,
-            contextID: null,
-            changeID: target.changeID,
-            createdBy: ch.createdBy,
-            nativeSessionID: target.sessionID,
-            transcript,
-          });
+          await tx
+            .update(ticketConversation)
+            .set({ codingTranscript: transcript, updatedAt: sql<Date>`now()` })
+            .where(eq(ticketConversation.id, conversation.id));
         });
       } catch {
         // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.

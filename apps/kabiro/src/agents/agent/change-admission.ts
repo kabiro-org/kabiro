@@ -5,7 +5,6 @@ import { notifyChangeById } from "#db/invalidation";
 import {
   agentTurn,
   change,
-  conversationContext,
   knowledgePage,
   modelConnection as modelConnectionTable,
   runtimeAttempt,
@@ -333,60 +332,41 @@ export function createChangeAdmission(
   async function resolveCodingSessionIn(
     db: DbExecutor,
     changeID: string,
-    contextID: string | null,
     locked: { opencodeSessionId: string | null; sessionState: string | null },
   ) {
-    const [[codingContext], [implTurn]] = await Promise.all([
-      contextID
-        ? db
-            .select({ nativeSessionId: conversationContext.nativeSessionId })
-            .from(conversationContext)
-            .where(
-              and(
-                eq(conversationContext.id, contextID),
-                eq(conversationContext.changeId, changeID),
-              ),
-            )
-            .limit(1)
-        : Promise.resolve([]),
-      db
-        .select({
-          codingSessionId: agentTurn.codingSessionId,
-          confirmed: query<boolean>`EXISTS(
-            SELECT 1 FROM kabiro.agent_turn ct
-            WHERE ct.change_id = ${changeID}
-              AND ct.coding_session_id = ${agentTurn.codingSessionId}
-              AND ct.state IN ('dispatching', 'running', 'completed', 'stopped')
-          )`,
-        })
-        .from(agentTurn)
-        .where(
-          and(
-            eq(agentTurn.changeId, changeID),
-            isNotNull(agentTurn.codingSessionId),
-            query`(${agentTurn.authority}->'review') IS NULL`,
-            query`(${agentTurn.input}->>'contextId') IS NOT DISTINCT FROM ${contextID}::text`,
-          ),
-        )
-        .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-        .limit(1),
-    ]);
+    const [implTurn] = await db
+      .select({
+        codingSessionId: agentTurn.codingSessionId,
+        confirmed: query<boolean>`EXISTS(
+          SELECT 1 FROM kabiro.agent_turn ct
+          WHERE ct.change_id = ${changeID}
+            AND ct.coding_session_id = ${agentTurn.codingSessionId}
+            AND ct.state IN ('dispatching', 'running', 'completed', 'stopped')
+        )`,
+      })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.changeId, changeID),
+          isNotNull(agentTurn.codingSessionId),
+          query`(${agentTurn.authority}->'review') IS NULL`,
+        ),
+      )
+      .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
+      .limit(1);
     const fallbackSessionID =
       locked.opencodeSessionId && !locked.opencodeSessionId.startsWith("ses_kabiro_review_")
         ? locked.opencodeSessionId
         : null;
-    const candidateSessionID =
-      codingContext?.nativeSessionId ?? implTurn?.codingSessionId ?? fallbackSessionID;
+    const candidateSessionID = implTurn?.codingSessionId ?? fallbackSessionID;
     const nativeConfirmed = Boolean(
       candidateSessionID &&
         ((implTurn?.codingSessionId === candidateSessionID && implTurn.confirmed) ||
-          (!codingContext &&
-            locked.opencodeSessionId === candidateSessionID &&
-            locked.sessionState === "committed")),
+          (locked.opencodeSessionId === candidateSessionID && locked.sessionState === "committed")),
     );
     return {
       nativeConfirmed,
-      sessionID: codingContext?.nativeSessionId ?? (nativeConfirmed ? candidateSessionID : null),
+      sessionID: nativeConfirmed ? candidateSessionID : null,
     };
   }
 
@@ -394,7 +374,7 @@ export function createChangeAdmission(
     db: DbExecutor,
     changeID: string,
     userID: string,
-    input: ChangeAgentInput,
+    _input: ChangeAgentInput,
     locked: {
       projectID: string;
       ticketID: string;
@@ -433,29 +413,17 @@ export function createChangeAdmission(
         id: ticketConversation.id,
         mode: ticketConversation.mode,
         version: ticketConversation.version,
-        contextID: ticketConversation.activeCodingContextId,
       })
       .from(ticketConversation)
       .where(eq(ticketConversation.ticketId, locked.ticketID));
     if (conversation && conversation.mode !== "build")
       throw new CommandError("conflict", "Build mode is required");
-    const contextID = conversation?.contextID ?? null;
-    if ((input.contextId ?? null) !== contextID && input.kind !== "change-repair")
-      throw new CommandError(
-        "conflict",
-        "The active Coding conversation changed. Keep your draft and return to the active conversation.",
-      );
-    const { nativeConfirmed, sessionID } = await resolveCodingSessionIn(
-      db,
-      changeID,
-      contextID,
-      locked,
-    );
+    const { nativeConfirmed, sessionID } = await resolveCodingSessionIn(db, changeID, locked);
     return {
       latestReq,
       technicalDesign: formatTechnicalDesign(td),
       conversation,
-      contextID,
+      contextID: null,
       nativeConfirmed,
       sessionID,
     };
