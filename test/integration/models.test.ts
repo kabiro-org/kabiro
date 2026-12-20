@@ -272,30 +272,23 @@ test("scoped model commands enforce hierarchy, CAS, and idempotent Build admissi
           ).turn.id,
         ).toBe(turn1.turn.id);
 
-        const defaults = {
-          version: 0,
-          planningModelId: "system-model",
-          buildModelId: "system-model",
-          reasoning: { build: "high" as const },
-        };
         expect(
           (
             await fetch(
-              await kabiroFunctionRequest(proc.base, "saveModelSettings", defaults, {
+              await kabiroFunctionRequest(proc.base, "getModelSettings", undefined, {
                 ...adminHdrs,
                 origin: "https://other.invalid",
               }),
             )
           ).status,
         ).toBe(403);
-        expect((await callFn("saveModelSettings", defaults, adminHdrs)).ok).toBe(true);
         expect(
           (
             (await serverCall(
               callFn("getModelSettings", undefined, adminHdrs),
             )) as ModelSettingsView
           ).buildModelId,
-        ).toBe("system-model");
+        ).toBeTruthy();
 
         await database.client`DELETE FROM kabiro.project_membership WHERE project_id=${owned.projectID} AND user_id=${owned.userID}`;
         await expect(

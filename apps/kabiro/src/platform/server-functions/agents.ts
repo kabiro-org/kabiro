@@ -8,7 +8,6 @@ import {
 } from "#domain/conversation";
 import {
   modelConnectionWrite,
-  modelDefaultsInput,
   modelRoleConnectionInput,
   personalModelInput,
   projectModelInput,
@@ -97,10 +96,6 @@ export const getModelSettings = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(empty)
   .handler(run((kabiro, a) => kabiro.models.get(a)));
-export const saveModelSettings = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(v(modelDefaultsInput))
-  .handler(run((kabiro, a, d) => kabiro.models.set(a, d)));
 export const getProjectModels = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(id)

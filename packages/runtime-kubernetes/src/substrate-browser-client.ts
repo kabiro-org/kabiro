@@ -772,36 +772,18 @@ async function openNativeBrowserSocket(
       };
     },
     async downloadRecording(maxBytes: number, callSignal?: AbortSignal) {
-      if (closed || !confirmed)
-        throw new Error("Native Browser connection ended; do not replay unknown operations");
+      const { body } = await this.openRecordingStream(maxBytes, callSignal);
       const dlController = new AbortController();
-      const dlSignal = combineSignal(45_000, callSignal);
-      const forwardAbort = () => dlController.abort(dlSignal.reason);
-      dlSignal.addEventListener("abort", forwardAbort, { once: true });
-      try {
-        const response = await fetch(new URL("/recording", httpBaseURL), {
-          method: "GET",
-          headers: authHeaders,
-          tls,
-          signal: dlController.signal,
-        });
-        if (!response.ok || !response.body)
-          throw new Error("Native Browser recording download is unavailable");
-        const contentLength = Number(response.headers.get("content-length") ?? "0");
-        if (contentLength > maxBytes) throw new Error("Native Browser recording exceeds its bound");
-        const chunks: Uint8Array[] = [];
-        await readBoundedStream(
-          response.body,
-          dlController,
-          (v) => v.byteLength,
-          "Native Browser recording exceeds its bound",
-          (v) => chunks.push(v),
-          maxBytes,
-        );
-        return Buffer.concat(chunks);
-      } finally {
-        dlSignal.removeEventListener("abort", forwardAbort);
-      }
+      const chunks: Uint8Array[] = [];
+      await readBoundedStream(
+        body,
+        dlController,
+        (v) => v.byteLength,
+        "Native Browser recording exceeds its bound",
+        (v) => chunks.push(v),
+        maxBytes,
+      );
+      return Buffer.concat(chunks);
     },
     close: end,
   };

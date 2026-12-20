@@ -57,9 +57,7 @@ function diffProcessOutput(
   overflowed: ReadonlySet<string>,
 ): Pick<RuntimeProcessPatch, "output" | "outputAppend"> {
   const pending = overflowed.has(proc.name) ? undefined : appends.get(proc.name);
-  if (pending && trimProcessOutput(proc.name, `${prev.output}${pending}`) === proc.output) {
-    return { outputAppend: pending };
-  }
+  if (pending && proc.output.endsWith(pending)) return { outputAppend: pending };
   if (proc.output.startsWith(prev.output)) {
     return { outputAppend: proc.output.slice(prev.output.length) };
   }

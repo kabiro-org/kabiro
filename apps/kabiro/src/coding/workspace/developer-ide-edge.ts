@@ -10,6 +10,7 @@ import {
   type RuntimeIdentityPolicyReader,
   readGrantCookies,
 } from "../../platform/access/runtime";
+import { negotiateEncoding } from "../../platform/server/compression";
 import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
@@ -37,10 +38,6 @@ const sourceActionRoute =
 const editorApplicationFile =
   /^\/(?:[\w.-]+\/)*[\w.-]+\.(?:m?js|css|json|map|wasm|woff2?|ttf|eot|svg)$/;
 const HASHED_ASSET_RE = /-[A-Z0-9]{8}\.[a-z0-9]+$/i;
-const ENCODINGS = [
-  ["br", /\bbr\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?\b)/],
-  ["gzip", /\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?\b)/],
-] as const;
 
 export const IDE_ACCENT_PATTERN = /^#[0-9a-f]{3,8}$/i;
 export const IDE_SURFACE_PATTERN = /^\d{1,3}\s+\d{1,3}\s+\d{1,3}$/;
@@ -114,6 +111,18 @@ function resolveSafeEditorFile(rootDir: string, suffix: string): string | number
   return fullPath !== rootDir && !fullPath.startsWith(`${rootDir}${sep}`) ? 404 : fullPath;
 }
 
+function pickCompressedVariant(
+  fullPath: string,
+  acceptEncoding: string | null,
+): { encoding: "br" | "gzip" | "identity"; path: string } {
+  const preferred = negotiateEncoding(acceptEncoding, false);
+  if (preferred === "br" && existsSync(`${fullPath}.br`))
+    return { encoding: "br", path: `${fullPath}.br` };
+  if (preferred && existsSync(`${fullPath}.gz`))
+    return { encoding: "gzip", path: `${fullPath}.gz` };
+  return { encoding: "identity", path: fullPath };
+}
+
 function serveStaticEditorFile(
   rootDir: string,
   suffix: string,
@@ -132,13 +141,10 @@ function serveStaticEditorFile(
     return new Response(null, { status: 404 });
   }
   const isIndex = fullPath === resolve(rootDir, "index.html");
-  const ae = isIndex ? "" : (request.headers.get("accept-encoding") ?? "").toLowerCase();
-  const matched = ENCODINGS.find(
-    ([key, re]) => re.test(ae) && existsSync(`${fullPath}.${key === "br" ? "br" : "gz"}`),
-  );
-  const encoding = matched ? matched[0] : "identity";
-  const servedPath = matched ? `${fullPath}.${matched[0] === "br" ? "br" : "gz"}` : fullPath;
-  const servedInfo = matched ? statSync(servedPath) : info;
+  const { encoding, path: servedPath } = isIndex
+    ? { encoding: "identity" as const, path: fullPath }
+    : pickCompressedVariant(fullPath, request.headers.get("accept-encoding"));
+  const servedInfo = encoding !== "identity" ? statSync(servedPath) : info;
   const etag = `W/"${encoding}-${servedInfo.size.toString(16)}-${Math.trunc(servedInfo.mtimeMs).toString(16)}"`;
   const headers = new Headers({
     "content-type": isIndex
@@ -149,7 +155,9 @@ function serveStaticEditorFile(
     "cache-control":
       !isIndex && HASHED_ASSET_RE.test(fullPath)
         ? "private, max-age=31536000, immutable"
-        : "private, no-cache",
+        : !isIndex
+          ? "private, max-age=86400, stale-while-revalidate=604800"
+          : "private, no-cache",
   });
   if (encoding !== "identity") headers.set("content-encoding", encoding);
   if (!isIndex) {
