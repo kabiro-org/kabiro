@@ -245,10 +245,8 @@ export function createReviewMedia(
           UPDATE kabiro.review_media m SET state='unavailable', reason='Recording interrupted. Review results are separate.', deleted_at=clock_timestamp()
           WHERE m.kind='recording' AND m.state IN ('intended','recording')
             AND NOT EXISTS (
-              SELECT 1 FROM kabiro.browser_session s JOIN kabiro.agent_turn t ON t.id=s.turn_id
-              WHERE (m.runtime_attempt_id IS NULL OR s.runtime_attempt_id=m.runtime_attempt_id)
-                AND m.browser_session_id IS NOT NULL AND s.id=m.browser_session_id
-                AND s.state IN ('intended','active') AND t.state IN ('dispatching','running')
+              SELECT 1 FROM kabiro.agent_turn t
+              WHERE t.change_id=m.change_id AND t.state IN ('dispatching','running')
             )
           RETURNING m.change_id
         )

@@ -1,15 +1,8 @@
-import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { notifyChangeById, notifyRuntimeAttemptById } from "#db/invalidation";
-import {
-  agentTurn,
-  browserSession,
-  candidateReview,
-  change,
-  reviewMedia,
-  runtimeAttempt,
-} from "#db/schema";
+import { notifyChangeById } from "#db/invalidation";
+import { agentTurn, candidateReview, change, reviewMedia, runtimeAttempt } from "#db/schema";
 import {
   type BuildBrowserCall,
   type BuildBrowserResult,
@@ -56,7 +49,7 @@ type BrowserSession = {
   generation: number;
   agentSessionID: string;
   ownerID: string;
-  state: (typeof browserSession.$inferSelect)["state"];
+  state: "active" | "closed";
 };
 type BrowserAction = "browser-call" | "browser-recording-start" | "browser-recording-finish";
 type SessionRuntimeState = {
@@ -89,17 +82,8 @@ const CUE_LABEL_ROLES = new Set([
   "heading",
 ]);
 const SNAPSHOT_LINE = /^\s*-?\s*([A-Za-z]+)\s+"((?:[^"\\]|\\.)*)"[^\n]*\[ref=(@?e[0-9]{1,8})\]/;
-const browserSessionColumns = {
-  id: browserSession.id,
-  ordinal: browserSession.ordinal,
-  turnId: browserSession.turnId,
-  changeId: browserSession.changeId,
-  runtimeAttemptId: browserSession.runtimeAttemptId,
-  generation: browserSession.generation,
-  agentSessionId: browserSession.agentSessionId,
-  ownerId: browserSession.ownerId,
-  state: browserSession.state,
-} as const;
+const browserSessionIdForTurn = (turnID: string) =>
+  deterministicUuidV5(`kabiro-browser-v1:${turnID}`);
 const recordingManifestInput = z.object({
   bytes: z.number().int().positive().max(maximumRecordingBytes),
   durationMs: z.number().int().nonnegative(),
@@ -112,15 +96,6 @@ const workerResultInput = z.strictObject({
   recordingTimeMs: z.number().int().nonnegative().optional(),
   structuredContent: buildBrowserResultInput.shape.structuredContent,
 });
-const CLOSED_NEEDS_NATIVE_CLEANUP = and(
-  eq(browserSession.state, "closed"),
-  isNotNull(browserSession.actorName),
-  isNull(browserSession.cleanedAt),
-);
-const NEEDS_CLEANUP = or(
-  ne(browserSession.state, "closed"),
-  and(isNotNull(browserSession.actorName), isNull(browserSession.cleanedAt)),
-);
 
 const buildOperationPayload = (
   session: BrowserSession,
@@ -151,20 +126,6 @@ export function classifyBrowserFailure(cause: unknown): string | null {
   if (cause instanceof Error && cause.message.startsWith("Native Browser")) return cause.message;
   return null;
 }
-
-const toBrowserSession = (
-  r: Pick<typeof browserSession.$inferSelect, keyof typeof browserSessionColumns>,
-): BrowserSession => ({
-  id: r.id,
-  ordinal: r.ordinal,
-  turnID: r.turnId ?? "",
-  changeID: r.changeId ?? "",
-  attemptID: r.runtimeAttemptId,
-  generation: Number(r.generation),
-  agentSessionID: r.agentSessionId,
-  ownerID: r.ownerId,
-  state: r.state === "closed" ? "closed" : "active",
-});
 
 const round4 = (v: number) => Math.round(v * 10_000) / 10_000;
 const sanitizeCueLabel = (raw: string) =>
@@ -286,6 +247,9 @@ export function createBuildBrowserController(
 ) {
   const turns = createAgentTurnStore(database);
   const sessionStates = new Map<string, SessionRuntimeState>();
+  const sessions = new Map<string, BrowserSession>();
+  const pendingCleanup = new Map<string, BrowserSession>();
+  const closedSessionIDs = new Set<string>();
 
   async function interruptRecordings(
     target:
@@ -299,7 +263,7 @@ export function createBuildBrowserController(
         ? eq(reviewMedia.id, target.id)
         : target.kind === "session"
           ? eq(reviewMedia.browserSessionId, target.sessionID)
-          : query`${reviewMedia.browserSessionId} IN (SELECT id FROM kabiro.browser_session WHERE turn_id = ${target.turnID})`;
+          : eq(reviewMedia.browserSessionId, browserSessionIdForTurn(target.turnID));
     const interrupted = await database.db
       .update(reviewMedia)
       .set({ state: "unavailable", reason })
@@ -438,40 +402,33 @@ export function createBuildBrowserController(
 
   const cleanupWatch = createWorkWatch<string>((id) => void closeSession(id).catch(() => {}));
 
-  async function closeSession(id: string, cause?: unknown) {
+  async function closeSession(id: string) {
     sessionStates.delete(id);
-    const failure = classifyBrowserFailure(cause);
-    const summary =
-      (failure ? `Inspection ended: ${failure}` : null) ??
-      "Original native Browser Actor and template deletion confirmed";
-    const [row] = await database.db
-      .update(browserSession)
-      .set({
-        state: "closed",
-        outcomeSummary: query`COALESCE(${browserSession.outcomeSummary}, ${summary}::text)`,
-        updatedAt: query`clock_timestamp()`,
-      })
-      .where(and(eq(browserSession.id, id), NEEDS_CLEANUP))
-      .returning(browserSessionColumns);
-    if (!row) return;
-    await notifyRuntimeAttemptById(database.db, row.runtimeAttemptId);
+    closedSessionIDs.add(id);
+    const active = sessions.get(id) ?? pendingCleanup.get(id);
+    if (!active) return;
+    const closed: BrowserSession = { ...active, state: "closed" };
+    sessions.delete(id);
+    pendingCleanup.set(id, closed);
     await interruptRecordings(
       { kind: "session", sessionID: id },
       "Recording interrupted. App observations and QA results are retained separately.",
     );
-    await native.close(toBrowserSession(row)).then(
-      () => cleanupWatch.reset(id),
+    await native.close(closed).then(
+      () => {
+        pendingCleanup.delete(id);
+        cleanupWatch.reset(id);
+      },
       () => cleanupWatch.retry(id),
     );
   }
 
-  async function closeSessionsWhere(where: ReturnType<typeof and> | typeof NEEDS_CLEANUP) {
-    const sessions = await database.db
-      .select({ id: browserSession.id })
-      .from(browserSession)
-      .where(where);
-    await runBounded(sessions, 4, ({ id }) => closeSession(id));
-    return sessions.length > 0;
+  async function closeMatching(predicate: (session: BrowserSession) => boolean) {
+    const ids = new Set<string>();
+    for (const [id, session] of sessions) if (predicate(session)) ids.add(id);
+    for (const [id, session] of pendingCleanup) if (predicate(session)) ids.add(id);
+    await runBounded([...ids], 4, (id) => closeSession(id));
+    return ids.size > 0;
   }
 
   function updateSessionState(
@@ -546,12 +503,6 @@ export function createBuildBrowserController(
           : {}),
       },
     });
-    const [updated] = await database.db
-      .update(browserSession)
-      .set({ state: "active", updatedAt: query`clock_timestamp()` })
-      .where(and(eq(browserSession.id, session.id), ne(browserSession.state, "closed")))
-      .returning({ id: browserSession.id });
-    if (updated) await notifyRuntimeAttemptById(database.db, session.attemptID);
     if (call.name === "browser_open") await beginRecording(session);
     return finalResult;
   }
@@ -596,7 +547,7 @@ export function createBuildBrowserController(
       return await runToolCall(session, call, signal);
     } catch (cause) {
       reportFailure("browser.execute-call")(cause);
-      await closeSession(session.id, cause);
+      await closeSession(session.id);
       const failure = classifyBrowserFailure(cause);
       throw new CommandError(
         "conflict",
@@ -607,7 +558,7 @@ export function createBuildBrowserController(
 
   return {
     async prepare(turnID: string) {
-      const id = deterministicUuidV5(`kabiro-browser-v1:${turnID}`);
+      const id = browserSessionIdForTurn(turnID);
       let session: BrowserSession | undefined;
       let runtimeConfig: unknown;
       const allowed = await turns.validateExecution(turnID, async (db) => {
@@ -625,41 +576,25 @@ export function createBuildBrowserController(
         const [attempt] = await db
           .select({
             id: runtimeAttempt.id,
-            projectId: runtimeAttempt.projectId,
             generation: runtimeAttempt.generation,
             runtimeConfig: runtimeAttempt.spec,
           })
           .from(runtimeAttempt)
           .where(eq(runtimeAttempt.id, turn.attemptID));
         if (!attempt) return;
-        const [inserted] = await db
-          .insert(browserSession)
-          .values({
-            id,
-            runtimeAttemptId: attempt.id,
-            projectId: attempt.projectId,
-            turnId: turnID,
-            changeId: turn.changeID,
-            generation: attempt.generation,
-            agentSessionId: turn.agentSessionID,
-            ownerId: turnID,
-            ordinal: 1,
-            state: "active",
-            outcomeSummary: null,
-          })
-          .onConflictDoNothing()
-          .returning(browserSessionColumns);
-        const row =
-          inserted ??
-          (
-            await db
-              .select(browserSessionColumns)
-              .from(browserSession)
-              .where(eq(browserSession.id, id))
-              .limit(1)
-          )[0];
-        if (inserted) await notifyRuntimeAttemptById(db, attempt.id);
-        session = row ? toBrowserSession(row) : undefined;
+        const next: BrowserSession = {
+          id,
+          ordinal: 1,
+          turnID,
+          changeID: turn.changeID,
+          attemptID: attempt.id,
+          generation: Number(attempt.generation),
+          agentSessionID: turn.agentSessionID,
+          ownerID: turnID,
+          state: closedSessionIDs.has(id) ? "closed" : "active",
+        };
+        if (next.state === "active") sessions.set(id, next);
+        session = next;
         runtimeConfig = attempt.runtimeConfig;
       });
       if (!allowed || session?.state !== "active")
@@ -680,66 +615,77 @@ export function createBuildBrowserController(
       authorization: string | null,
       purpose: "browser" | "facade" = "browser",
     ): Promise<{ session: BrowserSession } | null> {
+      const id = browserSessionIdForTurn(turnID);
+      if (purpose !== "facade" && closedSessionIDs.has(id)) return null;
       const [row] = await database.db
-        .select({ session: browserSessionColumns, generation: runtimeAttempt.generation })
-        .from(browserSession)
-        .innerJoin(agentTurn, eq(agentTurn.id, browserSession.turnId))
+        .select({
+          turnId: agentTurn.id,
+          changeId: agentTurn.changeId,
+          agentSessionId: agentTurn.codingSessionId,
+          generation: runtimeAttempt.generation,
+        })
+        .from(agentTurn)
         .innerJoin(change, eq(change.id, agentTurn.changeId))
-        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, browserSession.runtimeAttemptId))
+        .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, agentTurn.codingRuntimeAttemptId))
         .where(
           and(
             eq(change.sessionActiveTurnId, agentTurn.id),
             inArray(agentTurn.state, DISPATCHED_TURN_STATES),
-            purpose === "facade" ? undefined : eq(browserSession.state, "active"),
             eq(runtimeAttempt.id, attemptID),
             eq(runtimeAttempt.state, "ready"),
             eq(runtimeAttempt.changeId, agentTurn.changeId),
             eq(agentTurn.id, turnID),
-            eq(browserSession.generation, runtimeAttempt.generation),
           ),
         )
-        .orderBy(desc(browserSession.ordinal), desc(browserSession.createdAt))
         .limit(1);
       if (
-        !row ||
+        !row?.changeId ||
+        !row.agentSessionId ||
         !timingSafeEqualString(
           authorization,
-          `Bearer ${runtimeBuildBrowserToken(secret, attemptID, row.generation)}`,
+          `Bearer ${runtimeBuildBrowserToken(secret, attemptID, Number(row.generation))}`,
         )
       )
         return null;
-      return { session: toBrowserSession(row.session) };
+      const state: "active" | "closed" = closedSessionIDs.has(id) ? "closed" : "active";
+      const session: BrowserSession = {
+        id,
+        ordinal: 1,
+        turnID: row.turnId,
+        changeID: row.changeId,
+        attemptID,
+        generation: Number(row.generation),
+        agentSessionID: row.agentSessionId,
+        ownerID: row.turnId,
+        state,
+      };
+      if (state === "active" && !sessions.has(id)) sessions.set(id, session);
+      return { session };
     },
     call: executeCall,
     async finishTurnRecording(turnID: string, signal?: AbortSignal) {
       try {
-        const [latest] = await database.db
-          .select(browserSessionColumns)
-          .from(browserSession)
-          .where(and(eq(browserSession.turnId, turnID), eq(browserSession.state, "active")))
-          .orderBy(desc(browserSession.ordinal), desc(browserSession.createdAt))
-          .limit(1);
-        if (latest) await finishRecording(toBrowserSession(latest), signal);
+        const active = sessions.get(browserSessionIdForTurn(turnID));
+        if (active && active.state === "active") await finishRecording(active, signal);
       } catch {
         // Media failure must not change the QA verdict or block exact cleanup.
       }
     },
     async closeTurn(turnID: string) {
+      closedSessionIDs.add(browserSessionIdForTurn(turnID));
       await interruptRecordings(
         { kind: "turn", turnID },
         "Recording interrupted. No App actions were repeated.",
       );
-      await closeSessionsWhere(and(eq(browserSession.turnId, turnID), NEEDS_CLEANUP));
+      await closeMatching((s) => s.turnID === turnID);
     },
     closeChange: async (changeID: string) => {
-      await closeSessionsWhere(and(eq(browserSession.changeId, changeID), NEEDS_CLEANUP));
+      await closeMatching((s) => s.changeID === changeID);
     },
-    reconcileCleanup: () => closeSessionsWhere(CLOSED_NEEDS_NATIVE_CLEANUP),
+    reconcileCleanup: () => closeMatching((s) => pendingCleanup.has(s.id)),
     recover: async (attemptID?: string) => {
-      await closeSessionsWhere(
-        attemptID === undefined
-          ? NEEDS_CLEANUP
-          : and(eq(browserSession.runtimeAttemptId, attemptID), CLOSED_NEEDS_NATIVE_CLEANUP),
+      await closeMatching((s) =>
+        attemptID === undefined ? true : s.attemptID === attemptID && pendingCleanup.has(s.id),
       );
     },
     close: cleanupWatch.close,

@@ -121,28 +121,6 @@ CREATE TABLE "auth"."verification" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE TABLE "kabiro"."browser_session" (
-	"id" uuid PRIMARY KEY,
-	"runtime_attempt_id" uuid NOT NULL,
-	"project_id" uuid NOT NULL,
-	"turn_id" uuid NOT NULL,
-	"change_id" uuid NOT NULL,
-	"generation" bigint NOT NULL,
-	"agent_session_id" text NOT NULL,
-	"owner_id" text NOT NULL,
-	"ordinal" integer DEFAULT 1 NOT NULL,
-	"state" text NOT NULL,
-	"outcome_summary" text,
-	"atespace" text,
-	"actor_name" text,
-	"cpu_milli" integer,
-	"memory_mib" integer,
-	"connected" boolean DEFAULT false NOT NULL,
-	"cleaned_at" timestamp with time zone,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
-);
-
 CREATE TABLE "kabiro"."candidate_review" (
 	"id" uuid PRIMARY KEY,
 	"verification_id" uuid NOT NULL,
@@ -724,11 +702,6 @@ CREATE INDEX "auth_session_user_idx" ON "auth"."session" ("user_id");
 CREATE INDEX "session_expires_at_idx" ON "auth"."session" ("expires_at");
 CREATE INDEX "auth_verification_identifier_idx" ON "auth"."verification" ("identifier");
 CREATE INDEX "auth_verification_expires_at_idx" ON "auth"."verification" ("expires_at");
-CREATE UNIQUE INDEX "browser_session_turn_ordinal_uidx" ON "kabiro"."browser_session" ("turn_id","ordinal");
-CREATE UNIQUE INDEX "browser_session_one_open_per_turn_uidx" ON "kabiro"."browser_session" ("turn_id") WHERE "state" <> 'closed'::text;
-CREATE INDEX "browser_session_attempt_state_idx" ON "kabiro"."browser_session" ("runtime_attempt_id","state");
-CREATE INDEX "browser_session_change_open_idx" ON "kabiro"."browser_session" ("change_id") WHERE "state" <> 'closed'::text;
-CREATE INDEX "browser_session_open_native_idx" ON "kabiro"."browser_session" ("project_id") WHERE "actor_name" IS NOT NULL AND "cleaned_at" IS NULL;
 CREATE INDEX "candidate_review_change_idx" ON "kabiro"."candidate_review" ("change_id");
 CREATE INDEX "change_project_created_idx" ON "kabiro"."change" ("project_id","created_at");
 CREATE INDEX "change_project_state_idx" ON "kabiro"."change" ("project_id","state");
@@ -814,10 +787,6 @@ ALTER TABLE "auth"."account" ADD CONSTRAINT "account_user_id_fkey" FOREIGN KEY (
 ALTER TABLE "auth"."external_identity" ADD CONSTRAINT "external_identity_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "auth"."session" ADD CONSTRAINT "session_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."user"("id") ON DELETE CASCADE;
 ALTER TABLE "auth"."user" ADD CONSTRAINT "user_disabled_by_fkey" FOREIGN KEY ("disabled_by") REFERENCES "auth"."user"("id");
-ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_runtime_attempt_id_runtime_attempt_id_fkey" FOREIGN KEY ("runtime_attempt_id") REFERENCES "kabiro"."runtime_attempt"("id") ON DELETE CASCADE;
-ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_project_id_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "kabiro"."project"("id");
-ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_turn_id_agent_turn_id_fkey" FOREIGN KEY ("turn_id") REFERENCES "kabiro"."agent_turn"("id");
-ALTER TABLE "kabiro"."browser_session" ADD CONSTRAINT "browser_session_change_id_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id");
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_verification_id_verification_id_fkey" FOREIGN KEY ("verification_id") REFERENCES "kabiro"."verification"("id");
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_change_id_change_id_fkey" FOREIGN KEY ("change_id") REFERENCES "kabiro"."change"("id");
 ALTER TABLE "kabiro"."candidate_review" ADD CONSTRAINT "candidate_review_created_by_user_id_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."user"("id");

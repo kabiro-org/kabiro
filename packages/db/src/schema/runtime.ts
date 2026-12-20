@@ -1,7 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
-  boolean,
   check,
   foreignKey,
   index,
@@ -15,7 +14,6 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
-import { agentTurn } from "./coding";
 import { change, verification } from "./delivery";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
@@ -135,51 +133,5 @@ export const runtimeAttempt = kabiroSchema.table(
         ))
       ) IS TRUE`,
     ),
-  ],
-);
-
-export const browserSession = kabiroSchema.table(
-  "browser_session",
-  {
-    id: uuid("id").primaryKey().notNull(),
-    runtimeAttemptId: uuid("runtime_attempt_id")
-      .notNull()
-      .references(() => runtimeAttempt.id, { onDelete: "cascade" }),
-    projectId: uuid("project_id")
-      .notNull()
-      .references(() => project.id),
-    turnId: uuid("turn_id")
-      .notNull()
-      .references(() => agentTurn.id),
-    changeId: uuid("change_id")
-      .notNull()
-      .references(() => change.id),
-    generation: bigint("generation", { mode: "number" }).notNull(),
-    agentSessionId: text("agent_session_id").notNull(),
-    ownerId: text("owner_id").notNull(),
-    ordinal: integer("ordinal").default(1).notNull(),
-    state: text("state").$type<"active" | "closed">().notNull(),
-    outcomeSummary: text("outcome_summary"),
-    atespace: text("atespace"),
-    actorName: text("actor_name"),
-    cpuMilli: integer("cpu_milli"),
-    memoryMiB: integer("memory_mib"),
-    connected: boolean("connected").default(false).notNull(),
-    cleanedAt: timestamp("cleaned_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (t): PgTableExtraConfigValue[] => [
-    uniqueIndex("browser_session_turn_ordinal_uidx").on(t.turnId, t.ordinal),
-    uniqueIndex("browser_session_one_open_per_turn_uidx")
-      .on(t.turnId)
-      .where(sql`${t.state} <> 'closed'::text`),
-    index("browser_session_attempt_state_idx").on(t.runtimeAttemptId, t.state),
-    index("browser_session_change_open_idx")
-      .on(t.changeId)
-      .where(sql`${t.state} <> 'closed'::text`),
-    index("browser_session_open_native_idx")
-      .on(t.projectId)
-      .where(sql`${t.actorName} IS NOT NULL AND ${t.cleanedAt} IS NULL`),
   ],
 );

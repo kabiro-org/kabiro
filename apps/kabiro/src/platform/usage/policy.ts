@@ -82,8 +82,7 @@ export async function activeSandboxesIn(
 ): Promise<number> {
   const scope = projectID ? query`project_id = ${projectID}::uuid AND ` : query``;
   const [row] = await sql.execute<{ count: number }>(query`SELECT (
-    (SELECT count(*) FROM kabiro.runtime_attempt WHERE ${scope} state NOT IN ('paused', 'stopped', 'failed')) +
-    (SELECT count(*) FROM kabiro.browser_session WHERE ${scope} actor_name IS NOT NULL AND cleaned_at IS NULL)
+    SELECT count(*) FROM kabiro.runtime_attempt WHERE ${scope} state NOT IN ('paused', 'stopped', 'failed')
   )::int AS count`);
   return row?.count ?? 0;
 }

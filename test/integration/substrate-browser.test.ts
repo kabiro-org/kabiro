@@ -142,13 +142,7 @@ run(
       "CreateActorTemplate",
       "CreateActor",
     ]);
-    const [binding] = await f.sql<{ actor_name: string; connected: boolean }[]>`
-    SELECT actor_name, connected FROM kabiro.browser_session WHERE runtime_attempt_id=${f.attemptID} AND id=${f.grant.sessionID}`;
-    expect([
-      binding?.actor_name,
-      binding?.connected,
-      await activeSandboxesIn(f.database.db, f.projectID),
-    ]).toEqual([f.actor()?.metadata.name, true, before + 1]);
+    expect(f.actor()?.metadata.name).toBe(`browser-${f.grant.sessionID.replaceAll("-", "")}`);
 
     let [appCalls, opens, sends] = [0, 0, 0];
     f.hub.requestBrowserApp = async (_a, app, req, path) => {
@@ -242,13 +236,6 @@ run(
     const closing = f.controller.closeTurn(f.turn.id);
     try {
       await enteredDelete.promise;
-      expect(
-        (
-          await f.sql<
-            { state: string }[]
-          >`SELECT state FROM kabiro.browser_session WHERE id=${f.grant.sessionID}`
-        )[0]?.state,
-      ).toBe("closed");
       const emittedBefore = f.emitted.length;
       expect(
         await f.controller.authorizeRuntime(
@@ -269,12 +256,12 @@ run(
     }
     await closing;
     expect(
-      (
-        await f.sql<
-          { state: string }[]
-        >`SELECT state FROM kabiro.browser_session WHERE id=${f.grant.sessionID}`
-      )[0]?.state,
-    ).toBe("closed");
+      await f.controller.authorizeRuntime(
+        f.grant.attemptID,
+        f.turn.id,
+        `Bearer ${f.grant.runtimeBearer}`,
+      ),
+    ).toBeNull();
   },
 );
 
