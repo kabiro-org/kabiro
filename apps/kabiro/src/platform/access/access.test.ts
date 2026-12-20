@@ -205,8 +205,12 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
       const sourceRes = await edge.route(
         new Request(new URL(`__kabiro/workspaces/${ATTEMPT_ID}/source/read`, editorBase), {
           method: "POST",
-          headers: { cookie, origin: editorBase.origin },
-          body: '{"path":"a.ts"}',
+          headers: {
+            cookie,
+            origin: editorBase.origin,
+            "x-kabiro-source-raw": "1",
+            "x-kabiro-source-path": "a.ts",
+          },
         }),
       );
       expect(sourceRes.status).toBe(200);

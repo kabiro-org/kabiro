@@ -91,9 +91,7 @@ export async function personalGitRepository(
       ),
     );
   if (!record) return null;
-  await database.db.transaction((tx) =>
-    workspaceAuthorityIn(tx, active.workspaceID, active.userID),
-  );
+  await workspaceAuthorityIn(database.db, active.workspaceID, active.userID);
   return { repository: active.repository, allowPush: active.allowPush };
 }
 
@@ -328,17 +326,19 @@ export async function readPersonalWorkspaceOverlay(
           "source",
           new Request("http://source/read", {
             method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ path: relPath }),
+            headers: {
+              "x-kabiro-source-raw": "1",
+              "x-kabiro-source-path": encodeURIComponent(relPath),
+            },
           }),
           readPath,
         );
-        const parsed = res.ok ? ((await res.json()) as { content?: string } | null) : null;
-        if (typeof parsed?.content === "string")
+        if (res.ok) {
           files.push({
             path: relPath,
-            content: Buffer.from(parsed.content, "base64").toString("utf8"),
+            content: await res.text(),
           });
+        }
       } catch {}
     });
     return {

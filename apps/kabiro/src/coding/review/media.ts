@@ -47,6 +47,46 @@ export function createReviewMedia(
     return { id, bytes: data.byteLength };
   }
 
+  async function stageStream(
+    id: string,
+    body: ReadableStream<Uint8Array>,
+    bytes: number,
+    signal?: AbortSignal,
+  ) {
+    if (bytes < 1 || bytes > maximumRecordingBytes) {
+      await body.cancel().catch(() => {});
+      throw new CommandError("conflict", "Media publication exceeds its size bound");
+    }
+    const [intent] = await client<{ state: string; kind: string }[]>`
+      SELECT state, kind FROM kabiro.review_media WHERE id=${id}`;
+    if (!intent || !["intended", "recording", "complete"].includes(intent.state)) {
+      await body.cancel().catch(() => {});
+      throw new CommandError("conflict", "Media publication is no longer current");
+    }
+    if (intent.state !== "complete") {
+      try {
+        const targetKey = await key(id);
+        const mediaType = mediaContentType(intent.kind);
+        if (objects.putStream) {
+          await objects.putStream(targetKey, body, {
+            mediaType,
+            contentLength: bytes,
+            ...(signal ? { signal } : {}),
+          });
+        } else {
+          const data = new Uint8Array(await new Response(body).arrayBuffer());
+          await objects.put(targetKey, data, mediaType);
+        }
+      } catch (cause) {
+        await body.cancel().catch(() => {});
+        throw cause;
+      }
+    } else {
+      await body.cancel().catch(() => {});
+    }
+    return { id, bytes };
+  }
+
   async function complete(
     proof: { id: string; bytes: number },
     durationMs: number | undefined,
@@ -64,6 +104,7 @@ export function createReviewMedia(
 
   return {
     stage,
+    stageStream,
     complete,
     async publish(id: string, data: Uint8Array, durationMs?: number) {
       const proof = await stage(id, data);

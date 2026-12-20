@@ -421,7 +421,7 @@ export class RuntimeStreamManager {
     const isStreamingSourceWrite =
       channel === "source" &&
       request.method === "POST" &&
-      request.headers.get("x-kabiro-source-raw") === "1" &&
+      path.endsWith("/write") &&
       request.body !== null;
     const body =
       request.method === "GET" ||
@@ -539,6 +539,10 @@ export class RuntimeStreamManager {
           onTooLarge: () => {
             const pending = this.#http.get(streamId);
             if (!pending) return;
+            if (pending.streaming) {
+              this.#failHTTP(streamId, pending, "Source file exceeds the size limit");
+              return;
+            }
             this.#releaseHTTP(streamId, pending);
             sendStreamClose(child, streamId);
             resolve(

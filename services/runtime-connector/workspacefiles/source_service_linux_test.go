@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -157,38 +158,50 @@ func TestSourceReadWriteCASConfinementHTTPWatchAndSearch(t *testing.T) {
 	svc, err := NewService(srcSvc, "workspace-a")
 	must(t, err)
 	t.Cleanup(svc.Revoke)
-	call := func(op string, body map[string]any, want int) *httptest.ResponseRecorder {
+	call := func(op string, body map[string]any, want int) {
 		r := serviceRequest(t, svc, "workspace-a", op, body)
 		checkf(t, r.Code == want, "%s got %d want %d", op, r.Code, want)
+	}
+	rawReadCall := func(ws, p string, want int) *httptest.ResponseRecorder {
+		r := httptest.NewRecorder()
+		svc.Handle(context.Background(), protocol.SourceRequest{
+			Method: http.MethodPost, Path: "/v1/workspaces/" + ws + "/read",
+			Headers: map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": url.PathEscape(p)},
+		}, r)
+		checkf(t, r.Code == want, "read %s got %d want %d", p, r.Code, want)
+		return r
+	}
+	rawWriteCall := func(ws, p string, content []byte, ver string, want int) *httptest.ResponseRecorder {
+		r := httptest.NewRecorder()
+		svc.Handle(context.Background(), protocol.SourceRequest{
+			Method: http.MethodPost, Path: "/v1/workspaces/" + ws + "/write",
+			Headers: map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": url.PathEscape(p), "x-kabiro-source-version": ver},
+			Body:    bytes.NewReader(content),
+		}, r)
+		checkf(t, r.Code == want, "write %s got %d want %d", p, r.Code, want)
 		return r
 	}
 	var createdF File
-	must(t, json.NewDecoder(call("write", map[string]any{"path": "app.ts", "content": []byte("original"), "version": ""}, 200).Body).Decode(&createdF))
-	var readF File
-	must(t, json.NewDecoder(call("read", map[string]any{"path": "app.ts"}, 200).Body).Decode(&readF))
-	other := serviceRequest(t, svc, "workspace-b", "read", map[string]string{"path": "app.ts"})
-	check(t, createdF.Version != "" && len(createdF.Content) == 0 && readF.Version == createdF.Version && string(readF.Content) == "original" && other.Code == 404 && !bytes.Contains(other.Body.Bytes(), []byte("original")), "svc scope")
-	call("write", map[string]any{"path": "app.ts", "content": []byte("stale"), "version": ""}, 409)
-	call("write", map[string]any{"path": "app.ts", "content": []byte("edited"), "version": createdF.Version}, 200)
-	for _, op := range []string{"shell", "exec", "tunnel", "write"} {
+	must(t, json.NewDecoder(rawWriteCall("workspace-a", "app.ts", []byte("original"), "", 200).Body).Decode(&createdF))
+	readRec := rawReadCall("workspace-a", "app.ts", 200)
+	other := rawReadCall("workspace-b", "app.ts", 404)
+	check(t, createdF.Version != "" && len(createdF.Content) == 0 && readRec.Header().Get("X-Kabiro-Source-Version") == createdF.Version && readRec.Body.String() == "original" && !bytes.Contains(other.Body.Bytes(), []byte("original")), "svc scope")
+	rawWriteCall("workspace-a", "app.ts", []byte("stale"), "", 409)
+	rawWriteCall("workspace-a", "app.ts", []byte("edited"), createdF.Version, 200)
+	for _, op := range []string{"shell", "exec", "tunnel"} {
 		check(t, serviceRequest(t, svc, "workspace-a", op, map[string]any{"path": "app.ts", "command": "node -v"}).Code != 200, op)
 	}
-	for _, tc := range []struct {
-		op   string
-		body map[string]any
-		want int
-	}{
-		{"mkdir", map[string]any{"path": "src"}, 200}, {"mkdir", map[string]any{"path": "src"}, 200},
-		{"write", map[string]any{"path": "src/app.ts", "content": []byte("source")}, 200},
-		{"rename", map[string]any{"path": "src/app.ts", "destination": "src/main.ts", "overwrite": false}, 200},
-		{"read", map[string]any{"path": "src/app.ts"}, 404}, {"read", map[string]any{"path": "src/main.ts"}, 200},
-		{"write", map[string]any{"path": "src/other.ts", "content": []byte("other")}, 200},
-		{"rename", map[string]any{"path": "src/main.ts", "destination": "src/other.ts", "overwrite": false}, 409},
-		{"delete", map[string]any{"path": "src", "recursive": false}, 409}, {"delete", map[string]any{"path": "src", "recursive": true}, 200},
-		{"stat", map[string]any{"path": "src"}, 404},
-	} {
-		call(tc.op, tc.body, tc.want)
-	}
+	call("mkdir", map[string]any{"path": "src"}, 200)
+	call("mkdir", map[string]any{"path": "src"}, 200)
+	rawWriteCall("workspace-a", "src/app.ts", []byte("source"), "", 200)
+	call("rename", map[string]any{"path": "src/app.ts", "destination": "src/main.ts", "overwrite": false}, 200)
+	rawReadCall("workspace-a", "src/app.ts", 404)
+	rawReadCall("workspace-a", "src/main.ts", 200)
+	rawWriteCall("workspace-a", "src/other.ts", []byte("other"), "", 200)
+	call("rename", map[string]any{"path": "src/main.ts", "destination": "src/other.ts", "overwrite": false}, 409)
+	call("delete", map[string]any{"path": "src", "recursive": false}, 409)
+	call("delete", map[string]any{"path": "src", "recursive": true}, 200)
+	call("stat", map[string]any{"path": "src"}, 404)
 	for _, name := range []string{"", ".git", "../outside"} {
 		call("delete", map[string]any{"path": name, "recursive": true}, 403)
 		call("mkdir", map[string]any{"path": name}, 403)
@@ -231,7 +244,7 @@ func TestSourceReadWriteCASConfinementHTTPWatchAndSearch(t *testing.T) {
 		t.Fatal("revocation left event stream open")
 	}
 	check(t, evRec.Code == 200 && strings.Contains(evRec.Body.String(), `"resync"`), evRec.Code)
-	call("read", map[string]any{"path": "app.ts"}, 403)
+	rawReadCall("workspace-a", "app.ts", 403)
 	call("mkdir", map[string]any{"path": "revoked"}, 403)
 
 	// Watch incremental add/delete, burst close, slow reader resync, excluded dirs & search/files ordering.

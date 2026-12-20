@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,19 +83,44 @@ func TestParentSourceControlCASBoundariesWatchAndRejections(t *testing.T) {
 		testutil.Checkf(t, st == want, "%s: %d want %d", op, st, want)
 		return res
 	}
-	create := map[string]any{"path": "private.txt", "content": []byte("owned-private")}
-	first := call("workspace-a", "write", create, 200)
-	testutil.Check(t, string(call("workspace-a", "write", create, 200)) == string(first), "replay")
-	call("workspace-a", "write", map[string]any{"path": "private.txt", "content": []byte("blind")}, 409)
+	rawRead := func(ws, p string, want int) []byte {
+		t.Helper()
+		id := fmt.Sprintf("src-%d", sourceRequestNumber.Add(1))
+		streams.Start(t.Context(), conn, protocol.Message{
+			Type: "http-request", StreamID: id, Channel: "source", Method: http.MethodPost,
+			Path: "/v1/workspaces/" + ws + "/read",
+			Headers: map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": url.PathEscape(p)},
+		})
+		st, res := sourceReply(t, msgs)
+		testutil.Checkf(t, st == want, "read %s: %d want %d", p, st, want)
+		return res
+	}
+	rawWrite := func(ws, p string, content []byte, ver string, want int) []byte {
+		t.Helper()
+		id := fmt.Sprintf("src-%d", sourceRequestNumber.Add(1))
+		streams.Start(t.Context(), conn, protocol.Message{
+			Type: "http-request", StreamID: id, Channel: "source", Method: http.MethodPost,
+			Path: "/v1/workspaces/" + ws + "/write", BodyStream: true,
+			Headers: map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": url.PathEscape(p), "x-kabiro-source-version": ver},
+		})
+		streams.WriteBody(id, content)
+		streams.EndBody(id)
+		st, res := sourceReply(t, msgs)
+		testutil.Checkf(t, st == want, "write %s: %d want %d", p, st, want)
+		return res
+	}
+	first := rawWrite("workspace-a", "private.txt", []byte("owned-private"), "", 200)
+	testutil.Check(t, string(rawWrite("workspace-a", "private.txt", []byte("owned-private"), "", 200)) == string(first), "replay")
+	rawWrite("workspace-a", "private.txt", []byte("blind"), "", 409)
 	outside := filepath.Join(t.TempDir(), "outside")
 	testutil.Must(t, os.WriteFile(outside, []byte("outside-private"), 0600))
 	testutil.Must(t, os.Symlink(outside, filepath.Join(root, "symlink")))
 	testutil.Must(t, os.Link(outside, filepath.Join(root, "hardlink")))
 	for _, p := range []string{"../outside", ".git/config", "symlink", "hardlink", "/etc/passwd"} {
-		call("workspace-a", "read", map[string]string{"path": p}, 403)
+		rawRead("workspace-a", p, 403)
 	}
 	cur, err := os.ReadFile(filepath.Join(root, "private.txt"))
-	testutil.Check(t, err == nil && string(cur) == "owned-private" && !strings.Contains(string(call("workspace-b", "read", map[string]string{"path": "private.txt"}, 404)), "owned-private") &&
+	testutil.Check(t, err == nil && string(cur) == "owned-private" && !strings.Contains(string(rawRead("workspace-b", "private.txt", 404)), "owned-private") &&
 		strings.Contains(string(call("workspace-a", "search", map[string]any{"search": map[string]any{"query": "owned-private"}}, 200)), "private.txt"), "boundaries/search")
 
 	// Watch + close.

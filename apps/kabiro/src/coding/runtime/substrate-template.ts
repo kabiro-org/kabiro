@@ -42,11 +42,17 @@ const actorIdentityVolume = (name: string) => ({
 });
 const capDropAll = (add: string[]) => ({ capabilities: { drop: ["ALL"], add } });
 
+const caFileCache = new Map<string, string>();
+
 export function substrateBootstrapCA(kabiroCAFile?: string) {
   const publicCA = (file: string) => {
+    const cached = caFileCache.get(file);
+    if (cached !== undefined) return cached;
     const pem = readFileSync(file, "utf8");
     if (!pem.includes("-----BEGIN CERTIFICATE-----") || pem.includes("PRIVATE KEY"))
       throw new Error("Native bootstrap trust must contain public certificates only");
+    if (caFileCache.size >= 16) caFileCache.clear();
+    caFileCache.set(file, pem);
     return pem;
   };
   const kabiroCA = kabiroCAFile ? publicCA(kabiroCAFile) : "";

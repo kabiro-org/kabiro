@@ -146,7 +146,7 @@ async function buildRunnerWorkloadIn(
         jobHandle: string;
         version?: string;
       }>(
-        expression`SELECT meta->>'runnerUuid' AS "runnerUUID", meta->>'runnerToken' AS "runnerToken", meta->>'runnerJobHandle' AS "jobHandle"
+        expression`SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", runner_job_handle AS "jobHandle"
           FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`,
       )
     : await tx.execute<{

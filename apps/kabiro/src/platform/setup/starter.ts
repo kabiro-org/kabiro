@@ -119,6 +119,10 @@ export async function starterFiles(input?: { platform?: string; images?: unknown
   )
     throw new Error("Starter exceeds the supported source bounds");
   files.sort((a, b) => a.path.localeCompare(b.path));
+  if (starterFilesCache.size >= 8) {
+    const oldest = starterFilesCache.keys().next().value;
+    if (oldest !== undefined) starterFilesCache.delete(oldest);
+  }
   starterFilesCache.set(cacheKey, files);
   return files.map((file) => ({ ...file }));
 }

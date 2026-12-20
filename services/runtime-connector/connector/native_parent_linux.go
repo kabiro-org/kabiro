@@ -452,8 +452,9 @@ func handleNativeBrowserInspection(ctx context.Context, assignment protocol.Assi
 	}
 	if err == nil {
 		source.mu.RLock()
-		defer source.mu.RUnlock()
-		if !source.ready.Load() {
+		ready := source.ready.Load()
+		source.mu.RUnlock()
+		if !ready {
 			err = errors.New("browser inspection native Source is unavailable")
 		}
 	}

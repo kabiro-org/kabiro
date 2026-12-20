@@ -102,8 +102,7 @@ export async function postWorkspaceJSON<T = unknown>(
   return (await res.json()) as T;
 }
 
-type SourceOperation =
-  "stat" | "list" | "files" | "read" | "write" | "mkdir" | "rename" | "delete" | "search";
+type SourceOperation = "stat" | "list" | "files" | "mkdir" | "rename" | "delete" | "search";
 
 export interface SourceChange {
   readonly path: string;
@@ -117,12 +116,12 @@ export interface SourceTransport {
     body: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
   ): Promise<unknown>;
-  readRaw?(
+  readRaw(
     workspaceID: string,
     path: string,
     signal?: AbortSignal,
   ): Promise<{ content: Uint8Array; version: string }>;
-  writeRaw?(
+  writeRaw(
     workspaceID: string,
     path: string,
     content: Uint8Array,
@@ -150,7 +149,7 @@ export class SourceResponseError extends Error {
   }
 }
 
-const COALESCED_READS = new Set<SourceOperation>(["stat", "list", "read"]);
+const COALESCED_READS = new Set<SourceOperation>(["stat", "list"]);
 
 export class KabiroSourceClient implements SourceTransport {
   readonly cache = new WorkspaceReadCache();

@@ -83,7 +83,6 @@ interface SourceWorkspaceView {
 }
 
 const FORWARDED_SOURCE_HEADERS = [
-  "x-kabiro-source-raw",
   "x-kabiro-source-path",
   "x-kabiro-source-version",
   "if-none-match",
@@ -97,10 +96,8 @@ async function buildAdmittedSourceRequest(
   signal: AbortSignal,
 ): Promise<Request | Response> {
   const isEvents = operation === "events";
-  const isRaw =
-    (operation === "read" || operation === "write") &&
-    request.headers.get("x-kabiro-source-raw") === "1";
-  if (isRaw && operation === "write") {
+  const isRaw = operation === "read" || operation === "write";
+  if (operation === "write") {
     const cl = Number(request.headers.get("content-length"));
     if (Number.isFinite(cl) && cl > MAX_RAW_SOURCE_BYTES)
       return Response.json({ error: "Source file exceeds the size limit" }, { status: 413 });
@@ -108,12 +105,13 @@ async function buildAdmittedSourceRequest(
   const content = isEvents || isRaw ? undefined : await boundedSourceBody(request, signal);
   const headers = new Headers();
   if (isRaw) {
+    headers.set("x-kabiro-source-raw", "1");
     for (const h of FORWARDED_SOURCE_HEADERS) {
       const val = request.headers.get(h);
       if (val !== null) headers.set(h, val);
     }
   }
-  const body = isRaw && operation === "write" && request.body ? request.body : content;
+  const body = operation === "write" && request.body ? request.body : content;
   return new Request(request.url, {
     method: isEvents ? "GET" : "POST",
     headers,

@@ -103,7 +103,7 @@ async function resolveVerificationJobHandle(
 ) {
   const [row] = await database.client<
     { handle: string | null; runID: string | null; commit: string; repository: string }[]
-  >`SELECT v.meta->>'runnerJobHandle' AS handle, v.action_run_id::text AS "runID", v.commit_sha AS commit, p.repository_url AS repository
+  >`SELECT v.runner_job_handle AS handle, v.action_run_id::text AS "runID", v.commit_sha AS commit, p.repository_url AS repository
     FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id JOIN kabiro.project p ON p.id=c.project_id
     WHERE v.id=${verificationID}`;
   if (!row || row.handle || !row.runID) return row?.handle ?? undefined;
@@ -114,10 +114,10 @@ async function resolveVerificationJobHandle(
   );
   const [saved] = await database.client<{ handle: string | null }[]>`
     UPDATE kabiro.verification
-    SET meta = meta || jsonb_build_object('runnerJobHandle', COALESCE(meta->>'runnerJobHandle', ${handle}))
+    SET runner_job_handle = COALESCE(runner_job_handle, ${handle})
     WHERE id=${verificationID} AND action_run_id=${row.runID} AND commit_sha=${row.commit}
       AND state IN ('pending','runner-starting','running')
-    RETURNING meta->>'runnerJobHandle' AS handle`;
+    RETURNING runner_job_handle AS handle`;
   if (!saved || saved.handle !== handle)
     throw new Error("Verification job authority changed before execution");
   return saved.handle;

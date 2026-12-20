@@ -144,14 +144,14 @@ describe("source protocol routing and body bounds", () => {
     expect(canceledOver).toBe(true);
     expect(
       await boundedSourceBody(
-        new Request("http://kabiro.invalid/read", { method: "POST", body: '{"path":"app.ts"}' }),
+        new Request("http://kabiro.invalid/stat", { method: "POST", body: '{"path":"app.ts"}' }),
       ),
     ).toEqual(new TextEncoder().encode('{"path":"app.ts"}'));
 
     let canceledAbort = false;
     const ctrl = new AbortController();
     const pending = boundedSourceBody(
-      new Request("http://kabiro.invalid/write", {
+      new Request("http://kabiro.invalid/search", {
         method: "POST",
         body: new ReadableStream<Uint8Array>({
           cancel: () => {

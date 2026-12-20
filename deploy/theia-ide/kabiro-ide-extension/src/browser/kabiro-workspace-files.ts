@@ -33,7 +33,6 @@ export { workspaceScheme };
 
 type WireStat = { kind: "file" | "directory"; size: number; mtime: number; ctime: number };
 type WireEntry = WireStat & { name: string };
-type WireFile = WireStat & { content?: string; version: string };
 
 const CODE_BY_STATUS: Record<number, ErrCode> = {
   403: ErrCode.NoPermissions,
@@ -67,28 +66,6 @@ const toStat = (v: WireStat): Stat => ({
 
 const MAX_WORKSPACE_FILE_BYTES = 32 << 20;
 
-function decodeFile(v: WireFile) {
-  const raw = v.content ?? "";
-  const ctor = Uint8Array as Uint8ArrayConstructor & { fromBase64?: (input: string) => Uint8Array };
-  const content = raw
-    ? typeof ctor.fromBase64 === "function"
-      ? ctor.fromBase64(raw)
-      : Uint8Array.from(atob(raw), (ch) => ch.charCodeAt(0))
-    : new Uint8Array(0);
-  if (content.length > MAX_WORKSPACE_FILE_BYTES)
-    throw fsError("Source file is too large", ErrCode.FileTooLarge);
-  return { content, version: v.version };
-}
-
-function encodeBase64(content: Uint8Array): string {
-  const modern = content as Uint8Array & { toBase64?: () => string };
-  if (typeof modern.toBase64 === "function") return modern.toBase64();
-  const chunks: string[] = [];
-  for (let i = 0; i < content.length; i += 32768)
-    chunks.push(String.fromCharCode(...content.subarray(i, i + 32768)));
-  return btoa(chunks.join(""));
-}
-
 export class KabiroWorkspaceFiles
   implements FileSystemProviderWithFileReadWriteCapability, Disposable
 {
@@ -119,7 +96,7 @@ export class KabiroWorkspaceFiles
 
   async #request<T = unknown>(
     resource: URI,
-    op: "stat" | "list" | "read" | "write" | "mkdir" | "rename" | "delete",
+    op: "stat" | "list" | "mkdir" | "rename" | "delete",
     extras: Readonly<Record<string, unknown>> = {},
   ): Promise<T> {
     const { workspaceID, path } = workspaceResource(resource);
@@ -160,24 +137,19 @@ export class KabiroWorkspaceFiles
   }
 
   async readFile(resource: URI): Promise<Uint8Array> {
-    if (this.transport.readRaw) {
-      const { workspaceID, path } = workspaceResource(resource);
-      try {
-        const file = await this.transport.readRaw(workspaceID, path);
-        if (file.content.length > MAX_WORKSPACE_FILE_BYTES)
-          throw fsError("Source file is too large", ErrCode.FileTooLarge);
-        this.#versions.set(resource.toString(), file.version);
-        return file.content;
-      } catch (e) {
-        if (!(e instanceof SourceResponseError)) throw e;
-        if (e.status === 409)
-          throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
-        throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
-      }
+    const { workspaceID, path } = workspaceResource(resource);
+    try {
+      const file = await this.transport.readRaw(workspaceID, path);
+      if (file.content.length > MAX_WORKSPACE_FILE_BYTES)
+        throw fsError("Source file is too large", ErrCode.FileTooLarge);
+      this.#versions.set(resource.toString(), file.version);
+      return file.content;
+    } catch (e) {
+      if (!(e instanceof SourceResponseError)) throw e;
+      if (e.status === 409)
+        throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
+      throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
     }
-    const file = decodeFile(await this.#request<WireFile>(resource, "read"));
-    this.#versions.set(resource.toString(), file.version);
-    return file.content;
   }
 
   async writeFile(resource: URI, content: Uint8Array, options: FileWriteOptions): Promise<void> {
@@ -188,24 +160,16 @@ export class KabiroWorkspaceFiles
     if (!observed && !options.create)
       throw fsError("Read the source before saving", ErrCode.FileNotFound);
     if (observed && !options.overwrite) throw fsError("Source already exists", ErrCode.FileExists);
-    if (this.transport.writeRaw) {
-      const { workspaceID, path } = workspaceResource(resource);
-      try {
-        const saved = await this.transport.writeRaw(workspaceID, path, content, observed ?? "");
-        this.#versions.set(resource.toString(), saved.version);
-        return;
-      } catch (e) {
-        if (!(e instanceof SourceResponseError)) throw e;
-        if (e.status === 409)
-          throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
-        throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
-      }
+    const { workspaceID, path } = workspaceResource(resource);
+    try {
+      const saved = await this.transport.writeRaw(workspaceID, path, content, observed ?? "");
+      this.#versions.set(resource.toString(), saved.version);
+    } catch (e) {
+      if (!(e instanceof SourceResponseError)) throw e;
+      if (e.status === 409)
+        throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
+      throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
     }
-    const saved = await this.#request<WireFile>(resource, "write", {
-      content: encodeBase64(content),
-      version: observed ?? "",
-    });
-    this.#versions.set(resource.toString(), saved.version);
   }
 
   async mkdir(resource: URI): Promise<void> {

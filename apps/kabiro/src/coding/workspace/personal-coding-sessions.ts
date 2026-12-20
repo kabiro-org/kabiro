@@ -260,11 +260,12 @@ export async function resolveCodingModel(
   projectID: string,
   userID: string,
 ) {
-  const resolved = await database.db.transaction(async (tx) => ({
-    modelId: await modelSettings.resolve("build", tx, { projectID, userID, personal: true }),
-    modelConnection: (await readRoleConnectionReference(tx, "build")) ?? null,
-    codingReasoning: await codingReasoningIn(tx),
-  }));
+  const [modelId, modelConnection, codingReasoning] = await Promise.all([
+    modelSettings.resolve("build", database.db, { projectID, userID, personal: true }),
+    readRoleConnectionReference(database.db, "build").then((r) => r ?? null),
+    codingReasoningIn(database.db),
+  ]);
+  const resolved = { modelId, modelConnection, codingReasoning };
   if (!resolved.modelConnection)
     throw new CommandError(
       "unavailable",

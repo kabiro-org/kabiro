@@ -93,6 +93,19 @@ export function createWorkspaceCommands(
       /* ignore malformed event */
     }
   });
+  const unsubscribeConnectivity =
+    typeof hub.onConnectivityChange === "function"
+      ? hub.onConnectivityChange((attemptID, event) => {
+          if (event !== "disconnected") return;
+          for (const record of activeCommands.values()) {
+            if (record.attemptID === attemptID && !TERMINAL_STATES.has(record.state)) {
+              record.state = "interrupted";
+              record.completedAt ??= new Date().toISOString();
+              record.summary ??= "Workspace disconnected before the command completed.";
+            }
+          }
+        })
+      : () => {};
 
   async function sendToHub(record: CommandRecord, action: string, data: unknown, write: boolean) {
     if (write && closing) throw new CommandError("unavailable", "Kabiro is stopping");
@@ -215,6 +228,7 @@ export function createWorkspaceCommands(
     async close() {
       closing = true;
       unsubscribe();
+      unsubscribeConnectivity();
     },
   };
 }

@@ -9,6 +9,11 @@ type ObjectListPage = {
 
 export type PrivateObjects = {
   put(key: string, data: Uint8Array, mediaType: string): Promise<void>;
+  putStream?(
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    options: { mediaType: string; contentLength?: number; signal?: AbortSignal },
+  ): Promise<void>;
   putNew?(key: string, data: Uint8Array, mediaType: string): Promise<void>;
   read(key: string): Promise<Uint8Array>;
   remove(key: string): Promise<void>;
@@ -21,6 +26,15 @@ export const objectDigest = (data: Uint8Array) => createHash("sha256").update(da
 
 export const objectStorageConfigured = () =>
   Boolean(process.env["KABIRO_OBJECT_S3_BUCKET"] && process.env["KABIRO_OBJECT_S3_ENDPOINT"]);
+
+function toUploadBody(data: Uint8Array | undefined): Uint8Array<ArrayBuffer> | undefined {
+  if (!data) return undefined;
+  return data.buffer instanceof ArrayBuffer &&
+    data.byteOffset === 0 &&
+    data.byteLength === data.buffer.byteLength
+    ? (data as Uint8Array<ArrayBuffer>)
+    : new Uint8Array(data);
+}
 
 const storageError = (cause: unknown): never => {
   if (cause instanceof CommandError) throw cause;
@@ -72,11 +86,12 @@ export function createPrivateObjects(): PrivateObjects {
         expiresIn: 60,
         ...(mediaType ? { type: mediaType } : {}),
       });
+      const body = toUploadBody(data);
       const response = await fetch(url, {
         method,
         redirect: "error",
         signal: connection?.signal ?? AbortSignal.timeout(30_000),
-        ...(data ? { body: new Uint8Array(data).buffer } : {}),
+        ...(body ? { body } : {}),
         headers: {
           ...(mediaType ? { "content-type": mediaType } : {}),
           ...(range ? { range: `bytes=${range.start}-${range.end}` } : {}),
@@ -103,6 +118,56 @@ export function createPrivateObjects(): PrivateObjects {
     if (!response.ok) throw new CommandError("unavailable", "File write could not be confirmed");
   }
 
+  async function putStream(
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    opts: { mediaType: string; contentLength?: number; signal?: AbortSignal },
+  ) {
+    try {
+      if (opts.contentLength !== undefined && Number.isFinite(opts.contentLength)) {
+        const url = storage().presign(key, {
+          method: "PUT",
+          expiresIn: 120,
+          type: opts.mediaType,
+        });
+        const response = await fetch(url, {
+          method: "PUT",
+          redirect: "error",
+          headers: {
+            "content-type": opts.mediaType,
+            "content-length": String(opts.contentLength),
+          },
+          body,
+          signal: opts.signal ?? AbortSignal.timeout(120_000),
+        });
+        await response.body?.cancel();
+        if (!response.ok)
+          throw new CommandError("unavailable", "File write could not be confirmed");
+        return;
+      }
+      const writer = storage().file(key).writer({ type: opts.mediaType });
+      const reader = body.getReader();
+      const onAbort = () => void reader.cancel().catch(() => {});
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        for (;;) {
+          opts.signal?.throwIfAborted();
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value.byteLength > 0) writer.write(value);
+        }
+        await writer.end();
+      } finally {
+        opts.signal?.removeEventListener("abort", onAbort);
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    } catch (cause) {
+      await body.cancel().catch(() => {});
+      return storageError(cause);
+    }
+  }
+
   async function listPage(prefix: string, continuationToken?: string): Promise<ObjectListPage> {
     const response = await storage()
       .list({ prefix, maxKeys: 1000, ...(continuationToken ? { continuationToken } : {}) })
@@ -124,6 +189,7 @@ export function createPrivateObjects(): PrivateObjects {
   return {
     open: (key, range) => request(key, "GET", undefined, undefined, range, true),
     put,
+    putStream,
     putNew: put,
     async read(key) {
       const response = await request(key, "GET");

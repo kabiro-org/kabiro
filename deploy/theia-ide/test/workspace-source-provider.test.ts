@@ -162,23 +162,30 @@ function sourceFixture() {
     version: version(c),
   });
   const transport: SourceTransport = {
-    async request(workspaceID, op, body) {
+    async request(workspaceID, _op, body) {
       const key = `${workspaceID}/${String(body["path"])}`;
-      if (op === "write") {
-        writes.push({ workspaceID, body });
-        const cur = documents.get(key);
-        if (
-          (cur !== undefined && body["version"] !== version(cur)) ||
-          (cur === undefined && body["version"] !== "")
-        )
-          throw new SourceResponseError(409);
-        const saved = Buffer.from(String(body["content"]), "base64").toString();
-        documents.set(key, saved);
-        const { content: _omitted, ...meta } = file(saved);
-        return meta;
-      }
       if (!documents.has(key)) throw new SourceResponseError(404);
-      return file(documents.get(key) ?? "");
+      const { content: _omitted, ...meta } = file(documents.get(key) ?? "");
+      return meta;
+    },
+    async readRaw(workspaceID, path) {
+      const key = `${workspaceID}/${path}`;
+      if (!documents.has(key)) throw new SourceResponseError(404);
+      const text = documents.get(key) ?? "";
+      return { content: new TextEncoder().encode(text), version: version(text) };
+    },
+    async writeRaw(workspaceID, path, content, observed) {
+      writes.push({ workspaceID, body: { path, version: observed } });
+      const key = `${workspaceID}/${path}`;
+      const cur = documents.get(key);
+      if (
+        (cur !== undefined && observed !== version(cur)) ||
+        (cur === undefined && observed !== "")
+      )
+        throw new SourceResponseError(409);
+      const saved = new TextDecoder().decode(content);
+      documents.set(key, saved);
+      return { version: version(saved) };
     },
     watch(workspaceID, changed, disconnected) {
       subscriptions++;
@@ -207,7 +214,16 @@ describe("pinned Theia Workspace provider", () => {
     const calls: string[] = [];
     let changed: ((event: SourceChange) => void) | undefined;
     let mtime = 100;
+    const unusedRaw = {
+      readRaw: async () => {
+        throw new Error("unused");
+      },
+      writeRaw: async () => {
+        throw new Error("unused");
+      },
+    };
     const provider = new KabiroWorkspaceFiles({
+      ...unusedRaw,
       async request(_ws, op, body) {
         calls.push(`${op}:${String(body["path"])}`);
         if (String(body["path"]) === ".vscode/settings.json") throw new SourceResponseError(404);
@@ -339,10 +355,19 @@ describe("workspace source location and search", () => {
     const noWatch = () => {
       throw new Error("Search must not watch");
     };
+    const noRaw = {
+      readRaw: async () => {
+        throw new Error("unused");
+      },
+      writeRaw: async () => {
+        throw new Error("unused");
+      },
+    };
     const [requests, results]: [string[], SearchInWorkspaceResult[]] = [[], []];
     const done = Promise.withResolvers<string | undefined>();
     const search = new KabiroWorkspaceSearch(
       {
+        ...noRaw,
         async request(ws, op, body) {
           requests.push(`${ws}:${op}:${JSON.stringify(body)}`);
           return {
@@ -378,6 +403,7 @@ describe("workspace source location and search", () => {
     let dispatched = 0;
     const cancellable = new KabiroWorkspaceSearch(
       {
+        ...noRaw,
         async request() {
           dispatched++;
           throw new Error("must not dispatch");
@@ -396,6 +422,7 @@ describe("workspace source location and search", () => {
     const truncDone = Promise.withResolvers<string | undefined>();
     const truncated = new KabiroWorkspaceSearch(
       {
+        ...noRaw,
         async request() {
           return { results: [], truncated: true };
         },

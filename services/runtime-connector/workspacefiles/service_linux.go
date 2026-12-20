@@ -41,8 +41,6 @@ func (s *Service) Revoke() { s.revoked.Store(true); s.revoke() }
 
 type sourceRequest struct {
 	Path        string  `json:"path"`
-	Content     []byte  `json:"content,omitempty"`
-	Version     string  `json:"version,omitempty"`
 	Search      *Search `json:"search,omitempty"`
 	Destination string  `json:"destination,omitempty"`
 	Overwrite   bool    `json:"overwrite,omitempty"`
@@ -131,15 +129,13 @@ func (s *Service) Handle(ctx context.Context, req protocol.SourceRequest, w http
 		sourceError(w, http.StatusMethodNotAllowed, "Source operation requires POST")
 		return
 	}
-	if headerValue(req.Headers, "x-kabiro-source-raw") == "1" {
-		if op == "read" {
-			s.handleRawRead(req, w)
-			return
-		}
-		if op == "write" {
-			s.handleRawWrite(req, w)
-			return
-		}
+	if op == "read" {
+		s.handleRawRead(req, w)
+		return
+	}
+	if op == "write" {
+		s.handleRawWrite(req, w)
+		return
 	}
 	var body []byte
 	if req.Body != nil {
@@ -167,10 +163,6 @@ func (s *Service) Handle(ctx context.Context, req protocol.SourceRequest, w http
 			return
 		}
 		value, err = s.source.Files(ctx)
-	case "read":
-		value, err = s.source.Read(in.Path)
-	case "write":
-		value, err = s.source.Write(in.Path, in.Content, in.Version)
 	case "mkdir":
 		err = s.source.Mkdir(in.Path)
 	case "rename":

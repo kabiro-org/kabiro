@@ -217,7 +217,9 @@ export class KabiroScmContribution
       saveable: { dirty: boolean; onDirtyChanged: core.Event<void> };
       onDispose: core.Event<void>;
     }) => {
-      const sub = w.saveable.onDirtyChanged(() => !w.saveable.dirty && this.#scheduleRefresh(200));
+      const sub = w.saveable.onDirtyChanged(
+        () => !w.saveable.dirty && this.#scheduleRefresh(200, true),
+      );
       w.onDispose(() => sub.dispose());
     };
     this.#toDispose.pushAll([
@@ -235,10 +237,10 @@ export class KabiroScmContribution
     this.#toDispose.dispose();
   }
 
-  readonly #onFocus = () => this.#provider && this.#scheduleRefresh(150);
-  #scheduleRefresh(ms: number) {
+  readonly #onFocus = () => this.#provider && this.#scheduleRefresh(150, true);
+  #scheduleRefresh(ms: number, light = false) {
     clearTimeout(this.#timer);
-    this.#timer = setTimeout(() => void this.#refresh(), ms);
+    this.#timer = setTimeout(() => void this.#refresh(light), ms);
   }
   #detach() {
     this.#repo?.dispose();
@@ -311,13 +313,30 @@ export class KabiroScmContribution
     return next;
   }
 
-  async #refresh() {
+  async #refresh(light = false) {
     const rt = rtCtx.readyRuntime(this.#runtime);
     if (!rt || !this.#provider || this.#busy) return;
     const serial = this.#serial;
+    const prev = this.#provider.status;
+    const skipEnrich = light && Boolean(prev);
     try {
-      const next = await this.resolver.client.request(rt.workspaceID, "status");
-      if (serial === this.#serial && this.#provider) this.#apply(next);
+      const next = await this.resolver.client.request(
+        rt.workspaceID,
+        "status",
+        skipEnrich ? { skipEnrich: true } : {},
+      );
+      if (serial === this.#serial && this.#provider) {
+        const merged =
+          skipEnrich && prev && next.head === prev.head
+            ? {
+                ...next,
+                branches: prev.branches,
+                baseFiles: prev.baseFiles,
+                stashes: prev.stashes,
+              }
+            : next;
+        this.#apply(merged);
+      }
     } catch {}
   }
 

@@ -184,7 +184,7 @@ func (w *nativeBrowserWorker) start() error {
 	if w.proxyStop, err = w.startProxy(w.ctx); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(context.Background(), "/usr/local/bin/kabiro-browser-worker")
+	cmd := exec.CommandContext(w.ctx, "/usr/local/bin/kabiro-browser-worker")
 	if err := prepareNativeBrowserProcess(cmd); err != nil {
 		return err
 	}

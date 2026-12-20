@@ -422,7 +422,7 @@ export function createSubstrateProvisioner(deps: {
       const [row] = await tx.execute<IsolatedScope>(expression`
         SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", c.staging_promotion->>'commitSha' AS revision
         FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id
-        WHERE c.project_id=${req.projectID} AND c.staging_promotion->>'id'=${req.promotionID} AND c.meta->'merge'->>'state'='succeeded'`);
+        WHERE c.project_id=${req.projectID} AND c.staging_promotion->>'id'=${req.promotionID} AND c.merge_state='succeeded'`);
       if (!row)
         throw new CommandError(
           "conflict",

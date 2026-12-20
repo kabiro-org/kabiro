@@ -23,8 +23,49 @@ type connCache struct {
 	conns map[string]cachedConn
 }
 
+type cachedFile struct {
+	mtime int64
+	size  int64
+	data  []byte
+	hash  [32]byte
+}
+
+var fileCache struct {
+	mu    sync.Mutex
+	items map[string]cachedFile
+}
+
+func readCachedFile(path string) ([]byte, [32]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, [32]byte{}, err
+	}
+	mtime, size := info.ModTime().UnixNano(), info.Size()
+	fileCache.mu.Lock()
+	if hit, ok := fileCache.items[path]; ok && hit.mtime == mtime && hit.size == size {
+		fileCache.mu.Unlock()
+		return hit.data, hit.hash, nil
+	}
+	fileCache.mu.Unlock()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, [32]byte{}, err
+	}
+	hash := sha256.Sum256(raw)
+	fileCache.mu.Lock()
+	if fileCache.items == nil {
+		fileCache.items = make(map[string]cachedFile)
+	}
+	if len(fileCache.items) >= 32 {
+		clear(fileCache.items)
+	}
+	fileCache.items[path] = cachedFile{mtime: mtime, size: size, data: raw, hash: hash}
+	fileCache.mu.Unlock()
+	return raw, hash, nil
+}
+
 func readToken(tokenFile string) (string, error) {
-	raw, err := os.ReadFile(tokenFile)
+	raw, _, err := readCachedFile(tokenFile)
 	if err != nil {
 		return "", fmt.Errorf("read projected token: %w", err)
 	}
@@ -46,11 +87,10 @@ func dialSubstrateClient(endpoint string, ca []byte) (*grpc.ClientConn, error) {
 }
 
 func (c *connCache) acquire(endpoint, caFile string) (*grpc.ClientConn, error) {
-	ca, err := os.ReadFile(caFile)
+	ca, hash, err := readCachedFile(caFile)
 	if err != nil {
 		return nil, fmt.Errorf("read serving CA: %w", err)
 	}
-	hash := sha256.Sum256(ca)
 
 	c.mu.Lock()
 	if entry, ok := c.conns[endpoint]; ok && entry.caHash == hash {

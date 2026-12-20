@@ -87,6 +87,12 @@ describe("developer IDE file search, labels, and presentation", () => {
           truncated: false,
         };
       },
+      readRaw: async () => {
+        throw new Error("unused");
+      },
+      writeRaw: async () => {
+        throw new Error("unused");
+      },
       watch: () => () => {},
     };
     const search = new KabiroWorkspaceFileSearch(transport);
@@ -180,7 +186,7 @@ describe("developer IDE file search, labels, and presentation", () => {
     expect(a).toEqual(b);
     expect(c.label).toBe("Personal · App");
     expect(calls).toEqual(["stat", "context"]);
-    await client.request("ws-1", "write", { path: "README.md", content: "hi" });
+    await client.writeRaw("ws-1", "README.md", new TextEncoder().encode("hi"), "");
     await client.request("ws-1", "stat", { path: "" });
     expect(calls).toEqual(["stat", "context", "write", "stat"]);
   });

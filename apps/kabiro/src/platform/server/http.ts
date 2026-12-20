@@ -65,6 +65,19 @@ export type BoundedBodyResult =
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
 
+function concatChunks(chunks: readonly Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
+  if (chunks.length === 0) return new Uint8Array(0);
+  if (chunks.length === 1 && chunks[0] && chunks[0].buffer instanceof ArrayBuffer)
+    return chunks[0] as Uint8Array<ArrayBuffer>;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 export async function readBoundedRequestBody(
   request: Pick<Request, "headers" | "body">,
   {
@@ -100,7 +113,7 @@ export async function readBoundedRequestBody(
       if (total > maxBytes) return { ok: false, reason: "too-large" };
       chunks.push(value);
     }
-    return { ok: true, bytes: new Uint8Array(Buffer.concat(chunks, total)) };
+    return { ok: true, bytes: concatChunks(chunks, total) };
   } catch (cause) {
     if (signal?.aborted) signal.throwIfAborted();
     if (timeout?.aborted) return { ok: false, reason: "timeout" };

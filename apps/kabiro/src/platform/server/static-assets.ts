@@ -29,7 +29,19 @@ const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["content-security-policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"],
 ];
 
-function serveFile(fullPath: string, urlPath: string, request: Request): Response | undefined {
+type StaticMeta = {
+  readonly isFile: boolean;
+  readonly br: { path: string; size: number; mtimeMs: number } | null;
+  readonly gz: { path: string; size: number; mtimeMs: number } | null;
+  readonly raw: { size: number; mtimeMs: number };
+};
+const staticMetaCache = new Map<string, StaticMeta>();
+
+function statStaticMeta(fullPath: string, cacheable: boolean): StaticMeta | undefined {
+  if (cacheable) {
+    const hit = staticMetaCache.get(fullPath);
+    if (hit) return hit;
+  }
   let info: ReturnType<typeof statSync>;
   try {
     info = statSync(fullPath);
@@ -37,16 +49,46 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
   } catch {
     return undefined;
   }
+  const probe = (ext: string) => {
+    const p = `${fullPath}${ext}`;
+    if (!existsSync(p)) return null;
+    try {
+      const s = statSync(p);
+      return s.isFile() ? { path: p, size: s.size, mtimeMs: s.mtimeMs } : null;
+    } catch {
+      return null;
+    }
+  };
+  const meta: StaticMeta = {
+    isFile: true,
+    raw: { size: info.size, mtimeMs: info.mtimeMs },
+    br: probe(".br"),
+    gz: probe(".gz"),
+  };
+  if (cacheable) {
+    if (staticMetaCache.size >= 512) {
+      const oldest = staticMetaCache.keys().next().value;
+      if (oldest !== undefined) staticMetaCache.delete(oldest);
+    }
+    staticMetaCache.set(fullPath, meta);
+  }
+  return meta;
+}
+
+function serveFile(fullPath: string, urlPath: string, request: Request): Response | undefined {
+  const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(fullPath);
+  const artwork = /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg";
+  const meta = statStaticMeta(fullPath, immutable || artwork);
+  if (!meta) return undefined;
   const ae = request.headers.has("range")
     ? ""
     : (request.headers.get("accept-encoding") ?? "").toLowerCase();
-  const matched = ENCODINGS.find(([, re, ext]) => re.test(ae) && existsSync(`${fullPath}${ext}`));
+  const matched = ENCODINGS.find(([key, re]) => re.test(ae) && (key === "br" ? meta.br : meta.gz));
   const encoding = matched ? matched[0] : "identity";
-  const servedPath = matched ? `${fullPath}${matched[2]}` : fullPath;
-  const servedInfo = matched ? statSync(servedPath) : info;
-  if (!servedInfo.isFile()) return undefined;
-  const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[a-z0-9]+$/i.test(fullPath);
-  const artwork = /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg";
+  const variant = encoding === "br" ? meta.br : encoding === "gzip" ? meta.gz : null;
+  const servedPath = variant ? variant.path : fullPath;
+  const servedSize = variant ? variant.size : meta.raw.size;
+  const servedMtime = variant ? variant.mtimeMs : meta.raw.mtimeMs;
   const headers = new Headers({
     "content-type": Bun.file(fullPath).type || "application/octet-stream",
     "cache-control": immutable
@@ -59,13 +101,13 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
   });
   if (encoding !== "identity") headers.set("content-encoding", encoding);
   if (immutable || artwork) {
-    const etag = `"${servedInfo.size.toString(16)}-${Math.trunc(servedInfo.mtimeMs).toString(16)}-${encoding}"`;
+    const etag = `"${servedSize.toString(16)}-${Math.trunc(servedMtime).toString(16)}-${encoding}"`;
     headers.set("etag", etag);
     const inm = request.headers.get("if-none-match");
     if (inm?.split(",").some((v) => v.trim() === "*" || v.trim().replace(/^W\//, "") === etag))
       return new Response(null, { status: 304, headers });
   }
-  headers.set("content-length", String(servedInfo.size));
+  headers.set("content-length", String(servedSize));
   return new Response(request.method === "HEAD" ? null : Bun.file(servedPath), { headers });
 }
 

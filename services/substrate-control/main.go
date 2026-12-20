@@ -237,6 +237,12 @@ loop:
 			case sem <- struct{}{}:
 			case <-serveCtx.Done():
 				break loop
+			default:
+				writeResponse(serveResponse{
+					ID:    c.ID,
+					Error: &rpcError{Code: codes.ResourceExhausted.String(), Message: "substrate control concurrency limit reached"},
+				})
+				continue
 			}
 			reqCtx, cancel := commandContext(serveCtx, c.TimeoutMs)
 			inFlightMu.Lock()

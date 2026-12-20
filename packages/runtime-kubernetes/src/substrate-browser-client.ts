@@ -747,6 +747,30 @@ async function openNativeBrowserSocket(
       if (parsed.error) throw new SubstrateBrowserOperationError(parsed.action, parsed.error);
       return parsed.data === undefined ? {} : { data: parsed.data };
     },
+    async openRecordingStream(maxBytes: number, callSignal?: AbortSignal) {
+      if (closed || !confirmed)
+        throw new Error("Native Browser connection ended; do not replay unknown operations");
+      const dlSignal = combineSignal(45_000, callSignal);
+      const response = await fetch(new URL("/recording", httpBaseURL), {
+        method: "GET",
+        headers: authHeaders,
+        tls,
+        signal: dlSignal,
+      });
+      if (!response.ok || !response.body)
+        throw new Error("Native Browser recording download is unavailable");
+      const rawLen = response.headers.get("content-length");
+      const contentLength =
+        rawLen !== null && /^\d+$/.test(rawLen.trim()) ? Number(rawLen.trim()) : undefined;
+      if (contentLength !== undefined && contentLength > maxBytes) {
+        await response.body.cancel().catch(() => {});
+        throw new Error("Native Browser recording exceeds its bound");
+      }
+      return {
+        body: response.body,
+        contentLength,
+      };
+    },
     async downloadRecording(maxBytes: number, callSignal?: AbortSignal) {
       if (closed || !confirmed)
         throw new Error("Native Browser connection ended; do not replay unknown operations");

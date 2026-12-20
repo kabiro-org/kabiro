@@ -311,6 +311,8 @@ export function createSubstrateBrowsers(
         throw cause;
       }
     },
+    openRecordingStream: (scope: BrowserExecutionScope, maxBytes: number, signal?: AbortSignal) =>
+      requireLive(scope, "browser-recording-download").client.openRecordingStream(maxBytes, signal),
     downloadRecording: (scope: BrowserExecutionScope, maxBytes: number, signal?: AbortSignal) =>
       requireLive(scope, "browser-recording-download").client.downloadRecording(maxBytes, signal),
     httpObservations(scope: BrowserExecutionScope, app: string, after: number) {

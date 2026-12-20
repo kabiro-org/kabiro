@@ -397,21 +397,41 @@ export function createDeveloperIDEEdge(
       for (const [token, grant] of [...grantMap]) if (grant.userID === userID) revokeGrant(token);
     },
     async sweep(userID?: string): Promise<boolean> {
+      const currentNow = now();
+      const active: Array<readonly [string, CachedIDEGrant]> = [];
       let swept = false;
       for (const [token, grant] of [...grantMap]) {
         if (userID && grant.userID !== userID) continue;
         swept = true;
-        const allowed =
-          (await hasValidSession(grant)) &&
-          (options?.skipAccessCheck ||
-            (await assertDeveloperAccess(database, grant.userID).then(
-              () => true,
-              (cause: unknown) => {
-                if (cause instanceof CommandError) return false;
-                throw cause;
-              },
-            )));
-        if (!allowed) revokeGrant(token);
+        if (grant.expires <= currentNow) revokeGrant(token);
+        else active.push([token, grant]);
+      }
+      const sessionResults = new Map<string, boolean>();
+      const devResults = new Map<string, boolean>();
+      const isGrantAllowed = async (grant: CachedIDEGrant): Promise<boolean> => {
+        const sKey = `${grant.userID}:${grant.sessionID}`;
+        let sessionOk = sessionResults.get(sKey);
+        if (sessionOk === undefined) {
+          sessionOk = await hasValidSession(grant);
+          sessionResults.set(sKey, sessionOk);
+        }
+        if (!sessionOk) return false;
+        if (options?.skipAccessCheck) return true;
+        let devOk = devResults.get(grant.userID);
+        if (devOk === undefined) {
+          devOk = await assertDeveloperAccess(database, grant.userID).then(
+            () => true,
+            (cause: unknown) => {
+              if (cause instanceof CommandError) return false;
+              throw cause;
+            },
+          );
+          devResults.set(grant.userID, devOk);
+        }
+        return devOk;
+      };
+      for (const [token, grant] of active) {
+        if (!(await isGrantAllowed(grant))) revokeGrant(token);
       }
       runtime.sweep();
       return swept || requests.size > 0;
