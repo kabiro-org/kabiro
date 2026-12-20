@@ -8,9 +8,10 @@ import {
   Show,
   useContext,
 } from "solid-js";
-import { z } from "zod";
+import type { z } from "zod";
 import type { ReviewFeedback, reviewRegion, VisualReview } from "#domain/review";
 import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
+import { isUuid } from "../../app/navigation/params";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { MentionContext } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
@@ -155,7 +156,19 @@ export function useReviewFeedback(options: {
             form.set("context", JSON.stringify(input.capture.context));
             try {
               media = await protocolRequest(
-                z.object({ id: z.uuid(), page: z.string().optional() }),
+                {
+                  safeParse(value: unknown) {
+                    if (!value || typeof value !== "object") return { success: false as const };
+                    const rec = value as Record<string, unknown>;
+                    if (!isUuid(rec["id"])) return { success: false as const };
+                    if (rec["page"] !== undefined && typeof rec["page"] !== "string")
+                      return { success: false as const };
+                    return {
+                      success: true as const,
+                      data: { id: rec["id"], page: rec["page"] as string | undefined },
+                    };
+                  },
+                },
                 `/api/changes/${changeID}/review/stills`,
                 { method: "POST", body: form },
               );

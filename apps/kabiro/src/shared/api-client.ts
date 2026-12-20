@@ -1,7 +1,8 @@
-import { z } from "zod";
 import { plainErrorMessage } from "./command-error";
 
-const errorResponseSchema = z.object({ error: z.string().optional() });
+export type SafeParser<T> = {
+  safeParse(value: unknown): { success: true; data: T } | { success: false };
+};
 
 export class APIRequestError extends Error {
   constructor(
@@ -13,17 +14,16 @@ export class APIRequestError extends Error {
   }
 }
 
-function parseResponse<TSchema extends z.ZodType>(
-  schema: TSchema,
-  status: number,
-  value: unknown,
-): z.output<TSchema> {
+function parseResponse<T>(schema: SafeParser<T>, status: number, value: unknown): T {
   if (status < 200 || status >= 300) {
-    const error = errorResponseSchema.safeParse(value);
+    const rawError =
+      value && typeof value === "object" && "error" in value
+        ? (value as { error?: unknown }).error
+        : undefined;
     throw new APIRequestError(
       status,
       plainErrorMessage(
-        error.success && error.data.error ? error.data.error : `Request failed with ${status}`,
+        typeof rawError === "string" && rawError ? rawError : `Request failed with ${status}`,
       ),
     );
   }
@@ -40,11 +40,11 @@ type JSONProtocolPath =
 
 // Better Auth owns its session protocol; still images use multipart bytes.
 // Product reads and commands must use named Server Functions instead.
-export async function protocolRequest<TSchema extends z.ZodType>(
-  schema: TSchema,
+export async function protocolRequest<T>(
+  schema: SafeParser<T>,
   path: JSONProtocolPath,
   options?: RequestInit,
-): Promise<z.output<TSchema>> {
+): Promise<T> {
   if (
     path !== "/api/auth/sign-out" &&
     path !== "/api/auth/sign-in/sso" &&
@@ -58,8 +58,8 @@ export async function protocolRequest<TSchema extends z.ZodType>(
 
 // XHR exposes actual transfer completion separately from the server's processing response.
 // This makes no retries. Only raw Attachment bytes use this authenticated PUT.
-export function apiUpload<TSchema extends z.ZodType>(
-  schema: TSchema,
+export function apiUpload<T>(
+  schema: SafeParser<T>,
   path: string,
   options: {
     body: ArrayBuffer;
@@ -67,7 +67,7 @@ export function apiUpload<TSchema extends z.ZodType>(
     onProgress(loaded: number, total: number): void;
     onTransferred(): void;
   },
-): Promise<z.output<TSchema>> {
+): Promise<T> {
   if (!/^\/api\/attachments\/[^/?#]+$/.test(path))
     return Promise.reject(new Error("Only raw Attachment uploads use this HTTP protocol."));
   return new Promise((resolve, reject) => {
@@ -100,4 +100,6 @@ export function apiUpload<TSchema extends z.ZodType>(
   });
 }
 
-export const emptyResponseSchema = z.unknown();
+export const emptyResponseSchema: SafeParser<unknown> = {
+  safeParse: (data) => ({ success: true, data }),
+};
