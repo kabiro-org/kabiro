@@ -33,15 +33,23 @@ async function feedbackIn(
   ticketID: string,
   dispatchedVersions?: ReadonlyMap<string, number>,
 ): Promise<ReviewFeedback[]> {
-  const rows = await db.execute<Omit<ReviewFeedback, "correctionState">>(query`
-    SELECT feedback.id, feedback.kind, feedback.state, feedback.version,
-      feedback.author_id AS "authorId", author.name AS author, feedback.commit_sha AS "commitSha",
-      feedback.annotation, feedback.created_at::text AS "createdAt",
-      COALESCE(feedback.messages, '[]'::jsonb) AS messages
-    FROM kabiro.review_feedback feedback
-    JOIN auth."user" author ON author.id=feedback.author_id
-    WHERE feedback.ticket_id=${ticketID}
-    ORDER BY feedback.created_at, feedback.id`);
+  const rows = await db
+    .select({
+      id: reviewFeedback.id,
+      kind: reviewFeedback.kind,
+      state: reviewFeedback.state,
+      version: reviewFeedback.version,
+      authorId: reviewFeedback.authorId,
+      author: authUser.name,
+      commitSha: reviewFeedback.commitSha,
+      annotation: reviewFeedback.annotation,
+      createdAt: query<string>`${reviewFeedback.createdAt}::text`,
+      messages: reviewFeedback.messages,
+    })
+    .from(reviewFeedback)
+    .innerJoin(authUser, eq(authUser.id, reviewFeedback.authorId))
+    .where(eq(reviewFeedback.ticketId, ticketID))
+    .orderBy(reviewFeedback.createdAt, reviewFeedback.id);
   const activeRun = activeRuns.byChange(ticketID);
   const activeBatch = new Map(
     (activeRun?.feedbackBatch ?? []).map((entry) => [entry.id, entry.version]),
@@ -56,7 +64,12 @@ async function feedbackIn(
       else if (sentVersion !== undefined && sentVersion >= row.version) correctionState = "sent";
       else correctionState = "pending";
     }
-    return { ...row, correctionState };
+    return {
+      ...row,
+      annotation: (row.annotation ?? null) as ReviewFeedback["annotation"],
+      messages: Array.isArray(row.messages) ? row.messages : [],
+      correctionState,
+    };
   });
 }
 
@@ -113,7 +126,9 @@ async function appendMessageAndNotify(
   };
   await tx
     .update(reviewFeedback)
-    .set({ messages: query`${reviewFeedback.messages} || ${JSON.stringify([entry])}::jsonb` })
+    .set({
+      messages: query`${reviewFeedback.messages} || ${JSON.stringify([entry])}::text::jsonb`,
+    })
     .where(eq(reviewFeedback.id, p.feedbackId));
   await bindAttachmentReferencesIn(tx, {
     projectId: p.projectID,

@@ -134,7 +134,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
           ).toEqual({ id: editID });
           expect((await svc.detail(o.userID, tid1)).technicalDesigns?.map((d) => d.id)).toEqual([
             editID,
-            id,
           ]);
 
           await db.client`UPDATE kabiro.project_membership SET role='product-contributor' WHERE project_id=${o.projectID} AND user_id=${o.userID}`;

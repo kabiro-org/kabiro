@@ -221,8 +221,6 @@ async function loadAdmittableTicket(
     row.opencodeSessionId && !row.opencodeSessionId.startsWith("ses_kabiro_review_")
       ? row.opencodeSessionId
       : null;
-  if (input.kind !== "change-start" && !existingSession)
-    throw new CommandError("conflict", "Change Agent has not been started");
 
   return { row, latestReq, conversation, existingSession };
 }
