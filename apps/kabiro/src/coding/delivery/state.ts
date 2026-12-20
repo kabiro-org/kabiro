@@ -275,27 +275,6 @@ type DiagnosisMeta = {
   runtimeAttemptId?: string;
   jobs?: DiagnosisJobMeta[];
 } | null;
-type ObservationsMeta = {
-  jobs?: Array<{
-    id?: number;
-    name?: string;
-    status?: string;
-    steps?: Array<{ number?: number; name?: string; status?: string }>;
-  }>;
-} | null;
-
-const VALID_CHECK_STATUS = new Set<VerificationJobView["status"]>([
-  "success",
-  "failure",
-  "cancelled",
-  "skipped",
-  "pending",
-  "unknown",
-]);
-const normStatus = (v: unknown): VerificationJobView["status"] =>
-  typeof v === "string" && VALID_CHECK_STATUS.has(v as VerificationJobView["status"])
-    ? (v as VerificationJobView["status"])
-    : "unknown";
 const isValidJob = <T extends { id?: number; name?: string }>(
   raw: T,
 ): raw is T & { id: number; name: string } =>
@@ -305,41 +284,7 @@ export function extractVerificationJobs(
   verificationMeta: Record<string, unknown> | null | undefined,
 ): VerificationJobView[] | undefined {
   if (!verificationMeta) return undefined;
-  const obs = (verificationMeta["observations"] ?? null) as ObservationsMeta;
   const diag = (verificationMeta["diagnosis"] ?? null) as DiagnosisMeta;
-  const [diagById, diagByName] = [
-    new Map<number, DiagnosisJobMeta>(),
-    new Map<string, DiagnosisJobMeta>(),
-  ];
-  for (const job of diag?.jobs ?? []) {
-    if (typeof job.id === "number" && job.id > 0) diagById.set(job.id, job);
-    if (typeof job.name === "string" && job.name) diagByName.set(job.name, job);
-  }
-  const observed = (obs?.jobs ?? []).flatMap((raw): VerificationJobView[] => {
-    if (!isValidJob(raw)) return [];
-    const match = diagById.get(raw.id) ?? diagByName.get(raw.name);
-    return [
-      {
-        id: raw.id,
-        name: raw.name,
-        status: normStatus(raw.status),
-        steps: (raw.steps ?? []).flatMap((s, idx) =>
-          s.name
-            ? [
-                {
-                  number: typeof s.number === "number" && s.number >= 0 ? s.number : idx + 1,
-                  name: s.name,
-                  status: normStatus(s.status),
-                },
-              ]
-            : [],
-        ),
-        ...(match?.stepName ? { failedStepName: match.stepName } : {}),
-        ...(match?.output ? { failureOutput: match.output } : {}),
-      },
-    ];
-  });
-  if (observed.length > 0) return observed;
   const diagnosed = (diag?.jobs ?? []).flatMap((raw): VerificationJobView[] =>
     isValidJob(raw)
       ? [

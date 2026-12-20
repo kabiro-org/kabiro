@@ -49,26 +49,18 @@ type PorcelainStatus struct {
 	Files  []PersonalGitFile
 }
 
-type personalGitCommit struct {
-	SHA          string `json:"sha"`
-	Subject      string `json:"subject"`
-	Author       string `json:"author"`
-	RelativeDate string `json:"relativeDate"`
-}
-
 type personalGitStash struct {
 	Index   string `json:"index"`
 	Message string `json:"message"`
 }
 
 type personalGitStatus struct {
-	Head      string              `json:"head"`
-	Branch    string              `json:"branch"`
-	Files     []PersonalGitFile   `json:"files"`
-	Branches  []string            `json:"branches,omitempty"`
-	BaseFiles []PersonalGitFile   `json:"baseFiles,omitempty"`
-	Commits   []personalGitCommit `json:"commits,omitempty"`
-	Stashes   []personalGitStash  `json:"stashes,omitempty"`
+	Head      string             `json:"head"`
+	Branch    string             `json:"branch"`
+	Files     []PersonalGitFile  `json:"files"`
+	Branches  []string           `json:"branches,omitempty"`
+	BaseFiles []PersonalGitFile  `json:"baseFiles,omitempty"`
+	Stashes   []personalGitStash `json:"stashes,omitempty"`
 }
 
 func personalGitOptions(workspace string, discardErr bool) (RunOptions, error) {
@@ -270,15 +262,6 @@ func enrichPersonalGitStatus(ctx context.Context, workspace string, status *pers
 			}
 		})
 	}
-	wg.Go(func() {
-		if raw, err := PersonalGitCommand(ctx, workspace, "log", "-n", "15", "--format=%H%x1f%s%x1f%an%x1f%cr"); err == nil {
-			for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
-				if f := strings.SplitN(line, "\x1f", 4); len(f) == 4 && protocol.ValidCommitSHA(f[0]) {
-					status.Commits = append(status.Commits, personalGitCommit{SHA: f[0], Subject: f[1], Author: f[2], RelativeDate: f[3]})
-				}
-			}
-		}
-	})
 	wg.Go(func() {
 		if raw, err := PersonalGitCommand(ctx, workspace, "stash", "list", "-n", "10", "--format=%gd%x1f%gs"); err == nil {
 			for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {

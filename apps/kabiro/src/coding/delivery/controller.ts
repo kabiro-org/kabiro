@@ -50,7 +50,6 @@ export function createDeliveryController(
   const running = new Map<string, Promise<boolean>>();
   const dirty = new Set<string>();
   const pending = new Set<Promise<unknown>>();
-  const diffCache = new Map<string, ChangeCodeDiff>();
   const mergeQueue = createKeyedQueue();
   let [closed, reconcilingAll] = [false, false];
   let closing: Promise<void> | undefined;
@@ -299,14 +298,6 @@ export function createDeliveryController(
     return view;
   };
 
-  function storeCachedDiff(key: string, value: ChangeCodeDiff) {
-    if (diffCache.size >= 64) {
-      const oldest = diffCache.keys().next().value;
-      if (oldest !== undefined) diffCache.delete(oldest);
-    }
-    diffCache.set(key, value);
-  }
-
   async function resolvePullRequestMeta(
     repo: ReturnType<typeof forgeRepositoryFromURL>,
     change: DeliveryState,
@@ -492,18 +483,9 @@ export function createDeliveryController(
       await projectDevelopmentAuthorityIn(db, userID, change.projectID);
       const repo = forgeRepositoryFromURL(change.repositoryURL);
       const { prNumber, prUrl } = await resolvePullRequestMeta(repo, change);
-      const cacheKey =
-        prNumber && change.commitSHA
-          ? `${changeID}:${prNumber}:${change.baseSHA}:${change.commitSHA}`
-          : undefined;
-      const cached = cacheKey ? diffCache.get(cacheKey) : undefined;
-      if (cached) return cached;
-      const livePr = prNumber
-        ? await forge.getPullRequest(repo, change.defaultBranch, change.branchName)
-        : null;
       const listed = prNumber ? await forge.listPullRequestFiles(repo, prNumber) : null;
       const files = listed?.files ?? [];
-      const result: ChangeCodeDiff = {
+      return {
         ...(prNumber ? { pullRequestNumber: prNumber } : {}),
         ...(prUrl ? { pullRequestUrl: prUrl } : {}),
         baseBranch: change.defaultBranch,
@@ -514,15 +496,6 @@ export function createDeliveryController(
         truncated: Boolean(listed?.truncated),
         files,
       };
-      if (
-        cacheKey &&
-        listed &&
-        livePr &&
-        livePr.headSha === change.commitSHA &&
-        livePr.baseSha === change.baseSHA
-      )
-        storeCachedDiff(cacheKey, result);
-      return result;
     },
     approveView: async (userID: string, changeID: string): Promise<DeliveryView> =>
       requireView(await api.approve(changeID, userID)),

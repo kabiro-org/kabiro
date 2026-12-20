@@ -64,51 +64,7 @@ test.each<{
     expected: undefined,
   },
   {
-    name: "merges observations with diagnosis failure excerpts",
-    meta: {
-      observations: {
-        jobs: [
-          {
-            id: 10,
-            name: "unit-tests",
-            status: "failure",
-            steps: [
-              { number: 1, name: "Checkout", status: "success" },
-              { number: 2, name: "bun test", status: "failure" },
-            ],
-          },
-          { id: 11, name: "lint", status: "success", steps: [] },
-        ],
-      },
-      diagnosis: {
-        kind: "check-failed",
-        jobs: [
-          {
-            id: 10,
-            name: "unit-tests",
-            stepName: "bun test",
-            output: "Expected 1 to be 2",
-          },
-        ],
-      },
-    },
-    expected: [
-      {
-        id: 10,
-        name: "unit-tests",
-        status: "failure",
-        steps: [
-          { number: 1, name: "Checkout", status: "success" },
-          { number: 2, name: "bun test", status: "failure" },
-        ],
-        failedStepName: "bun test",
-        failureOutput: "Expected 1 to be 2",
-      },
-      { id: 11, name: "lint", status: "success", steps: [] },
-    ],
-  },
-  {
-    name: "falls back to diagnosis-only jobs when observations are absent",
+    name: "extracts diagnosis jobs",
     meta: {
       diagnosis: {
         kind: "check-failed",

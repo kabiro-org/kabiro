@@ -398,7 +398,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           .from(projectRelease)
           .where(eq(projectRelease.projectId, projectID))
           .orderBy(desc(projectRelease.createdAt))
-          .limit(100),
+          .limit(25),
         canManageAccess ? readProjectReleaseGrants(database.db, projectID) : Promise.resolve([]),
         database.db
           .select({ version: projectRelease.version })

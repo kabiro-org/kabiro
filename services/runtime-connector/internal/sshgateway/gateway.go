@@ -248,7 +248,9 @@ func (g *Gateway) handleConn(ctx context.Context, raw net.Conn, releaseHandshake
 		return
 	}
 	wsDialCtx, cancelDial := context.WithTimeout(ctx, streamDialTimeout)
-	ws, resp, err := websocket.DefaultDialer.DialContext(wsDialCtx, streamURL, http.Header{GatewaySecretHeader: {g.cfg.Secret}, StreamTokenHeader: {streamToken}})
+	dialer := *websocket.DefaultDialer
+	dialer.EnableCompression = true
+	ws, resp, err := dialer.DialContext(wsDialCtx, streamURL, http.Header{GatewaySecretHeader: {g.cfg.Secret}, StreamTokenHeader: {streamToken}})
 	cancelDial()
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()

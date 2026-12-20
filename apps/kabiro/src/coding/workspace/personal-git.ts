@@ -307,7 +307,9 @@ export async function readPersonalWorkspaceOverlay(
   }
   if (!ws) return null;
   try {
-    const status = await createPersonalGit(database, hub).read(ws.workspaceID, userID);
+    const status = await createPersonalGit(database, hub).read(ws.workspaceID, userID, undefined, {
+      skipEnrich: true,
+    });
     const statusFiles = "files" in status ? status.files : [];
     const candidatePaths = [
       ...new Set(

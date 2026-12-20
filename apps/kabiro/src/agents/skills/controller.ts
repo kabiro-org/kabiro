@@ -326,7 +326,7 @@ export function createSkillController(database: ReturnType<typeof createDatabase
       tx: DbExecutor,
       context: { projectID: string; userID: string; personal?: boolean },
     ) {
-      const view = await library.viewIn(tx, context.userID, context.projectID);
+      const view = await library.viewIn(tx, context.userID, context.projectID, true);
       try {
         const assignments = librarySkillAssignments(
           view.entries,

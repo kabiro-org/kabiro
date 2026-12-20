@@ -245,13 +245,13 @@ func TestPersonalGitStageUnstageDiscardShowBranchesStashAndBatches(t *testing.T)
 			staged++
 		}
 	}
-	testutil.Checkf(t, st.Head == head && len(st.Branches) == 0 && len(st.Commits) == 0 && len(st.Stashes) == 0 && staged == 2, "batch stage: %+v", st)
+	testutil.Checkf(t, st.Head == head && len(st.Branches) == 0 && len(st.Stashes) == 0 && staged == 2, "batch stage: %+v", st)
 	_, err = callPersonalGit(t, a, personalGitRequest{Action: "discard", Branch: "main", ExpectedHead: head, Paths: []string{"app.txt", "../escape"}})
 	testutil.Check(t, err != nil, "invalid batch path admitted")
 	st = mustPersonalStatus(t, a, personalGitRequest{Action: "unstage", Branch: "main", Paths: []string{"app.txt", "u1.txt"}, SkipEnrich: true})
 	testutil.Check(t, !hasStagedChanges(st.Files), "batch unstage")
 	st = mustPersonalStatus(t, a, personalGitRequest{Action: "discard", Branch: "main", ExpectedHead: head, Paths: []string{"app.txt", "u1.txt", "u2.txt"}, SkipEnrich: true})
-	testutil.Checkf(t, len(st.Files) == 0 && len(st.Branches) == 0 && len(st.Commits) == 0, "batch discard: %+v", st)
+	testutil.Checkf(t, len(st.Files) == 0 && len(st.Branches) == 0, "batch discard: %+v", st)
 }
 
 func TestParentGitSecurityHooksCancellationAndPorcelain(t *testing.T) {

@@ -470,7 +470,10 @@ func (g *nativeBrowserGateway) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "native Browser requires original owned cleanup", http.StatusConflict)
 		return
 	}
-	conn, err := (&websocket.Upgrader{Subprotocols: []string{nativeBrowserProtocol}}).Upgrade(w, r, http.Header{"X-Kabiro-Actor-Uid": {g.uid}})
+	conn, err := (&websocket.Upgrader{
+		Subprotocols:      []string{nativeBrowserProtocol},
+		EnableCompression: true,
+	}).Upgrade(w, r, http.Header{"X-Kabiro-Actor-Uid": {g.uid}})
 	if err != nil {
 		g.connected.Store(false)
 		return
