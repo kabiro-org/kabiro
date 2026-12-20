@@ -86,7 +86,7 @@ function createFlushingCompressionStream(
       : createGzip({ level: 6 });
   const flushMode = encoding === "br" ? constants.BROTLI_OPERATION_FLUSH : constants.Z_SYNC_FLUSH;
   const reader = source.getReader();
-  let closed = false;
+  let [closed, readerDone] = [false, false];
   let settlePending: (() => void) | undefined;
 
   const failAndCleanup = (
@@ -126,11 +126,12 @@ function createFlushingCompressionStream(
       compressor.on("error", (cause) => failAndCleanup(controller, cause));
     },
     async pull(controller) {
-      if (closed) return;
+      if (closed || readerDone) return;
       try {
         const { done, value } = await reader.read();
         if (closed) return;
         if (done) {
+          readerDone = true;
           compressor.end();
           reader.releaseLock();
           return;

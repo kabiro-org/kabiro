@@ -13,6 +13,7 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
+import { createChangeEffect } from "../../shared/change-effect";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import {
@@ -284,28 +285,26 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
     { icon: "refresh", label: "workspace.runtimeReloadPreview", onClick: () => reload() },
   ];
 
+  createChangeEffect(
+    () => (props.active !== false ? props.attemptID : undefined),
+    (id) => {
+      if (id) notifyUse(id);
+    },
+  );
+  createChangeEffect(appReady, (ready, prev) => {
+    if (
+      ready &&
+      prev === false &&
+      !disposed &&
+      props.active !== false &&
+      !props.reconnecting &&
+      untrack(frameState).kind === "failed"
+    )
+      reload(false);
+  });
+
   return (
     <div class="runtime-preview-shell flex flex-1 min-w-0 min-h-0 flex-col">
-      <Show when={props.active !== false ? props.attemptID : undefined} keyed>
-        {(id) => {
-          onSettled(() => notifyUse(id));
-          return null;
-        }}
-      </Show>
-      <Show when={!appReady() ? "waiting" : undefined} keyed>
-        {(_waiting) => {
-          onCleanup(() => {
-            if (
-              !disposed &&
-              props.active !== false &&
-              !props.reconnecting &&
-              untrack(frameState).kind === "failed"
-            )
-              reload(false);
-          });
-          return null;
-        }}
-      </Show>
       <div
         class="runtime-preview-devbar flex h-[34px] min-h-[34px] flex-none items-center gap-1.5 border-b border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_2%,transparent)] px-2"
         role="toolbar"

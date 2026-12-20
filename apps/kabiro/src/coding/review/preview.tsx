@@ -1,6 +1,7 @@
-import { createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
+import { createChangeEffect } from "../../shared/change-effect";
 import { FeedbackItem, ReviewComposer, useReviewFeedback } from "./feedback-item";
 import {
   buildPreviewPins,
@@ -197,6 +198,20 @@ export function PreviewReview(props: {
     };
   });
 
+  createChangeEffect(
+    () => props.active && !review.readOnly(),
+    (active) => {
+      if (!active) stop();
+    },
+  );
+  createChangeEffect(
+    () => pinSync()?.key,
+    () => {
+      const msg = untrack(pinSync);
+      if (msg) send({ type: "kabiro-review-pins", documentId: msg.documentId, pins: msg.pins });
+    },
+  );
+
   return (
     <div
       class={[
@@ -204,22 +219,6 @@ export function PreviewReview(props: {
         { "is-commenting": commenting() },
       ]}
     >
-      <Show when={props.active && !review.readOnly() ? "active" : undefined} keyed>
-        {(_active) => {
-          onCleanup(stop);
-          return null;
-        }}
-      </Show>
-      <Show when={pinSync()?.key} keyed>
-        {(_key) => {
-          const msg = untrack(pinSync);
-          if (msg)
-            onSettled(() =>
-              send({ type: "kabiro-review-pins", documentId: msg.documentId, pins: msg.pins }),
-            );
-          return null;
-        }}
-      </Show>
       <div class="preview-review-toolbar pointer-events-auto absolute end-4 bottom-4 flex flex-wrap items-center gap-2">
         <Show when={props.onOpenTicket}>
           <button

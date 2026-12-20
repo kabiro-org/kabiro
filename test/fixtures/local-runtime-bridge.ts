@@ -6,6 +6,7 @@ import { runtimeConnectorTokens } from "#domain/runtime";
 import {
   decodeBinarySocketFrame,
   encodeBinarySocketFrame,
+  encodeBinaryStreamFrame,
 } from "#runtime-kubernetes/frame-transport";
 
 export const LOCAL_RUNTIME_BRIDGE_PATH = fileURLToPath(import.meta.url);
@@ -62,13 +63,7 @@ function sendHttpResponse(
   ws.send(JSON.stringify({ type: "http-response", streamId, status, headers }));
   if (bytes.byteLength > 0) {
     for (let i = 0; i < bytes.byteLength; i += 32_768) {
-      ws.send(
-        JSON.stringify({
-          type: "stream-data",
-          streamId,
-          data: bytes.subarray(i, i + 32_768).toString("base64"),
-        }),
-      );
+      ws.send(encodeBinaryStreamFrame(0x01, streamId, bytes.subarray(i, i + 32_768)));
     }
   }
   if (end) ws.send(JSON.stringify({ type: "stream-end", streamId }));

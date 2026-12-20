@@ -593,8 +593,6 @@ export class RuntimeStreamManager {
 
   #handleHTTPMsg(id: string, http: HTTPStream, msg: ConnectorMessage) {
     if (msg.type === "http-response") return http.onHeaders(msg);
-    if (msg.type === "stream-data" && msg.data)
-      return this.#deliverHTTPChunk(id, http, Buffer.from(msg.data, "base64"));
     if (msg.type === "stream-error")
       return this.#failHTTP(id, http, msg.error ?? "Runtime request failed");
     if (msg.type !== "stream-end") return;

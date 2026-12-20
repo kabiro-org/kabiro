@@ -1,5 +1,5 @@
-import { createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
-import { shallowEqual } from "../../shared/change-effect";
+import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createChangeEffect, shallowEqual } from "../../shared/change-effect";
 import { t } from "../i18n/client";
 import { notify } from "../ui/toast";
 import { createWaitElapsed } from "../ui/wait-elapsed";
@@ -143,19 +143,11 @@ export function PlanningSyncStatus(props: {
     { equals: shallowEqual },
   );
 
+  createChangeEffect(toastSnapshot, (snapshot) => {
+    showSyncToast(snapshot, retry);
+  });
+
   onCleanup(() => notify.dismiss(SYNC_TOAST_ID));
 
-  return (
-    <Show when={toastSnapshot()} keyed>
-      {(snapshot) => {
-        onSettled(() =>
-          showSyncToast(
-            untrack(() => snapshot),
-            retry,
-          ),
-        );
-        return null;
-      }}
-    </Show>
-  );
+  return null;
 }

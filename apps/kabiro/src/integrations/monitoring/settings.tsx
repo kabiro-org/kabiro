@@ -96,7 +96,7 @@ export function MonitoringSettings(props: {
   });
 
   const load = async (id = untrack(scope)) => {
-    if (id) await Promise.all([inputs.reload(), mcpSources.reload()]);
+    if (id) await inputs.reload();
   };
   const activeSecret = () => {
     const cur = secret();

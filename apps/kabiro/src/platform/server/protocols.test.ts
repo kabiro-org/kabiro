@@ -6,6 +6,7 @@ import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import type postgres from "postgres";
 import * as dbSchema from "#db/schema";
+import { encodeBinaryStreamFrame } from "#runtime-kubernetes/frame-transport";
 import { withEnv, withTempDir } from "../../../../../test/fixtures/integration-helpers";
 import { runtimeSourceCapability } from "../../coding/runtime/git-http";
 import { RuntimeHub, type RuntimeSocketData } from "../../coding/runtime/hub";
@@ -72,20 +73,25 @@ function createHubServices(onKabiroCall: () => void) {
         status: 200,
         headers: { "content-type": "application/json" },
       });
-      sendFrame({
-        type: "stream-data",
-        streamId: frame.streamId,
-        data: Buffer.from(
-          JSON.stringify({
-            attemptID: id,
-            app: frame.channel,
-            path: frame.path,
-            method: frame.method,
-            body: Buffer.from(frame.data, "base64").toString(),
-            headers: frame.headers,
-          }),
-        ).toString("base64"),
-      });
+      hub.message(
+        child,
+        Buffer.from(
+          encodeBinaryStreamFrame(
+            0x01,
+            frame.streamId,
+            Buffer.from(
+              JSON.stringify({
+                attemptID: id,
+                app: frame.channel,
+                path: frame.path,
+                method: frame.method,
+                body: Buffer.from(frame.data, "base64").toString(),
+                headers: frame.headers,
+              }),
+            ),
+          ),
+        ),
+      );
       sendFrame({ type: "stream-end", streamId: frame.streamId });
       return 1;
     },
