@@ -7,6 +7,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authUser } from "./auth";
@@ -18,38 +19,11 @@ export type MCPProjectGrantRecord = {
   grantedAt: string;
 };
 
-const scopeCheck = (name: string, t: { scope: unknown; ownerId: unknown; projectId: unknown }) =>
-  check(
-    name,
-    sql`((${t.scope} = 'personal'::text) AND (${t.ownerId} IS NOT NULL) AND (${t.projectId} IS NULL)) OR ((${t.scope} = 'project'::text) AND (${t.ownerId} IS NULL) AND (${t.projectId} IS NOT NULL)) OR ((${t.scope} = 'system'::text) AND (${t.ownerId} IS NULL) AND (${t.projectId} IS NULL))`,
-  );
-
-export const skill = kabiroSchema.table(
-  "skill",
+export const libraryItem = kabiroSchema.table(
+  "library_item",
   {
     id: uuid("id").primaryKey().notNull(),
-    scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
-    ownerId: uuid("owner_id").references(() => authUser.id),
-    projectId: uuid("project_id").references(() => project.id),
-    coverKey: text("cover_key"),
-    latestRevision: bigint("latest_revision", { mode: "number" }).default(0).notNull(),
-    currentRevisionId: uuid("current_revision_id"),
-    currentContent: jsonb("current_content").$type<Record<string, unknown>>(),
-    currentContentDigest: text("current_content_digest"),
-    currentCreatedBy: uuid("current_created_by").references(() => authUser.id),
-  },
-  (t) => [
-    index("skill_project_idx").on(t.projectId),
-    index("skill_owner_idx").on(t.ownerId),
-    index("skill_current_revision_idx").on(t.currentRevisionId),
-    scopeCheck("skill_scope_check", t),
-  ],
-);
-
-export const mcpServer = kabiroSchema.table(
-  "mcp_server",
-  {
-    id: uuid("id").primaryKey().notNull(),
+    kind: text("kind").$type<"skill" | "mcp">().notNull(),
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     ownerId: uuid("owner_id").references(() => authUser.id),
     projectId: uuid("project_id").references(() => project.id),
@@ -74,10 +48,16 @@ export const mcpServer = kabiroSchema.table(
     authorizedBy: uuid("authorized_by").references(() => authUser.id),
   },
   (t) => [
-    index("mcp_server_project_idx").on(t.projectId),
-    index("mcp_server_owner_idx").on(t.ownerId),
-    index("mcp_server_current_revision_idx").on(t.currentRevisionId),
-    scopeCheck("mcp_server_scope_check", t),
+    index("library_item_kind_scope_idx").on(t.kind, t.scope),
+    index("library_item_project_idx").on(t.projectId),
+    index("library_item_owner_idx").on(t.ownerId),
+    uniqueIndex("library_item_current_revision_uidx")
+      .on(t.currentRevisionId)
+      .where(sql`${t.currentRevisionId} IS NOT NULL`),
+    check(
+      "library_item_scope_check",
+      sql`((${t.scope} = 'personal'::text) AND (${t.ownerId} IS NOT NULL) AND (${t.projectId} IS NULL)) OR ((${t.scope} = 'project'::text) AND (${t.ownerId} IS NULL) AND (${t.projectId} IS NOT NULL)) OR ((${t.scope} = 'system'::text) AND (${t.ownerId} IS NULL) AND (${t.projectId} IS NULL))`,
+    ),
   ],
 );
 
@@ -85,7 +65,9 @@ export const libraryChoice = kabiroSchema.table(
   "library_choice",
   {
     itemKind: text("item_kind").$type<"skill" | "mcp">().notNull(),
-    itemId: uuid("item_id").notNull(),
+    itemId: uuid("item_id")
+      .notNull()
+      .references(() => libraryItem.id, { onDelete: "cascade" }),
     scope: text("scope").$type<"system" | "project" | "personal">().notNull(),
     contextId: uuid("context_id").notNull(),
     userId: uuid("user_id").notNull(),

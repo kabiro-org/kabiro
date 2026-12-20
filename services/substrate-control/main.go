@@ -81,11 +81,10 @@ func callWithCache(ctx context.Context, c command, cache *connCache) (proto.Mess
 	if err != nil {
 		return nil, err
 	}
-	conn, release, err := cache.acquire(c.Endpoint, c.CAFile)
+	conn, err := cache.acquire(c.Endpoint, c.CAFile)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
 	ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+trimmedToken)
 	return dispatchRPC(ctx, ate.NewControlClient(conn), c)
 }
@@ -131,10 +130,6 @@ func dispatchRPC(ctx context.Context, client ate.ControlClient, c command) (prot
 		return invokeRPC(ctx, c.Request, client.DeleteActor)
 	case "CreateActorEgressPolicy":
 		return invokeRPC(ctx, c.Request, client.CreateActorEgressPolicy)
-	case "CreateTag":
-		return invokeRPC(ctx, c.Request, client.CreateTag)
-	case "GetTag":
-		return invokeRPC(ctx, c.Request, client.GetTag)
 	default:
 		return nil, invalidArg("unsupported Kabiro native operation")
 	}

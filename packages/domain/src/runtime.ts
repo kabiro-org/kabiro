@@ -1,27 +1,14 @@
 import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
-import { formatUuidV5 } from "./schema-primitives";
+import { deterministicUuid } from "./digests";
+import { isPlainUrl } from "./schema-primitives";
 
-const DEV_PACKAGE_REGISTRY_EGRESS_HOSTS = [
-  "registry.npmjs.org",
-  "registry.yarnpkg.com",
-  "pypi.org",
-  "files.pythonhosted.org",
-  "proxy.golang.org",
-  "sum.golang.org",
-  "index.crates.io",
-  "static.crates.io",
-  "crates.io",
-  "objects.githubusercontent.com",
-  "codeload.github.com",
-  "raw.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "nodejs.org",
-  "bun.sh",
-  "rubygems.org",
-  "repo1.maven.org",
-  "api.nuget.org",
-] as const;
+const DEV_PACKAGE_REGISTRY_EGRESS_HOSTS = (
+  "registry.npmjs.org registry.yarnpkg.com pypi.org files.pythonhosted.org proxy.golang.org " +
+  "sum.golang.org index.crates.io static.crates.io crates.io objects.githubusercontent.com " +
+  "codeload.github.com raw.githubusercontent.com release-assets.githubusercontent.com " +
+  "nodejs.org bun.sh rubygems.org repo1.maven.org api.nuget.org"
+).split(" ");
 
 export function resolveActorEgressRules(options: {
   connectorHost: string;
@@ -30,44 +17,24 @@ export function resolveActorEgressRules(options: {
   openRegistryEgress?: boolean | undefined;
   isolated?: boolean | undefined;
 }): Array<{ tlsPassthrough: { hostnames: string[]; ports: { numbers: number[] } } }> {
-  const extraHosts = (options.egressHosts ?? []).filter((h) => h !== options.connectorHost);
   const httpsHosts = [
     ...new Set([
-      ...extraHosts,
+      ...(options.egressHosts ?? []).filter((h) => h !== options.connectorHost),
       ...(options.openRegistryEgress === true && !options.isolated
         ? DEV_PACKAGE_REGISTRY_EGRESS_HOSTS
         : []),
     ]),
   ];
+  const rule = (hostnames: string[], port: number) => ({
+    tlsPassthrough: { hostnames, ports: { numbers: [port] } },
+  });
   if (options.connectorPort === 443)
-    return [
-      {
-        tlsPassthrough: {
-          hostnames: [...new Set([options.connectorHost, ...httpsHosts])],
-          ports: { numbers: [443] },
-        },
-      },
-    ];
+    return [rule([...new Set([options.connectorHost, ...httpsHosts])], 443)];
   return [
-    {
-      tlsPassthrough: {
-        hostnames: [options.connectorHost],
-        ports: { numbers: [options.connectorPort] },
-      },
-    },
-    ...(httpsHosts.length
-      ? [{ tlsPassthrough: { hostnames: httpsHosts, ports: { numbers: [443] } } }]
-      : []),
+    rule([options.connectorHost], options.connectorPort),
+    ...(httpsHosts.length ? [rule(httpsHosts, 443)] : []),
   ];
 }
-
-const isPlainUrl = (url: URL, protocol: string | readonly string[], expectedPath?: string) =>
-  (typeof protocol === "string" ? url.protocol === protocol : protocol.includes(url.protocol)) &&
-  !url.username &&
-  !url.password &&
-  !url.search &&
-  !url.hash &&
-  (expectedPath === undefined || url.pathname === expectedPath);
 
 export function substrateKabiroURL(path: string, binding: unknown) {
   const { connectorURL } = z.object({ connectorURL: z.url() }).parse(binding);
@@ -102,9 +69,11 @@ export function substrateRepositoryCloneURL(
   const apiURL = environment["KABIRO_FORGEJO_API_URL"];
   if (!cloneOrigin || !apiURL)
     throw new Error("Native Git requires the configured Forge HTTPS origin");
-  const connector = new URL(native.connectorURL);
-  const forge = new URL(cloneOrigin);
-  const repository = new URL(repositoryURL);
+  const [connector, forge, repository] = [
+    new URL(native.connectorURL),
+    new URL(cloneOrigin),
+    new URL(repositoryURL),
+  ];
   if (
     !isPlainUrl(connector, "wss:", "/internal/runtime-connect") ||
     !isPlainUrl(forge, "https:", "/") ||
@@ -154,9 +123,7 @@ function hmacToken(secret: string, payload: string, generation?: number) {
 
 export function runtimeIdentity(projectID: string, generation: number) {
   assertPositiveGen(generation);
-  return {
-    attemptID: formatUuidV5(createHash("sha256").update(`${projectID}:${generation}`).digest()),
-  };
+  return { attemptID: deterministicUuid(`${projectID}:${generation}`) };
 }
 
 export const hashConnectorToken = (token: string) =>
@@ -164,20 +131,18 @@ export const hashConnectorToken = (token: string) =>
 export const runtimePublicationToken = (secret: string, publicationID: string) =>
   hmacToken(secret, `kabiro-publication:${publicationID}`);
 
-export function runtimeConnectorTokens(secret: string, attemptID: string, generation: number) {
-  return {
-    parent: hmacToken(
-      secret,
-      `kabiro-runtime-connector-v1:${attemptID}:${generation}:parent`,
-      generation,
-    ),
-    child: hmacToken(
-      secret,
-      `kabiro-runtime-connector-v1:${attemptID}:${generation}:child`,
-      generation,
-    ),
-  };
-}
+export const runtimeConnectorTokens = (secret: string, attemptID: string, generation: number) => ({
+  parent: hmacToken(
+    secret,
+    `kabiro-runtime-connector-v1:${attemptID}:${generation}:parent`,
+    generation,
+  ),
+  child: hmacToken(
+    secret,
+    `kabiro-runtime-connector-v1:${attemptID}:${generation}:child`,
+    generation,
+  ),
+});
 
 export function runtimeProjectParentBootstrapToken(secret: string, projectID: string) {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(projectID))

@@ -2,33 +2,32 @@ import { createForgejoDiagnostics } from "./diagnostics";
 import { createForgeBranches, createForgeFiles } from "./forge-files";
 import {
   createForgeTransport,
-  ForgeAmbiguousWriteError,
   type ForgeClientOptions,
   ForgeConflictError,
+  ForgeHttpError,
+  type ForgeTransport,
+  isTransientForgeError,
+  VERIFICATION_WORKFLOW_PATH,
 } from "./forge-http";
 import { createForgePullRequests } from "./forge-pulls";
 import { createForgeActions, createForgeHooks, createForgeSetup } from "./forge-setup";
 import { createForgejoPushMirrors } from "./mirrors";
 
-export { ForgeAmbiguousWriteError, ForgeConflictError };
+export { ForgeConflictError, ForgeHttpError, isTransientForgeError, VERIFICATION_WORKFLOW_PATH };
 
-export function createForgejoClient(options: ForgeClientOptions) {
-  const transport = createForgeTransport(options);
+export function createForgejoClient(
+  options: ForgeClientOptions & { readonly transport?: ForgeTransport },
+) {
+  const transport = options.transport ?? createForgeTransport(options);
   const branches = createForgeBranches(transport);
-  const files = createForgeFiles(transport);
-  const pulls = createForgePullRequests(transport, branches);
-  const setup = createForgeSetup(transport);
-  const hooks = createForgeHooks(transport);
-  const actions = createForgeActions(transport);
-
   return {
-    pushMirrors: createForgejoPushMirrors(transport.send),
-    ...setup,
-    ...hooks,
+    pushMirrors: createForgejoPushMirrors(transport),
+    ...createForgeSetup(transport),
+    ...createForgeHooks(transport),
     ...branches,
-    ...pulls,
-    ...files,
-    ...createForgejoDiagnostics(transport.response, options.token),
-    ...actions,
+    ...createForgePullRequests(transport, branches),
+    ...createForgeFiles(transport),
+    ...createForgejoDiagnostics(transport, options.token),
+    ...createForgeActions(transport),
   };
 }

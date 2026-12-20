@@ -13,21 +13,14 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-type connKey struct {
-	endpoint string
-	caHash   [32]byte
-}
-
 type cachedConn struct {
-	conn    *grpc.ClientConn
-	active  int
-	retired bool
+	conn   *grpc.ClientConn
+	caHash [32]byte
 }
 
 type connCache struct {
-	mu     sync.Mutex
-	conns  map[connKey]*cachedConn
-	latest map[string]connKey
+	mu    sync.Mutex
+	conns map[string]cachedConn
 }
 
 func readToken(tokenFile string) (string, error) {
@@ -52,89 +45,51 @@ func dialSubstrateClient(endpoint string, ca []byte) (*grpc.ClientConn, error) {
 	})), grpc.WithDisableRetry(), grpcKeepalive)
 }
 
-func (c *connCache) release(key connKey) {
-	var toClose *grpc.ClientConn
-	c.mu.Lock()
-	if entry := c.conns[key]; entry != nil {
-		if entry.active > 0 {
-			entry.active--
-		}
-		if entry.retired && entry.active == 0 {
-			delete(c.conns, key)
-			toClose = entry.conn
-		}
-	}
-	c.mu.Unlock()
-	if toClose != nil {
-		_ = toClose.Close()
-	}
-}
-
-func (c *connCache) acquire(endpoint, caFile string) (*grpc.ClientConn, func(), error) {
+func (c *connCache) acquire(endpoint, caFile string) (*grpc.ClientConn, error) {
 	ca, err := os.ReadFile(caFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read serving CA: %w", err)
+		return nil, fmt.Errorf("read serving CA: %w", err)
 	}
-	key := connKey{endpoint: endpoint, caHash: sha256.Sum256(ca)}
+	hash := sha256.Sum256(ca)
 
 	c.mu.Lock()
-	if entry := c.conns[key]; entry != nil {
-		entry.active++
-		entry.retired = false
-		c.latest[endpoint] = key
-		conn := entry.conn
+	if entry, ok := c.conns[endpoint]; ok && entry.caHash == hash {
 		c.mu.Unlock()
-		return conn, func() { c.release(key) }, nil
+		return entry.conn, nil
 	}
 	c.mu.Unlock()
 
 	conn, err := dialSubstrateClient(endpoint, ca)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
-	var retiredToClose *grpc.ClientConn
-	var duplicateToClose *grpc.ClientConn
+	var toClose *grpc.ClientConn
 	c.mu.Lock()
 	if c.conns == nil {
-		c.conns = make(map[connKey]*cachedConn)
-		c.latest = make(map[string]connKey)
+		c.conns = make(map[string]cachedConn)
 	}
-	if existing := c.conns[key]; existing != nil {
-		existing.active++
-		existing.retired = false
-		c.latest[endpoint] = key
-		duplicateToClose = conn
-		conn = existing.conn
-	} else {
-		c.conns[key] = &cachedConn{conn: conn, active: 1}
-		if prevKey, ok := c.latest[endpoint]; ok && prevKey != key {
-			if prev := c.conns[prevKey]; prev != nil {
-				prev.retired = true
-				if prev.active == 0 {
-					delete(c.conns, prevKey)
-					retiredToClose = prev.conn
-				}
-			}
+	if prev, ok := c.conns[endpoint]; ok {
+		if prev.caHash == hash {
+			toClose, conn = conn, prev.conn
+		} else {
+			toClose = prev.conn
+			c.conns[endpoint] = cachedConn{conn: conn, caHash: hash}
 		}
-		c.latest[endpoint] = key
+	} else {
+		c.conns[endpoint] = cachedConn{conn: conn, caHash: hash}
 	}
 	c.mu.Unlock()
-
-	if duplicateToClose != nil {
-		_ = duplicateToClose.Close()
+	if toClose != nil {
+		_ = toClose.Close()
 	}
-	if retiredToClose != nil {
-		_ = retiredToClose.Close()
-	}
-	return conn, func() { c.release(key) }, nil
+	return conn, nil
 }
 
 func (c *connCache) close() {
 	c.mu.Lock()
 	conns := c.conns
 	c.conns = nil
-	c.latest = nil
 	c.mu.Unlock()
 	for _, entry := range conns {
 		_ = entry.conn.Close()

@@ -2,10 +2,9 @@ import { APIError } from "better-auth";
 import { and, DrizzleQueryError, eq, sql as expression, gt, isNull, ne, or } from "drizzle-orm";
 import { notifyUserInboxInvalidation } from "#db/invalidation";
 import { authAccount, authSession, authUser } from "#db/schema";
-import type { AuthDatabase } from "./adapter-bridge";
 import {
+  type AuthDatabase,
   checkPasswordChange,
-  deferSessionAccessCheck,
   developmentAdministratorPassword,
   emergencyAdministratorID,
   type IdentityPolicy,
@@ -77,21 +76,15 @@ export function createSessionAccessHelpers(deps: {
   const { db } = database;
 
   async function readSession(request: Request) {
-    const resolved = await deferSessionAccessCheck.run(true, () =>
-      auth.api.getSession({ headers: request.headers }),
-    );
-    if (!resolved) return null;
-    const [access] = await db
-      .select({
-        disabledAt: authUser.disabledAt,
-        administratorSince: authUser.administratorSince,
-      })
-      .from(authUser)
-      .where(eq(authUser.id, resolved.user.id))
-      .limit(1);
-    if (!access || access.disabledAt) return null;
-    if (isSessionPolicyDisallowed(resolved.session, resolved.user.id, policy)) return null;
-    return { ...resolved, systemManager: Boolean(access.administratorSince) };
+    const resolved = await auth.api.getSession({ headers: request.headers });
+    if (!resolved || isSessionPolicyDisallowed(resolved.session, resolved.user.id, policy))
+      return null;
+    return {
+      ...resolved,
+      systemManager: Boolean(
+        (resolved.user as { administratorSince?: Date | null }).administratorSince,
+      ),
+    };
   }
 
   return {

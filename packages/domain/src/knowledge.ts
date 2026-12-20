@@ -56,23 +56,16 @@ export type WikiPageSnapshot = {
   citations: Array<{ path: string; commitSha: string }>;
 };
 
-function validatePageParent(
-  page: WikiGenerationOutput["pages"][number],
-  outputPages: readonly WikiGenerationOutput["pages"][number][],
-  pages: readonly WikiPageSnapshot[],
+function assertValidParent(
+  slug: string,
+  parentSlug: string,
+  outputNodes: readonly { id: string; parentId: string | null }[],
+  activeSlugs: ReadonlySet<string>,
 ) {
-  if (!page.parentSlug) return;
-  const exists =
-    outputPages.some((p) => p.slug === page.parentSlug) ||
-    pages.some((p) => p.state === "active" && p.slug === page.parentSlug);
-  if (!exists) throw new Error("Wiki parent is unavailable");
-  let parent: string | null = page.parentSlug;
-  const visited = new Set([page.slug]);
-  while (parent) {
-    if (visited.has(parent)) throw new Error("Wiki update contains a parent cycle");
-    visited.add(parent);
-    parent = outputPages.find((c) => c.slug === parent)?.parentSlug ?? null;
-  }
+  if (!outputNodes.some((n) => n.id === parentSlug) && !activeSlugs.has(parentSlug))
+    throw new Error("Wiki parent is unavailable");
+  if (hasParentCycle(outputNodes, slug, parentSlug))
+    throw new Error("Wiki update contains a parent cycle");
 }
 
 export function validateWikiGeneration(
@@ -80,34 +73,38 @@ export function validateWikiGeneration(
   pages: readonly WikiPageSnapshot[],
   readPaths: ReadonlySet<string>,
 ) {
-  const slugs = new Set<string>();
-  const ids = new Set<string>();
+  const pagesById = new Map(pages.map((p) => [p.id, p]));
+  const activeSlugs = new Set(pages.filter((p) => p.state === "active").map((p) => p.slug));
+  const allSlugs = new Set(pages.map((p) => p.slug));
+  const [slugs, ids] = [new Set<string>(), new Set<string>()];
+  const outputNodes = output.pages.map((p) => ({ id: p.slug, parentId: p.parentSlug }));
+
   for (const page of output.pages) {
     if (slugs.has(page.slug) || (page.id && ids.has(page.id)))
       throw new Error("Wiki update repeats a page");
     slugs.add(page.slug);
     if (page.id) {
       ids.add(page.id);
-      const current = pages.find((item) => item.id === page.id);
+      const current = pagesById.get(page.id);
       if (current?.state !== "active")
         throw new Error("Wiki update references an unavailable page");
       if (current.slug !== page.slug || page.parentSlug !== null)
         throw new Error("Wiki updates cannot change human organization");
-    } else if (pages.some((current) => current.slug === page.slug)) {
+    } else if (allSlugs.has(page.slug)) {
       throw new Error("Wiki update duplicates an existing or archived page");
     }
     if (!page.sources.length || page.sources.some((p) => !readPaths.has(p)))
       throw new Error("Wiki update must cite sources actually read");
-    validatePageParent(page, output.pages, pages);
+    if (page.parentSlug) assertValidParent(page.slug, page.parentSlug, outputNodes, activeSlugs);
   }
 }
 
-const stopwords: Record<string, readonly string[]> = {
-  de: "der die das und ist nicht mit für von den wird auf ein eine zu im bei oder als auch".split(
-    " ",
-  ),
-  en: "the and is not with for of to in on this that are be or as it from by an".split(" "),
-};
+const DE_WORDS = new Set(
+  "der die das und ist nicht mit für von den wird auf ein eine zu im bei oder als auch".split(" "),
+);
+const EN_WORDS = new Set(
+  "the and is not with for of to in on this that are be or as it from by an".split(" "),
+);
 
 export function documentationLanguage(samples: readonly string[]): "de" | "en" | undefined {
   const words = samples
@@ -116,11 +113,11 @@ export function documentationLanguage(samples: readonly string[]): "de" | "en" |
     .replace(/```[\s\S]*?```/g, " ")
     .match(/[a-zäöüß]+/g);
   if (!words || words.length < 40) return undefined;
-  const counts = new Map<string, number>();
-  for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1);
-  const score = (lang: string) =>
-    (stopwords[lang] ?? []).reduce((total, word) => total + (counts.get(word) ?? 0), 0);
-  const [german, english] = [score("de"), score("en")];
+  let [german, english] = [0, 0];
+  for (const w of words) {
+    if (DE_WORDS.has(w)) german += 1;
+    if (EN_WORDS.has(w)) english += 1;
+  }
   return german > english * 1.5 ? "de" : english > german * 1.5 ? "en" : undefined;
 }
 
@@ -168,6 +165,10 @@ export function movePageOrder(
 }
 
 type Edit = { start: number; end: number; text: string };
+const editsOverlap = (a: Edit, b: Edit) =>
+  a.start === a.end || b.start === b.end
+    ? a.start <= b.end && b.start <= a.end
+    : a.start < b.end && b.start < a.end;
 
 function edits(base: string, next: string): Edit[] {
   const changes = diffChars(base, next, { timeout: 100, maxEditLength: 10_000 });
@@ -175,18 +176,16 @@ function edits(base: string, next: string): Edit[] {
   const result: Edit[] = [];
   let offset = 0;
   let pending: Edit | undefined;
-  for (const change of changes) {
-    if (!change.added && !change.removed) {
+  for (const ch of changes) {
+    if (!ch.added && !ch.removed) {
       if (pending) result.push(pending);
       pending = undefined;
-      offset += change.value.length;
-    } else {
-      pending ??= { start: offset, end: offset, text: "" };
-      if (change.removed) {
-        offset += change.value.length;
-        pending.end = offset;
-      } else pending.text += change.value;
+      offset += ch.value.length;
+      continue;
     }
+    pending ??= { start: offset, end: offset, text: "" };
+    if (ch.removed) pending.end = offset += ch.value.length;
+    else pending.text += ch.value;
   }
   if (pending) result.push(pending);
   return result;
@@ -198,25 +197,20 @@ export function mergeDocumentText(base: string, local: string, remote: string) {
   const ours = edits(base, local);
   const combined = [...ours];
   for (const next of edits(base, remote)) {
-    let duplicate = false;
-    for (const own of ours) {
-      if (own.start === next.start && own.end === next.end && own.text === next.text) {
-        duplicate = true;
-        break;
-      }
-      const intersects =
-        own.start === own.end || next.start === next.end
-          ? own.start <= next.end && next.start <= own.end
-          : own.start < next.end && next.start < own.end;
-      if (intersects) return { text: local, conflict: true };
-    }
-    if (!duplicate) combined.push(next);
+    if (ours.some((o) => o.start === next.start && o.end === next.end && o.text === next.text))
+      continue;
+    if (ours.some((o) => editsOverlap(o, next))) return { text: local, conflict: true };
+    combined.push(next);
   }
   let text = base;
   for (const edit of combined.sort((a, b) => b.start - a.start))
     text = text.slice(0, edit.start) + edit.text + text.slice(edit.end);
   return { text, conflict: false };
 }
+
+const isParagraphSlice = (text: string, idx: number, len: number) =>
+  (idx === 0 || text.slice(0, idx).endsWith("\n\n")) &&
+  (idx + len === text.length || text.slice(idx + len).startsWith("\n\n"));
 
 export function mergeGeneratedDocument(base: string, human: string, generated: string) {
   const conflict = () => ({ body: human, generatedBody: base, conflict: true });
@@ -227,24 +221,22 @@ export function mergeGeneratedDocument(base: string, human: string, generated: s
   if (human === base) return result(generated, generated);
 
   const start = human.indexOf(base);
-  if (base.length && start >= 0 && start === human.lastIndexOf(base)) {
-    const before = human.slice(0, start);
-    const after = human.slice(start + base.length);
-    if ((!before || before.endsWith("\n\n")) && (!after || after.startsWith("\n\n"))) {
-      let next = generated;
-      for (const block of [before.replace(/\n+$/, ""), after.replace(/^\n+/, "")]) {
-        if (!block) continue;
-        const idx = next.indexOf(block);
-        if (
-          idx >= 0 &&
-          (idx === 0 || next.slice(0, idx).endsWith("\n\n")) &&
-          (idx + block.length === next.length || next.slice(idx + block.length).startsWith("\n\n"))
-        )
-          next = (next.slice(0, idx) + next.slice(idx + block.length)).trim();
-      }
-      next = next.trim();
-      return result(before + next + after, next);
+  if (
+    base.length &&
+    start >= 0 &&
+    start === human.lastIndexOf(base) &&
+    isParagraphSlice(human, start, base.length)
+  ) {
+    const [before, after] = [human.slice(0, start), human.slice(start + base.length)];
+    let next = generated;
+    for (const block of [before.replace(/\n+$/, ""), after.replace(/^\n+/, "")]) {
+      if (!block) continue;
+      const idx = next.indexOf(block);
+      if (idx >= 0 && isParagraphSlice(next, idx, block.length))
+        next = (next.slice(0, idx) + next.slice(idx + block.length)).trim();
     }
+    next = next.trim();
+    return result(before + next + after, next);
   }
   const merged = mergeDocumentText(base, human, generated);
   if (merged.conflict) return conflict();

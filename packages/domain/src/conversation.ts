@@ -4,16 +4,18 @@ import { requirementContentInput, technicalDesignContentInput } from "./requirem
 import {
   buildToolCatalogue,
   gitCommitSha,
+  hasUnique,
   type JsonObject,
   nonEmpty,
   nonNegInt,
+  optionalString,
   posInt,
   sha256Hex,
+  toolCall,
   trimmed,
   trimmedOpt,
   UUID_PATTERN,
 } from "./schema-primitives";
-import type { TurnUsage } from "./usage";
 
 export const nonTicketConversationSpaceInput = z.enum(["project", "system"]);
 export type NonTicketConversationSpace = z.infer<typeof nonTicketConversationSpaceInput>;
@@ -58,16 +60,17 @@ export const epicProposalInput = z
       .max(12),
   })
   .superRefine((proposal, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: "custom", message });
     const members = new Map(proposal.members.map((m) => [m.key, m]));
-    if (members.size !== proposal.members.length)
-      ctx.addIssue({ code: "custom", message: "Member keys must be unique" });
+    if (members.size !== proposal.members.length) issue("Member keys must be unique");
     const reused = new Set<string>();
     for (const member of proposal.members) {
       if (Boolean(member.existingTicketId) !== Boolean(member.expectedVersion))
-        ctx.addIssue({ code: "custom", message: "Reused Tickets require their observed version" });
-      if (member.existingTicketId && reused.has(member.existingTicketId))
-        ctx.addIssue({ code: "custom", message: "Reuse each Ticket once" });
-      if (member.existingTicketId) reused.add(member.existingTicketId);
+        issue("Reused Tickets require their observed version");
+      if (member.existingTicketId) {
+        if (reused.has(member.existingTicketId)) issue("Reuse each Ticket once");
+        reused.add(member.existingTicketId);
+      }
       const visited = new Set<string>();
       const walk = (key: string): boolean => {
         if (key === member.key) return true;
@@ -76,10 +79,7 @@ export const epicProposalInput = z
         return members.get(key)?.dependsOn.some(walk) ?? false;
       };
       if (member.dependsOn.some((key) => !members.has(key) || walk(key)))
-        ctx.addIssue({
-          code: "custom",
-          message: "Dependencies must name members and cannot cycle",
-        });
+        issue("Dependencies must name members and cannot cycle");
     }
   });
 export type EpicProposal = z.infer<typeof epicProposalInput>;
@@ -95,9 +95,7 @@ export const planningIntentInput = z.enum([
   "technical-planning",
 ]);
 export type PlanningIntent = z.infer<typeof planningIntentInput>;
-
-const conversationModeInput = z.enum(["plan", "build"]);
-export type ConversationMode = z.infer<typeof conversationModeInput>;
+export type ConversationMode = "plan" | "build";
 
 export const sourceCitationInput = z
   .strictObject({
@@ -128,7 +126,7 @@ const choiceQuestionFields = {
     )
     .min(2)
     .max(8)
-    .refine((opts) => new Set(opts.map((o) => o.id)).size === opts.length, {
+    .refine((opts) => hasUnique(opts, (o) => o.id), {
       message: "Question option identities must be unique",
     }),
   allowCustom: z.boolean().default(true),
@@ -179,41 +177,30 @@ export const interviewAnswerCommandInput = z.strictObject({
 });
 
 const citations = () => z.array(sourceCitationInput).max(12).default([]);
+const outputVariant = <K extends string, S extends z.ZodRawShape>(kind: K, shape: S) =>
+  z.strictObject({ kind: z.literal(kind), citations: citations(), ...shape });
 
 export const projectAgentOutput = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("answer"), message: trimmed(12_000), citations: citations() }),
-  z.strictObject({
-    kind: z.literal("question"),
+  outputVariant("answer", { message: trimmed(12_000) }),
+  outputVariant("question", {
     message: trimmedOpt(2_000).default(""),
     question: interviewQuestionInput,
-    citations: citations(),
   }),
-  z.strictObject({
-    kind: z.literal("round"),
+  outputVariant("round", {
     message: trimmedOpt(2_000).default(""),
     questions: z.array(interviewQuestionInput).min(1).max(4),
-    citations: citations(),
   }),
-  z.strictObject({
-    kind: z.literal("requirement"),
+  outputVariant("requirement", {
     message: trimmed(2_000),
     ticket: z.strictObject({ title: trimmed(200), description: trimmedOpt(10_000).default("") }),
     requirement: requirementContentInput,
-    citations: citations(),
   }),
-  z.strictObject({
-    kind: z.literal("epic"),
-    message: trimmed(2000),
-    proposal: epicProposalInput,
-    citations: citations(),
-  }),
-  z.strictObject({
-    kind: z.literal("technical-design"),
+  outputVariant("epic", { message: trimmed(2_000), proposal: epicProposalInput }),
+  outputVariant("technical-design", {
     message: trimmed(12_000).describe(
       "A concise human explanation. Put the complete technical design in design, without repeating it here.",
     ),
     design: technicalDesignContentInput,
-    citations: citations(),
   }),
 ]);
 export type ProjectAgentOutput = z.infer<typeof projectAgentOutput>;
@@ -246,8 +233,6 @@ export function normalizeInterviewAnswer(question: InterviewQuestion, value: Int
     ],
   };
 }
-
-const optionalString = z.preprocess((v) => (v === null ? undefined : v), z.string().optional());
 
 export const agentMessageSchema = z.object({
   id: z.string(),
@@ -345,8 +330,8 @@ export const attachmentListInput = z.strictObject({
   contextOffset: nonNegInt.default(0),
 });
 export const attachmentToolCallInput = z.discriminatedUnion("name", [
-  z.strictObject({ name: z.literal("attachment_list"), arguments: attachmentListInput }),
-  z.strictObject({ name: z.literal("attachment_read"), arguments: attachmentReadInput }),
+  toolCall("attachment_list", attachmentListInput),
+  toolCall("attachment_read", attachmentReadInput),
 ]);
 
 export const attachmentToolCatalogue = buildToolCatalogue(
@@ -418,15 +403,8 @@ export function isStructuredOutputFailure(cause: unknown) {
   );
 }
 
-const agentTurnStates = [
-  "pending",
-  "dispatching",
-  "running",
-  "completed",
-  "failed",
-  "stopped",
-] as const;
-export type AgentTurnState = (typeof agentTurnStates)[number];
+export type AgentTurnState =
+  "pending" | "dispatching" | "running" | "completed" | "failed" | "stopped";
 
 export type ProjectAgentProgress = {
   phase: "guidance" | "thinking" | "searching" | "reading" | "validating";
@@ -443,15 +421,8 @@ export type TurnObservation = {
   purpose?: "review" | undefined;
   modelId: string;
   codingReasoning?: CodingReasoning | undefined;
-  usage: TurnUsage;
   progress?: ProjectAgentProgress | undefined;
-  skills: Array<{
-    id: string;
-    name: string;
-    revision: number;
-    digest: string;
-    loaded: boolean;
-  }>;
+  skills: Array<{ id: string; name: string; revision: number; digest: string; loaded: boolean }>;
 };
 
 export type ConversationEntry = {

@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import * as N from "../../../apps/kabiro/src/agents/skills/controller";
-import { previewSkillImport } from "../../../apps/kabiro/src/agents/skills/library-controller";
 import { starterSkills } from "../../../apps/kabiro/src/agents/skills/starters";
 import { fixtureValue } from "../../../test/fixtures/value";
+import { resolveScopedChoice } from "./schema-primitives";
 import * as M from "./skills-and-mcp";
 import * as SK from "./skills-and-mcp";
 import * as SL from "./skills-and-mcp";
@@ -43,47 +45,43 @@ const mkC = (libraryId: string, o: Partial<SL.LibraryChoice> = {}): SL.LibraryCh
 test("skill library, skills schema, starters, import preview, native invocation, MCPs, and covers", () => {
   const [id, sec] = [uid(), uid()];
   const ch: SL.LibraryChoice[] = [mkC(id)];
-  expect(SL.resolveLibraryChoice(ch, id, "planning")?.state).toBe("enable");
+  expect(resolveScopedChoice(ch, id, "planning")?.state).toBe("enable");
   ch.push(mkC(id, { scope: "personal", state: "disable" }));
-  expect(SL.resolveLibraryChoice(ch, id, "planning")?.state).toBe("disable");
+  expect(resolveScopedChoice(ch, id, "planning")?.state).toBe("disable");
   ch[1] = { ...fixtureValue(ch[1], "c1"), state: "inherit" };
-  expect(SL.resolveLibraryChoice(ch, id, "planning")?.state).toBe("enable");
+  expect(resolveScopedChoice(ch, id, "planning")?.state).toBe("enable");
   ch[0] = { ...fixtureValue(ch[0], "c0"), state: "required" };
   ch[1] = { ...ch[1], state: "disable" };
-  expect(SL.resolveLibraryChoice(ch, id, "planning")?.state).toBe("required");
+  expect(resolveScopedChoice(ch, id, "planning")?.state).toBe("required");
   ch.push(mkC(sec));
-  expect(SL.resolveLibraryChoice(ch, sec, "planning")?.state).toBe("enable");
+  expect(resolveScopedChoice(ch, sec, "planning")?.state).toBe("enable");
 
   const many = Array.from({ length: 17 }, () => mkEntry());
   const mc = many.map((e) => mkC(e.id, { state: "required" }));
   expect(() => SL.librarySkillAssignments(many, mc, "planning")).toThrow("At most 16");
   const [e0, c0] = [fixtureValue(many[0], "e0"), fixtureValue(mc[0], "c0")];
-  expect([
-    SL.librarySkillsAvailable(many, mc, "planning"),
-    SL.librarySkillsAvailable(many.slice(0, 16), mc, "planning"),
-    SL.librarySkillsAvailable([e0], [{ ...c0, role: "build" }], "build"),
-    SL.librarySkillAssignments([e0], [c0], "planning"),
-  ]).toEqual([false, true, false, [{ revisionId: e0.current.id, required: true }]]);
+  expect(SL.librarySkillAssignments(many.slice(0, 16), mc, "planning")).toHaveLength(16);
+  expect(() => SL.librarySkillAssignments([e0], [{ ...c0, role: "build" }], "build")).toThrow(
+    "unavailable",
+  );
+  expect(SL.librarySkillAssignments([e0], [c0], "planning")).toEqual([
+    { revisionId: e0.current.id, required: true },
+  ]);
 
   const priv = mkEntry("personal");
   const pc = mkC(priv.id, { scope: "personal" });
   const sh = { ...priv, scope: "system" as const, ownerId: null };
   const sd = { ...pc, scope: "system" as const, state: "disable" as const };
   expect([
-    SL.librarySkillsAvailable([priv], [pc], "planning"),
-    SL.librarySkillsAvailable([priv], [pc], "planning", false),
+    SL.librarySkillAssignments([priv], [pc], "planning"),
     SL.librarySkillAssignments([priv], [pc], "planning", false),
     SL.librarySkillAssignments([priv], [{ ...pc, scope: "project" }], "planning", false),
     SL.librarySkillAssignments([sh], [sd, pc], "planning", false),
-  ]).toEqual([true, true, [], [], []]);
+  ]).toEqual([[{ revisionId: priv.current.id, required: false }], [], [], []]);
 
   const sha = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
   const parsed = SK.skillContentInput.parse(requirementsInterviewSkill);
   expect(sha(parsed)).toBe(sha(requirementsInterviewSkill));
-  expect([
-    parsed.origin?.commit.length,
-    parsed.origin?.licenceText.includes("Matt Pocock"),
-  ]).toEqual([40, true]);
   expect(
     ok(SK.skillContentInput, {
       key: "corp",
@@ -106,7 +104,6 @@ test("skill library, skills schema, starters, import preview, native invocation,
   const badEx = [
     { scripts: ["r.sh"] },
     { tools: ["approve-delivery"] },
-    { origin: { ...requirementsInterviewSkill.origin, commit: "main" } },
     {
       instructions: "文".repeat(24_000),
       references: [{ path: "references/c.md", body: "文".repeat(16_000) }],
@@ -125,37 +122,8 @@ test("skill library, skills schema, starters, import preview, native invocation,
     "diagnosing-bugs",
     "verify-completion",
   ]);
-  for (const s of starterSkills)
-    expect([
-      ok(SK.skillContentInput, s.content),
-      s.content.sourceSkill?.includes("---"),
-      s.content.origin?.commit.length === 40,
-      (s.content.origin?.licenceText.length ?? 0) > 100,
-    ]).toEqual([true, true, true, true]);
+  for (const s of starterSkills) expect(ok(SK.skillContentInput, s.content)).toBe(true);
   expect(starterSkills.find((s) => s.content.key === "grill-me")?.content.manualOnly).toBe(true);
-
-  const orig = "---\nname: corp\ndescription: brand\n---\nUse assets/logo.png.\n";
-  const files = [
-    { path: "SKILL.md", body: orig, encoding: "utf8" },
-    { path: "assets/logo.png", body: "AAECAw==", encoding: "base64" },
-  ];
-  const prev = previewSkillImport({ files });
-  expect([prev.content.sourceSkill, prev.content.files?.[0]?.body, prev.content.origin]).toEqual([
-    orig,
-    "AAECAw==",
-    undefined,
-  ]);
-  const scr = previewSkillImport({
-    files: [...files, { path: "scripts/c.sh", body: "echo", encoding: "utf8" }],
-  });
-  expect([scr.content.roles, scr.warnings.join(" ").includes("Build only")]).toEqual([
-    ["build"],
-    true,
-  ]);
-  for (const path of "../s assets/../s /etc/passwd assets\\s".split(" "))
-    expect(() =>
-      previewSkillImport({ files: [...files, { path, body: "s", encoding: "utf8" }] }),
-    ).toThrow();
 
   const rv = {
     id: uid(),
@@ -173,25 +141,6 @@ test("skill library, skills schema, starters, import preview, native invocation,
   expect(() => N.invokedSkills("/requirements-interview", [rv, { ...rv, id: uid() }])).toThrow(
     "multiple",
   );
-  const msgs = [
-    {
-      id: "n",
-      type: "assistant",
-      content: [
-        {
-          type: "tool",
-          name: "skill",
-          state: { status: "completed", input: { id: `kabiro-${rv.id}` } },
-        },
-      ],
-    },
-    { id: "cur", type: "user" },
-    { id: "old", type: "skill", skill: `kabiro-${uid()}` },
-  ];
-  expect([
-    N.observedNativeSkillIds(msgs, "cur", [rv.id]),
-    N.observedNativeSkillIds(msgs, "absent", [rv.id]),
-  ]).toEqual([[rv.id], []]);
 
   const rec0 = M.recommendedMCPs[0];
   for (const d of M.recommendedMCPs)
@@ -233,10 +182,40 @@ test("skill library, skills schema, starters, import preview, native invocation,
   const pr: M.MCPChoice = { ...b, scope: "project", state: "disable" };
   const pe: M.MCPChoice = { ...b, scope: "personal", state: "enable" };
   expect([
-    M.resolveMCPChoice([b, pr, pe], lid, "build")?.scope,
-    M.resolveMCPChoice([b, pr, pe], lid, "build", false)?.state,
-    M.resolveMCPChoice([{ ...b, state: "required" }, pr, pe], lid, "build")?.scope,
-    M.resolveMCPChoice([b], lid, "planning"),
-    M.resolveMCPChoice([b], uid(), "build"),
+    resolveScopedChoice([b, pr, pe], lid, "build")?.scope,
+    resolveScopedChoice([b, pr, pe], lid, "build", false)?.state,
+    resolveScopedChoice([{ ...b, state: "required" }, pr, pe], lid, "build")?.scope,
+    resolveScopedChoice([b], lid, "planning"),
+    resolveScopedChoice([b], uid(), "build"),
   ]).toEqual(["personal", "disable", "system", undefined, undefined]);
+
+  expect(M.COVER_KEYS).toHaveLength(30);
+  expect(M.libraryCoverCatalog.map((item) => item.key)).toEqual([...M.COVER_KEYS]);
+  expect(M.libraryCoverCatalog[0]).toEqual({ key: "folded-planes", name: "Folded planes" });
+  expect([
+    M.libraryCoverURL("folded-planes", "skill"),
+    M.libraryCoverURL("folded-planes", "mcp"),
+    M.parseLibraryCoverKey("folded-planes"),
+    M.parseLibraryCoverKey("unknown-cover"),
+    M.parseLibraryCoverKey(null),
+    M.parseLibraryCoverKey(undefined),
+  ]).toEqual([
+    "/art/library/folded-planes-skill.webp",
+    "/art/library/folded-planes-mcp.webp",
+    "folded-planes",
+    null,
+    null,
+    null,
+  ]);
+  expect([
+    ok(M.libraryCoverInput, { libraryId: uid(), key: "folded-planes" }),
+    ok(M.libraryCoverInput, { libraryId: uid(), key: "not-a-cover" }),
+    ok(M.libraryCoverInput, { libraryId: "not-a-uuid", key: "folded-planes" }),
+    ok(M.libraryCoverInput, { libraryId: uid(), key: "folded-planes", extra: true }),
+  ]).toEqual([true, false, false, false]);
+  const publicDir = resolve(import.meta.dir, "../../../apps/kabiro/public");
+  for (const key of M.COVER_KEYS) {
+    expect(existsSync(resolve(publicDir, M.libraryCoverURL(key, "skill").slice(1)))).toBe(true);
+    expect(existsSync(resolve(publicDir, M.libraryCoverURL(key, "mcp").slice(1)))).toBe(true);
+  }
 });

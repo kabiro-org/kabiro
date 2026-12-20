@@ -6,16 +6,16 @@ const ok = (s: { safeParse(v: unknown): { success: boolean } }, v: unknown) =>
 const defPol = (o: Partial<U.ExecutionPolicy> = {}) => ({ ...U.defaultExecutionPolicy(), ...o });
 
 describe("domain usage & 2-scope execution policy", () => {
-  test("2-scope effectiveExecutionPolicy, tighterExecutionPolicy, and legacy JSONB migration", () => {
-    const kabiro = defPol({ cpuMilli: 4000, memoryMiB: 8192, sandboxes: 5 });
-    const tighter = defPol({ cpuMilli: 2000, memoryMiB: 4096, sandboxes: 3 });
+  test("2-scope effectiveExecutionPolicy, tighterExecutionPolicy, and stored JSONB parsing", () => {
+    const kabiro = defPol({ sandboxes: 5 });
+    const tighter = defPol({ sandboxes: 3 });
 
     expect(U.tighterExecutionPolicy(kabiro, tighter)).toBe(true);
+    expect(U.tighterExecutionPolicy(kabiro, defPol({ sandboxes: null }))).toBe(true);
     expect(U.tighterExecutionPolicy(kabiro, { ...tighter, sandboxes: 6 })).toBe(false);
-    expect(U.tighterExecutionPolicy(kabiro, { ...tighter, overcommitPercent: 200 })).toBe(false);
     expect(
-      U.tighterExecutionPolicy(defPol({ memoryMiB: 4096 }), defPol({ computeTier: "medium" })),
-    ).toBe(false);
+      U.tighterExecutionPolicy(defPol({ sandboxes: null }), defPol({ computeTier: "medium" })),
+    ).toBe(true);
 
     expect(U.effectiveExecutionPolicy(kabiro, null)).toEqual(kabiro);
     expect(U.effectiveExecutionPolicy(kabiro, tighter)).toEqual(tighter);
@@ -65,19 +65,6 @@ describe("domain usage & 2-scope execution policy", () => {
 
     expect(U.computeTierResources("small", "workspace")).toEqual({
       cpuMilli: 1000,
-      memoryMiB: 1536,
-    });
-    expect(U.nextOomStepUp({ cpuMilli: 1000, memoryMiB: 1024 })).toEqual({
-      cpuMilli: 1500,
-      memoryMiB: 1536,
-    });
-    expect(U.nextOomStepUp({ cpuMilli: 3000, memoryMiB: 4096 })).toBeNull();
-    expect(U.effectiveComputeReservation({ cpuMilli: 1500, memoryMiB: 1536 }, 150, true)).toEqual({
-      cpuMilli: 1000,
-      memoryMiB: 1024,
-    });
-    expect(U.effectiveComputeReservation({ cpuMilli: 1500, memoryMiB: 1536 }, 150, false)).toEqual({
-      cpuMilli: 1500,
       memoryMiB: 1536,
     });
   });

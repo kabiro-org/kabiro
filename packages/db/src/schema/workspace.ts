@@ -71,10 +71,6 @@ export const workspaceCodingSession = kabiroSchema.table(
     codingReasoning: text("coding_reasoning"),
     lastError: text("last_error"),
     lastCheckpointTree: text("last_checkpoint_tree"),
-    cachedMessages: jsonb("cached_messages")
-      .$type<Array<Record<string, unknown>>>()
-      .default([])
-      .notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

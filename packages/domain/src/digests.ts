@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { canonicalRequirementContent, type RequirementContent } from "./requirement";
-import { formatUuidV5 } from "./schema-primitives";
+import { canonicalJSON, formatUuidV5 } from "./schema-primitives";
 import type { DevelopmentWorkspaceKind } from "./workspace";
 
+export function deterministicUuid(seed: string, fixedVariant = false): string {
+  return formatUuidV5(createHash("sha256").update(seed).digest(), fixedVariant);
+}
+
 function workspaceIdentity(kind: DevelopmentWorkspaceKind, ownerID: string) {
-  return {
-    workspaceID: formatUuidV5(
-      createHash("sha256").update(`kabiro-development-workspace-v1:${kind}:${ownerID}`).digest(),
-    ),
-  };
+  return { workspaceID: deterministicUuid(`kabiro-development-workspace-v1:${kind}:${ownerID}`) };
 }
 
 export const personalWorkspaceIdentity = (projectID: string, userID: string) =>
@@ -16,18 +16,8 @@ export const personalWorkspaceIdentity = (projectID: string, userID: string) =>
 
 export const ticketWorkspaceIdentity = (changeID: string) => workspaceIdentity("ticket", changeID);
 
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (value !== null && typeof value === "object")
-    return `{${Object.entries(value)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`)
-      .join(",")}}`;
-  return JSON.stringify(value) ?? "null";
-}
-
 export const monitoringDigest = (value: unknown) =>
-  createHash("sha256").update(canonical(value)).digest("hex");
+  createHash("sha256").update(canonicalJSON(value)).digest("hex");
 
 export function requirementDigest(canonicalContent: string) {
   return createHash("sha256").update(canonicalContent).digest("hex");

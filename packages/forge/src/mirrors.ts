@@ -1,6 +1,13 @@
 import type { RepositoryMirror } from "#domain/project";
 import type { ForgeRepository } from "./contracts";
-import { boundedJson, collectPages, repositoryPath, segment } from "./forge-http";
+import {
+  boundedJson,
+  collectPages,
+  type ForgeTransport,
+  nullOnNotFound,
+  repositoryPath,
+  segment,
+} from "./forge-http";
 
 type MirrorResponse = {
   remote_name: string;
@@ -12,77 +19,44 @@ type MirrorResponse = {
   last_error: string;
 };
 
-export class ForgeMirrorWriteError extends Error {
-  constructor(readonly unconfirmed: boolean) {
-    super(
-      unconfirmed
-        ? "Mirror operation is unconfirmed. Refresh its native status before another operation."
-        : "Forgejo refused the mirror operation. Check the target and its access.",
-    );
-  }
-}
-
 function metadata(value: MirrorResponse): RepositoryMirror {
-  // Forgejo stores the native remote's credentials. Never forward userinfo,
-  // URL parameters or native Git errors to a browser.
+  // Forgejo stores the native remote's credentials. Never forward userinfo, URL parameters or native Git errors.
   const url = new URL(value.remote_address);
   url.username = url.password = url.search = url.hash = "";
-  const timestamp = Date.parse(value.last_update);
+  const ts = Date.parse(value.last_update);
   return {
     remoteName: value.remote_name,
     targetURL: url.toString(),
     syncOnCommit: value.sync_on_commit,
     interval: value.interval,
     branchFilter: value.branch_filter ?? "",
-    lastAttempt:
-      Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp).toISOString() : null,
+    lastAttempt: Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString() : null,
     failed: value.last_error.length > 0,
   };
 }
 
-const parseBody = (response: Response) => boundedJson(response, 262_144, "Mirror metadata");
+const parseBody = (res: Response) => boundedJson(res, 262_144, "Mirror metadata");
+const writeInit = () => ({ signal: AbortSignal.timeout(180_000) });
 
-export function createForgejoPushMirrors(
-  send: (path: string, init?: RequestInit) => Promise<Response>,
-) {
+export function createForgejoPushMirrors(transport: ForgeTransport) {
   const path = (repo: ForgeRepository) => `${repositoryPath(repo)}/push_mirrors`;
-
-  async function write(route: string, init: RequestInit, missingOK = false) {
-    let response: Response;
-    try {
-      response = await send(route, { ...init, signal: AbortSignal.timeout(180_000) });
-    } catch {
-      throw new ForgeMirrorWriteError(true);
-    }
-    if (!response.ok && !(missingOK && response.status === 404)) {
-      await response.body?.cancel();
-      throw new ForgeMirrorWriteError(
-        response.status >= 500 || [408, 429].includes(response.status),
-      );
-    }
-    return response;
-  }
-
   return {
     list: (repo: ForgeRepository): Promise<RepositoryMirror[]> =>
       collectPages({
         overflowMessage: "Forgejo mirror listing is incomplete",
         async fetchPage(page) {
-          const response = await send(`${path(repo)}?limit=50&page=${page}`);
-          if (!response.ok) {
-            await response.body?.cancel();
-            throw new Error("Forgejo mirror status is unavailable");
-          }
-          return ((await parseBody(response)) as MirrorResponse[]).map(metadata);
+          const res = await transport.response(`${path(repo)}?limit=50&page=${page}`);
+          return ((await parseBody(res)) as MirrorResponse[]).map(metadata);
         },
       }),
     async create(
       repo: ForgeRepository,
       input: { targetURL: string; username: string; token: string },
     ) {
-      const response = await write(path(repo), {
-        method: "POST",
-        body: JSON.stringify({
+      const res = await transport.sendBody(
+        path(repo),
+        "POST",
+        {
           remote_address: input.targetURL,
           remote_username: input.username,
           remote_password: input.token,
@@ -90,24 +64,23 @@ export function createForgejoPushMirrors(
           sync_on_commit: true,
           branch_filter: "",
           use_ssh: false,
-        }),
-      });
-      try {
-        return metadata((await parseBody(response)) as MirrorResponse);
-      } catch {
-        throw new ForgeMirrorWriteError(true);
-      }
+        },
+        writeInit(),
+      );
+      return metadata((await parseBody(res)) as MirrorResponse);
     },
     async remove(repo: ForgeRepository, name: string) {
       if (!/^[a-zA-Z0-9_-]{1,200}$/.test(name)) throw new Error("Invalid mirror identity");
-      const response = await write(`${path(repo)}/${segment(name)}`, { method: "DELETE" }, true);
-      await response.body?.cancel();
+      const res = await nullOnNotFound(() =>
+        transport.response(`${path(repo)}/${segment(name)}`, { method: "DELETE", ...writeInit() }),
+      );
+      await res?.body?.cancel();
     },
     async sync(repo: ForgeRepository) {
-      // The pinned API synchronizes every native push mirror of this repository.
-      // It is synchronous; an HTTP acknowledgement is not merely queue admission.
-      const response = await write(`${path(repo)}-sync`, { method: "POST" });
-      await response.body?.cancel();
+      // Synchronous on pinned Forgejo; an HTTP acknowledgement is not merely queue admission.
+      await (
+        await transport.sendBody(`${path(repo)}-sync`, "POST", undefined, writeInit())
+      ).body?.cancel();
     },
   };
 }

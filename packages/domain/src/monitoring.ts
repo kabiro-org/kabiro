@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requirementContentInput } from "./requirement";
-import { nonNegInt, posInt, trimmed } from "./schema-primitives";
+import { hasUnique, nonNegInt, posInt, trimmed } from "./schema-primitives";
 import type { MCPLibraryView } from "./skills-and-mcp";
 
 export const monitoringDiagnosis = z.strictObject({
@@ -14,19 +14,17 @@ export const monitoringDiagnosis = z.strictObject({
 export const defaultInputInstructions =
   "Understand incoming requests for this Project. Consult the connected sources and relevant Project knowledge, check existing Tickets, and prepare a clear Ticket with grounded requirements and testable acceptance criteria. Do not invent missing context or start implementation.";
 
-const inputInstructions = trimmed(6000);
-
 export const monitoringSave = z.strictObject({
   commandId: z.uuid(),
   id: z.uuid(),
   expectedVersion: nonNegInt,
   name: trimmed(100),
-  instructions: inputInstructions.default(defaultInputInstructions),
+  instructions: trimmed(6000).default(defaultInputInstructions),
   connectionIds: z
     .array(z.uuid())
     .max(12)
     .default([])
-    .refine((ids) => new Set(ids).size === ids.length),
+    .refine((ids) => hasUnique(ids)),
   enabled: z.boolean(),
 });
 
@@ -42,7 +40,6 @@ type MonitoringIncidentState =
 
 export type MonitoringView = {
   canManage: boolean;
-  canDisable: boolean;
   hooks: Array<{
     id: string;
     name: string;
@@ -51,7 +48,6 @@ export type MonitoringView = {
     lastReceivedAt: string | null;
     instructions: string;
     connectionIds: string[];
-    sourceIds: string[];
     delegatedBy: string;
   }>;
   incidents: Array<{

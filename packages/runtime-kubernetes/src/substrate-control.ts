@@ -58,7 +58,7 @@ const MIN_RPC_TIMEOUT_MS = 1_000;
 const BRIDGE_TIMEOUT_HEADROOM_MS = 5_000;
 
 function substrateMethodTimeoutMs(method: string): number {
-  return method === "SuspendActor" || method === "ResumeActor" || method === "CreateTag"
+  return method === "SuspendActor" || method === "ResumeActor"
     ? LIFECYCLE_RPC_TIMEOUT_MS
     : DEFAULT_RPC_TIMEOUT_MS;
 }
@@ -326,33 +326,15 @@ type NativeMetadata = {
   createTime: string;
 };
 
-type NativeAtespace = {
-  metadata: NativeMetadata;
-};
-
 type NativeActorTemplate = {
   metadata: NativeMetadata;
   [key: string]: unknown;
-};
-
-export type NativeSnapshot = {
-  uuid: string;
-  generation: number;
-  owner: "SNAPSHOT_OWNER_ACTOR";
-  fidelity: "SNAPSHOT_FIDELITY_ROOTFS" | "SNAPSHOT_FIDELITY_MEMORY";
-  actorTemplateUid: string;
-  sandboxRuntime: NativeRuntime;
-  durableSnapshot: {
-    state: "SNAPSHOT_STORAGE_STATE_PENDING" | "SNAPSHOT_STORAGE_STATE_COMPLETED";
-    object: { snapshotUri: string };
-  };
 };
 
 export type NativeActor = {
   metadata: NativeMetadata;
   actorTemplate: NativeResourceRef;
   workerSelector?: { matchLabels: Record<string, string> } | undefined;
-  sourceTag?: unknown;
   status: {
     state: string;
     // A suspended Actor can release its worker assignment while its checkpoint
@@ -363,27 +345,6 @@ export type NativeActor = {
     snapshots?: unknown[] | undefined;
     workerAssignment?: { sandboxRuntime: NativeRuntime; [key: string]: unknown } | undefined;
   };
-};
-
-export type NativeTagRef = NativeResourceRef;
-
-export type NativeTag = {
-  metadata: NativeMetadata;
-  scope?: "TAG_SCOPE_ATESPACE" | "TAG_SCOPE_PUBLISHED" | undefined;
-  sourceActor?: NativeTagRef | undefined;
-  status?:
-    | {
-        actorTemplateUid?: string | undefined;
-        snapshot?:
-          | {
-              durableSnapshot?: { state?: string | undefined; [key: string]: unknown } | undefined;
-              [key: string]: unknown;
-            }
-          | undefined;
-        [key: string]: unknown;
-      }
-    | undefined;
-  [key: string]: unknown;
 };
 
 type NativeEgressRule = {
@@ -399,15 +360,6 @@ type CreateActorInput = {
   metadata: NativeResourceRef;
   actorTemplate: NativeResourceRef;
   workerSelector?: { matchLabels: Record<string, string> } | undefined;
-  sourceTag?: NativeTagRef | undefined;
-};
-
-type CreateTagRequest = {
-  tag: {
-    metadata: NativeTagRef;
-    scope: "TAG_SCOPE_ATESPACE" | "TAG_SCOPE_PUBLISHED";
-    sourceActor: NativeTagRef;
-  };
 };
 
 type DeleteResourceOptions = SubstrateCallOptions & {
@@ -436,7 +388,6 @@ function unwrapNativeActor(response: unknown): NativeActor | null {
 
 export type SubstrateControl = {
   readonly call: SubstrateCall;
-  getAtespace(name: string, options?: SubstrateCallOptions): Promise<NativeAtespace | null>;
   ensureAtespace(
     name: string,
     editorPrincipal: string,
@@ -446,11 +397,6 @@ export type SubstrateControl = {
     actorTemplate: Record<string, unknown>,
     options?: SubstrateCallOptions,
   ): Promise<void>;
-  ensureActorTemplate(
-    ref: NativeResourceRef,
-    actorTemplate: Record<string, unknown>,
-    options?: SubstrateCallOptions,
-  ): Promise<NativeActorTemplate>;
   deleteActorTemplate(ref: NativeResourceRef, options?: DeleteResourceOptions): Promise<boolean>;
   getActor(ref: NativeResourceRef, options?: SubstrateCallOptions): Promise<NativeActor | null>;
   ensureActor(
@@ -470,8 +416,6 @@ export type SubstrateControl = {
     rules: NativeEgressRule[],
     options?: SubstrateCallOptions,
   ): Promise<void>;
-  createTag(request: CreateTagRequest, options?: SubstrateCallOptions): Promise<NativeTag>;
-  getTag(tag: NativeTagRef, options?: SubstrateCallOptions): Promise<NativeTag | null>;
 };
 
 async function optionalRPC<T>(
@@ -563,8 +507,6 @@ async function optimisticDelete<T extends { metadata?: { uid?: unknown; version?
 export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
   return {
     call,
-    getAtespace: (name, options) =>
-      optionalRPC<NativeAtespace>(call, "GetAtespace", { atespace: { name } }, options),
     async ensureAtespace(name, editorPrincipal, options) {
       await idempotentCreate(call, "CreateAtespace", { atespace: { metadata: { name } } }, options);
       await idempotentCreate(
@@ -582,15 +524,6 @@ export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
     },
     ensureActorTemplateExists: (actorTemplate, options) =>
       idempotentCreate(call, "CreateActorTemplate", { actorTemplate }, options),
-    ensureActorTemplate: (ref, actorTemplate, options) =>
-      createOrGet<NativeActorTemplate>(
-        call,
-        "CreateActorTemplate",
-        { actorTemplate },
-        "GetActorTemplate",
-        { actorTemplate: ref },
-        options,
-      ),
     deleteActorTemplate: (ref, options) =>
       optimisticDelete<NativeActorTemplate>(
         call,
@@ -618,10 +551,5 @@ export function createSubstrateControl(call: SubstrateCall): SubstrateControl {
         },
         options,
       ),
-    createTag: (request, options) => call("CreateTag", request, options) as Promise<NativeTag>,
-    getTag: (tag, options) => optionalRPC<NativeTag>(call, "GetTag", { tag }, options),
   };
 }
-
-export const asSubstrateControl = (control: SubstrateCall | SubstrateControl): SubstrateControl =>
-  typeof control === "function" ? createSubstrateControl(control) : control;

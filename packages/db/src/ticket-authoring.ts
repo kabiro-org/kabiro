@@ -16,12 +16,17 @@ import { parseInitialRequirementMarkdown } from "#domain/requirement";
 import { createTicketInput } from "#domain/ticket";
 
 // Server-side product authoring. The caller owns the transaction and authorization.
-type DocumentAuthor = {
-  authorKind: "human" | "ai";
+export type TicketAuthoringRevision = {
+  id: string;
+  kind: "requirement" | "document";
+  ordinal: number;
+  requirementRevisionId?: string | null;
+  authorKind?: "human" | "ai";
   proposalEntryId?: string;
+  meta?: Record<string, unknown>;
 };
 
-/** Write immutable authoring snapshots after the caller checks authority, scope and revision bases. */
+/** Write one immutable authoring snapshot after the caller checks authority, scope and revision bases. */
 export async function appendTicketAuthoringIn(
   db: DbExecutor,
   input: {
@@ -31,12 +36,8 @@ export async function appendTicketAuthoringIn(
     title: string;
     description: string;
     canonicalContent: string;
-    requirement?: { id: string; ordinal: number };
-    document?: DocumentAuthor & {
-      id: string;
-      ordinal: number;
-      requirementRevisionId: string | null;
-    };
+    revision: TicketAuthoringRevision;
+    notify?: boolean;
   },
 ) {
   let resolvedProjectId = input.projectId;
@@ -50,58 +51,39 @@ export async function appendTicketAuthoringIn(
     resolvedProjectId = row.projectId;
     return resolvedProjectId;
   };
+  const { revision } = input;
   const contentDigest = requirementDigest(input.canonicalContent);
-  if (input.requirement) {
-    await db
-      .insert(ticketRevision)
-      .values({
-        id: input.requirement.id,
-        ticketId: input.ticketId,
-        kind: "requirement",
-        ordinal: input.requirement.ordinal,
-        canonicalContent: input.canonicalContent,
-        contentDigest,
-        createdBy: input.createdBy,
-      })
-      .returning({ id: ticketRevision.id });
-    if (attachmentIDs(input.canonicalContent).length)
-      await bindAttachmentReferencesIn(db, {
-        projectId: await resolveProjectId(),
-        actorId: input.createdBy,
-        content: input.canonicalContent,
-        shared: true,
-      });
-  }
-  if (input.document) {
-    await db
-      .insert(ticketRevision)
-      .values({
-        id: input.document.id,
-        ticketId: input.ticketId,
-        kind: "document",
-        ordinal: input.document.ordinal,
-        canonicalContent: input.canonicalContent,
-        contentDigest,
-        requirementRevisionId: input.document.requirementRevisionId,
-        createdBy: input.createdBy,
-        authorKind: input.document.authorKind,
-        proposalEntryId: input.document.proposalEntryId ?? null,
-        meta: {
-          title: input.title,
-          description: input.description,
-        },
-      })
-      .returning({ id: ticketRevision.id });
-    const documentContent = `${input.description}\n${input.canonicalContent}`;
-    if (attachmentIDs(documentContent).length)
-      await bindAttachmentReferencesIn(db, {
-        projectId: await resolveProjectId(),
-        actorId: input.createdBy,
-        content: documentContent,
-        shared: true,
-      });
-  }
-  if (input.requirement || input.document) {
+  await db
+    .insert(ticketRevision)
+    .values({
+      id: revision.id,
+      ticketId: input.ticketId,
+      kind: revision.kind,
+      ordinal: revision.ordinal,
+      canonicalContent: input.canonicalContent,
+      contentDigest,
+      requirementRevisionId:
+        revision.kind === "requirement" ? null : (revision.requirementRevisionId ?? null),
+      createdBy: input.createdBy,
+      authorKind: revision.authorKind ?? "human",
+      proposalEntryId: revision.proposalEntryId ?? null,
+      meta: {
+        ...revision.meta,
+        title: input.title,
+        description: input.description,
+      },
+    })
+    .returning({ id: ticketRevision.id });
+
+  const referencedContent = `${input.description}\n${input.canonicalContent}`;
+  if (attachmentIDs(referencedContent).length)
+    await bindAttachmentReferencesIn(db, {
+      projectId: await resolveProjectId(),
+      actorId: input.createdBy,
+      content: referencedContent,
+      shared: true,
+    });
+  if (input.notify !== false) {
     await notifyInvalidation(
       db,
       ticketInvalidationEvents({
@@ -129,8 +111,11 @@ export async function insertInitialTicketIn(
     // The planning create command checks the saved content itself on replay.
     ignoreExisting?: true;
     authoring?: {
-      requirement: { id: string; canonicalContent: string };
-      document?: DocumentAuthor & { id: string };
+      id: string;
+      canonicalContent: string;
+      authorKind?: "human" | "ai";
+      proposalEntryId?: string;
+      meta?: Record<string, unknown>;
     };
   },
 ) {
@@ -150,31 +135,34 @@ export async function insertInitialTicketIn(
     : insert
   ).returning({ id: ticket.id });
   if (created.length) {
-    await bindAttachmentReferencesIn(db, {
-      projectId: input.projectId,
-      actorId: input.createdBy,
-      content: input.description,
-      shared: true,
-    });
-    if (input.authoring)
+    if (input.authoring) {
       await appendTicketAuthoringIn(db, {
         projectId: input.projectId,
         ticketId: input.id,
         createdBy: input.createdBy,
         title: input.title,
         description: input.description,
-        canonicalContent: input.authoring.requirement.canonicalContent,
-        requirement: { id: input.authoring.requirement.id, ordinal: 1 },
-        ...(input.authoring.document
-          ? {
-              document: {
-                ...input.authoring.document,
-                ordinal: 1,
-                requirementRevisionId: input.authoring.requirement.id,
-              },
-            }
-          : {}),
+        canonicalContent: input.authoring.canonicalContent,
+        revision: {
+          id: input.authoring.id,
+          kind: "requirement",
+          ordinal: 1,
+          ...(input.authoring.authorKind ? { authorKind: input.authoring.authorKind } : {}),
+          ...(input.authoring.proposalEntryId
+            ? { proposalEntryId: input.authoring.proposalEntryId }
+            : {}),
+          ...(input.authoring.meta ? { meta: input.authoring.meta } : {}),
+        },
+        notify: false,
       });
+    } else if (attachmentIDs(input.description).length) {
+      await bindAttachmentReferencesIn(db, {
+        projectId: input.projectId,
+        actorId: input.createdBy,
+        content: input.description,
+        shared: true,
+      });
+    }
     await notifyInvalidation(
       db,
       ticketInvalidationEvents({
@@ -219,14 +207,9 @@ export async function createPlanningTicketIn(db: DbExecutor, userID: string, val
       : undefined;
   const authoring = initialRequirement
     ? {
-        requirement: {
-          id: crypto.randomUUID(),
-          canonicalContent: initialRequirement.canonicalContent,
-        },
-        document: {
-          id: crypto.randomUUID(),
-          authorKind: "human" as const,
-        },
+        id: crypto.randomUUID(),
+        canonicalContent: initialRequirement.canonicalContent,
+        authorKind: "human" as const,
       }
     : undefined;
   const created = await insertInitialTicketIn(db, {

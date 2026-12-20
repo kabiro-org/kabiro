@@ -4,11 +4,16 @@ import { posInt, trimmed, UUID_PATTERN } from "./schema-primitives";
 
 export type TicketState = "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
 
-export const createTicketInput = z.strictObject({
+const ticketBase = {
   id: z.uuid(),
   projectId: z.uuid(),
   title: trimmed(200),
   description: z.string().max(10_000).default(""),
+};
+const ticketMutation = { projectId: z.uuid(), ticketId: z.uuid(), expectedVersion: posInt };
+
+export const createTicketInput = z.strictObject({
+  ...ticketBase,
   state: z.enum(["inbox", "ready"]).optional(),
 });
 
@@ -20,9 +25,7 @@ export const projectBackgroundInput = z.strictObject({
 });
 
 export const moveTicketInput = z.strictObject({
-  projectId: z.uuid(),
-  ticketId: z.uuid(),
-  expectedVersion: posInt,
+  ...ticketMutation,
   state: z.enum(["inbox", "backlog", "ready", "cancelled"], {
     error: "Ticket planning state is unsupported",
   }),
@@ -36,13 +39,7 @@ export const canPlanTicket = (current: TicketState, next: TicketState) =>
       : next !== "in-progress";
 
 export const createEpicInput = z
-  .strictObject({
-    id: z.uuid(),
-    projectId: z.uuid(),
-    title: trimmed(200),
-    description: z.string().max(10_000).default(""),
-    parentId: z.uuid().nullable().default(null),
-  })
+  .strictObject({ ...ticketBase, parentId: z.uuid().nullable().default(null) })
   .refine((v) => v.id !== v.parentId, "An Epic cannot be its own parent");
 
 export const updateEpicInput = z
@@ -61,37 +58,38 @@ export const updateEpicInput = z
   );
 
 export const assignTicketEpicInput = z.strictObject({
-  projectId: z.uuid(),
-  ticketId: z.uuid(),
-  expectedVersion: posInt,
+  ...ticketMutation,
   epicId: z.uuid().nullable(),
 });
 
-export function epicFamilyIds(
-  epics: readonly { id: string; parentId?: string | null }[],
-  epicId: string,
-) {
-  const children = new Map<string, string[]>();
-  for (const e of epics)
-    if (e.parentId) children.set(e.parentId, [...(children.get(e.parentId) ?? []), e.id]);
-  const family = new Set<string>();
-  const stack = [epicId];
+function walkReachable(
+  edges: ReadonlyArray<readonly [string, string]>,
+  start: string,
+): Set<string> {
+  const adj = new Map<string, string[]>();
+  for (const [from, to] of edges) adj.set(from, [...(adj.get(from) ?? []), to]);
+  const visited = new Set<string>();
+  const stack = [start];
   while (stack.length) {
     const id = stack.pop();
-    if (!id || family.has(id)) continue;
-    family.add(id);
-    stack.push(...(children.get(id) ?? []));
+    if (!id || visited.has(id)) continue;
+    visited.add(id);
+    stack.push(...(adj.get(id) ?? []));
   }
-  return family;
+  return visited;
 }
 
+export const epicFamilyIds = (
+  epics: readonly { id: string; parentId?: string | null }[],
+  epicId: string,
+) =>
+  walkReachable(
+    epics.flatMap((e) => (e.parentId ? [[e.parentId, e.id] as const] : [])),
+    epicId,
+  );
+
 export const ticketDependencyInput = z
-  .strictObject({
-    projectId: z.uuid(),
-    ticketId: z.uuid(),
-    prerequisiteId: z.uuid(),
-    expectedVersion: posInt,
-  })
+  .strictObject({ ...ticketMutation, prerequisiteId: z.uuid() })
   .refine((v) => v.ticketId !== v.prerequisiteId, "A Ticket cannot depend on itself");
 
 export type PrerequisiteView = {
@@ -114,30 +112,18 @@ export const prerequisiteIsDelivered = (input: {
   input.mergeState === "succeeded" &&
   input.promotionState === "succeeded";
 
-export function dependencyWouldCycle(
+export const dependencyWouldCycle = (
   dependencies: readonly { ticketId: string; prerequisiteId: string }[],
   ticketId: string,
   prerequisiteId: string,
-) {
-  const adj = new Map<string, string[]>();
-  for (const e of dependencies)
-    adj.set(e.ticketId, [...(adj.get(e.ticketId) ?? []), e.prerequisiteId]);
-  const visited = new Set<string>();
-  const stack = [prerequisiteId];
-  while (stack.length) {
-    const cur = stack.pop();
-    if (cur === ticketId) return true;
-    if (!cur || visited.has(cur)) continue;
-    visited.add(cur);
-    stack.push(...(adj.get(cur) ?? []));
-  }
-  return false;
-}
+) =>
+  walkReachable(
+    dependencies.map((e) => [e.ticketId, e.prerequisiteId] as const),
+    prerequisiteId,
+  ).has(ticketId);
 
-export function mentionText(person: { id: string; name: string }) {
-  const label = person.name.replace(/[\r\n[\]\\]/g, " ").trim() || "Member";
-  return `[@${label}](kabiro-person:${person.id})`;
-}
+export const mentionText = (person: { id: string; name: string }) =>
+  `[@${person.name.replace(/[\r\n[\]\\]/g, " ").trim() || "Member"}](kabiro-person:${person.id})`;
 
 export function mentionedPeople(body: string): string[] {
   const prose = body

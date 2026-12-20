@@ -23,7 +23,7 @@ import { project } from "./projects";
 
 type EpicConfirmationRecord = {
   originTicketId: string | null;
-  inputDigest: string;
+  inputDigest?: string;
   members: string[];
 };
 
@@ -160,8 +160,6 @@ export const ticket = kabiroSchema.table(
     epicId: uuid("epic_id").references(() => epic.id),
     sourceTicketId: uuid("source_ticket_id"),
     trashedAt: timestamp("trashed_at", { withTimezone: true }),
-    trashStopPending: boolean("trash_stop_pending").default(false).notNull(),
-    trashError: text("trash_error"),
     convertedToEpicId: uuid("converted_to_epic_id").references(() => epic.id),
     responsibleUserId: uuid("responsible_user_id").references(() => authUser.id),
     approvedRequirementRevisionId: uuid("approved_requirement_revision_id"),

@@ -1,11 +1,14 @@
 import { z } from "zod";
 import {
+  hasUnique,
+  isPlainUrl,
   nonEmpty,
   nonNegInt,
   SAFE_ENV_VAR_RE,
   sha1Hex,
   trimmed,
   trimmedOpt,
+  utf8Bytes,
 } from "./schema-primitives";
 
 export type ProjectRole = "product-contributor" | "developer";
@@ -26,22 +29,17 @@ export function projectCapabilities(
 export const projectEnvironment = z.enum(["development", "main-preview"]);
 export type ProjectEnvironment = z.output<typeof projectEnvironment>;
 
-const RESERVED_ENV_NAMES = new Set([
-  "PATH",
-  "HOME",
-  "LD_PRELOAD",
-  "LD_LIBRARY_PATH",
-  "BASH_ENV",
-  "ENV",
-  "SHELL",
-  "IFS",
-  "CDPATH",
-  "ENV_SUPATH",
-]);
+const RESERVED_ENV_NAMES = new Set(
+  "PATH HOME USER LOGNAME TERM PWD TMPDIR LD_PRELOAD LD_LIBRARY_PATH BASH_ENV ENV SHELL IFS CDPATH ENV_SUPATH".split(
+    " ",
+  ),
+);
+export const isReservedEnvName = (n: string) =>
+  /^(KABIRO_|KUBERNETES_|BAO_)/.test(n) || RESERVED_ENV_NAMES.has(n);
 const variableName = z
   .string()
   .regex(SAFE_ENV_VAR_RE)
-  .refine((n) => !/^(KABIRO_|KUBERNETES_|BAO_)/.test(n) && !RESERVED_ENV_NAMES.has(n), {
+  .refine((n) => !isReservedEnvName(n), {
     message: "This variable is reserved for infrastructure",
   });
 const secretValue = z
@@ -67,9 +65,9 @@ export const environmentWrite = z
       .array(variableMetadata.extend({ value: secretValue.optional() }).strict())
       .max(256),
   })
-  .superRefine((input, ctx) => {
-    if (new Set(input.variables.map((i) => i.name)).size !== input.variables.length)
-      ctx.addIssue({ code: "custom", path: ["variables"], message: "Entries must be unique" });
+  .refine((input) => hasUnique(input.variables, (i) => i.name), {
+    path: ["variables"],
+    message: "Entries must be unique",
   });
 export type EnvironmentWrite = z.output<typeof environmentWrite>;
 export type EnvironmentWriteInput = z.input<typeof environmentWrite>;
@@ -118,8 +116,7 @@ export function parseEnvironmentPaste(source: string): Array<{ name: string; val
     const quote = value[0];
     if (quote === '"' || quote === "'") {
       while (value.length < 2 || value.at(-1) !== quote) {
-        i += 1;
-        if (i >= lines.length) throw new Error("Unclosed quoted value");
+        if (++i >= lines.length) throw new Error("Unclosed quoted value");
         value += `\n${lines[i]}`;
       }
       value = value.slice(1, -1);
@@ -161,7 +158,7 @@ export const releaseContract = z
         message:
           "Declare at least one artifact or omit the release contract for source-only publication",
       });
-    if (new Set(names).size !== names.length)
+    if (!hasUnique(names))
       ctx.addIssue({ code: "custom", message: "Release package names must be unique" });
   });
 
@@ -249,8 +246,8 @@ export const repositoryMirrorCreate = z.strictObject({
   token: nonEmpty(4096).regex(/^[^\r\n\0]+$/),
   confirmOverwrite: z.literal(true),
 });
-export const repositoryMirrorCommand = z.strictObject({ commandID: z.uuid() });
-export const repositoryMirrorRemove = repositoryMirrorCommand.extend({
+export const repositoryMirrorRemove = z.strictObject({
+  commandID: z.uuid(),
   remoteName: z.string().regex(/^[a-zA-Z0-9_-]{1,200}$/),
   targetURL: nonEmpty(2048),
 });
@@ -267,47 +264,42 @@ export type RepositoryMirror = {
 export type RepositoryMirrorProject = { id: string; name: string };
 export type RepositoryMirrorView = { projectID: string; mirrors: RepositoryMirror[] };
 
-const unsafeCharacters = (v: string) =>
+const unsafeChars = (v: string) =>
   [...v].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || ch === "\\");
-const isCleanHttpsUrl = (url: URL, raw: string) =>
-  url.protocol === "https:" &&
-  !url.username &&
-  !url.password &&
-  !url.search &&
-  !url.hash &&
-  !unsafeCharacters(raw);
+const isCleanHttpsUrl = (url: URL, raw: string) => isPlainUrl(url, "https:") && !unsafeChars(raw);
 
 export const isStarterProjectKind = (kind: string | null | undefined): kind is "starter" =>
   kind === "starter";
+
+const sourceURLSchema = trimmedOpt(2000).refine((v) => {
+  if (!v) return true;
+  try {
+    return isCleanHttpsUrl(new URL(v), v);
+  } catch {
+    return false;
+  }
+}, "Use an HTTPS Git URL without credentials or query parameters.");
 
 const projectSetupFields = z.strictObject({
   name: trimmedOpt(200),
   slug: trimmedOpt(63).refine((v) => !v || /^[a-z][a-z0-9-]{1,62}$/.test(v)),
   kind: z.enum(["starter", "import"]),
-  sourceURL: trimmedOpt(2000).refine((v) => {
-    if (!v) return true;
-    try {
-      return isCleanHttpsUrl(new URL(v), v);
-    } catch {
-      return false;
-    }
-  }, "Use an HTTPS Git URL without credentials or query parameters."),
+  sourceURL: sourceURLSchema,
 });
 
-export const projectSetupCreate = projectSetupFields
-  .extend({
-    name: trimmed(200),
-    slug: z
-      .string()
-      .trim()
-      .regex(/^[a-z][a-z0-9-]{1,62}$/, "Use 2-63 lowercase letters, numbers, or hyphens."),
-    commandID: z.uuid(),
-    sourceURL: projectSetupFields.shape.sourceURL.default(""),
-    importToken: nonEmpty(8192)
-      .refine((v) => !unsafeCharacters(v))
-      .optional(),
-  })
-  .strict();
+export const projectSetupCreate = z.strictObject({
+  name: trimmed(200),
+  slug: z
+    .string()
+    .trim()
+    .regex(/^[a-z][a-z0-9-]{1,62}$/, "Use 2-63 lowercase letters, numbers, or hyphens."),
+  kind: z.enum(["starter", "import"]),
+  commandID: z.uuid(),
+  sourceURL: sourceURLSchema.default(""),
+  importToken: nonEmpty(8192)
+    .refine((v) => !unsafeChars(v))
+    .optional(),
+});
 
 export type ProjectSetupFields = z.output<typeof projectSetupFields>;
 export type ProjectSetupView = {
@@ -341,7 +333,7 @@ export const setupFile = z.strictObject({
     .regex(
       /^(?:\.kabiro\/(?:actor-template|system)\.json|\.forgejo\/workflows\/kabiro-(?:verification|work-image)\.yml|\.kabiro\/images\/[a-z][a-z0-9-]{0,62}\/Dockerfile)$/,
     ),
-  content: nonEmpty(64_000).refine((v) => new TextEncoder().encode(v).byteLength <= 64_000, {
+  content: nonEmpty(64_000).refine((v) => utf8Bytes(v) <= 64_000, {
     message: "Setup file exceeds its 64000-byte size bound",
   }),
 });
@@ -374,7 +366,7 @@ export function projectImportOrigins(
 }
 
 export function projectImportURL(value: string, allowedOrigins: readonly string[]) {
-  if (unsafeCharacters(value) || /\/(?:\.|\.\.)(?:\/|$)|%2e|%2f|%5c/i.test(value))
+  if (unsafeChars(value) || /\/(?:\.|\.\.)(?:\/|$)|%2e|%2f|%5c/i.test(value))
     throw new Error("Use an HTTPS Git URL without credentials.");
   const url = new URL(value);
   if (

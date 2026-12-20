@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { SSOOptions, SSOUserResolutionInput } from "@better-auth/sso";
 import {
   APIError,
@@ -7,8 +6,12 @@ import {
   getCurrentAdapter,
 } from "better-auth";
 import { addOAuthServerContext, createAuthMiddleware, getOAuthState } from "better-auth/api";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import type { ExternalIdentityStore } from "./adapter-bridge";
+import { type createDatabase, isUniqueViolation } from "#db/client";
+import { authExternalIdentity } from "#db/schema";
+
+export type AuthDatabase = ReturnType<typeof createDatabase>;
 
 const sessionPolicyFields = z.object({ loginMethod: z.string(), authenticatedAt: z.coerce.date() });
 
@@ -42,8 +45,7 @@ export function identityPolicyFromEnv(
   const clientId = env["KABIRO_OIDC_CLIENT_ID"]?.trim();
   const clientSecret = env["KABIRO_OIDC_CLIENT_SECRET"]?.trim();
   const domain = env["KABIRO_OIDC_DOMAIN"]?.trim();
-  const anySet = Boolean(issuer || clientId || clientSecret || domain);
-  if (!anySet) return { sessionDays };
+  if (!(issuer || clientId || clientSecret || domain)) return { sessionDays };
   if (!issuer || !clientId || !clientSecret || !domain) {
     throw new Error(
       "OIDC sign-in requires KABIRO_OIDC_ISSUER, KABIRO_OIDC_CLIENT_ID, KABIRO_OIDC_CLIENT_SECRET, and KABIRO_OIDC_DOMAIN",
@@ -91,7 +93,6 @@ const BLOCKED_SELF_SERVICE_PATHS = new Set([
   "/sign-in/social",
 ]);
 const SSO_SESSION_MAX_AGE_MS = 24 * 60 * 60_000;
-export const deferSessionAccessCheck = new AsyncLocalStorage<boolean>();
 
 const isRecord = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object";
 const returnedUserId = (v: unknown) =>
@@ -121,6 +122,7 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
       user: {
         fields: {
           disabledAt: { type: "date", required: false, input: false, returned: false },
+          administratorSince: { type: "date", required: false, input: false },
         },
       },
       externalIdentity: {
@@ -153,9 +155,6 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
                   providerId: policy.provider.providerId,
                   providerType: "oidc",
                   additionalParams: { prompt: "login", max_age: "300" },
-                  ...(typeof ctx.body?.oauth_query === "string"
-                    ? { oauth_query: ctx.body.oauth_query }
-                    : {}),
                 },
               },
             };
@@ -164,18 +163,21 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
       ],
       after: [
         {
-          matcher: (ctx) => ctx.path === "/sign-in/sso" || ctx.path === "/get-session",
+          matcher: (ctx) => ctx.path === "/sign-in/sso",
           handler: createAuthMiddleware(async (ctx) => {
             const ret = ctx.context.returned;
-            if (ctx.path === "/sign-in/sso") {
-              const nonce = (await getOAuthState())?.serverContext?.["kabiroNonce"];
-              const returnedUrl =
-                isRecord(ret) && typeof ret["url"] === "string" ? ret["url"] : null;
-              if (!nonce || !returnedUrl) return;
-              const url = new URL(returnedUrl);
-              url.searchParams.set("nonce", String(nonce));
-              return ctx.json({ url: url.toString(), redirect: true });
-            }
+            const nonce = (await getOAuthState())?.serverContext?.["kabiroNonce"];
+            const returnedUrl = isRecord(ret) && typeof ret["url"] === "string" ? ret["url"] : null;
+            if (!nonce || !returnedUrl) return;
+            const url = new URL(returnedUrl);
+            url.searchParams.set("nonce", String(nonce));
+            return ctx.json({ url: url.toString(), redirect: true });
+          }),
+        },
+        {
+          matcher: (ctx) => ctx.path === "/get-session",
+          handler: createAuthMiddleware(async (ctx) => {
+            const ret = ctx.context.returned;
             if (isRecord(ret) && "session" in ret) {
               const parsed = sessionPolicyFields.safeParse(ret["session"]);
               if (
@@ -184,7 +186,10 @@ export function identityPolicy(policy: IdentityPolicy): BetterAuthPlugin {
               )
                 return ctx.json(null);
             }
-            if (deferSessionAccessCheck.getStore()) return;
+            const rawUser = ctx.context.session?.user as { disabledAt?: Date | null } | undefined;
+            if (rawUser && "disabledAt" in rawUser) {
+              return rawUser.disabledAt ? ctx.json(null) : undefined;
+            }
             const userId = returnedUserId(ret);
             if (!userId) return;
             try {
@@ -203,7 +208,7 @@ export async function resolveIdentity(
   input: SSOUserResolutionInput,
   database: DBTransactionAdapter,
   policy: IdentityPolicy,
-  externalIdentities: ExternalIdentityStore,
+  db: AuthDatabase["db"],
 ) {
   if (
     input.protocol !== "oidc" ||
@@ -226,10 +231,16 @@ export async function resolveIdentity(
   )
     throw new APIError("FORBIDDEN", { code: "IDENTITY_REVALIDATION_REQUIRED" });
 
-  const previous = await externalIdentities.findExternalIdentity({
-    issuer: input.accountKey.issuer,
-    subject: input.accountKey.accountId,
-  });
+  const [previous] = await db
+    .select()
+    .from(authExternalIdentity)
+    .where(
+      and(
+        eq(authExternalIdentity.issuer, input.accountKey.issuer),
+        eq(authExternalIdentity.subject, input.accountKey.accountId),
+      ),
+    )
+    .limit(1);
   if (previous) {
     await requireAccountAccess(database, previous.userId);
     return { action: "link", userId: previous.userId, profile: "preserve" } as const;
@@ -257,11 +268,21 @@ export async function resolveIdentity(
       updatedAt: new Date(),
     },
   });
-  await externalIdentities.createExternalIdentity(database, {
-    issuer: input.accountKey.issuer,
-    subject: input.accountKey.accountId,
-    userId,
-  });
+  try {
+    await database.create({
+      model: "external_identity",
+      data: {
+        userId,
+        issuer: input.accountKey.issuer,
+        subject: input.accountKey.accountId,
+        createdAt: new Date(),
+      },
+    });
+  } catch (cause) {
+    if (isUniqueViolation(cause))
+      throw new APIError("CONFLICT", { message: "External identity is already bound" });
+    throw cause;
+  }
   await requireAccountAccess(database, userId);
   return { action: "link", userId, profile: "preserve" } as const;
 }

@@ -71,12 +71,6 @@ func (s *testControl) ResumeActor(ctx context.Context, r *ate.ResumeActorRequest
 	}
 	return &ate.ResumeActorResponse{Actor: &ate.Actor{Metadata: &ate.ResourceMetadata{Name: r.GetActor().GetName(), Atespace: r.GetActor().GetAtespace()}}}, nil
 }
-func (s *testControl) CreateTag(_ context.Context, r *ate.CreateTagRequest) (*ate.Tag, error) {
-	return r.GetTag(), nil
-}
-func (s *testControl) GetTag(_ context.Context, r *ate.GetTagRequest) (*ate.Tag, error) {
-	return &ate.Tag{Metadata: &ate.ResourceMetadata{Name: r.GetTag().GetName(), Atespace: r.GetTag().GetAtespace(), Uid: "tag-uid", Version: 3}}, nil
-}
 
 func testCertificate(t *testing.T, name string) (tls.Certificate, []byte) {
 	t.Helper()
@@ -404,62 +398,52 @@ func TestConnCacheReusesRotatesAndCloses(t *testing.T) {
 	cache := &connCache{}
 	defer cache.close()
 
-	conn1A, rel1A, err := cache.acquire(c1.Endpoint, c1.CAFile)
+	conn1A, err := cache.acquire(c1.Endpoint, c1.CAFile)
 	if err != nil {
 		t.Fatalf("acquire c1 first: %v", err)
 	}
-	conn1B, rel1B, err := cache.acquire(c1.Endpoint, c1.CAFile)
+	conn1B, err := cache.acquire(c1.Endpoint, c1.CAFile)
 	if err != nil {
 		t.Fatalf("acquire c1 second: %v", err)
 	}
 	if conn1B != conn1A {
 		t.Fatal("expected cached connection reuse before CA rotation")
 	}
-	rel1B()
 
-	conn2, rel2, err := cache.acquire(c2.Endpoint, c2.CAFile)
+	conn2, err := cache.acquire(c2.Endpoint, c2.CAFile)
 	if err != nil {
 		t.Fatalf("acquire c2: %v", err)
 	}
 	if conn2 == conn1A {
 		t.Fatal("distinct endpoints unexpectedly shared a gRPC connection")
 	}
-	rel2()
 
 	_, extraCA := testCertificate(t, "extra.invalid")
 	rotatedCA := append(append([]byte(nil), ca1...), extraCA...)
 	if err := os.WriteFile(c1.CAFile, rotatedCA, 0600); err != nil {
 		t.Fatal(err)
 	}
-	conn1Rotated, relRot, err := cache.acquire(c1.Endpoint, c1.CAFile)
+	conn1Rotated, err := cache.acquire(c1.Endpoint, c1.CAFile)
 	if err != nil {
 		t.Fatalf("acquire c1 after rotation: %v", err)
 	}
 	if conn1Rotated == conn1A {
 		t.Fatal("expected new connection after CA rotation")
 	}
-	if conn1A.GetState() == connectivity.Shutdown {
-		t.Fatal("previous connection closed prematurely while RPCs could still be in flight")
-	}
-	// Releasing the last in-flight RPC on the retired CA connection reaps it cleanly.
-	rel1A()
 	if conn1A.GetState() != connectivity.Shutdown {
-		t.Fatalf("expected retired connection Shutdown after last release, got %v", conn1A.GetState())
+		t.Fatalf("expected replaced connection Shutdown on CA rotation, got %v", conn1A.GetState())
 	}
-	relRot()
 
-	// Rotating again when the previous connection is idle closes it immediately.
 	if err := os.WriteFile(c1.CAFile, ca1, 0600); err != nil {
 		t.Fatal(err)
 	}
-	conn1Restored, relRestored, err := cache.acquire(c1.Endpoint, c1.CAFile)
+	conn1Restored, err := cache.acquire(c1.Endpoint, c1.CAFile)
 	if err != nil {
 		t.Fatalf("acquire c1 restored: %v", err)
 	}
 	if conn1Rotated.GetState() != connectivity.Shutdown {
-		t.Fatalf("expected idle rotated connection Shutdown immediately, got %v", conn1Rotated.GetState())
+		t.Fatalf("expected rotated connection Shutdown immediately, got %v", conn1Rotated.GetState())
 	}
-	relRestored()
 
 	tok1, err := readToken(c1.TokenFile)
 	if err != nil || tok1 != "rotated-api-audience-token" {

@@ -6,72 +6,63 @@ import {
   hasInvalidRelativePath,
   nullOnNotFound,
   repositoryPath,
-  withAmbiguousWrite,
 } from "./forge-http";
 
-type SetupRepositoryResponse = { default_branch: string; empty?: boolean };
-
-const toSetupRepository = (value: SetupRepositoryResponse) => ({
-  defaultBranch: value.default_branch,
-  empty: value.empty === true,
+type SetupRepositoryResponse = { default_branch: string; empty?: boolean; description?: string };
+const toSetupRepository = (v: SetupRepositoryResponse) => ({
+  defaultBranch: v.default_branch,
+  empty: v.empty === true,
+  description: v.description ?? "",
 });
 
 export function createForgeSetup(transport: ForgeTransport) {
   return {
-    setupRepository: (repository: ForgeRepository, _setupID: string) =>
+    setupRepository: (repo: ForgeRepository) =>
       nullOnNotFound(async () =>
-        toSetupRepository(
-          await transport.json<SetupRepositoryResponse>(repositoryPath(repository)),
-        ),
+        toSetupRepository(await transport.json<SetupRepositoryResponse>(repositoryPath(repo))),
       ),
-    deleteRepository: (repository: ForgeRepository) =>
-      transport.deleteOptional(repositoryPath(repository)),
-    createSetupRepository: (input: {
+    deleteRepository: (repo: ForgeRepository) => transport.deleteOptional(repositoryPath(repo)),
+    async createSetupRepository(input: {
       repository: ForgeRepository;
       setupID: string;
       sourceURL?: string;
       importToken?: string;
-    }) =>
-      withAmbiguousWrite(
-        "Repository creation needs an identity check before continuing",
-        async () => {
-          const description = `Kabiro Project setup ${input.setupID}`;
-          const payload = input.sourceURL
-            ? {
-                clone_addr: input.sourceURL,
-                repo_name: input.repository.name,
-                repo_owner: input.repository.owner,
-                service: "git",
-                mirror: false,
-                private: true,
-                description,
-                issues: false,
-                labels: false,
-                milestones: false,
-                pull_requests: false,
-                releases: false,
-                wiki: false,
-                lfs: false,
-                ...(input.importToken ? { auth_token: input.importToken } : {}),
-              }
-            : {
-                name: input.repository.name,
-                description,
-                default_branch: "main",
-                private: true,
-                auto_init: false,
-              };
-          return toSetupRepository(
-            await transport.jsonBody<SetupRepositoryResponse>(
-              input.sourceURL ? "repos/migrate" : "user/repos",
-              "POST",
-              payload,
-              { signal: AbortSignal.timeout(input.sourceURL ? 300_000 : 10_000) },
-            ),
-          );
-        },
-        true,
-      ),
+    }) {
+      const description = `Kabiro Project setup ${input.setupID}`;
+      const payload = input.sourceURL
+        ? {
+            clone_addr: input.sourceURL,
+            repo_name: input.repository.name,
+            repo_owner: input.repository.owner,
+            service: "git",
+            mirror: false,
+            private: true,
+            description,
+            issues: false,
+            labels: false,
+            milestones: false,
+            pull_requests: false,
+            releases: false,
+            wiki: false,
+            lfs: false,
+            ...(input.importToken ? { auth_token: input.importToken } : {}),
+          }
+        : {
+            name: input.repository.name,
+            description,
+            default_branch: "main",
+            private: true,
+            auto_init: false,
+          };
+      return toSetupRepository(
+        await transport.jsonBody<SetupRepositoryResponse>(
+          input.sourceURL ? "repos/migrate" : "user/repos",
+          "POST",
+          payload,
+          { signal: AbortSignal.timeout(input.sourceURL ? 300_000 : 10_000) },
+        ),
+      );
+    },
     async createSetupFiles(input: {
       repository: ForgeRepository;
       branch: string;
@@ -81,21 +72,18 @@ export function createForgeSetup(transport: ForgeTransport) {
       if (
         !input.files.length ||
         input.files.length > 100 ||
-        input.files.some((file) => hasInvalidRelativePath(file.path))
+        input.files.some((f) => hasInvalidRelativePath(f.path))
       )
         throw new ForgeConflictError("Invalid setup file set");
-      const files = input.files.map((file) => ({
-        operation: "create",
-        path: file.path,
-        content: Buffer.from(file.content).toString("base64"),
-      }));
-      await withAmbiguousWrite("Starter initialization needs a source check", () =>
-        transport.jsonBody(`${repositoryPath(input.repository)}/contents`, "POST", {
-          branch: input.branch,
-          message: `Initialize Kabiro Starter (${input.setupID})`,
-          files,
-        }),
-      );
+      await transport.jsonBody(`${repositoryPath(input.repository)}/contents`, "POST", {
+        branch: input.branch,
+        message: `Initialize Kabiro Starter (${input.setupID})`,
+        files: input.files.map((f) => ({
+          operation: "create",
+          path: f.path,
+          content: Buffer.from(f.content).toString("base64"),
+        })),
+      });
     },
   };
 }
@@ -109,35 +97,37 @@ type HookResponse = {
   branch_filter?: string;
 };
 
-type RepositoryPushHook = {
-  id: number;
-  active: boolean;
-  events: string[];
-  targetURL: string;
-  branchFilter: string;
-};
-
-const pushHookConfig = (
-  targetURL: string,
-  secret: string,
-  branch: string,
-  events: string[] = ["push"],
-) => ({
-  active: true,
-  events,
-  branch_filter: branch,
-  config: { url: targetURL, content_type: "json", secret },
-});
-
 export function createForgeHooks(transport: ForgeTransport) {
+  const saveHook = async (
+    repo: ForgeRepository,
+    id: number | null,
+    targetURL: string,
+    secret: string,
+    branch: string,
+    events: string[],
+  ) =>
+    (
+      await transport.jsonBody<HookResponse>(
+        `${repositoryPath(repo)}/hooks${id === null ? "" : `/${id}`}`,
+        id === null ? "POST" : "PATCH",
+        {
+          ...(id === null ? { type: "forgejo" } : {}),
+          active: true,
+          events,
+          branch_filter: branch,
+          config: { url: targetURL, content_type: "json", secret },
+        },
+      )
+    ).id;
+
   return {
-    listPushHooks: (repository: ForgeRepository): Promise<RepositoryPushHook[]> =>
+    listPushHooks: (repo: ForgeRepository) =>
       collectPages({
         maxPages: 20,
         overflowMessage: "Repository hook inventory exceeds the supported limit",
         async fetchPage(page) {
           const values = await transport.json<HookResponse[]>(
-            `${repositoryPath(repository)}/hooks?limit=50&page=${page}`,
+            `${repositoryPath(repo)}/hooks?limit=50&page=${page}`,
           );
           return values.map((v) => ({
             id: v.id,
@@ -149,78 +139,58 @@ export function createForgeHooks(transport: ForgeTransport) {
         },
       }),
     createPushHook: (
-      repository: ForgeRepository,
+      repo: ForgeRepository,
       targetURL: string,
       secret: string,
       branch: string,
       events: string[] = ["push"],
-    ) =>
-      withAmbiguousWrite(
-        "Push hook create outcome is unknown",
-        async () =>
-          (
-            await transport.jsonBody<HookResponse>(`${repositoryPath(repository)}/hooks`, "POST", {
-              type: "forgejo",
-              ...pushHookConfig(targetURL, secret, branch, events),
-            })
-          ).id,
-      ),
-    configurePushHook: async (
-      repository: ForgeRepository,
+    ) => saveHook(repo, null, targetURL, secret, branch, events),
+    configurePushHook: (
+      repo: ForgeRepository,
       id: number,
       targetURL: string,
       secret: string,
       branch: string,
       events: string[] = ["push"],
-    ) =>
-      (
-        await transport.jsonBody<HookResponse>(
-          `${repositoryPath(repository)}/hooks/${id}`,
-          "PATCH",
-          pushHookConfig(targetURL, secret, branch, events),
-        )
-      ).id,
+    ) => saveHook(repo, id, targetURL, secret, branch, events),
   };
 }
 
-type ActionRunsResponse = {
-  workflow_runs: Array<{
-    id: number;
-    html_url: string;
-    commit_sha: string;
-    workflow_id: string;
-    event: string;
-    status: string;
-  }>;
-};
-
 export function createForgeActions(transport: ForgeTransport) {
   return {
-    async listActionRuns(repository: ForgeRepository, commitSha: string) {
-      const value = await transport.json<ActionRunsResponse>(
-        `${repositoryPath(repository)}/actions/runs?head_sha=${encodeURIComponent(commitSha)}&limit=20`,
-      );
+    async listActionRuns(repo: ForgeRepository, commitSha: string) {
+      const value = await transport.json<{
+        workflow_runs: Array<{
+          id: number;
+          html_url: string;
+          commit_sha: string;
+          workflow_id: string;
+          event: string;
+          status: string;
+        }>;
+      }>(`${repositoryPath(repo)}/actions/runs?head_sha=${encodeURIComponent(commitSha)}&limit=20`);
       // Forgejo's event filter omits synchronized PR runs. Check the returned exact context here.
       return value.workflow_runs
-        .filter((run) => run.commit_sha === commitSha && run.event === "pull_request")
+        .filter((r) => r.commit_sha === commitSha && r.event === "pull_request")
         .map(
-          (run): ActionRunState => ({
-            id: run.id,
-            url: run.html_url,
-            commitSha: run.commit_sha,
-            workflowID: run.workflow_id,
-            event: run.event,
-            status: run.status,
+          (r): ActionRunState => ({
+            id: r.id,
+            url: r.html_url,
+            commitSha: r.commit_sha,
+            workflowID: r.workflow_id,
+            event: r.event,
+            status: r.status,
           }),
         );
     },
-    async verificationJobHandle(repository: ForgeRepository, runID: number, commitSha: string) {
+    async verificationJobHandle(repo: ForgeRepository, runID: number, commitSha: string) {
+      const base = `${repositoryPath(repo)}/actions/runs/${runID}`;
       const run = await transport.json<{
         id: number;
         commit_sha: string;
         workflow_id: string;
         event: string;
-      }>(`${repositoryPath(repository)}/actions/runs/${runID}`);
+      }>(base);
       if (
         run.id !== runID ||
         run.commit_sha !== commitSha ||
@@ -230,31 +200,26 @@ export function createForgeActions(transport: ForgeTransport) {
         throw new Error("Verification run context does not match");
       const jobs = await transport.json<
         Array<{ run_id: number; handle: string; runs_on: string[]; status: string }>
-      >(`${repositoryPath(repository)}/actions/runs/${runID}/jobs`);
+      >(`${base}/jobs`);
       const eligible = jobs.filter(
-        (job) =>
-          job.run_id === runID &&
-          /^[A-Za-z0-9_-]{1,200}$/.test(job.handle) &&
-          job.runs_on.includes("kabiro-verification") &&
-          ["waiting", "running"].includes(job.status),
+        (j) =>
+          j.run_id === runID &&
+          /^[A-Za-z0-9_-]{1,200}$/.test(j.handle) &&
+          j.runs_on.includes("kabiro-verification") &&
+          ["waiting", "running"].includes(j.status),
       );
       const selected = eligible.at(0);
       if (eligible.length !== 1 || !selected)
         throw new Error("Verification requires one exact native job handle before runner creation");
       return selected.handle;
     },
-    registerEphemeralRunner: (
-      repository: ForgeRepository,
-      name: string,
-    ): Promise<RunnerRegistration> =>
-      withAmbiguousWrite("Runner registration outcome is unknown", () =>
-        transport.jsonBody<RunnerRegistration>(
-          `${repositoryPath(repository)}/actions/runners`,
-          "POST",
-          { name, description: "Kabiro Verification Sandbox", ephemeral: true },
-        ),
-      ),
-    deleteRunner: (repository: ForgeRepository, runnerID: number) =>
-      transport.deleteOptional(`${repositoryPath(repository)}/actions/runners/${runnerID}`),
+    registerEphemeralRunner: (repo: ForgeRepository, name: string): Promise<RunnerRegistration> =>
+      transport.jsonBody<RunnerRegistration>(`${repositoryPath(repo)}/actions/runners`, "POST", {
+        name,
+        description: "Kabiro Verification Sandbox",
+        ephemeral: true,
+      }),
+    deleteRunner: (repo: ForgeRepository, runnerID: number) =>
+      transport.deleteOptional(`${repositoryPath(repo)}/actions/runners/${runnerID}`),
   };
 }

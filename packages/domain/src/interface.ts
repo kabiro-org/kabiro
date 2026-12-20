@@ -30,9 +30,9 @@ export function boardGroups<T extends { id: string; epicId?: string | null }>(
   const entries: BoardGroup<T>[] = [];
   for (const ticket of tickets) {
     let epic = ticket.epicId ? labels.get(ticket.epicId) : undefined;
-    const visited = new Set<string>();
-    while (epic?.parentId && labels.has(epic.parentId) && !visited.has(epic.parentId)) {
-      visited.add(epic.id);
+    const seen = new Set<string>();
+    while (epic?.parentId && labels.has(epic.parentId) && !seen.has(epic.parentId)) {
+      seen.add(epic.id);
       epic = labels.get(epic.parentId);
     }
     if (!epic) {
@@ -67,7 +67,7 @@ export type TicketBoardInput = {
   implementationState?: string | undefined;
 };
 
-export const BOARD_STATUS_LABELS = {
+const BOARD_STATUS_LABELS = {
   delivered: "Delivered",
   cancelled: "Cancelled",
   completed: "Completed",
@@ -104,6 +104,8 @@ const REVIEW_CODES = new Set<TicketBoardStatusCode>([
   "verification-pending",
 ]);
 const ACTIVE_REVIEW_CHANGES = new Set(["active", "starting", "failed"]);
+const ACTIVE_BUILD_TURNS = new Set(["pending", "dispatching", "running"]);
+const ACTIVE_IMPL_STATES = new Set(["starting", "working", "waiting"]);
 const TERMINAL_CHANGES: Record<string, TicketBoardStatusCode> = {
   delivered: "delivered",
   cancelled: "cancelled",
@@ -130,28 +132,14 @@ function reviewTurnStatus(
     : "independent-review";
 }
 
-function hasCurrentImplementation(input: TicketBoardInput) {
+function activeImplementationStatus(input: TicketBoardInput): TicketBoardStatusCode | undefined {
   if (input.buildTurnPurpose === "review" && ACTIVE_REVIEW_CHANGES.has(input.changeState ?? ""))
-    return false;
-  return (
-    ["starting", "failed", "cancelling"].includes(input.changeState ?? "") ||
-    ["pending", "dispatching", "running", "failed", "stopped"].includes(
-      input.buildTurnState ?? "",
-    ) ||
-    ["starting", "working", "waiting", "failed", "stopped"].includes(
-      input.implementationState ?? "",
-    )
-  );
-}
-
-function implementationStatus(input: TicketBoardInput): TicketBoardStatusCode {
-  if (["pending", "dispatching", "running"].includes(input.buildTurnState ?? ""))
-    return "implementation";
-  if (input.buildTurnState === "failed" || input.implementationState === "failed")
-    return "implementation-paused";
-  return input.buildTurnState === "stopped" || input.implementationState === "stopped"
-    ? "stopped"
-    : "implementation";
+    return undefined;
+  const [turn, impl] = [input.buildTurnState ?? "", input.implementationState ?? ""];
+  if (ACTIVE_BUILD_TURNS.has(turn)) return "implementation";
+  if (turn === "failed" || impl === "failed") return "implementation-paused";
+  if (turn === "stopped" || impl === "stopped") return "stopped";
+  return ACTIVE_IMPL_STATES.has(impl) ? "implementation" : undefined;
 }
 
 export function ticketBoardStatusCode(input: TicketBoardInput): TicketBoardStatusCode {
@@ -163,19 +151,22 @@ export function ticketBoardStatusCode(input: TicketBoardInput): TicketBoardStatu
         ? "completed"
         : undefined);
   if (terminal) return terminal;
-  if (ACTIVE_REVIEW_CHANGES.has(input.changeState ?? "")) {
-    const activeReview = reviewTurnStatus(input, true);
-    if (activeReview) return activeReview;
-  }
+  const activeReview = ACTIVE_REVIEW_CHANGES.has(input.changeState ?? "")
+    ? reviewTurnStatus(input, true)
+    : undefined;
+  if (activeReview) return activeReview;
   if (input.changeState === "starting") return "change-starting";
   if (input.changeState === "failed") return "change-failed";
-  const review = reviewTurnStatus(input, false);
-  if (review) return review;
-  if (hasCurrentImplementation(input)) return implementationStatus(input);
-  const verificationCode = input.verificationState && VERIFICATION_CODES[input.verificationState];
-  if (verificationCode) return verificationCode;
-  if (input.changeState || input.ticketState === "in-progress") return "implementation";
-  return input.ticketState === "ready" ? "requirements" : "idea";
+  return (
+    reviewTurnStatus(input, false) ??
+    activeImplementationStatus(input) ??
+    (input.verificationState ? VERIFICATION_CODES[input.verificationState] : undefined) ??
+    (input.changeState || input.ticketState === "in-progress"
+      ? "implementation"
+      : input.ticketState === "ready"
+        ? "requirements"
+        : "idea")
+  );
 }
 
 export function ticketBoardStage(input: TicketBoardInput): BoardStage | "history" {
@@ -203,8 +194,13 @@ export function deliveryBlocker(
   if (own.mergeState && own.mergeState !== "pending") return undefined;
   const reasons = new Map<DeliveryBlockReason, string>();
   for (const c of changes) {
-    if (c.id === own.id || !c.mergeState || c.mergeState === "failed") continue;
-    if (c.mergeState === "succeeded" && c.promotionState === "succeeded") continue;
+    if (
+      c.id === own.id ||
+      !c.mergeState ||
+      c.mergeState === "failed" ||
+      (c.mergeState === "succeeded" && c.promotionState === "succeeded")
+    )
+      continue;
     const reason: DeliveryBlockReason =
       c.promotionState === "failed"
         ? "promotion-failed"
@@ -220,13 +216,13 @@ export function deliveryBlocker(
   return undefined;
 }
 
+const CLEANUP_PENDING =
+  "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed.";
+
 export function deliveryCleanupProgress(cleanupError: string | undefined, cleanupPending = false) {
-  if (!cleanupError)
-    return cleanupPending
-      ? "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed."
-      : undefined;
+  if (!cleanupError) return cleanupPending ? CLEANUP_PENDING : undefined;
   return cleanupError === "Delivery cleanup pending"
-    ? "Delivery is complete. Kabiro is cleaning up temporary resources. No action needed."
+    ? CLEANUP_PENDING
     : "Delivery is complete. Resource cleanup needs attention; the delivered version is retained.";
 }
 

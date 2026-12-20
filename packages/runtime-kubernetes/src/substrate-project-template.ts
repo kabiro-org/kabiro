@@ -20,7 +20,7 @@ const argument = z
   .max(4096)
   .refine((v) => !v.includes("\0"));
 const argumentsList = z.array(argument).min(1).max(64);
-const RESERVED_NAMES = new Set([
+export const SUBSTRATE_RESERVED_NAMES = new Set([
   "kabiro-control",
   "kabiro-tools",
   "kabiro-trust",
@@ -39,7 +39,7 @@ const RESERVED_PATHS = [
   "/sys",
   "/dev",
 ];
-const TRANSPORT_VARS = new Set([
+const SUBSTRATE_TRANSPORT_VARS = new Set([
   "SSL_CERT_FILE",
   "GIT_SSL_CAINFO",
   "NODE_EXTRA_CA_CERTS",
@@ -48,6 +48,8 @@ const TRANSPORT_VARS = new Set([
   "ALL_PROXY",
   "NO_PROXY",
 ]);
+export const isForbiddenTransportVar = (value: string): boolean =>
+  value.startsWith("ATE_") || SUBSTRATE_TRANSPORT_VARS.has(value.toUpperCase());
 const mountPath = z
   .string()
   .max(512)
@@ -62,7 +64,7 @@ const mountPath = z
     "Use a clean absolute mount path outside Kabiro and system paths",
   );
 const variableName = environmentManifest.shape.variables.element.shape.name.refine(
-  (v) => !v.startsWith("ATE_") && !TRANSPORT_VARS.has(v.toUpperCase()),
+  (v) => !isForbiddenTransportVar(v),
   "This variable belongs to Kabiro's native transport",
 );
 const container = z.strictObject({
@@ -137,7 +139,7 @@ const validateTemplateContainer = (
   ports: Set<number>,
   issue: (path: (string | number)[], message: string) => void,
 ) => {
-  if (RESERVED_NAMES.has(item.name))
+  if (SUBSTRATE_RESERVED_NAMES.has(item.name))
     issue(["containers", index, "name"], "Container name is reserved by Kabiro");
   if (item.name === "work") {
     if (item.wakeupProbe) issue(["containers", index], "Kabiro owns the work container readiness");
@@ -208,7 +210,7 @@ const substrateProjectTemplate = z
     for (const [index, item] of value.containers.entries())
       validateTemplateContainer(item, index, volumeNames, workVolumes, mounted, ports, issue);
     for (const [index, vol] of value.volumes.entries()) {
-      if (RESERVED_NAMES.has(vol.name))
+      if (SUBSTRATE_RESERVED_NAMES.has(vol.name))
         issue(["volumes", index, "name"], "Volume name is reserved by Kabiro");
       if (!mounted.has(vol.name))
         issue(["volumes", index], "Every declared volume must be mounted");

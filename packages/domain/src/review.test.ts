@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import * as B from "./agent-execution";
-import * as D from "./agent-execution";
 import * as VE from "./agent-execution";
 import * as C from "./review";
 import * as VR from "./review";
@@ -32,6 +31,7 @@ test("candidate review instructions, tools, calls, refs, and verdict invariants"
     "rather than claiming you ran commands",
     "CI alone",
     "exercise the declared App",
+    "review_scenario and review_scenario_result",
     "no shell",
     "Group duplicate symptoms under their shared cause",
     "no repeated specification",
@@ -40,10 +40,53 @@ test("candidate review instructions, tools, calls, refs, and verdict invariants"
   const tool = (n: string) => C.candidateReviewToolCatalogue.find((t) => t.name === n);
   expect(tool("review_execution")).toBeUndefined();
   expect(tool("review_finding_report")).toBeUndefined();
+  expect(tool("review_scenario")?.inputSchema.required).toEqual([
+    "id",
+    "title",
+    "category",
+    "criterion",
+    "expected",
+  ]);
+  expect(tool("review_scenario_result")?.inputSchema.required).toEqual([
+    "id",
+    "status",
+    "observed",
+  ]);
   expect(tool("review_read")?.inputSchema.required).toEqual(["path"]);
   expect(C.candidateReviewPermissions[0]).toEqual({ action: "*", resource: "*", effect: "deny" });
   expect(
     C.candidateReviewPermissions.slice(1).every((r) => r.action.startsWith("kabiro_browser_")),
+  ).toBe(true);
+  expect(
+    C.candidateReviewPermissions.some((r) => r.action === "kabiro_browser_review_scenario"),
+  ).toBe(true);
+  expect(
+    C.candidateReviewPermissions.some((r) => r.action === "kabiro_browser_review_scenario_result"),
+  ).toBe(true);
+  expect(
+    cOk("review_scenario", {
+      id: "empty-form",
+      title: "Empty form shows validation error",
+      category: "error",
+      criterion: 1,
+      expected: "Shows inline validation message",
+    }),
+  ).toBe(true);
+  expect(
+    cOk("review_scenario", {
+      id: "Bad ID!",
+      title: "Invalid",
+      category: "error",
+      criterion: 1,
+      expected: "Fails schema",
+    }),
+  ).toBe(false);
+  expect(
+    cOk("review_scenario_result", {
+      id: "empty-form",
+      status: "passed",
+      observed: "Validation message rendered.",
+    }),
   ).toBe(true);
   expect(C.reviewNeedsBrowser(["src/server.ts", "test/server.test.ts"])).toBe(false);
   for (const p of "src/app.tsx styles/main.css index.html App.vue".split(" "))
@@ -95,10 +138,7 @@ const aOk = (annotation: unknown) =>
 const bOk = (name: string, a: unknown) =>
   B.buildBrowserCallInput.safeParse({ name, arguments: a }).success;
 
-const dOk = (name: string, a: unknown) =>
-  D.desktopCallInput.safeParse({ name, arguments: a }).success;
-
-test("visual review, browser/desktop tools, and verification scope", () => {
+test("visual review, browser tools, and verification scope", () => {
   const anc = {
     source: "preview" as const,
     attemptId: uid(),
@@ -194,24 +234,10 @@ test("visual review, browser/desktop tools, and verification scope", () => {
   expect([
     bOk("browser_press_key", { key: "Control+L" }),
     bOk("browser_press_key", { key: "Enter", text: "x" }),
-  ]).toEqual([false, false]);
-
-  const dk: [string, unknown, boolean][] = [
-    ["desktop_snapshot", {}, true],
-    ["desktop_click", { ref: "@s1a2b3:e8" }, true],
-    ["desktop_click", { x: 120, y: 240 }, true],
-    ["desktop_click", {}, false],
-    ["desktop_click", { ref: "@e8" }, false],
-    ["desktop_shell", { command: "bun test" }, true],
-    ["desktop_shell", { command: "   " }, false],
-    ["desktop_shell", { command: "ls", timeoutMs: 999999 }, false],
-  ];
-  for (const [n, a, ok] of dk) expect(dOk(n, a)).toBe(ok);
-  expect<string[]>(D.desktopToolCatalogue.map((t) => t.name)).toEqual(
-    "snapshot click type press_key scroll screenshot launch shell"
-      .split(" ")
-      .map((s) => `desktop_${s}`),
-  );
+    bOk("browser_click", { uid: "@e1" }),
+    bOk("browser_click", { uid: "e12" }),
+    bOk("browser_click", { uid: "1_12" }),
+  ]).toEqual([false, false, true, true, false]);
 
   const sha = "b".repeat(40);
   const bf = [
@@ -241,4 +267,10 @@ test("visual review, browser/desktop tools, and verification scope", () => {
     VE.verificationChangeScope(sha, [], [{ path: "services/rc/main_test.go", sha: "n" }]).tests,
     VE.verificationChangeScope(sha, [], [{ path: "src/contest.ts", sha: "n" }]).tests,
   ]).toEqual([true, false]);
+  expect(
+    VE.verificationChangeScopeFromFiles(sha, [
+      { path: "src/u.test.ts", status: "deleted" },
+      { path: "package.json", status: "modified" },
+    ]),
+  ).toEqual({ baseCommit: sha, tests: true, ci: true, removedTests: true });
 });

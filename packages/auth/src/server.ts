@@ -2,10 +2,9 @@ import { sso } from "@better-auth/sso";
 import { APIError, betterAuth, type DBAdapter, getCurrentAdapter } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { betterAuthSchema } from "#db/schema";
-import { type AuthDatabase, createExternalIdentityStore } from "./adapter-bridge";
-import { forgeBackchannelOrigin, kabiroForgeIssuer, requireLocalForgeIssuer } from "./forge-issuer";
-import { createOidcMcpHelpers } from "./oidc-mcp";
+import { createPersonalAccessTokenHelpers } from "./pat";
 import {
+  type AuthDatabase,
   developmentAdministratorPassword,
   emergencyAdministratorID,
   type IdentityPolicy,
@@ -27,7 +26,6 @@ function createBetterAuthInstance(params: {
   cookiePrefix: string;
 }) {
   const { database, policy, baseURL, secret, cookiePrefix } = params;
-  const externalIdentities = createExternalIdentityStore(database.db);
   const stripProviderTokens = async <T extends Record<string, unknown>>(account: T) => ({
     data: { ...account, accessToken: null, refreshToken: null, idToken: null },
   });
@@ -51,13 +49,12 @@ function createBetterAuthInstance(params: {
     logger: { disabled: true },
     plugins: [
       identityPolicy(policy),
-      ...kabiroForgeIssuer(database, secret, baseURL, policy),
       ...(policy.provider
         ? [
             sso({
               defaultSSO: [policy.provider],
               resolveUser: (input, context) =>
-                resolveIdentity(input, context.database, policy, externalIdentities),
+                resolveIdentity(input, context.database, policy, database.db),
             }),
           ]
         : []),
@@ -143,14 +140,6 @@ export function createKabiroAuth(
   const baseURL = KABIRO_BASE_URL ?? "http://127.0.0.1:3000";
   const secret = kabiroSigningSecret();
   const development = isDevelopmentOrigin(baseURL);
-  const internalIssuer = requireLocalForgeIssuer(
-    baseURL,
-    process.env["KABIRO_FORGE_ISSUER_URL"],
-    development,
-  );
-  const backchannel = forgeBackchannelOrigin(process.env["KABIRO_AUTH_BACKCHANNEL_URL"]);
-  if (backchannel && internalIssuer)
-    throw new Error("A Kubernetes Forge backchannel cannot rename the retained issuer");
   if (!development && new URL(baseURL).protocol !== "https:")
     throw new Error("Non-development installations require an HTTPS Kabiro URL");
   if (
@@ -176,16 +165,7 @@ export function createKabiroAuth(
     adminName: KABIRO_ADMIN_NAME,
     adminPassword: KABIRO_ADMIN_PASSWORD,
   });
-  const oidcMcp = createOidcMcpHelpers({
-    database,
-    auth,
-    policy,
-    baseURL,
-    secret,
-    internalIssuer,
-    backchannel,
-    getSession: sessionAccess.session,
-  });
+  const patHelpers = createPersonalAccessTokenHelpers(database, policy);
   const policyStatus: IdentityPolicyStatus = {
     sessionDays: policy.sessionDays,
     companySignIn: Boolean(policy.provider),
@@ -209,7 +189,7 @@ export function createKabiroAuth(
       }
       return response;
     },
-    ...oidcMcp,
+    ...patHelpers,
     ...sessionAccess,
   };
 }

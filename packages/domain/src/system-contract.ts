@@ -25,18 +25,11 @@ const SAFE_REPO_PATH_SEGMENT = /^[a-zA-Z0-9._@$[\]()+-]+$/;
 
 const isSafeSystemRepoPath = (raw: string): boolean => {
   const clean = raw.replace(/\/+$/, "");
-  if (
-    !clean ||
-    clean.length > 240 ||
-    clean.startsWith("/") ||
-    clean.includes("\\") ||
-    clean.includes("\0")
-  )
-    return false;
+  if (!clean || clean.length > 240 || clean.startsWith("/") || /[\\\0]/.test(clean)) return false;
   const parts = clean.split("/");
-  if (parts.length > 16) return false;
-  return parts.every(
-    (seg) => Boolean(seg) && !/^\.{1,}$/.test(seg) && SAFE_REPO_PATH_SEGMENT.test(seg),
+  return (
+    parts.length <= 16 &&
+    parts.every((seg) => Boolean(seg) && !/^\.+$/.test(seg) && SAFE_REPO_PATH_SEGMENT.test(seg))
   );
 };
 
@@ -45,28 +38,36 @@ const safeRepoPath = trimmed(240).refine(
   "Path must be a clean repository-relative path without traversal",
 );
 
-const systemArchitectureComponentSchema = z.strictObject({
-  id: z.string().regex(COMPONENT_ID_RE, "Component id must be lowercase kebab-case"),
-  name: trimmed(100),
-  kind: z.enum(["app", "service", "worker", "datastore", "external", "pipeline"]),
-  tier: z.enum(["edge", "compute", "data", "delivery"]),
-  role: trimmed(240),
-  tech: trimmedOpt(80).optional(),
-  appId: appID.optional(),
-  paths: z.array(safeRepoPath).max(8).default([]),
-});
-
-const systemArchitectureConnectionSchema = z.strictObject({
-  from: z.string().regex(COMPONENT_ID_RE, "Connection source must be a valid component id"),
-  to: z.string().regex(COMPONENT_ID_RE, "Connection target must be a valid component id"),
-  label: trimmed(80),
-  protocol: trimmedOpt(40).optional(),
-});
+const componentId = (msg: string) => z.string().regex(COMPONENT_ID_RE, msg);
 
 const systemArchitectureSchema = z.strictObject({
   summary: trimmed(240),
-  components: z.array(systemArchitectureComponentSchema).min(1).max(24),
-  connections: z.array(systemArchitectureConnectionSchema).max(48).default([]),
+  components: z
+    .array(
+      z.strictObject({
+        id: componentId("Component id must be lowercase kebab-case"),
+        name: trimmed(100),
+        kind: z.enum(["app", "service", "worker", "datastore", "external", "pipeline"]),
+        tier: z.enum(["edge", "compute", "data", "delivery"]),
+        role: trimmed(240),
+        tech: trimmedOpt(80).optional(),
+        appId: appID.optional(),
+        paths: z.array(safeRepoPath).max(8).default([]),
+      }),
+    )
+    .min(1)
+    .max(24),
+  connections: z
+    .array(
+      z.strictObject({
+        from: componentId("Connection source must be a valid component id"),
+        to: componentId("Connection target must be a valid component id"),
+        label: trimmed(80),
+        protocol: trimmedOpt(40).optional(),
+      }),
+    )
+    .max(48)
+    .default([]),
 });
 export type SystemArchitecture = z.output<typeof systemArchitectureSchema>;
 
@@ -89,68 +90,59 @@ export const systemContract = z
       .max(8),
     architecture: systemArchitectureSchema.optional(),
   })
-  .superRefine((value, context) => {
+  .superRefine((value, ctx) => {
+    const fail = (message: string, path: (string | number)[]) =>
+      ctx.addIssue({ code: "custom", message, path });
     const ids = new Set<string>();
     const ports = new Set<number>();
-    for (const [index, app] of value.apps.entries()) {
-      if (ids.has(app.id))
-        context.addIssue({
-          code: "custom",
-          message: `App id ${app.id} is duplicated`,
-          path: ["apps", index, "id"],
-        });
-      if (ports.has(app.port))
-        context.addIssue({
-          code: "custom",
-          message: `App port ${app.port} is duplicated`,
-          path: ["apps", index, "port"],
-        });
+    for (const [i, app] of value.apps.entries()) {
+      if (ids.has(app.id)) fail(`App id ${app.id} is duplicated`, ["apps", i, "id"]);
+      if (ports.has(app.port)) fail(`App port ${app.port} is duplicated`, ["apps", i, "port"]);
       ids.add(app.id);
       ports.add(app.port);
     }
-    if (!ids.has(value.primaryApp))
-      context.addIssue({
-        code: "custom",
-        message: "Primary App must name one declared App",
-        path: ["primaryApp"],
-      });
-
+    if (!ids.has(value.primaryApp)) fail("Primary App must name one declared App", ["primaryApp"]);
     if (!value.architecture) return;
     const compIds = new Set<string>();
-    for (const [index, comp] of value.architecture.components.entries()) {
-      if (compIds.has(comp.id))
-        context.addIssue({
-          code: "custom",
-          message: `Architecture component id "${comp.id}" is duplicated`,
-          path: ["architecture", "components", index, "id"],
-        });
-      if (comp.appId && !ids.has(comp.appId))
-        context.addIssue({
-          code: "custom",
-          message: `Architecture component "${comp.id}" references unknown appId "${comp.appId}"`,
-          path: ["architecture", "components", index, "appId"],
-        });
-      compIds.add(comp.id);
+    for (const [i, c] of value.architecture.components.entries()) {
+      if (compIds.has(c.id))
+        fail(`Architecture component id "${c.id}" is duplicated`, [
+          "architecture",
+          "components",
+          i,
+          "id",
+        ]);
+      if (c.appId && !ids.has(c.appId))
+        fail(`Architecture component "${c.id}" references unknown appId "${c.appId}"`, [
+          "architecture",
+          "components",
+          i,
+          "appId",
+        ]);
+      compIds.add(c.id);
     }
-    for (const [index, conn] of value.architecture.connections.entries()) {
+    for (const [i, conn] of value.architecture.connections.entries()) {
       if (conn.from === conn.to)
-        context.addIssue({
-          code: "custom",
-          message: `Architecture connection "${conn.from}" cannot target itself`,
-          path: ["architecture", "connections", index, "to"],
-        });
+        fail(`Architecture connection "${conn.from}" cannot target itself`, [
+          "architecture",
+          "connections",
+          i,
+          "to",
+        ]);
       if (!compIds.has(conn.from))
-        context.addIssue({
-          code: "custom",
-          message: `Architecture connection references unknown source "${conn.from}"`,
-          path: ["architecture", "connections", index, "from"],
-        });
+        fail(`Architecture connection references unknown source "${conn.from}"`, [
+          "architecture",
+          "connections",
+          i,
+          "from",
+        ]);
       if (!compIds.has(conn.to))
-        context.addIssue({
-          code: "custom",
-          message: `Architecture connection references unknown target "${conn.to}"`,
-          path: ["architecture", "connections", index, "to"],
-        });
+        fail(`Architecture connection references unknown target "${conn.to}"`, [
+          "architecture",
+          "connections",
+          i,
+          "to",
+        ]);
     }
   });
 

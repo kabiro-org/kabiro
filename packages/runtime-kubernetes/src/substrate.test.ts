@@ -49,16 +49,19 @@ describe("Substrate control, project template, and architecture", () => {
             }
             const reply =
               frame.method === "FailMe" ||
-              (frame.method === "GetAtespace" &&
-                (frame as { request?: { atespace?: { name?: string } } }).request?.atespace
-                  ?.name === "missing-space")
+              (frame.method === "GetActor" &&
+                (frame as { request?: { actor?: { name?: string } } }).request?.actor?.name ===
+                  "missing-actor")
                 ? { id: frame.id, error: { code: "NotFound", message: "missing" } }
-                : frame.method === "GetAtespace"
+                : frame.method === "GetActor" &&
+                    (frame as { request?: { actor?: { name?: string } } }).request?.actor?.name ===
+                      "ok-actor"
                   ? {
                       id: frame.id,
                       result: {
                         metadata: {
-                          name: "ok-space",
+                          name: "ok-actor",
+                          atespace: "ok-space",
                           uid: "u1",
                           version: "1",
                           createTime: "2026-01-01T00:00:00Z",
@@ -111,9 +114,9 @@ describe("Substrate control, project template, and architecture", () => {
       expect(written).toContainEqual({ id: sentReq?.["id"], cancel: true });
 
       const control = createSubstrateControl(call);
-      expect(await control.getAtespace("missing-space")).toBeNull();
-      expect(await control.getAtespace("ok-space")).toMatchObject({
-        metadata: { name: "ok-space", uid: "u1" },
+      expect(await control.getActor({ atespace: "ok-space", name: "missing-actor" })).toBeNull();
+      expect(await control.getActor({ atespace: "ok-space", name: "ok-actor" })).toMatchObject({
+        metadata: { name: "ok-actor", uid: "u1" },
       });
     } finally {
       closePersistentSubstrateBridges();

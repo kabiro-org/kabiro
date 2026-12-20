@@ -1,65 +1,29 @@
 import { describe, expect, test } from "bun:test";
 import { checkPasswordChange, passwordChangeMessage, passwordPolicy } from "#domain/identity";
-import {
-  forgeBackchannelMetadata,
-  forgeBackchannelOrigin,
-  requireLocalForgeIssuer,
-} from "./forge-issuer";
+import { extractBearerToken, hashPersonalAccessToken } from "./pat";
 import * as policy from "./policy";
 import { kabiroSigningSecret } from "./signing-secret";
 
-describe("forge backchannel and local issuer", () => {
-  test("cluster discovery retains public issuer/authorization endpoints and confines cleartext backchannels", () => {
-    const publicMetadata = {
-      issuer: "https://kabiro.example/api/auth",
-      authorization_endpoint: "https://kabiro.example/api/auth/oauth2/authorize",
-      token_endpoint: "https://kabiro.example/api/auth/oauth2/token",
-      userinfo_endpoint: "https://kabiro.example/api/auth/oauth2/userinfo",
-      jwks_uri: "https://kabiro.example/api/auth/jwks",
-    };
-    const internal = forgeBackchannelMetadata(
-      publicMetadata,
-      forgeBackchannelOrigin("http://kabiro.portable.svc:3000"),
-    );
-    expect(internal.issuer).toBe(publicMetadata.issuer);
-    expect(internal.authorization_endpoint).toBe(publicMetadata.authorization_endpoint);
-    expect(internal.token_endpoint).toBe("http://kabiro.portable.svc:3000/api/auth/oauth2/token");
-    expect(internal.jwks_uri).toBe("http://kabiro.portable.svc:3000/api/auth/jwks");
-    expect(forgeBackchannelMetadata(publicMetadata, undefined)).toBe(publicMetadata);
-
-    expect(forgeBackchannelOrigin("https://kabiro.example")?.origin).toBe("https://kabiro.example");
-    for (const value of [
-      "http://kabiro.example",
-      "http://kabiro.portable.svc.attacker.example",
-      "http://secret@kabiro.portable.svc",
-      "http://kabiro.portable.svc/path",
-      "http://kabiro.portable.svc?other=origin",
-      "file:///etc/passwd",
-    ])
-      expect(() => forgeBackchannelOrigin(value)).toThrow();
-  });
-
-  test("local Forge issuer stays exact and only installation internal host + local listener can override", () => {
-    const base = "http://127.0.0.1:3000";
-    for (const [b, issuer, dev, host] of [
-      [base, "http://host.orb.internal:3000/api/auth", true, "host.orb.internal"],
-      [base, "http://host.orb.internal:3000/api/auth", true, undefined],
-      [base, "http://10.0.0.4:3000/api/auth", true, "10.0.0.4"],
-    ] as const)
-      expect(() => requireLocalForgeIssuer(b, issuer, dev, host)).not.toThrow();
-
-    for (const [b, issuer, dev, host] of [
-      [base, "http://192.168.139.2:3000/api/auth", true, "host.orb.internal"],
-      [base, "http://host.orb.internal:3000/api/auth", false, "host.orb.internal"],
-      [base, "http://10.0.0.5:3000/api/auth", true, "10.0.0.4"],
-      [base, "http://10.0.0.4:3001/api/auth", true, "10.0.0.4"],
-      [base, "https://10.0.0.4:3000/api/auth", true, "10.0.0.4"],
-      [base, "http://10.0.0.4:3000/api/auth?redirect=other", true, "10.0.0.4"],
-      [base, "http://user:pass@10.0.0.4:3000/api/auth", true, "10.0.0.4"],
-      [base, "http://10.0.0.4:3000/api/auth", false, "10.0.0.4"],
-      ["https://kabiro.example", "http://10.0.0.4/api/auth", true, "10.0.0.4"],
-    ] as const)
-      expect(() => requireLocalForgeIssuer(b, issuer, dev, host)).toThrow();
+describe("personal access tokens", () => {
+  test("extracts kabiro_pat_ Bearer tokens and produces deterministic SHA-256 digests", () => {
+    const token = "kabiro_pat_0123456789abcdef0123456789abcdef";
+    expect(
+      extractBearerToken(
+        new Request("https://kabiro.example/api/mcp", {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      ),
+    ).toBe(token);
+    expect(
+      extractBearerToken(
+        new Request("https://kabiro.example/api/mcp", {
+          headers: { authorization: "Bearer other_token" },
+        }),
+      ),
+    ).toBeNull();
+    expect(extractBearerToken(new Request("https://kabiro.example/api/mcp"))).toBeNull();
+    expect(hashPersonalAccessToken(token)).toHaveLength(64);
+    expect(hashPersonalAccessToken(token)).toBe(hashPersonalAccessToken(token));
   });
 });
 

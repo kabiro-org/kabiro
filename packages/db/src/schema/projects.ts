@@ -16,21 +16,14 @@ import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 
 export type SetupInspectionRecord = {
-  id: string;
-  projectId: string;
   sourceCommit: string;
   state: "complete" | "failed";
   failure: string | null;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
 };
 
 export type SetupStateRecord = {
-  repositoryIntent?: Record<string, unknown> | null;
+  repositoryIntent?: { kind: "starter" | "import"; state: "committed" } | null;
   inspection?: SetupInspectionRecord | null;
-  [key: string]: unknown;
 };
 
 export type ProjectExecutionPolicyRecord = {
@@ -53,15 +46,9 @@ type ProjectEnvironmentsMap = Partial<
 >;
 
 export type ProjectSetupReadinessEntry = {
-  id: string;
   state: "pending" | "running" | "ready" | "failed";
-  payload: Record<string, unknown>;
-  result: Record<string, unknown> | null;
-  error: string | null;
-  createdBy: string | null;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
+  failure?: string | null;
+  operationId?: string | null;
 };
 
 export const project = kabiroSchema.table(
@@ -83,7 +70,6 @@ export const project = kabiroSchema.table(
       .default("seaport-at-sunrise")
       .notNull(),
     otelTopology: jsonb("otel_topology").$type<Record<string, unknown>>(),
-    deliveryQueueChangeId: uuid("delivery_queue_change_id"),
     stagingAttemptId: uuid("staging_attempt_id"),
     setupReadiness: jsonb("setup_readiness")
       .$type<Record<string, ProjectSetupReadinessEntry>>()
@@ -96,7 +82,6 @@ export const project = kabiroSchema.table(
   },
   (t) => [
     unique("project_slug_key").on(t.slug),
-    unique("project_delivery_queue_change_id_key").on(t.deliveryQueueChangeId),
     check(
       "project_actor_template_path_check",
       sql`(${t.actorTemplatePath} <> ''::text) AND (${t.actorTemplatePath} !~ '(^/|(^|/)\\.\\.(/|$))'::text)`,

@@ -1,4 +1,5 @@
-import { and, eq, isNotNull, type SQL, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { asRecord } from "#domain/schema-primitives";
 import type { DbExecutor } from "./client";
 import { change } from "./schema/delivery";
 import { runtimeAttempt } from "./schema/runtime";
@@ -7,9 +8,7 @@ import { developmentWorkspace } from "./schema/workspace";
 export const INVALIDATION_CHANNEL = "kabiro_read_invalidation";
 export const SYSTEM_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
 
-type SettingInvalidationKey = "maintenance";
-
-export const READ_INVALIDATION_SCOPES = [
+const READ_INVALIDATION_SCOPES = [
   "lifecycle",
   "ticket",
   "conversation",
@@ -30,7 +29,6 @@ export type ReadInvalidationScope = (typeof READ_INVALIDATION_SCOPES)[number];
 
 export type InvalidationEvent =
   | { readonly kind: "auth"; readonly userId: string }
-  | { readonly kind: "setting"; readonly key: SettingInvalidationKey }
   | {
       readonly projectId: string;
       readonly scope: ReadInvalidationScope;
@@ -38,9 +36,7 @@ export type InvalidationEvent =
       readonly audience?: string;
     };
 
-type DrizzleExecutor = Pick<DbExecutor, "select" | "execute">;
-
-type InvalidationTarget = DrizzleExecutor;
+type InvalidationTarget = Pick<DbExecutor, "select" | "execute">;
 
 const ev = (
   projectId: string,
@@ -59,15 +55,13 @@ const compact = (list: readonly (InvalidationEvent | false | "" | null | undefin
 
 function serializeEvent(event: InvalidationEvent): string | null {
   if ("kind" in event) {
-    if (event.kind === "setting") {
-      return event.key ? JSON.stringify({ kind: "setting", key: event.key }) : null;
-    }
     return event.userId ? JSON.stringify({ kind: "auth", userId: event.userId }) : null;
   }
   const resourceId = event.resourceId ?? event.projectId;
   const audience = event.audience ?? "shared";
-  if (!event.projectId || !resourceId || !audience) return null;
-  return JSON.stringify({ projectId: event.projectId, scope: event.scope, resourceId, audience });
+  return event.projectId && resourceId && audience
+    ? JSON.stringify({ projectId: event.projectId, scope: event.scope, resourceId, audience })
+    : null;
 }
 
 /**
@@ -75,7 +69,7 @@ function serializeEvent(event: InvalidationEvent): string | null {
  * notifications (delivered on COMMIT, discarded on ROLLBACK).
  */
 export async function notifyInvalidation(
-  target: InvalidationTarget | { readonly execute: (query: SQL) => Promise<unknown> },
+  target: Pick<DbExecutor, "execute">,
   events: InvalidationEvent | readonly (InvalidationEvent | null | undefined | false)[],
 ): Promise<void> {
   const unique = new Set<string>();
@@ -85,14 +79,15 @@ export async function notifyInvalidation(
   }
   if (unique.size === 0) return;
   const items = [...unique].map((payload) => sql`${payload}`);
-  const query = sql`SELECT pg_notify(${INVALIDATION_CHANNEL}, p) FROM unnest(ARRAY[${sql.join(items, sql`, `)}]::text[]) AS p`;
-  await (target as { execute(q: SQL): Promise<unknown> }).execute(query);
+  await target.execute(
+    sql`SELECT pg_notify(${INVALIDATION_CHANNEL}, p) FROM unnest(ARRAY[${sql.join(items, sql`, `)}]::text[]) AS p`,
+  );
 }
 
 async function notifyResolved<Row>(
   target: InvalidationTarget,
   id: string,
-  load: (db: DrizzleExecutor) => Promise<readonly Row[]>,
+  load: (db: InvalidationTarget) => Promise<readonly Row[]>,
   toEvents: (
     row: Row,
   ) => InvalidationEvent | readonly (InvalidationEvent | false | null | undefined)[],
@@ -104,7 +99,7 @@ async function notifyResolved<Row>(
 
 /** Notify auth refresh (optional) and a single system-scoped `inbox` invalidation for `userId`. */
 export async function notifyUserInboxInvalidation(
-  target: InvalidationTarget,
+  target: Pick<DbExecutor, "execute">,
   userId: string,
   options?: { readonly includeAuth?: boolean; readonly includeShared?: boolean },
 ): Promise<void> {
@@ -159,7 +154,11 @@ export async function notifyPersonalWorkspaceInvalidation(
 export async function notifyChangeById(
   target: InvalidationTarget,
   changeId: string,
-  options?: { readonly releases?: boolean; readonly audience?: string },
+  options?: {
+    readonly releases?: boolean;
+    readonly audience?: string;
+    readonly reviewOnly?: boolean;
+  },
 ): Promise<void> {
   await notifyResolved(
     target,
@@ -171,12 +170,14 @@ export async function notifyChangeById(
         .where(eq(change.id, changeId))
         .limit(1),
     (row) =>
-      changeInvalidationEvents({
-        projectId: row.projectId,
-        changeId,
-        ticketId: row.ticketId,
-        ...options,
-      }),
+      options?.reviewOnly
+        ? [ev(row.projectId, "review", changeId, options.audience ?? "shared")]
+        : changeInvalidationEvents({
+            projectId: row.projectId,
+            changeId,
+            ticketId: row.ticketId,
+            ...options,
+          }),
   );
 }
 
@@ -314,12 +315,6 @@ export function mcpSourceInvalidationEvents(input: {
     ev(SYSTEM_PROJECT_ID, "sources", SYSTEM_PROJECT_ID, input.ownerId),
     ...grants.flatMap((id) => [ev(id, "sources"), ev(id, "inputs")]),
   ];
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function agentTurnAudience(input: {

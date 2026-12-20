@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { posInt, sha1Hex, trimmed, trimmedOpt } from "./schema-primitives";
+import { hasUnique, posInt, sha1Hex, trimmed, trimmedOpt } from "./schema-primitives";
 
 export const requirementContentInput = z.strictObject({
   summary: trimmed(10_000),
@@ -25,8 +25,8 @@ export const ticketDocumentInput = z.strictObject({
   requirementRevisionId: z.uuid().nullable(),
   title: trimmed(200),
   description: z.string().max(10_000),
-  requirement: requirementContentInput
-    .extend({
+  requirement: z
+    .strictObject({
       summary: trimmedOpt(10_000),
       acceptanceCriteria: z.array(trimmedOpt(2_000)).max(100),
       nonGoals: z.array(trimmedOpt(2_000)).max(100),
@@ -69,10 +69,9 @@ export function requirementFormattingKey(canonical: string): string {
 
 export function canonicalRequirementContent(input: RequirementContent) {
   const c = requirementContentInput.parse(input);
-  if (new Set(c.acceptanceCriteria).size !== c.acceptanceCriteria.length)
+  if (!hasUnique(c.acceptanceCriteria))
     throw new Error("Acceptance criteria must not contain duplicates");
-  if (new Set(c.nonGoals).size !== c.nonGoals.length)
-    throw new Error("Non-goals must not contain duplicates");
+  if (!hasUnique(c.nonGoals)) throw new Error("Non-goals must not contain duplicates");
   return JSON.stringify({
     acceptanceCriteria: c.acceptanceCriteria,
     nonGoals: c.nonGoals,
@@ -82,26 +81,18 @@ export function canonicalRequirementContent(input: RequirementContent) {
 
 const longText = trimmed(12_000);
 const shortItem = trimmed(2_000);
+const shortList = (desc: string) => z.array(shortItem).max(20).describe(desc);
 
 export const technicalDesignContentInput = z.strictObject({
   context: longText.describe("2–4 concise bullets citing exact verified file paths and symbols."),
   proposedChanges: longText.describe(
     "Scannable file-by-file change plan scaled to the change's complexity (1–2 sentences per file for localized work).",
   ),
-  decisions: z
-    .array(shortItem)
-    .max(20)
-    .describe("0–3 real, non-obvious trade-offs only when alternatives exist; prefer []."),
-  assumptions: z
-    .array(shortItem)
-    .max(20)
-    .describe("0–3 non-obvious preconditions; prefer [] over obvious statements."),
-  risks: z
-    .array(shortItem)
-    .max(20)
-    .describe(
-      "0–3 concrete failure-mode, migration, or security risks; prefer [] over platitudes.",
-    ),
+  decisions: shortList("0–3 real, non-obvious trade-offs only when alternatives exist; prefer []."),
+  assumptions: shortList("0–3 non-obvious preconditions; prefer [] over obvious statements."),
+  risks: shortList(
+    "0–3 concrete failure-mode, migration, or security risks; prefer [] over platitudes.",
+  ),
   validation: z
     .array(
       z.strictObject({
@@ -141,13 +132,10 @@ export function validateTechnicalDesignCoverage(
     throw new Error("Map every acceptance criterion to a concrete validation step.");
 }
 
-export const ACCEPTANCE_HEADING_PATTERN =
-  "acceptance[ \\t]+criteri(?:a|on)|akzeptanzkriteri(?:en|um)";
-export const NON_GOAL_HEADING_PATTERN =
-  "out[ \\t]+of[ \\t]+scope|non[-\\s]?goals?|exclusions?|nicht[ \\t]+im[ \\t]+umfang|außerhalb[ \\t]+des[ \\t]+umfangs|abgrenzung";
-
-const ACCEPTANCE_HEADING = new RegExp(`^#{1,3}\\s+(?:${ACCEPTANCE_HEADING_PATTERN})\\s*$`, "i");
-const NON_GOAL_HEADING = new RegExp(`^#{1,3}\\s+(?:${NON_GOAL_HEADING_PATTERN})\\s*$`, "i");
+const ACCEPTANCE_HEADING =
+  /^#{1,3}\s+(?:acceptance[ \t]+criteri(?:a|on)|akzeptanzkriteri(?:en|um))\s*$/i;
+const NON_GOAL_HEADING =
+  /^#{1,3}\s+(?:out[ \t]+of[ \t]+scope|non[-\s]?goals?|exclusions?|nicht[ \t]+im[ \t]+umfang|außerhalb[ \t]+des[ \t]+umfangs|abgrenzung)\s*$/i;
 const EMPTY_LIST_MARKER = /^(?:[-*+]|\d+[.)]|[-*+]\s+\[[ xX]\]|\[[ xX]\])$/;
 const LIST_ITEM_PREFIX = /^(?:[-*+]\s+\[[ xX]\](?:\s+|$)|[-*+]\s+|\d+[.)]\s+|\[[ xX]\](?:\s+|$))/;
 const LIST_LINE_START = /^(?:[-*+]|\d+[.)]|\[[ xX]\])(?:\s|$)/;
@@ -196,24 +184,20 @@ function consumeSectionLine(state: ParseState, rawLine: string, trimmedLine: str
     target[target.length - 1] = `${target[target.length - 1]}\n${trimmedLine}`;
     return;
   }
-  if (isList) {
-    state.sawList = true;
-    state.sawBlankAfterList = false;
-  }
+  if (isList) [state.sawList, state.sawBlankAfterList] = [true, false];
   const item = normalizeLineItem(rawLine);
   if (item) target.push(item);
 }
 
 function extractStandaloneCheckboxes(summaryLines: readonly string[], strip: boolean) {
-  const remaining: string[] = [];
-  const criteria: string[] = [];
+  const [remaining, criteria]: [string[], string[]] = [[], []];
   for (const line of summaryLines) {
     const m = /^[-*+]\s+\[[ xX]\]\s+(.+)$/.exec(line.trim());
     const norm = m?.[1] ? normalizeLineItem(m[1]) : "";
     if (norm) criteria.push(norm);
     else remaining.push(line);
   }
-  return strip && (criteria.length === 0 || remaining.join("\n").trim().length === 0)
+  return strip && (!criteria.length || !remaining.join("\n").trim())
     ? undefined
     : { remaining, criteria };
 }
@@ -234,25 +218,21 @@ export function parseRequirementMarkdown(
     acceptanceCriteria: [],
     nonGoals: [],
   };
-  const resetSection = (next: ParseState["section"]) => {
+  const reset = (next: ParseState["section"]) => {
     state.section = next;
     state.sawList = state.sawBlankAfterList = false;
   };
   for (const rawLine of markdown.replace(/\r\n?/g, "\n").split("\n")) {
     const trimmedLine = rawLine.trim();
     if (ACCEPTANCE_HEADING.test(trimmedLine)) {
-      resetSection("acceptance");
+      reset("acceptance");
       state.sawAcceptanceHeading = true;
-    } else if (NON_GOAL_HEADING.test(trimmedLine)) {
-      resetSection("non-goals");
-    } else if (state.section !== "summary" && /^#{1,3}\s+/.test(trimmedLine)) {
-      resetSection("summary");
+    } else if (NON_GOAL_HEADING.test(trimmedLine)) reset("non-goals");
+    else if (state.section !== "summary" && /^#{1,3}\s+/.test(trimmedLine)) {
+      reset("summary");
       pushSummaryLine(state.summaryLines, rawLine);
-    } else if (state.section === "summary") {
-      state.summaryLines.push(rawLine);
-    } else {
-      consumeSectionLine(state, rawLine, trimmedLine);
-    }
+    } else if (state.section === "summary") state.summaryLines.push(rawLine);
+    else consumeSectionLine(state, rawLine, trimmedLine);
   }
 
   let effectiveSummaryLines = state.summaryLines;

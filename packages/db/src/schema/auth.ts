@@ -2,31 +2,13 @@ import {
   boolean,
   foreignKey,
   index,
-  integer,
-  jsonb,
   type PgTableExtraConfigValue,
   text,
   timestamp,
   unique,
-  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { authSchema } from "./namespaces";
-
-export const jwks = authSchema.table("jwks", {
-  id: text("id").primaryKey().notNull(),
-  publicKey: text("publicKey").notNull(),
-  privateKey: text("privateKey").notNull(),
-  createdAt: timestamp("createdAt", { withTimezone: true }).notNull(),
-  expiresAt: timestamp("expiresAt", { withTimezone: true }),
-  alg: text("alg"),
-  crv: text("crv"),
-});
-
-export const oauthClientAssertion = authSchema.table("oauthClientAssertion", {
-  id: text("id").primaryKey().notNull(),
-  expiresAt: timestamp("expiresAt", { withTimezone: true }).notNull(),
-});
 
 export const authVerification = authSchema.table(
   "verification",
@@ -142,237 +124,25 @@ export const authAccount = authSchema.table(
   ],
 );
 
-export const oauthClient = authSchema.table(
-  "oauthClient",
+export const personalAccessToken = authSchema.table(
+  "personal_access_token",
   {
-    id: text("id").primaryKey().notNull(),
-    clientId: text("clientId").notNull(),
-    clientSecret: text("clientSecret"),
-    clientDiscoveryId: text("clientDiscoveryId"),
-    disabled: boolean("disabled").default(false),
-    skipConsent: boolean("skipConsent"),
-    enableEndSession: boolean("enableEndSession"),
-    subjectType: text("subjectType"),
-    scopes: text("scopes").array(),
-    clientCredentialsScopes: text("clientCredentialsScopes").array().default([]),
-    userId: uuid("userId"),
-    createdAt: timestamp("createdAt", { withTimezone: true }),
-    updatedAt: timestamp("updatedAt", { withTimezone: true }),
-    name: text("name"),
-    uri: text("uri"),
-    icon: text("icon"),
-    contacts: text("contacts").array(),
-    tos: text("tos"),
-    policy: text("policy"),
-    softwareId: text("softwareId"),
-    softwareVersion: text("softwareVersion"),
-    softwareStatement: text("softwareStatement"),
-    redirectUris: text("redirectUris").array().notNull(),
-    postLogoutRedirectUris: text("postLogoutRedirectUris").array(),
-    backchannelLogoutUri: text("backchannelLogoutUri"),
-    backchannelLogoutSessionRequired: boolean("backchannelLogoutSessionRequired"),
-    tokenEndpointAuthMethod: text("tokenEndpointAuthMethod"),
-    applicationType: text("applicationType"),
-    jwks: text("jwks"),
-    jwksUri: text("jwksUri"),
-    grantTypes: text("grantTypes").array(),
-    responseTypes: text("responseTypes").array(),
-    requirePKCE: boolean("requirePKCE"),
-    dpopBoundAccessTokens: boolean("dpopBoundAccessTokens").default(false),
-    referenceId: text("referenceId"),
-    metadata: jsonb("metadata"),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("oauthClient_userId_idx").using("btree", table.userId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "oauthClient_userId_fkey",
-    }),
-    unique("oauthClient_clientId_key").on(table.clientId),
-  ],
-);
-
-export const oauthAccessToken = authSchema.table(
-  "oauthAccessToken",
-  {
-    id: text("id").primaryKey().notNull(),
-    token: text("token"),
-    clientId: text("clientId").notNull(),
-    sessionId: uuid("sessionId"),
-    userId: uuid("userId"),
-    referenceId: text("referenceId"),
-    authorizationCodeId: text("authorizationCodeId"),
-    resources: text("resources").array(),
-    requestedUserInfoClaims: text("requestedUserInfoClaims").array(),
-    refreshId: text("refreshId"),
-    expiresAt: timestamp("expiresAt", { withTimezone: true }),
-    createdAt: timestamp("createdAt", { withTimezone: true }),
-    revoked: timestamp("revoked", { withTimezone: true }),
-    confirmation: jsonb("confirmation"),
-    scopes: text("scopes").array().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("oauthAccessToken_authorizationCodeId_idx").using(
-      "btree",
-      table.authorizationCodeId.asc().nullsLast(),
-    ),
-    index("oauthAccessToken_clientId_idx").using("btree", table.clientId.asc().nullsLast()),
-    index("oauthAccessToken_refreshId_idx").using("btree", table.refreshId.asc().nullsLast()),
-    index("oauthAccessToken_sessionId_idx").using("btree", table.sessionId.asc().nullsLast()),
-    index("oauthAccessToken_userId_idx").using("btree", table.userId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.clientId],
-      foreignColumns: [oauthClient.clientId],
-      name: "oauthAccessToken_clientId_fkey",
-    }),
-    foreignKey({
-      columns: [table.refreshId],
-      foreignColumns: [oauthRefreshToken.id],
-      name: "oauthAccessToken_refreshId_fkey",
-    }),
-    foreignKey({
-      columns: [table.sessionId],
-      foreignColumns: [authSession.id],
-      name: "oauthAccessToken_sessionId_fkey",
-    }).onDelete("set null"),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "oauthAccessToken_userId_fkey",
-    }),
-    unique("oauthAccessToken_token_key").on(table.token),
-  ],
-);
-
-export const oauthRefreshToken = authSchema.table(
-  "oauthRefreshToken",
-  {
-    id: text("id").primaryKey().notNull(),
-    token: text("token").notNull(),
-    clientId: text("clientId").notNull(),
-    sessionId: uuid("sessionId"),
-    userId: uuid("userId").notNull(),
-    referenceId: text("referenceId"),
-    authorizationCodeId: text("authorizationCodeId"),
-    resources: text("resources").array(),
-    requestedUserInfoClaims: text("requestedUserInfoClaims").array(),
-    expiresAt: timestamp("expiresAt", { withTimezone: true }),
-    createdAt: timestamp("createdAt", { withTimezone: true }),
-    revoked: timestamp("revoked", { withTimezone: true }),
-    rotatedAt: timestamp("rotatedAt", { withTimezone: true }),
-    rotationReplayResponse: text("rotationReplayResponse"),
-    rotationReplayExpiresAt: timestamp("rotationReplayExpiresAt", { withTimezone: true }),
-    authTime: timestamp("authTime", { withTimezone: true }),
-    confirmation: jsonb("confirmation"),
-    scopes: text("scopes").array().notNull(),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    index("oauthRefreshToken_authorizationCodeId_idx").using(
-      "btree",
-      table.authorizationCodeId.asc().nullsLast(),
-    ),
-    index("oauthRefreshToken_clientId_idx").using("btree", table.clientId.asc().nullsLast()),
-    index("oauthRefreshToken_sessionId_idx").using("btree", table.sessionId.asc().nullsLast()),
-    index("oauthRefreshToken_userId_idx").using("btree", table.userId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.clientId],
-      foreignColumns: [oauthClient.clientId],
-      name: "oauthRefreshToken_clientId_fkey",
-    }),
-    foreignKey({
-      columns: [table.sessionId],
-      foreignColumns: [authSession.id],
-      name: "oauthRefreshToken_sessionId_fkey",
-    }).onDelete("set null"),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "oauthRefreshToken_userId_fkey",
-    }),
-    unique("oauthRefreshToken_token_key").on(table.token),
-  ],
-);
-
-export const oauthClientResource = authSchema.table(
-  "oauthClientResource",
-  {
-    id: text("id").primaryKey().notNull(),
-    clientId: text("clientId").notNull(),
-    resourceId: text("resourceId").notNull(),
-    metadata: jsonb("metadata"),
-    createdAt: timestamp("createdAt", { withTimezone: true }),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    uniqueIndex("oauthClientResource_clientId_resourceId_idx").using(
-      "btree",
-      table.clientId.asc().nullsLast(),
-      table.resourceId.asc().nullsLast(),
-    ),
-    index("oauthClientResource_resourceId_idx").using("btree", table.resourceId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.clientId],
-      foreignColumns: [oauthClient.clientId],
-      name: "oauthClientResource_clientId_fkey",
-    }).onDelete("cascade"),
-    foreignKey({
-      columns: [table.resourceId],
-      foreignColumns: [oauthResource.identifier],
-      name: "oauthClientResource_resourceId_fkey",
-    }).onDelete("cascade"),
-  ],
-);
-
-export const oauthResource = authSchema.table(
-  "oauthResource",
-  {
-    id: text("id").primaryKey().notNull(),
-    identifier: text("identifier").notNull(),
+    id: uuid("id").primaryKey().notNull(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => authUser.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
-    accessTokenTtl: integer("accessTokenTtl"),
-    refreshTokenTtl: integer("refreshTokenTtl"),
-    signingAlgorithm: text("signingAlgorithm"),
-    signingKeyId: text("signingKeyId"),
-    allowedScopes: text("allowedScopes").array(),
-    customClaims: jsonb("customClaims"),
-    dpopBoundAccessTokensRequired: boolean("dpopBoundAccessTokensRequired").default(false),
-    disabled: boolean("disabled").default(false),
-    createdAt: timestamp("createdAt", { withTimezone: true }),
-    updatedAt: timestamp("updatedAt", { withTimezone: true }),
-    policyVersion: integer("policyVersion").default(1),
-    metadata: jsonb("metadata"),
-  },
-  (table): PgTableExtraConfigValue[] => [
-    unique("oauthResource_identifier_key").on(table.identifier),
-  ],
-);
-
-export const oauthConsent = authSchema.table(
-  "oauthConsent",
-  {
-    id: text("id").primaryKey().notNull(),
-    clientId: text("clientId").notNull(),
-    userId: uuid("userId"),
-    referenceId: text("referenceId"),
-    resources: text("resources").array(),
-    requestedUserInfoClaims: text("requestedUserInfoClaims").array(),
+    prefix: text("prefix").notNull(),
+    tokenHash: text("token_hash").notNull(),
     scopes: text("scopes").array().notNull(),
-    createdAt: timestamp("createdAt", { withTimezone: true }),
-    updatedAt: timestamp("updatedAt", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
   },
   (table): PgTableExtraConfigValue[] => [
-    index("oauthConsent_clientId_idx").using("btree", table.clientId.asc().nullsLast()),
-    index("oauthConsent_userId_idx").using("btree", table.userId.asc().nullsLast()),
-    foreignKey({
-      columns: [table.clientId],
-      foreignColumns: [oauthClient.clientId],
-      name: "oauthConsent_clientId_fkey",
-    }),
-    foreignKey({
-      columns: [table.userId],
-      foreignColumns: [authUser.id],
-      name: "oauthConsent_userId_fkey",
-    }),
+    unique("personal_access_token_hash_key").on(table.tokenHash),
+    index("personal_access_token_user_idx").on(table.userId),
   ],
 );
 

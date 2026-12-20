@@ -48,15 +48,11 @@ export const personalGitStatus = z.strictObject({
     .optional(),
 });
 
-const ALLOWED_SSH_KEY_TYPES = new Set([
-  "ssh-ed25519",
-  "ssh-rsa",
-  "ecdsa-sha2-nistp256",
-  "ecdsa-sha2-nistp384",
-  "ecdsa-sha2-nistp521",
-  "sk-ssh-ed25519@openssh.com",
-  "sk-ecdsa-sha2-nistp256@openssh.com",
-]);
+const ALLOWED_SSH_KEY_TYPES = new Set(
+  "ssh-ed25519 ssh-rsa ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 sk-ssh-ed25519@openssh.com sk-ecdsa-sha2-nistp256@openssh.com".split(
+    " ",
+  ),
+);
 
 export type UserSSHKeyView = {
   id: string;
@@ -67,17 +63,17 @@ export type UserSSHKeyView = {
   lastUsedAt: string | null;
 };
 
-function normalizedWorkspaceUuid(workspaceID: string): string {
+const normalizedWorkspaceUuid = (workspaceID: string) => {
   const normalized = workspaceID.trim().toLowerCase();
   if (!UUID_RE.test(normalized)) throw new Error("Workspace identity must be a UUID");
   return normalized;
-}
+};
 
-function requiredSshHost(host: string): string {
-  const trimmed = host.trim();
-  if (!trimmed) throw new Error("SSH host is required");
-  return trimmed;
-}
+const sshTarget = (o: { host: string; port: number; workspaceID: string }) => {
+  const host = o.host.trim();
+  if (!host) throw new Error("SSH host is required");
+  return { host, user: workspaceSSHUsername(o.workspaceID), port: Math.trunc(o.port) };
+};
 
 export function localAgentPrompt(input: {
   projectID?: string | undefined;
@@ -88,21 +84,18 @@ export function localAgentPrompt(input: {
 }): string {
   if (input.ticketID) {
     const title = input.ticketTitle?.trim() ? ` ("${input.ticketTitle.trim()}")` : "";
-    const parts = [
-      `Use the Kabiro MCP server to inspect ticket ${input.ticketID}${title} via ticket({ action: "get" }) and relevant Project Wiki pages via wiki({ action: "search" }).`,
-    ];
-    if (input.changeID && input.workspaceID)
-      parts.push(
-        `Active Change: ${input.changeID}. Workspace: ${input.workspaceID}. Use delivery({ action: "status" }) and workspace({ action: "ssh" }) or workspace({ action: "takeOver" }) to work directly in the Workspace.`,
-      );
-    else if (input.workspaceID) parts.push(`Workspace: ${input.workspaceID}.`);
-    parts.push("Implement the approved requirements and verify every acceptance criterion.");
-    return parts.join(" ");
+    const ws =
+      input.changeID && input.workspaceID
+        ? ` Active Change: ${input.changeID}. Workspace: ${input.workspaceID}. Use delivery({ action: "status" }) and workspace({ action: "ssh" }) or workspace({ action: "takeOver" }) to work directly in the Workspace.`
+        : input.workspaceID
+          ? ` Workspace: ${input.workspaceID}.`
+          : "";
+    return `Use the Kabiro MCP server to inspect ticket ${input.ticketID}${title} via ticket({ action: "get" }) and relevant Project Wiki pages via wiki({ action: "search" }).${ws} Implement the approved requirements and verify every acceptance criterion.`;
   }
-  if (input.projectID && input.workspaceID)
-    return `Use the Kabiro MCP server to inspect project ${input.projectID} (workspace ${input.workspaceID}) via projects({ action: "overview" }), then help me work on this repository.`;
   if (input.projectID)
-    return `Use the Kabiro MCP server to inspect project ${input.projectID} via projects({ action: "overview" }), then help me plan, build, or deploy.`;
+    return input.workspaceID
+      ? `Use the Kabiro MCP server to inspect project ${input.projectID} (workspace ${input.workspaceID}) via projects({ action: "overview" }), then help me work on this repository.`
+      : `Use the Kabiro MCP server to inspect project ${input.projectID} via projects({ action: "overview" }), then help me plan, build, or deploy.`;
   return 'Use the Kabiro MCP server via projects({ action: "list" }) to inspect my accessible Kabiro Projects, Tickets, Agents, and Deploy Targets.';
 }
 
@@ -117,14 +110,8 @@ export function parseWorkspaceSSHUsername(username: string): string | null {
   return UUID_RE.test(candidate) ? candidate : null;
 }
 
-export function workspaceSSHCommand(options: {
-  host: string;
-  port: number;
-  workspaceID: string;
-}): string {
-  const host = requiredSshHost(options.host);
-  const user = workspaceSSHUsername(options.workspaceID);
-  const port = Math.trunc(options.port);
+export function workspaceSSHCommand(options: { host: string; port: number; workspaceID: string }) {
+  const { host, user, port } = sshTarget(options);
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("SSH port must be between 1 and 65535");
   return port === 22 ? `ssh ${user}@${host}` : `ssh -p ${port} ${user}@${host}`;
@@ -140,12 +127,10 @@ export function workspaceLocalIDEURL(
   ide: LocalIDEKind,
   options: { host: string; port: number; workspaceID: string; remoteFolder?: string | undefined },
 ): string {
-  const host = requiredSshHost(options.host);
-  const user = workspaceSSHUsername(options.workspaceID);
-  const port = Math.trunc(options.port);
+  const { host, user, port } = sshTarget(options);
   const authority = port === 22 ? `${user}@${host}` : `${user}@${host}:${port}`;
-  const rawFolder = options.remoteFolder?.trim() || DEFAULT_NATIVE_WORKSPACE_FOLDER;
-  return `${IDE_URL_PREFIXES[ide]}${authority}${rawFolder.startsWith("/") ? rawFolder : `/${rawFolder}`}`;
+  const folder = options.remoteFolder?.trim() || DEFAULT_NATIVE_WORKSPACE_FOLDER;
+  return `${IDE_URL_PREFIXES[ide]}${authority}${folder.startsWith("/") ? folder : `/${folder}`}`;
 }
 
 export function workspaceSSHConfigBlock(options: {
@@ -153,14 +138,13 @@ export function workspaceSSHConfigBlock(options: {
   port: number;
   workspaceID: string;
 }): string {
-  const host = requiredSshHost(options.host);
+  const { host, user, port } = sshTarget(options);
   const alias = workspaceSSHHostAlias(options.workspaceID);
-  const port = Math.trunc(options.port);
   return [
     `# kabiro-managed-start:${alias}`,
     `Host ${alias}`,
     `  HostName ${host}`,
-    `  User ${workspaceSSHUsername(options.workspaceID)}`,
+    `  User ${user}`,
     ...(port !== 22 ? [`  Port ${port}`] : []),
     "  ServerAliveInterval 15",
     "  ServerAliveCountMax 3",

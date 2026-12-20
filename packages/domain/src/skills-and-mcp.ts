@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   gitCommitSha,
+  hasUnique,
+  isPlainUrl,
   jsonValueSchema,
   nonEmpty,
   nonNegInt,
@@ -9,9 +11,10 @@ import {
   sha256Hex,
   trimmed,
   trimmedOpt,
+  utf8Bytes,
 } from "./schema-primitives";
 
-const COVER_KEYS = [
+export const COVER_KEYS = [
   "folded-planes",
   "woven-ribbons",
   "nested-arches",
@@ -53,10 +56,7 @@ export const libraryCoverCatalog: readonly {
   key,
   name: `${key.charAt(0).toUpperCase()}${key.slice(1).replaceAll("-", " ")}`,
 }));
-export const libraryCoverInput = z.strictObject({
-  libraryId: z.uuid(),
-  key: libraryCoverKey,
-});
+export const libraryCoverInput = z.strictObject({ libraryId: z.uuid(), key: libraryCoverKey });
 export const libraryCoverURL = (key: LibraryCoverKey, kind: "skill" | "mcp") =>
   `/art/library/${key}-${kind}.webp`;
 export const parseLibraryCoverKey = (raw: string | null | undefined): LibraryCoverKey | null => {
@@ -70,7 +70,7 @@ export type SkillRole = z.infer<typeof skillRoleInput>;
 export const skillRevisionIDsInput = z
   .array(z.uuid())
   .max(16)
-  .refine((ids) => new Set(ids).size === ids.length, "Duplicate Skill revision");
+  .refine((ids) => hasUnique(ids), "Duplicate Skill revision");
 
 const referencePath = z
   .string()
@@ -107,10 +107,12 @@ export const skillContentInput = z
     manualOnly: z.boolean().optional(),
     origin: z
       .strictObject({
-        repository: z.url().refine((v) => {
-          const u = new URL(v);
-          return u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash;
-        }, "Use a credential-free HTTPS repository URL"),
+        repository: z
+          .url()
+          .refine(
+            (v) => isPlainUrl(new URL(v), "https:"),
+            "Use a credential-free HTTPS repository URL",
+          ),
         commit: gitCommitSha,
         path: nonEmpty(240).regex(/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\/SKILL\.md$/),
         licence: trimmed(100),
@@ -122,10 +124,10 @@ export const skillContentInput = z
   .superRefine((value, ctx) => {
     const issue = (message: string, path?: string[]) =>
       ctx.addIssue({ code: "custom", message, ...(path ? { path } : {}) });
-    const byteLen = (obj: unknown) => new TextEncoder().encode(JSON.stringify(obj)).byteLength;
-    if (byteLen(value) > 2_000_000) issue("Skill package exceeds 2000000 bytes");
+    if (utf8Bytes(JSON.stringify(value)) > 2_000_000) issue("Skill package exceeds 2000000 bytes");
     const { files: _f, sourceSkill: _s, ...instructions } = value;
-    if (byteLen(instructions) > 100_000) issue("Skill instruction text exceeds 100000 bytes");
+    if (utf8Bytes(JSON.stringify(instructions)) > 100_000)
+      issue("Skill instruction text exceeds 100000 bytes");
     if (
       value.files?.some(
         (f) =>
@@ -138,14 +140,14 @@ export const skillContentInput = z
       ...value.references.map((f) => f.path),
       ...(value.files ?? []).map((f) => f.path),
     ];
-    if (new Set(paths).size !== paths.length) issue("Duplicate package path");
+    if (!hasUnique(paths)) issue("Duplicate package path");
     if (
       value.roles.includes("planning") &&
       value.files?.some((f) => f.executable || f.path.startsWith("scripts/"))
     )
       issue("Skills requiring scripts are Build-only");
-    if (new Set(value.roles).size !== value.roles.length) issue("Duplicate role", ["roles"]);
-    if (new Set(value.references.map((r) => r.path)).size !== value.references.length)
+    if (!hasUnique(value.roles)) issue("Duplicate role", ["roles"]);
+    if (!hasUnique(value.references, (r) => r.path))
       issue("Duplicate reference path", ["references"]);
     if (
       value.instructions.length + value.references.reduce((s, r) => s + r.body.length, 0) >
@@ -200,17 +202,6 @@ export const isLibraryChoiceVisible = (
   (choice.contextId === (projectId ?? NIL_UUID) &&
     (choice.scope === "project" || (choice.scope === "personal" && choice.userId === userId)));
 
-export function canonicalJSON(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJSON).join(",")}]`;
-  if (value !== null && typeof value === "object")
-    return `{${Object.entries(value)
-      .filter(([, item]) => item !== undefined)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([k, item]) => `${JSON.stringify(k)}:${canonicalJSON(item)}`)
-      .join(",")}}`;
-  return JSON.stringify(value) ?? "null";
-}
-
 const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
 const librarySaveBase = {
   libraryId: z.uuid(),
@@ -233,32 +224,26 @@ export const skillLibrarySaveInput = z.strictObject({
 });
 export const skillChoiceInput = z.strictObject(libraryChoiceBase);
 
+type LibraryEntryBase = {
+  id: string;
+  scope: SkillScope;
+  ownerId: string | null;
+  projectId: string | null;
+  editable: boolean;
+  coverKey?: LibraryCoverKey | null;
+};
+
 export type LibraryChoice = {
   libraryId: string;
   scope: SkillScope;
   role: SkillRole;
   state: z.infer<typeof choiceState>;
 };
-export type SkillLibraryEntry = {
-  id: string;
-  scope: SkillScope;
-  ownerId: string | null;
-  projectId: string | null;
-  current: SkillRevision;
-  editable: boolean;
-  coverKey?: LibraryCoverKey | null;
-};
+export type SkillLibraryEntry = LibraryEntryBase & { current: SkillRevision };
 export type SkillLibraryView = LibraryCapabilities & {
   entries: SkillLibraryEntry[];
   choices: LibraryChoice[];
 };
-
-export const resolveLibraryChoice: (
-  choices: readonly LibraryChoice[],
-  libraryId: string,
-  role: SkillRole,
-  personal?: boolean,
-) => LibraryChoice | undefined = resolveScopedChoice;
 
 export function librarySkillAssignments(
   entries: SkillLibraryEntry[],
@@ -268,7 +253,7 @@ export function librarySkillAssignments(
 ) {
   const assignments = entries.flatMap((entry) => {
     if (!personal && entry.scope === "personal") return [];
-    const choice = resolveLibraryChoice(choices, entry.id, role, personal);
+    const choice = resolveScopedChoice(choices, entry.id, role, personal);
     if (!choice || choice.state === "disable") return [];
     if (!entry.current.content.roles.includes(role))
       throw new Error("An enabled skill version is unavailable");
@@ -276,20 +261,6 @@ export function librarySkillAssignments(
   });
   if (assignments.length > 16) throw new Error("At most 16 skills can be enabled per role");
   return assignments;
-}
-
-export function librarySkillsAvailable(
-  entries: SkillLibraryEntry[],
-  choices: LibraryChoice[],
-  role: SkillRole,
-  personal = true,
-) {
-  try {
-    librarySkillAssignments(entries, choices, role, personal);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function publicMCPAddress(value: string): boolean {
@@ -317,11 +288,10 @@ export function publicMCPAddress(value: string): boolean {
   } catch {
     return false;
   }
-  const segments = ip.split(":");
-  const first = Number.parseInt(segments[0] || "", 16);
-  const second = Number.parseInt(segments[1] || "0", 16);
+  const [s0 = "", s1 = "0"] = ip.split(":");
+  const [first, second] = [Number.parseInt(s0, 16), Number.parseInt(s1, 16)];
   return (
-    segments[0]?.length === 4 &&
+    s0.length === 4 &&
     first >= 0x2000 &&
     first <= 0x3fff &&
     first !== 0x2002 &&
@@ -342,22 +312,18 @@ function publicMCPHost(value: string) {
 export const mcpEndpoint = z
   .url()
   .max(2048)
-  .superRefine((value, ctx) => {
+  .refine((value) => {
     const u = new URL(value);
-    if (
-      u.protocol !== "https:" ||
-      u.username ||
-      u.password ||
-      u.hash ||
-      [...u.searchParams.keys()].some((k) =>
+    return (
+      u.protocol === "https:" &&
+      !u.username &&
+      !u.password &&
+      !u.hash &&
+      ![...u.searchParams.keys()].some((k) =>
         /token|secret|password|api.?key|authorization/i.test(k),
       )
-    )
-      ctx.addIssue({
-        code: "custom",
-        message: "Use an HTTPS endpoint without credentials, secret query parameters or a fragment",
-      });
-  });
+    );
+  }, "Use an HTTPS endpoint without credentials, secret query parameters or a fragment");
 
 export const mcpDefinition = z.strictObject({
   name: trimmed(100),
@@ -369,14 +335,13 @@ export const mcpDefinition = z.strictObject({
     .array(skillRoleInput)
     .min(1)
     .max(2)
-    .refine((r) => new Set(r).size === r.length),
+    .refine((r) => hasUnique(r)),
 });
 
 export const mcpTool = z.strictObject({
   name: nonEmpty(128).regex(/^[a-zA-Z0-9_.-]+$/),
   description: z.string().max(8000),
   inputSchema: z.object({ type: z.literal("object") }).catchall(jsonValueSchema),
-  digest: sha256Hex,
   readOnlyHint: z.boolean(),
 });
 
@@ -401,26 +366,21 @@ export const mcpChoiceInput = z.strictObject({
 export type MCPChoice = Omit<z.infer<typeof mcpChoiceInput>, "expectedVersion" | "projectId"> & {
   version: number;
 };
-export type MCPLibraryView = LibraryCapabilities & {
-  entries: Array<{
+export type MCPLibraryEntry = LibraryEntryBase & {
+  current: z.infer<typeof mcpRevision>;
+  connection: {
     id: string;
-    scope: SkillScope;
-    ownerId: string | null;
-    projectId: string | null;
+    revisionId: string;
+    state: "authorizing" | "ready" | "reconnect" | "revoked";
+    version: number;
+    tools: z.infer<typeof mcpTool>[];
+    allowedTools: string[];
+    projectGrants: string[];
     editable: boolean;
-    coverKey?: LibraryCoverKey | null;
-    current: z.infer<typeof mcpRevision>;
-    connection: {
-      id: string;
-      revisionId: string;
-      state: "authorizing" | "ready" | "reconnect" | "revoked";
-      version: number;
-      tools: z.infer<typeof mcpTool>[];
-      allowedTools: string[];
-      projectGrants: string[];
-      editable: boolean;
-    } | null;
-  }>;
+  } | null;
+};
+export type MCPLibraryView = LibraryCapabilities & {
+  entries: MCPLibraryEntry[];
   choices: MCPChoice[];
 };
 
@@ -432,34 +392,14 @@ export const mcpConnectInput = z.strictObject({
     .refine((v) => !/[\r\n]/.test(v))
     .optional(),
 });
-
 export const mcpReviewInput = z.strictObject({
   expectedVersion: nonNegInt,
-  tools: z
-    .array(z.strictObject({ name: z.string(), digest: z.string() }))
-    .min(1)
-    .max(256),
+  tools: z.array(nonEmpty(128)).min(1).max(256),
 });
-
 export const mcpGrantInput = z.strictObject({
   projectId: z.uuid(),
   enabled: z.boolean(),
   expectedVersion: nonNegInt,
-});
-
-export const skillImportInput = z.strictObject({
-  files: z
-    .array(
-      z.strictObject({
-        path: z.string(),
-        body: z.string(),
-        encoding: z.enum(["utf8", "base64"]),
-        executable: z.boolean().optional(),
-      }),
-    )
-    .min(1)
-    .max(65),
-  origin: skillContentInput.shape.origin.optional(),
 });
 
 export type MCPDefinition = z.infer<typeof mcpDefinition>;
@@ -468,17 +408,9 @@ export type MCPRole = SkillRole;
 export type MCPAssignment = {
   connectionId: string;
   revisionId: string;
-  policyVersion: number;
   tools: MCPTool[];
   required: boolean;
 };
-
-export const resolveMCPChoice: (
-  choices: readonly MCPChoice[],
-  libraryId: string,
-  role: MCPRole,
-  personal?: boolean,
-) => MCPChoice | undefined = resolveScopedChoice;
 
 export const recommendedMCPs: MCPDefinition[] = [
   {

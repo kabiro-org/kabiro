@@ -8,10 +8,10 @@ import {
   decodeBinaryStreamFrame,
   decodeStrictBase64,
   encodeBinarySocketFrame,
-  encodeBinaryStreamFrame,
 } from "./frame-transport";
 import {
   connectSubstrateBrowser,
+  createBrowserHttpObserver,
   type SubstrateBrowserConfiguration,
   SubstrateBrowserOperationError,
 } from "./substrate-browser-client";
@@ -67,10 +67,8 @@ type Cfg = SubstrateBrowserConfiguration;
 type Frame = {
   type: string;
   id?: string;
-  operation?: { operationId: string; action: string };
   headers?: Record<string, string[]>;
   data?: string;
-  context?: unknown;
   messageType?: number;
 };
 type Relay = Parameters<typeof connectSubstrateBrowser>[1];
@@ -81,9 +79,6 @@ const noRelay: Relay = {
     throw new Error("unexpected");
   },
   requestApp: async () => {
-    throw new Error("unexpected");
-  },
-  inspect: async () => {
     throw new Error("unexpected");
   },
 };
@@ -109,7 +104,8 @@ function scope(overrides: Partial<Cfg> = {}): Cfg {
 function peer(
   c: Cfg,
   h: {
-    helloUID?: string;
+    helloType?: string;
+    recording?: Buffer;
     open?: (s: { send(d: string | Uint8Array): void }) => void;
     message?: (f: Frame, s: { send(d: string | Uint8Array): void }) => void;
     beforeUpgrade?: (req: Request) => Response | undefined;
@@ -120,14 +116,34 @@ function peer(
     hostname: "127.0.0.1",
     port: 0,
     tls: { cert, key, ca: cert, requestCert: true, rejectUnauthorized: true },
-    fetch(req, srv) {
+    async fetch(req, srv) {
       const early = h.beforeUpgrade?.(req);
       if (early) return early;
       if (
         req.headers.get("authorization") !== `Bearer ${c.token}` ||
-        req.headers.get("x-kabiro-actor-uid") !== c.actorUID
+        req.headers.get("x-kabiro-actor-uid") !== c.actorUID ||
+        req.headers.get("x-kabiro-browser-session") !== c.scope.sessionId
       )
         return new Response(null, { status: 403 });
+      const pathname = new URL(req.url).pathname;
+      if (req.method === "POST" && pathname === "/operation") {
+        const op = (await req.json()) as { operationId: string; action: string };
+        return Response.json({
+          type: "operation-response",
+          operationId: op.operationId,
+          action: op.action,
+          ...(op.action === "browser-fail" ? { error: "tool boom" } : { data: '{"owned":true}' }),
+        });
+      }
+      if (req.method === "GET" && pathname === "/recording") {
+        if (!h.recording) return new Response("missing", { status: 404 });
+        return new Response(new Uint8Array(h.recording), {
+          headers: {
+            "content-type": "video/webm",
+            "content-length": String(h.recording.byteLength),
+          },
+        });
+      }
       return srv.upgrade(req, { headers: { "sec-websocket-protocol": "kabiro-native-browser-v1" } })
         ? undefined
         : new Response(null, { status: 400 });
@@ -135,8 +151,8 @@ function peer(
     websocket: {
       open(s) {
         send(s, {
-          type: "browser-connected",
-          actorUID: h.helloUID ?? c.actorUID,
+          type: h.helloType ?? "browser-connected",
+          actorUID: c.actorUID,
           sessionID: c.scope.sessionId,
         });
         h.open?.(s);
@@ -146,11 +162,9 @@ function peer(
         if (typeof raw === "string") f = JSON.parse(raw) as Frame;
         else {
           const u = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-          const vnc = decodeBinaryStreamFrame(u, 0x01);
           const app = decodeBinaryStreamFrame(u, 0x02);
           const ws = decodeBinarySocketFrame(u, 0x03);
-          if (vnc) f = { type: "vnc-data", id: vnc.id, data: dec.decode(vnc.payload) };
-          else if (app) f = { type: "app-data", id: app.id, data: dec.decode(app.payload) };
+          if (app) f = { type: "app-data", id: app.id, data: dec.decode(app.payload) };
           else if (ws)
             f = {
               type: "app-socket-message",
@@ -169,24 +183,10 @@ function peer(
   return { server, frames };
 }
 
-test("mTLS handshake enforces Actor identity, retries 503 upgrades, and dispatches operations", async () => {
+test("mTLS handshake enforces Actor identity, retries 503 upgrades, dispatches HTTP operations, and streams /recording", async () => {
   const c = scope();
-  const target = peer(c, {
-    message: (f, s) => {
-      if (f.type === "operation-request" && f.operation)
-        send(s, {
-          type: "operation-response",
-          operation: {
-            type: "operation-response",
-            operationId: f.operation.operationId,
-            action: f.operation.action,
-            ...(f.operation.action === "browser-fail"
-              ? { error: "tool boom" }
-              : { data: '{"owned":true}' }),
-          },
-        });
-    },
-  });
+  const webm = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(1024, 0x42)]);
+  const target = peer(c, { recording: webm });
   const conn = await connectSubstrateBrowser(c, noRelay, AbortSignal.timeout(2500));
   try {
     expect(
@@ -209,22 +209,16 @@ test("mTLS handshake enforces Actor identity, retries 503 upgrades, and dispatch
         data: "{}",
       }),
     ).rejects.toBeInstanceOf(SubstrateBrowserOperationError);
-    await expect(
-      conn.operation({
-        operationId: uuid(),
-        action: "browser-call",
-        runtimeAttemptId: c.runtimeAttemptId,
-        generation: 2,
-        data: "{}",
-      }),
-    ).rejects.toThrow("does not match its execution");
+    const downloaded = await conn.downloadRecording(webm.byteLength);
+    expect(downloaded.equals(webm)).toBe(true);
+    await expect(conn.downloadRecording(webm.byteLength - 1)).rejects.toThrow("exceeds its bound");
   } finally {
     conn.close();
     await target.server.stop(true);
   }
 
   const badC = scope();
-  const badT = peer(badC, { helloUID: uuid() });
+  const badT = peer(badC, { helloType: "unexpected" });
   try {
     await expect(connectSubstrateBrowser(badC, noRelay)).rejects.toThrow("invalid");
   } finally {
@@ -244,12 +238,8 @@ test("mTLS handshake enforces Actor identity, retries 503 upgrades, and dispatch
   }
 });
 
-test("App HTTP, WebSocket, inspection, and VNC relays preserve scope and binary streaming", async () => {
-  const [httpDone, wsDone, inspectDone] = [
-    Promise.withResolvers<void>(),
-    Promise.withResolvers<void>(),
-    Promise.withResolvers<void>(),
-  ];
+test("App HTTP and WebSocket relays preserve scope and binary streaming", async () => {
+  const [httpDone, wsDone] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const sentWS: Array<{ messageType: number; text: string }> = [];
   let closeUpstreamWS: (() => void) | undefined;
   const c = scope();
@@ -265,18 +255,12 @@ test("App HTTP, WebSocket, inspection, and VNC relays preserve scope and binary 
         data: b64("payload"),
       });
       send(s, { type: "app-socket-open", id: uuid(), app: "app", path: "/ws", headers: {} });
-      send(s, { type: "inspection-request", id: uuid(), app: "app" });
     },
     message: (f, s) => {
       if (f.type === "app-end") httpDone.resolve();
       if (f.type === "app-socket-ready" && f.id)
         s.send(encodeBinarySocketFrame(0x03, f.id, 1, Buffer.from("hi")));
       if (f.type === "app-socket-close") wsDone.resolve();
-      if (f.type === "inspection-context") inspectDone.resolve();
-      if (f.type === "vnc-open" && f.id) {
-        send(s, { type: "vnc-ready", id: f.id });
-        s.send(encodeBinaryStreamFrame(0x01, f.id, Buffer.from("RFB")));
-      }
     },
   });
   const conn = await connectSubstrateBrowser(
@@ -304,39 +288,130 @@ test("App HTTP, WebSocket, inspection, and VNC relays preserve scope and binary 
         },
         close: () => {},
       }),
-      inspect: async (app) => ({ app, clean: true }),
     },
     AbortSignal.timeout(2500),
   );
   try {
-    await Promise.all([httpDone.promise, wsDone.promise, inspectDone.promise]);
+    await Promise.all([httpDone.promise, wsDone.promise]);
     expect(target.frames.find((f) => f.type === "app-data")?.data).toBe("ok");
     expect(target.frames.find((f) => f.type === "app-socket-message")).toMatchObject({
       messageType: 1,
       data: "echo",
     });
-    expect(target.frames.find((f) => f.type === "inspection-context")?.context).toEqual({
-      app: "app",
-      clean: true,
-    });
     expect(sentWS).toEqual([{ messageType: 1, text: "hi" }]);
-
-    const vncRx: string[] = [];
-    const vnc = await conn.openVncStream({
-      onData: (ch) => vncRx.push(Buffer.from(ch).toString("utf8")),
-      onClose: () => {},
-    });
-    vnc.send(Buffer.from("input"));
-    while (!target.frames.some((f) => f.type === "vnc-data")) await Bun.sleep(1);
-    expect([target.frames.find((f) => f.type === "vnc-data")?.data, vncRx]).toEqual([
-      "input",
-      ["RFB"],
-    ]);
-    vnc.close();
   } finally {
     conn.close();
     await target.server.stop(true);
   }
+});
+
+test("createBrowserHttpObserver sanitizes CORS/cookie attributes and bounds history pagination", () => {
+  const observer = createBrowserHttpObserver([{ name: "web", target: "http://127.0.0.1:3000" }]);
+  const headers = new Headers({
+    "access-control-allow-origin": "http://127.0.0.1:3000",
+    "access-control-allow-credentials": "true",
+    vary: "Accept-Encoding, Origin",
+    "x-private": "private-response-secret",
+  });
+  headers.append(
+    "set-cookie",
+    "session=private-cookie-secret; Path=/admin; HttpOnly; Secure; SameSite=Lax; Max-Age=3600",
+  );
+  observer.observe(
+    "web",
+    new Request("http://browser.internal/admin/login?secret=private-query-secret", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer private-request-secret",
+        origin: "http://127.0.0.1:3000",
+      },
+    }),
+    "/admin/login?secret=private-query-secret",
+    new Response(null, { status: 204, headers }),
+  );
+  const firstPage = observer.page("web", 0);
+  const serialized = JSON.stringify(firstPage);
+  expect(firstPage.observations).toHaveLength(1);
+  expect(firstPage.observations[0]).toMatchObject({
+    method: "POST",
+    path: "/admin/login",
+    requestOrigin: "http://web.kabiro.invalid",
+    status: 204,
+    cors: {
+      appAllowOrigin: "http://127.0.0.1:3000",
+      browserAllowOrigin: "http://web.kabiro.invalid",
+      allowCredentials: "true",
+      varyOrigin: true,
+    },
+    cookies: [
+      {
+        name: "session",
+        path: "/admin",
+        domain: "host-only",
+        httpOnly: true,
+        secure: true,
+        sameSite: "lax",
+        maxAge: 3600,
+      },
+    ],
+    omittedCookieHeaders: 0,
+  });
+  for (const secret of [
+    "private-request-secret",
+    "private-cookie-secret",
+    "private-query-secret",
+    "private-response-secret",
+  ]) {
+    expect(serialized).not.toContain(secret);
+  }
+  expect(observer.page("other", 0).observations).toHaveLength(0);
+
+  // Ring buffer overflow, foreign origin/domain redaction, >4 cookies, and pagination.
+  const overflow = createBrowserHttpObserver([{ name: "web", target: "http://127.0.0.1:3000" }]);
+  for (let i = 0; i < 67; i++) {
+    const h = new Headers({
+      "access-control-allow-origin": "https://private-origin-secret.invalid",
+      "access-control-allow-credentials": "private-credentials-secret",
+    });
+    for (let j = 0; j < 9; j++) {
+      h.append(
+        "set-cookie",
+        `session${j}=private-cookie-secret; Domain=private-domain-secret.invalid; Path=/admin; SameSite=None; Secure; Partitioned`,
+      );
+    }
+    overflow.observe(
+      "web",
+      new Request("http://browser.internal/x", {
+        method: "GET",
+        headers: { origin: "https://private-req-secret.invalid" },
+      }),
+      `/${"x".repeat(513)}?private=1`,
+      new Response(null, { status: 204, headers: h }),
+    );
+  }
+  let pg = overflow.page("web", 0);
+  expect(pg.historyTruncated).toBe(true);
+  expect(pg.more).toBe(true);
+  expect(pg.observations).toHaveLength(8);
+  expect(pg.observations[0]).toMatchObject({
+    sequence: 4,
+    requestOrigin: "redacted-or-invalid",
+    omittedCookieHeaders: 5,
+    cors: { appAllowOrigin: "redacted-or-invalid", allowCredentials: "invalid" },
+  });
+  expect(pg.observations[0]?.path).toContain("omitted");
+  expect(pg.observations[0]?.cookies).toHaveLength(4);
+  expect(pg.observations[0]?.cookies[0]?.domain).toBe("redacted-or-invalid");
+  expect(JSON.stringify(pg)).not.toContain("private-");
+  let seen = pg.observations.length;
+  while (pg.more) {
+    const prev = pg.nextAfter;
+    pg = overflow.page("web", prev);
+    expect(pg.historyTruncated).toBe(false);
+    expect(pg.nextAfter).toBeGreaterThan(prev);
+    seen += pg.observations.length;
+  }
+  expect(seen).toBe(64);
 });
 
 test.each([

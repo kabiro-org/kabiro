@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const nativeArchitecture = z.enum(["amd64", "arm64"]);
+const nativeArchitecture = z.enum(["amd64", "arm64"]);
 export type NativeArchitecture = z.infer<typeof nativeArchitecture>;
 
 /** Select from the observed immutable runtime, never the control-plane host. */

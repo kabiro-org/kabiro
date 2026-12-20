@@ -81,12 +81,7 @@ type ChangeMeta = {
     updatedAt: string;
     completedAt: string | null;
   } | null;
-  sessionActiveInboxId?: string | null;
   sessionLastError?: string | null;
-  sessionStopId?: string | null;
-  sessionNativeSessionConfirmedAt?: string | null;
-  sessionImplementationSessionId?: string | null;
-  sessionImplementationSessionConfirmedAt?: string | null;
 };
 
 export const change = kabiroSchema.table(

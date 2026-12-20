@@ -2,24 +2,28 @@ import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import {
-  createPendingRpcMap,
   decodeBinarySocketFrame,
-  decodeBinaryStreamFrame,
   decodeStrictBase64,
   encodeBinarySocketFrame,
   encodeBinaryStreamFrame,
   validateLocalAppPath,
 } from "./frame-transport";
+import { routerURLSchema } from "./substrate-control";
+import { substrateDigestImageSchema } from "./substrate-project-template";
 
 const MAX_FRAME = 4 << 20;
 const PROTOCOL = "kabiro-native-browser-v1";
-const FORWARDABLE = new Set(["app-request", "inspection-request", "app-socket-open"]);
+const FORWARDABLE = new Set(["app-request", "app-socket-open"]);
 const CONNECT_RETRY_DELAYS_MS = [50, 100, 200, 500] as const;
-const BIN_VNC_DATA = 0x01;
 const BIN_APP_DATA = 0x02;
 const BIN_APP_SOCKET = 0x03;
 const ID_ERR = "Native Browser binary stream ID is invalid";
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HTTP_HISTORY_SIZE = 64;
+const HTTP_PAGE_SIZE = 8;
+const HTTP_PAGE_MAX_BYTES = 24 << 10;
+const ALLOWED_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]);
+const HTTP_LIMITS_NOTICE =
+  "Ephemeral proxied HTTP responses only. Attributes do not prove browser cookie acceptance, an exhaustive write audit or traffic outside this browser. Omitted cookies and truncated history are unknown.";
 
 export class SubstrateBrowserOperationError extends Error {
   constructor(
@@ -38,15 +42,6 @@ const NativeWebSocket = WebSocket as typeof WebSocket & {
 interface BrowserFrame {
   type: string;
   id?: string;
-  actorUID?: string;
-  sessionID?: string;
-  operation?: {
-    type: "operation-response";
-    operationId: string;
-    action: string;
-    data?: string;
-    error?: string;
-  };
   app?: string;
   method?: string;
   path?: string;
@@ -57,30 +52,75 @@ interface BrowserFrame {
   error?: string;
 }
 
-const configurationInput = z.strictObject({
-  routerURL: z.url().refine((v) => {
-    const u = new URL(v);
-    return (
-      u.protocol === "wss:" &&
-      !u.username &&
-      !u.password &&
-      u.pathname === "/" &&
-      !u.search &&
-      !u.hash
-    );
-  }),
+export interface BrowserCookieAttributes {
+  name: string;
+  path: string;
+  domain: string;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite: string;
+  partitioned: boolean;
+  maxAge: number;
+  expiresAt?: string;
+  valid: boolean;
+  unparsedAttributes: boolean;
+}
+
+export interface BrowserCORSAttributes {
+  appAllowOrigin: string;
+  browserAllowOrigin: string;
+  allowCredentials: string;
+  varyOrigin: boolean;
+  allowOriginHeaders: number;
+  browserOriginHeaders: number;
+  credentialHeaders: number;
+}
+
+interface BrowserHttpObservation {
+  sequence: number;
+  observedAt: string;
+  app: string;
+  method: string;
+  path: string;
+  requestOrigin: string;
+  status: number;
+  cors: BrowserCORSAttributes;
+  cookies: BrowserCookieAttributes[];
+  omittedCookieHeaders: number;
+}
+
+export interface BrowserHttpObservationPage {
+  observations: BrowserHttpObservation[];
+  nextAfter: number;
+  historyTruncated: boolean;
+  more: boolean;
+  limits: string;
+}
+
+export const substrateBrowserInstallationSchema = z.strictObject({
+  image: substrateDigestImageSchema,
+  routerURL: routerURLSchema,
+  caFile: z.string().startsWith("/"),
+  credentialFile: z.string().startsWith("/"),
+});
+export type SubstrateBrowserInstallation = z.infer<typeof substrateBrowserInstallationSchema>;
+
+export const substrateBrowserConfigSchema = z.strictObject({
+  routerURL: routerURLSchema,
   caFile: z.string().startsWith("/"),
   credentialFile: z.string().startsWith("/"),
   atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-  actorName: z.string(),
+  actorName: z.string().regex(/^browser-[a-f0-9]{32}$/),
   actorUID: z.uuid(),
   runtimeAttemptId: z.uuid(),
   generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  scope: z.object({
+  scope: z.strictObject({
     sessionId: z.uuid(),
     turnId: z.uuid(),
     agentSessionId: z.string().startsWith("ses").max(200),
-    ownerId: z.string().regex(/^[a-f0-9]{64}$/),
+    ownerId: z
+      .string()
+      .regex(/^(?:[a-f0-9]{64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i),
   }),
   token: z.string().regex(/^[a-f0-9]{64}$/),
   apps: z
@@ -89,7 +129,7 @@ const configurationInput = z.strictObject({
     .max(8),
 });
 
-export type SubstrateBrowserConfiguration = z.infer<typeof configurationInput>;
+export type SubstrateBrowserConfiguration = z.infer<typeof substrateBrowserConfigSchema>;
 export type SubstrateBrowserOperation = {
   operationId: string;
   action: string;
@@ -106,7 +146,6 @@ type SubstrateBrowserAppSocket = {
 export type SubstrateBrowserRelay = {
   requestApp(app: string, request: Request, path: string): Promise<Response>;
   openAppSocket(app: string, request: Request, path: string): Promise<SubstrateBrowserAppSocket>;
-  inspect(app: string, signal: AbortSignal): Promise<unknown>;
 };
 
 const toHeaders = (raw?: Record<string, string[]>) => {
@@ -123,12 +162,253 @@ const responseHeaders = (res: Response) => {
   return out;
 };
 
+const boundedHttpPath = (raw: string) => {
+  const path = raw.split(/[?#]/, 1)[0] ?? "";
+  if (!path) return "/";
+  return path.length > 512 || !path.startsWith("/") || /[\r\n\0]/.test(path)
+    ? "[omitted invalid or oversized path]"
+    : path;
+};
+
+const normalizeOrigin = (raw: string) => {
+  try {
+    const u = new URL(raw);
+    if (
+      u.protocol !== "http:" ||
+      u.username ||
+      u.password ||
+      u.search ||
+      u.hash ||
+      u.pathname !== "/"
+    )
+      return null;
+    if (raw.endsWith("/")) return null;
+    return `${u.protocol}//${u.host.toLowerCase()}`;
+  } catch {
+    return null;
+  }
+};
+
+const COOKIE_TOKEN_SEPARATORS = new Set('()<>@,;:\\"/[]?={}'.split(""));
+
+function isCookieTokenName(name: string): boolean {
+  if (!name || name.length > 128) return false;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code <= 0x20 || code >= 0x7f || COOKIE_TOKEN_SEPARATORS.has(name[i] ?? "")) return false;
+  }
+  return true;
+}
+
+function applyCookieAttribute(
+  attrs: BrowserCookieAttributes,
+  segment: string,
+  allowedHosts: ReadonlySet<string>,
+) {
+  const trimmed = segment.trim();
+  if (!trimmed) return;
+  const sep = trimmed.indexOf("=");
+  const key = (sep === -1 ? trimmed : trimmed.slice(0, sep)).trim().toLowerCase();
+  const val = sep === -1 ? "" : trimmed.slice(sep + 1).trim();
+  switch (key) {
+    case "httponly":
+      attrs.httpOnly = true;
+      return;
+    case "secure":
+      attrs.secure = true;
+      return;
+    case "partitioned":
+      attrs.partitioned = true;
+      return;
+    case "path":
+      attrs.path = val ? boundedHttpPath(val) : "";
+      return;
+    case "domain": {
+      const bare = val.replace(/^\./, "").toLowerCase();
+      attrs.domain = bare && allowedHosts.has(bare) ? val : "redacted-or-invalid";
+      return;
+    }
+    case "samesite": {
+      const lower = val.toLowerCase();
+      attrs.sameSite =
+        lower === "lax" || lower === "strict" || lower === "none" ? lower : "default-or-invalid";
+      return;
+    }
+    case "max-age": {
+      const parsed = /^-?\d+$/.test(val) ? Number(val) : Number.NaN;
+      if (Number.isFinite(parsed)) attrs.maxAge = parsed;
+      else attrs.unparsedAttributes = true;
+      return;
+    }
+    case "expires": {
+      const ts = Date.parse(val);
+      if (Number.isFinite(ts))
+        attrs.expiresAt = new Date(ts).toISOString().replace(/\.\d{3}Z$/, "Z");
+      else attrs.unparsedAttributes = true;
+      return;
+    }
+    default:
+      attrs.unparsedAttributes = true;
+  }
+}
+
+function parseCookieAttributes(
+  raw: string,
+  allowedHosts: ReadonlySet<string>,
+): BrowserCookieAttributes | null {
+  if (raw.length > 4096) return null;
+  const parts = raw.split(";");
+  const pair = parts[0] ?? "";
+  const eq = pair.indexOf("=");
+  if (eq <= 0) return null;
+  const name = pair.slice(0, eq).trim();
+  if (!isCookieTokenName(name)) return null;
+  const attrs: BrowserCookieAttributes = {
+    name,
+    path: "",
+    domain: "host-only",
+    httpOnly: false,
+    secure: false,
+    sameSite: "unspecified",
+    partitioned: false,
+    maxAge: 0,
+    valid: true,
+    unparsedAttributes: false,
+  };
+  for (const segment of parts.slice(1)) applyCookieAttribute(attrs, segment, allowedHosts);
+  return attrs;
+}
+
+const splitHeaderValues = (raw: string | null) => (raw ? raw.split(",").map((s) => s.trim()) : []);
+
+const classifyAllowCredentials = (parts: readonly string[]) => {
+  if (parts.length === 0) return "absent";
+  if (parts.length > 1) return "multiple-or-invalid";
+  return parts[0] === "true" ? "true" : "invalid";
+};
+
+export function createBrowserHttpObserver(apps: ReadonlyArray<{ name: string; target: string }>) {
+  const allowedOrigins = new Set<string>();
+  const targetToBrowserOrigin = new Map<string, string>();
+  const allowedHosts = new Set<string>();
+  for (const app of apps) {
+    const browserOrigin = `http://${app.name}.kabiro.invalid`;
+    allowedOrigins.add(browserOrigin);
+    allowedHosts.add(`${app.name}.kabiro.invalid`);
+    try {
+      const target = new URL(app.target);
+      const localOrigin = `${target.protocol}//${target.host.toLowerCase()}`;
+      allowedOrigins.add(localOrigin);
+      allowedHosts.add(target.hostname.toLowerCase());
+      targetToBrowserOrigin.set(localOrigin, browserOrigin);
+      if (target.hostname === "localhost" && target.port) {
+        const loopback = `http://127.0.0.1:${target.port}`;
+        allowedOrigins.add(loopback);
+        allowedHosts.add("127.0.0.1");
+        targetToBrowserOrigin.set(loopback, browserOrigin);
+      }
+    } catch {
+      /* Invalid target skipped; boundary schema validates upstream. */
+    }
+  }
+  const safeOrigin = (raw: string | null) => {
+    if (!raw) return "absent";
+    if (raw === "*" || raw === "null") return raw;
+    const normalized = normalizeOrigin(raw);
+    return normalized && allowedOrigins.has(normalized) ? normalized : "redacted-or-invalid";
+  };
+
+  function observeCors(
+    rawReqOrigin: string | null,
+    mappedBrowserOrigin: string | undefined,
+    response: Response,
+  ): BrowserCORSAttributes {
+    const rawAllowOrigin = response.headers.get("access-control-allow-origin");
+    const allowOriginParts = splitHeaderValues(rawAllowOrigin);
+    const allowCredParts = splitHeaderValues(
+      response.headers.get("access-control-allow-credentials"),
+    );
+    const appAllowOrigin =
+      allowOriginParts.length > 1 ? "multiple-or-invalid" : safeOrigin(rawAllowOrigin);
+    const rewritten =
+      allowOriginParts.length === 1 &&
+      Boolean(rawReqOrigin && rawAllowOrigin === rawReqOrigin && mappedBrowserOrigin);
+    const varyOrigin = splitHeaderValues(response.headers.get("vary")).some(
+      (v) => v.toLowerCase() === "origin",
+    );
+    return {
+      appAllowOrigin,
+      browserAllowOrigin: rewritten ? (mappedBrowserOrigin ?? appAllowOrigin) : appAllowOrigin,
+      allowCredentials: classifyAllowCredentials(allowCredParts),
+      varyOrigin,
+      allowOriginHeaders: allowOriginParts.length,
+      browserOriginHeaders: rewritten ? 1 : allowOriginParts.length,
+      credentialHeaders: allowCredParts.length,
+    };
+  }
+
+  let sequence = 0;
+  const ring: BrowserHttpObservation[] = [];
+
+  return {
+    observe(app: string, request: Request, path: string, response: Response) {
+      const rawReqOrigin = request.headers.get("origin");
+      const reqOriginNorm = rawReqOrigin ? normalizeOrigin(rawReqOrigin) : null;
+      const mappedBrowserOrigin = reqOriginNorm
+        ? targetToBrowserOrigin.get(reqOriginNorm)
+        : undefined;
+      const rawCookies = response.headers.getSetCookie();
+      const cookies: BrowserCookieAttributes[] = [];
+      for (const raw of rawCookies.slice(0, 4)) {
+        const parsed = parseCookieAttributes(raw, allowedHosts);
+        if (parsed) cookies.push(parsed);
+      }
+
+      const record: BrowserHttpObservation = {
+        sequence: ++sequence,
+        observedAt: new Date().toISOString(),
+        app,
+        method: ALLOWED_HTTP_METHODS.has(request.method) ? request.method : "OTHER",
+        path: boundedHttpPath(path),
+        requestOrigin: mappedBrowserOrigin ?? safeOrigin(rawReqOrigin),
+        status: response.status,
+        cors: observeCors(rawReqOrigin, mappedBrowserOrigin, response),
+        cookies,
+        omittedCookieHeaders: rawCookies.length - cookies.length,
+      };
+      if (ring.length >= HTTP_HISTORY_SIZE) ring.shift();
+      ring.push(record);
+    },
+    page(app: string, after: number): BrowserHttpObservationPage {
+      const observations: BrowserHttpObservation[] = [];
+      const historyTruncated = ring.length > 0 && (ring[0]?.sequence ?? 0) > after + 1;
+      let total = 0;
+      let more = false;
+      let nextAfter = after;
+      for (const record of ring) {
+        if (record.sequence <= after || record.app !== app) continue;
+        const size = Buffer.byteLength(JSON.stringify(record));
+        if (observations.length === HTTP_PAGE_SIZE || total + size > HTTP_PAGE_MAX_BYTES) {
+          more = true;
+          break;
+        }
+        observations.push(record);
+        total += size;
+        nextAfter = record.sequence;
+      }
+      if (!more && sequence > nextAfter) nextAfter = sequence;
+      return { observations, nextAfter, historyTruncated, more, limits: HTTP_LIMITS_NOTICE };
+    },
+  };
+}
+
 async function readBoundedStream<T>(
   stream: ReadableStream<T>,
   controller: AbortController,
   sizeOf: (chunk: T) => number,
   overflowMessage: string,
   onChunk: (chunk: T) => void,
+  maxBytes = 16 << 20,
 ) {
   const reader = stream.getReader();
   const cancel = () => void reader.cancel().catch(() => {});
@@ -140,7 +420,7 @@ async function readBoundedStream<T>(
       if (done) break;
       controller.signal.throwIfAborted();
       total += sizeOf(value);
-      if (total > 16 << 20) throw new Error(overflowMessage);
+      if (total > maxBytes) throw new Error(overflowMessage);
       onChunk(value);
     }
   } finally {
@@ -155,12 +435,7 @@ export async function connectSubstrateBrowser(
   relay: SubstrateBrowserRelay,
   signal?: AbortSignal,
 ) {
-  const config = configurationInput.parse(input);
-  if (
-    config.actorName !== `browser-${config.scope.sessionId.replaceAll("-", "")}` &&
-    !/^preview-browser-[a-f0-9]{32}$/.test(config.actorName)
-  )
-    throw new Error("Native Browser name does not match its immutable Session");
+  const config = substrateBrowserConfigSchema.parse(input);
   signal?.throwIfAborted();
   const [ca, credential] = await Promise.all([
     readFile(config.caFile),
@@ -180,6 +455,13 @@ export async function connectSubstrateBrowser(
   }
 }
 
+const operationResponseSchema = z.object({
+  operationId: z.string(),
+  action: z.string(),
+  data: z.string().optional(),
+  error: z.string().optional(),
+});
+
 async function openNativeBrowserSocket(
   config: SubstrateBrowserConfiguration,
   relay: SubstrateBrowserRelay,
@@ -187,56 +469,43 @@ async function openNativeBrowserSocket(
   credential: Buffer,
   signal?: AbortSignal,
 ) {
+  const authHeaders = {
+    "ate-target-actor": `${config.atespace}/${config.actorName}`,
+    Authorization: `Bearer ${config.token}`,
+    "X-Kabiro-Actor-UID": config.actorUID,
+    "X-Kabiro-Browser-Session": config.scope.sessionId,
+  };
+  const tls = {
+    ca,
+    cert: credential,
+    key: credential,
+    rejectUnauthorized: true,
+    serverName: "atenet-router.ate-system.svc",
+  };
+  const httpBaseURL = config.routerURL.replace(/^ws(s?):/, "http$1:");
   const socket = new NativeWebSocket(new URL("/internal/kabiro-browser", config.routerURL), {
     protocols: [PROTOCOL],
     perMessageDeflate: false,
-    headers: {
-      "ate-target-actor": `${config.atespace}/${config.actorName}`,
-      Authorization: `Bearer ${config.token}`,
-      "X-Kabiro-Actor-UID": config.actorUID,
-      "X-Kabiro-Browser-Session": config.scope.sessionId,
-    },
-    tls: {
-      ca,
-      cert: credential,
-      key: credential,
-      rejectUnauthorized: true,
-      serverName: "atenet-router.ate-system.svc",
-    },
+    headers: authHeaders,
+    tls,
   });
   socket.binaryType = "arraybuffer";
   let confirmed = false;
   let closed = false;
   let retryable = true;
   const ready = Promise.withResolvers<void>();
-  const pending = createPendingRpcMap<{ data?: string }, { action: string }>();
+  const sessionAbort = new AbortController();
   const active = new Map<string, AbortController>();
   const appSockets = new Map<
     string,
     { controller: AbortController; socket: SubstrateBrowserAppSocket; sending: Promise<void> }
   >();
-  const vncStreams = new Map<
-    string,
-    {
-      ready: ReturnType<typeof Promise.withResolvers<void>>;
-      onData: (c: Uint8Array) => void;
-      onClose: (r?: string) => void;
-    }
-  >();
-
-  const closeVnc = (id: string, reason?: string) => {
-    const stream = vncStreams.get(id);
-    if (!stream) return;
-    vncStreams.delete(id);
-    stream.ready.reject(new Error(reason ?? "VNC session closed"));
-    stream.onClose(reason);
-  };
-
   const end = (reason = "Native Browser connection ended; do not replay unknown operations") => {
     if (closed) return;
     closed = true;
     clearTimeout(connectTimer);
     signal?.removeEventListener("abort", aborted);
+    sessionAbort.abort(new Error(reason));
     socket.terminate();
     ready.reject(
       retryable && !confirmed && !signal?.aborted
@@ -246,8 +515,6 @@ async function openNativeBrowserSocket(
     for (const c of active.values()) c.abort(reason);
     active.clear();
     appSockets.clear();
-    for (const id of [...vncStreams.keys()]) closeVnc(id, reason);
-    pending.failAll(new Error(reason));
   };
   const aborted = () =>
     end("Native Browser request was cancelled; do not replay unknown operations");
@@ -367,12 +634,7 @@ async function openNativeBrowserSocket(
     const controller = new AbortController();
     active.set(id, controller);
     try {
-      if (frame.type === "inspection-request") {
-        const context = await relay.inspect(app, controller.signal);
-        controller.signal.throwIfAborted();
-        send({ type: "inspection-context", id, context });
-      } else if (frame.type === "app-socket-open")
-        await forwardAppSocket(frame, id, app, controller);
+      if (frame.type === "app-socket-open") await forwardAppSocket(frame, id, app, controller);
       else await forwardAppRequest(frame, id, app, controller);
     } catch {
       if (!closed && !controller.signal.aborted) send({ type: "relay-error", id });
@@ -404,23 +666,8 @@ async function openNativeBrowserSocket(
   }
 
   function dispatchConfirmedFrame(frame: BrowserFrame) {
-    if (frame.type === "operation-response" && frame.operation) {
-      const op = frame.operation;
-      const entry = pending.take(op.operationId, (e) => e.meta.action === op.action);
-      if (!entry) return;
-      if (op.error) entry.reject(new SubstrateBrowserOperationError(op.action, op.error));
-      else entry.resolve(op.data === undefined ? {} : { data: op.data });
-      return;
-    }
     if (frame.type === "relay-cancel" && frame.id) {
       active.get(frame.id)?.abort("Original Browser request ended");
-      return;
-    }
-    if (frame.id && frame.type.startsWith("vnc-")) {
-      if (frame.type === "vnc-ready") vncStreams.get(frame.id)?.ready.resolve();
-      else if (frame.type === "vnc-close") closeVnc(frame.id, frame.error);
-      else if (frame.type === "vnc-data")
-        throw new Error("Native Browser VNC data requires binary framing");
       return;
     }
     if (FORWARDABLE.has(frame.type))
@@ -437,19 +684,11 @@ async function openNativeBrowserSocket(
         : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     if (!confirmed || raw.byteLength > MAX_FRAME)
       throw new Error("Native Browser frame is invalid");
-    const vnc = decodeBinaryStreamFrame(raw, BIN_VNC_DATA);
-    if (vnc) return void vncStreams.get(vnc.id)?.onData(vnc.payload);
     const sock = decodeBinarySocketFrame(raw, BIN_APP_SOCKET);
     if (!sock) throw new Error("Native Browser frame is invalid");
     handleAppSocketMessage(sock.id, sock.messageType, sock.payload);
   }
 
-  socket.addEventListener("open", () => {
-    if (socket.protocol !== PROTOCOL) {
-      retryable = false;
-      end("Native Browser protocol was not confirmed");
-    }
-  });
   socket.addEventListener("message", (event) => {
     retryable = false;
     try {
@@ -461,13 +700,8 @@ async function openNativeBrowserSocket(
       if (!frame || typeof frame !== "object" || typeof frame.type !== "string")
         throw new Error("Native Browser frame is invalid");
       if (!confirmed) {
-        if (
-          frame.type !== "browser-connected" ||
-          frame.actorUID !== config.actorUID ||
-          frame.sessionID !== config.scope.sessionId ||
-          socket.protocol !== PROTOCOL
-        )
-          throw new Error("Native Browser identity changed");
+        if (frame.type !== "browser-connected")
+          throw new Error("Native Browser handshake was not confirmed");
         confirmed = true;
         clearTimeout(connectTimer);
         ready.resolve();
@@ -483,68 +717,67 @@ async function openNativeBrowserSocket(
   if (signal?.aborted) aborted();
   await ready.promise;
 
+  const combineSignal = (timeoutMS: number, callSignal?: AbortSignal) =>
+    AbortSignal.any([
+      sessionAbort.signal,
+      AbortSignal.timeout(timeoutMS),
+      ...(callSignal ? [callSignal] : []),
+    ]);
+
   return {
-    async operation(operation: SubstrateBrowserOperation) {
-      if (
-        operation.runtimeAttemptId !== config.runtimeAttemptId ||
-        operation.generation !== config.generation ||
-        !UUID_RE.test(operation.operationId) ||
-        pending.has(operation.operationId)
-      )
-        throw new Error("Native Browser operation does not match its execution");
-      const entry = pending.add(
-        operation.operationId,
-        { action: operation.action },
-        operation.action === "browser-call" ? 60_000 : 25_000,
-        "Native Browser operation timed out; do not replay it",
+    async operation(operation: SubstrateBrowserOperation, callSignal?: AbortSignal) {
+      if (closed || !confirmed)
+        throw new Error("Native Browser connection ended; do not replay unknown operations");
+      const opSignal = combineSignal(
+        operation.action === "browser-call" ? 60_000 : 45_000,
+        callSignal,
       );
-      try {
-        send({
-          type: "operation-request",
-          operation: { type: "operation-request", ...operation },
-        });
-      } catch (cause) {
-        pending.cancel(
-          operation.operationId,
-          cause instanceof Error ? cause : new Error("Native Browser dispatch was not confirmed"),
-          entry,
-        );
-      }
-      return entry.promise;
+      const response = await fetch(new URL("/operation", httpBaseURL), {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ type: "operation-request", ...operation }),
+        tls,
+        signal: opSignal,
+      });
+      if (!response.ok)
+        throw new Error("Native Browser operation was not confirmed; do not replay it");
+      const parsed = operationResponseSchema.parse(await response.json());
+      if (parsed.operationId !== operation.operationId || parsed.action !== operation.action)
+        throw new Error("Native Browser response is invalid; do not replay unknown operations");
+      if (parsed.error) throw new SubstrateBrowserOperationError(parsed.action, parsed.error);
+      return parsed.data === undefined ? {} : { data: parsed.data };
     },
-    async openVncStream(options: {
-      onData: (chunk: Uint8Array) => void;
-      onClose: (reason?: string) => void;
-    }) {
-      const id = crypto.randomUUID();
-      const streamReady = Promise.withResolvers<void>();
-      vncStreams.set(id, { ready: streamReady, ...options });
-      const timer = setTimeout(() => {
-        if (vncStreams.delete(id))
-          streamReady.reject(new Error("Timed out opening virtual desktop VNC stream"));
-      }, 10_000);
+    async downloadRecording(maxBytes: number, callSignal?: AbortSignal) {
+      if (closed || !confirmed)
+        throw new Error("Native Browser connection ended; do not replay unknown operations");
+      const dlController = new AbortController();
+      const dlSignal = combineSignal(45_000, callSignal);
+      const forwardAbort = () => dlController.abort(dlSignal.reason);
+      dlSignal.addEventListener("abort", forwardAbort, { once: true });
       try {
-        send({ type: "vnc-open", id });
-        await streamReady.promise;
-      } catch (cause) {
-        vncStreams.delete(id);
-        throw cause;
+        const response = await fetch(new URL("/recording", httpBaseURL), {
+          method: "GET",
+          headers: authHeaders,
+          tls,
+          signal: dlController.signal,
+        });
+        if (!response.ok || !response.body)
+          throw new Error("Native Browser recording download is unavailable");
+        const contentLength = Number(response.headers.get("content-length") ?? "0");
+        if (contentLength > maxBytes) throw new Error("Native Browser recording exceeds its bound");
+        const chunks: Uint8Array[] = [];
+        await readBoundedStream(
+          response.body,
+          dlController,
+          (v) => v.byteLength,
+          "Native Browser recording exceeds its bound",
+          (v) => chunks.push(v),
+          maxBytes,
+        );
+        return Buffer.concat(chunks);
       } finally {
-        clearTimeout(timer);
+        dlSignal.removeEventListener("abort", forwardAbort);
       }
-      return {
-        send(chunk: Uint8Array) {
-          if (!closed && vncStreams.has(id)) transmitChunks(BIN_VNC_DATA, id, chunk, 48 << 10);
-        },
-        close() {
-          if (!vncStreams.delete(id) || closed) return;
-          try {
-            send({ type: "vnc-close", id });
-          } catch {
-            // Socket already closing.
-          }
-        },
-      };
     },
     close: end,
   };

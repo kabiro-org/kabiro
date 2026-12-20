@@ -55,7 +55,6 @@ export const runtimeAttempt = kabiroSchema.table(
     revision: text("revision").notNull(),
     state: text("state").$type<RuntimeAttemptState>().notNull(),
     failure: text("failure"),
-    oomCrashed: boolean("oom_crashed").default(false).notNull(),
     computeWaitReason: text("compute_wait_reason").$type<RuntimeComputeWaitReason>(),
     declaredApps: jsonb("declared_apps").default([]).notNull(),
     createdBy: uuid("created_by")
@@ -72,7 +71,6 @@ export const runtimeAttempt = kabiroSchema.table(
     actorName: text("actor_name").notNull(),
     actorUid: uuid("actor_uid"),
     templateName: text("template_name").default("runtime").notNull(),
-    sourceTagName: text("source_tag_name"),
     cpuMilli: integer("cpu_milli").default(1000).notNull(),
     memoryMiB: integer("memory_mib").default(1536).notNull(),
     spec: jsonb("spec").$type<RuntimeAttemptSpec | null>(),
@@ -150,9 +148,12 @@ export const browserSession = kabiroSchema.table(
     projectId: uuid("project_id")
       .notNull()
       .references(() => project.id),
-    kind: text("kind").$type<"build" | "preview">().default("build").notNull(),
-    turnId: uuid("turn_id").references(() => agentTurn.id),
-    changeId: uuid("change_id").references(() => change.id),
+    turnId: uuid("turn_id")
+      .notNull()
+      .references(() => agentTurn.id),
+    changeId: uuid("change_id")
+      .notNull()
+      .references(() => change.id),
     generation: bigint("generation", { mode: "number" }).notNull(),
     agentSessionId: text("agent_session_id").notNull(),
     ownerId: text("owner_id").notNull(),
@@ -163,34 +164,22 @@ export const browserSession = kabiroSchema.table(
     actorName: text("actor_name"),
     cpuMilli: integer("cpu_milli"),
     memoryMiB: integer("memory_mib"),
-    reservedCpuMilli: integer("reserved_cpu_milli"),
-    reservedMemoryMiB: integer("reserved_memory_mib"),
-    oomCrashed: boolean("oom_crashed").default(false).notNull(),
     connected: boolean("connected").default(false).notNull(),
     cleanedAt: timestamp("cleaned_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (t): PgTableExtraConfigValue[] => [
-    uniqueIndex("browser_session_turn_ordinal_uidx")
-      .on(t.turnId, t.ordinal)
-      .where(sql`${t.turnId} IS NOT NULL`),
+    uniqueIndex("browser_session_turn_ordinal_uidx").on(t.turnId, t.ordinal),
     uniqueIndex("browser_session_one_open_per_turn_uidx")
       .on(t.turnId)
-      .where(sql`${t.turnId} IS NOT NULL AND ${t.state} <> 'closed'::text`),
-    uniqueIndex("browser_session_one_open_preview_per_attempt_uidx")
-      .on(t.runtimeAttemptId)
-      .where(sql`${t.kind} = 'preview'::text AND ${t.state} <> 'closed'::text`),
+      .where(sql`${t.state} <> 'closed'::text`),
     index("browser_session_attempt_state_idx").on(t.runtimeAttemptId, t.state),
     index("browser_session_change_open_idx")
       .on(t.changeId)
-      .where(sql`${t.changeId} IS NOT NULL AND ${t.state} <> 'closed'::text`),
+      .where(sql`${t.state} <> 'closed'::text`),
     index("browser_session_open_native_idx")
       .on(t.projectId)
       .where(sql`${t.actorName} IS NOT NULL AND ${t.cleanedAt} IS NULL`),
-    check(
-      "browser_session_kind_check",
-      sql`((${t.kind} = 'build'::text AND ${t.turnId} IS NOT NULL AND ${t.changeId} IS NOT NULL) OR (${t.kind} = 'preview'::text AND ${t.turnId} IS NULL AND ${t.changeId} IS NULL))`,
-    ),
   ],
 );

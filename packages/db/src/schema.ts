@@ -27,12 +27,4 @@ export const betterAuthSchema = {
   verification: auth.authVerification,
   external_identity: auth.authExternalIdentity,
   ssoProvider: auth.ssoProvider,
-  oauthClient: auth.oauthClient,
-  oauthResource: auth.oauthResource,
-  oauthClientResource: auth.oauthClientResource,
-  oauthRefreshToken: auth.oauthRefreshToken,
-  oauthAccessToken: auth.oauthAccessToken,
-  oauthConsent: auth.oauthConsent,
-  oauthClientAssertion: auth.oauthClientAssertion,
-  jwks: auth.jwks,
 };
