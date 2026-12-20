@@ -74,6 +74,15 @@ const PROD_RULES: readonly Rule[] = [
     "Zod forbidden over internal mTLS",
     (f) => f === "packages/runtime-kubernetes/src/substrate-control.ts",
   ],
+  [
+    /\b(?:conversation_context|browser_session|review_feedback_message)\b/,
+    "dropped legacy table reference forbidden",
+  ],
+  [
+    /\b(?:pull_request_state|merge_approval_id|merge_pull_request_number|merge_base_sha|merge_commit_sha)\b/,
+    "dropped change scar column forbidden",
+  ],
+  [/\b(?:resolvedCache|secretCache|secretCacheEpoch)\b/, "OpenBao secret TTL cache forbidden"],
 ];
 
 const APP_RULES: readonly Rule[] = [

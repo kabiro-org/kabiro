@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
@@ -300,22 +300,25 @@ export async function readConversationEntries(
   database: Database,
   conversationID: string,
   _contextID?: string,
-  options?: { readonly stripContext?: boolean },
+  options?: { readonly stripContext?: boolean; readonly limit?: number },
 ): Promise<ConversationEntry[]> {
-  const fields = options?.stripContext
-    ? {
-        ...entryFields,
-        payload: sql<
-          typeof conversationEntry.$inferSelect.payload
-        >`${conversationEntry.payload} - 'projectContext' - 'ticketContext'`,
-      }
-    : entryFields;
+  const payloadExpr = options?.stripContext
+    ? sql<
+        typeof conversationEntry.$inferSelect.payload
+      >`${conversationEntry.payload} - 'projectContext' - 'ticketContext'`
+    : sql<typeof conversationEntry.$inferSelect.payload>`CASE
+        WHEN ${conversationEntry.ordinal} = (SELECT MAX(e.ordinal) FROM kabiro.conversation_entry e WHERE e.conversation_id = ${conversationID})
+        THEN ${conversationEntry.payload}
+        ELSE ${conversationEntry.payload} - 'projectContext' - 'ticketContext'
+      END`;
+  const limit = options?.limit ?? 200;
   const rows = await database.db
-    .select(fields)
+    .select({ ...entryFields, payload: payloadExpr })
     .from(conversationEntry)
     .where(eq(conversationEntry.conversationId, conversationID))
-    .orderBy(asc(conversationEntry.ordinal));
-  return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
+    .orderBy(sql`${conversationEntry.ordinal} DESC`)
+    .limit(limit);
+  return rows.toReversed().map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
 }
 
 export function shortTicketRef(ticketID: string): string {

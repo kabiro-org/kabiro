@@ -291,6 +291,8 @@ export function createAgentViews(deps: {
         turn.id !== session.activeTurnID &&
         (turn.state === "pending" || turn.state === "dispatching"),
     );
+    const seenIds = new Set(resolved.messages.map((m) => m.id));
+    const pendingAdmitted = admittedMessages.filter((m) => !seenIds.has(m.id));
     return {
       computeWait,
       state: resolveState(session, turn, preparing, failed),
@@ -301,7 +303,7 @@ export function createAgentViews(deps: {
         null,
       commitSHA: session.headSHA,
       messages: navigationMessages(resolved.messages, includeNavigation),
-      ...(admittedMessages.length ? { admittedMessages } : {}),
+      ...(pendingAdmitted.length ? { admittedMessages: pendingAdmitted } : {}),
       ...(resolved.todos.length ? { todos: resolved.todos } : {}),
       messagesAvailable: resolved.messagesAvailable,
       sessionAvailable: Boolean(
