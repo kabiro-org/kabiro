@@ -1,7 +1,6 @@
 import { sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
-  verificationChangeScope,
   verificationChangeScopeFromFiles,
   verificationDiagnosisInput,
   verificationRepairInstructions,
@@ -301,11 +300,7 @@ export function createDeliveryVerification(
           ]),
         );
       } else {
-        const [before, after] = await Promise.all([
-          forge.listFiles(repo, baseSHA),
-          forge.listFiles(repo, sha),
-        ]);
-        obs.changes = verificationChangeScope(baseSHA, before, after);
+        obs.changes = null;
       }
     } catch {
       obs.changes = null;

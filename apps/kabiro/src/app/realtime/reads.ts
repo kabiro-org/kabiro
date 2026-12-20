@@ -37,7 +37,8 @@ export type ReadScope = {
     | "personal-coding"
     | "planning"
     | "projects"
-    | "usage";
+    | "usage"
+    | "environments";
   resourceId: string;
 };
 type ReadSource = ReadScope | "inbox" | null;

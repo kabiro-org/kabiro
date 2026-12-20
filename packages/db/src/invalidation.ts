@@ -23,6 +23,7 @@ const READ_INVALIDATION_SCOPES = [
   "planning",
   "projects",
   "usage",
+  "environments",
 ] as const;
 
 export type ReadInvalidationScope = (typeof READ_INVALIDATION_SCOPES)[number];

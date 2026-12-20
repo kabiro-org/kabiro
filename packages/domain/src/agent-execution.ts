@@ -253,24 +253,6 @@ export function verificationChangeScopeFromFiles(
   };
 }
 
-export function verificationChangeScope(
-  baseCommit: string,
-  before: readonly { path: string; sha: string }[],
-  after: readonly { path: string; sha: string }[],
-): NonNullable<VerificationReceipt["changes"]> {
-  const prev = new Map(before.map((f) => [f.path, f.sha]));
-  const curr = new Map(after.map((f) => [f.path, f.sha]));
-  const changed = [...new Set([...prev.keys(), ...curr.keys()])].filter(
-    (p) => prev.get(p) !== curr.get(p),
-  );
-  return {
-    baseCommit,
-    tests: changed.some((p) => TEST_FILE_RE.test(p)),
-    ci: changed.some((p) => CI_FILE_RE.test(p)),
-    removedTests: changed.some((p) => TEST_FILE_RE.test(p) && !curr.has(p)),
-  };
-}
-
 export const verificationDiagnosisInput = z.strictObject({
   kind: z.enum([
     "check-failed",

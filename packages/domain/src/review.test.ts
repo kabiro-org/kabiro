@@ -237,32 +237,15 @@ test("visual review, browser tools, and verification scope", () => {
   ]).toEqual([false, false, true, true, false]);
 
   const sha = "b".repeat(40);
-  const bf = [
-    { path: "test/p.test.ts", sha: "1" },
-    { path: "src/u.test.ts", sha: "2" },
-    { path: "package.json", sha: "3" },
-    { path: "src/a.ts", sha: "4" },
-  ];
-  expect(VE.verificationChangeScope(sha, bf, bf)).toEqual({
-    baseCommit: sha,
-    tests: false,
-    ci: false,
-    removedTests: false,
-  });
-  const af = bf.slice(1).map((f) => (f.path === "package.json" ? { ...f, sha: "n" } : f));
-  expect(VE.verificationChangeScope(sha, bf, af)).toEqual({
-    baseCommit: sha,
-    tests: true,
-    ci: true,
-    removedTests: true,
-  });
   for (const path of ".forgejo/workflows/t.yml scripts/testing/l.ts playwright.config.ts tsconfig.app.json services/rc/go.mod".split(
     " ",
   ))
-    expect(VE.verificationChangeScope(sha, [], [{ path, sha: "n" }]).ci).toBe(true);
+    expect(VE.verificationChangeScopeFromFiles(sha, [{ path, status: "added" }]).ci).toBe(true);
   expect([
-    VE.verificationChangeScope(sha, [], [{ path: "services/rc/main_test.go", sha: "n" }]).tests,
-    VE.verificationChangeScope(sha, [], [{ path: "src/contest.ts", sha: "n" }]).tests,
+    VE.verificationChangeScopeFromFiles(sha, [
+      { path: "services/rc/main_test.go", status: "added" },
+    ]).tests,
+    VE.verificationChangeScopeFromFiles(sha, [{ path: "src/contest.ts", status: "added" }]).tests,
   ]).toEqual([true, false]);
   expect(
     VE.verificationChangeScopeFromFiles(sha, [

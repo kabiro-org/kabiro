@@ -4,7 +4,7 @@ import type { SetupInspectionView, SetupTask, SetupTaskView } from "#domain/proj
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createAsyncRead } from "../../app/realtime/reads";
 import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
-import { SetupEnvironmentEditor } from "../../coding/environments/setup-env-editor";
+import { EnvironmentEditor } from "../../coding/environments/variable-row";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
 import { getEnvironment, saveEnvironment } from "../server-functions/coding";
@@ -243,7 +243,8 @@ export function SetupConfigurationStatus(props: {
                     </dd>
                   </Show>
                 </dl>
-                <SetupEnvironmentEditor
+                <EnvironmentEditor
+                  mode="setup"
                   hints={p().envVars}
                   values={envDrafts()}
                   disabled={commitAction.busy() || check.busy()}

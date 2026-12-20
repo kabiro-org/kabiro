@@ -47,7 +47,7 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
     scope: queryScope,
     readSource: ({ projectID }) => ({
       projectId: projectID,
-      scope: "lifecycle",
+      scope: "environments",
       resourceId: projectID,
     }),
     fetch: ({ projectID, environment }, signal) =>

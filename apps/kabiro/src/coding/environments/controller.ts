@@ -1,5 +1,6 @@
 import { and, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
+import { notifyInvalidation } from "#db/invalidation";
 import { project } from "#db/schema";
 import {
   type EnvironmentManifest,
@@ -120,6 +121,15 @@ export function createEnvironmentController(
             ),
           )
           .returning({ id: project.id });
+        if (saved)
+          await notifyInvalidation(tx, [
+            {
+              projectId: projectID,
+              scope: "environments",
+              resourceId: projectID,
+              audience: "shared",
+            },
+          ]);
         return Boolean(saved);
       });
       if (!updated) throw conflict();
