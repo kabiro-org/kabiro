@@ -1,18 +1,16 @@
 import { resolve } from "node:path";
 import upstream from "../../upstream.json";
 
-// Run *_linux.go race, CGO=0 source-service, and vet checks inside the pinned Linux Go image.
 const name = `kabiro-connector-check-${crypto.randomUUID()}`;
 const removeContainer = () =>
   Bun.spawn(["docker", "rm", "--force", name], { stdout: "ignore", stderr: "ignore" }).exited;
-
-const tmpfsMounts = [
+const tmpfs = [
   "/tmp:exec,size=2g",
   "/go:size=2g",
   "/usr/local/bin:exec,size=128m",
   "/run:size=16m",
   "/home/rootless:size=128m",
-].flatMap((spec) => ["--tmpfs", spec]);
+].flatMap((s) => ["--tmpfs", s]);
 
 const child = Bun.spawn(
   [
@@ -26,7 +24,7 @@ const child = Bun.spawn(
     "--memory",
     "3g",
     "--read-only",
-    ...tmpfsMounts,
+    ...tmpfs,
     "--mount",
     `type=bind,src=${resolve("services/runtime-connector")},dst=/source,readonly`,
     "--workdir",
@@ -50,14 +48,12 @@ const onSignal = (code: number) => () => {
     if (child.exitCode === null) child.kill("SIGKILL");
   });
 };
-const onInt = onSignal(130);
-const onTerm = onSignal(143);
+const [onInt, onTerm] = [onSignal(130), onSignal(143)];
 process.once("SIGINT", onInt);
 process.once("SIGTERM", onTerm);
 
 try {
-  const exitCode = await child.exited;
-  process.exitCode = interrupted ?? exitCode;
+  process.exitCode = interrupted ?? (await child.exited);
 } finally {
   process.off("SIGINT", onInt);
   process.off("SIGTERM", onTerm);

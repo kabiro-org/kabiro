@@ -8,7 +8,6 @@ export default defineConfig({
   globalSetup: "./test/fixtures/browser-build.ts",
   testDir: "test/browser",
   testMatch: "**/*.spec.ts",
-  grepInvert: /@paid\b/,
   projects: [{ name: "ui" }],
   outputDir: `.kabiro/test-results/browser-ui/${process.env["KABIRO_BROWSER_RUN_ID"]}`,
   timeout: 180_000,

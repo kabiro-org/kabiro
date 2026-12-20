@@ -1,107 +1,49 @@
 import { resolve } from "node:path";
+import { runProcess } from "../kubernetes/command";
 
-const kubeconfig = process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig");
 export const namespace = process.env["KABIRO_LOCAL_NAMESPACE"] ?? "kabiro-local";
 export const release = process.env["KABIRO_LOCAL_DEPLOYMENT"] ?? "kabiro";
 export const localBaseURL = process.env["KABIRO_LOCAL_URL"] ?? "https://kabiro.local";
-export const kenv: Record<string, string | undefined> = {
+const kenv: Record<string, string | undefined> = {
   ...process.env,
-  KUBECONFIG: kubeconfig,
+  KUBECONFIG: process.env["KUBECONFIG"] ?? resolve(".kabiro/local-cluster.kubeconfig"),
 };
 
-type RunOptions = {
+type Opts = {
   env?: Record<string, string | undefined>;
   allowFailure?: boolean;
   captureStderr?: boolean;
+  stream?: boolean;
   stdin?: string | Uint8Array;
 };
 
-export function elapsedSeconds(sinceMs: number): string {
-  return `${((performance.now() - sinceMs) / 1000).toFixed(1)}s`;
-}
+export const sh = (s: string) => s.trim().split(/\s+/);
+export const elapsedSeconds = (sinceMs: number) =>
+  `${((performance.now() - sinceMs) / 1000).toFixed(1)}s`;
 
-export async function run(command: readonly string[], options: RunOptions = {}) {
-  const captureStderr = options.captureStderr ?? false;
-  const stdin =
-    options.stdin === undefined
-      ? captureStderr
-        ? "ignore"
-        : "inherit"
-      : typeof options.stdin === "string"
-        ? new TextEncoder().encode(options.stdin)
-        : options.stdin;
-  const proc = Bun.spawn([...command], {
-    env: options.env ?? kenv,
-    stdin,
-    stdout: "pipe",
-    stderr: captureStderr ? "pipe" : "inherit",
+export async function run(cmd: readonly string[], opts: Opts = {}) {
+  const { captureStderr = false, stream = false } = opts;
+  const { stdout, stderr, exitCode } = await runProcess(cmd, {
+    env: opts.env ?? kenv,
+    ...(opts.stdin !== undefined
+      ? { input: opts.stdin }
+      : { stdin: stream || !captureStderr ? "inherit" : "ignore" }),
+    stdout: stream ? "inherit" : "pipe",
+    stderr: !stream && captureStderr ? "pipe" : "inherit",
   });
-  const [stdout, stderr, code] = await Promise.all([
-    new Response(proc.stdout).text(),
-    captureStderr && proc.stderr ? new Response(proc.stderr).text() : Promise.resolve(""),
-    proc.exited,
-  ]);
-  if (code !== 0 && !options.allowFailure) {
-    const detail = stderr.trim();
-    throw new Error(`Command failed (${code}): ${command.join(" ")}${detail ? `\n${detail}` : ""}`);
+  if (exitCode !== 0 && !opts.allowFailure) {
+    const err = stderr.trim();
+    throw new Error(`Command failed (${exitCode}): ${cmd.join(" ")}${err ? `\n${err}` : ""}`);
   }
-  return { ok: code === 0, stdout: stdout.trim(), stderr: stderr.trim() };
+  return { ok: exitCode === 0, stdout: stdout.trim(), stderr: stderr.trim() };
 }
 
-export async function runStreaming(
-  command: readonly string[],
-  env: Record<string, string | undefined> = kenv,
-) {
-  const proc = Bun.spawn([...command], {
-    env,
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const code = await proc.exited;
-  if (code !== 0) {
-    throw new Error(`Command failed (${code}): ${command.join(" ")}`);
-  }
-}
-
-export function kubectl(args: readonly string[], options?: RunOptions) {
-  return run(["kubectl", "-n", namespace, ...args], options);
-}
-
-export function kubectlStreaming(args: readonly string[]) {
-  return runStreaming(["kubectl", "-n", namespace, ...args], kenv);
-}
-
-export async function kubectlJsonpath(
-  target: readonly string[],
-  jsonpath: string,
-  options?: RunOptions,
-): Promise<string> {
-  const res = await kubectl(["get", ...target, "-o", `jsonpath=${jsonpath}`], options);
-  return res.ok ? res.stdout : "";
-}
-
-export async function kubectlPsql(sql: string, options?: RunOptions): Promise<string> {
-  const res = await kubectl(
-    ["exec", `${release}-postgres-0`, "--", "psql", "-U", "kabiro", "-d", "kabiro", "-tAc", sql],
-    options,
-  );
-  return res.ok ? res.stdout : "";
-}
-
-export async function kubectlRollout(
-  deploymentName: string,
-  options: { timeout?: string; streaming?: boolean; captureStderr?: boolean } = {},
-) {
-  const args = [
-    "rollout",
-    "status",
-    `deployment/${deploymentName}`,
-    `--timeout=${options.timeout ?? "180s"}`,
-  ];
-  if (options.streaming) {
-    await kubectlStreaming(args);
-    return;
-  }
-  await kubectl(args, { captureStderr: options.captureStderr ?? false });
-}
+export const runStream = (cmd: readonly string[]) => run(cmd, { stream: true });
+export const helm = (args: readonly string[], opts?: Opts) =>
+  run(["helm", "-n", namespace, ...args], opts);
+export const kubectl = (args: readonly string[], opts?: Opts) =>
+  run(["kubectl", "-n", namespace, ...args], opts);
+export const kubectlPsql = (sql: string, opts?: Opts) =>
+  kubectl([...sh(`exec ${release}-postgres-0 -- psql -U kabiro -d kabiro -tAc`), sql], opts);
+export const kubectlBun = (code: string, opts?: Opts) =>
+  kubectl([...sh(`exec deployment/${release} -- bun -e`), code], opts);

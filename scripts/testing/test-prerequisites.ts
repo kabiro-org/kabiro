@@ -2,97 +2,39 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "../..");
-let scanner: Bun.Transpiler | undefined;
-function scanImports(source: string) {
-  scanner ??= new Bun.Transpiler({ loader: "ts" });
-  return scanner.scanImports(source);
-}
+const scanner = new Bun.Transpiler({ loader: "ts" });
 
 export function verificationEnvironment(environment: Record<string, string | undefined>) {
   const env = { ...environment };
-  for (const key of Object.keys(env))
-    if (
-      key.startsWith("KABIRO_") &&
-      (key.endsWith("_LIVE") || key.includes("_PROOF") || /MODEL.*(KEY|TOKEN|BASE_URL)/.test(key))
-    )
-      delete env[key];
-    else if (key.startsWith("KABIRO_OBJECT_S3_")) delete env[key];
+  for (const k of Object.keys(env))
+    if (/^KABIRO_(?:OBJECT_S3_|.*(?:_LIVE$|_PROOF|MODEL.*(?:KEY|TOKEN|BASE_URL)))/.test(k))
+      delete env[k];
   return env;
 }
 
-// Bun tests set NODE_ENV=test. A built frontend is served by the real backend,
-// not Vite's development proxy, so it must not compile import.meta.env.DEV=true.
-// Keep the test runner's own environment unchanged.
-export function productionBuildEnvironment(environment: Record<string, string | undefined>) {
-  return { ...environment, NODE_ENV: "production" };
-}
+export const productionBuildEnvironment = (env: Record<string, string | undefined>) => ({
+  ...env,
+  NODE_ENV: "production",
+});
 
-function needsTheiaTestBuild(source: string) {
-  return scanImports(source).some(({ path }) =>
-    /(?:\/deploy\/theia-ide|\.\.)\/(?:node_modules\/|kabiro-ide-extension\/lib\/)/.test(path),
+async function fingerprint(dir: string, paths: string[]) {
+  const files = await Promise.all(
+    [...paths].sort().map(async (p) => [p, await readFile(resolve(dir, p), "utf8")] as const),
   );
-}
-
-function needsOIDCTestCA(source: string) {
-  return scanImports(source).some(({ path }) => /\/fixtures\/auth-providers$/.test(path));
-}
-
-async function appendOwnedTestCA(
-  env: Record<string, string | undefined>,
-  certificate: string,
-  directory: string,
-) {
-  if (!certificate.includes("-----BEGIN CERTIFICATE-----") || certificate.includes("PRIVATE KEY"))
-    throw new Error("Owned test CA must contain public certificates only");
-  const previous = env["NODE_EXTRA_CA_CERTS"];
-  const existing = previous ? await readFile(previous, "utf8") : "";
-  if (existing.includes(certificate.trim())) return;
-  const bundle = `${existing.trimEnd()}\n${certificate.trim()}\n`;
-  const digest = new Bun.CryptoHasher("sha256").update(bundle).digest("hex");
-  await mkdir(directory, { recursive: true });
-  const path = resolve(directory, `oidc-ca-${digest}.pem`);
-  await writeFile(path, bundle, { mode: 0o600 });
-  env["NODE_EXTRA_CA_CERTS"] = path;
-}
-
-function needsStarterTestDependencies(selected: readonly string[]) {
-  return selected.some((path) => path.endsWith("/starter-preview-auth.test.ts"));
-}
-
-function prerequisiteFingerprint(files: readonly { path: string; content: string }[]) {
   const hash = new Bun.CryptoHasher("sha256");
-  for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
-    hash.update(file.path).update("\0").update(file.content).update("\0");
-  }
+  for (const [p, content] of files) hash.update(p).update("\0").update(content).update("\0");
   return hash.digest("hex");
 }
 
-async function fingerprint(directory: string, paths: string[]) {
-  return prerequisiteFingerprint(
-    await Promise.all(
-      paths.map(async (path) => ({
-        path,
-        content: await readFile(resolve(directory, path), "utf8"),
-      })),
-    ),
-  );
-}
-
-async function command(
+async function runCmd(
   args: string[],
-  directory: string,
+  cwd: string,
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
 ) {
   const { runProcess } = await import("../owned-client-process");
-  const child = await runProcess(args, {
-    cwd: directory,
-    env,
-    signal,
-    output: "inherit",
-    allowFailure: true,
-  });
-  if (child.code !== 0) throw new Error(`Test prerequisite ${args[0]} failed in ${directory}`);
+  const child = await runProcess(args, { cwd, env, signal, output: "inherit", allowFailure: true });
+  if (child.code !== 0) throw new Error(`Test prerequisite ${args[0]} failed in ${cwd}`);
 }
 
 export async function prepareTestPrerequisites(
@@ -101,12 +43,12 @@ export async function prepareTestPrerequisites(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const sources = await Promise.all(selected.map((path) => readFile(resolve(root, path), "utf8")));
+  const sources = await Promise.all(selected.map((p) => readFile(resolve(root, p), "utf8")));
   signal?.throwIfAborted();
-  const theia = sources.some(needsTheiaTestBuild);
-  const starter = needsStarterTestDependencies(selected);
+  const imports = sources.flatMap((s) => scanner.scanImports(s).map((i) => i.path));
   const cache = resolve(root, ".kabiro/cache/test-prerequisites");
-  if (sources.some(needsOIDCTestCA)) {
+
+  if (imports.some((p) => /\/fixtures\/auth-providers$/.test(p))) {
     const { runProcess } = await import("../owned-client-process");
     const mkcert = await runProcess(["mise", "exec", "--", "mkcert", "-CAROOT"], {
       env,
@@ -115,71 +57,85 @@ export async function prepareTestPrerequisites(
     });
     const caRoot = mkcert.stdout.trim();
     if (mkcert.code !== 0 || !caRoot) throw new Error("Owned OIDC test CA unavailable");
-    await appendOwnedTestCA(env, await readFile(resolve(caRoot, "rootCA.pem"), "utf8"), cache);
+    const cert = await readFile(resolve(caRoot, "rootCA.pem"), "utf8");
+    if (!cert.includes("-----BEGIN CERTIFICATE-----") || cert.includes("PRIVATE KEY"))
+      throw new Error("Owned test CA must contain public certificates only");
+    const prev = env["NODE_EXTRA_CA_CERTS"]
+      ? await readFile(env["NODE_EXTRA_CA_CERTS"], "utf8")
+      : "";
+    if (!prev.includes(cert.trim())) {
+      const bundle = `${prev.trimEnd()}\n${cert.trim()}\n`;
+      const path = resolve(
+        cache,
+        `oidc-ca-${new Bun.CryptoHasher("sha256").update(bundle).digest("hex")}.pem`,
+      );
+      await mkdir(cache, { recursive: true });
+      await writeFile(path, bundle, { mode: 0o600 });
+      env["NODE_EXTRA_CA_CERTS"] = path;
+    }
   }
-  if (!theia && !starter) return;
+
+  const targets = [
+    ...(imports.some((p) =>
+      /(?:\/deploy\/theia-ide|\.\.)\/(?:node_modules\/|kabiro-ide-extension\/lib\/)/.test(p),
+    )
+      ? [{ name: "theia", dir: "deploy/theia-ide", probe: "node_modules/@theia/core/package.json" }]
+      : []),
+    ...(selected.some((p) => p.endsWith("/starter-preview-auth.test.ts"))
+      ? [
+          {
+            name: "starter",
+            dir: "templates/starter-app",
+            probe: "node_modules/better-auth/package.json",
+          },
+        ]
+      : []),
+  ];
+  if (!targets.length) return;
   await mkdir(cache, { recursive: true });
-  for (const target of [
-    ...(theia ? [{ name: "theia", directory: "deploy/theia-ide" }] : []),
-    ...(starter ? [{ name: "starter", directory: "templates/starter-app" }] : []),
-  ]) {
+
+  for (const t of targets) {
     signal?.throwIfAborted();
-    const directory = resolve(root, target.directory);
-    const manifest = resolve(cache, `${target.name}.json`);
-    const previous = await readFile(manifest, "utf8")
-      .then((value) => JSON.parse(value) as { dependencies: string; build: string })
+    const dir = resolve(root, t.dir);
+    const manifest = resolve(cache, `${t.name}.json`);
+    const prev = await readFile(manifest, "utf8")
+      .then((v) => JSON.parse(v) as { dependencies: string; build: string })
       .catch(() => undefined);
     const manifests = [
       "package.json",
       "package-lock.json",
-      ...(target.name === "theia"
+      ...(t.name === "theia"
         ? ["browser-app/package.json", "kabiro-ide-extension/package.json"]
         : []),
     ];
-    const dependencies = await fingerprint(directory, manifests);
+    const dependencies = await fingerprint(dir, manifests);
     const installed =
-      previous?.dependencies === dependencies &&
-      (await Bun.file(
-        resolve(
-          directory,
-          target.name === "theia"
-            ? "node_modules/@theia/core/package.json"
-            : "node_modules/better-auth/package.json",
-        ),
-      ).exists());
+      prev?.dependencies === dependencies && (await Bun.file(resolve(dir, t.probe)).exists());
     if (!installed) {
-      console.log(`Preparing locked ${target.name} dependencies for the selected tests`);
-      await command(
-        ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
-        directory,
-        env,
-        signal,
-      );
+      console.log(`Preparing locked ${t.name} dependencies for the selected tests`);
+      await runCmd(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], dir, env, signal);
     }
     let build = dependencies;
-    if (target.name === "theia") {
-      const sources: string[] = [];
-      for await (const path of new Bun.Glob("kabiro-ide-extension/src/**/*").scan({
-        cwd: directory,
+    if (t.name === "theia") {
+      const extSrc: string[] = [];
+      for await (const p of new Bun.Glob("kabiro-ide-extension/src/**/*").scan({
+        cwd: dir,
         onlyFiles: true,
       }))
-        sources.push(path);
-      build = await fingerprint(directory, [
+        extSrc.push(p);
+      build = await fingerprint(dir, [
         ...manifests,
         "kabiro-ide-extension/tsconfig.json",
-        ...sources,
+        ...extSrc,
       ]);
-      if (
-        !installed ||
-        previous?.build !== build ||
-        !(await Bun.file(
-          resolve(directory, "kabiro-ide-extension/lib/browser/kabiro-workspace-files.js"),
-        ).exists())
-      ) {
+      const built = await Bun.file(
+        resolve(dir, "kabiro-ide-extension/lib/browser/kabiro-workspace-files.js"),
+      ).exists();
+      if (!installed || prev?.build !== build || !built) {
         console.log("Compiling the pinned Kabiro editor adapter for its tests");
-        await command(
+        await runCmd(
           ["npm", "run", "build", "--workspace", "kabiro-ide-extension"],
-          directory,
+          dir,
           env,
           signal,
         );

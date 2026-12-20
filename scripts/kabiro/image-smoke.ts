@@ -1,17 +1,14 @@
-// Runs inside Kabiro image as `bun /tmp/image-smoke.ts` from /opt/kabiro. It proves the
-// image carries the code, built assets, kubectl and runtime references the entrypoint needs.
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 
 const root = process.cwd();
-await import(resolve(root, "scripts/kabiro/artifacts.ts"));
-await import(resolve(root, "scripts/kabiro/native-installation.ts"));
-await import(resolve(root, "scripts/kubernetes/preflight.ts"));
-await import(resolve(root, "apps/kabiro/src/platform/server/application.ts"));
+for (const m of [
+  "scripts/kabiro/artifacts.ts",
+  "scripts/kabiro/native-installation.ts",
+  "apps/kabiro/src/platform/server/application.ts",
+])
+  await import(resolve(root, m));
 
-// Loading every static bootstrap dependency must work in the installed image,
-// not just in the checkout. Deliberately omit credentials and installation
-// configuration; bootstrap must fail before any filesystem or external action.
 const startup = Bun.spawn([process.execPath, "scripts/kubernetes/start.ts"], {
   cwd: root,
   env: { PATH: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin" },
@@ -31,16 +28,15 @@ if (
 )
   throw new Error("Installed Kabiro bootstrap dependencies or configuration boundary failed");
 
-for (const path of [
+for (const p of [
   "apps/kabiro/dist",
   "apps/kabiro/public",
   "templates",
   "scripts/kubernetes/start.ts",
   "/usr/local/bin/kabiro-substrate-control",
   "/usr/local/bin/kabiro-runtime-connector",
-]) {
-  statSync(resolve(root, path));
-}
-const kubectl = Bun.spawnSync(["kubectl", "version", "--client"], { stderr: "inherit" });
-if (kubectl.exitCode !== 0) throw new Error("kubectl does not start in Kabiro image");
+])
+  statSync(resolve(root, p));
+if (Bun.spawnSync(["kubectl", "version", "--client"], { stderr: "inherit" }).exitCode !== 0)
+  throw new Error("kubectl does not start in Kabiro image");
 console.log(JSON.stringify({ kabiroImageSmoke: "ok" }));

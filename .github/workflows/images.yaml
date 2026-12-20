@@ -56,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        role: [kabiro, runtime-host, developer-ide, browser-tools, starter-work, starter-postgres]
+        role: [kabiro, runtime-host, browser-tools, starter-work, starter-postgres]
         arch: [arm64, amd64]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     env:
@@ -146,34 +146,22 @@ jobs:
                 "$image_id" /smoke/image-smoke.ts
             elif [[ "$ROLE" == runtime-host ]]; then
               bash scripts/runtime/substrate-image-proof.sh "$image_id"
-            elif [[ "$ROLE" == developer-ide ]]; then
-              docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
-                --security-opt=no-new-privileges --cpus=1 --memory=256m --entrypoint node "$image_id" -e '
-                  const fs = require("node:fs"), path = require("node:path"), assert = require("node:assert/strict");
-                  assert.equal(process.getuid(), 1000);
-                  assert.equal(JSON.parse(fs.readFileSync("/opt/kabiro/theia/package.json", "utf8")).name, "kabiro-theia-browser");
-                  for (const entry of fs.readdirSync("/opt/kabiro/theia", { recursive: true, withFileTypes: true }))
-                    fs.accessSync(path.join(entry.parentPath, entry.name), fs.constants.R_OK | (entry.isDirectory() ? fs.constants.X_OK : 0));
-                '
             elif [[ "$ROLE" == browser-tools ]]; then
-              expected_mcp="$(jq -er '.chromeDevToolsMcp.version' upstream.json)"
+              expected_browser="$(jq -er '.agentBrowser.version' upstream.json)"
               docker run --rm --network=none --read-only --cap-drop=ALL --user 1000:1000 \
                 --security-opt=no-new-privileges --tmpfs /tmp --env HOME=/tmp --cpus=1 --memory=512m \
-                --env "EXPECTED_MCP_VERSION=$expected_mcp" --entrypoint /bin/sh "$image_id" -ec '
+                --env "EXPECTED_BROWSER_VERSION=$expected_browser" --entrypoint /bin/sh "$image_id" -ec '
                   test "$(id -u)" = 1000
                   for bin in /usr/local/bin/kabiro-native-browser \
                     /usr/local/bin/kabiro-browser-worker \
-                    /usr/local/bin/agent-desktop \
-                    /usr/local/bin/agent-desktop-linux-clipboard-owner \
+                    /usr/local/bin/agent-browser \
                     /opt/kabiro/chromium \
                     /usr/local/bin/ffmpeg; do
                     test -x "$bin"
                   done
-                  test "$(node /opt/kabiro/browser-mcp/entrypoint.js --version)" = "$EXPECTED_MCP_VERSION"
-                  /usr/local/bin/agent-desktop --version
+                  /usr/local/bin/agent-browser --version | grep -Fq "$EXPECTED_BROWSER_VERSION"
                   /opt/kabiro/chromium --version
                   /usr/local/bin/ffmpeg -version | head -n 1
-                  command -v Xvnc openbox xdotool > /dev/null
                 '
             elif [[ "$ROLE" == starter-work || "$ROLE" == starter-postgres ]]; then
               bash scripts/runtime/starter-image-proof.sh "$image_id" "$ROLE"
@@ -251,7 +239,7 @@ jobs:
           docker logout || true
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           artifacts='{}'
-          for role in runtime-host developer-ide browser-tools starter-work starter-postgres; do
+          for role in runtime-host browser-tools starter-work starter-postgres; do
             image="$IMAGE_ROOT/$role:$RELEASE"
             for arch in arm64 amd64; do
               release_require_revision "$image-$arch" "$REVISION"

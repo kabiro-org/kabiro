@@ -1,13 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 
-// Only local clients created by this invocation are ours. Cancelling one never
-// substitutes for native Stop or deletes resources managed by another process.
 type Output = { stdout: string; stderr: string; code: number };
-type RunOptions = {
-  allowFailure?: boolean;
-  cwd?: string;
-  signal?: AbortSignal | undefined;
-};
 type OwnedChild = Pick<
   ReturnType<typeof Bun.spawn>,
   "exitCode" | "signalCode" | "kill" | "exited"
@@ -18,23 +11,21 @@ type OwnedChild = Pick<
 function cancellation(children: OwnedChild[], signal?: AbortSignal) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const signalled = new Set<OwnedChild>();
-  const live = (child: (typeof children)[number]) =>
-    child.running?.() ?? (child.exitCode === null && child.signalCode === null);
+  const live = (c: OwnedChild) => c.running?.() ?? (c.exitCode === null && c.signalCode === null);
   const stop = () => {
-    const forwarded = signal?.reason === "SIGINT" ? "SIGINT" : "SIGTERM";
-    for (const child of children)
-      if (!signalled.has(child) && live(child)) {
-        child.kill(forwarded);
-        signalled.add(child);
+    const fwd = signal?.reason === "SIGINT" ? "SIGINT" : "SIGTERM";
+    for (const c of children)
+      if (!signalled.has(c) && live(c)) {
+        c.kill(fwd);
+        signalled.add(c);
       }
     timer ??= setTimeout(() => {
-      for (const child of children) if (live(child)) child.kill("SIGKILL");
+      for (const c of children) if (live(c)) c.kill("SIGKILL");
     }, 1000);
   };
   signal?.addEventListener("abort", stop, { once: true });
   if (signal?.aborted) stop();
   return {
-    stop,
     async reap(closed: Promise<void>) {
       stop();
       const deadline = Date.now() + 2000;
@@ -43,10 +34,10 @@ function cancellation(children: OwnedChild[], signal?: AbortSignal) {
         limit = setTimeout(() => fail(new Error("Owned client process cleanup unconfirmed")), 2000);
       });
       try {
-        await Promise.race([Promise.allSettled(children.map((child) => child.exited)), expired]);
+        await Promise.race([Promise.allSettled(children.map((c) => c.exited)), expired]);
         while (children.some(live)) {
           if (Date.now() >= deadline) throw new Error("Owned client process cleanup unconfirmed");
-          await new Promise((complete) => setTimeout(complete, 20));
+          await Bun.sleep(20);
         }
         await Promise.race([closed, expired]);
       } finally {
@@ -64,21 +55,21 @@ export async function withSignalCancellation(
   run: (signal: AbortSignal) => Promise<void>,
   onAbortedError?: (cause: unknown) => void,
 ) {
-  const cancellation = new AbortController();
+  const ctrl = new AbortController();
   let interrupted: number | undefined;
-  const interrupt = (sig: "SIGINT" | "SIGTERM") => {
+  const on = (sig: "SIGINT" | "SIGTERM") => () => {
     interrupted ??= sig === "SIGINT" ? 130 : 143;
     process.exitCode = interrupted;
-    if (!cancellation.signal.aborted) cancellation.abort(sig);
+    if (!ctrl.signal.aborted) ctrl.abort(sig);
   };
-  const [onInt, onTerm] = [() => interrupt("SIGINT"), () => interrupt("SIGTERM")];
+  const [onInt, onTerm] = [on("SIGINT"), on("SIGTERM")];
   process.on("SIGINT", onInt);
   process.on("SIGTERM", onTerm);
   try {
-    await run(cancellation.signal);
+    await run(ctrl.signal);
   } catch (cause) {
-    if (!cancellation.signal.aborted) throw cause;
-    if (cause !== cancellation.signal.reason) {
+    if (!ctrl.signal.aborted) throw cause;
+    if (cause !== ctrl.signal.reason) {
       if (onAbortedError) onAbortedError(cause);
       else throw cause;
     }
@@ -89,8 +80,6 @@ export async function withSignalCancellation(
   }
 }
 
-// Some fixture owners publish a mutable list before starting their local clients.
-// Keep that same list so cancellation also joins clients admitted during startup.
 export function ownClientProcesses(children: OwnedChild[], signal?: AbortSignal) {
   const cleanup = cancellation(children, signal);
   return async () => {
@@ -102,37 +91,37 @@ export function ownClientProcesses(children: OwnedChild[], signal?: AbortSignal)
   };
 }
 
-// Test commands can spawn runners and compilers. Own their process group even
-// when its leader exits successfully before a descendant acknowledges Stop.
 export async function runProcess(
   command: string[],
-  options: Pick<RunOptions, "cwd" | "signal" | "allowFailure"> & {
+  options: {
+    allowFailure?: boolean;
+    cwd?: string;
+    signal?: AbortSignal | undefined;
     env?: Record<string, string | undefined>;
     output?: "inherit" | "pipe";
   } = {},
 ): Promise<Output> {
   options.signal?.throwIfAborted();
-  const [executable, ...args] = command;
-  if (!executable) throw new Error("Owned client command is empty");
+  const [exe, ...args] = command;
+  if (!exe) throw new Error("Owned client command is empty");
   const grouped = process.platform !== "win32";
-  const child = spawn(executable, args, {
+  const child = spawn(exe, args, {
     ...(options.cwd ? { cwd: options.cwd } : {}),
     ...(options.env ? { env: options.env } : {}),
     detached: grouped,
     stdio: ["ignore", options.output ?? "pipe", options.output ?? "pipe"],
   });
-  let stdout = "",
-    stderr = "";
-  child.stdout?.on("data", (chunk) => {
-    stdout += chunk;
+  let [stdout, stderr] = ["", ""];
+  child.stdout?.on("data", (c) => {
+    stdout += c;
   });
-  child.stderr?.on("data", (chunk) => {
-    stderr += chunk;
+  child.stderr?.on("data", (c) => {
+    stderr += c;
   });
-  const closed = new Promise<void>((complete) => child.once("close", () => complete()));
-  const exited = new Promise<number>((complete, fail) => {
+  const closed = new Promise<void>((r) => child.once("close", () => r()));
+  const exited = new Promise<number>((r, fail) => {
     child.once("error", fail);
-    child.once("exit", (code) => complete(code ?? 1));
+    child.once("exit", (code) => r(code ?? 1));
   });
   const running = () => {
     if (!child.pid) return false;
@@ -140,15 +129,14 @@ export async function runProcess(
     try {
       process.kill(-child.pid, 0);
       return true;
-    } catch (cause) {
-      // Observe membership when Darwin reports EPERM for an exiting group.
-      // A permission error alone never confirms that its descendants stopped.
-      if ((cause as NodeJS.ErrnoException).code === "EPERM") {
-        const observed = spawnSync("ps", ["-axo", "pgid="], { encoding: "utf8" });
-        if (observed.status !== 0) throw cause;
-        return observed.stdout.split(/\s+/).some((group) => Number(group) === child.pid);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "EPERM") {
+        const ps = spawnSync("ps", ["-axo", "pgid="], { encoding: "utf8" });
+        if (ps.status !== 0) throw e;
+        return ps.stdout.split(/\s+/).some((g) => Number(g) === child.pid);
       }
-      if ((cause as NodeJS.ErrnoException).code !== "ESRCH") throw cause;
+      if (code !== "ESRCH") throw e;
       return false;
     }
   };
@@ -163,13 +151,14 @@ export async function runProcess(
         },
         exited,
         running,
-        kill(signal) {
+        kill(sig) {
           try {
-            if (grouped && child.pid) process.kill(-child.pid, signal ?? "SIGTERM");
-            else child.kill(signal);
-          } catch (cause) {
-            if ((cause as NodeJS.ErrnoException).code === "EPERM" && !running()) return;
-            if ((cause as NodeJS.ErrnoException).code !== "ESRCH") throw cause;
+            if (grouped && child.pid) process.kill(-child.pid, sig ?? "SIGTERM");
+            else child.kill(sig);
+          } catch (e) {
+            const code = (e as NodeJS.ErrnoException).code;
+            if (code === "EPERM" && !running()) return;
+            if (code !== "ESRCH") throw e;
           }
         },
       },
@@ -187,9 +176,9 @@ export async function runProcess(
     }
   }
   options.signal?.throwIfAborted();
-  if (code !== 0 && !options.allowFailure)
-    throw new Error(
-      `${command.slice(0, 5).join(" ")} failed (${code}): ${stderr.trim().split("\n").slice(-3).join(" | ")}`,
-    );
+  if (code !== 0 && !options.allowFailure) {
+    const tail = stderr.trim().split("\n").slice(-3).join(" | ");
+    throw new Error(`${command.slice(0, 5).join(" ")} failed (${code}): ${tail}`);
+  }
   return { stdout, stderr, code };
 }

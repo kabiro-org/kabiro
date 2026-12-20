@@ -1,35 +1,25 @@
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 
-const PROJECTED_DIR = "/var/run/secrets/kubernetes.io/serviceaccount";
-const CA_FILE = `${PROJECTED_DIR}/ca.crt`;
-const TOKEN_FILE = `${PROJECTED_DIR}/token`;
+const [CA_FILE, TOKEN_FILE] = [
+  "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+  "/var/run/secrets/kubernetes.io/serviceaccount/token",
+];
 
-export function inClusterKubernetesBaseURL(
-  env: Record<string, string | undefined> = process.env,
-): string | null {
-  const host = env["KUBERNETES_SERVICE_HOST"];
-  const port = env["KUBERNETES_SERVICE_PORT"];
+export function inClusterKubernetesBaseURL(env: Record<string, string | undefined> = process.env) {
+  const [host, port] = [env["KUBERNETES_SERVICE_HOST"], env["KUBERNETES_SERVICE_PORT"]];
   if (!host || !isIP(host) || !port || !/^[0-9]+$/.test(port)) return null;
   const num = Number(port);
-  if (num < 1 || num > 65535) return null;
-  return `https://${isIP(host) === 6 ? `[${host}]` : host}:${port}`;
+  return num >= 1 && num <= 65535
+    ? `https://${isIP(host) === 6 ? `[${host}]` : host}:${port}`
+    : null;
 }
 
-type KubernetesRESTResult = {
-  status: number;
-  body: string;
-};
-
-/**
- * Direct in-cluster Kubernetes REST request using the projected ServiceAccount
- * token and CA bundle (re-read per call so kubelet rotation is immediate).
- */
 export async function inClusterKubernetesRequest(
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
-  options: {
+  opts: {
     timeoutMS?: number;
     contentType?: string;
     env?: Record<string, string | undefined>;
@@ -37,71 +27,52 @@ export async function inClusterKubernetesRequest(
     tokenFile?: string;
     fetchImpl?: typeof fetch;
   } = {},
-): Promise<KubernetesRESTResult> {
-  const base = inClusterKubernetesBaseURL(options.env);
+) {
+  const base = inClusterKubernetesBaseURL(opts.env);
   if (!base) throw new Error("In-cluster Kubernetes API address is unavailable");
   if (!path.startsWith("/")) throw new Error("Kubernetes API path must be absolute");
   const [ca, rawToken] = await Promise.all([
-    readFile(options.caFile ?? CA_FILE, "utf8"),
-    readFile(options.tokenFile ?? TOKEN_FILE, "utf8"),
+    readFile(opts.caFile ?? CA_FILE, "utf8"),
+    readFile(opts.tokenFile ?? TOKEN_FILE, "utf8"),
   ]);
   const token = rawToken.trim();
   if (!token) throw new Error("Projected Kubernetes ServiceAccount token is empty");
-  const doFetch = options.fetchImpl ?? fetch;
-  const response = await doFetch(`${base}${path}`, {
+  const headers = {
+    authorization: `Bearer ${token}`,
+    accept: "application/json",
+    ...(body !== undefined ? { "content-type": opts.contentType ?? "application/json" } : {}),
+  };
+  const res = await (opts.fetchImpl ?? fetch)(`${base}${path}`, {
     method,
     redirect: "error",
-    signal: AbortSignal.timeout(options.timeoutMS ?? 10_000),
-    headers: {
-      authorization: `Bearer ${token}`,
-      accept: "application/json",
-      ...(body !== undefined ? { "content-type": options.contentType ?? "application/json" } : {}),
-    },
+    signal: AbortSignal.timeout(opts.timeoutMS ?? 10_000),
+    headers,
     ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body) } : {}),
     tls: { ca },
   } as RequestInit);
-  const maxBytes = 8 << 20;
-  let text = "";
-  const reader = response.body?.getReader();
-  if (reader) {
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const next = await reader.read();
-        if (next.done) break;
-        size += next.value.byteLength;
-        if (size > maxBytes) throw new Error("Kubernetes API response exceeds size bound");
-        chunks.push(next.value);
-      }
-    } finally {
-      await reader.cancel().catch(() => {});
+  const reader = res.body?.getReader();
+  if (!reader) return { status: res.status, body: await res.text() };
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (let n = await reader.read(); !n.done; n = await reader.read()) {
+      size += n.value.byteLength;
+      if (size > 8 << 20) throw new Error("Kubernetes API response exceeds size bound");
+      chunks.push(n.value);
     }
-    text = Buffer.concat(chunks).toString("utf8");
-  } else {
-    text = await response.text();
+  } finally {
+    await reader.cancel().catch(() => {});
   }
-  return { status: response.status, body: text };
+  return { status: res.status, body: Buffer.concat(chunks).toString("utf8") };
 }
 
-// Explicitly select the projected ServiceAccount, rather than relying on a
-// workstation-oriented kubectl loader's fallback to localhost:8080. tokenFile
-// retains Kubernetes token rotation; no token is copied into this configuration.
 export function serviceAccountConfiguration(env: Record<string, string | undefined> = process.env) {
   const server = inClusterKubernetesBaseURL(env);
   if (!server) throw new Error("Kubernetes must supply its in-cluster API address");
   return {
     apiVersion: "v1",
     kind: "Config",
-    clusters: [
-      {
-        name: "kabiro",
-        cluster: {
-          server,
-          "certificate-authority": CA_FILE,
-        },
-      },
-    ],
+    clusters: [{ name: "kabiro", cluster: { server, "certificate-authority": CA_FILE } }],
     users: [{ name: "kabiro", user: { tokenFile: TOKEN_FILE } }],
     contexts: [{ name: "kabiro", context: { cluster: "kabiro", user: "kabiro" } }],
     "current-context": "kabiro",

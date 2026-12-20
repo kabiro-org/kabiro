@@ -1,83 +1,19 @@
 import { ownClientProcesses, runProcess, withSignalCancellation } from "../owned-client-process";
 import { verificationEnvironment } from "./test-prerequisites";
 
-type Environment = Record<string, string | undefined>;
-type BrowserHost = {
-  base: string;
-  databaseURL: string;
-  email: string;
-  password: string;
-  dispose(): Promise<void>;
-};
-type BrowserDependencies = {
-  build(environment: Environment, signal?: AbortSignal): Promise<() => Promise<void>>;
-  host(environment: Environment, signal?: AbortSignal): Promise<BrowserHost>;
-  run(args: string[], environment: Environment, signal?: AbortSignal): Promise<number>;
-};
+type Env = Record<string, string | undefined>;
+const sigCode = (s: AbortSignal) =>
+  s.reason === "SIGINT" ? 130 : s.reason === "SIGTERM" ? 143 : 1;
+const runPlaywright = async (args: string[], env: Env, signal: AbortSignal) =>
+  (
+    await runProcess(
+      [process.execPath, "--no-env-file", "node_modules/@playwright/test/cli.js", "test", ...args],
+      { env, signal, output: "inherit", allowFailure: true },
+    )
+  ).code;
 
-function interruptedCode(signal: AbortSignal) {
-  return signal.reason === "SIGINT" ? 130 : signal.reason === "SIGTERM" ? 143 : 1;
-}
-
-function needsOwnedBrowserHost(args: readonly string[], environment: Environment) {
-  return (
-    (environment["KABIRO_BROWSER_LANE"] ?? "ui") === "ui" &&
-    !environment["KABIRO_BROWSER_BASE_URL"] &&
-    !args.some((arg) => ["--list", "--help", "-h"].includes(arg))
-  );
-}
-
-async function runBrowserChecks(
-  args: string[],
-  environment: Environment,
-  dependencies: BrowserDependencies,
-  signal?: AbortSignal,
-) {
-  let code: number;
-  try {
-    signal?.throwIfAborted();
-    if (!needsOwnedBrowserHost(args, environment)) {
-      code = await dependencies.run(args, environment, signal);
-    } else {
-      const ownedEnvironment = verificationEnvironment(environment);
-      // A direct run owns its daemon rather than adopting an inherited fixture identity.
-      delete ownedEnvironment["KABIRO_TEST_POSTGRES"];
-      let disposeBuild: (() => Promise<void>) | undefined;
-      let host: BrowserHost | undefined;
-      try {
-        disposeBuild = await dependencies.build(ownedEnvironment, signal);
-        signal?.throwIfAborted();
-        host = await dependencies.host(ownedEnvironment, signal);
-        signal?.throwIfAborted();
-        code = await dependencies.run(
-          args,
-          {
-            ...ownedEnvironment,
-            KABIRO_BROWSER_BASE_URL: host.base,
-            DATABASE_URL: host.databaseURL,
-            KABIRO_ADMIN_EMAIL: host.email,
-            KABIRO_ADMIN_PASSWORD: host.password,
-          },
-          signal,
-        );
-      } finally {
-        try {
-          await host?.dispose();
-        } finally {
-          await disposeBuild?.();
-        }
-      }
-    }
-  } catch (cause) {
-    if (!signal?.aborted || cause !== signal.reason) throw cause;
-    code = interruptedCode(signal);
-  }
-  // Cleanup can receive the first interrupt after the command returned zero.
-  return signal?.aborted ? interruptedCode(signal) : code;
-}
-
-async function ownedHost(environment: Environment, signal?: AbortSignal): Promise<BrowserHost> {
-  let postgres:
+async function ownedHost(env: Env, signal: AbortSignal) {
+  let pg:
     | Awaited<ReturnType<typeof import("../../test/fixtures/postgres-server").ownedPostgresServer>>
     | undefined;
   let owned:
@@ -85,99 +21,118 @@ async function ownedHost(environment: Environment, signal?: AbortSignal): Promis
     | undefined;
   let disposeChildren: (() => Promise<void>) | undefined;
   const dispose = async () => {
-    // Do not delete a database while a local client is still unconfirmed.
     await disposeChildren?.();
     try {
       await owned?.dispose();
     } finally {
-      await postgres?.dispose();
+      await pg?.dispose();
     }
   };
   try {
-    signal?.throwIfAborted();
-    const { kabiroProcess } = await import("../../test/fixtures/kabiro-process");
-    const { ownedPostgresServer } = await import("../../test/fixtures/postgres-server");
-    signal?.throwIfAborted();
-    // An admitted external create must return its confirmed owner before cleanup.
-    // Never race it against cancellation and guess which resource to remove.
-    postgres = await ownedPostgresServer();
-    signal?.throwIfAborted();
-    const previous = process.env;
+    signal.throwIfAborted();
+    const [{ kabiroProcess }, { ownedPostgresServer }] = await Promise.all([
+      import("../../test/fixtures/kabiro-process"),
+      import("../../test/fixtures/postgres-server"),
+    ]);
+    signal.throwIfAborted();
+    pg = await ownedPostgresServer();
+    signal.throwIfAborted();
+    const prev = process.env;
     try {
-      process.env = {
-        ...environment,
-        KABIRO_TEST_POSTGRES: JSON.stringify(postgres.identity),
-      };
-      owned = await kabiroProcess();
+      process.env = { ...env, KABIRO_TEST_POSTGRES: JSON.stringify(pg.identity) };
+      owned = await kabiroProcess({ enableLocalRuntime: true });
     } finally {
-      process.env = previous;
+      process.env = prev;
     }
     disposeChildren = ownClientProcesses(owned.processes, signal);
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     await owned.start();
-    signal?.throwIfAborted();
-    const database = owned.connect();
+    signal.throwIfAborted();
+    const db = owned.connect();
+    const email = `owned-${owned.id}@kabiro.local`;
     try {
-      const email = `owned-${owned.id}@kabiro.local`;
-      const [administrator] = await database.client<{ id: string }[]>`
-        SELECT id FROM auth."user" WHERE email=${email}`;
-      if (!administrator) throw new Error("Owned browser administrator is unavailable");
-      signal?.throwIfAborted();
-      const projectID = crypto.randomUUID();
-      await database.client`INSERT INTO kabiro.project
-        (id,slug,name,repository_url,default_branch,actor_template_path,created_by)
-        VALUES(${projectID},'kabiro-starter','kabiro-starter',
-          'https://example.invalid/owned-browser.git','main','.kabiro/actor-template.json',
-          ${administrator.id})`;
-      signal?.throwIfAborted();
-      await database.client`INSERT INTO kabiro.project_membership
-        (project_id,user_id,role,manage_project,updated_by)
-        VALUES(${projectID},${administrator.id},'developer',true,${administrator.id})`;
+      const [admin] = await db.client<
+        { id: string }[]
+      >`SELECT id FROM auth."user" WHERE email=${email}`;
+      if (!admin) throw new Error("Owned browser administrator is unavailable");
+      signal.throwIfAborted();
+      const pid = crypto.randomUUID();
+      const repoURL = owned.forgeRepositoryURL ?? "https://example.invalid/owned-browser.git";
+      await db.client`INSERT INTO kabiro.project (id,slug,name,repository_url,default_branch,actor_template_path,created_by)
+        VALUES(${pid},'kabiro-starter','kabiro-starter',${repoURL},'main','.kabiro/actor-template.json',${admin.id})`;
+      signal.throwIfAborted();
+      await db.client`INSERT INTO kabiro.project_membership (project_id,user_id,role,manage_project,updated_by)
+        VALUES(${pid},${admin.id},'developer',true,${admin.id})`;
     } finally {
-      await database.client.end({ timeout: 2 });
+      await db.client.end({ timeout: 2 });
     }
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     console.info(`Owned browser Kabiro: ${owned.id}`);
     return {
       base: owned.base,
       databaseURL: owned.databaseURL,
-      email: `owned-${owned.id}@kabiro.local`,
+      forgeRepositoryURL: owned.forgeRepositoryURL,
+      email,
       password: "owned-process-password-not-a-secret",
       dispose,
     };
-  } catch (cause) {
+  } catch (e) {
     await dispose();
-    throw cause;
+    throw e;
   }
 }
 
 if (import.meta.main) {
   await withSignalCancellation(
     async (signal) => {
-      const { prepareBrowserBuild } = await import("../../test/fixtures/browser-build");
-      process.exitCode = await runBrowserChecks(
-        process.argv.slice(2),
-        process.env,
-        {
-          build: (environment, sig) => prepareBrowserBuild(environment, undefined, sig),
-          host: ownedHost,
-          async run(args, environment, sig) {
-            const child = await runProcess(
-              [
-                process.execPath,
-                "--no-env-file",
-                "node_modules/@playwright/test/cli.js",
-                "test",
-                ...args,
-              ],
-              { env: environment, signal: sig, output: "inherit", allowFailure: true },
+      const args = process.argv.slice(2);
+      const env = process.env;
+      const needsHost =
+        !env["KABIRO_BROWSER_BASE_URL"] &&
+        !args.some((a) => ["--list", "--help", "-h"].includes(a));
+      let code: number;
+      try {
+        if (!needsHost) {
+          code = await runPlaywright(args, env, signal);
+        } else {
+          const ownedEnv = verificationEnvironment(env);
+          delete ownedEnv["KABIRO_TEST_POSTGRES"];
+          const { prepareBrowserBuild } = await import("../../test/fixtures/browser-build");
+          let disposeBuild: (() => Promise<void>) | undefined;
+          let host: Awaited<ReturnType<typeof ownedHost>> | undefined;
+          try {
+            disposeBuild = await prepareBrowserBuild(ownedEnv, undefined, signal);
+            signal.throwIfAborted();
+            host = await ownedHost(ownedEnv, signal);
+            signal.throwIfAborted();
+            code = await runPlaywright(
+              args,
+              {
+                ...ownedEnv,
+                KABIRO_BROWSER_BASE_URL: host.base,
+                DATABASE_URL: host.databaseURL,
+                KABIRO_ADMIN_EMAIL: host.email,
+                KABIRO_ADMIN_PASSWORD: host.password,
+                ...(host.forgeRepositoryURL
+                  ? { KABIRO_BROWSER_FORGE_REPO_URL: host.forgeRepositoryURL }
+                  : {}),
+              },
+              signal,
             );
-            return child.code;
-          },
-        },
-        signal,
-      );
+          } finally {
+            try {
+              await host?.dispose();
+            } finally {
+              await disposeBuild?.();
+            }
+          }
+        }
+      } catch (e) {
+        if (!signal.aborted || e !== signal.reason) throw e;
+        code = sigCode(signal);
+      }
+      process.exitCode = signal.aborted ? sigCode(signal) : code;
     },
-    (cause) => console.error(cause),
+    (e) => console.error(e),
   );
 }

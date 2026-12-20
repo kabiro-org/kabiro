@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { withEnv } from "../../test/fixtures/integration-helpers";
-import { runCommand, runEnvironmentCommand } from "./command";
-import { kubernetesCommand, kubernetesConnectionEnvironment } from "./config";
+import { runCommand, runProcess } from "./command";
+import { kubernetesCommand } from "./config";
 import { inClusterKubernetesBaseURL, serviceAccountConfiguration } from "./kubernetes-api";
 
 const k8sEnv = (host: string, port: string, extra = {}) => ({
@@ -10,16 +10,14 @@ const k8sEnv = (host: string, port: string, extra = {}) => ({
   ...extra,
 });
 
-test("inClusterKubernetesBaseURL, serviceAccountConfiguration, kubernetesCommand, and connection env", () => {
-  expect([
-    inClusterKubernetesBaseURL(k8sEnv("10.96.0.1", "443")),
-    inClusterKubernetesBaseURL(k8sEnv("fd00::1", "6443")),
-    inClusterKubernetesBaseURL({}),
-    inClusterKubernetesBaseURL(k8sEnv("evil.example", "443")),
-  ]).toEqual(["https://10.96.0.1:443", "https://[fd00::1]:6443", null, null]);
+test("inClusterKubernetesBaseURL, serviceAccountConfiguration, and kubernetesCommand", () => {
+  expect(inClusterKubernetesBaseURL(k8sEnv("10.96.0.1", "443"))).toBe("https://10.96.0.1:443");
+  expect(inClusterKubernetesBaseURL(k8sEnv("fd00::1", "6443"))).toBe("https://[fd00::1]:6443");
+  expect(inClusterKubernetesBaseURL({})).toBeNull();
+  expect(inClusterKubernetesBaseURL(k8sEnv("evil.example", "443"))).toBeNull();
 
   const cfg = serviceAccountConfiguration(
-    k8sEnv("10.43.0.1", "443", { KABIRO_AUTH_SECRET: "must-not-be-copied" }),
+    k8sEnv("10.43.0.1", "443", { KABIRO_AUTH_SECRET: "nope" }),
   );
   expect(cfg["current-context"]).toBe("kabiro");
   expect(cfg.clusters[0]?.cluster).toEqual({
@@ -29,7 +27,7 @@ test("inClusterKubernetesBaseURL, serviceAccountConfiguration, kubernetesCommand
   expect(cfg.users[0]?.user).toEqual({
     tokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
   });
-  expect(JSON.stringify(cfg)).not.toMatch(/must-not-be-copied|insecure-skip-tls-verify/);
+  expect(JSON.stringify(cfg)).not.toMatch(/nope|insecure-skip-tls-verify/);
   expect(serviceAccountConfiguration(k8sEnv("fd00::1", "6443")).clusters[0]?.cluster.server).toBe(
     "https://[fd00::1]:6443",
   );
@@ -42,60 +40,38 @@ test("inClusterKubernetesBaseURL, serviceAccountConfiguration, kubernetesCommand
   ])
     expect(() => serviceAccountConfiguration(env)).toThrow("in-cluster API");
 
-  expect([
-    kubernetesCommand(["get", "nodes"], {}),
-    kubernetesCommand(["port-forward"], { KABIRO_KUBERNETES_CONTEXT: "kabiro" }),
-    kubernetesCommand(["get"], { KABIRO_KUBERNETES_CONTEXT: "" }),
-  ]).toEqual([
-    ["kubectl", "get", "nodes"],
-    ["kubectl", "--context", "kabiro", "port-forward"],
-    ["kubectl", "get"],
+  expect(kubernetesCommand(["get", "nodes"], {})).toEqual(["kubectl", "get", "nodes"]);
+  expect(kubernetesCommand(["port-forward"], { KABIRO_KUBERNETES_CONTEXT: "kabiro" })).toEqual([
+    "kubectl",
+    "--context",
+    "kabiro",
+    "port-forward",
   ]);
+  expect(kubernetesCommand(["get"], { KABIRO_KUBERNETES_CONTEXT: "" })).toEqual(["kubectl", "get"]);
   expect(() => kubernetesCommand([], { KABIRO_KUBERNETES_CONTEXT: " unsafe " })).toThrow();
-
-  const env = kubernetesConnectionEnvironment(
-    k8sEnv("10.43.0.1", "443", {
-      PATH: "/usr/bin",
-      HOME: "/home/kabiro",
-      KABIRO_AUTH_SECRET: "not-for-connection-workers",
-      KABIRO_MODEL_API_KEY: "not-for-connection-workers",
-    }),
-  );
-  expect([env.KUBERNETES_SERVICE_HOST, env.KUBERNETES_SERVICE_PORT, env.KUBECONFIG]).toEqual([
-    "10.43.0.1",
-    "443",
-    undefined,
-  ]);
-  expect(JSON.stringify(env)).not.toContain("not-for-connection-workers");
 });
 
-test("bounded infrastructure commands inherit env, drain streams, and enforce timeout/output bounds", async () => {
+test("bounded infrastructure commands inherit env, drain streams, and enforce bounds", async () => {
   const key = "KABIRO_OWNED_COMMAND_ENVIRONMENT";
   const run = (code: string, stdin?: string, limits?: { timeoutMS: number; outputBytes: number }) =>
     runCommand([process.execPath, "-e", code], stdin, limits);
-  await withEnv({ [key]: "current-owned-configuration" }, async () => {
-    expect((await run(`process.stdout.write(process.env["${key}"] ?? "missing")`)).stdout).toBe(
-      "current-owned-configuration",
-    );
+  await withEnv({ [key]: "owned" }, async () => {
+    expect((await run(`process.stdout.write(process.env["${key}"] ?? "")`)).stdout).toBe("owned");
   });
-  expect(
-    await run(
-      'process.stdout.write(await Bun.stdin.text()); process.stderr.write("failed"); process.exit(7)',
-      "owned input",
-    ),
-  ).toEqual({ stdout: "owned input", stderr: "failed", exitCode: 7 });
-  expect(
-    await runEnvironmentCommand(
-      [
-        process.execPath,
-        "-e",
-        `process.stdout.write(process.env["${key}"] + ":" + await Bun.stdin.text())`,
-      ],
-      { [key]: "explicit-owned-configuration" },
-      { timeoutMS: 1000, outputBytes: 1024 },
-      "owned input",
-    ),
-  ).toEqual({ stdout: "explicit-owned-configuration:owned input", stderr: "", exitCode: 0 });
+  const io = await run(
+    'process.stdout.write(await Bun.stdin.text()); process.stderr.write("err"); process.exit(7)',
+    "in",
+  );
+  expect(io).toEqual({ stdout: "in", stderr: "err", exitCode: 7 });
+  const exp = await runProcess(
+    [
+      process.execPath,
+      "-e",
+      `process.stdout.write(process.env["${key}"] + ":" + await Bun.stdin.text())`,
+    ],
+    { env: { [key]: "explicit" }, timeoutMS: 1000, outputBytes: 1024, input: "in" },
+  );
+  expect(exp).toEqual({ stdout: "explicit:in", stderr: "", exitCode: 0 });
 
   for (const [code, timeoutMS, err] of [
     ["setInterval(() => {}, 1000)", 50, "timed out; outcome is unconfirmed"],

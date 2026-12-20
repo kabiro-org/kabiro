@@ -15,62 +15,6 @@ function replaceOnce(text: string, pattern: RegExp, replacement: string, label: 
   return text.replace(pattern, replacement);
 }
 
-/** Pin the control plane only. Runtime authority/trust comes from the operator's native configuration. */
-function releaseChartFiles(
-  files: { chart: string; values: string },
-  input: z.infer<typeof releaseSchema>,
-) {
-  const release = releaseSchema.parse(input);
-  let chart = replaceOnce(files.chart, /^version: .*$/m, `version: ${release.version}`, "version");
-  chart = replaceOnce(chart, /^appVersion: .*$/m, `appVersion: ${release.version}`, "appVersion");
-  const values = replaceOnce(
-    files.values,
-    /^image: ""$/m,
-    `image: "${release.kabiroImage}"`,
-    "image",
-  );
-  return { chart, values };
-}
-
-async function packageKabiroChart(input: {
-  version: string;
-  kabiroImage: string;
-  artifacts: unknown;
-  output: string;
-}) {
-  const release = releaseSchema.parse({ version: input.version, kabiroImage: input.kabiroImage });
-  const artifacts = runtimeArtifactsSchema.parse(input.artifacts);
-  const root = resolve(import.meta.dir, "../..");
-  const output = resolve(input.output);
-  const staging = await mkdtemp(join(tmpdir(), "kabiro-native-chart-"));
-  const chartDirectory = join(staging, "kabiro");
-  try {
-    await mkdir(output, { recursive: true });
-    await cp(join(root, "deploy/helm/kabiro"), chartDirectory, { recursive: true });
-    const released = releaseChartFiles(
-      {
-        chart: await readFile(join(chartDirectory, "Chart.yaml"), "utf8"),
-        values: await readFile(join(chartDirectory, "values.yaml"), "utf8"),
-      },
-      release,
-    );
-    await writeFile(join(chartDirectory, "Chart.yaml"), released.chart);
-    await writeFile(join(chartDirectory, "values.yaml"), released.values);
-    const catalog = `${JSON.stringify(artifacts, null, 2)}\n`;
-    await writeFile(join(chartDirectory, "runtime-artifacts.json"), catalog);
-    const packaged = Bun.spawn(["helm", "package", chartDirectory, "--destination", output], {
-      stdout: "inherit",
-      stderr: "inherit",
-    });
-    if ((await packaged.exited) !== 0) throw new Error("helm package failed");
-    const catalogFile = join(output, `kabiro-runtime-artifacts-${release.version}.json`);
-    await writeFile(catalogFile, catalog);
-    return { chart: join(output, `kabiro-${release.version}.tgz`), artifacts: catalogFile };
-  } finally {
-    await rm(staging, { recursive: true, force: true });
-  }
-}
-
 if (import.meta.main) {
   const { values } = parseArgs({
     args: process.argv.slice(2),
@@ -85,10 +29,44 @@ if (import.meta.main) {
     throw new Error(
       "Usage: package-chart --version VERSION --kabiro-image REF@sha256:... --artifacts FILE [--output DIR]",
     );
-  await packageKabiroChart({
+  const release = releaseSchema.parse({
     version: values.version,
     kabiroImage: values["kabiro-image"],
-    artifacts: JSON.parse(await readFile(values.artifacts, "utf8")),
-    output: values.output,
   });
+  const artifacts = runtimeArtifactsSchema.parse(
+    JSON.parse(await readFile(values.artifacts, "utf8")),
+  );
+  const root = resolve(import.meta.dir, "../..");
+  const output = resolve(values.output);
+  const staging = await mkdtemp(join(tmpdir(), "kabiro-native-chart-"));
+  const chartDir = join(staging, "kabiro");
+  try {
+    await mkdir(output, { recursive: true });
+    await cp(join(root, "deploy/helm/kabiro"), chartDir, { recursive: true });
+    const [rawChart, rawValues] = await Promise.all([
+      readFile(join(chartDir, "Chart.yaml"), "utf8"),
+      readFile(join(chartDir, "values.yaml"), "utf8"),
+    ]);
+    const chart = replaceOnce(
+      replaceOnce(rawChart, /^version: .*$/m, `version: ${release.version}`, "version"),
+      /^appVersion: .*$/m,
+      `appVersion: ${release.version}`,
+      "appVersion",
+    );
+    const vals = replaceOnce(rawValues, /^image: ""$/m, `image: "${release.kabiroImage}"`, "image");
+    const catalog = `${JSON.stringify(artifacts, null, 2)}\n`;
+    await Promise.all([
+      writeFile(join(chartDir, "Chart.yaml"), chart),
+      writeFile(join(chartDir, "values.yaml"), vals),
+      writeFile(join(chartDir, "runtime-artifacts.json"), catalog),
+    ]);
+    const pkg = Bun.spawn(["helm", "package", chartDir, "--destination", output], {
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    if ((await pkg.exited) !== 0) throw new Error("helm package failed");
+    await writeFile(join(output, `kabiro-runtime-artifacts-${release.version}.json`), catalog);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
 }

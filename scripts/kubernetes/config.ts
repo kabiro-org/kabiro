@@ -9,18 +9,3 @@ export function kubernetesCommand(
     throw new Error("Invalid Kabiro Kubernetes context");
   return ["kubectl", ...(context ? ["--context", context] : []), ...args];
 }
-
-export function kubernetesConnectionEnvironment(
-  env: Record<string, string | undefined> = process.env,
-) {
-  // kubectl's in-cluster authentication needs both the projected ServiceAccount
-  // files and these service coordinates. Never pass the application's secrets.
-  return {
-    PATH: env["PATH"],
-    HOME: env["HOME"],
-    KUBECONFIG: env["KUBECONFIG"],
-    KABIRO_KUBERNETES_CONTEXT: env["KABIRO_KUBERNETES_CONTEXT"],
-    KUBERNETES_SERVICE_HOST: env["KUBERNETES_SERVICE_HOST"],
-    KUBERNETES_SERVICE_PORT: env["KUBERNETES_SERVICE_PORT"],
-  };
-}

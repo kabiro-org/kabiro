@@ -10,43 +10,35 @@ if (process.env["KABIRO_SKIP_PRECOMPRESS"] === "1") {
   process.exit(0);
 }
 
-const brotliAsync = promisify(brotliCompress);
-const gzipAsync = promisify(gzip);
-
-const directory = resolve(kabiroBuildDirectory(), "client");
+const [brotliAsync, gzipAsync] = [promisify(brotliCompress), promisify(gzip)];
+const dir = resolve(kabiroBuildDirectory(), "client");
 const files: string[] = [];
-for await (const path of new Bun.Glob("**/*.{js,css,html,svg,json}").scan(directory)) {
-  if (path.split("/").some((part) => part.startsWith("."))) continue;
-  files.push(resolve(directory, path));
-}
+for await (const p of new Bun.Glob("**/*.{js,css,html,svg,json}").scan(dir))
+  if (!p.split("/").some((part) => part.startsWith("."))) files.push(resolve(dir, p));
 
-const concurrency = Math.max(2, Math.min(8, availableParallelism()));
 let cursor = 0;
-
-async function compressFile(file: string) {
-  const source = await readFile(file);
-  if (source.byteLength < 1024) return;
-  const [br, gz] = await Promise.all([
-    brotliAsync(source, {
-      params: {
-        [constants.BROTLI_PARAM_QUALITY]: 11,
-        [constants.BROTLI_PARAM_LGWIN]: 24,
-        [constants.BROTLI_PARAM_SIZE_HINT]: source.byteLength,
-      },
-    }),
-    gzipAsync(source, { level: 9 }),
-  ]);
-  await Promise.all([
-    br.byteLength < source.byteLength ? writeFile(`${file}.br`, br) : Promise.resolve(),
-    gz.byteLength < source.byteLength ? writeFile(`${file}.gz`, gz) : Promise.resolve(),
-  ]);
-}
-
 await Promise.all(
-  Array.from({ length: Math.min(concurrency, files.length) }, async () => {
-    while (cursor < files.length) {
-      const next = files[cursor++];
-      if (next) await compressFile(next);
-    }
-  }),
+  Array.from(
+    { length: Math.min(Math.max(2, Math.min(8, availableParallelism())), files.length) },
+    async () => {
+      for (let f = files[cursor++]; f; f = files[cursor++]) {
+        const src = await readFile(f);
+        if (src.byteLength < 1024) continue;
+        const [br, gz] = await Promise.all([
+          brotliAsync(src, {
+            params: {
+              [constants.BROTLI_PARAM_QUALITY]: 11,
+              [constants.BROTLI_PARAM_LGWIN]: 24,
+              [constants.BROTLI_PARAM_SIZE_HINT]: src.byteLength,
+            },
+          }),
+          gzipAsync(src, { level: 9 }),
+        ]);
+        await Promise.all([
+          br.byteLength < src.byteLength ? writeFile(`${f}.br`, br) : undefined,
+          gz.byteLength < src.byteLength ? writeFile(`${f}.gz`, gz) : undefined,
+        ]);
+      }
+    },
+  ),
 );

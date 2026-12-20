@@ -1,76 +1,74 @@
-// One bounded subprocess boundary. A timeout is an unconfirmed external outcome,
-// never permission to create a replacement resource identity.
-export async function runCommand(
+export type ProcessOptions = {
+  input?: string | Uint8Array;
+  env?: Record<string, string | undefined>;
+  cwd?: string;
+  timeoutMS?: number;
+  outputBytes?: number;
+  stdin?: "ignore" | "inherit";
+  stdout?: "pipe" | "inherit" | "ignore";
+  stderr?: "pipe" | "inherit" | "ignore";
+};
+
+export async function runProcess(argv: readonly string[], opts: ProcessOptions = {}) {
+  const [stdoutMode, stderrMode] = [opts.stdout ?? "pipe", opts.stderr ?? "pipe"];
+  const child = Bun.spawn([...argv], {
+    ...(opts.cwd ? { cwd: opts.cwd } : {}),
+    env: opts.env ?? process.env,
+    stdin: opts.input === undefined ? (opts.stdin ?? "ignore") : "pipe",
+    stdout: stdoutMode,
+    stderr: stderrMode,
+  });
+  const [out, err] = [
+    stdoutMode === "pipe" && child.stdout ? child.stdout.getReader() : null,
+    stderrMode === "pipe" && child.stderr ? child.stderr.getReader() : null,
+  ];
+  let bytes = 0;
+  const read = async (r: ReadableStreamDefaultReader<Uint8Array> | null) => {
+    if (!r) return "";
+    const dec = new TextDecoder();
+    let text = "";
+    for (let c = await r.read(); !c.done; c = await r.read()) {
+      bytes += c.value.byteLength;
+      if (opts.outputBytes !== undefined && bytes > opts.outputBytes)
+        throw new Error("Infrastructure command output exceeded its bound");
+      text += dec.decode(c.value, { stream: true });
+    }
+    return text + dec.decode();
+  };
+  const deadline = opts.timeoutMS !== undefined ? Promise.withResolvers<never>() : null;
+  const timer = deadline
+    ? setTimeout(
+        () =>
+          deadline.reject(new Error("Infrastructure command timed out; outcome is unconfirmed")),
+        opts.timeoutMS,
+      )
+    : undefined;
+  try {
+    const { stdin } = child;
+    const writing =
+      opts.input !== undefined && stdin
+        ? Promise.resolve(stdin.write(opts.input))
+            .then(() => stdin.flush())
+            .then(() => stdin.end())
+        : Promise.resolve();
+    const work = Promise.all([read(out), read(err), child.exited, writing]);
+    const [stdout, stderr, exitCode] = deadline
+      ? await Promise.race([work, deadline.promise])
+      : await work;
+    return { stdout, stderr, exitCode };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await Promise.all([out?.cancel().catch(() => {}), err?.cancel().catch(() => {})]);
+    await child.exited;
+  }
+}
+
+export const runCommand = (
   argv: readonly string[],
   input?: string,
   limits: { timeoutMS: number; outputBytes: number; cwd?: string } = {
     timeoutMS: 15_000,
-    outputBytes: 4 * 1024 * 1024,
+    outputBytes: 4 << 20,
   },
-) {
-  return executeCommand(argv, input, limits);
-}
-
-export async function runEnvironmentCommand(
-  argv: readonly string[],
-  environment: Record<string, string | undefined>,
-  limits: { timeoutMS: number; outputBytes: number; cwd?: string },
-  input?: string,
-) {
-  return executeCommand(argv, input, limits, environment);
-}
-
-async function executeCommand(
-  argv: readonly string[],
-  input: string | undefined,
-  limits: { timeoutMS: number; outputBytes: number; cwd?: string },
-  environment = process.env,
-) {
-  const child = Bun.spawn([...argv], {
-    // Bun otherwise inherits the process's original environment, ignoring
-    // configuration selected during startup, including the ServiceAccount config.
-    ...(limits.cwd ? { cwd: limits.cwd } : {}),
-    env: environment,
-    stdin: input === undefined ? "ignore" : "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const readers = [child.stdout.getReader(), child.stderr.getReader()] as const;
-  let bytes = 0;
-  async function read(reader: (typeof readers)[number]) {
-    const decoder = new TextDecoder();
-    let text = "";
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) return text + decoder.decode();
-      bytes += chunk.value.byteLength;
-      if (bytes > limits.outputBytes)
-        throw new Error("Infrastructure command output exceeded its bound");
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-  }
-  const deadline = Promise.withResolvers<never>();
-  const timer = setTimeout(
-    () => deadline.reject(new Error("Infrastructure command timed out; outcome is unconfirmed")),
-    limits.timeoutMS,
-  );
-  try {
-    const writing = (async () => {
-      if (input !== undefined && child.stdin) {
-        child.stdin.write(input);
-        await child.stdin.flush();
-        child.stdin.end();
-      }
-    })();
-    const [stdout, stderr, exitCode] = await Promise.race([
-      Promise.all([read(readers[0]), read(readers[1]), child.exited, writing]),
-      deadline.promise,
-    ]);
-    return { stdout, stderr, exitCode };
-  } finally {
-    clearTimeout(timer);
-    if (child.exitCode === null) child.kill("SIGKILL");
-    await Promise.all(readers.map((reader) => reader.cancel().catch(() => {})));
-    await child.exited;
-  }
-}
+) => runProcess(argv, { ...limits, ...(input !== undefined && { input }) });

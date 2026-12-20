@@ -5,7 +5,7 @@ These instructions govern Kabiro development (admitted Project agents use `deplo
 ## Product & architecture principles
 
 - **Software Factory & GitOps boundary**: Kabiro owns planning, authoring, verification, review, and immutable Release artifacts — never production hosting, custom production domains/TLS, production DB provisioning, or high-volume APM/log storage. System Studio models observed topology, local/staging Substrate execution (`.kabiro/system.json`, `.kabiro/actor-template.json`), bounded OTLP/HTTP-JSON signals via `monitoring/`, and immutable Releases — handing off production IaC + CI/CD workflow authoring (GitOps handover) to Kabiro's Orchestrator. Kabiro never executes production cloud applies, holds production cloud credentials, or hosts a cloud deploy OIDC issuer.
-- **Workspaces & Developer IDE**: Native Substrate Actors own workspace files and use memory suspend/resume for Pause/Resume. Developer IDE runs as a shared stateless Deployment (never per-user K8s pods). Opening files or resuming compute never starts AI inference; App health never blocks Source or UI interaction.
+- **Workspaces & Developer IDE**: Native Substrate Actors own workspace files and use memory suspend/resume for Pause/Resume. Developer IDE runs as a browser-only static bundle served directly by Kabiro (never per-user K8s pods). Opening files or resuming compute never starts AI inference; App health never blocks Source or UI interaction.
 - **Roles & flows**: Contributors work on planning/Wiki/review; Developers also use source, Workspaces, and Coding; Administrators manage the installation. Editing Tickets/Wiki never triggers unsolicited inference; Verification and Review precede Delivery; background work never inherits personal configuration.
 - **Clean data model & UX**: Keep the Drizzle + PostgreSQL schema lean (no 1:1 satellite sprawl, no bloated multi-phase governance triggers, minimal native SQL). Explain actions and errors in plain language, keep Settings scopes clear, and hand off GitOps IaC/CI and architecture edits to OpenCode (Personal Coding) or Kabiro's Orchestrator rather than adding competing inline AI boxes.
 
@@ -15,7 +15,7 @@ These instructions govern Kabiro development (admitted Project agents use `deplo
 - **Table-drop rule**: Never replace a dropped table with a JSONB history array (`revisions[]`, `stagingPromotions[]`) or synthetic `snake_case` mirror; use flat columns or a single current object.
 - **Single primitives**: Use `createLiveQuery` + SSE for client reads (no manual HTTP polling or mutation retry loops), `shared/run-bounded.ts` for concurrency, and `createForgeTransport` for Forgejo.
 - **Substrate images, volumes & startup**: Follow Substrate's official Actor model — pre-bake project dependencies/toolchains in the `work` container image (or mount read-only OCI image volumes via `volumes[].image.reference`), never run uncached `npm ci` / package downloads on cold Actor boot, and keep build/bundler caches in `/tmp` rather than `durableDir` (which is serialized into Suspend/Restore snapshots). Keep heavy optional workspace processes (such as OpenCode `agent`) lazy (`autoStart: false`) and keep `runtime-artifacts.json` decoupled from the `kabiro` image build via Helm ConfigMap.
-- **Deletion discipline**: Removing or replacing a feature must pass `knip --production`, delete orphaned tests/fixtures/CSS/i18n keys, and tighten `scripts/testing/hygiene.ts` ratchets in the same change.
+- **Deletion discipline**: Removing or replacing a feature must pass `knip --production`, delete orphaned tests/fixtures/CSS/i18n keys, and keep `scripts/testing/hygiene.ts` invariants strict (prefer binary bans over brittle count ratchets).
 
 ## Solid 2.0 & TanStack Solid Start
 
@@ -25,5 +25,6 @@ These instructions govern Kabiro development (admitted Project agents use `deplo
 ## Workflow & verification
 
 - Preserve unrelated work and keep reference checkouts read-only.
-- Run commands via `mise exec --`. Verify with `mise exec -- bun run check` before claiming completion; inspect screenshots for UI changes.
-- Add new tests to existing domain/integration suites using parameterized `test.each` tables instead of spawning one-off per-PR test files.
+- Run commands via `mise exec --`. Verify with `mise exec -- bun run check` before claiming completion; for UI/flow changes also run the affected browser journey (`mise exec -- bun run test:browser -- test/browser/<journey>.spec.ts`) and inspect screenshots when visual layout changes.
+- Add new unit/integration tests to existing domain suites using parameterized `test.each` tables instead of spawning one-off per-PR test files.
+- Keep full-stack browser E2E tests in the numbered journeys under `test/browser/` (`01` auth/SSH/PAT→MCP, `02` project setup/Wiki, `03` tickets/autosave/Inbox, `04a/b` Orchestrator/models/i18n/voice, `05` real Static Theia via `test/fixtures/local-runtime-bridge.ts` & Personal Coding, `06` Code/Visual Review, `07` System Studio/Signals/Releases). Adapt the matching journey when changing a feature, always import `test` from `../fixtures/browser-test` (auto-enforcing `pageerror` + Solid 2.0 diagnostics), and never mock away Static Theia or introduce `waitForTimeout` / `test.skip`.

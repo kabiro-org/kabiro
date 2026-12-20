@@ -29,7 +29,6 @@
     "upgrade": "bun scripts/kabiro/local-deploy.ts --upgrade",
     "reset": "bun scripts/kabiro/local-reset.ts",
     "status": "bun scripts/kabiro/local-status.ts",
-    "connect": "bun scripts/kubernetes/connect.ts",
     "check": "bun run check:docs && bun run db:check && bun run format:check && bun run lint && bun run typecheck && bun run test:unit && bun run connector:check && bun run substrate:check",
     "check:integration": "bun run check && bun run test:controllers",
     "check:docs": "bun scripts/check-docs.ts",
@@ -38,7 +37,6 @@
     "lint": "biome lint . && knip --no-progress && knip --production --include files,dependencies,unlisted,binaries,unresolved --no-progress && bun scripts/testing/architecture.ts && bun scripts/testing/hygiene.ts",
     "typecheck": "bun scripts/testing/typecheck.ts",
     "db:migrate": "bun packages/db/src/migrate.ts",
-    "db:migration:new": "bun packages/db/src/new-migration.ts",
     "db:generate": "bun packages/db/src/generate.ts",
     "db:check": "bun packages/db/src/generate.ts --check",
     "connector:check": "bun run connector:check:host && bun run connector:check:linux",
@@ -52,7 +50,6 @@
     "runtime:conformance": "bun run test:native substrate-adapter.native substrate-workspaces.native"
   },
   "dependencies": {
-    "@better-auth/oauth-provider": "1.7.30",
     "@better-auth/sso": "1.7.30",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
@@ -82,7 +79,6 @@
     "@fontsource-variable/inter": "5.3.0",
     "@fontsource/ibm-plex-mono": "5.3.0",
     "@fontsource/sansita": "5.3.0",
-    "@novnc/novnc": "1.7.0",
     "@playwright/test": "1.66.0",
     "@solidjs/vite-plugin": "3.0.1",
     "@tailwindcss/vite": "4.3.5",

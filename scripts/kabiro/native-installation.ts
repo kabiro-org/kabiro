@@ -8,63 +8,54 @@ import {
 import { nativeStarterImages } from "../../apps/kabiro/src/platform/setup/starter";
 import type { RuntimeArtifacts } from "./artifacts";
 
-/** Validate the concrete native installation before changing installation resources. */
+type Env = Record<string, string | undefined>;
+type Cfg = ReturnType<typeof requireNativeInstallation>;
+
 export function requireNativeInstallation(
-  environment: Record<string, string | undefined> = process.env,
+  env: Env = process.env,
   expected?: { editorPrincipal?: string; workloadImage?: string },
 ) {
-  const file = environment["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
+  const file = env["KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION"];
   if (!file) throw new Error("Kabiro startup requires KABIRO_SUBSTRATE_WORKSPACES_CONFIGURATION");
   const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-  const enriched = applyActorEdgeConfiguration(
-    {
-      ...(expected?.workloadImage && raw["workloadImage"] === undefined
-        ? { workloadImage: expected.workloadImage }
-        : {}),
-      ...(expected?.editorPrincipal && raw["editorPrincipal"] === undefined
-        ? { editorPrincipal: expected.editorPrincipal }
-        : {}),
-      ...raw,
-    },
-    environment,
+  const defaults = {
+    ...(expected?.workloadImage ? { workloadImage: expected.workloadImage } : {}),
+    ...(expected?.editorPrincipal ? { editorPrincipal: expected.editorPrincipal } : {}),
+  };
+  const cfg = substrateInstallationConfiguration(
+    applyActorEdgeConfiguration({ ...defaults, ...raw }, env),
   );
-  const configuration = substrateInstallationConfiguration(enriched);
-  nativeRuntimeArchitecture(configuration.runtime);
-  if (expected?.editorPrincipal && configuration.editorPrincipal !== expected.editorPrincipal)
+  nativeRuntimeArchitecture(cfg.runtime);
+  if (expected?.editorPrincipal && cfg.editorPrincipal !== expected.editorPrincipal)
     throw new Error("Substrate Editor identity differs from this Kabiro ServiceAccount");
-  return configuration;
+  return cfg;
 }
 
-export function requireNativeForgeOrigin(
-  environment: Record<string, string | undefined>,
-  configuration: ReturnType<typeof requireNativeInstallation>,
-) {
-  const origin = environment["KABIRO_FORGEJO_PUBLIC_URL"];
+export function requireNativeForgeOrigin(env: Env, cfg: Cfg) {
+  const origin = env["KABIRO_FORGEJO_PUBLIC_URL"];
   if (!origin) throw new Error("Native installation requires the Forge HTTPS origin");
-  const repository = new URL("/kabiro/bootstrap.git", origin);
-  return new URL(substrateRepositoryCloneURL(repository.href, configuration, environment)).origin;
+  return new URL(
+    substrateRepositoryCloneURL(new URL("/kabiro/bootstrap.git", origin).href, cfg, env),
+  ).origin;
 }
 
-export function requireNativeRuntimeArtifact(
-  configuration: ReturnType<typeof requireNativeInstallation>,
-  artifacts: RuntimeArtifacts,
-) {
-  if (configuration.workloadImage !== artifacts["runtime-host"])
+export function requireNativeRuntimeArtifact(cfg: Cfg, artifacts: RuntimeArtifacts) {
+  if (cfg.workloadImage !== artifacts["runtime-host"])
     throw new Error(
       "Substrate workloadImage differs from the exact Actor image in this Kabiro artifact generation",
     );
 }
 
-export function requireNativeStarterImages(
-  environment: Record<string, string | undefined> = process.env,
-) {
-  const configuration = requireNativeInstallation(environment);
-  const raw = environment["KABIRO_STARTER_IMAGES"];
-  let catalog: unknown;
+export function requireNativeStarterImages(env: Env = process.env) {
+  const cfg = requireNativeInstallation(env);
   try {
-    catalog = raw ? JSON.parse(raw) : undefined;
-  } catch {
-    throw new Error("KABIRO_STARTER_IMAGES must contain the published native image catalog");
+    const catalog = env["KABIRO_STARTER_IMAGES"]
+      ? JSON.parse(env["KABIRO_STARTER_IMAGES"])
+      : undefined;
+    return nativeStarterImages(`linux/${nativeRuntimeArchitecture(cfg.runtime)}`, catalog);
+  } catch (e) {
+    if (e instanceof SyntaxError)
+      throw new Error("KABIRO_STARTER_IMAGES must contain the published native image catalog");
+    throw e;
   }
-  return nativeStarterImages(`linux/${nativeRuntimeArchitecture(configuration.runtime)}`, catalog);
 }

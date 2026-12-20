@@ -87,15 +87,19 @@
     "version": "7.1.6",
     "debianPackage": "7:7.1.6-0+deb13u1"
   },
-  "chromeDevToolsMcp": {
-    "version": "1.13.0",
-    "integrity": "sha512-Yf4qhS0+2oo7c+gOySMDHQt4ZL/yKXG2Mxxzjk0gcArINtcQ3tLiQVzAW6g2nsyQzAGhkcLwWWBAtlx3Bg+Spg==",
-    "source": "https://github.com/ChromeDevTools/chrome-devtools-mcp/tree/b1e35e3ab1774664dfc66a2cb813a392535fe160"
-  },
-  "agentDesktop": {
-    "version": "1.4.0",
-    "integrity": "sha512-Etg1Djy8Ii+oSebkFtuGPi4IQpgpuI/KJYffl/un4pMJVo79NqEZ+wIzYudQGHyzUjLfzkSUbl/LSnbQpmYKlg==",
-    "source": "https://github.com/vercel-labs/agent-desktop"
+  "agentBrowser": {
+    "version": "0.45.1",
+    "source": "https://github.com/vercel-labs/agent-browser/tree/v0.45.1",
+    "linux": {
+      "amd64": {
+        "name": "@agent-browser/cli-linux-x64-gnu",
+        "integrity": "sha512-Qx8QtvN/t893L5IlOCPhM5N36k0687ER++Ha+z/80i7k9WiFbEwYM/uPbBuJIRntuoc6mHI5TSxeBNFm4RaQvA=="
+      },
+      "arm64": {
+        "name": "@agent-browser/cli-linux-arm64-gnu",
+        "integrity": "sha512-9vX0bkQ/HbkJ5fkt/i2Yie2wM8uKZLE2jMn8PhhQwh/J8hTdSJu6yCmmmha2KJFHbefGtAfTu/AYk+8eN4T56A=="
+      }
+    }
   },
   "browserBundle": {
     "version": "1.66.0",

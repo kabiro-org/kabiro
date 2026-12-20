@@ -50,10 +50,47 @@ jobs:
         env:
           KABIRO_CONTROLLER_RETRIES: "1"
         run: mise exec -- bun run check:integration
-      - name: Check owned UI journeys
+  browser-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-kabiro
+      - name: Prepare the pinned browser
+        run: mise exec -- bun --bun ./node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Prepare identity fixture trust on the disposable runner
+        run: mise exec -- mkcert -install
+      - name: Pull pinned Postgres image
+        run: |
+          set -euo pipefail
+          docker logout || true
+          image="$(mise exec -- bun -e 'console.log((await Bun.file("deploy/helm/kabiro/image-pins.json").json()).postgres)')"
+          pulled=0
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then
+              pulled=1
+              break
+            fi
+            sleep 5
+          done
+          test "$pulled" -eq 1
+      - name: Check owned UI journeys (shard ${{ matrix.shard }}/3)
         env:
           KABIRO_BROWSER_RETRIES: "1"
-        run: mise exec -- bun run test:browser
+        run: mise exec -- bun run test:browser -- --shard=${{ matrix.shard }}/3
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: browser-e2e-traces-shard-${{ matrix.shard }}
+          path: .kabiro/test-results/browser-ui/**
+          if-no-files-found: ignore
   kabiro-image:
     runs-on: ubuntu-24.04
     steps:
