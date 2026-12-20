@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import { negotiateEncoding } from "./compression";
+import { acceptsEncoding, negotiateEncoding } from "./compression";
 import { parseKabiroOrigin } from "./http";
 
 export function createPageHint(clientDirectory: string) {
@@ -76,11 +76,16 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
   const artwork = /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg";
   const meta = statStaticMeta(fullPath, immutable || artwork);
   if (!meta) return undefined;
-  const preferred = request.headers.has("range")
-    ? undefined
-    : negotiateEncoding(request.headers.get("accept-encoding"), false);
+  const acceptEncoding = request.headers.has("range")
+    ? null
+    : request.headers.get("accept-encoding");
+  const preferred = negotiateEncoding(acceptEncoding, false);
   const encoding =
-    preferred === "br" && meta.br ? "br" : preferred && meta.gz ? "gzip" : "identity";
+    preferred === "br" && meta.br
+      ? "br"
+      : acceptsEncoding(acceptEncoding, "gzip") && meta.gz
+        ? "gzip"
+        : "identity";
   const variant = encoding === "br" ? meta.br : encoding === "gzip" ? meta.gz : null;
   const servedPath = variant ? variant.path : fullPath;
   const servedSize = variant ? variant.size : meta.raw.size;

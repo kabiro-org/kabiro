@@ -10,7 +10,7 @@ import {
   type RuntimeIdentityPolicyReader,
   readGrantCookies,
 } from "../../platform/access/runtime";
-import { negotiateEncoding } from "../../platform/server/compression";
+import { acceptsEncoding, negotiateEncoding } from "../../platform/server/compression";
 import { json, kabiroRequestURL } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
@@ -118,7 +118,7 @@ function pickCompressedVariant(
   const preferred = negotiateEncoding(acceptEncoding, false);
   if (preferred === "br" && existsSync(`${fullPath}.br`))
     return { encoding: "br", path: `${fullPath}.br` };
-  if (preferred && existsSync(`${fullPath}.gz`))
+  if (acceptsEncoding(acceptEncoding, "gzip") && existsSync(`${fullPath}.gz`))
     return { encoding: "gzip", path: `${fullPath}.gz` };
   return { encoding: "identity", path: fullPath };
 }

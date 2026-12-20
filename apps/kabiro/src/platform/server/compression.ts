@@ -3,6 +3,34 @@ import { brotliCompress, constants, createBrotliCompress, createGzip, gzip } fro
 
 export type ContentEncoding = "zstd" | "br" | "gzip";
 
+const INCOMPRESSIBLE_EXT_RE =
+  /\.(?:png|jpe?g|webp|gif|avif|ico|wasm|zip|gz|br|zst|tgz|bz2|xz|pdf|mp4|webm|mov|mp3|ogg|woff2?|ttf|otf|eot)$/i;
+
+export function acceptsEncoding(header: string | null, encoding: ContentEncoding): boolean {
+  if (!header) return false;
+  for (const part of header.toLowerCase().split(",")) {
+    const [rawName, ...params] = part.trim().split(";");
+    const name = rawName?.trim();
+    if (name !== encoding && name !== "*") continue;
+    let q = 1;
+    for (const p of params) {
+      const m = /^q\s*=\s*([0-9.]+)$/.exec(p.trim());
+      if (m?.[1]) q = Number.parseFloat(m[1]);
+    }
+    if (q > 0) return true;
+  }
+  return false;
+}
+
+function isCompressibleSourceRead(request: Pick<Request, "headers">, response: Response): boolean {
+  if (!response.headers.has("x-kabiro-source-version")) return false;
+  const rawPath = request.headers.get("x-kabiro-source-path") ?? "";
+  try {
+    return !INCOMPRESSIBLE_EXT_RE.test(decodeURIComponent(rawPath));
+  } catch {
+    return false;
+  }
+}
 const MIN_COMPRESS_BYTES = 1024;
 const MAX_BUFFERED_COMPRESS_BYTES = 512 * 1024;
 const brotliAsync = promisify(brotliCompress);
@@ -202,7 +230,7 @@ export async function compressResponse(
     response.headers.has("content-encoding") ||
     request.headers.has("range") ||
     (!isCompressibleContentType(response.headers.get("content-type")) &&
-      !response.headers.has("x-kabiro-source-version"))
+      !isCompressibleSourceRead(request, response))
   )
     return response;
 

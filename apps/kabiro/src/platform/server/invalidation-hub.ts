@@ -236,8 +236,8 @@ export function createReadInvalidationHub(
           subscribers.set(userID, set);
           request.signal.addEventListener("abort", finish, { once: true });
           eventSeq ||= 1;
-          enqueue(`id: ${eventSeq}\nevent: ready\ndata: {}\n\n`);
           if (resync) {
+            enqueue(`id: ${eventSeq}\nevent: ready\ndata: {}\n\n`);
             enqueue(`id: ${eventSeq}\nevent: resync\ndata: {"reason":"connect"}\n\n`);
           } else {
             for (const item of replay) {
@@ -245,6 +245,7 @@ export function createReadInvalidationHub(
                 `id: ${item.seq}\nevent: invalidate\ndata: ${JSON.stringify(item.payload)}\n\n`,
               );
             }
+            enqueue(`id: ${eventSeq}\nevent: ready\ndata: {}\n\n`);
           }
         },
         cancel: () => cleanup?.(),

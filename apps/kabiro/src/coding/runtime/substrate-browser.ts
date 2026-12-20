@@ -258,7 +258,7 @@ export function createSubstrateBrowsers(
             client,
           });
         } catch (cause) {
-          if (provisionedActors.get(scope.id)?.connected)
+          if (provisionedActors.has(scope.id))
             await closeNativeSession(scope.attemptID, scope.id).catch(
               reportFailure("Native Browser cleanup after failed connect failed", {
                 attemptId: scope.attemptID,
