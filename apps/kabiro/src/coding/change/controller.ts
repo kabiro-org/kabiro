@@ -120,7 +120,7 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       >`(${deliveryApprovedAtSql(verified.id, verified.commitSha)})::text`,
       mergeState: query<
         string | null
-      >`CASE WHEN ${changeTable.mergeCommitSha} = ${verified.commitSha} THEN ${changeTable.mergeState} END`,
+      >`CASE WHEN ${changeTable.deliveryApproval}->>'commitSha' = ${verified.commitSha} THEN ${changeTable.mergeState} END`,
       promotionState: query<string | null>`${changeTable.stagingPromotion}->>'state'`,
     })
     .from(changeTable)

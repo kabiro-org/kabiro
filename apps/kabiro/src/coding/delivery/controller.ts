@@ -409,10 +409,6 @@ export function createDeliveryController(
                 SET state='delivering', failure=NULL, version=version+1,
                     delivery_approval=COALESCE(${approvalJson}::text::jsonb, delivery_approval),
                     merge_id=CASE WHEN ${createMerge} THEN ${nextMergeID}::uuid ELSE merge_id END,
-                    merge_approval_id=CASE WHEN ${createMerge} THEN ${approvalID}::uuid ELSE merge_approval_id END,
-                    merge_commit_sha=CASE WHEN ${createMerge} THEN ${ver.commitSHA}::text ELSE merge_commit_sha END,
-                    merge_base_sha=CASE WHEN ${createMerge} THEN ${change.baseSHA}::text ELSE merge_base_sha END,
-                    merge_pull_request_number=CASE WHEN ${createMerge} THEN ${pr.number}::bigint ELSE merge_pull_request_number END,
                     merge_sha=CASE WHEN ${createMerge} THEN NULL ELSE merge_sha END,
                     merge_state=CASE WHEN ${createMerge} THEN 'pending' ELSE merge_state END
                 WHERE id=${changeID} AND state='active' RETURNING id`),

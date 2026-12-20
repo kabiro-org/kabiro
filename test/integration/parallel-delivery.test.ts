@@ -18,7 +18,7 @@ import {
 } from "../fixtures/integration-helpers";
 import { nativeJobsFixture } from "../fixtures/native-jobs";
 
-const [baseSHA, main, integrated] = [sha("a"), sha("e"), sha("f")];
+const [main, integrated] = [sha("e"), sha("f")];
 
 describe("Parallel delivery coordination, integration & recovery", () => {
   test(
@@ -199,8 +199,9 @@ describe("Parallel delivery coordination, integration & recovery", () => {
           });
           await sql`UPDATE kabiro.change
             SET state='delivering',
-                merge_id=${uid()}, merge_approval_id=${uid()}, merge_commit_sha=${commitSha},
-                merge_base_sha=${baseSHA}, merge_pull_request_number=1, merge_sha=${commitSha}, merge_state='succeeded',
+                delivery_approval=COALESCE(delivery_approval, ${JSON.stringify({ id: uid(), verificationId: uid(), commitSha, approvedBy: f.userID, approvedAt: new Date().toISOString(), candidateReviewId: null })}::jsonb),
+                pull_request_number=COALESCE(pull_request_number, 1),
+                merge_id=${uid()}, merge_sha=${commitSha}, merge_state='succeeded',
                 staging_promotion=${promoJson}::text::jsonb
             WHERE id=${f.changeID}`;
 

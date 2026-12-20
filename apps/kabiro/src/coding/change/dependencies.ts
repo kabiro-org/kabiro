@@ -53,12 +53,9 @@ export const latestChangeLaterals = (db: DbExecutor) => ({
 
 export const deliveryApprovedAtSql = (
   verifiedId: SQL.Aliased | PgColumn | SQL,
-  verifiedCommitSha: SQL.Aliased | PgColumn | SQL,
+  _verifiedCommitSha?: SQL.Aliased | PgColumn | SQL,
 ) => query<Date | string | null>`CASE
   WHEN ${change.deliveryApproval}->>'verificationId' = ${verifiedId}::text
-    AND (CASE WHEN ${change.mergeCommitSha} = ${verifiedCommitSha}
-      THEN ${change.mergeApprovalId}::text END IS NULL
-      OR ${change.deliveryApproval}->>'id' = ${change.mergeApprovalId}::text)
   THEN (${change.deliveryApproval}->>'approvedAt')::timestamptz ELSE NULL END`;
 
 export const failedVerificationRuntimeCondition = (

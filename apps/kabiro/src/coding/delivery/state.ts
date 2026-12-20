@@ -115,8 +115,7 @@ type RawStateRow = Record<
     | "submissionState"
     | "submissionCommitSha"
     | "pullRequestUrl"
-    | "mergeState"
-    | "mergeApprovalID",
+    | "mergeState",
     string | null
   > &
   Record<"trashed" | "hasActiveTurn" | "hasReviewAuthority" | "revHasBlockingFindings", boolean> & {
@@ -141,7 +140,7 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
       t.approved_requirement_revision_id AS "ticketApprovedRequirementRevisionID",
       c.commit_source AS "commitSource", c.submission_state AS "submissionState", c.submission_commit_sha AS "submissionCommitSha",
       c.pull_request_number AS "pullRequestNumber", c.pull_request_url AS "pullRequestUrl",
-      c.merge_state AS "mergeState", c.merge_approval_id AS "mergeApprovalID",
+      c.merge_state AS "mergeState",
       c.delivery_approval AS "deliveryApproval", c.staging_promotion AS promotion,
       (st.authority->'review' IS NOT NULL) AS "hasReviewAuthority",
       EXISTS(SELECT 1 FROM kabiro.agent_turn at WHERE at.change_id=c.id AND at.state IN ('pending','dispatching','running')) AS "hasActiveTurn",
@@ -171,7 +170,6 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
       r.submissionState === "succeeded" &&
       r.submissionCommitSha === r.commitSHA,
     mergeState: r.mergeState ?? null,
-    mergeApprovalID: r.mergeApprovalID ?? null,
     verification:
       r.verId && r.verCommitSHA && r.verState
         ? {
@@ -331,8 +329,7 @@ function loadDeliveryRow(db: Database["db"], changeID: string) {
       sessionState: change.sessionState,
       pullRequestNumber: change.pullRequestNumber,
       pullRequestUrl: change.pullRequestUrl,
-      pullRequestState: change.pullRequestState,
-      mergeCommitSha: change.mergeCommitSha,
+      mergeCommitSha: query<string | null>`${change.deliveryApproval}->>'commitSha'`,
       mergeState: change.mergeState,
       mergeSha: change.mergeSha,
       submitted: query<boolean>`${submittedCandidate()}`,
@@ -451,7 +448,7 @@ const formatDeliveryView = (
     cleanupError: cleanupPending ? "Delivery cleanup pending" : opt(promo?.lastError),
     pullRequestNumber: prNum(r.pullRequestNumber),
     pullRequestUrl: opt(r.pullRequestUrl),
-    pullRequestState: opt(r.pullRequestState),
+    pullRequestState: r.pullRequestNumber != null ? "succeeded" : undefined,
     verificationCommitSha: opt(r.verificationCommitSha),
     verificationState: f.failedRt ? "failed" : opt(r.verificationState),
     verificationSummary: f.failedRt

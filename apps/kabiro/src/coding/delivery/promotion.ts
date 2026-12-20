@@ -42,10 +42,10 @@ export async function ensurePullRequest(
 ) {
   const repository = forgeRepositoryFromURL(change.repositoryURL);
   if (repository.owner !== allowedOwner) throw new Error("Project Forge owner is not allowed");
-  const [existing] = await db.execute<{ state: string | null }>(
-    query`SELECT pull_request_state AS state FROM kabiro.change WHERE id=${change.id} LIMIT 1`,
+  const [existing] = await db.execute<{ prNumber: number | string | null }>(
+    query`SELECT pull_request_number AS "prNumber" FROM kabiro.change WHERE id=${change.id} LIMIT 1`,
   );
-  if (existing?.state === "succeeded") {
+  if (existing?.prNumber != null) {
     const pullRequest = await forge.getPullRequest(
       repository,
       change.defaultBranch,
@@ -73,7 +73,7 @@ export async function ensurePullRequest(
     db,
     await db.execute<{ id: string }>(
       query`UPDATE kabiro.change
-        SET pull_request_number=${pullRequest.number}::bigint, pull_request_url=${pullRequest.url}::text, pull_request_state='succeeded'
+        SET pull_request_number=${pullRequest.number}::bigint, pull_request_url=${pullRequest.url}::text
         WHERE id=${change.id} RETURNING id`,
     ),
     change.id,
@@ -112,33 +112,33 @@ export async function reconcileMerge(
   const [row] = await database.client<
     {
       mergeId: string | null;
-      mergeApprovalId: string | null;
-      mergeCommitSha: string | null;
-      mergeBaseSha: string | null;
-      mergePullRequestNumber: number | string | null;
-      mergeState: string | null;
       approvalId: string | null;
+      commitSha: string | null;
+      baseSha: string | null;
+      pullRequestNumber: number | string | null;
+      mergeState: string | null;
     }[]
   >`
-    SELECT merge_id AS "mergeId", merge_approval_id AS "mergeApprovalId",
-      merge_commit_sha AS "mergeCommitSha", merge_base_sha AS "mergeBaseSha",
-      merge_pull_request_number AS "mergePullRequestNumber", merge_state AS "mergeState",
-      delivery_approval->>'id' AS "approvalId"
+    SELECT merge_id AS "mergeId",
+      delivery_approval->>'id' AS "approvalId",
+      delivery_approval->>'commitSha' AS "commitSha",
+      COALESCE(integration_base_sha, base_sha) AS "baseSha",
+      pull_request_number AS "pullRequestNumber",
+      merge_state AS "mergeState"
     FROM kabiro.change WHERE id=${change.id} LIMIT 1`;
   const merge: MergeMetaRow | null =
     row?.mergeId &&
-    row.mergeApprovalId &&
-    row.mergeCommitSha &&
-    row.mergeBaseSha &&
-    row.mergePullRequestNumber !== null &&
-    row.mergeState &&
-    row.approvalId === row.mergeApprovalId
+    row.approvalId &&
+    row.commitSha &&
+    row.baseSha &&
+    row.pullRequestNumber !== null &&
+    row.mergeState
       ? {
           id: row.mergeId,
-          approvalId: row.mergeApprovalId,
-          commitSha: row.mergeCommitSha,
-          baseSha: row.mergeBaseSha,
-          pullRequestNumber: row.mergePullRequestNumber,
+          approvalId: row.approvalId,
+          commitSha: row.commitSha,
+          baseSha: row.baseSha,
+          pullRequestNumber: row.pullRequestNumber,
           state: row.mergeState,
         }
       : null;

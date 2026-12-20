@@ -216,8 +216,7 @@ export async function seedChangePullRequest(
 ) {
   await sql`UPDATE kabiro.change
     SET pull_request_number = 1,
-        pull_request_url = ${opts.url ?? "https://forge.invalid/owned/review/pulls/1"}::text,
-        pull_request_state = 'succeeded'
+        pull_request_url = ${opts.url ?? "https://forge.invalid/owned/review/pulls/1"}::text
     WHERE id=${changeId}`;
 }
 
@@ -737,10 +736,6 @@ export async function seedApprovalAndMerge(
       pull_request_number = COALESCE(pull_request_number, 1),
       merge_id = ${uid()}::uuid,
       merge_state = ${opts.mergeState}::text,
-      merge_approval_id = ${approvalID}::uuid,
-      merge_commit_sha = ${opts.commitSha}::text,
-      merge_base_sha = ${opts.baseSha ?? sha("a")}::text,
-      merge_pull_request_number = 1,
       merge_sha = CASE WHEN ${opts.mergeState}='succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END
     WHERE id=${opts.changeID}`;
   return approvalID;
