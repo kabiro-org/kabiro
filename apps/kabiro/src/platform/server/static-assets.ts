@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
+import { negotiateEncoding } from "./compression";
 import { parseKabiroOrigin } from "./http";
 
 export function createPageHint(clientDirectory: string) {
@@ -14,11 +15,6 @@ export function createPageHint(clientDirectory: string) {
     return undefined;
   }
 }
-
-const ENCODINGS = [
-  ["br", /\bbr\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?\b)/, ".br"],
-  ["gzip", /\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?\b)/, ".gz"],
-] as const;
 
 const HTML_HEADERS: ReadonlyArray<readonly [string, string]> = [
   ["cache-control", "no-store, no-transform"],
@@ -80,11 +76,11 @@ function serveFile(fullPath: string, urlPath: string, request: Request): Respons
   const artwork = /^\/(?:art|font-licenses)\//.test(urlPath) || urlPath === "/favicon.svg";
   const meta = statStaticMeta(fullPath, immutable || artwork);
   if (!meta) return undefined;
-  const ae = request.headers.has("range")
-    ? ""
-    : (request.headers.get("accept-encoding") ?? "").toLowerCase();
-  const matched = ENCODINGS.find(([key, re]) => re.test(ae) && (key === "br" ? meta.br : meta.gz));
-  const encoding = matched ? matched[0] : "identity";
+  const preferred = request.headers.has("range")
+    ? undefined
+    : negotiateEncoding(request.headers.get("accept-encoding"), false);
+  const encoding =
+    preferred === "br" && meta.br ? "br" : preferred && meta.gz ? "gzip" : "identity";
   const variant = encoding === "br" ? meta.br : encoding === "gzip" ? meta.gz : null;
   const servedPath = variant ? variant.path : fullPath;
   const servedSize = variant ? variant.size : meta.raw.size;

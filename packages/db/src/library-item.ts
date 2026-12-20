@@ -2,12 +2,7 @@ import { and, asc, eq, sql as expression, inArray, isNotNull, or, type SQL } fro
 import { type DbExecutor, isUniqueViolation } from "#db/client";
 import { mcpSourceInvalidationEvents, notifyInvalidation } from "#db/invalidation";
 import { authUser, libraryChoice, libraryItem } from "#db/schema";
-import {
-  isLibraryChoiceVisible,
-  NIL_UUID,
-  type SkillRole,
-  type SkillScope,
-} from "#domain/skills-and-mcp";
+import { NIL_UUID, type SkillRole, type SkillScope } from "#domain/skills-and-mcp";
 
 type LibraryKind = "skill" | "mcp";
 export type LibraryItemRow = typeof libraryItem.$inferSelect;
@@ -190,9 +185,7 @@ export async function listVisibleLibraryChoicesIn(
         ),
       ),
     );
-  return rows
-    .filter((row) => isLibraryChoiceVisible(row, userId, projectId))
-    .map((row) => ({ libraryId: row.itemId, choice: row }));
+  return rows.map((row) => ({ libraryId: row.itemId, choice: row }));
 }
 
 type UpsertRevisionParams = {

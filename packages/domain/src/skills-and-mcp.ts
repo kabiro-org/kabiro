@@ -193,15 +193,6 @@ export const canEditLibraryEntry = (
       ? access.canManageSystem
       : access.canManageProject;
 
-export const isLibraryChoiceVisible = (
-  choice: { scope: string; contextId: string; userId: string },
-  userId: string,
-  projectId?: string,
-) =>
-  choice.scope === "system" ||
-  (choice.contextId === (projectId ?? NIL_UUID) &&
-    (choice.scope === "project" || (choice.scope === "personal" && choice.userId === userId)));
-
 const choiceState = z.enum(["inherit", "enable", "disable", "required"]);
 const librarySaveBase = {
   libraryId: z.uuid(),

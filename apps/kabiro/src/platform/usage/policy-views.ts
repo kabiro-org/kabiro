@@ -36,15 +36,25 @@ export async function readUsageSettingsView(input: {
 }): Promise<UsageSettingsView> {
   const { db, actorID, projectID, rights, policy } = input;
   const requestedMonth = input.month ? usageMonth.parse(input.month) : null;
-  const [period] = await db.execute<{ currentMonth: string }>(
-    query`SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth"`,
-  );
+  const boundsSql = requestedMonth
+    ? (() => {
+        const { startLocal, endLocal } = monthLocalBounds(requestedMonth);
+        return query`
+          SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth",
+                 (${startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts,
+                 (${endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`;
+      })()
+    : query`
+        SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth",
+               date_trunc('month', now() AT TIME ZONE ${policy.timezone}) AT TIME ZONE ${policy.timezone} AS starts,
+               (date_trunc('month', now() AT TIME ZONE ${policy.timezone}) + interval '1 month') AT TIME ZONE ${policy.timezone} AS ends`;
+  const [period] = await db.execute<{
+    currentMonth: string;
+    starts: Date | string;
+    ends: Date | string;
+  }>(boundsSql);
   const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
   const selectedMonth = requestedMonth ?? currentMonth;
-  const { startLocal, endLocal } = monthLocalBounds(selectedMonth);
-  const [bounds] = await db.execute<{ starts: Date | string; ends: Date | string }>(query`
-    SELECT (${startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts,
-           (${endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`);
   const summary: UsageSummaryRow[] = await db
     .select({
       provider: usageOperation.provider,
@@ -59,8 +69,8 @@ export async function readUsageSettingsView(input: {
     .from(usageOperation)
     .where(
       and(
-        gte(usageOperation.createdAt, bounds?.starts ? new Date(bounds.starts) : new Date()),
-        lt(usageOperation.createdAt, bounds?.ends ? new Date(bounds.ends) : new Date()),
+        gte(usageOperation.createdAt, period?.starts ? new Date(period.starts) : new Date()),
+        lt(usageOperation.createdAt, period?.ends ? new Date(period.ends) : new Date()),
         ne(usageOperation.purpose, "probe"),
         ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
         ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
