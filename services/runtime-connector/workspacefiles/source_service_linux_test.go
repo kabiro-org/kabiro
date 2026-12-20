@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,41 +17,26 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
 func testSource(t *testing.T) (*Source, string) {
 	t.Helper()
 	checkout := t.TempDir()
-	source, err := Open(checkout)
+	s, err := Open(checkout)
 	must(t, err)
-	t.Cleanup(func() { source.Close() })
-	return source, checkout
+	t.Cleanup(func() { s.Close() })
+	return s, checkout
 }
 
-func testService(t *testing.T) (*Service, *httptest.Server, Access) {
-	t.Helper()
-	source, _ := testSource(t)
-	access := Access{WorkspaceID: "workspace-a", ServiceID: "source-a", Epoch: 7, Token: strings.Repeat("a", 32)}
-	svc, err := NewService(source, access)
-	must(t, err)
-	srv := httptest.NewServer(svc)
-	t.Cleanup(func() { svc.Revoke(); srv.Close() })
-	return svc, srv, access
-}
-
-func serviceRequest(t *testing.T, srv *httptest.Server, access Access, op string, body any) *http.Response {
+func serviceRequest(t *testing.T, svc *Service, ws, op string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	enc, err := json.Marshal(body)
 	must(t, err)
-	req, err := http.NewRequest("POST", srv.URL+"/v1/workspaces/"+access.WorkspaceID+"/"+op, bytes.NewReader(enc))
-	must(t, err)
-	req.Header.Set("Authorization", "Bearer "+access.Token)
-	req.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
-	req.Header.Set("X-Kabiro-Source-Epoch", "7")
-	resp, err := srv.Client().Do(req)
-	must(t, err)
-	t.Cleanup(func() { resp.Body.Close() })
-	return resp
+	rec := httptest.NewRecorder()
+	svc.Handle(context.Background(), protocol.SourceRequest{Method: http.MethodPost, Path: "/v1/workspaces/" + ws + "/" + op, Body: bytes.NewReader(enc)}, rec)
+	return rec
 }
 
 func awaitChange(t *testing.T, stream <-chan Change, name string, forbidResync bool) {
@@ -88,7 +72,8 @@ func awaitStreamClosed(t *testing.T, stream <-chan Change, msg string) {
 	}
 }
 
-func TestSourceReadWriteCASBoundsConfinementAndExplorer(t *testing.T) {
+func TestSourceReadWriteCASConfinementHTTPWatchAndSearch(t *testing.T) {
+	// Read/write CAS, replay idempotency, concurrent writer race.
 	source, checkout := testSource(t)
 	must(t, os.WriteFile(filepath.Join(checkout, "app.ts"), []byte("original"), 0755))
 	read, err := source.Read("app.ts")
@@ -99,22 +84,15 @@ func TestSourceReadWriteCASBoundsConfinementAndExplorer(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(checkout, "app.ts"), []byte("agent edit"), 0755))
 	_, staleErr := source.Write("app.ts", []byte("stale"), saved.Version)
 	afterStale, _ := os.ReadFile(filepath.Join(checkout, "app.ts"))
-	check(t, err == nil && e1 == nil && e2 == nil && saved.Version != read.Version && rep.Version == saved.Version && rep.Mtime == saved.Mtime && string(content) == "human edit" && info.Mode().Perm() == 0755 && errors.Is(staleErr, ErrConflict) && string(afterStale) == "agent edit", "rw/cas/replay")
-
-	created, err := source.Write("new.txt", []byte("initial"), "")
-	must(t, err)
+	created, c0Err := source.Write("new.txt", []byte("initial"), "")
 	cRep, cErr := source.Write("new.txt", []byte("initial"), "")
 	_, ovErr := source.Write("new.txt", []byte("blind"), "")
-	check(t, cErr == nil && cRep.Version == created.Version && errors.Is(ovErr, ErrConflict), "create CAS")
+	check(t, err == nil && e1 == nil && e2 == nil && c0Err == nil && cErr == nil && saved.Version != read.Version && rep.Version == saved.Version && rep.Mtime == saved.Mtime && string(content) == "human edit" && info.Mode().Perm() == 0755 && errors.Is(staleErr, ErrConflict) && string(afterStale) == "agent edit" && cRep.Version == created.Version && errors.Is(ovErr, ErrConflict), "rw/cas")
+
 	var wg sync.WaitGroup
 	results := make(chan error, 2)
 	for _, c := range []string{"first", "second"} {
-		wg.Add(1)
-		go func(v string) {
-			defer wg.Done()
-			_, e := source.Write("new.txt", []byte(v), created.Version)
-			results <- e
-		}(c)
+		wg.Go(func() { _, e := source.Write("new.txt", []byte(c), created.Version); results <- e })
 	}
 	wg.Wait()
 	close(results)
@@ -130,7 +108,7 @@ func TestSourceReadWriteCASBoundsConfinementAndExplorer(t *testing.T) {
 	}
 	check(t, okN == 1 && confN == 1, okN, confN)
 
-	// Path confinement: symlinks, hardlinks, FIFOs, .git, traversal & protected recursive delete.
+	// Confinement, explorer tree, bounds & closed error.
 	s2, c2 := testSource(t)
 	outside := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(outside, "secret"), []byte("not source"), 0600))
@@ -156,8 +134,6 @@ func TestSourceReadWriteCASBoundsConfinementAndExplorer(t *testing.T) {
 	delGitErr := s2.Delete("folder", true)
 	keepData, _ := os.ReadFile(filepath.Join(c2, "folder", "keep.txt"))
 	outData, _ := os.ReadFile(filepath.Join(outside, "secret"))
-	check(t, eList == nil && len(entries) == 0 && errors.Is(delGitErr, ErrPath) && string(keepData) == "keep" && string(outData) == "not source", "confinement")
-
 	for _, d := range []string{"tree", "tree/a", "tree/b", "tree/b/deep"} {
 		must(t, s2.Mkdir(d))
 	}
@@ -174,105 +150,123 @@ func TestSourceReadWriteCASBoundsConfinementAndExplorer(t *testing.T) {
 	_, rOver := s2.Read("large")
 	must(t, s2.Close())
 	_, clRead := s2.Read("large")
-	clMkdir := s2.Mkdir("closed")
-	check(t, nErr == nil && len(nested) == 2 && errors.Is(stErr, unix.ENOENT) && errors.Is(wOver, ErrTooLarge) && errors.Is(rOver, ErrTooLarge) && errors.Is(clRead, os.ErrClosed) && errors.Is(clMkdir, os.ErrClosed), "tree/bounds/close")
-}
+	check(t, eList == nil && len(entries) == 0 && errors.Is(delGitErr, ErrPath) && string(keepData) == "keep" && string(outData) == "not source" && nErr == nil && len(nested) == 2 && errors.Is(stErr, unix.ENOENT) && errors.Is(wOver, ErrTooLarge) && errors.Is(rOver, ErrTooLarge) && errors.Is(clRead, os.ErrClosed) && errors.Is(s2.Mkdir("closed"), os.ErrClosed), "confinement/tree/bounds")
 
-func TestIndependentSourceServiceHTTPExplorerAndRevocation(t *testing.T) {
-	svc, srv, access := testService(t)
-	call := func(op string, body map[string]any, want int) *http.Response {
-		r := serviceRequest(t, srv, access, op, body)
-		checkf(t, r.StatusCode == want, "%s got %d want %d", op, r.StatusCode, want)
+	// HTTP Service explorer & revocation.
+	srcSvc, _ := testSource(t)
+	svc, err := NewService(srcSvc, "workspace-a")
+	must(t, err)
+	t.Cleanup(svc.Revoke)
+	call := func(op string, body map[string]any, want int) *httptest.ResponseRecorder {
+		r := serviceRequest(t, svc, "workspace-a", op, body)
+		checkf(t, r.Code == want, "%s got %d want %d", op, r.Code, want)
 		return r
 	}
-	var created File
-	must(t, json.NewDecoder(call("write", map[string]any{"path": "app.ts", "content": []byte("original"), "version": ""}, 200).Body).Decode(&created))
-	check(t, created.Version != "" && string(created.Content) == "original", "created")
-	call("read", map[string]any{"path": "app.ts"}, 200)
-	for _, alt := range []Access{
-		{WorkspaceID: "workspace-b", ServiceID: access.ServiceID, Token: access.Token},
-		{WorkspaceID: access.WorkspaceID, ServiceID: "source-b", Token: access.Token},
-		{WorkspaceID: access.WorkspaceID, ServiceID: access.ServiceID, Token: "wrong"},
-	} {
-		r := serviceRequest(t, srv, alt, "read", map[string]string{"path": "app.ts"})
-		body, _ := io.ReadAll(r.Body)
-		check(t, r.StatusCode != 200 && !bytes.Contains(body, []byte(access.Token)) && !bytes.Contains(body, []byte("original")), "scope")
-	}
+	var createdF File
+	must(t, json.NewDecoder(call("write", map[string]any{"path": "app.ts", "content": []byte("original"), "version": ""}, 200).Body).Decode(&createdF))
+	var readF File
+	must(t, json.NewDecoder(call("read", map[string]any{"path": "app.ts"}, 200).Body).Decode(&readF))
+	other := serviceRequest(t, svc, "workspace-b", "read", map[string]string{"path": "app.ts"})
+	check(t, createdF.Version != "" && len(createdF.Content) == 0 && readF.Version == createdF.Version && string(readF.Content) == "original" && other.Code == 404 && !bytes.Contains(other.Body.Bytes(), []byte("original")), "svc scope")
 	call("write", map[string]any{"path": "app.ts", "content": []byte("stale"), "version": ""}, 409)
-	call("write", map[string]any{"path": "app.ts", "content": []byte("edited"), "version": created.Version}, 200)
+	call("write", map[string]any{"path": "app.ts", "content": []byte("edited"), "version": createdF.Version}, 200)
 	for _, op := range []string{"shell", "exec", "tunnel", "write"} {
-		check(t, serviceRequest(t, srv, access, op, map[string]any{"path": "app.ts", "command": "node -v"}).StatusCode != 200, op)
+		check(t, serviceRequest(t, svc, "workspace-a", op, map[string]any{"path": "app.ts", "command": "node -v"}).Code != 200, op)
 	}
-	call("mkdir", map[string]any{"path": "src"}, 200)
-	call("mkdir", map[string]any{"path": "src"}, 200)
-	call("write", map[string]any{"path": "src/app.ts", "content": []byte("source")}, 200)
-	call("rename", map[string]any{"path": "src/app.ts", "destination": "src/main.ts", "overwrite": false}, 200)
-	call("read", map[string]any{"path": "src/app.ts"}, 404)
-	call("read", map[string]any{"path": "src/main.ts"}, 200)
-	call("write", map[string]any{"path": "src/other.ts", "content": []byte("other")}, 200)
-	call("rename", map[string]any{"path": "src/main.ts", "destination": "src/other.ts", "overwrite": false}, 409)
-	call("delete", map[string]any{"path": "src", "recursive": false}, 409)
-	call("delete", map[string]any{"path": "src", "recursive": true}, 200)
-	call("stat", map[string]any{"path": "src"}, 404)
+	for _, tc := range []struct {
+		op   string
+		body map[string]any
+		want int
+	}{
+		{"mkdir", map[string]any{"path": "src"}, 200}, {"mkdir", map[string]any{"path": "src"}, 200},
+		{"write", map[string]any{"path": "src/app.ts", "content": []byte("source")}, 200},
+		{"rename", map[string]any{"path": "src/app.ts", "destination": "src/main.ts", "overwrite": false}, 200},
+		{"read", map[string]any{"path": "src/app.ts"}, 404}, {"read", map[string]any{"path": "src/main.ts"}, 200},
+		{"write", map[string]any{"path": "src/other.ts", "content": []byte("other")}, 200},
+		{"rename", map[string]any{"path": "src/main.ts", "destination": "src/other.ts", "overwrite": false}, 409},
+		{"delete", map[string]any{"path": "src", "recursive": false}, 409}, {"delete", map[string]any{"path": "src", "recursive": true}, 200},
+		{"stat", map[string]any{"path": "src"}, 404},
+	} {
+		call(tc.op, tc.body, tc.want)
+	}
 	for _, name := range []string{"", ".git", "../outside"} {
 		call("delete", map[string]any{"path": name, "recursive": true}, 403)
 		call("mkdir", map[string]any{"path": name}, 403)
 	}
+	// Raw binary streaming write + read + ETag 304 (supports >2 MiB assets without Base64).
+	call("mkdir", map[string]any{"path": "assets"}, 200)
+	bigAsset := bytes.Repeat([]byte{0x89, 0x50, 0x4e, 0x47}, 1<<20) // 4 MiB binary asset
+	rawWrite := httptest.NewRecorder()
+	svc.Handle(context.Background(), protocol.SourceRequest{
+		Method: http.MethodPost, Path: "/v1/workspaces/workspace-a/write",
+		Headers: map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": "assets%2Fhero.png", "x-kabiro-source-version": ""},
+		Body:    bytes.NewReader(bigAsset),
+	}, rawWrite)
+	check(t, rawWrite.Code == 200, "raw write status", rawWrite.Code)
+	var rawSaved File
+	must(t, json.NewDecoder(rawWrite.Body).Decode(&rawSaved))
+	rawRead := httptest.NewRecorder()
+	svc.Handle(context.Background(), protocol.SourceRequest{
+		Method: http.MethodPost, Path: "/v1/workspaces/workspace-a/read",
+		Headers: map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": "assets%2Fhero.png"},
+	}, rawRead)
+	check(t, rawRead.Code == 200 && rawRead.Header().Get("X-Kabiro-Source-Version") == rawSaved.Version && bytes.Equal(rawRead.Body.Bytes(), bigAsset), "raw read")
+	raw304 := httptest.NewRecorder()
+	svc.Handle(context.Background(), protocol.SourceRequest{
+		Method: http.MethodPost, Path: "/v1/workspaces/workspace-a/read",
+		Headers: map[string]string{"x-kabiro-source-raw": "1", "x-kabiro-source-path": "assets%2Fhero.png", "if-none-match": `"` + rawSaved.Version + `"`},
+	}, raw304)
+	check(t, raw304.Code == 304 && raw304.Body.Len() == 0, "raw read 304")
 
-	req, _ := http.NewRequest("GET", srv.URL+"/v1/workspaces/"+access.WorkspaceID+"/events", nil)
-	req.Header.Set("Authorization", "Bearer "+access.Token)
-	req.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
-	req.Header.Set("X-Kabiro-Source-Epoch", "7")
-	evResp, err := srv.Client().Do(req)
-	check(t, err == nil && evResp.StatusCode == 200, err)
-	defer evResp.Body.Close()
+	evRec, done := httptest.NewRecorder(), make(chan struct{})
+	go func() {
+		svc.Handle(context.Background(), protocol.SourceRequest{Method: "GET", Path: "/v1/workspaces/workspace-a/events"}, evRec)
+		close(done)
+	}()
+	time.Sleep(25 * time.Millisecond)
 	svc.Revoke()
-	done := make(chan error, 1)
-	go func() { _, e := io.ReadAll(evResp.Body); done <- e }()
 	select {
-	case e := <-done:
-		must(t, e)
+	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("revocation left event stream open")
 	}
+	check(t, evRec.Code == 200 && strings.Contains(evRec.Body.String(), `"resync"`), evRec.Code)
 	call("read", map[string]any{"path": "app.ts"}, 403)
 	call("mkdir", map[string]any{"path": "revoked"}, 403)
-}
 
-func TestSourceWatchSearchSecurityAndOrdering(t *testing.T) {
-	// Watch incremental dir add/delete avoiding resync, burst close, slow reader resync & excluded dirs.
-	source, checkout := testSource(t)
-	must(t, os.Mkdir(filepath.Join(checkout, "src"), 0755))
-	must(t, os.Mkdir(filepath.Join(checkout, "keep"), 0755))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	stream, err := source.Watch(ctx)
+	// Watch incremental add/delete, burst close, slow reader resync, excluded dirs & search/files ordering.
+	sw, cw := testSource(t)
+	must(t, os.Mkdir(filepath.Join(cw, "src"), 0755))
+	must(t, os.Mkdir(filepath.Join(cw, "keep"), 0755))
+	wCtx, wCancel := context.WithCancel(context.Background())
+	defer wCancel()
+	stream, err := sw.Watch(wCtx)
 	must(t, err)
-	_, err = source.Write("src/human.ts", []byte("human"), "")
+	_, err = sw.Write("src/human.ts", []byte("human"), "")
 	must(t, err)
 	awaitChange(t, stream, "src/human.ts", true)
-	must(t, os.WriteFile(filepath.Join(checkout, "src", "human.ts"), []byte("runtime"), 0644))
+	must(t, os.WriteFile(filepath.Join(cw, "src", "human.ts"), []byte("runtime"), 0644))
 	awaitChange(t, stream, "src/human.ts", true)
-	must(t, os.Mkdir(filepath.Join(checkout, "added"), 0755))
+	must(t, os.Mkdir(filepath.Join(cw, "added"), 0755))
 	awaitChange(t, stream, "added", true)
-	must(t, os.WriteFile(filepath.Join(checkout, "added", "child.ts"), []byte("ok"), 0644))
+	must(t, os.WriteFile(filepath.Join(cw, "added", "child.ts"), []byte("ok"), 0644))
 	awaitChange(t, stream, "added/child.ts", true)
-	must(t, os.Remove(filepath.Join(checkout, "added", "child.ts")))
+	must(t, os.Remove(filepath.Join(cw, "added", "child.ts")))
 	awaitChange(t, stream, "added/child.ts", true)
-	must(t, os.Remove(filepath.Join(checkout, "added")))
+	must(t, os.Remove(filepath.Join(cw, "added")))
 	awaitChange(t, stream, "added", true)
-	must(t, os.WriteFile(filepath.Join(checkout, "keep", "live.ts"), []byte("ok"), 0644))
+	must(t, os.WriteFile(filepath.Join(cw, "keep", "live.ts"), []byte("ok"), 0644))
 	awaitChange(t, stream, "keep/live.ts", true)
-	cancel()
+	wCancel()
 	awaitStreamClosed(t, stream, "cancel retained watch")
 
-	s2, c2 := testSource(t)
-	st2, err := s2.Watch(context.Background())
+	sb, cb := testSource(t)
+	st2, err := sb.Watch(context.Background())
 	must(t, err)
 	for i := range 256 {
-		must(t, os.WriteFile(filepath.Join(c2, "burst"), []byte{byte(i)}, 0644))
+		must(t, os.WriteFile(filepath.Join(cb, "burst"), []byte{byte(i)}, 0644))
 	}
-	must(t, s2.Close())
+	must(t, sb.Close())
 	awaitStreamClosed(t, st2, "Close blocked")
 	w := &sourceWatch{changes: make(chan Change, watchQueue)}
 	for range watchQueue + 1 {
@@ -286,7 +280,6 @@ func TestSourceWatchSearchSecurityAndOrdering(t *testing.T) {
 		check(t, !excludedWatchPath(ok), ok)
 	}
 
-	// Search security (symlink/hardlink/.git), Unicode offsets, exclude, cancel & literal fast-path deterministic order.
 	s3, c3 := testSource(t)
 	out := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(out, "secret.ts"), []byte("PRIVATE_SEARCH_MATCH"), 0600))
@@ -315,15 +308,14 @@ func TestSourceWatchSearchSecurityAndOrdering(t *testing.T) {
 	lit, e4 := s3.Search(context.Background(), Search{Query: "Needle", MatchCase: true, WholeWord: true})
 	lim, e5 := s3.Search(context.Background(), Search{Query: "Needle", MatchCase: true, WholeWord: true, MaxResults: 2})
 	want := []string{"a/one.ts", "b/file.ts", "b/nested/end.ts", "z.ts"}
-	check(t, e1 == nil && len(res.Results) == 1 && len(res.Results[0].Matches) == 2 && res.Results[0].Matches[0].Line == 2 && res.Results[0].Matches[0].Character == 8 && res.Results[0].Matches[0].Length == 4 && e2 == nil && len(ex.Results) == 0 && e3 != nil && e4 == nil && !lit.Truncated && len(lit.Results) == len(want) && lit.Results[2].Matches[0].Character == 6 && e5 == nil && lim.Truncated && len(lim.Results) == 2 && lim.Results[0].Path == "a/one.ts" && lim.Results[1].Path == "b/file.ts", "search")
+	listed, fErr := s3.Files(context.Background())
+	wantFiles := []string{"a/one.ts", "a/two.ts", "b/binary.ts", "b/file.ts", "b/nested/end.ts", "src/app.ts", "z.ts"}
+	check(t, e1 == nil && len(res.Results) == 1 && len(res.Results[0].Matches) == 2 && res.Results[0].Matches[0].Line == 2 && res.Results[0].Matches[0].Character == 8 && res.Results[0].Matches[0].Length == 4 && e2 == nil && len(ex.Results) == 0 && e3 != nil && e4 == nil && !lit.Truncated && len(lit.Results) == len(want) && lit.Results[2].Matches[0].Character == 6 && e5 == nil && lim.Truncated && len(lim.Results) == 2 && lim.Results[0].Path == "a/one.ts" && lim.Results[1].Path == "b/file.ts" && fErr == nil && !listed.Truncated && len(listed.Files) == len(wantFiles), "search/files")
 	for i, w := range want {
 		check(t, lit.Results[i].Path == w && len(lit.Results[i].Matches) == 1, i, w)
 	}
-	listed, fErr := s3.Files(context.Background())
-	wantFiles := []string{"a/one.ts", "a/two.ts", "b/binary.ts", "b/file.ts", "b/nested/end.ts", "src/app.ts", "z.ts"}
-	check(t, fErr == nil && !listed.Truncated && len(listed.Files) == len(wantFiles), "files", fErr, listed.Files)
 	for i, w := range wantFiles {
-		check(t, listed.Files[i] == w, i, w, listed.Files[i])
+		check(t, listed.Files[i] == w, i, w)
 	}
 }
 

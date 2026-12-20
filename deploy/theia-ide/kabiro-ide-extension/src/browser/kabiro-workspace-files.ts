@@ -6,7 +6,7 @@ import type {
   FileServiceContribution,
 } from "@theia/filesystem/lib/browser/file-service";
 import {
-  createFileSystemProviderError,
+  createFileSystemProviderError as fsError,
   type FileChange,
   FileChangeType,
   type FileDeleteOptions,
@@ -14,7 +14,7 @@ import {
   FileOperationResult,
   type FileOverwriteOptions,
   FileSystemProviderCapabilities,
-  FileSystemProviderErrorCode,
+  FileSystemProviderErrorCode as ErrCode,
   type FileSystemProviderWithFileReadWriteCapability,
   FileType,
   type FileWriteOptions,
@@ -31,13 +31,14 @@ import {
 
 export { workspaceScheme };
 
-const optionalConfig = /^\.(?:theia|vscode)\/(?:settings|tasks|launch)\.json$/;
-const fsError = (msg: string, code: FileSystemProviderErrorCode) =>
-  createFileSystemProviderError(msg, code);
-const CODE_BY_STATUS: Record<number, FileSystemProviderErrorCode> = {
-  403: FileSystemProviderErrorCode.NoPermissions,
-  404: FileSystemProviderErrorCode.FileNotFound,
-  413: FileSystemProviderErrorCode.FileTooLarge,
+type WireStat = { kind: "file" | "directory"; size: number; mtime: number; ctime: number };
+type WireEntry = WireStat & { name: string };
+type WireFile = WireStat & { content?: string; version: string };
+
+const CODE_BY_STATUS: Record<number, ErrCode> = {
+  403: ErrCode.NoPermissions,
+  404: ErrCode.FileNotFound,
+  413: ErrCode.FileTooLarge,
 };
 const CHANGE_TYPE = {
   added: FileChangeType.ADDED,
@@ -45,71 +46,43 @@ const CHANGE_TYPE = {
   updated: FileChangeType.UPDATED,
 } as const;
 
-export function workspaceResource(resource: URI): {
-  readonly workspaceID: string;
-  readonly path: string;
-} {
-  const result = validateWorkspaceResource(
-    resource.scheme,
-    resource.authority,
-    resource.path.toString(),
-    resource.query,
-    resource.fragment,
+export function workspaceResource(r: URI) {
+  const res = validateWorkspaceResource(
+    r.scheme,
+    r.authority,
+    r.path.toString(),
+    r.query,
+    r.fragment,
   );
-  if ("error" in result) throw fsError(result.error, FileSystemProviderErrorCode.NoPermissions);
-  return result;
+  if ("error" in res) throw fsError(res.error, ErrCode.NoPermissions);
+  return res;
 }
 
-function sourceStat(value: unknown): Stat {
-  const v = value as Record<string, unknown> | null;
-  if (
-    !v ||
-    typeof v !== "object" ||
-    (v["kind"] !== "file" && v["kind"] !== "directory") ||
-    typeof v["size"] !== "number" ||
-    !Number.isSafeInteger(v["size"]) ||
-    v["size"] < 0 ||
-    typeof v["mtime"] !== "number" ||
-    !Number.isFinite(v["mtime"]) ||
-    typeof v["ctime"] !== "number" ||
-    !Number.isFinite(v["ctime"])
-  )
-    throw fsError("Invalid source metadata", FileSystemProviderErrorCode.Unavailable);
-  return {
-    type: v["kind"] === "file" ? FileType.File : FileType.Directory,
-    size: v["size"],
-    mtime: v["mtime"],
-    ctime: v["ctime"],
-  };
+const toStat = (v: WireStat): Stat => ({
+  type: v.kind === "file" ? FileType.File : FileType.Directory,
+  size: v.size,
+  mtime: v.mtime,
+  ctime: v.ctime,
+});
+
+const MAX_WORKSPACE_FILE_BYTES = 32 << 20;
+
+function decodeFile(v: WireFile) {
+  const raw = v.content ?? "";
+  const ctor = Uint8Array as Uint8ArrayConstructor & { fromBase64?: (input: string) => Uint8Array };
+  const content = raw
+    ? typeof ctor.fromBase64 === "function"
+      ? ctor.fromBase64(raw)
+      : Uint8Array.from(atob(raw), (ch) => ch.charCodeAt(0))
+    : new Uint8Array(0);
+  if (content.length > MAX_WORKSPACE_FILE_BYTES)
+    throw fsError("Source file is too large", ErrCode.FileTooLarge);
+  return { content, version: v.version };
 }
 
-function sourceFile(value: unknown): { readonly content: Uint8Array; readonly version: string } {
-  sourceStat(value);
-  const v = value as Record<string, unknown>;
-  if (
-    typeof v["content"] !== "string" ||
-    v["content"].length > 3 << 20 ||
-    typeof v["version"] !== "string" ||
-    !/^[a-f0-9]{64}$/.test(v["version"])
-  )
-    throw fsError("Invalid source content", FileSystemProviderErrorCode.Unavailable);
-  const ByteArray = Uint8Array as Uint8ArrayConstructor & {
-    fromBase64?: (input: string) => Uint8Array;
-  };
-  let content: Uint8Array;
-  if (typeof ByteArray.fromBase64 === "function") content = ByteArray.fromBase64(v["content"]);
-  else {
-    const raw = atob(v["content"]);
-    content = Uint8Array.from(raw, (ch) => ch.charCodeAt(0));
-  }
-  if (content.length > 2 << 20)
-    throw fsError("Source file is too large", FileSystemProviderErrorCode.FileTooLarge);
-  return { content, version: v["version"] };
-}
-
-function base64(content: Uint8Array): string {
-  const withToBase64 = content as Uint8Array & { toBase64?: () => string };
-  if (typeof withToBase64.toBase64 === "function") return withToBase64.toBase64();
+function encodeBase64(content: Uint8Array): string {
+  const modern = content as Uint8Array & { toBase64?: () => string };
+  if (typeof modern.toBase64 === "function") return modern.toBase64();
   const chunks: string[] = [];
   for (let i = 0; i < content.length; i += 32768)
     chunks.push(String.fromCharCode(...content.subarray(i, i + 32768)));
@@ -123,205 +96,174 @@ export class KabiroWorkspaceFiles
     FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.PathCaseSensitive;
   readonly onDidChangeCapabilities = Event.None;
   readonly onFileWatchError = Event.None;
-  private readonly changes = new Emitter<readonly FileChange[]>();
-  private readonly connectionChanges = new Emitter<ReadonlyMap<string, boolean>>();
-  private readonly disconnected = new Map<string, boolean>();
-  readonly onDidChangeFile = this.changes.event;
-  readonly onWatchConnectionChanged = this.connectionChanges.event;
-  private readonly versions = new Map<string, string>();
-  private readonly dirMeta = new Map<string, { stat: Stat; expires: number }>();
-  private readonly cfgListings = new Map<
-    string,
-    { names: Promise<ReadonlySet<string>>; expires: number }
-  >();
-  private readonly watches = new Map<string, { references: number; close: () => void }>();
+  readonly #changes = new Emitter<readonly FileChange[]>();
+  readonly #connectionChanges = new Emitter<ReadonlyMap<string, boolean>>();
+  readonly #disconnected = new Map<string, boolean>();
+  readonly #versions = new Map<string, string>();
+  readonly #dirMeta = new Map<string, { stat: Stat; expires: number }>();
+  readonly #watches = new Map<string, { references: number; close: () => void }>();
+  readonly onDidChangeFile = this.#changes.event;
+  readonly onWatchConnectionChanged = this.#connectionChanges.event;
 
   constructor(private readonly transport: SourceTransport) {}
 
-  private watchConnection(workspaceID: string, retrying: boolean | undefined) {
+  #watchConnection(ws: string, retrying: boolean | undefined) {
     if (retrying === undefined) {
-      if (!this.disconnected.delete(workspaceID)) return;
+      if (!this.#disconnected.delete(ws)) return;
     } else {
-      if (this.disconnected.get(workspaceID) === retrying) return;
-      this.disconnected.set(workspaceID, retrying);
+      if (this.#disconnected.get(ws) === retrying) return;
+      this.#disconnected.set(ws, retrying);
     }
-    this.connectionChanges.fire(new Map(this.disconnected));
+    this.#connectionChanges.fire(new Map(this.#disconnected));
   }
 
-  private async request(
+  async #request<T = unknown>(
     resource: URI,
-    operation: "stat" | "list" | "read" | "write" | "mkdir" | "rename" | "delete",
+    op: "stat" | "list" | "read" | "write" | "mkdir" | "rename" | "delete",
     extras: Readonly<Record<string, unknown>> = {},
-  ): Promise<unknown> {
+  ): Promise<T> {
     const { workspaceID, path } = workspaceResource(resource);
     try {
-      return await this.transport.request(workspaceID, operation, { ...extras, path });
-    } catch (error) {
-      if (!(error instanceof SourceResponseError)) throw error;
-      if (error.status === 409)
-        throw new FileOperationError(error.message, FileOperationResult.FILE_MODIFIED_SINCE);
-      throw fsError(
-        error.message,
-        CODE_BY_STATUS[error.status] ?? FileSystemProviderErrorCode.Unavailable,
-      );
+      return (await this.transport.request(workspaceID, op, { ...extras, path })) as T;
+    } catch (e) {
+      if (!(e instanceof SourceResponseError)) throw e;
+      if (e.status === 409)
+        throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
+      throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
     }
-  }
-
-  private async absentConfiguration(resource: URI): Promise<boolean> {
-    const { workspaceID, path } = workspaceResource(resource);
-    if (!optionalConfig.test(path)) return false;
-    let dir = new URI(`${workspaceScheme}://${workspaceID}/`);
-    for (const part of path.split("/")) {
-      const key = dir.toString();
-      const now = performance.now();
-      let listing = this.cfgListings.get(key);
-      if (!listing || listing.expires <= now) {
-        const names = this.request(dir, "list").then(
-          (entries) =>
-            new Set(
-              Array.isArray(entries)
-                ? entries.flatMap((e) => (e && typeof e.name === "string" ? [e.name] : []))
-                : [],
-            ),
-        );
-        listing = { names, expires: now + 2000 };
-        this.cfgListings.set(key, listing);
-        names.catch(() => this.cfgListings.delete(key));
-      }
-      let names: ReadonlySet<string>;
-      try {
-        names = await listing.names;
-      } catch {
-        return false;
-      }
-      if (!names.has(part)) return true;
-      dir = dir.resolve(part);
-    }
-    return false;
-  }
-
-  private async ensurePresent(resource: URI) {
-    if (await this.absentConfiguration(resource))
-      throw fsError("Source entry was not found", FileSystemProviderErrorCode.FileNotFound);
   }
 
   async stat(resource: URI): Promise<Stat> {
     const key = resource.toString();
-    const listed = this.dirMeta.get(key);
-    this.dirMeta.delete(key);
-    if (listed && listed.expires > performance.now()) return listed.stat;
-    await this.ensurePresent(resource);
-    return sourceStat(await this.request(resource, "stat"));
+    const listed = this.#dirMeta.get(key);
+    this.#dirMeta.delete(key);
+    return listed && listed.expires > performance.now()
+      ? listed.stat
+      : toStat(await this.#request<WireStat>(resource, "stat"));
   }
 
   async readdir(resource: URI): Promise<[string, FileType][]> {
-    const entries = await this.request(resource, "list");
-    if (!Array.isArray(entries) || entries.length > 10000)
-      throw new Error("Invalid source directory");
-    const directory = entries.map((entry: unknown) => {
-      const e = entry as { name?: unknown } | null;
-      if (
-        !e ||
-        typeof e !== "object" ||
-        typeof e.name !== "string" ||
-        !e.name ||
-        /[/\\]/.test(e.name)
-      )
-        throw new Error("Invalid source entry");
-      const child = resource.resolve(e.name);
-      workspaceResource(child);
-      return { name: e.name, key: child.toString(), stat: sourceStat(entry) };
-    });
+    const entries = await this.#request<WireEntry[]>(resource, "list");
     const now = performance.now();
-    for (const [k, v] of this.dirMeta) if (v.expires <= now) this.dirMeta.delete(k);
-    for (const e of directory) {
-      if (this.dirMeta.size >= 2048) {
-        const oldest = this.dirMeta.keys().next().value;
-        if (oldest) this.dirMeta.delete(oldest);
+    for (const [k, v] of this.#dirMeta) if (v.expires <= now) this.#dirMeta.delete(k);
+    return entries.map((entry) => {
+      const child = resource.resolve(entry.name);
+      workspaceResource(child);
+      const stat = toStat(entry);
+      if (this.#dirMeta.size >= 2048) {
+        const oldest = this.#dirMeta.keys().next().value;
+        if (oldest) this.#dirMeta.delete(oldest);
       }
-      this.dirMeta.set(e.key, { stat: e.stat, expires: now + 1000 });
-    }
-    return directory.map((e) => [e.name, e.stat.type]);
+      this.#dirMeta.set(child.toString(), { stat, expires: now + 1000 });
+      return [entry.name, stat.type];
+    });
   }
 
   async readFile(resource: URI): Promise<Uint8Array> {
-    await this.ensurePresent(resource);
-    const file = sourceFile(await this.request(resource, "read"));
-    this.versions.set(resource.toString(), file.version);
+    if (this.transport.readRaw) {
+      const { workspaceID, path } = workspaceResource(resource);
+      try {
+        const file = await this.transport.readRaw(workspaceID, path);
+        if (file.content.length > MAX_WORKSPACE_FILE_BYTES)
+          throw fsError("Source file is too large", ErrCode.FileTooLarge);
+        this.#versions.set(resource.toString(), file.version);
+        return file.content;
+      } catch (e) {
+        if (!(e instanceof SourceResponseError)) throw e;
+        if (e.status === 409)
+          throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
+        throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
+      }
+    }
+    const file = decodeFile(await this.#request<WireFile>(resource, "read"));
+    this.#versions.set(resource.toString(), file.version);
     return file.content;
   }
 
   async writeFile(resource: URI, content: Uint8Array, options: FileWriteOptions): Promise<void> {
-    this.clearDirectoryMetadata(resource.authority);
-    if (content.length > 2 << 20)
-      throw fsError("Source file is too large", FileSystemProviderErrorCode.FileTooLarge);
-    const observed = this.versions.get(resource.toString());
+    this.#clearDirMeta(resource.authority);
+    if (content.length > MAX_WORKSPACE_FILE_BYTES)
+      throw fsError("Source file is too large", ErrCode.FileTooLarge);
+    const observed = this.#versions.get(resource.toString());
     if (!observed && !options.create)
-      throw fsError("Read the source before saving", FileSystemProviderErrorCode.FileNotFound);
-    if (observed && !options.overwrite)
-      throw fsError("Source already exists", FileSystemProviderErrorCode.FileExists);
-    const file = sourceFile(
-      await this.request(resource, "write", { content: base64(content), version: observed ?? "" }),
-    );
-    this.versions.set(resource.toString(), file.version);
+      throw fsError("Read the source before saving", ErrCode.FileNotFound);
+    if (observed && !options.overwrite) throw fsError("Source already exists", ErrCode.FileExists);
+    if (this.transport.writeRaw) {
+      const { workspaceID, path } = workspaceResource(resource);
+      try {
+        const saved = await this.transport.writeRaw(workspaceID, path, content, observed ?? "");
+        this.#versions.set(resource.toString(), saved.version);
+        return;
+      } catch (e) {
+        if (!(e instanceof SourceResponseError)) throw e;
+        if (e.status === 409)
+          throw new FileOperationError(e.message, FileOperationResult.FILE_MODIFIED_SINCE);
+        throw fsError(e.message, CODE_BY_STATUS[e.status] ?? ErrCode.Unavailable);
+      }
+    }
+    const saved = await this.#request<WireFile>(resource, "write", {
+      content: encodeBase64(content),
+      version: observed ?? "",
+    });
+    this.#versions.set(resource.toString(), saved.version);
   }
 
   async mkdir(resource: URI): Promise<void> {
-    this.clearDirectoryMetadata(resource.authority);
-    await this.request(resource, "mkdir");
+    this.#clearDirMeta(resource.authority);
+    await this.#request(resource, "mkdir");
   }
 
   async delete(resource: URI, options: FileDeleteOptions): Promise<void> {
-    this.clearDirectoryMetadata(resource.authority);
-    await this.request(resource, "delete", { recursive: options.recursive });
-    this.versions.delete(resource.toString());
+    this.#clearDirMeta(resource.authority);
+    await this.#request(resource, "delete", { recursive: options.recursive });
+    this.#versions.delete(resource.toString());
   }
 
   async rename(from: URI, to: URI, options: FileOverwriteOptions): Promise<void> {
-    this.clearDirectoryMetadata(from.authority);
+    this.#clearDirMeta(from.authority);
     const [src, dst] = [workspaceResource(from), workspaceResource(to)];
     if (src.workspaceID !== dst.workspaceID)
-      throw fsError(
-        "Cannot move source across Workspaces",
-        FileSystemProviderErrorCode.NoPermissions,
-      );
-    await this.request(from, "rename", { destination: dst.path, overwrite: options.overwrite });
-    this.versions.delete(from.toString());
-    this.versions.delete(to.toString());
+      throw fsError("Cannot move source across Workspaces", ErrCode.NoPermissions);
+    await this.#request(from, "rename", { destination: dst.path, overwrite: options.overwrite });
+    this.#versions.delete(from.toString());
+    this.#versions.delete(to.toString());
   }
 
-  private changed(workspaceID: string, change: SourceChange): void {
-    this.clearDirectoryMetadata(workspaceID);
-    const root = new URI(`${workspaceScheme}://${workspaceID}/`);
+  #changed(ws: string, change: SourceChange) {
+    this.#clearDirMeta(ws);
+    const root = new URI(`${workspaceScheme}://${ws}/`);
     const resource = change.path ? root.resolve(change.path) : root;
     workspaceResource(resource);
     if (change.kind === "resync") {
-      this.watchConnection(workspaceID, undefined);
-      const observed = [...this.versions.keys()]
+      this.#watchConnection(ws, undefined);
+      const observed = [...this.#versions.keys()]
         .map((u) => new URI(u))
-        .filter((u) => u.authority === workspaceID);
-      this.changes.fire(
+        .filter((u) => u.authority === ws);
+      this.#changes.fire(
         [root, ...observed].map((r) => ({ resource: r, type: FileChangeType.UPDATED })),
       );
-    } else this.changes.fire([{ resource, type: CHANGE_TYPE[change.kind] }]);
+    } else {
+      if (change.kind === "deleted") this.#versions.delete(resource.toString());
+      this.#changes.fire([{ resource, type: CHANGE_TYPE[change.kind] }]);
+    }
   }
 
   watch(resource: URI, _options: WatchOptions): Disposable {
-    const { workspaceID } = workspaceResource(resource);
-    let shared = this.watches.get(workspaceID);
+    const { workspaceID: ws } = workspaceResource(resource);
+    let shared = this.#watches.get(ws);
     if (!shared) {
       shared = {
         references: 0,
         close: this.transport.watch(
-          workspaceID,
-          (change) => this.changed(workspaceID, change),
+          ws,
+          (c) => this.#changed(ws, c),
           (retrying = true) => {
-            this.clearDirectoryMetadata(workspaceID);
-            this.watchConnection(workspaceID, retrying);
+            this.#clearDirMeta(ws);
+            this.#watchConnection(ws, retrying);
           },
         ),
       };
-      this.watches.set(workspaceID, shared);
+      this.#watches.set(ws, shared);
     }
     shared.references++;
     let disposed = false;
@@ -329,35 +271,32 @@ export class KabiroWorkspaceFiles
       dispose: () => {
         if (disposed) return;
         disposed = true;
-        if (--shared.references === 0) {
-          shared.close();
-          this.watches.delete(workspaceID);
-          this.watchConnection(workspaceID, undefined);
-        }
+        if (--shared.references > 0) return;
+        shared.close();
+        this.#watches.delete(ws);
+        this.#watchConnection(ws, undefined);
       },
     };
   }
 
-  private clearDirectoryMetadata(workspaceID: string): void {
-    const prefix = `${workspaceScheme}://${workspaceID}/`;
-    for (const cache of [this.cfgListings, this.dirMeta])
-      for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
+  #clearDirMeta(ws: string) {
+    const prefix = `${workspaceScheme}://${ws}/`;
+    for (const k of this.#dirMeta.keys()) if (k.startsWith(prefix)) this.#dirMeta.delete(k);
   }
 
-  dispose(): void {
-    for (const watch of this.watches.values()) watch.close();
-    this.watches.clear();
-    this.versions.clear();
-    this.dirMeta.clear();
-    this.cfgListings.clear();
-    this.changes.dispose();
-    this.connectionChanges.dispose();
+  dispose() {
+    for (const w of this.#watches.values()) w.close();
+    this.#watches.clear();
+    this.#versions.clear();
+    this.#dirMeta.clear();
+    this.#changes.dispose();
+    this.#connectionChanges.dispose();
   }
 }
 
 export class KabiroWorkspaceFileContribution implements FileServiceContribution {
   constructor(private readonly provider: KabiroWorkspaceFiles) {}
-  registerFileSystemProviders(service: FileService): void {
+  registerFileSystemProviders(service: FileService) {
     service.registerProvider(workspaceScheme, this.provider);
   }
 }

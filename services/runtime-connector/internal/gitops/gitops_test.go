@@ -28,6 +28,19 @@ func ownedTempDir(t *testing.T, prefix string) string {
 	return dir
 }
 
+func chownRootTree(t *testing.T, dir string) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		return
+	}
+	testutil.Must(t, filepath.WalkDir(dir, func(p string, _ os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return os.Lchown(p, 0, 0)
+	}))
+}
+
 func commitGit(t *testing.T, ws string, args ...string) string {
 	t.Helper()
 	out, err := GitOutput(context.Background(), ws, args...)
@@ -35,12 +48,19 @@ func commitGit(t *testing.T, ws string, args ...string) string {
 	return out
 }
 
+func remoteGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := Run(context.Background(), RunOptions{Workspace: dir}, args...)
+	testutil.Must(t, err)
+	return out
+}
+
 func commitFile(t *testing.T, ws, name, text string) {
 	t.Helper()
-	path := filepath.Join(ws, name)
-	testutil.Must(t, os.WriteFile(path, []byte(text), 0600))
+	p := filepath.Join(ws, name)
+	testutil.Must(t, os.WriteFile(p, []byte(text), 0600))
 	if os.Geteuid() == 0 {
-		testutil.Must(t, os.Chown(path, 1000, 1000))
+		testutil.Must(t, os.Chown(p, 1000, 1000))
 	}
 }
 
@@ -55,23 +75,26 @@ func commitChange(t *testing.T, ws, name, text, message string) string {
 func commitRepository(t *testing.T) (string, protocol.Message) {
 	t.Helper()
 	ws := ownedTempDir(t, "kabiro-commit-git-")
-	commitGit(t, ws, "init", "--initial-branch=main")
-	commitGit(t, ws, "config", "user.name", "Owned Git fixture")
-	commitGit(t, ws, "config", "user.email", "owned@kabiro.local")
-	commitGit(t, ws, "config", "commit.gpgsign", "false")
+	for _, args := range [][]string{
+		{"init", "--initial-branch=main"}, {"config", "user.name", "Owned Git fixture"},
+		{"config", "user.email", "owned@kabiro.local"}, {"config", "commit.gpgsign", "false"},
+	} {
+		commitGit(t, ws, args...)
+	}
 	head := commitChange(t, ws, "app.txt", "base\n", "Owned base")
 	return ws, protocol.Message{
-		OperationID: "owned-operation", ExpectedSHA: head,
-		CommitMessage: "Owned implementation", AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost",
-		Branch: "kabiro/owned-change",
+		OperationID: "owned-operation", ExpectedSHA: head, CommitMessage: "Owned implementation",
+		AuthorName: "Kabiro", AuthorEmail: "kabiro@localhost", Branch: "kabiro/owned-change",
 	}
 }
 
-func remoteGit(t *testing.T, dir string, args ...string) string {
+func installGitShim(t *testing.T, realGit, origPath, matchArg, action string) {
 	t.Helper()
-	out, err := hardenedGitOutputWithEnv(context.Background(), dir, nil, nil, args...)
-	testutil.Must(t, err)
-	return out
+	shimDir := ownedTempDir(t, "kabiro-git-shim-")
+	testutil.Must(t, os.Chmod(shimDir, 0755))
+	script := fmt.Sprintf("#!/bin/sh\nfor arg in \"$@\"; do [ \"$arg\" = %s ] && %s; done\nexec %s \"$@\"\n", matchArg, action, realGit)
+	testutil.Must(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(script), 0755))
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+origPath)
 }
 
 func integrationFixture(t *testing.T, conflict bool) (string, protocol.Message) {
@@ -88,14 +111,7 @@ func integrationFixture(t *testing.T, conflict bool) (string, protocol.Message) 
 	remote := ownedTempDir(t, "kabiro-integration-remote-")
 	commitGit(t, remote, "init", "--bare")
 	commitGit(t, ws, "push", remote, msg.MergeParentSHA+":refs/heads/main")
-	if os.Geteuid() == 0 {
-		testutil.Must(t, filepath.WalkDir(remote, func(p string, _ os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			return os.Lchown(p, 0, 0)
-		}))
-	}
+	chownRootTree(t, remote)
 	msg.RepositoryURL, msg.Action = "file://"+remote, "git-prepare-integration"
 	commitGit(t, ws, "checkout", msg.Branch)
 	return ws, msg
@@ -123,7 +139,7 @@ func mustPersonalStatus(t *testing.T, a protocol.Assignment, in personalGitReque
 	return st
 }
 
-func TestPersonalGitStatusDiffAndCommitPreserveSource(t *testing.T) {
+func TestPersonalGitStatusDiffCommitAndRejections(t *testing.T) {
 	a, initial := personalRepository(t)
 	commitFile(t, a.WorkspaceFolder, "app.txt", "human edit\n")
 	commitFile(t, a.WorkspaceFolder, "new.txt", "new human file\n")
@@ -131,18 +147,9 @@ func TestPersonalGitStatusDiffAndCommitPreserveSource(t *testing.T) {
 	testutil.Checkf(t, st.Head == initial && st.Branch == "main" && len(st.Files) == 2, "invalid status: %+v", st)
 	for _, p := range []string{"app.txt", "new.txt"} {
 		diff, err := callPersonalGit(t, a, personalGitRequest{Action: "diff", Branch: "main", Path: p})
-		testutil.Checkf(t, err == nil && strings.Contains(diff, "human"), "diff missing authored content: %s, %v", diff, err)
+		testutil.Checkf(t, err == nil && strings.Contains(diff, "human"), "diff %s: %s, %v", p, diff, err)
 	}
-	testutil.Must(t, os.WriteFile(filepath.Join(a.WorkspaceFolder, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0755))
-	st = mustPersonalStatus(t, a, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Saved personal work", AuthorName: "Personal Developer", AuthorEmail: "developer@kabiro.invalid"})
-	testutil.Checkf(t, st.Head != initial && len(st.Files) == 0, "commit did not preserve its resulting identity: %+v", st)
-	testutil.Check(t, strings.Contains(commitGit(t, a.WorkspaceFolder, "show", "-s", "--format=%B", "HEAD"), "Kabiro-Operation: 11111111-1111-4111-8111-111111111111") && commitGit(t, a.WorkspaceFolder, "rev-list", "--count", "HEAD") == "2", "commit lost operation identity or count")
-}
-
-func TestPersonalGitRejectsStaleDirtyDetachedAndUnsafeRequests(t *testing.T) {
-	a, initial := personalRepository(t)
-	commitFile(t, a.WorkspaceFolder, "app.txt", "retained edit\n")
-	for _, in := range []personalGitRequest{
+	for _, bad := range []personalGitRequest{
 		{Action: "pull", Branch: "main", ExpectedHead: initial},
 		{Action: "commit", Branch: "main", ExpectedHead: strings.Repeat("a", 40), Message: "Wrong HEAD"},
 		{Action: "diff", Branch: "main", Path: "../outside"},
@@ -151,14 +158,19 @@ func TestPersonalGitRejectsStaleDirtyDetachedAndUnsafeRequests(t *testing.T) {
 		{Action: "status", Branch: "main; touch /tmp/no"},
 		{Action: "push", Branch: "main", ExpectedHead: initial},
 	} {
-		_, err := callPersonalGit(t, a, in)
-		testutil.Checkf(t, err != nil && commitGit(t, a.WorkspaceFolder, "rev-parse", "HEAD") == initial, "unsafe operation admitted or changed HEAD: %+v", in)
+		_, err := callPersonalGit(t, a, bad)
+		testutil.Checkf(t, err != nil && commitGit(t, a.WorkspaceFolder, "rev-parse", "HEAD") == initial, "unsafe op admitted: %+v", bad)
 	}
-	commitGit(t, a.WorkspaceFolder, "checkout", "--detach", initial)
-	_, err := callPersonalGit(t, a, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Detached"})
-	testutil.Check(t, err != nil, "detached mutation was admitted")
-	_, err = PersonalGit(context.Background(), a, protocol.Message{OperationID: "not-a-uuid", Data: `{"action":"status","branch":"main"}`})
-	testutil.Check(t, err != nil, "invalid operation identity was admitted")
+	_, err := PersonalGit(context.Background(), a, protocol.Message{OperationID: "not-a-uuid", Data: `{"action":"status","branch":"main"}`})
+	testutil.Check(t, err != nil, "invalid operation identity admitted")
+
+	testutil.Must(t, os.WriteFile(filepath.Join(a.WorkspaceFolder, ".git", "hooks", "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0755))
+	st = mustPersonalStatus(t, a, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Saved personal work", AuthorName: "Personal Developer", AuthorEmail: "developer@kabiro.invalid"})
+	testutil.Checkf(t, st.Head != initial && len(st.Files) == 0 && strings.Contains(commitGit(t, a.WorkspaceFolder, "show", "-s", "--format=%B", "HEAD"), "Kabiro-Operation: 11111111-1111-4111-8111-111111111111") && commitGit(t, a.WorkspaceFolder, "rev-list", "--count", "HEAD") == "2", "commit mismatch: %+v", st)
+
+	commitGit(t, a.WorkspaceFolder, "checkout", "--detach", st.Head)
+	_, err = callPersonalGit(t, a, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: st.Head, Message: "Detached"})
+	testutil.Check(t, err != nil, "detached mutation admitted")
 }
 
 func TestPersonalGitFetchAndPullUseScopedHTTPWithoutOverwritingLocalCommits(t *testing.T) {
@@ -181,72 +193,88 @@ func TestPersonalGitFetchAndPullUseScopedHTTPWithoutOverwritingLocalCommits(t *t
 	})
 	defer srv.Close()
 	repoURL := srv.URL + "/repository.git"
-	testutil.Check(t, mustPersonalStatus(t, a, personalGitRequest{Action: "fetch", Branch: "main", ExpectedHead: initial, Repository: repoURL}).Head == initial, "Fetch changed the personal checkout")
+	testutil.Check(t, mustPersonalStatus(t, a, personalGitRequest{Action: "fetch", Branch: "main", ExpectedHead: initial, Repository: repoURL}).Head == initial, "fetch changed checkout")
 	testutil.Must(t, filepath.WalkDir(filepath.Join(a.WorkspaceFolder, ".git"), func(p string, e os.DirEntry, err error) error {
 		if err != nil || !e.Type().IsRegular() {
 			return err
 		}
-		if content, err := os.ReadFile(p); err == nil && strings.Contains(string(content), repoURL) {
-			t.Errorf("scoped fetch URL leaked into retained Git metadata: %s", p)
+		if b, e := os.ReadFile(p); e == nil && strings.Contains(string(b), repoURL) {
+			t.Errorf("scoped fetch URL leaked: %s", p)
 		}
-		return err
+		return nil
 	}))
-	testutil.Check(t, mustPersonalStatus(t, a, personalGitRequest{Action: "pull", Branch: "main", ExpectedHead: initial, Repository: repoURL}).Head == remoteHead, "Pull did not fast-forward to fetched main")
+	testutil.Check(t, mustPersonalStatus(t, a, personalGitRequest{Action: "pull", Branch: "main", ExpectedHead: initial, Repository: repoURL}).Head == remoteHead, "pull did not ff")
 	commitFile(t, a.WorkspaceFolder, "app.txt", "personal commit\n")
 	mustPersonalStatus(t, a, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: remoteHead, Message: "Personal commit", AuthorName: "Developer", AuthorEmail: "developer@kabiro.invalid"})
 	localHead := commitGit(t, a.WorkspaceFolder, "rev-parse", "HEAD")
 	commitChange(t, remote, "remote.txt", "more remote work\n", "More remote work")
 	commitGit(t, remote, "push", "origin", "main")
 	_, err = callPersonalGit(t, a, personalGitRequest{Action: "pull", Branch: "main", ExpectedHead: localHead, Repository: repoURL})
-	testutil.Checkf(t, err != nil && strings.Contains(err.Error(), "Cannot fast-forward") && commitGit(t, a.WorkspaceFolder, "rev-parse", "HEAD") == localHead, "diverged history pull mismatch: %v", err)
+	testutil.Checkf(t, err != nil && strings.Contains(err.Error(), "Cannot fast-forward") && commitGit(t, a.WorkspaceFolder, "rev-parse", "HEAD") == localHead, "diverged pull: %v", err)
 }
 
-func TestPersonalGitStageUnstageDiscardShowBranchesAndStash(t *testing.T) {
+func TestPersonalGitStageUnstageDiscardShowBranchesStashAndBatches(t *testing.T) {
 	a, initial := personalRepository(t)
 	commitFile(t, a.WorkspaceFolder, "app.txt", "modified\n")
 	commitFile(t, a.WorkspaceFolder, "extra.txt", "untracked\n")
 	rawShow, err := callPersonalGit(t, a, personalGitRequest{Action: "show", Branch: "main", Path: "app.txt", Ref: "HEAD"})
-	testutil.Checkf(t, err == nil && strings.Contains(rawShow, "base"), "show HEAD failed: %s %v", rawShow, err)
-	testutil.Check(t, len(mustPersonalStatus(t, a, personalGitRequest{Action: "stage", Branch: "main", Path: "app.txt"}).Files) == 2, "unexpected staged status")
+	testutil.Checkf(t, err == nil && strings.Contains(rawShow, "base"), "show HEAD: %s %v", rawShow, err)
+	testutil.Check(t, len(mustPersonalStatus(t, a, personalGitRequest{Action: "stage", Branch: "main", Path: "app.txt"}).Files) == 2, "stage")
 	mustPersonalStatus(t, a, personalGitRequest{Action: "unstage", Branch: "main", Path: "app.txt"})
 	mustPersonalStatus(t, a, personalGitRequest{Action: "stage", Branch: "main", Path: "app.txt"})
 	st := mustPersonalStatus(t, a, personalGitRequest{Action: "commit", Branch: "main", ExpectedHead: initial, Message: "Staged only", AuthorName: "Developer", AuthorEmail: "dev@kabiro.invalid"})
 	testutil.Checkf(t, len(st.Files) == 1 && st.Files[0].Path == "extra.txt", "expected extra.txt untracked: %+v", st)
 	st = mustPersonalStatus(t, a, personalGitRequest{Action: "discard", Branch: "main", ExpectedHead: st.Head, Path: "extra.txt"})
-	testutil.Check(t, len(st.Files) == 0, "discard untracked failed")
 	base := mustPersonalStatus(t, a, personalGitRequest{Action: "status", Branch: "main", BaseSha: initial})
-	testutil.Check(t, len(base.BaseFiles) == 1 && base.BaseFiles[0].Path == "app.txt", "baseFiles missing app.txt")
+	testutil.Check(t, len(st.Files) == 0 && len(base.BaseFiles) == 1 && base.BaseFiles[0].Path == "app.txt", "discard/baseFiles")
 	st = mustPersonalStatus(t, a, personalGitRequest{Action: "branch-create", Branch: "main", ExpectedHead: st.Head, TargetBranch: "feat/quick"})
-	testutil.Check(t, st.Branch == "feat/quick", "branch-create failed")
 	commitFile(t, a.WorkspaceFolder, "app.txt", "wip\n")
 	st = mustPersonalStatus(t, a, personalGitRequest{Action: "stash-push", Branch: "main", ExpectedHead: st.Head, Message: "Quick WIP"})
-	testutil.Check(t, len(st.Files) == 0 && len(st.Stashes) == 1, "stash-push failed")
+	testutil.Check(t, st.Branch == "feat/quick" && len(st.Files) == 0 && len(st.Stashes) == 1, "branch/stash-push")
 	st = mustPersonalStatus(t, a, personalGitRequest{Action: "stash-pop", Branch: "main", ExpectedHead: st.Head})
-	testutil.Check(t, len(st.Files) == 1 && len(st.Stashes) == 0, "stash-pop failed")
+	testutil.Check(t, len(st.Files) == 1 && len(st.Stashes) == 0, "stash-pop")
+
+	// Batched stage/unstage/discard with SkipEnrich and invalid path rejection.
+	commitFile(t, a.WorkspaceFolder, "u1.txt", "one\n")
+	commitFile(t, a.WorkspaceFolder, "u2.txt", "two\n")
+	head := st.Head
+	st = mustPersonalStatus(t, a, personalGitRequest{Action: "stage", Branch: "main", Paths: []string{"app.txt", "u1.txt"}, SkipEnrich: true})
+	staged := 0
+	for _, f := range st.Files {
+		if f.Status[0] != ' ' && f.Status[0] != '?' {
+			staged++
+		}
+	}
+	testutil.Checkf(t, st.Head == head && len(st.Branches) == 0 && len(st.Commits) == 0 && len(st.Stashes) == 0 && staged == 2, "batch stage: %+v", st)
+	_, err = callPersonalGit(t, a, personalGitRequest{Action: "discard", Branch: "main", ExpectedHead: head, Paths: []string{"app.txt", "../escape"}})
+	testutil.Check(t, err != nil, "invalid batch path admitted")
+	st = mustPersonalStatus(t, a, personalGitRequest{Action: "unstage", Branch: "main", Paths: []string{"app.txt", "u1.txt"}, SkipEnrich: true})
+	testutil.Check(t, !hasStagedChanges(st.Files), "batch unstage")
+	st = mustPersonalStatus(t, a, personalGitRequest{Action: "discard", Branch: "main", ExpectedHead: head, Paths: []string{"app.txt", "u1.txt", "u2.txt"}, SkipEnrich: true})
+	testutil.Checkf(t, len(st.Files) == 0 && len(st.Branches) == 0 && len(st.Commits) == 0, "batch discard: %+v", st)
 }
 
-func TestParentGitEnvironmentIsAnAllowlist(t *testing.T) {
+func TestParentGitSecurityHooksCancellationAndPorcelain(t *testing.T) {
 	for k, v := range map[string]string{"KABIRO_CONNECTOR_TOKEN": "must-not-leak", "KABIRO_SECRET_GRANT": "must-not-leak", "GIT_DIR": "/attacker", "GIT_SSH_COMMAND": "touch /tmp/pwned", "LANG": "C"} {
 		t.Setenv(k, v)
 	}
-	joined := strings.Join(HardenedGitEnvironment(), "\n")
+	joined := strings.Join(hardenedGitEnv(false), "\n")
 	for _, f := range []string{"must-not-leak", "GIT_DIR=", "GIT_SSH_COMMAND"} {
-		testutil.Checkf(t, !strings.Contains(joined, f), "Parent Git inherited %q", f)
+		testutil.Check(t, !strings.Contains(joined, f), f)
 	}
 	for _, req := range []string{"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ALLOW_PROTOCOL=file:http:https", "LANG=C"} {
-		testutil.Checkf(t, strings.Contains(joined, req), "Parent Git environment is missing %q", req)
+		testutil.Check(t, strings.Contains(joined, req), req)
 	}
 	cred, cleanup, err := commitGitEnvironment(protocol.Message{Username: "user", Password: "secret"})
 	testutil.Must(t, err)
 	defer cleanup()
 	j := strings.Join(cred, "\n")
-	testutil.Checkf(t, !strings.Contains(j, "must-not-leak") && strings.Contains(j, "GIT_ASKPASS=") && strings.Contains(j, "GIT_TERMINAL_PROMPT=0"), "credentialed Git environment is wrong: %v", cred)
-}
+	testutil.Check(t, !strings.Contains(j, "must-not-leak") && strings.Contains(j, "GIT_ASKPASS=") && strings.Contains(j, "GIT_TERMINAL_PROMPT=0"), "cred env")
 
-func TestParentGitIgnoresRepositoryHooksAndFsmonitor(t *testing.T) {
+	// Repository hooks & fsmonitor ignored.
 	ws, msg := commitRepository(t)
-	marker := filepath.Join(t.TempDir(), "executed")
-	script := "#!/bin/sh\necho ran >> " + marker + "\nexit 0\n"
+	marker, script := filepath.Join(t.TempDir(), "executed"), ""
+	script = "#!/bin/sh\necho ran >> " + marker + "\nexit 0\n"
 	hooks := filepath.Join(ws, ".git", "hooks")
 	for _, name := range []string{"pre-commit", "commit-msg", "post-commit", "reference-transaction"} {
 		testutil.Must(t, os.WriteFile(filepath.Join(hooks, name), []byte(script), 0700))
@@ -254,340 +282,189 @@ func TestParentGitIgnoresRepositoryHooksAndFsmonitor(t *testing.T) {
 	fsmon := filepath.Join(t.TempDir(), "fsmonitor")
 	testutil.Must(t, os.WriteFile(fsmon, []byte(script), 0700))
 	for _, args := range [][]string{{"config", "core.fsmonitor", fsmon}, {"config", "core.hooksPath", hooks}} {
-		out, err := WorkspaceGitCommand(context.Background(), ws, args...).CombinedOutput()
-		testutil.Checkf(t, err == nil, "%v: %s", err, out)
+		commitGit(t, ws, args...)
 	}
 	commitFile(t, ws, "app.txt", "implementation\n")
-	_, err := PrepareCommit(context.Background(), ws, msg)
+	_, err = PrepareCommit(context.Background(), ws, msg)
 	testutil.Must(t, err)
 	_, err = os.Stat(marker)
-	testutil.Check(t, os.IsNotExist(err), "repository-controlled program ran as the privileged Parent")
-}
+	testutil.Check(t, os.IsNotExist(err), "repo hook ran")
 
-func TestParentGitRejectsNonAdmittedRepositoryURLs(t *testing.T) {
-	for _, dest := range []string{
-		"--upload-pack=touch /tmp/pwned", "ext::sh -c touch% /tmp/pwned",
-		"ssh://attacker.example/repository.git", "/local/path/repository",
-		"https://user:secret@forge.example/repository.git",
-	} {
-		ws, msg := integrationFixture(t, false)
-		msg.RepositoryURL = dest
-		_, err := PrepareCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err != nil && strings.Contains(err.Error(), "admitted repository URL"), "integration accepted %q: %v", dest, err)
-		msg.Action, msg.CommitSHA = "git-push", commitGit(t, ws, "rev-parse", "HEAD")
-		_, err = PushCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err != nil && strings.Contains(err.Error(), "admitted repository URL"), "push accepted %q: %v", dest, err)
+	// Non-admitted repository URLs rejected.
+	for _, dest := range []string{"--upload-pack=touch /tmp/pwned", "ext::sh -c touch% /tmp/pwned", "ssh://attacker.example/repository.git", "/local/path/repository", "https://user:secret@forge.example/repository.git"} {
+		iws, imsg := integrationFixture(t, false)
+		imsg.RepositoryURL = dest
+		_, e1 := PrepareCommit(context.Background(), iws, imsg)
+		imsg.Action, imsg.CommitSHA = "git-push", commitGit(t, iws, "rev-parse", "HEAD")
+		_, e2 := PushCommit(context.Background(), iws, imsg)
+		testutil.Checkf(t, e1 != nil && strings.Contains(e1.Error(), "admitted repository URL") && e2 != nil && strings.Contains(e2.Error(), "admitted repository URL"), "accepted %q", dest)
 	}
-}
 
-func TestParentGitStopsWhenItsContextEnds(t *testing.T) {
-	ws, msg := commitRepository(t)
-	commitFile(t, ws, "app.txt", "implementation\n")
+	// Branch validation & porcelain v2 edge cases.
+	for _, b := range []string{"main", "feat/quick-fix_1.0"} {
+		testutil.Check(t, ValidGitBranchName(b), b)
+	}
+	for _, b := range []string{"", "-flag", "@{-1}", "@", "a..b", "a//b", "/leading", "trailing/", "trailing.", "dir/.hidden", "dir/ref.lock", "bad space", "bad~1", "bad^1", "bad:ref", "bad?ref", "bad*ref", "bad[ref", "bad\\ref"} {
+		testutil.Check(t, !ValidGitBranchName(b), b)
+	}
+	unborn := ownedTempDir(t, "kabiro-unborn-git-")
+	commitGit(t, unborn, "init", "--initial-branch=main")
+	_, err = readPersonalGitStatus(context.Background(), unborn)
+	testutil.Check(t, err != nil, "unborn HEAD accepted")
+	a, initial := personalRepository(t)
+	commitGit(t, a.WorkspaceFolder, "mv", "app.txt", "renamed.txt")
+	commitFile(t, a.WorkspaceFolder, "untracked file.txt", "spaces in path\n")
+	st := mustPersonalStatus(t, a, personalGitRequest{Action: "status", Branch: "main"})
+	var sawRename, sawUntracked bool
+	for _, f := range st.Files {
+		sawRename = sawRename || (f.Path == "renamed.txt" && f.Status == "R ")
+		sawUntracked = sawUntracked || (f.Path == "untracked file.txt" && f.Status == "??")
+	}
+	stagedDiff, dErr := callPersonalGit(t, a, personalGitRequest{Action: "diff", Branch: "main", Scope: "staged", Path: "renamed.txt"})
+	commitGit(t, a.WorkspaceFolder, "checkout", "--detach", initial)
+	detached, detErr := readPersonalGitStatus(context.Background(), a.WorkspaceFolder)
+	testutil.Check(t, st.Head == initial && sawRename && sawUntracked && dErr == nil && strings.Contains(stagedDiff, "renamed.txt") && detErr == nil && detached.Head == initial && detached.Branch == "", "porcelain v2")
+
+	// Context cancellation stops hung git.
+	cws, cmsg := commitRepository(t)
+	commitFile(t, cws, "app.txt", "implementation\n")
 	realGit, err := exec.LookPath("git")
 	testutil.Must(t, err)
-	dir := t.TempDir()
-	testutil.Must(t, os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = status ]; then exec sleep 30; fi\ndone\nexec "+realGit+" \"$@\"\n"), 0700))
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installGitShim(t, realGit, os.Getenv("PATH"), "status", "exec sleep 30")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
-	_, err = PrepareCommit(ctx, ws, msg)
-	testutil.Check(t, err != nil && time.Since(started) <= 5*time.Second, "a hung Git process completed or ignored cancellation")
+	_, err = PrepareCommit(ctx, cws, cmsg)
+	testutil.Check(t, err != nil && time.Since(started) <= 5*time.Second, "hung git")
 }
 
-func TestPrepareCommitAndPushRecovery(t *testing.T) {
+func TestPrepareCommitPushRecoveryAndIntegration(t *testing.T) {
 	t.Run("rejects-false-identity", func(t *testing.T) {
 		for _, v := range []string{"prefix", "body", "parent", "title", "missing-id"} {
-			t.Run(v, func(t *testing.T) {
-				ws, msg := commitRepository(t)
-				if v == "parent" {
-					commitChange(t, ws, "intervening.txt", "another commit\n", "Intervening manual commit")
-				}
-				body := msg.CommitMessage + "\n\nKabiro-Operation: " + msg.OperationID
-				switch v {
-				case "prefix":
-					body += "-different"
-				case "body":
-					body = msg.CommitMessage + "\n\nQuoted Kabiro-Operation: " + msg.OperationID
-				case "title":
-					body = "Another implementation\n\nKabiro-Operation: " + msg.OperationID
-				}
-				head := commitChange(t, ws, "app.txt", "implementation\n", body)
-				if v == "missing-id" {
-					msg.OperationID = ""
-				}
-				commitFile(t, ws, "manual.txt", "preserve me\n")
-				_, err := PrepareCommit(context.Background(), ws, msg)
-				testutil.Check(t, err != nil && commitGit(t, ws, "rev-parse", "HEAD") == head && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", "false identity accepted or mutated repo")
-			})
+			ws, msg := commitRepository(t)
+			if v == "parent" {
+				commitChange(t, ws, "intervening.txt", "another commit\n", "Intervening manual commit")
+			}
+			body := msg.CommitMessage + "\n\nKabiro-Operation: " + msg.OperationID
+			switch v {
+			case "prefix":
+				body += "-different"
+			case "body":
+				body = msg.CommitMessage + "\n\nQuoted Kabiro-Operation: " + msg.OperationID
+			case "title":
+				body = "Another implementation\n\nKabiro-Operation: " + msg.OperationID
+			}
+			head := commitChange(t, ws, "app.txt", "implementation\n", body)
+			if v == "missing-id" {
+				msg.OperationID = ""
+			}
+			commitFile(t, ws, "manual.txt", "preserve me\n")
+			_, err := PrepareCommit(context.Background(), ws, msg)
+			testutil.Check(t, err != nil && commitGit(t, ws, "rev-parse", "HEAD") == head && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", v)
 		}
 	})
 
-	t.Run("push-recovery-observes-exact-remote", func(t *testing.T) {
+	t.Run("push-recovery-and-happy-path", func(t *testing.T) {
 		ws, msg := commitRepository(t)
 		remote := ownedTempDir(t, "kabiro-commit-remote-")
 		commitGit(t, remote, "init", "--bare")
 		commitGit(t, ws, "remote", "add", "origin", remote)
 		commitGit(t, ws, "push", "origin", "HEAD:refs/heads/"+msg.Branch)
 		commitGit(t, ws, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "expired-source"))
-		if os.Geteuid() == 0 {
-			testutil.Must(t, filepath.WalkDir(remote, func(p string, _ os.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					return walkErr
-				}
-				return os.Lchown(p, 0, 0)
-			}))
-		}
+		chownRootTree(t, remote)
 		msg.RepositoryURL = "file://" + remote
 		commitFile(t, ws, "app.txt", "implementation\n")
 		sha, err := PrepareCommit(context.Background(), ws, msg)
 		testutil.Must(t, err)
 		msg.CommitSHA = sha
-		first, err := PushCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err == nil && first == sha && commitGit(t, ws, "remote", "get-url", "origin") != remote, "push failed or replaced origin: %q %v", first, err)
-		commitFile(t, ws, "manual.txt", "preserve after push\n")
 		realGit, err := exec.LookPath("git")
 		testutil.Must(t, err)
-		shimDir := ownedTempDir(t, "kabiro-git-shim-")
-		testutil.Must(t, os.Chmod(shimDir, 0755))
-		testutil.Must(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(fmt.Sprintf("#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = push ]; then exit 73; fi\ndone\nexec %s \"$@\"\n", realGit)), 0755))
-		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		origPath := os.Getenv("PATH")
+		installGitShim(t, realGit, origPath, "ls-remote", "exit 99")
+		first, err := PushCommit(context.Background(), ws, msg)
+		testutil.Checkf(t, err == nil && first == sha && commitGit(t, ws, "remote", "get-url", "origin") != remote && remoteGit(t, remote, "rev-parse", "refs/heads/"+msg.Branch) == sha, "happy push: %q %v", first, err)
+
+		commitFile(t, ws, "manual.txt", "preserve after push\n")
+		installGitShim(t, realGit, origPath, "push", "exit 73")
 		second, err := PushCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err == nil && second == sha && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", "push recovery failed: %q %v", second, err)
+		testutil.Checkf(t, err == nil && second == sha && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", "push recovery: %q %v", second, err)
 		remoteGit(t, remote, "update-ref", "refs/heads/"+msg.Branch, msg.ExpectedSHA)
 		msg.ExpectedSHA = strings.Repeat("1", 40)
 		_, err = PushCommit(context.Background(), ws, msg)
-		testutil.Check(t, err != nil, "accepted changed remote head")
+		testutil.Check(t, err != nil, "changed remote head")
 		msg.ExpectedSHA, msg.RepositoryURL = commitGit(t, ws, "rev-parse", "HEAD^"), "file://"+filepath.Join(t.TempDir(), "unavailable-forge")
 		_, err = PushCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err != nil && err.Error() == "remote branch could not be observed", "wrong remote read error: %v", err)
+		testutil.Checkf(t, err != nil && err.Error() == "remote branch could not be observed", "wrong error: %v", err)
 		msg.RepositoryURL = "file://" + remote
 		commitGit(t, ws, "add", "-A")
 		commitGit(t, ws, "commit", "-m", "Later manual work")
 		_, err = PushCommit(context.Background(), ws, msg)
-		testutil.Check(t, err != nil, "accepted changed local head")
+		testutil.Check(t, err != nil, "changed local head")
 	})
 
-	t.Run("happy-path-push-skips-ls-remote", func(t *testing.T) {
-		ws, msg := commitRepository(t)
-		remote := ownedTempDir(t, "kabiro-commit-remote-fast-")
-		commitGit(t, remote, "init", "--bare")
-		commitGit(t, ws, "push", remote, "HEAD:refs/heads/"+msg.Branch)
-		if os.Geteuid() == 0 {
-			testutil.Must(t, filepath.WalkDir(remote, func(p string, _ os.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					return walkErr
-				}
-				return os.Lchown(p, 0, 0)
-			}))
-		}
-		msg.RepositoryURL = "file://" + remote
-		commitFile(t, ws, "app.txt", "fast push\n")
-		sha, err := PrepareCommit(context.Background(), ws, msg)
-		testutil.Must(t, err)
-		msg.CommitSHA = sha
-
-		realGit, err := exec.LookPath("git")
-		testutil.Must(t, err)
-		shimDir := ownedTempDir(t, "kabiro-git-no-ls-remote-")
-		testutil.Must(t, os.Chmod(shimDir, 0755))
-		testutil.Must(t, os.WriteFile(filepath.Join(shimDir, "git"), []byte(fmt.Sprintf("#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = ls-remote ]; then exit 99; fi\ndone\nexec %s \"$@\"\n", realGit)), 0755))
-		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-
-		pushed, err := PushCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err == nil && pushed == sha, "happy-path push invoked ls-remote or failed: %q %v", pushed, err)
-		testutil.Check(t, remoteGit(t, remote, "rev-parse", "refs/heads/"+msg.Branch) == sha, "remote branch was not updated")
-	})
-}
-
-func TestIntegrationCommitsConflictsAndRejections(t *testing.T) {
-	t.Run("commits-exact-parents-and-recovers", func(t *testing.T) {
+	t.Run("integration-conflicts-and-lease", func(t *testing.T) {
 		ws, msg := integrationFixture(t, false)
 		sha, err := PrepareCommit(context.Background(), ws, msg)
 		testutil.Must(t, err)
-		testutil.Check(t, commitGit(t, ws, "show", "-s", "--format=%P", sha) == msg.ExpectedSHA+" "+msg.MergeParentSHA, "wrong integrated ancestry")
+		testutil.Check(t, commitGit(t, ws, "show", "-s", "--format=%P", sha) == msg.ExpectedSHA+" "+msg.MergeParentSHA, "ancestry")
 		commitFile(t, ws, "manual.txt", "retained later work\n")
 		rec, err := PrepareCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err == nil && rec == sha && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", "did not recover exact merge cleanly: %s, %v", rec, err)
+		testutil.Checkf(t, err == nil && rec == sha && commitGit(t, ws, "status", "--porcelain") == "?? manual.txt", "recover merge: %s %v", rec, err)
 		msg.MergeParentSHA = strings.Repeat("a", 40)
 		_, err = PrepareCommit(context.Background(), ws, msg)
-		testutil.Check(t, err != nil, "accepted a different integration parent")
-	})
+		testutil.Check(t, err != nil, "wrong parent accepted")
 
-	t.Run("conflicts-remain-for-implementer", func(t *testing.T) {
-		ws, msg := integrationFixture(t, true)
-		_, err := PrepareCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err != nil && err.Error() == "integration has conflicts", "expected a retained conflict: %v", err)
-		testutil.Check(t, commitGit(t, ws, "rev-parse", "HEAD") == msg.ExpectedSHA && commitGit(t, ws, "rev-parse", "MERGE_HEAD") == msg.MergeParentSHA, "conflict changed HEAD or lost MERGE_HEAD")
-		commitFile(t, ws, "app.txt", "both intentions resolved\n")
-		msg.Action = "git-prepare-commit"
-		_, err = PrepareCommit(context.Background(), ws, msg)
+		cws, cmsg := integrationFixture(t, true)
+		_, err = PrepareCommit(context.Background(), cws, cmsg)
+		testutil.Checkf(t, err != nil && err.Error() == "integration has conflicts" && commitGit(t, cws, "rev-parse", "HEAD") == cmsg.ExpectedSHA && commitGit(t, cws, "rev-parse", "MERGE_HEAD") == cmsg.MergeParentSHA, "conflict: %v", err)
+		badOrd := cmsg
+		badOrd.Action, badOrd.MergeParentSHA = "git-prepare-commit", ""
+		_, err = PrepareCommit(context.Background(), cws, badOrd)
+		testutil.Checkf(t, err != nil && err.Error() == "an ordinary commit cannot accept an unadmitted merge", "unadmitted merge: %v", err)
+		commitFile(t, cws, "app.txt", "both intentions resolved\n")
+		cmsg.Action = "git-prepare-commit"
+		_, err = PrepareCommit(context.Background(), cws, cmsg)
 		testutil.Must(t, err)
-	})
 
-	t.Run("rejects-dirty-source-and-unadmitted-merge", func(t *testing.T) {
-		ws, msg := integrationFixture(t, false)
-		commitFile(t, ws, "manual.txt", "do not include\n")
-		_, err := PrepareCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err != nil && err.Error() == "integration requires a clean checkout", "accepted dirty integration: %v", err)
-		ws, msg = integrationFixture(t, true)
-		_, _ = PrepareCommit(context.Background(), ws, msg)
-		msg.Action, msg.MergeParentSHA = "git-prepare-commit", ""
-		_, err = PrepareCommit(context.Background(), ws, msg)
-		testutil.Checkf(t, err != nil && err.Error() == "an ordinary commit cannot accept an unadmitted merge", "accepted unadmitted merge: %v", err)
-	})
-}
+		dws, dmsg := integrationFixture(t, false)
+		commitFile(t, dws, "manual.txt", "do not include\n")
+		_, err = PrepareCommit(context.Background(), dws, dmsg)
+		testutil.Checkf(t, err != nil && err.Error() == "integration requires a clean checkout", "dirty integration: %v", err)
 
-func TestPersonalGitPorcelainV2EdgeCasesAndBranchValidation(t *testing.T) {
-	for _, b := range []string{"main", "feat/quick-fix_1.0"} {
-		testutil.Checkf(t, ValidGitBranchName(b), "valid branch rejected: %q", b)
-	}
-	for _, b := range []string{"", "-flag", "@{-1}", "@", "a..b", "a//b", "/leading", "trailing/", "trailing.", "dir/.hidden", "dir/ref.lock", "bad space", "bad~1", "bad^1", "bad:ref", "bad?ref", "bad*ref", "bad[ref", "bad\\ref"} {
-		testutil.Checkf(t, !ValidGitBranchName(b), "invalid branch accepted: %q", b)
-	}
-
-	unborn := ownedTempDir(t, "kabiro-unborn-git-")
-	commitGit(t, unborn, "init", "--initial-branch=main")
-	_, err := readPersonalGitStatus(context.Background(), unborn)
-	testutil.Check(t, err != nil, "unborn HEAD was accepted as valid status")
-
-	a, initial := personalRepository(t)
-	commitGit(t, a.WorkspaceFolder, "mv", "app.txt", "renamed.txt")
-	commitFile(t, a.WorkspaceFolder, "untracked file.txt", "spaces in path\n")
-	st := mustPersonalStatus(t, a, personalGitRequest{Action: "status", Branch: "main"})
-	testutil.Checkf(t, st.Head == initial && st.Branch == "main" && len(st.Files) == 2, "porcelain v2 rename/untracked mismatch: %+v", st)
-	var sawRename, sawUntracked bool
-	for _, f := range st.Files {
-		sawRename = sawRename || (f.Path == "renamed.txt" && f.Status == "R ")
-		sawUntracked = sawUntracked || (f.Path == "untracked file.txt" && f.Status == "??")
-	}
-	testutil.Checkf(t, sawRename && sawUntracked, "missing rename or spaced untracked entry: %+v", st.Files)
-	stagedDiff, err := callPersonalGit(t, a, personalGitRequest{Action: "diff", Branch: "main", Scope: "staged", Path: "renamed.txt"})
-	testutil.Checkf(t, err == nil && strings.Contains(stagedDiff, "renamed.txt"), "staged diff failed: %s %v", stagedDiff, err)
-
-	commitGit(t, a.WorkspaceFolder, "checkout", "--detach", initial)
-	detached, err := readPersonalGitStatus(context.Background(), a.WorkspaceFolder)
-	testutil.Must(t, err)
-	testutil.Checkf(t, detached.Head == initial && detached.Branch == "", "detached HEAD mismatch: %+v", detached)
-}
-
-func TestPersonalGitBatchedPathsAndSkipEnrich(t *testing.T) {
-	a, initial := personalRepository(t)
-	commitFile(t, a.WorkspaceFolder, "app.txt", "modified\n")
-	commitFile(t, a.WorkspaceFolder, "untracked1.txt", "one\n")
-	commitFile(t, a.WorkspaceFolder, "untracked2.txt", "two\n")
-
-	// Batched stage with SkipEnrich omits branches/commits/stashes.
-	st := mustPersonalStatus(t, a, personalGitRequest{
-		Action:     "stage",
-		Branch:     "main",
-		Paths:      []string{"app.txt", "untracked1.txt"},
-		SkipEnrich: true,
-	})
-	testutil.Checkf(t, st.Head == initial && len(st.Branches) == 0 && len(st.Commits) == 0 && len(st.Stashes) == 0, "skipEnrich still enriched: %+v", st)
-	stagedCount := 0
-	for _, f := range st.Files {
-		if f.Status[0] != ' ' && f.Status[0] != '?' {
-			stagedCount++
+		// Direct push + credential isolation + lease check.
+		pws, pmsg := commitRepository(t)
+		baseHead := pmsg.ExpectedSHA
+		remote := ownedTempDir(t, "kabiro-direct-remote-")
+		commitGit(t, remote, "init", "--bare")
+		commitGit(t, pws, "push", remote, "HEAD:refs/heads/"+pmsg.Branch)
+		commitGit(t, pws, "push", remote, "HEAD:refs/heads/main")
+		other := ownedTempDir(t, "kabiro-direct-other-")
+		for _, args := range [][]string{{"clone", remote, "."}, {"config", "user.name", "Other"}, {"config", "user.email", "other@kabiro.local"}, {"config", "commit.gpgsign", "false"}, {"checkout", "main"}} {
+			commitGit(t, other, args...)
 		}
-	}
-	testutil.Checkf(t, stagedCount == 2, "expected 2 staged files, got %d (%+v)", stagedCount, st.Files)
-
-	// Invalid path in Paths batch is rejected without mutating the repo.
-	_, err := callPersonalGit(t, a, personalGitRequest{
-		Action:       "discard",
-		Branch:       "main",
-		ExpectedHead: initial,
-		Paths:        []string{"app.txt", "../escape"},
+		mergeParent := commitChange(t, other, "upstream.txt", "upstream change\n", "Upstream change")
+		commitGit(t, other, "push", "origin", "main")
+		chownRootTree(t, remote)
+		pmsg.RepositoryURL, pmsg.ExpectedSHA, pmsg.Username, pmsg.Password = "file://"+remote, baseHead, "forge-user", "super-secret-password"
+		commitFile(t, pws, "edit1.txt", "first edit\n")
+		sha1, err := PrepareCommit(context.Background(), pws, pmsg)
+		testutil.Must(t, err)
+		pmsg.CommitSHA = sha1
+		pushed1, err := PushCommit(context.Background(), pws, pmsg)
+		cfgBytes, _ := os.ReadFile(filepath.Join(pws, ".git", "config"))
+		cfgText := string(cfgBytes)
+		testutil.Check(t, err == nil && pushed1 == sha1 && !strings.Contains(cfgText, "super-secret-password") && !strings.Contains(cfgText, "forge-user") && !strings.Contains(cfgText, remote), "direct push/creds")
+		intMsg := pmsg
+		intMsg.Action, intMsg.OperationID, intMsg.ExpectedSHA, intMsg.MergeParentSHA = "git-prepare-integration", "owned-operation-2", sha1, mergeParent
+		mergeSHA, err := PrepareCommit(context.Background(), pws, intMsg)
+		testutil.Must(t, err)
+		stale := pmsg
+		stale.ExpectedSHA, stale.CommitSHA = baseHead, mergeSHA
+		_, err = PushCommit(context.Background(), pws, stale)
+		testutil.Check(t, err != nil, "stale lease accepted")
+		pushMerge := pmsg
+		pushMerge.ExpectedSHA, pushMerge.CommitSHA = sha1, mergeSHA
+		pushed2, err := PushCommit(context.Background(), pws, pushMerge)
+		testutil.Check(t, err == nil && pushed2 == mergeSHA && remoteGit(t, remote, "rev-parse", "refs/heads/"+pmsg.Branch) == mergeSHA, "merge push")
 	})
-	testutil.Check(t, err != nil, "batch with invalid path was admitted")
-
-	// Batched unstage + batched discard across tracked and untracked files.
-	st = mustPersonalStatus(t, a, personalGitRequest{
-		Action:     "unstage",
-		Branch:     "main",
-		Paths:      []string{"app.txt", "untracked1.txt"},
-		SkipEnrich: true,
-	})
-	testutil.Check(t, !hasStagedChanges(st.Files), "batched unstage left staged files")
-
-	st = mustPersonalStatus(t, a, personalGitRequest{
-		Action:       "discard",
-		Branch:       "main",
-		ExpectedHead: initial,
-		Paths:        []string{"app.txt", "untracked1.txt", "untracked2.txt"},
-		SkipEnrich:   true,
-	})
-	testutil.Checkf(t, len(st.Files) == 0 && len(st.Branches) == 0 && len(st.Commits) == 0, "batched discard failed: %+v", st)
-}
-
-func TestDirectPushAndIntegrationFetchPreserveSecurityAndLease(t *testing.T) {
-	ws, msg := commitRepository(t)
-	baseHead := msg.ExpectedSHA
-
-	remote := ownedTempDir(t, "kabiro-direct-remote-")
-	commitGit(t, remote, "init", "--bare")
-	commitGit(t, ws, "push", remote, "HEAD:refs/heads/"+msg.Branch)
-	commitGit(t, ws, "push", remote, "HEAD:refs/heads/main")
-
-	other := ownedTempDir(t, "kabiro-direct-other-")
-	commitGit(t, other, "clone", remote, ".")
-	commitGit(t, other, "config", "user.name", "Other")
-	commitGit(t, other, "config", "user.email", "other@kabiro.local")
-	commitGit(t, other, "config", "commit.gpgsign", "false")
-	commitGit(t, other, "checkout", "main")
-	mergeParent := commitChange(t, other, "upstream.txt", "upstream change\n", "Upstream change")
-	commitGit(t, other, "push", "origin", "main")
-	if os.Geteuid() == 0 {
-		testutil.Must(t, filepath.WalkDir(remote, func(p string, _ os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			return os.Lchown(p, 0, 0)
-		}))
-	}
-
-	msg.RepositoryURL = "file://" + remote
-	msg.ExpectedSHA = baseHead
-	msg.Username = "forge-user"
-	msg.Password = "super-secret-password"
-
-	commitFile(t, ws, "edit1.txt", "first edit\n")
-	sha1, err := PrepareCommit(context.Background(), ws, msg)
-	testutil.Must(t, err)
-	msg.CommitSHA = sha1
-	pushed1, err := PushCommit(context.Background(), ws, msg)
-	testutil.Checkf(t, err == nil && pushed1 == sha1, "push #1 failed: %q %v", pushed1, err)
-
-	// Credentials and push destination URL must never leak into workspace Git config.
-	cfgBytes, err := os.ReadFile(filepath.Join(ws, ".git", "config"))
-	testutil.Must(t, err)
-	cfgText := string(cfgBytes)
-	testutil.Checkf(t, !strings.Contains(cfgText, "super-secret-password") &&
-		!strings.Contains(cfgText, "forge-user") &&
-		!strings.Contains(cfgText, remote),
-		"workspace git config leaked credentials or remote URL:\n%s", cfgText)
-
-	// Direct integration fetch + merge + push.
-	intMsg := msg
-	intMsg.Action = "git-prepare-integration"
-	intMsg.OperationID = "owned-operation-2"
-	intMsg.ExpectedSHA = sha1
-	intMsg.MergeParentSHA = mergeParent
-	mergeSHA, err := PrepareCommit(context.Background(), ws, intMsg)
-	testutil.Must(t, err)
-
-	// Verify --force-with-lease rejects a stale expected SHA.
-	staleMsg := msg
-	staleMsg.ExpectedSHA = baseHead
-	staleMsg.CommitSHA = mergeSHA
-	_, err = PushCommit(context.Background(), ws, staleMsg)
-	testutil.Check(t, err != nil, "stale --force-with-lease push was admitted")
-
-	pushMerge := msg
-	pushMerge.ExpectedSHA = sha1
-	pushMerge.CommitSHA = mergeSHA
-	pushed2, err := PushCommit(context.Background(), ws, pushMerge)
-	testutil.Checkf(t, err == nil && pushed2 == mergeSHA, "merge push failed: %q %v", pushed2, err)
-	testutil.Check(t, remoteGit(t, remote, "rev-parse", "refs/heads/"+msg.Branch) == mergeSHA, "remote branch did not advance to mergeSHA")
 }

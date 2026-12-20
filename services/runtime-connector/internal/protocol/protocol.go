@@ -3,69 +3,108 @@ package protocol
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"strings"
+	"sync"
 )
 
 var ErrResponseTooLarge = errors.New("channel response exceeded limit")
 
+const (
+	BinaryOpStreamData       byte = 0x01
+	BinaryOpWebSocketMessage byte = 0x02
+	BinaryOpBrowserAppData   byte = 0x02
+	BinaryOpBrowserAppSocket byte = 0x03
+	BinaryOpProcessOutput    byte = 0x04
+	BinaryFlagWSText         byte = 0x00
+	BinaryFlagWSBinary       byte = 0x01
+
+	ConnectorProtocol        = "kabiro-runtime-connector-v1"
+	MaxMessageBytes          = 8 << 20
+	MaxControlBytes          = 12 << 20
+	MaxResponseBytes         = 34 << 20
+	MaxResponseCookies       = 128
+	MaxResponseCookieBytes   = 64 << 10
+	MaxAppAuthorizationBytes = 16 << 10
+
+	SSHOpOpen            byte   = 0x01
+	SSHOpOpenOK          byte   = 0x02
+	SSHOpOpenErr         byte   = 0x03
+	SSHOpRequest         byte   = 0x04
+	SSHOpReply           byte   = 0x05
+	SSHOpData            byte   = 0x06
+	SSHOpStderr          byte   = 0x07
+	SSHOpEOF             byte   = 0x08
+	SSHOpClose           byte   = 0x09
+	SSHOpExit            byte   = 0x0A
+	SSHOpWindow          byte   = 0x0B
+	SSHChannelWindow            = 1 << 20
+	SSHWindowMinCharge          = 1 << 10
+	SSHWindowRefillAt           = 256 << 10
+	SSHDataChunkBytes           = 32 << 10
+	SSHReasonProhibited  uint32 = 1
+	SSHReasonConnectFail uint32 = 2
+	SSHReasonUnknownType uint32 = 3
+	SSHReasonResource    uint32 = 4
+)
+
+type BinarySender func(opcode, flags byte, streamID string, payload []byte) error
+
 func DecodeStrictJSON[T any](r io.Reader) (T, error) {
-	var value T
-	decoder := json.NewDecoder(r)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&value); err != nil {
-		return value, err
+	var v T
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&v); err != nil {
+		return v, err
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return value, errors.New("trailing JSON data")
+	if err := dec.Decode(new(any)); err != io.EOF {
+		return v, errors.New("trailing JSON data")
 	}
-	return value, nil
+	return v, nil
 }
 
 func NewUUID() (string, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
+	var v [16]byte
+	if _, err := rand.Read(v[:]); err != nil {
 		return "", err
 	}
-	value[6], value[8] = value[6]&0x0f|0x40, value[8]&0x3f|0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", value[:4], value[4:6], value[6:8], value[8:10], value[10:]), nil
+	v[6], v[8] = v[6]&0x0f|0x40, v[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", v[:4], v[4:6], v[6:8], v[8:10], v[10:]), nil
 }
 
-// WriteChunks splits data into bounded chunks and passes each to emit.
 func WriteChunks(data []byte, chunkSize int, emit func([]byte) error) (int, error) {
 	written := 0
 	for len(data) > 0 {
-		size := min(len(data), chunkSize)
-		if err := emit(data[:size]); err != nil {
+		n := min(len(data), chunkSize)
+		if err := emit(data[:n]); err != nil {
 			return written, err
 		}
-		written += size
-		data = data[size:]
+		written, data = written+n, data[n:]
 	}
 	return written, nil
 }
 
-// StreamChunks reads r in chunkSize pieces and passes each raw chunk to emit.
-// When maxBytes > 0, returns ErrResponseTooLarge if exceeded.
 func StreamChunks(r io.Reader, chunkSize int, maxBytes int64, emit func([]byte) error) error {
 	if maxBytes > 0 {
 		r = io.LimitReader(r, maxBytes+1)
 	}
-	buffer := make([]byte, chunkSize)
+	buf := make([]byte, chunkSize)
 	var total int64
 	for {
-		count, readErr := r.Read(buffer)
-		if count > 0 {
+		n, readErr := r.Read(buf)
+		if n > 0 {
 			if maxBytes > 0 {
-				total += int64(count)
-				if total > maxBytes {
+				if total += int64(n); total > maxBytes {
 					return ErrResponseTooLarge
 				}
 			}
-			if err := emit(buffer[:count]); err != nil {
+			if err := emit(buf[:n]); err != nil {
 				return err
 			}
 		}
@@ -78,29 +117,18 @@ func StreamChunks(r io.Reader, chunkSize int, maxBytes int64, emit func([]byte) 
 	}
 }
 
-type BinarySender func(opcode, flags byte, streamID string, payload []byte) error
-
-const (
-	BinaryOpStreamData       byte = 0x01
-	BinaryOpWebSocketMessage byte = 0x02
-	BinaryFlagWSText         byte = 0x00
-	BinaryFlagWSBinary       byte = 0x01
-)
-
-// EncodeBinaryStreamFrame encodes [opcode][1B idLen][idBytes][payload].
-func EncodeBinaryStreamFrame(opcode byte, id string, payload []byte) ([]byte, error) {
+func EncodeBinaryStreamFrame(op byte, id string, payload []byte) ([]byte, error) {
 	if len(id) == 0 || len(id) > 255 {
 		return nil, errors.New("invalid binary frame stream id")
 	}
 	buf := make([]byte, 2+len(id)+len(payload))
-	buf[0], buf[1] = opcode, byte(len(id))
+	buf[0], buf[1] = op, byte(len(id))
 	copy(buf[2:], id)
 	copy(buf[2+len(id):], payload)
 	return buf, nil
 }
 
-// EncodeBinarySocketFrame encodes [opcode][1B flags][1B idLen][idBytes][payload].
-func EncodeBinarySocketFrame(opcode, flags byte, id string, payload []byte) ([]byte, error) {
+func EncodeBinarySocketFrame(op, flags byte, id string, payload []byte) ([]byte, error) {
 	if len(id) == 0 || len(id) > 255 {
 		return nil, errors.New("invalid binary frame stream id")
 	}
@@ -108,13 +136,12 @@ func EncodeBinarySocketFrame(opcode, flags byte, id string, payload []byte) ([]b
 		return nil, errors.New("invalid binary websocket flags")
 	}
 	buf := make([]byte, 3+len(id)+len(payload))
-	buf[0], buf[1], buf[2] = opcode, flags, byte(len(id))
+	buf[0], buf[1], buf[2] = op, flags, byte(len(id))
 	copy(buf[3:], id)
 	copy(buf[3+len(id):], payload)
 	return buf, nil
 }
 
-// DecodeBinaryStreamFrame decodes [opcode][1B idLen][idBytes][payload].
 func DecodeBinaryStreamFrame(raw []byte) (string, []byte, error) {
 	if len(raw) < 2 {
 		return "", nil, errors.New("binary frame too short")
@@ -126,7 +153,6 @@ func DecodeBinaryStreamFrame(raw []byte) (string, []byte, error) {
 	return string(raw[2 : 2+idLen]), raw[2+idLen:], nil
 }
 
-// DecodeBinarySocketFrame decodes [opcode][1B flags][1B idLen][idBytes][payload].
 func DecodeBinarySocketFrame(raw []byte) (byte, string, []byte, error) {
 	if len(raw) < 3 {
 		return 0, "", nil, errors.New("binary websocket-message frame too short")
@@ -138,21 +164,17 @@ func DecodeBinarySocketFrame(raw []byte) (byte, string, []byte, error) {
 	return flags, string(raw[3 : 3+idLen]), raw[3+idLen:], nil
 }
 
-// EncodeBinaryFrame encodes hot data frames as raw binary WebSocket payloads:
-//   - 0x01 stream-data:       [0x01][1B idLen][idBytes][payload]
-//   - 0x02 websocket-message: [0x02][1B flags: 0x00=text, 0x01=binary][1B idLen][idBytes][payload]
-func EncodeBinaryFrame(opcode, flags byte, id string, payload []byte) ([]byte, error) {
-	switch opcode {
-	case BinaryOpStreamData:
-		return EncodeBinaryStreamFrame(opcode, id, payload)
+func EncodeBinaryFrame(op, flags byte, id string, payload []byte) ([]byte, error) {
+	switch op {
+	case BinaryOpStreamData, BinaryOpProcessOutput:
+		return EncodeBinaryStreamFrame(op, id, payload)
 	case BinaryOpWebSocketMessage:
-		return EncodeBinarySocketFrame(opcode, flags, id, payload)
+		return EncodeBinarySocketFrame(op, flags, id, payload)
 	default:
-		return nil, fmt.Errorf("unknown binary frame opcode: 0x%02x", opcode)
+		return nil, fmt.Errorf("unknown binary frame opcode: 0x%02x", op)
 	}
 }
 
-// DecodeBinaryFrame decodes a binary WebSocket data frame into a Message with RawData populated.
 func DecodeBinaryFrame(raw []byte) (Message, error) {
 	if len(raw) < 2 {
 		return Message{}, errors.New("binary frame too short")
@@ -164,6 +186,12 @@ func DecodeBinaryFrame(raw []byte) (Message, error) {
 			return Message{}, err
 		}
 		return Message{Type: "stream-data", StreamID: id, RawData: payload}, nil
+	case BinaryOpProcessOutput:
+		id, payload, err := DecodeBinaryStreamFrame(raw)
+		if err != nil {
+			return Message{}, err
+		}
+		return Message{Type: "process-output", Process: id, RawData: payload}, nil
 	case BinaryOpWebSocketMessage:
 		flags, id, payload, err := DecodeBinarySocketFrame(raw)
 		if err != nil {
@@ -179,70 +207,57 @@ func DecodeBinaryFrame(raw []byte) (Message, error) {
 	}
 }
 
-const (
-	ConnectorProtocol = "kabiro-runtime-connector-v1"
-	MaxMessageBytes   = 8 << 20
-	MaxControlBytes   = 12 << 20
-	MaxResponseBytes  = 16 << 20
-	// Match the response-only cookie bounds in Kabiro's Runtime Hub.
-	MaxResponseCookies       = 128
-	MaxResponseCookieBytes   = 64 << 10
-	MaxAppAuthorizationBytes = 16 << 10
-)
-
 type Message struct {
-	Type                 string            `json:"type"`
-	Role                 string            `json:"role,omitempty"`
-	AttemptID            string            `json:"runtimeAttemptId,omitempty"`
-	Generation           uint64            `json:"generation,omitempty"`
-	Phase                string            `json:"phase,omitempty"`
-	Process              string            `json:"process,omitempty"`
-	ProcessLabel         string            `json:"processLabel,omitempty"`
-	ProcessState         string            `json:"processState,omitempty"`
-	StartedAt            string            `json:"startedAt,omitempty"`
-	ExitCode             *int              `json:"exitCode,omitempty"`
-	TerminalID           string            `json:"terminalId,omitempty"`
-	TerminalCount        *int              `json:"terminalCount,omitempty"`
-	TerminalBusy         *int              `json:"terminalBusy,omitempty"`
-	TerminalRevision     *uint64           `json:"terminalRevision,omitempty"`
-	CommandCount         *int              `json:"commandCount,omitempty"`
-	Channels             []Channel         `json:"channels,omitempty"`
-	SourceEpoch          *uint64           `json:"sourceEpoch,omitempty"`
-	StreamID             string            `json:"streamId,omitempty"`
-	Channel              string            `json:"channel,omitempty"`
-	Method               string            `json:"method,omitempty"`
-	Path                 string            `json:"path,omitempty"`
-	Headers              map[string]string `json:"headers,omitempty"`
-	Cookies              []string          `json:"cookies,omitempty"`
-	AppAuthorization     string            `json:"appAuthorization,omitempty"`
-	Status               int               `json:"status,omitempty"`
-	Data                 string            `json:"data,omitempty"`
-	RawData              []byte            `json:"-"`
-	MessageType          int               `json:"messageType,omitempty"`
-	Protocol             string            `json:"protocol,omitempty"`
-	Error                string            `json:"error,omitempty"`
-	OperationID          string            `json:"operationId,omitempty"`
-	Action               string            `json:"action,omitempty"`
-	Branch               string            `json:"branch,omitempty"`
-	ExpectedSHA          string            `json:"expectedSha,omitempty"`
-	MergeParentSHA       string            `json:"mergeParentSha,omitempty"`
-	CommitSHA            string            `json:"commitSha,omitempty"`
-	RepositoryURL        string            `json:"repositoryURL,omitempty"`
-	RemoteSHA            string            `json:"remoteSha,omitempty"`
-	CommitMessage        string            `json:"commitMessage,omitempty"`
-	AuthorName           string            `json:"authorName,omitempty"`
-	AuthorEmail          string            `json:"authorEmail,omitempty"`
-	Username             string            `json:"username,omitempty"`
-	Password             string            `json:"password,omitempty"`
+	Type             string            `json:"type"`
+	Role             string            `json:"role,omitempty"`
+	AttemptID        string            `json:"runtimeAttemptId,omitempty"`
+	Generation       uint64            `json:"generation,omitempty"`
+	Phase            string            `json:"phase,omitempty"`
+	Process          string            `json:"process,omitempty"`
+	ProcessLabel     string            `json:"processLabel,omitempty"`
+	ProcessState     string            `json:"processState,omitempty"`
+	StartedAt        string            `json:"startedAt,omitempty"`
+	ExitCode         *int              `json:"exitCode,omitempty"`
+	TerminalID       string            `json:"terminalId,omitempty"`
+	TerminalCount    *int              `json:"terminalCount,omitempty"`
+	TerminalBusy     *int              `json:"terminalBusy,omitempty"`
+	TerminalRevision *uint64           `json:"terminalRevision,omitempty"`
+	CommandCount     *int              `json:"commandCount,omitempty"`
+	Channels         []Channel         `json:"channels,omitempty"`
+	StreamID         string            `json:"streamId,omitempty"`
+	Channel          string            `json:"channel,omitempty"`
+	Method           string            `json:"method,omitempty"`
+	Path             string            `json:"path,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	Cookies          []string          `json:"cookies,omitempty"`
+	AppAuthorization string            `json:"appAuthorization,omitempty"`
+	Status           int               `json:"status,omitempty"`
+	BodyStream       bool              `json:"bodyStream,omitempty"`
+	Data             string            `json:"data,omitempty"`
+	RawData          []byte            `json:"-"`
+	MessageType      int               `json:"messageType,omitempty"`
+	Protocol         string            `json:"protocol,omitempty"`
+	Error            string            `json:"error,omitempty"`
+	OperationID      string            `json:"operationId,omitempty"`
+	Action           string            `json:"action,omitempty"`
+	Branch           string            `json:"branch,omitempty"`
+	ExpectedSHA      string            `json:"expectedSha,omitempty"`
+	MergeParentSHA   string            `json:"mergeParentSha,omitempty"`
+	CommitSHA        string            `json:"commitSha,omitempty"`
+	RepositoryURL    string            `json:"repositoryURL,omitempty"`
+	RemoteSHA        string            `json:"remoteSha,omitempty"`
+	CommitMessage    string            `json:"commitMessage,omitempty"`
+	AuthorName       string            `json:"authorName,omitempty"`
+	AuthorEmail      string            `json:"authorEmail,omitempty"`
+	Username         string            `json:"username,omitempty"`
+	Password         string            `json:"password,omitempty"`
 }
 
-// PayloadBytes returns RawData when populated from a binary frame, otherwise
-// base64-decodes Data from a legacy JSON frame.
-func (message Message) PayloadBytes() ([]byte, error) {
-	if message.RawData != nil {
-		return message.RawData, nil
+func (m Message) PayloadBytes() ([]byte, error) {
+	if m.RawData != nil {
+		return m.RawData, nil
 	}
-	return base64.StdEncoding.DecodeString(message.Data)
+	return base64.StdEncoding.DecodeString(m.Data)
 }
 
 type CommandRequest struct {
@@ -259,7 +274,6 @@ type CommandRead struct {
 	Stderr uint64 `json:"stderr,omitempty"`
 }
 
-// State and identity are compact observations. Output is only a bounded in-memory tail.
 type CommandView struct {
 	ID          string `json:"id"`
 	Digest      string `json:"digest"`
@@ -284,12 +298,12 @@ func ErrorText(err error) string {
 	return err.Error()
 }
 
-func ValidAppAuthorization(value string) bool {
-	if len(value) > MaxAppAuthorizationBytes {
+func ValidAppAuthorization(v string) bool {
+	if len(v) > MaxAppAuthorizationBytes {
 		return false
 	}
-	for _, character := range value {
-		if character < 0x20 || character == 0x7f || character > 0xff {
+	for _, c := range v {
+		if c < 0x20 || c == 0x7f || c > 0xff {
 			return false
 		}
 	}
@@ -301,13 +315,12 @@ func ValidResponseCookies(cookies []string) bool {
 		return false
 	}
 	total := 0
-	for _, cookie := range cookies {
-		total += len(cookie)
-		if cookie == "" || total > MaxResponseCookieBytes {
+	for _, c := range cookies {
+		if total += len(c); c == "" || total > MaxResponseCookieBytes {
 			return false
 		}
-		for _, character := range cookie {
-			if (character < 0x20 && character != '\t') || character == 0x7f {
+		for _, ch := range c {
+			if (ch < 0x20 && ch != '\t') || ch == 0x7f {
 				return false
 			}
 		}
@@ -316,24 +329,153 @@ func ValidResponseCookies(cookies []string) bool {
 }
 
 func FlattenHeaders(headers http.Header) map[string]string {
-	result := make(map[string]string, len(headers))
-	for name, values := range headers {
-		if len(values) > 0 {
-			result[name] = values[0]
+	res := make(map[string]string, len(headers))
+	for k, v := range headers {
+		if len(v) > 0 {
+			res[k] = v[0]
 		}
 	}
-	return result
+	return res
 }
 
-// ValidCommitSHA reports whether value is a lowercase 40-char SHA-1 or 64-char SHA-256 commit hash.
-func ValidCommitSHA(value string) bool {
-	if len(value) != 40 && len(value) != 64 {
+func ValidCommitSHA(v string) bool {
+	if len(v) != 40 && len(v) != 64 {
 		return false
 	}
-	for _, char := range value {
-		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f')) {
+	for _, c := range v {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
 			return false
 		}
 	}
 	return true
+}
+
+type SSHOpenPayload struct {
+	Kind string `json:"kind"`
+	Host string `json:"host,omitempty"`
+	Port uint16 `json:"port,omitempty"`
+}
+
+type SSHErrorPayload struct {
+	Reason  uint32 `json:"reason"`
+	Message string `json:"message"`
+}
+
+type SSHRequestPayload struct {
+	ReqID   uint32 `json:"reqId,omitempty"`
+	Type    string `json:"type"`
+	Term    string `json:"term,omitempty"`
+	Cols    uint32 `json:"cols,omitempty"`
+	Rows    uint32 `json:"rows,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Value   string `json:"value,omitempty"`
+	Command string `json:"command,omitempty"`
+}
+
+type SSHReplyPayload struct {
+	ReqID uint32 `json:"reqId"`
+	OK    bool   `json:"ok"`
+}
+
+func EncodeSSHFrame(op byte, chanID uint32, payload []byte) []byte {
+	buf := make([]byte, 5+len(payload))
+	buf[0] = op
+	binary.BigEndian.PutUint32(buf[1:5], chanID)
+	copy(buf[5:], payload)
+	return buf
+}
+
+func EncodeSSHJSON(op byte, chanID uint32, v any) ([]byte, error) {
+	payload, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	return EncodeSSHFrame(op, chanID, payload), nil
+}
+
+func EncodeSSHUint32(op byte, chanID, v uint32) []byte {
+	var raw [4]byte
+	binary.BigEndian.PutUint32(raw[:], v)
+	return EncodeSSHFrame(op, chanID, raw[:])
+}
+
+func DecodeSSHFrame(raw []byte) (byte, uint32, []byte, error) {
+	if len(raw) < 5 {
+		return 0, 0, nil, errors.New("SSH mux frame too short")
+	}
+	return raw[0], binary.BigEndian.Uint32(raw[1:5]), raw[5:], nil
+}
+
+func SSHLoopbackTarget(host string, port uint32) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	ip := net.ParseIP(h)
+	return (h == "localhost" || (ip != nil && ip.IsLoopback())) && port > 0 && port <= 65535
+}
+
+func SSHDataCharge(n int) int { return max(n, SSHWindowMinCharge) }
+
+type SSHWindow struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	avail  int
+	closed bool
+}
+
+func NewSSHWindow(initial int) *SSHWindow {
+	w := &SSHWindow{avail: initial}
+	w.cond = sync.NewCond(&w.mu)
+	return w
+}
+
+func (w *SSHWindow) Reserve(maxBytes int) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for !w.closed && w.avail < SSHWindowMinCharge {
+		w.cond.Wait()
+	}
+	if w.closed {
+		return 0
+	}
+	grant := min(w.avail, maxBytes)
+	w.avail -= grant
+	return grant
+}
+
+func (w *SSHWindow) Release(delta int) {
+	if delta <= 0 {
+		return
+	}
+	w.mu.Lock()
+	w.avail = min(w.avail+delta, SSHChannelWindow*2)
+	w.cond.Broadcast()
+	w.mu.Unlock()
+}
+
+func (w *SSHWindow) Close() {
+	w.mu.Lock()
+	w.closed = true
+	w.cond.Broadcast()
+	w.mu.Unlock()
+}
+
+func PumpSSHOutput(win *SSHWindow, r io.Reader, emit func([]byte) error) error {
+	buf := make([]byte, SSHDataChunkBytes)
+	for {
+		grant := win.Reserve(len(buf))
+		if grant == 0 {
+			return nil
+		}
+		n, err := r.Read(buf[:grant])
+		if n > 0 {
+			win.Release(grant - SSHDataCharge(n))
+			if sendErr := emit(buf[:n]); sendErr != nil {
+				return sendErr
+			}
+		} else {
+			win.Release(grant)
+		}
+		if err != nil {
+			return err
+		}
+	}
 }

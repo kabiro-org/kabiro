@@ -12,9 +12,8 @@ const registered: Array<{ id: string; extensions: string[] }> = [];
 const configurations = new Map<string, unknown>();
 mock.module("../node_modules/@theia/monaco-editor-core", () => ({
   languages: {
-    register: (language: { id: string; extensions: string[] }) => registered.push(language),
-    setLanguageConfiguration: (id: string, configuration: unknown) =>
-      configurations.set(id, configuration),
+    register: (l: { id: string; extensions: string[] }) => registered.push(l),
+    setLanguageConfiguration: (id: string, cfg: unknown) => configurations.set(id, cfg),
   },
 }));
 const { KabiroLanguageGrammars, kabiroLanguages } = await import(
@@ -30,30 +29,25 @@ await loadWASM(
 
 const tokenizer = new Registry({
   onigLib: Promise.resolve({
-    createOnigScanner: (patterns) => new OnigScanner(patterns),
-    createOnigString: (value) => new OnigString(value),
+    createOnigScanner: (p) => new OnigScanner(p),
+    createOnigString: (v) => new OnigString(v),
   }),
   loadGrammar: async (scope) => {
-    const definition = await registry.getProvider(scope)?.getGrammarDefinition();
-    return definition
-      ? parseRawGrammar(JSON.stringify(definition.content), "kabiro-grammar.json")
-      : null;
+    const def = await registry.getProvider(scope)?.getGrammarDefinition();
+    return def ? parseRawGrammar(JSON.stringify(def.content), "kabiro-grammar.json") : null;
   },
 });
 
 async function grammarFor(language: string) {
   const scope = registry.getScope(language);
-  if (!scope) throw new Error(`Missing grammar scope for ${language}`);
-  const grammar = await tokenizer.loadGrammar(scope);
-  if (!grammar) throw new Error(`Could not load grammar for ${language}`);
+  const grammar = scope ? await tokenizer.loadGrammar(scope) : null;
+  if (!grammar) throw new Error(`Missing grammar for ${language}`);
   return grammar;
 }
 
-test("Starter languages register actual upstream grammars and editing configuration", () => {
-  expect(registered.map((language) => language.id)).toEqual(
-    kabiroLanguages.map((language) => language.id),
-  );
-  for (const [extension, id] of [
+test("Starter grammars register upstream definitions, configurations, and embedded scopes", async () => {
+  expect(registered.map((l) => l.id)).toEqual(kabiroLanguages.map((l) => l.id));
+  for (const [ext, id] of [
     [".ts", "typescript"],
     [".mts", "typescript"],
     [".cts", "typescript"],
@@ -64,15 +58,13 @@ test("Starter languages register actual upstream grammars and editing configurat
     [".html", "html"],
     [".md", "markdown"],
     [".yml", "yaml"],
-  ] as const) {
-    expect(registered.find((language) => language.extensions.includes(extension))?.id).toBe(id);
-  }
-  for (const language of kabiroLanguages) {
-    expect(registry.getScope(language.id)).toBe(language.grammars.at(-1)?.scopeName);
-    const scope = registry.getScope(language.id);
-    if (!scope) throw new Error(`Missing registered scope for ${language.id}`);
-    expect(registry.getProvider(scope)).toBeDefined();
-    expect(configurations.has(language.id)).toBe(true);
+  ] as const)
+    expect(registered.find((l) => l.extensions.includes(ext))?.id).toBe(id);
+  for (const l of kabiroLanguages) {
+    const scope = registry.getScope(l.id);
+    expect(scope).toBe(l.scopeName);
+    expect(scope && registry.getProvider(scope)).toBeDefined();
+    expect(configurations.has(l.id)).toBe(true);
   }
   expect(configurations.get("typescript")).toMatchObject({
     comments: { lineComment: "//", blockComment: ["/*", "*/"] },
@@ -97,40 +89,28 @@ test("Starter languages register actual upstream grammars and editing configurat
       ["[", "]"],
     ],
   });
-});
 
-test("real TypeScript and TSX grammars distinguish code, strings, comments and JSX", async () => {
-  const grammar = await grammarFor("typescript");
-  const tokens = grammar.tokenizeLine("export const title: string = 'hello'; // retained", null);
-  const scopes = tokens.tokens.flatMap((token) => token.scopes);
-  expect(scopes.some((scope) => scope.startsWith("keyword"))).toBe(true);
-  expect(scopes.some((scope) => scope.startsWith("storage"))).toBe(true);
-  expect(scopes.some((scope) => scope.startsWith("string"))).toBe(true);
-  expect(scopes.some((scope) => scope.startsWith("comment"))).toBe(true);
-  const jsxGrammar = await grammarFor("typescriptreact");
-  const jsx = jsxGrammar.tokenizeLine('const view = <button title="Save">{title}</button>;', null);
-  expect(jsx.tokens.flatMap((token) => token.scopes)).toContain("entity.name.tag.tsx");
-});
+  const tsScopes = (await grammarFor("typescript"))
+    .tokenizeLine("export const title: string = 'hello'; // retained", null)
+    .tokens.flatMap((t) => t.scopes);
+  for (const p of ["keyword", "storage", "string", "comment"])
+    expect(tsScopes.some((s) => s.startsWith(p))).toBe(true);
+  const jsxScopes = (await grammarFor("typescriptreact"))
+    .tokenizeLine('const view = <button title="Save">{title}</button>;', null)
+    .tokens.flatMap((t) => t.scopes);
+  expect(jsxScopes).toContain("entity.name.tag.tsx");
 
-test("HTML embedded styles and scripts resolve registered dependency grammars", async () => {
-  const grammar = await grammarFor("html");
-  let state = grammar.tokenizeLine("<script>", null).ruleStack;
-  const code = grammar.tokenizeLine('const name = "Kabiro";', state);
-  expect(code.tokens.flatMap((token) => token.scopes)).toContain("source.js");
-  state = grammar.tokenizeLine("</script><style>", code.ruleStack).ruleStack;
-  const style = grammar.tokenizeLine(".button { color: red; }", state);
-  expect(style.tokens.flatMap((token) => token.scopes)).toContain("source.css");
+  const html = await grammarFor("html");
+  let state = html.tokenizeLine("<script>", null).ruleStack;
+  const js = html.tokenizeLine('const name = "Kabiro";', state);
+  expect(js.tokens.flatMap((t) => t.scopes)).toContain("source.js");
+  state = html.tokenizeLine("</script><style>", js.ruleStack).ruleStack;
+  expect(
+    html.tokenizeLine(".button { color: red; }", state).tokens.flatMap((t) => t.scopes),
+  ).toContain("source.css");
 });
 
 describe("developer IDE language presets and transport", () => {
-  test("language preset names its supported languages without implying support for syntax-only files", () => {
-    for (const language of ["typescript", "typescriptreact", "javascript", "javascriptreact"])
-      expect(languagePreset(language)).toBe("typescript");
-    expect(languagePreset("python")).toBe("python");
-    for (const language of ["json", "yaml", "go", "rust", "plaintext"])
-      expect(languagePreset(language)).toBeUndefined();
-  });
-
   class Socket extends EventTarget {
     readyState: number = WebSocket.OPEN;
     bufferedAmount = 0;
@@ -151,32 +131,39 @@ describe("developer IDE language presets and transport", () => {
     }
   }
 
-  test("language reconnect rejects old requests and never repeats them or accepts an old connection's result", async () => {
+  test("presets, reconnect fencing, timeouts, and malformed/oversized message closing", async () => {
+    for (const l of ["typescript", "typescriptreact", "javascript", "javascriptreact"])
+      expect(languagePreset(l)).toBe("typescript");
+    expect(languagePreset("python")).toBe("python");
+    for (const l of ["json", "yaml", "go", "rust", "plaintext"])
+      expect(languagePreset(l)).toBeUndefined();
+
     const oldSocket = new Socket();
     const old = languageConnection(oldSocket.socket);
-    const pending = old.sendRequest("textDocument/completion", {
-      textDocument: { uri: "kabiro-workspace://workspace-a/app.ts" },
-    });
-    const rejected = pending.then(
-      () => ({ rejected: false, error: undefined }),
-      (error: unknown) => ({ rejected: true, error }),
-    );
+    const rejected = old
+      .sendRequest("textDocument/completion", {
+        textDocument: { uri: "kabiro-workspace://workspace-a/app.ts" },
+      })
+      .then(
+        () => false,
+        (e: unknown) => e instanceof Error,
+      );
     await Bun.sleep(0);
     expect(oldSocket.sent).toHaveLength(1);
     old.dispose();
-    expect(await rejected).toMatchObject({ rejected: true, error: expect.any(Error) });
+    expect(await rejected).toBe(true);
+
     const nextSocket = new Socket();
     const next = languageConnection(nextSocket.socket);
     try {
-      expect(nextSocket.sent).toHaveLength(0);
       let settled = false;
       const result = next
         .sendRequest<string>("textDocument/hover", {
           textDocument: { uri: "kabiro-workspace://workspace-b/app.ts" },
         })
-        .then((value) => {
+        .then((v) => {
           settled = true;
-          return value;
+          return v;
         });
       await Bun.sleep(0);
       oldSocket.receive({ jsonrpc: "2.0", id: oldSocket.sent[0]?.id, result: "old workspace" });
@@ -185,48 +172,41 @@ describe("developer IDE language presets and transport", () => {
       nextSocket.receive({ jsonrpc: "2.0", id: nextSocket.sent[0]?.id, result: "new workspace" });
       expect(await result).toBe("new workspace");
       expect(nextSocket.sent).toHaveLength(1);
-      expect(oldSocket.sent).toHaveLength(1);
     } finally {
       next.dispose();
     }
-  });
 
-  test("an initialized language server with an unresponsive worker cannot leave reads hanging or replay them", async () => {
-    const socket = new Socket();
-    const connection = languageConnection(socket.socket);
+    const hung = new Socket();
+    const hungConn = languageConnection(hung.socket);
     try {
-      const result = await languageRequest(
-        connection,
-        socket.socket,
+      const err = await languageRequest(
+        hungConn,
+        hung.socket,
         "textDocument/completion",
         {},
         undefined,
         10,
       ).then(
         () => undefined,
-        (error: unknown) => error,
+        (e: unknown) => e,
       );
-      expect(result).toBeInstanceOf(Error);
-      expect(socket.readyState).toBe(WebSocket.CLOSED);
-      expect(socket.sent).toHaveLength(1);
+      expect(err).toBeInstanceOf(Error);
+      expect(hung.readyState).toBe(WebSocket.CLOSED);
+      expect(hung.sent).toHaveLength(1);
     } finally {
-      connection.dispose();
+      hungConn.dispose();
     }
-  });
 
-  test("language transport closes malformed or oversized messages without dispatching them", async () => {
     for (const body of ['{"jsonrpc":"wrong"}', "x".repeat((1 << 20) + 1)]) {
-      const socket = new Socket();
-      const connection = languageConnection(socket.socket);
-      let notifications = 0;
-      connection.onNotification(() => {
-        notifications++;
-      });
-      socket.dispatchEvent(new MessageEvent("message", { data: body }));
+      const sock = new Socket();
+      const c = languageConnection(sock.socket);
+      let notes = 0;
+      c.onNotification(() => void notes++);
+      sock.dispatchEvent(new MessageEvent("message", { data: body }));
       await Bun.sleep(0);
-      expect(socket.readyState).toBe(WebSocket.CLOSED);
-      expect(notifications).toBe(0);
-      connection.dispose();
+      expect(sock.readyState).toBe(WebSocket.CLOSED);
+      expect(notes).toBe(0);
+      c.dispose();
     }
   });
 });

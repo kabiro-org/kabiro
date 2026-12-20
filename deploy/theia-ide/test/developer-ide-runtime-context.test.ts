@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
+import { fixtureValue } from "../../../test/fixtures/value";
 import {
+  applyProcessDelta,
   KabiroRuntimeContext,
   kabiroProcessActionPath,
   kabiroTerminalClosePath,
   kabiroTerminalPath,
   runtimePreparationCopy,
 } from "../kabiro-ide-extension/src/browser/kabiro-runtime-context";
-import { fixtureValue } from "../../../test/fixtures/value";
 
 const base =
   "http://developer.1.h3000.editor.runtime.localhost:3000/editor/11111111-1111-4111-8111-111111111111/1/";
@@ -15,8 +16,15 @@ const runtime = {
   attemptID: "33333333-3333-4333-8333-333333333333",
 };
 const other = "44444444-4444-4444-8444-444444444444";
+const rtJson = (overrides: Record<string, unknown>, status = 200) =>
+  Response.json(
+    { ...runtime, failure: null, writerState: "human", canWrite: true, ...overrides },
+    { status },
+  );
+const makeCtx = (fn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) =>
+  new KabiroRuntimeContext(() => base, fn);
 
-test("terminal and process paths capture their original Workspace and Runtime Attempt", () => {
+test("paths, selection fencing, explicit preparation, and no polling loop", async () => {
   const prefix = `/editor/11111111-1111-4111-8111-111111111111/1/__kabiro/workspaces/${runtime.workspaceID}/runtime/${runtime.attemptID}`;
   expect(kabiroTerminalPath(runtime, "terminal-a", base)).toBe(`${prefix}/terminal/terminal-a`);
   expect(kabiroTerminalClosePath(runtime, "terminal-a", base)).toBe(
@@ -25,175 +33,193 @@ test("terminal and process paths capture their original Workspace and Runtime At
   expect(kabiroProcessActionPath(runtime, "app-web", "restart", base)).toBe(
     `${prefix}/processes/app-web/restart`,
   );
-});
 
-test("source selection only reads compute state and discards a delayed answer from an old Workspace", async () => {
+  // Selection reads passively & discards stale Workspace responses.
   const first = Promise.withResolvers<Response>();
   const calls: Array<{ path: string; method: string }> = [];
-  const context = new KabiroRuntimeContext(
-    () => base,
-    async (input, init) => {
-      calls.push({ path: String(input), method: init?.method ?? "GET" });
-      if (String(input).includes(runtime.workspaceID)) return first.promise;
-      return Response.json({
-        workspaceID: other,
-        attemptID: null,
-        state: "stopped",
-        failure: null,
-      });
-    },
-  );
-  context.select(runtime.workspaceID);
-  context.select(other);
+  const ctx = makeCtx(async (input, init) => {
+    calls.push({ path: String(input), method: init?.method ?? "GET" });
+    return String(input).includes(runtime.workspaceID)
+      ? first.promise
+      : rtJson({ workspaceID: other, attemptID: null, state: "stopped" });
+  });
+  ctx.select(runtime.workspaceID);
+  ctx.select(other);
   await Bun.sleep(0);
-  expect(context.value).toMatchObject({ workspaceID: other, state: "stopped" });
-  first.resolve(Response.json({ ...runtime, state: "ready", failure: null }));
+  expect(ctx.value).toMatchObject({ workspaceID: other, state: "stopped" });
+  first.resolve(rtJson({ state: "ready" }));
   await Bun.sleep(0);
-  expect(context.value?.workspaceID).toBe(other);
+  expect(ctx.value?.workspaceID).toBe(other);
   expect(calls.map((c) => c.method)).toEqual(["GET", "GET"]);
   expect(calls.every((c) => !c.path.endsWith("/ensure"))).toBe(true);
-});
 
-test("only explicit preparation starts compute and its lost response cannot affect another selected Workspace", async () => {
+  // Explicit preparation deduplicates and fences Workspace switches.
   const preparing = Promise.withResolvers<Response>();
-  const calls: string[] = [];
-  const context = new KabiroRuntimeContext(
-    () => base,
-    async (input, init) => {
-      calls.push(init?.method ?? "GET");
-      if (init?.method === "POST") return preparing.promise;
-      return Response.json({
-        workspaceID: String(input).includes(other) ? other : runtime.workspaceID,
-        attemptID: null,
-        state: "stopped",
-        failure: null,
-      });
-    },
-  );
-  context.select(runtime.workspaceID);
+  const pCalls: string[] = [];
+  const pCtx = makeCtx(async (input, init) => {
+    pCalls.push(init?.method ?? "GET");
+    if (init?.method === "POST") return preparing.promise;
+    return rtJson({
+      workspaceID: String(input).includes(other) ? other : runtime.workspaceID,
+      attemptID: null,
+      state: "stopped",
+    });
+  });
+  pCtx.select(runtime.workspaceID);
   await Bun.sleep(0);
-  const requested = context.prepare();
-  expect(context.value?.state).toBe("starting");
-  await context.prepare();
-  expect(calls).toEqual(["GET", "POST"]);
-  context.select(other);
+  const req = pCtx.prepare();
+  expect(pCtx.value?.state).toBe("starting");
+  await pCtx.prepare();
+  expect(pCalls).toEqual(["GET", "POST"]);
+  pCtx.select(other);
   await Bun.sleep(0);
-  preparing.resolve(Response.json({ ...runtime, state: "ready", failure: null }));
-  await requested;
-  expect(context.value).toMatchObject({ workspaceID: other, state: "stopped" });
-  expect(calls).toEqual(["GET", "POST", "GET"]);
+  preparing.resolve(rtJson({ state: "ready" }));
+  await req;
+  expect(pCtx.value).toMatchObject({ workspaceID: other, state: "stopped" });
+  expect(pCalls).toEqual(["GET", "POST", "GET"]);
+
+  // Purely event-driven (no background polling) and native failures settle in one fetch.
+  let pollCalls = 0;
+  const noPoll = makeCtx(async () => {
+    pollCalls++;
+    return rtJson({ state: "starting" });
+  });
+  noPoll.select(runtime.workspaceID);
+  await Bun.sleep(40);
+  expect(noPoll.value?.state).toBe("starting");
+  expect(pollCalls).toBe(1);
+  noPoll.dispose();
+
+  const failCalls: string[] = [];
+  const nativeFail = makeCtx(async (_i, init) => {
+    failCalls.push(init?.method ?? "GET");
+    return rtJson({
+      state: "failed",
+      failure: "Native execution crashed; the original Actor was retained",
+    });
+  });
+  nativeFail.select(runtime.workspaceID);
+  await Bun.sleep(25);
+  expect(failCalls).toEqual(["GET"]);
+  expect(runtimePreparationCopy(nativeFail.value)).toContain("original Actor was retained");
+  expect(runtimePreparationCopy(nativeFail.value)).not.toContain("Start fresh");
+  expect("startFresh" in nativeFail).toBe(false);
 });
 
-test("quiet observation follows external compute transitions without waking compute on authority or activity", async () => {
+test("quiet observation, 409 activity refresh, and failed preparation retention", async () => {
   let state = "stopped";
   const calls: string[] = [];
-  const context = new KabiroRuntimeContext(
-    () => base,
-    async (_input, init) => {
-      calls.push(init?.method ?? "GET");
-      if (init?.method === "POST") state = "ready";
-      return Response.json({
-        workspaceID: runtime.workspaceID,
-        attemptID: state === "ready" ? runtime.attemptID : null,
-        state,
-        failure: null,
-        writerState: "human",
-        canWrite: true,
-      });
-    },
-  );
-  const states: string[] = [];
-  context.subscribe((v) => {
-    if (v) states.push(v.state);
+  const ctx = makeCtx(async (_i, init) => {
+    calls.push(init?.method ?? "GET");
+    if (init?.method === "POST") state = "ready";
+    return rtJson({ attemptID: state === "ready" ? runtime.attemptID : null, state });
   });
-  context.select(runtime.workspaceID);
-  expect(context.allowsWrite(other)).toBe(false);
-  expect(context.allowsWrite(runtime.workspaceID)).toBe(false);
+  const states: string[] = [];
+  ctx.subscribe((v) => v && states.push(v.state));
+  ctx.select(runtime.workspaceID);
+  expect(ctx.allowsWrite(other)).toBe(false);
+  expect(ctx.allowsWrite(runtime.workspaceID)).toBe(false);
   await Bun.sleep(0);
-  expect(context.allowsWrite(runtime.workspaceID)).toBe(true);
-  // Re-selecting the same settled workspace preserves canWrite without desync.
-  context.select(runtime.workspaceID);
-  expect(context.allowsWrite(runtime.workspaceID)).toBe(true);
+  expect(ctx.allowsWrite(runtime.workspaceID)).toBe(true);
+  ctx.select(runtime.workspaceID);
+  expect(ctx.allowsWrite(runtime.workspaceID)).toBe(true);
   await Bun.sleep(0);
-  await context.observe();
-  await context.use();
+  await ctx.observe();
+  await ctx.use();
   expect(states).toEqual(["loading", "stopped"]);
-  expect(calls.filter((m) => m === "POST")).toHaveLength(0);
   state = "ready";
-  await context.observe();
-  await context.observe();
+  await ctx.observe();
+  await ctx.observe();
   expect(states).toEqual(["loading", "stopped", "ready"]);
-  // After external stop, authority changes and typing never auto-start compute.
   state = "stopped";
-  await context.observe();
-  await context.use();
-  expect(context.value?.state).toBe("stopped");
+  await ctx.observe();
+  await ctx.use();
+  expect(ctx.value?.state).toBe("stopped");
   expect(calls.filter((m) => m === "POST")).toHaveLength(0);
-  await context.prepare();
-  expect(context.value?.state).toBe("ready");
+  await ctx.prepare();
+  expect(ctx.value?.state).toBe("ready");
   expect(calls.filter((m) => m === "POST")).toHaveLength(1);
-});
 
-test("Source activity never wakes paused compute; 409 refreshes and explicit preparation resumes the original Attempt", async () => {
-  let state = "ready";
-  const calls: string[] = [];
-  const context = new KabiroRuntimeContext(
-    () => base,
-    async (input, init) => {
-      const action = fixtureValue(String(input).split("/").at(-1), "action");
-      calls.push(`${init?.method ?? "GET"}:${action}`);
-      if (action === "activity") return new Response(null, { status: 409 });
-      if (init?.method === "POST") state = "ready";
-      return Response.json({
-        ...runtime,
-        state,
-        failure: null,
-        writerState: "human",
-        canWrite: true,
-      });
-    },
-  );
-  context.select(runtime.workspaceID);
+  // Activity never wakes paused compute; 409 triggers observe().
+  let aState = "ready";
+  const aCalls: string[] = [];
+  const aCtx = makeCtx(async (input, init) => {
+    const action = fixtureValue(String(input).split("/").at(-1), "action");
+    aCalls.push(`${init?.method ?? "GET"}:${action}`);
+    if (action === "activity") return new Response(null, { status: 409 });
+    if (init?.method === "POST") aState = "ready";
+    return rtJson({ state: aState });
+  });
+  aCtx.select(runtime.workspaceID);
   await Bun.sleep(0);
-  state = "paused";
-  await context.observe();
-  await context.use();
-  expect(context.value?.state).toBe("paused");
-  expect(calls.filter((c) => c === "POST:ensure")).toHaveLength(0);
-  await context.prepare();
-  expect(context.value).toMatchObject({ attemptID: runtime.attemptID, state: "ready" });
-  expect(calls.filter((c) => c === "POST:ensure")).toHaveLength(1);
-  // 409 from activity when server just paused triggers observe() to refresh state.
-  state = "paused";
-  await context.use();
-  expect(context.value?.state).toBe("paused");
-  expect(calls.filter((c) => c === "POST:ensure")).toHaveLength(1);
-});
+  aState = "paused";
+  await aCtx.observe();
+  await aCtx.use();
+  expect(aCtx.value?.state).toBe("paused");
+  expect(aCalls.filter((c) => c === "POST:ensure")).toHaveLength(0);
+  await aCtx.prepare();
+  expect(aCtx.value).toMatchObject({ attemptID: runtime.attemptID, state: "ready" });
+  aState = "paused";
+  await aCtx.use();
+  expect(aCtx.value?.state).toBe("paused");
+  expect(aCalls.filter((c) => c === "POST:ensure")).toHaveLength(1);
 
-test("failed explicit preparation stays visible and is never repeated by observations or typing", async () => {
-  const calls: string[] = [];
-  const context = new KabiroRuntimeContext(
-    () => base,
-    async (_input, init) => {
-      calls.push(init?.method ?? "GET");
-      if (init?.method === "POST") throw new Error("Original Start outcome is unconfirmed");
-      return Response.json({
-        ...runtime,
-        state: "stopped",
-        failure: null,
-        writerState: "human",
-        canWrite: true,
-      });
-    },
-  );
-  context.select(runtime.workspaceID);
+  // Failed explicit preparation & capacity-wait 503 stay visible across observations until retried.
+  const fCalls: string[] = [];
+  const fCtx = makeCtx(async (_i, init) => {
+    fCalls.push(init?.method ?? "GET");
+    if (init?.method === "POST") throw new Error("Original Start outcome is unconfirmed");
+    return rtJson({ state: "stopped" });
+  });
+  fCtx.select(runtime.workspaceID);
   await Bun.sleep(0);
-  await context.prepare();
-  expect(context.value?.state).toBe("failed");
-  expect(context.value?.failure).toContain("unconfirmed");
-  await context.observe();
-  await context.use();
-  expect(calls.filter((m) => m === "POST")).toHaveLength(1);
+  await fCtx.prepare();
+  expect(fCtx.value?.state).toBe("failed");
+  expect(fCtx.value?.failure).toContain("unconfirmed");
+  await fCtx.observe();
+  await fCtx.use();
+  expect(fCalls.filter((m) => m === "POST")).toHaveLength(1);
+
+  const capErr =
+    "Waiting for available compute capacity — no worker has room for this Workspace yet. Your files are safe; retry shortly.";
+  let [serverState, capReady] = ["stopped", false];
+  const capCalls: string[] = [];
+  const capCtx = makeCtx(async (_i, init) => {
+    const m = init?.method ?? "GET";
+    capCalls.push(m);
+    if (m === "POST") {
+      serverState = capReady ? "ready" : "starting";
+      return capReady
+        ? rtJson({ state: "ready" }, 202)
+        : Response.json({ error: capErr }, { status: 503 });
+    }
+    return rtJson({ state: serverState });
+  });
+  capCtx.select(runtime.workspaceID);
+  await Bun.sleep(0);
+  await capCtx.prepare();
+  expect(capCtx.value).toMatchObject({ state: "failed", failure: capErr });
+  await capCtx.observe();
+  expect(capCtx.value).toMatchObject({
+    attemptID: runtime.attemptID,
+    state: "failed",
+    failure: capErr,
+  });
+  expect(capCalls).toEqual(["GET", "POST", "GET"]);
+  capReady = true;
+  await capCtx.prepare();
+  expect(capCtx.value).toMatchObject({
+    attemptID: runtime.attemptID,
+    state: "ready",
+    failure: null,
+  });
+  serverState = "paused";
+  await capCtx.observe();
+  expect(capCtx.value).toMatchObject({
+    attemptID: runtime.attemptID,
+    state: "paused",
+    failure: null,
+  });
 });
 
 test.each([
@@ -225,148 +251,72 @@ test.each([
   ).toBeLessThanOrEqual(241);
 });
 
-test("capacity-wait 503 on ensure stays visible across starting observations until retried and ready", async () => {
-  const capacityError =
-    "Waiting for available compute capacity — no worker has room for this Workspace yet. Your files are safe; retry shortly.";
-  let serverState = "stopped";
-  let capacityAvailable = false;
-  const calls: string[] = [];
-  const context = new KabiroRuntimeContext(
-    () => base,
-    async (_input, init) => {
-      const method = init?.method ?? "GET";
-      calls.push(method);
-      if (method === "POST") {
-        serverState = "starting";
-        if (!capacityAvailable) return Response.json({ error: capacityError }, { status: 503 });
-        serverState = "ready";
-        return Response.json({ ...runtime, state: "ready", failure: null }, { status: 202 });
-      }
-      return Response.json({
-        ...runtime,
-        state: serverState,
-        failure: null,
-        writerState: "human",
-        canWrite: true,
-      });
-    },
-  );
-  context.select(runtime.workspaceID);
-  await Bun.sleep(0);
-  await context.prepare();
-  expect(context.value).toMatchObject({ state: "failed", failure: capacityError });
-  await context.observe();
-  expect(context.value).toMatchObject({
-    attemptID: runtime.attemptID,
-    state: "failed",
-    failure: capacityError,
+test("applyProcessDelta appends output, updates metadata, clears nullable fields, and removes processes", () => {
+  const initial = [
+    { name: "setup", label: "Project setup", state: "running" as const, output: "init\n" },
+    { name: "app", label: "Web", state: "running" as const, output: "boot\n", exitCode: 1 },
+  ];
+  const afterAppend = applyProcessDelta(initial, {
+    updated: [{ name: "app", outputAppend: "ready\n", exitCode: null }],
   });
-  expect(calls).toEqual(["GET", "POST", "GET"]);
-  capacityAvailable = true;
-  await context.prepare();
-  expect(context.value).toMatchObject({
-    attemptID: runtime.attemptID,
-    state: "ready",
-    failure: null,
+  expect(afterAppend).toEqual([
+    { name: "setup", label: "Project setup", state: "running", output: "init\n" },
+    { name: "app", label: "Web", state: "running", output: "boot\nready\n" },
+  ]);
+  const afterRemove = applyProcessDelta(afterAppend, {
+    removed: ["setup"],
+    updated: [{ name: "app-api", label: "API", state: "starting", output: "starting\n" }],
   });
-  serverState = "paused";
-  await context.observe();
-  expect(context.value).toMatchObject({
-    attemptID: runtime.attemptID,
-    state: "paused",
-    failure: null,
-  });
+  expect(afterRemove.map((p) => p.name)).toEqual(["app", "app-api"]);
 });
 
-test("native failures settle in one fetch with no polling or Start fresh", async () => {
-  for (const [state, failure, expected] of [
-    [
-      "failed",
-      "Native execution crashed; the original Actor was retained",
-      "original Actor was retained",
-    ],
-  ] as const) {
-    const calls: string[] = [];
-    const context = new KabiroRuntimeContext(
-      () => base,
-      async (_input, init) => {
-        calls.push(init?.method ?? "GET");
-        return Response.json({ ...runtime, state, failure });
-      },
-    );
-    context.select(runtime.workspaceID);
-    await Bun.sleep(25);
-    expect(calls).toEqual(["GET"]);
-    expect(runtimePreparationCopy(context.value)).toContain(expected);
-    expect(runtimePreparationCopy(context.value)).not.toContain("Start fresh");
-    expect("startFresh" in context).toBe(false);
-  }
-});
-
-test("Pause shows pending immediately, recovers after a lost response, and blocks observers or stale Workspaces", async () => {
+test("Pause recovers from lost response, deduplicates retries, and fences Workspace switches", async () => {
   const pending = Promise.withResolvers<Response>();
   const calls: Array<{ path: string; method: string }> = [];
-  let state = "ready";
-  let canWrite = false;
-  let failPause = false;
-  const context = new KabiroRuntimeContext(
-    () => base,
-    async (input, init) => {
-      const path = String(input);
-      calls.push({ path, method: init?.method ?? "GET" });
-      if (path.endsWith("/pause")) {
-        if (failPause) throw new Error("Owned lost Pause response");
-        return pending.promise;
-      }
-      if (path.endsWith("/ensure")) state = "ready";
-      return Response.json({
-        ...runtime,
-        workspaceID: path.includes(other) ? other : runtime.workspaceID,
-        state,
-        failure: null,
-        writerState: "human",
-        canWrite,
-      });
-    },
-  );
-  context.select(runtime.workspaceID);
+  let [state, canWrite, failPause] = ["ready", false, false];
+  const ctx = makeCtx(async (input, init) => {
+    const path = String(input);
+    calls.push({ path, method: init?.method ?? "GET" });
+    if (path.endsWith("/pause")) {
+      if (failPause) throw new Error("Owned lost Pause response");
+      return pending.promise;
+    }
+    if (path.endsWith("/ensure")) state = "ready";
+    return rtJson({
+      workspaceID: path.includes(other) ? other : runtime.workspaceID,
+      state,
+      canWrite,
+    });
+  });
+  ctx.select(runtime.workspaceID);
   await Bun.sleep(0);
-  // Observers cannot pause.
-  await context.pause();
+  await ctx.pause();
   expect(calls.filter((c) => c.path.endsWith("/pause"))).toHaveLength(0);
-  // Lost Pause surfaces failed and allows retry.
   canWrite = true;
-  await context.observe();
+  await ctx.observe();
   failPause = true;
-  await context.pause();
-  expect(context.value).toMatchObject({ ...runtime, state: "failed" });
-  expect(context.value?.failure).toContain("Pause status could not be confirmed");
-  // Successful retry deduplicates concurrent calls.
+  await ctx.pause();
+  expect(ctx.value).toMatchObject({ ...runtime, state: "failed" });
+  expect(ctx.value?.failure).toContain("Pause status could not be confirmed");
   failPause = false;
-  const paused = context.pause();
-  await context.pause();
+  const paused = ctx.pause();
+  await ctx.pause();
   expect(calls.filter((c) => c.path.endsWith("/pause"))).toHaveLength(2);
   state = "paused";
   pending.resolve(Response.json({ id: runtime.attemptID, state }));
   await paused;
-  expect(context.value).toMatchObject({ ...runtime, state: "paused" });
-  // Resumes only explicitly, and a delayed Pause cannot overwrite another selected Workspace.
-  await context.prepare();
-  expect(context.value).toMatchObject({ ...runtime, state: "ready" });
+  expect(ctx.value).toMatchObject({ ...runtime, state: "paused" });
+  await ctx.prepare();
+  expect(ctx.value).toMatchObject({ ...runtime, state: "ready" });
+
   const slowPause = Promise.withResolvers<Response>();
-  const racer = new KabiroRuntimeContext(
-    () => base,
-    async (input, init) => {
-      if (init?.method === "POST") return slowPause.promise;
-      return Response.json({
-        ...runtime,
-        workspaceID: String(input).includes(other) ? other : runtime.workspaceID,
-        state: "ready",
-        failure: null,
-        writerState: "human",
-        canWrite: true,
-      });
-    },
+  const racer = makeCtx(async (input, init) =>
+    init?.method === "POST"
+      ? slowPause.promise
+      : rtJson({
+          workspaceID: String(input).includes(other) ? other : runtime.workspaceID,
+          state: "ready",
+        }),
   );
   racer.select(runtime.workspaceID);
   await Bun.sleep(0);
@@ -376,70 +326,4 @@ test("Pause shows pending immediately, recovers after a lost response, and block
   slowPause.resolve(Response.json({ id: runtime.attemptID, state: "paused" }));
   await inFlight;
   expect(racer.value).toMatchObject({ workspaceID: other, state: "ready" });
-});
-
-test("standalone IDE tabs boundedly refresh preparing states, stop when settled or disposed, and embedded tabs stay event-driven", async () => {
-  const prevWindow = (globalThis as { window?: unknown }).window;
-  const setWindow = (standalone: boolean) => {
-    const win: Record<string, unknown> = {};
-    win["parent"] = standalone ? win : {};
-    (globalThis as { window?: unknown }).window = win;
-  };
-  try {
-    // Standalone: "starting" -> "starting" -> "ready" settles automatically and stops.
-    setWindow(true);
-    const states = ["starting", "starting", "ready"];
-    let idx = 0;
-    const standalone = new KabiroRuntimeContext(
-      () => base,
-      async () =>
-        Response.json({
-          ...runtime,
-          state: states[Math.min(idx++, states.length - 1)],
-          failure: null,
-        }),
-      { baseMs: 5, maxMs: 10, maxAttempts: 10 },
-    );
-    standalone.select(runtime.workspaceID);
-    await Bun.sleep(60);
-    expect(standalone.value?.state).toBe("ready");
-    expect(idx).toBe(3);
-    standalone.dispose();
-
-    // Standalone: dispose cancels pending refresh; failure disables refresh.
-    let disposedCalls = 0;
-    const disposable = new KabiroRuntimeContext(
-      () => base,
-      async () => {
-        disposedCalls++;
-        return Response.json({ ...runtime, state: "starting", failure: null });
-      },
-      { baseMs: 15, maxMs: 20, maxAttempts: 10 },
-    );
-    disposable.select(runtime.workspaceID);
-    await Bun.sleep(5);
-    disposable.dispose();
-    await Bun.sleep(40);
-    expect(disposedCalls).toBe(1);
-
-    // Embedded (window.parent !== window): stays event-driven with no timer re-fetches.
-    setWindow(false);
-    let embeddedCalls = 0;
-    const embedded = new KabiroRuntimeContext(
-      () => base,
-      async () => {
-        embeddedCalls++;
-        return Response.json({ ...runtime, state: "starting", failure: null });
-      },
-      { baseMs: 5, maxMs: 10, maxAttempts: 10 },
-    );
-    embedded.select(runtime.workspaceID);
-    await Bun.sleep(40);
-    expect(embedded.value?.state).toBe("starting");
-    expect(embeddedCalls).toBe(1);
-    embedded.dispose();
-  } finally {
-    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
-    else (globalThis as { window?: unknown }).window = prevWindow;
-  }
 });

@@ -14,7 +14,3 @@ func prepareNativeBrowserProcess(_ *exec.Cmd) error {
 func restrictNativeBrowserWorker() error {
 	return errors.New("native Browser execution requires Linux")
 }
-
-func protectNativeBrowserDirectory(_ string) error {
-	return errors.New("native Browser execution requires Linux")
-}

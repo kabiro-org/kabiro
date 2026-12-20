@@ -1,6 +1,7 @@
 package procutil
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"io"
@@ -10,10 +11,40 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
+
+	"github.com/creack/pty"
 
 	"kabiro.dev/services/runtime-connector/internal/protocol"
+)
+
+const (
+	ChannelReadinessTimeout         = 420 * time.Second
+	OnDemandChannelReadinessTimeout = 120 * time.Second
+	ChannelReadinessPollInterval    = 100 * time.Millisecond
+	GitOperationTimeout             = 45 * time.Second
+	GitRemoteTimeout                = 3 * time.Minute
+	BrowserOpenTimeout              = 25 * time.Second
+	BrowserCallTimeout              = 15 * time.Second
+	ControlHandshakeTimeout         = 15 * time.Second
+	ControlWriteTimeout             = 15 * time.Second
+	ControlPingInterval             = 10 * time.Second
+	ControlReadTimeout              = 90 * time.Second
+	ControlReadQueueLimit           = 8
+	ControlReconnectMin             = 50 * time.Millisecond
+	ControlReconnectMax             = 1 * time.Second
+	ParentOperationQueueLimit       = 8
+)
+
+var (
+	CommandIDPattern              = protocol.UUIDPattern
+	blockedProtectedPrefixes      = []string{"LD_", "DYLD_", "KABIRO_", "KUBERNETES_", "OPENCODE_"}
+	blockedProtectedNames         = []string{"PATH", "HOME", "SHELL", "USER", "IFS", "ENV", "BASH_ENV", "CDPATH", "ENV_SUPATH"}
+	blockedLanguageLoaderPrefixes = []string{"LD_", "DYLD_", "BUN_INSPECT", "BUN_CONFIG"}
+	blockedLanguageLoaderNames    = []string{"NODE_OPTIONS", "NODE_PATH", "BUN_OPTIONS"}
 )
 
 type EnvironmentVariable struct {
@@ -32,110 +63,124 @@ type RuntimeEnvironment struct {
 	Bundle  EnvironmentBundle `json:"bundle"`
 }
 
-func ValidateEnvironmentName(name string) bool {
-	if !protocol.EnvNamePattern.MatchString(name) {
-		return false
-	}
-	for _, prefix := range []string{"KABIRO_", "KUBERNETES_"} {
-		if strings.HasPrefix(name, prefix) {
-			return false
-		}
-	}
-	for _, reserved := range []string{"PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "BASH_ENV", "ENV", "SHELL", "IFS", "CDPATH", "ENV_SUPATH"} {
-		if name == reserved {
-			return false
-		}
-	}
-	return true
+func matchesBlockedEnv(name string, names, prefixes []string) bool {
+	upper := strings.ToUpper(name)
+	return slices.Contains(names, upper) || slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(upper, p) })
 }
 
-func (environment RuntimeEnvironment) Validate(version uint64) error {
+func ValidateEnvironmentName(name string) bool {
+	return protocol.EnvNamePattern.MatchString(name) && !matchesBlockedEnv(name, blockedProtectedNames, blockedProtectedPrefixes)
+}
+
+func AllowedClientEnv(name, value string) bool {
+	return len(name) <= 64 && len(value) <= 4096 && !strings.ContainsRune(value, 0) && ValidateEnvironmentName(name)
+}
+
+func FilterLanguageEnvironment(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if name, _, _ := strings.Cut(entry, "="); !matchesBlockedEnv(name, blockedLanguageLoaderNames, blockedLanguageLoaderPrefixes) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+func WorkspaceEnvironment(workspace string, runtimeEnv, extraEnv map[string]string, term string) []string {
+	env := AppendWorkspaceToolPath(workspace, AssignedEnvironment(os.Environ(), runtimeEnv))
+	if term != "" {
+		env = append(env, "TERM="+term)
+	}
+	for k, v := range extraEnv {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
+func StartWorkspacePTY(cmd *exec.Cmd, workspace string, runtimeEnv, extraEnv map[string]string, term string, size pty.Winsize) (*os.File, error) {
+	if workspace != "" {
+		cmd.Dir = workspace
+	}
+	cmd.Env = WorkspaceEnvironment(workspace, runtimeEnv, extraEnv, term)
+	return pty.StartWithSize(cmd, &size)
+}
+
+func (e RuntimeEnvironment) Validate(version uint64) error {
 	invalid := errors.New("Runtime environment configuration is invalid")
-	if environment.Version != version || len(environment.Bundle.Variables) > 256 {
+	if e.Version != version || len(e.Bundle.Variables) > 256 {
 		return invalid
 	}
 	names := map[string]bool{}
-	for _, variable := range environment.Bundle.Variables {
-		if !ValidateEnvironmentName(variable.Name) || names[variable.Name] || len(variable.Value) > 65536 || strings.ContainsRune(variable.Value, 0) {
+	for _, v := range e.Bundle.Variables {
+		if !ValidateEnvironmentName(v.Name) || names[v.Name] || len(v.Value) > 65536 || strings.ContainsRune(v.Value, 0) {
 			return invalid
 		}
-		names[variable.Name] = true
+		names[v.Name] = true
 	}
 	return nil
 }
 
 func RetryRuntimeEnvironmentRead(err error) bool {
-	var untrusted x509.UnknownAuthorityError
-	var hostname x509.HostnameError
-	var certificate x509.CertificateInvalidError
-	if errors.As(err, &untrusted) || errors.As(err, &hostname) || errors.As(err, &certificate) {
+	var (
+		untrusted x509.UnknownAuthorityError
+		hostname  x509.HostnameError
+		certErr   x509.CertificateInvalidError
+		lookup    *net.DNSError
+		reqErr    *url.Error
+		transient net.Error
+	)
+	if errors.As(err, &untrusted) || errors.As(err, &hostname) || errors.As(err, &certErr) {
 		return false
 	}
-	var lookup *net.DNSError
 	if errors.As(err, &lookup) {
-		// Native egress denial is NXDOMAIN, not permission to try another host.
 		return !lookup.IsNotFound && (lookup.IsTemporary || lookup.IsTimeout)
 	}
-	var request *url.Error
-	if errors.As(err, &request) {
-		switch request.Err.Error() {
-		case "Unable to connect", http.StatusText(http.StatusInternalServerError), http.StatusText(http.StatusBadGateway),
-			http.StatusText(http.StatusServiceUnavailable), http.StatusText(http.StatusGatewayTimeout):
+	if errors.As(err, &reqErr) {
+		switch reqErr.Err.Error() {
+		case "Unable to connect", http.StatusText(http.StatusInternalServerError), http.StatusText(http.StatusBadGateway), http.StatusText(http.StatusServiceUnavailable), http.StatusText(http.StatusGatewayTimeout):
 			return true
 		}
 	}
-	var transient net.Error
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, net.ErrClosed) || errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ECONNREFUSED) ||
-		(errors.As(err, &transient) && transient.Timeout())
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) || (errors.As(err, &transient) && transient.Timeout())
 }
 
 func AssignedEnvironment(base []string, values map[string]string) []string {
-	result := make([]string, 0, len(base)+len(values))
+	out := make([]string, 0, len(base)+len(values))
 	for _, entry := range base {
 		name, _, _ := strings.Cut(entry, "=")
 		if _, replace := values[name]; !replace {
-			result = append(result, entry)
+			out = append(out, entry)
 		}
 	}
-	for name, value := range values {
-		result = append(result, name+"="+value)
+	for k, v := range values {
+		out = append(out, k+"="+v)
 	}
-	return result
+	return out
 }
 
-// WorkspaceToolDirs returns project-local tool directories that should be
-// searchable on PATH for apps, terminals, and commands inside a workspace.
 func WorkspaceToolDirs(workspace string) []string {
 	if workspace == "" {
 		return nil
 	}
 	var dirs []string
 	for _, rel := range []string{".kabiro-tools/bin", ".venv/bin", "node_modules/.bin"} {
-		candidate := filepath.Join(workspace, rel)
-		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-			dirs = append(dirs, candidate)
+		c := filepath.Join(workspace, rel)
+		if info, err := os.Stat(c); err == nil && info.IsDir() {
+			dirs = append(dirs, c)
 		}
 	}
 	return dirs
 }
 
-// AppendWorkspaceToolPath appends existing workspace-local tool directories
-// (.kabiro-tools/bin, .venv/bin, node_modules/.bin) after system PATH entries
-// so project tools like pnpm are discoverable without allowing untrusted repos
-// to shadow system binaries (/bin/sh, git, env, node).
 func AppendWorkspaceToolPath(workspace string, base []string) []string {
 	dirs := WorkspaceToolDirs(workspace)
 	if len(dirs) == 0 {
 		return base
 	}
-	suffix := strings.Join(dirs, string(os.PathListSeparator))
-	out := make([]string, len(base))
-	copy(out, base)
+	suffix, out := strings.Join(dirs, string(os.PathListSeparator)), slices.Clone(base)
 	for i, entry := range out {
-		if strings.HasPrefix(entry, "PATH=") {
-			existing := strings.TrimPrefix(entry, "PATH=")
+		if existing, ok := strings.CutPrefix(entry, "PATH="); ok {
 			if existing != "" {
 				out[i] = "PATH=" + existing + string(os.PathListSeparator) + suffix
 			} else {
@@ -147,9 +192,6 @@ func AppendWorkspaceToolPath(workspace string, base []string) []string {
 	return append(out, "PATH="+suffix)
 }
 
-// ResolveWorkspaceExecutable resolves a bare executable name (such as "pnpm")
-// against system PATH first, falling back to workspace-local tool directories
-// only when not provided by the container image.
 func ResolveWorkspaceExecutable(workspace, name string) string {
 	if workspace == "" || name == "" || strings.ContainsRune(name, filepath.Separator) {
 		return name
@@ -158,10 +200,63 @@ func ResolveWorkspaceExecutable(workspace, name string) string {
 		return name
 	}
 	for _, dir := range WorkspaceToolDirs(workspace) {
-		candidate := filepath.Join(dir, name)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return candidate
+		c := filepath.Join(dir, name)
+		if info, err := os.Stat(c); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return c
 		}
 	}
 	return name
+}
+
+func DefaultShell() string {
+	if sh := os.Getenv("SHELL"); filepath.IsAbs(sh) {
+		if _, err := os.Stat(sh); err == nil {
+			return sh
+		}
+	}
+	for _, c := range []string{"/bin/bash", "/bin/sh"} {
+		if _, err := os.Stat(c); err == nil {
+			return c
+		}
+	}
+	return "/bin/sh"
+}
+
+func WriteFileAtomic(p string, data []byte, mode os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(p), ".kabiro-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp, ok := f.Name(), false
+	defer func() {
+		if !ok {
+			_ = f.Close()
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+func OwnedCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	PrepareAssignedProcess(cmd)
+	cmd.Cancel = func() error { StopAssignedProcess(cmd); return nil }
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
 }

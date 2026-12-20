@@ -2,9 +2,9 @@ package workspacefiles
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,8 +16,6 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
-// Initialization runs with trusted ownership privileges before exposing source.
-// It neither evaluates repository hooks nor starts a Dev Container or Project code.
 type Initialization struct {
 	WorkspaceID   string `json:"workspaceId"`
 	ProjectID     string `json:"projectId"`
@@ -28,106 +26,105 @@ type Initialization struct {
 	Shallow       bool   `json:"shallow,omitempty"`
 }
 
-type initializationIdentity struct {
-	WorkspaceID string `json:"workspaceId"`
-	ProjectID   string `json:"projectId"`
-	Revision    string `json:"revision"`
-	OriginURL   string `json:"originUrl"`
-	Branch      string `json:"branch,omitempty"`
-	Shallow     bool   `json:"shallow,omitempty"`
+type partialCloneUnsupportedError struct{}
+
+func (*partialCloneUnsupportedError) Error() string { return "source checkout preparation failed" }
+
+func initGit(ctx context.Context, dir string, args ...string) (string, error) {
+	return initGitAs(ctx, dir, -1, -1, args...)
 }
 
-func sourceRepositoryURL(value string) bool {
-	return repositoryurl.Valid(value)
+func initGitAs(ctx context.Context, dir string, uid, gid int, args ...string) (string, error) {
+	out, err := gitops.Run(ctx, gitops.RunOptions{
+		Workspace: dir, Config: []string{"-c", "core.logAllRefUpdates=false"},
+		ExtraEnv: []string{"HOME=/tmp"}, UID: uid, GID: gid, SplitStderr: true,
+	}, args...)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			if lower := strings.ToLower(string(exit.Stderr)); strings.Contains(lower, "filter") || strings.Contains(lower, "partial") {
+				return "", &partialCloneUnsupportedError{}
+			}
+		}
+		return "", errors.New("source checkout preparation failed")
+	}
+	return out, nil
 }
 
-// transientSourceError marks a connection failure that a short wait can resolve, for example
-// while a new Pod's NetworkPolicy rules are still reaching its node.
-type transientSourceError struct{ message string }
-
-func (e *transientSourceError) Error() string { return e.message }
-
-// retryTransientSource retries operation while it fails with a transient connection error,
-// waiting between attempts, and gives up when the delays are exhausted or ctx ends.
-func retryTransientSource(ctx context.Context, delays []time.Duration, operation func() error) error {
-	for attempt := 0; ; attempt++ {
-		err := operation()
-		var transient *transientSourceError
-		if err == nil || !errors.As(err, &transient) || attempt >= len(delays) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delays[attempt]):
-		}
-	}
+func hasCommitAs(ctx context.Context, checkout string, uid, gid int, rev string) bool {
+	_, err := initGitAs(ctx, checkout, uid, gid, "cat-file", "-e", rev+"^{commit}")
+	return err == nil
 }
 
-var sourceConnectDelays = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second}
-
-func sourceTLSVerificationFailure(message string) bool {
-	lower := strings.ToLower(message)
-	for _, marker := range []string{"certificate", "cafile", "capath", "hostname", "host name", "subject name", "issuer", "trust", "unknown ca"} {
-		if strings.Contains(lower, marker) {
-			return true
+func ensureRevisionPresentAs(ctx context.Context, checkout, branch, rev string, uid, gid int) error {
+	if hasCommitAs(ctx, checkout, uid, gid, rev) {
+		return nil
+	}
+	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
+	_, _ = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", rev)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if hasCommitAs(ctx, checkout, uid, gid, rev) {
+		return nil
+	}
+	if branch == "" {
+		if _, err := initGitAs(ctx, checkout, uid, gid, "config", "--local", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
+			return errors.New("source origin configuration failed")
 		}
 	}
-	return false
+	if _, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin"); err != nil {
+		return err
+	}
+	if hasCommitAs(ctx, checkout, uid, gid, rev) {
+		return nil
+	}
+	if _, err := os.Lstat(filepath.Join(checkout, ".git", "shallow")); err == nil {
+		_, err = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "--unshallow", "origin")
+		return err
+	}
+	return nil
 }
 
-func sourceConnectionFailure(message string) string {
-	lower := strings.ToLower(message)
-	// A reset can accompany a permanent TLS, proxy or authority failure.
-	// Those explicit failures always take precedence over transport symptoms.
-	if sourceTLSVerificationFailure(message) {
-		return ""
+func checkoutRevisionAs(ctx context.Context, checkout, branch, rev string, uid, gid int, force bool) error {
+	args := []string{"checkout"}
+	if force {
+		args = append(args, "-f")
 	}
-	for _, permanent := range []string{
-		"alert", "ssl_error_ssl",
-		"authentication", "authorization", "username", "password", "denied", "forbidden", "unauthorized",
-		"not allowed", "not authorized", "egress", "policy", "401", "403", "407", "503",
-	} {
-		if strings.Contains(lower, permanent) {
-			return ""
-		}
+	if branch != "" {
+		args = append(args, "-B", branch, rev)
+	} else {
+		args = append(args, "--detach", rev)
 	}
-	for _, category := range []string{"Could not resolve host", "Failed to connect"} {
-		if strings.Contains(message, category) {
-			return category
-		}
+	if _, err := initGitAs(ctx, checkout, uid, gid, args...); err != nil {
+		return errors.New("source revision checkout failed")
 	}
-	// The native loopback proxy reports failed DNS/connect with CONNECT 500.
-	// Retrying this unchanged clone read cannot bypass its egress/TLS authority.
-	if strings.Contains(lower, "connect tunnel failed, response 500") {
-		return "proxy connection unavailable"
-	}
-	// Linux ECONNRESET from libcurl/OpenSSL. Do not retry generic SSL errors,
-	// SSL_ERROR_SSL or SSL_ERROR_SYSCALL with an unspecified/zero errno.
-	if strings.Contains(lower, "connection reset by peer") ||
-		strings.Contains(lower, "ssl_read: ssl_error_syscall, errno 104") {
-		return "connection reset"
-	}
-	return ""
+	return nil
 }
 
-func initGit(ctx context.Context, directory string, args ...string) (string, error) {
-	return initGitAs(ctx, directory, -1, -1, args...)
+func verifyHeadAs(ctx context.Context, checkout, expectedSHA string, uid, gid int) error {
+	if head, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "HEAD"); err != nil || head != expectedSHA {
+		return errors.New("prepared source revision differs")
+	}
+	return nil
 }
 
 func chownCheckout(ctx context.Context, checkout string, uid, gid int) error {
 	if uid >= 0 && gid >= 0 && os.Geteuid() == uid && os.Getegid() == gid {
 		var st unix.Stat_t
-		if err := unix.Lstat(checkout, &st); err == nil && st.Uid == uint32(uid) && st.Gid == uint32(gid) {
+		if unix.Lstat(checkout, &st) == nil && st.Uid == uint32(uid) && st.Gid == uint32(gid) {
 			return nil
 		}
 	}
-	err := filepath.WalkDir(checkout, func(name string, _ os.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(checkout, func(name string, _ os.DirEntry, wErr error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if walkErr != nil {
-			return walkErr
+		if wErr != nil {
+			return wErr
 		}
 		return os.Lchown(name, uid, gid)
 	})
@@ -140,33 +137,12 @@ func chownCheckout(ctx context.Context, checkout string, uid, gid int) error {
 	return nil
 }
 
-func preparedCheckout(ctx context.Context, directory, projectID string) bool {
-	info, err := os.Lstat(filepath.Join(directory, ".git"))
-	if err != nil || !info.IsDir() {
+func preparedCheckout(ctx context.Context, dir, projectID string) bool {
+	if info, err := os.Lstat(filepath.Join(dir, ".git")); err != nil || !info.IsDir() {
 		return false
 	}
-	identity, err := initGit(ctx, directory, "config", "--local", "--get", "kabiro.repositoryIdentity")
-	return err == nil && identity == projectID
-}
-
-func isStagingPrepared(ctx context.Context, staging, checkout, projectID string) bool {
-	if _, err := os.Lstat(filepath.Join(staging, "prepared")); err != nil {
-		return false
-	}
-	return preparedCheckout(ctx, checkout, projectID)
-}
-
-func Initialize(ctx context.Context, parent string, input Initialization) error {
-	return initialize(ctx, parent, input, 1000, 1000)
-}
-
-// InitializeActor validates the private native namespace before publishing the
-// canonical checkout with development UID 1000. It never transfers Source ownership.
-func InitializeActor(ctx context.Context, parent string, input Initialization) error {
-	if err := ValidateActorSourceIdentity(parent); err != nil {
-		return err
-	}
-	return initialize(ctx, parent, input, 1000, 1000)
+	id, err := initGit(ctx, dir, "config", "--local", "--get", "kabiro.repositoryIdentity")
+	return err == nil && id == projectID
 }
 
 func ValidateActorSourceIdentity(parent string) error {
@@ -179,231 +155,225 @@ func ValidateActorSourceIdentity(parent string) error {
 	return nil
 }
 
-func validateInitialization(ctx context.Context, path string, input Initialization, invalidMessage string) error {
-	if err := ctx.Err(); err != nil {
+func InitializeActor(ctx context.Context, parent string, in Initialization) error {
+	if err := ValidateActorSourceIdentity(parent); err != nil {
 		return err
 	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || !sourceIdentity.MatchString(input.WorkspaceID) ||
-		!sourceIdentity.MatchString(input.ProjectID) || !protocol.ValidCommitSHA(input.Revision) ||
-		!sourceRepositoryURL(input.RepositoryURL) || !sourceRepositoryURL(input.OriginURL) {
-		return errors.New(invalidMessage)
+	return initialize(ctx, parent, in, 1000, 1000)
+}
+
+func validateInitialization(ctx context.Context, p string, in Initialization, invalidMsg string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if input.Branch != "" && !gitops.ValidGitBranchName(input.Branch) {
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p || !sourceIdentity.MatchString(in.WorkspaceID) ||
+		!sourceIdentity.MatchString(in.ProjectID) || !protocol.ValidCommitSHA(in.Revision) ||
+		!repositoryurl.Valid(in.RepositoryURL) || !repositoryurl.Valid(in.OriginURL) {
+		return errors.New(invalidMsg)
+	}
+	if in.Branch != "" && !gitops.ValidGitBranchName(in.Branch) {
 		return errors.New("invalid personal source branch")
 	}
 	return nil
 }
 
-func initialize(ctx context.Context, parent string, input Initialization, uid, gid int) error {
-	if err := validateInitialization(ctx, parent, input, "invalid source initialization identity"); err != nil {
+func initialize(ctx context.Context, parent string, in Initialization, uid, gid int) error {
+	if err := validateInitialization(ctx, parent, in, "invalid source initialization identity"); err != nil {
 		return err
 	}
 	if err := os.Mkdir(parent, 0755); err != nil && !os.IsExist(err) {
 		return errors.New("source parent could not be created")
 	}
-	parentInfo, err := os.Lstat(parent)
-	if err != nil || !parentInfo.IsDir() {
+	if info, err := os.Lstat(parent); err != nil || !info.IsDir() {
 		return errors.New("source parent is unavailable")
 	}
-	unlock, err := acquireSourceInitLock(ctx, parent)
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	canonical := filepath.Join(parent, "project")
 	if info, err := os.Lstat(canonical); err == nil {
-		if !info.IsDir() || !preparedCheckout(ctx, canonical, input.ProjectID) {
+		if !info.IsDir() || !preparedCheckout(ctx, canonical, in.ProjectID) {
 			return errors.New("existing source does not match the Project")
 		}
-		return nil // Never reset, clean or re-checkout human/Agent work during recovery.
+		return nil
 	} else if !os.IsNotExist(err) {
 		return errors.New("source checkout is unavailable")
 	}
-	staging := filepath.Join(parent, ".kabiro-source-init-"+input.WorkspaceID)
-	publishedMarker := filepath.Join(staging, "published")
-	// Refuse reinitialization only when a prior publish succeeded and canonical
-	// Source later disappeared. Interrupted pre-publish clones remain retryable.
-	if _, err := os.Lstat(publishedMarker); err == nil {
+	staging := filepath.Join(parent, ".kabiro-source-init-"+in.WorkspaceID)
+	published := filepath.Join(staging, "published")
+	if _, err := os.Lstat(published); err == nil {
 		return errors.New("original Actor Source is missing; reinitialization is refused")
 	} else if !os.IsNotExist(err) {
 		return errors.New("source initialization staging is unavailable")
 	}
-	identity := initializationIdentity{input.WorkspaceID, input.ProjectID, input.Revision, input.OriginURL, input.Branch, input.Shallow}
-	if err := os.Mkdir(staging, 0700); err == nil {
-		encoded, _ := json.Marshal(identity)
-		if err := os.WriteFile(filepath.Join(staging, "identity.json"), encoded, 0600); err != nil {
-			return err
-		}
-	} else if !os.IsExist(err) {
+	if err := os.Mkdir(staging, 0700); err != nil && !os.IsExist(err) {
 		return errors.New("source initialization staging is unavailable")
 	}
-	info, err := os.Lstat(staging)
-	if err != nil || !info.IsDir() {
+	if info, err := os.Lstat(staging); err != nil || !info.IsDir() {
 		return errors.New("source initialization staging is unsafe")
 	}
-	encoded, err := os.ReadFile(filepath.Join(staging, "identity.json"))
-	var observed initializationIdentity
-	if err != nil || json.Unmarshal(encoded, &observed) != nil || observed != identity {
-		return errors.New("source initialization staging identity differs")
-	}
 	checkout := filepath.Join(staging, "checkout")
-	stagingReady := false
-	if _, err := os.Lstat(checkout); err == nil {
-		if isStagingPrepared(ctx, staging, checkout, input.ProjectID) {
-			stagingReady = true
-		} else {
-			// This path is private initializer staging, not the canonical checkout.
-			// Its owner was verified before removing an interrupted clone.
-			if err := os.RemoveAll(checkout); err != nil {
-				return errors.New("partial source initialization could not be removed")
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return errors.New("source initialization checkout is unavailable")
+	if err := os.RemoveAll(checkout); err != nil {
+		return errors.New("partial source initialization could not be removed")
 	}
-	// Run remote clones directly as the target UID/GID (1000:1000) so large repos
-	// avoid a post-clone recursive chown walk across thousands of files.
-	cloneAsTarget := os.Geteuid() == 0 && uid >= 0 && gid >= 0 && !strings.HasPrefix(input.RepositoryURL, "file://")
-	clonedAsTargetOwner := false
-	if !stagingReady {
-		cloneUID, cloneGID := -1, -1
-		if cloneAsTarget {
-			// Allow non-root traversal into staging/checkout while keeping staging non-listable
-			// and identity.json 0600 root-only.
-			if err := os.Chmod(staging, 0711); err != nil {
-				return errors.New("source initialization staging is unavailable")
-			}
-			cloneUID, cloneGID = uid, gid
+	cloneAsTarget := os.Geteuid() == 0 && uid >= 0 && gid >= 0 && !strings.HasPrefix(in.RepositoryURL, "file://")
+	cloneUID, cloneGID := -1, -1
+	if cloneAsTarget {
+		if err := os.Chmod(staging, 0711); err != nil {
+			return errors.New("source initialization staging is unavailable")
 		}
-		prepareCheckoutDir := func() error {
-			if !cloneAsTarget {
-				return nil
-			}
-			if err := os.Mkdir(checkout, 0755); err != nil && !os.IsExist(err) {
-				return errors.New("source checkout directory could not be created")
-			}
-			if err := os.Chown(checkout, uid, gid); err != nil {
-				return errors.New("source checkout ownership could not be prepared")
-			}
+		cloneUID, cloneGID = uid, gid
+	}
+	prepareDir := func() error {
+		if !cloneAsTarget {
 			return nil
 		}
-		buildCloneArgs := func(partialClone bool) []string {
-			args := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "-c", "kabiro.repositoryIdentity=" + input.ProjectID}
-			if input.Shallow {
-				args = append(args, "--depth", "1")
-			} else if partialClone {
-				args = append(args, "--filter=blob:none")
-			}
-			if input.Branch != "" {
-				args = append(args, "--branch", input.Branch)
-			}
-			return append(args, "--", input.RepositoryURL, checkout)
+		if err := os.Mkdir(checkout, 0755); err != nil && !os.IsExist(err) {
+			return errors.New("source checkout directory could not be created")
 		}
-		usePartialClone := !input.Shallow && !strings.HasPrefix(input.RepositoryURL, "file://")
-		if err := retryTransientSource(ctx, sourceConnectDelays, func() error {
-			if err := prepareCheckoutDir(); err != nil {
-				return err
-			}
-			_, err := initGitAs(ctx, "", cloneUID, cloneGID, buildCloneArgs(usePartialClone)...)
-			var partialErr *partialCloneUnsupportedError
-			if usePartialClone && errors.As(err, &partialErr) {
-				usePartialClone = false
-				if cleanup := os.RemoveAll(checkout); cleanup != nil {
-					return errors.New("partial source initialization could not be removed")
-				}
-				if err := prepareCheckoutDir(); err != nil {
-					return err
-				}
-				_, err = initGitAs(ctx, "", cloneUID, cloneGID, buildCloneArgs(false)...)
-			}
-			var transient *transientSourceError
-			if errors.As(err, &transient) {
-				// Git can leave a nonempty destination on transport failure.
-				// Remove only this failed attempt's identity-verified private
-				// staging, never the canonical checkout or another Source.
-				if cleanup := os.RemoveAll(checkout); cleanup != nil {
-					return errors.New("partial source initialization could not be removed")
-				}
-			}
-			return err
-		}); err != nil {
-			return err
+		if err := os.Chown(checkout, uid, gid); err != nil {
+			return errors.New("source checkout ownership could not be prepared")
 		}
-		if err := ensureRevisionPresentAs(ctx, checkout, input.Branch, input.Revision, cloneUID, cloneGID); err != nil {
-			return err
-		}
-		if err := checkoutRevisionAs(ctx, checkout, input.Branch, input.Revision, cloneUID, cloneGID, false); err != nil {
-			return err
-		}
-		if input.Branch != "" {
-			if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "branch", "--set-upstream-to=origin/"+input.Branch, input.Branch); err != nil {
-				return errors.New("personal source upstream is unavailable")
-			}
-		}
-		if input.OriginURL != input.RepositoryURL {
-			if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "remote", "set-url", "origin", input.OriginURL); err != nil {
-				return errors.New("source origin configuration failed")
-			}
-		}
-		// Mark only a fully initialized checkout as recoverable after lost acknowledgement.
-		if err := os.WriteFile(filepath.Join(staging, "prepared"), []byte("prepared\n"), 0600); err != nil {
-			return errors.New("source preparation marker could not be recorded")
-		}
-		clonedAsTargetOwner = cloneAsTarget
+		return nil
 	}
-	if err := verifyHeadAs(ctx, checkout, input.Revision, -1, -1, "prepared source revision differs"); err != nil {
+	cloneArgs := func(partial bool) []string {
+		args := []string{"clone", "--no-checkout", "--no-hardlinks", "--single-branch", "-c", "kabiro.repositoryIdentity=" + in.ProjectID}
+		if in.Shallow {
+			args = append(args, "--depth", "1")
+		} else if partial {
+			args = append(args, "--filter=blob:none")
+		}
+		if in.Branch != "" {
+			args = append(args, "--branch", in.Branch)
+		}
+		return append(args, "--", in.RepositoryURL, checkout)
+	}
+	usePartial := !in.Shallow && !strings.HasPrefix(in.RepositoryURL, "file://")
+	if err := prepareDir(); err != nil {
 		return err
 	}
-	if !clonedAsTargetOwner {
+	_, err := initGitAs(ctx, "", cloneUID, cloneGID, cloneArgs(usePartial)...)
+	var partialErr *partialCloneUnsupportedError
+	if usePartial && errors.As(err, &partialErr) {
+		if os.RemoveAll(checkout) != nil {
+			return errors.New("partial source initialization could not be removed")
+		}
+		if err := prepareDir(); err != nil {
+			return err
+		}
+		_, err = initGitAs(ctx, "", cloneUID, cloneGID, cloneArgs(false)...)
+	}
+	if err != nil {
+		return err
+	}
+	if err := ensureRevisionPresentAs(ctx, checkout, in.Branch, in.Revision, cloneUID, cloneGID); err != nil {
+		return err
+	}
+	if err := checkoutRevisionAs(ctx, checkout, in.Branch, in.Revision, cloneUID, cloneGID, false); err != nil {
+		return err
+	}
+	if in.Branch != "" {
+		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "branch", "--set-upstream-to=origin/"+in.Branch, in.Branch); err != nil {
+			return errors.New("personal source upstream is unavailable")
+		}
+	}
+	if in.OriginURL != in.RepositoryURL {
+		if _, err := initGitAs(ctx, checkout, cloneUID, cloneGID, "remote", "set-url", "origin", in.OriginURL); err != nil {
+			return errors.New("source origin configuration failed")
+		}
+	}
+	if err := verifyHeadAs(ctx, checkout, in.Revision, -1, -1); err != nil {
+		return err
+	}
+	if !cloneAsTarget {
 		if err := chownCheckout(ctx, checkout, uid, gid); err != nil {
 			return err
 		}
 	}
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	if err := os.Rename(checkout, canonical); err != nil {
+	if os.Rename(checkout, canonical) != nil {
 		return errors.New("source checkout could not be published")
 	}
-	if err := os.WriteFile(publishedMarker, []byte("published\n"), 0600); err != nil {
+	if os.WriteFile(published, []byte("published\n"), 0600) != nil {
 		return errors.New("source publication marker could not be recorded")
 	}
-	if stagingFD, err := os.Open(staging); err == nil {
-		_ = stagingFD.Sync()
-		_ = stagingFD.Close()
+	if fd, err := os.Open(staging); err == nil {
+		_ = fd.Sync()
+		_ = fd.Close()
 	}
-	parentFD, err := os.Open(parent)
+	pfd, err := os.Open(parent)
 	if err != nil {
 		return err
 	}
-	defer parentFD.Close()
-	return parentFD.Sync()
+	defer pfd.Close()
+	return pfd.Sync()
 }
 
-func acquireSourceInitLock(ctx context.Context, parent string) (func(), error) {
-	lockFD, err := unix.Open(filepath.Join(parent, ".kabiro-source-init-lock"), unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if err != nil {
-		return nil, errors.New("source initialization lock is unavailable")
+func ReconcileForkedCheckout(ctx context.Context, checkout string, in Initialization) error {
+	if err := validateInitialization(ctx, checkout, in, "invalid source fork reconciliation identity"); err != nil {
+		return err
 	}
-	lock := os.NewFile(uintptr(lockFD), "source-initialization-lock")
-	for {
-		err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			break
+	if info, err := os.Lstat(checkout); err != nil || !info.IsDir() || !preparedCheckout(ctx, checkout, in.ProjectID) {
+		return errors.New("existing source does not match the Project")
+	}
+	const uid, gid = 1000, 1000
+	defer os.Remove(filepath.Join(checkout, ".git", "FETCH_HEAD"))
+	restored := false
+	if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", in.RepositoryURL); err != nil {
+		return errors.New("source origin configuration failed")
+	}
+	defer func() {
+		if !restored {
+			rCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_, _ = initGitAs(rCtx, checkout, uid, gid, "remote", "set-url", "origin", in.OriginURL)
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			_ = lock.Close()
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			_ = lock.Close()
-			return nil, ctx.Err()
-		case <-time.After(25 * time.Millisecond):
+	}()
+	branchFetched := false
+	if in.Branch != "" {
+		refspec := "+refs/heads/" + in.Branch + ":refs/remotes/origin/" + in.Branch
+		remoteSHA, shaErr := initGitAs(ctx, checkout, uid, gid, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+in.Branch)
+		if !hasCommitAs(ctx, checkout, uid, gid, in.Revision) || shaErr != nil || remoteSHA != in.Revision {
+			if _, err := initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", refspec); err == nil {
+				branchFetched = true
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		} else {
+			branchFetched = true
 		}
 	}
-	return func() {
-		_ = unix.Flock(int(lock.Fd()), unix.LOCK_UN)
-		_ = lock.Close()
-	}, nil
+	if err := ensureRevisionPresentAs(ctx, checkout, in.Branch, in.Revision, uid, gid); err != nil {
+		return err
+	}
+	if err := checkoutRevisionAs(ctx, checkout, in.Branch, in.Revision, uid, gid, true); err != nil {
+		return err
+	}
+	if _, err := initGitAs(ctx, checkout, uid, gid, "clean", "-fd"); err != nil {
+		return errors.New("source fork cleanup failed")
+	}
+	gitDir, err := initGitAs(ctx, checkout, uid, gid, "rev-parse", "--absolute-git-dir")
+	if err != nil || !filepath.IsAbs(gitDir) {
+		return errors.New("source git directory resolution failed")
+	}
+	for _, name := range []string{"kabiro-opencode.db", "kabiro-opencode.db-wal", "kabiro-opencode.db-shm"} {
+		if err := os.Remove(filepath.Join(gitDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errors.New("source agent session cleanup failed")
+		}
+	}
+	if in.Branch != "" {
+		if !branchFetched {
+			_, _ = initGitAs(ctx, checkout, uid, gid, "fetch", "--no-write-fetch-head", "origin", "+refs/heads/"+in.Branch+":refs/remotes/origin/"+in.Branch)
+		}
+		if _, err := initGitAs(ctx, checkout, uid, gid, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+in.Branch); err == nil {
+			_, _ = initGitAs(ctx, checkout, uid, gid, "branch", "--set-upstream-to=origin/"+in.Branch, in.Branch)
+		}
+	}
+	if in.OriginURL != in.RepositoryURL {
+		if _, err := initGitAs(ctx, checkout, uid, gid, "remote", "set-url", "origin", in.OriginURL); err != nil {
+			return errors.New("source origin configuration failed")
+		}
+	}
+	restored = true
+	return verifyHeadAs(ctx, checkout, in.Revision, uid, gid)
 }

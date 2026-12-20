@@ -1,7 +1,7 @@
 import { createReconnectTimer } from "./kabiro-runtime-context";
 
 export const workspaceScheme = "kabiro-workspace";
-const workspaceAuthorityPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const WORKSPACE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const isTemporarySaveEntry = (name: string) => name.startsWith(".kabiro-save-");
 
 export function validateWorkspaceResource(
@@ -13,28 +13,93 @@ export function validateWorkspaceResource(
 ): { readonly workspaceID: string; readonly path: string } | { readonly error: string } {
   if (
     scheme !== workspaceScheme ||
-    !workspaceAuthorityPattern.test(authority) ||
+    !WORKSPACE_ID_RE.test(authority) ||
     query ||
     fragment ||
     !rawPath.startsWith("/") ||
     rawPath.includes("\\") ||
     rawPath.length > 4096
-  ) {
+  )
     return { error: "Invalid Workspace source identity" };
-  }
   const path = rawPath.slice(1);
   if (
     path.length > 0 &&
     path
       .split("/")
-      .some(
-        (part) =>
-          !part || part === "." || part === ".." || part === ".git" || isTemporarySaveEntry(part),
-      )
-  ) {
+      .some((p) => !p || p === "." || p === ".." || p === ".git" || isTemporarySaveEntry(p))
+  )
     return { error: "Source path is not accessible" };
-  }
   return { workspaceID: authority, path };
+}
+
+export type WorkspaceFetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+export class WorkspaceReadCache {
+  readonly #entries = new Map<
+    string,
+    { workspaceID: string; expiresAt: number; promise: Promise<unknown> }
+  >();
+
+  get<T>(workspaceID: string, key: string, ttlMs: number, load: () => Promise<T>): Promise<T> {
+    const now = Date.now();
+    for (const [k, e] of this.#entries) if (e.expiresAt <= now) this.#entries.delete(k);
+    const full = `${workspaceID}:${key}`;
+    const hit = this.#entries.get(full);
+    if (hit && hit.expiresAt > now) return hit.promise as Promise<T>;
+    const promise = load();
+    const entry = { workspaceID, expiresAt: now + ttlMs, promise };
+    this.#entries.set(full, entry);
+    void promise.catch(() => {
+      if (this.#entries.get(full) === entry) this.#entries.delete(full);
+    });
+    return promise;
+  }
+
+  async mutate<T>(workspaceID: string, run: () => Promise<T>): Promise<T> {
+    this.invalidate(workspaceID);
+    try {
+      return await run();
+    } finally {
+      this.invalidate(workspaceID);
+    }
+  }
+
+  invalidate(workspaceID: string, keepPrefixes?: readonly string[]): void {
+    const wsPrefix = `${workspaceID}:`;
+    for (const [k, e] of this.#entries) {
+      if (e.workspaceID !== workspaceID) continue;
+      if (keepPrefixes?.some((p) => k.startsWith(`${wsPrefix}${p}`))) continue;
+      this.#entries.delete(k);
+    }
+  }
+}
+
+export async function postWorkspaceJSON<T = unknown>(
+  fetcher: WorkspaceFetcher,
+  url: string | URL,
+  body?: Readonly<Record<string, unknown>>,
+  opts?: {
+    signal?: AbortSignal;
+    fallbackError?: string;
+    wrapError?: (status: number, message?: string) => Error;
+  },
+): Promise<T> {
+  const res = await fetcher(url, {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    ...(opts?.signal ? { signal: opts.signal } : {}),
+    headers: { "content-type": "application/json" },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => null)) as { error?: unknown } | null;
+    const msg = typeof err?.error === "string" ? err.error : opts?.fallbackError;
+    throw opts?.wrapError
+      ? opts.wrapError(res.status, msg)
+      : new Error(msg ?? `Workspace request failed (${res.status})`);
+  }
+  return (await res.json()) as T;
 }
 
 type SourceOperation =
@@ -52,6 +117,18 @@ export interface SourceTransport {
     body: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
   ): Promise<unknown>;
+  readRaw?(
+    workspaceID: string,
+    path: string,
+    signal?: AbortSignal,
+  ): Promise<{ content: Uint8Array; version: string }>;
+  writeRaw?(
+    workspaceID: string,
+    path: string,
+    content: Uint8Array,
+    version: string,
+    signal?: AbortSignal,
+  ): Promise<{ version: string }>;
   watch(
     workspaceID: string,
     change: (event: SourceChange) => void,
@@ -73,168 +150,126 @@ export class SourceResponseError extends Error {
   }
 }
 
-function sourceChange(value: unknown): SourceChange {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("path" in value) ||
-    typeof value.path !== "string" ||
-    !("kind" in value) ||
-    (value.kind !== "added" &&
-      value.kind !== "updated" &&
-      value.kind !== "deleted" &&
-      value.kind !== "resync")
-  ) {
-    throw new Error("Invalid source event");
-  }
-  return { path: value.path, kind: value.kind };
-}
-
-const COALESCED_SOURCE_READS = new Set<SourceOperation>(["stat", "list", "read"]);
-const SOURCE_READ_TTL_MS = 350;
+const COALESCED_READS = new Set<SourceOperation>(["stat", "list", "read"]);
 
 export class KabiroSourceClient implements SourceTransport {
-  private readonly readCache = new Map<
-    string,
-    { readonly workspaceID: string; readonly expiresAt: number; readonly promise: Promise<unknown> }
-  >();
-  private readonly presentationCache = new Map<
-    string,
-    {
-      readonly expiresAt: number;
-      readonly promise: Promise<{ workspaceID: string; label: string }>;
-    }
-  >();
+  readonly cache = new WorkspaceReadCache();
 
   constructor(
     private readonly base: URL,
-    private readonly fetcher: (
-      input: RequestInfo | URL,
-      init?: RequestInit,
-    ) => Promise<Response> = globalThis.fetch.bind(globalThis),
+    private readonly fetcher: WorkspaceFetcher = globalThis.fetch.bind(globalThis),
   ) {}
 
-  private invalidateWorkspace(workspaceID: string): void {
-    for (const [key, entry] of this.readCache) {
-      if (entry.workspaceID === workspaceID) this.readCache.delete(key);
-    }
+  private url(workspaceID: string, op: string): URL {
+    if (!WORKSPACE_ID_RE.test(workspaceID)) throw new Error("Invalid Workspace identity");
+    return new URL(`__kabiro/workspaces/${workspaceID}/source/${op}`, this.base);
   }
 
-  private url(workspaceID: string, operation: string): URL {
-    if (!workspaceAuthorityPattern.test(workspaceID)) throw new Error("Invalid Workspace identity");
-    return new URL(`__kabiro/workspaces/${workspaceID}/source/${operation}`, this.base);
-  }
-
-  async presentation(
-    workspaceID: string,
-    signal?: AbortSignal,
-  ): Promise<{ workspaceID: string; label: string }> {
-    const now = Date.now();
-    if (!signal) {
-      const cached = this.presentationCache.get(workspaceID);
-      if (cached && cached.expiresAt > now) return cached.promise;
-    }
-    const run = (async () => {
-      const response = await this.fetcher(this.url(workspaceID, "context"), {
+  presentation(workspaceID: string, signal?: AbortSignal) {
+    const load = async () => {
+      const res = await this.fetcher(this.url(workspaceID, "context"), {
         credentials: "same-origin",
         cache: "no-store",
         signal: signal
           ? AbortSignal.any([signal, AbortSignal.timeout(5_000)])
           : AbortSignal.timeout(5_000),
       });
-      if (!response.ok) throw new SourceResponseError(response.status);
-      const value: unknown = await response.json();
-      if (
-        !value ||
-        typeof value !== "object" ||
-        !("workspaceID" in value) ||
-        value.workspaceID !== workspaceID ||
-        !("label" in value) ||
-        typeof value.label !== "string" ||
-        !value.label.trim() ||
-        value.label.length > 512
-      )
+      if (!res.ok) throw new SourceResponseError(res.status);
+      const v = (await res.json()) as { workspaceID?: unknown; label?: unknown };
+      if (v.workspaceID !== workspaceID || typeof v.label !== "string" || !v.label.trim())
         throw new Error("Workspace presentation is invalid");
-      return { workspaceID, label: value.label };
-    })();
-    if (!signal) {
-      const entry = { expiresAt: now + SOURCE_READ_TTL_MS, promise: run };
-      this.presentationCache.set(workspaceID, entry);
-      void run.catch(() => {
-        if (this.presentationCache.get(workspaceID) === entry)
-          this.presentationCache.delete(workspaceID);
-      });
-    }
-    return run;
+      return { workspaceID, label: v.label };
+    };
+    return signal ? load() : this.cache.get(workspaceID, "context", 350, load);
   }
 
-  private pruneExpired(now: number): void {
-    for (const [key, entry] of this.readCache) {
-      if (entry.expiresAt <= now) this.readCache.delete(key);
-    }
-  }
-
-  async request(
+  request(
     workspaceID: string,
-    operation: SourceOperation,
+    op: SourceOperation,
     body: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
   ): Promise<unknown> {
-    if (!COALESCED_SOURCE_READS.has(operation)) {
-      if (operation === "files" || operation === "search") {
-        return this.executeRequest(workspaceID, operation, body, signal);
-      }
-      this.invalidateWorkspace(workspaceID);
-      try {
-        return await this.executeRequest(workspaceID, operation, body, signal);
-      } finally {
-        this.invalidateWorkspace(workspaceID);
-      }
-    }
-    if (!signal) {
-      const now = Date.now();
-      this.pruneExpired(now);
-      const key = `${workspaceID}:${operation}:${JSON.stringify(body)}`;
-      const cached = this.readCache.get(key);
-      if (cached && cached.expiresAt > now) return cached.promise;
-      const promise = this.executeRequest(workspaceID, operation, body);
-      const entry = { workspaceID, expiresAt: now + SOURCE_READ_TTL_MS, promise };
-      this.readCache.set(key, entry);
-      void promise.catch(() => {
-        if (this.readCache.get(key) === entry) this.readCache.delete(key);
+    const run = () =>
+      postWorkspaceJSON(this.fetcher, this.url(workspaceID, op), body, {
+        ...(signal ? { signal } : {}),
+        wrapError: (s, m) => new SourceResponseError(s, m),
       });
-      return promise;
-    }
-    return this.executeRequest(workspaceID, operation, body, signal);
+    if (COALESCED_READS.has(op))
+      return signal
+        ? run()
+        : this.cache.get(workspaceID, `source:${op}:${JSON.stringify(body)}`, 350, run);
+    return op === "files" || op === "search" ? run() : this.cache.mutate(workspaceID, run);
   }
 
-  private async executeRequest(
+  async readRaw(
     workspaceID: string,
-    operation: SourceOperation,
-    body: Readonly<Record<string, unknown>>,
+    path: string,
     signal?: AbortSignal,
-  ): Promise<unknown> {
-    const response = await this.fetcher(this.url(workspaceID, operation), {
-      method: "POST",
-      credentials: "same-origin",
-      cache: "no-store",
-      ...(signal ? { signal } : {}),
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+  ): Promise<{ content: Uint8Array; version: string }> {
+    const run = async () => {
+      const res = await this.fetcher(this.url(workspaceID, "read"), {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        ...(signal ? { signal } : {}),
+        headers: {
+          "x-kabiro-source-raw": "1",
+          "x-kabiro-source-path": encodeURIComponent(path),
+        },
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        throw new SourceResponseError(
+          res.status,
+          typeof err?.error === "string" ? err.error : undefined,
+        );
+      }
+      const version = res.headers.get("x-kabiro-source-version") ?? "";
+      if (!version) throw new SourceResponseError(502, "Source version header is missing");
+      return { content: new Uint8Array(await res.arrayBuffer()), version };
+    };
+    const file = signal
+      ? await run()
+      : await this.cache.get(workspaceID, `source:read-raw:${path}`, 350, run);
+    return signal ? file : { content: file.content.slice(), version: file.version };
+  }
+
+  writeRaw(
+    workspaceID: string,
+    path: string,
+    content: Uint8Array,
+    version: string,
+    signal?: AbortSignal,
+  ): Promise<{ version: string }> {
+    return this.cache.mutate(workspaceID, async () => {
+      const body =
+        content.buffer instanceof ArrayBuffer &&
+        content.byteOffset === 0 &&
+        content.byteLength === content.buffer.byteLength
+          ? (content as Uint8Array<ArrayBuffer>)
+          : new Uint8Array(content);
+      const res = await this.fetcher(this.url(workspaceID, "write"), {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        ...(signal ? { signal } : {}),
+        headers: {
+          "content-type": "application/octet-stream",
+          "x-kabiro-source-raw": "1",
+          "x-kabiro-source-path": encodeURIComponent(path),
+          "x-kabiro-source-version": version,
+        },
+        body,
+      });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: unknown } | null;
+        throw new SourceResponseError(
+          res.status,
+          typeof err?.error === "string" ? err.error : undefined,
+        );
+      }
+      return (await res.json()) as { version: string };
     });
-    if (!response.ok) {
-      const result: unknown = await response.json().catch(() => null);
-      throw new SourceResponseError(
-        response.status,
-        result &&
-          typeof result === "object" &&
-          "error" in result &&
-          typeof result.error === "string"
-          ? result.error
-          : undefined,
-      );
-    }
-    return response.json();
   }
 
   watch(
@@ -244,34 +279,35 @@ export class KabiroSourceClient implements SourceTransport {
   ): () => void {
     const url = this.url(workspaceID, "events");
     const lifetime = new AbortController();
-    let events: EventSource | undefined;
     const reconnect = createReconnectTimer({ baseMs: 1_000, maxMs: 5_000 });
+    let events: EventSource | undefined;
     let probing = false;
     let received = 0;
     const closeEvents = () => {
-      const current = events;
+      if (!events) return;
+      events.onmessage = events.onerror = null;
+      events.close();
       events = undefined;
-      if (current) {
-        current.onmessage = null;
-        current.onerror = null;
-        current.close();
-      }
     };
     const stop = () => {
       lifetime.abort();
       reconnect.cancel();
       closeEvents();
     };
+    const active = (src: EventSource) => !lifetime.signal.aborted && events === src;
     const connect = () => {
       if (lifetime.signal.aborted) return;
-      const current = new EventSource(url);
-      events = current;
-      current.onmessage = (event) => {
-        if (lifetime.signal.aborted || events !== current) return;
+      const src = new EventSource(url);
+      events = src;
+      src.onmessage = (event) => {
+        if (!active(src)) return;
         try {
-          const value: unknown = JSON.parse(event.data);
-          const next = sourceChange(value);
-          this.invalidateWorkspace(workspaceID);
+          const next = JSON.parse(event.data) as SourceChange;
+          if (!next?.kind || typeof next.path !== "string") throw new Error("Invalid source event");
+          this.cache.invalidate(
+            workspaceID,
+            next.kind === "updated" ? ["source:files"] : undefined,
+          );
           received++;
           reconnect.reset();
           change(next);
@@ -280,54 +316,41 @@ export class KabiroSourceClient implements SourceTransport {
           stop();
         }
       };
-      current.onerror = () => {
-        if (lifetime.signal.aborted || events !== current) return;
+      src.onerror = () => {
+        if (!active(src)) return;
         disconnected(true);
         if (probing) return;
         probing = true;
         const observed = received;
-        void (async () => {
-          try {
-            // Reconnection is observation, not current-file demand. A stat
-            // wakes paused Actor-owned Source and would undo ordinary Pause.
-            await this.presentation(workspaceID, lifetime.signal);
-          } catch (error: unknown) {
-            if (lifetime.signal.aborted || events !== current || received !== observed) return;
-            if (error instanceof SourceResponseError && [401, 403, 404].includes(error.status)) {
+        void this.presentation(workspaceID, lifetime.signal)
+          .catch((e: unknown) => {
+            if (
+              active(src) &&
+              received === observed &&
+              e instanceof SourceResponseError &&
+              [401, 403, 404].includes(e.status)
+            ) {
               disconnected(false);
               stop();
-              return;
             }
-          } finally {
+          })
+          .finally(() => {
             probing = false;
-          }
-          if (
-            lifetime.signal.aborted ||
-            events !== current ||
-            received !== observed ||
-            reconnect.pending ||
-            current.readyState !== EventSource.CLOSED
-          )
-            return;
-          // A rejected HTTP stream can be permanently CLOSED even though
-          // membership still allows observation. Native reconnect owns CONNECTING.
-          // Retry only the watch, never current-file access or a runtime command.
-          reconnect.schedule(() => {
             if (
-              lifetime.signal.aborted ||
-              events !== current ||
-              current.readyState !== EventSource.CLOSED
+              active(src) &&
+              received === observed &&
+              !reconnect.pending &&
+              src.readyState === EventSource.CLOSED
             )
-              return;
-            closeEvents();
-            connect();
+              reconnect.schedule(() => {
+                if (!active(src) || src.readyState !== EventSource.CLOSED) return;
+                closeEvents();
+                connect();
+              });
           });
-        })();
       };
     };
     connect();
-    // The service emits resync on every connection, including reconnect. No
-    // event backlog, heartbeat or source content is stored in product data.
     return stop;
   }
 }

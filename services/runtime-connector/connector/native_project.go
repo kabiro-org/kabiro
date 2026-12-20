@@ -7,8 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
@@ -16,8 +18,10 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
 
-// Kabiro supplies this version: 2 entrypoint configuration; it is not Project
-// JSON and never contains a Parent/native provisioner capability or registry credentials.
+type nativeProjectPreparation struct {
+	Command []string `json:"command"`
+}
+
 type nativeProject struct {
 	Version         int                       `json:"version"`
 	ProjectID       string                    `json:"projectId"`
@@ -36,73 +40,70 @@ type runtimeEnvironmentByActorResponse struct {
 	ChildToken  string                      `json:"childToken,omitempty"`
 }
 
+func runPreparation(ctx context.Context, a protocol.Assignment, prep *nativeProjectPreparation) error {
+	if prep == nil || len(prep.Command) == 0 {
+		return nil
+	}
+	cmd := procutil.OwnedCommand(ctx, prep.Command[0], prep.Command[1:]...)
+	cmd.Dir, cmd.Env = a.WorkspaceFolder, os.Environ()
+	var tail tailBuffer
+	cmd.Stdout, cmd.Stderr = io.MultiWriter(os.Stdout, &tail), io.MultiWriter(os.Stderr, &tail)
+	if cmd.Run() != nil {
+		if s := strings.TrimSpace(tail.String()); s != "" {
+			return errors.New("native Work preparation failed: " + s)
+		}
+		return errors.New("native Work preparation failed")
+	}
+	return nil
+}
+
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf procutil.TailBuffer
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf.Append(p, 800)
+	return len(p), nil
+}
+func (t *tailBuffer) String() string { t.mu.Lock(); defer t.mu.Unlock(); return string(t.buf.Data) }
+
 func controlHTTPOrigin(controlURL string) (*url.URL, error) {
-	endpoint, err := url.Parse(controlURL)
-	if err != nil || endpoint.Host == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+	ep, err := url.Parse(controlURL)
+	if err != nil || ep.Host == "" || ep.User != nil {
 		return nil, errors.New("control URL is invalid")
 	}
-	var scheme string
-	switch endpoint.Scheme {
+	switch ep.Scheme {
 	case "wss", "https":
-		scheme = "https"
+		return &url.URL{Scheme: "https", Host: ep.Host}, nil
 	case "ws", "http":
-		if !repositoryurl.PrivateHost(endpoint.Hostname()) {
+		if !repositoryurl.PrivateHost(ep.Hostname()) {
 			return nil, errors.New("control URL requires TLS outside private endpoints")
 		}
-		scheme = "http"
+		return &url.URL{Scheme: "http", Host: ep.Host}, nil
 	default:
 		return nil, errors.New("control URL scheme is unsupported")
 	}
-	return &url.URL{Scheme: scheme, Host: endpoint.Host}, nil
 }
 
 func decodeNativeProject(text string) (nativeProject, error) {
-	if len(text) > 1<<20 {
-		return nativeProject{}, errors.New("native Project entry is invalid")
-	}
 	raw, err := protocol.DecodeStrictJSON[nativeProject](strings.NewReader(text))
-	if err != nil {
+	if err != nil || raw.Version != 2 || raw.ProjectID == "" || raw.Container == "" || raw.EntryToken == "" {
 		return nativeProject{}, errors.New("native Project entry is invalid")
-	}
-	if raw.Version != 2 {
-		return nativeProject{}, errors.New("native Project entry version is unsupported")
-	}
-	if !protocol.IdentityPattern.MatchString(raw.ProjectID) ||
-		!protocol.IdentityPattern.MatchString(raw.Container) || raw.EntryToken == "" ||
-		strings.ContainsAny(raw.EntryToken, "\x00\r\n ") {
-		return nativeProject{}, errors.New("native Project entry identity is invalid")
 	}
 	if _, err := controlHTTPOrigin(raw.ControlURL); err != nil {
-		return nativeProject{}, errors.New("native Project entry identity is invalid")
+		return nativeProject{}, errors.New("native Project entry control URL is invalid")
 	}
 	if raw.Container == "work" {
-		if len(raw.Command) != 0 {
+		if len(raw.Command) != 0 || !filepath.IsAbs(raw.WorkspaceFolder) || filepath.Clean(raw.WorkspaceFolder) != raw.WorkspaceFolder {
 			return nativeProject{}, errors.New("native Work assignment is invalid")
 		}
-		if raw.WorkspaceFolder == "" || !filepath.IsAbs(raw.WorkspaceFolder) || filepath.Clean(raw.WorkspaceFolder) != raw.WorkspaceFolder {
-			return nativeProject{}, errors.New("native Work workspace folder is invalid")
-		}
-		if raw.Preparation != nil && !nativeProjectCommand(raw.Preparation.Command) {
-			return nativeProject{}, errors.New("native Work preparation command is invalid")
-		}
-	} else {
-		if raw.Preparation != nil || !nativeProjectCommand(raw.Command) {
-			return nativeProject{}, errors.New("native service received unsupported execution authority")
-		}
+	} else if raw.Preparation != nil || len(raw.Command) == 0 {
+		return nativeProject{}, errors.New("native service assignment is invalid")
 	}
 	return raw, nil
-}
-
-func nativeProjectCommand(argv []string) bool {
-	if len(argv) == 0 || len(argv) > 128 {
-		return false
-	}
-	for _, argument := range argv {
-		if argument == "" || len(argument) > 4096 || strings.ContainsRune(argument, 0) {
-			return false
-		}
-	}
-	return true
 }
 
 func nativeProjectVariable(name string) bool {
@@ -116,61 +117,46 @@ func nativeProjectVariable(name string) bool {
 	return true
 }
 
-type controlJSONMessages struct {
-	boundExceeded string
-	invalid       string
-	unauthorized  string
-	unavailable   string
-}
-
-func fetchControlJSON[T any](
-	ctx context.Context,
-	client *http.Client,
-	controlURL string,
-	path string,
-	headers map[string]string,
-	msgs controlJSONMessages,
-) (T, error) {
+func fetchControlJSON[T any](ctx context.Context, client *http.Client, controlURL, p string, headers map[string]string, label string) (T, error) {
 	var zero T
 	origin, err := controlHTTPOrigin(controlURL)
 	if err != nil {
 		return zero, err
 	}
-	origin.Path = path
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.String(), nil)
+	origin.Path = p
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.String(), nil)
 	if err != nil {
 		return zero, err
 	}
 	for k, v := range headers {
-		request.Header.Set(k, v)
+		req.Header.Set(k, v)
 	}
-	delay := 100 * time.Millisecond
-	for {
-		if err := ctx.Err(); err != nil {
-			return zero, err
+	for delay := 100 * time.Millisecond; ; delay = min(2*delay, 500*time.Millisecond) {
+		if ctx.Err() != nil {
+			return zero, ctx.Err()
 		}
-		response, err := client.Do(request.Clone(ctx))
+		resp, err := client.Do(req.Clone(ctx))
 		if err == nil {
-			if response.StatusCode == http.StatusOK {
-				content, readErr := io.ReadAll(io.LimitReader(response.Body, (2<<20)+1))
-				response.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				content, readErr := io.ReadAll(io.LimitReader(resp.Body, (2<<20)+1))
+				resp.Body.Close()
 				if readErr != nil || len(content) > 2<<20 {
-					return zero, errors.New(msgs.boundExceeded)
+					return zero, errors.New(label + " response exceeds its bound")
 				}
-				result, decodeErr := protocol.DecodeStrictJSON[T](bytes.NewReader(content))
-				if decodeErr != nil {
-					return zero, errors.New(msgs.invalid)
+				res, decErr := protocol.DecodeStrictJSON[T](bytes.NewReader(content))
+				if decErr != nil {
+					return zero, errors.New(label + " response is invalid")
 				}
-				return result, nil
+				return res, nil
 			}
-			response.Body.Close()
-			if response.StatusCode != http.StatusConflict && response.StatusCode != http.StatusNotFound &&
-				response.StatusCode != http.StatusBadGateway && response.StatusCode != http.StatusServiceUnavailable &&
-				response.StatusCode != http.StatusGatewayTimeout {
-				return zero, errors.New(msgs.unauthorized)
+			resp.Body.Close()
+			switch resp.StatusCode {
+			case http.StatusConflict, http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			default:
+				return zero, errors.New(label + " was not authorized")
 			}
 		} else if !procutil.RetryRuntimeEnvironmentRead(err) {
-			return zero, errors.New(msgs.unavailable)
+			return zero, errors.New(label + " endpoint is unavailable")
 		}
 		timer := time.NewTimer(delay)
 		select {
@@ -179,61 +165,35 @@ func fetchControlJSON[T any](
 			return zero, ctx.Err()
 		case <-timer.C:
 		}
-		delay = min(2*delay, 500*time.Millisecond)
 	}
 }
 
-// readNativeProjectEnvironmentByActor fetches dynamic per-Actor environment,
-// live Assignment (processes + channels), and childToken for version: 2
-// native-project containers using /run/ate/identity/uid.
 func readNativeProjectEnvironmentByActor(ctx context.Context, entry nativeProject, actorUID string, client *http.Client) (runtimeEnvironmentByActorResponse, error) {
-	if !protocol.UUIDPattern.MatchString(actorUID) || !protocol.IdentityPattern.MatchString(entry.ProjectID) {
-		return runtimeEnvironmentByActorResponse{}, errors.New("native Project admission identity is invalid")
-	}
-	result, err := fetchControlJSON[runtimeEnvironmentByActorResponse](
-		ctx,
-		client,
-		entry.ControlURL,
-		"/internal/runtime-environment/by-actor",
-		map[string]string{
-			"Authorization":              "Bearer " + entry.EntryToken,
-			"X-Kabiro-Project-ID":        entry.ProjectID,
-			"X-Kabiro-Runtime-Actor-UID": actorUID,
-			"X-Kabiro-Runtime-Container": entry.Container,
-		},
-		controlJSONMessages{
-			boundExceeded: "native Project environment exceeds its bound",
-			invalid:       "native Project environment is invalid",
-			unauthorized:  "native Project execution was not authorized",
-			unavailable:   "native Project serving identity is unavailable",
-		},
-	)
+	res, err := fetchControlJSON[runtimeEnvironmentByActorResponse](ctx, client, entry.ControlURL, "/internal/runtime-environment/by-actor", map[string]string{
+		"Authorization": "Bearer " + entry.EntryToken, "X-Kabiro-Project-ID": entry.ProjectID,
+		"X-Kabiro-Runtime-Actor-UID": actorUID, "X-Kabiro-Runtime-Container": entry.Container,
+	}, "native Project environment")
 	if err != nil {
 		return runtimeEnvironmentByActorResponse{}, err
 	}
-	expectedEnvVersion := result.Environment.Version
-	if result.Assignment.EnvironmentVersion != nil {
-		expectedEnvVersion = *result.Assignment.EnvironmentVersion
+	expected := res.Environment.Version
+	if res.Assignment.EnvironmentVersion != nil {
+		expected = *res.Assignment.EnvironmentVersion
 	}
-	if result.Environment.Validate(expectedEnvVersion) != nil {
+	if res.Environment.Validate(expected) != nil {
 		return runtimeEnvironmentByActorResponse{}, errors.New("native Project environment is invalid")
 	}
-	for _, variable := range result.Environment.Bundle.Variables {
-		if !variable.Runtime || !nativeProjectVariable(variable.Name) {
+	for _, v := range res.Environment.Bundle.Variables {
+		if !v.Runtime || !nativeProjectVariable(v.Name) {
 			return runtimeEnvironmentByActorResponse{}, errors.New("native Project received non-runtime authority")
 		}
 	}
 	if entry.Container == "work" {
-		if result.Assignment.Validate() != nil || result.ChildToken == "" ||
-			strings.ContainsAny(result.ChildToken, "\x00\r\n ") ||
-			result.Assignment.RepositoryIdentity != entry.ProjectID {
+		if res.Assignment.Validate() != nil || res.ChildToken == "" {
 			return runtimeEnvironmentByActorResponse{}, errors.New("native Work assignment is invalid")
 		}
-	} else if result.ChildToken != "" || result.Assignment.RepositoryURL != "" ||
-		result.Assignment.RepositoryIdentity != "" || result.Assignment.WorkspaceFolder != "" ||
-		result.Assignment.ConnectorStateDir != "" ||
-		len(result.Assignment.Channels) != 0 || len(result.Assignment.Processes) != 0 {
+	} else if res.ChildToken != "" {
 		return runtimeEnvironmentByActorResponse{}, errors.New("native service received unsupported execution authority")
 	}
-	return result, nil
+	return res, nil
 }

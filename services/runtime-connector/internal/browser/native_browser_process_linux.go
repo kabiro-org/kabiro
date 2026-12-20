@@ -22,18 +22,6 @@ func prepareNativeBrowserProcess(command *exec.Cmd) error {
 	return nil
 }
 
-func protectNativeBrowserDirectory(path string) error {
-	var state unix.Stat_t
-	if unix.Lstat(path, &state) != nil || state.Mode&unix.S_IFMT != unix.S_IFDIR ||
-		state.Uid != 0 || state.Gid != 0 || state.Mode&0022 != 0 {
-		return errors.New("native Browser control storage is not privately owned")
-	}
-	if os.Chmod(path, 0755) != nil {
-		return errors.New("native Browser public configuration is unavailable")
-	}
-	return nil
-}
-
 func restrictNativeBrowserWorker() error {
 	if os.Geteuid() != 1000 || os.Getegid() != 1000 {
 		return errors.New("browser tools require the unprivileged Browser identity")
@@ -43,8 +31,8 @@ func restrictNativeBrowserWorker() error {
 	if _, _, errno := syscall.AllThreadsSyscall6(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0, 0); errno != 0 {
 		return errors.New("browser privilege escalation could not be disabled")
 	}
-	// Bound total threads per UID 1000 across Xvnc, openbox, Chromium,
-	// agent-desktop, and FFmpeg without starving multi-CPU desktop sessions.
+	// Bound total threads per UID 1000 across agent-browser, Chromium,
+	// and FFmpeg without starving multi-CPU headless sessions.
 	if unix.Setrlimit(unix.RLIMIT_NPROC, &unix.Rlimit{Cur: 1024, Max: 1024}) != nil {
 		return errors.New("browser process count could not be bounded")
 	}

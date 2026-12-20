@@ -1,20 +1,6 @@
-import { authorizedKabiroOrigin } from "./kabiro-parent-context";
+import { postParentMessage } from "./kabiro-parent-context";
 
 export type KabiroWriterState = "human" | "agent" | "unavailable";
-
-interface KabiroWriterStatus {
-  readonly state: KabiroWriterState;
-  readonly canWrite: boolean;
-}
-
-/** Display label for workspace editing status. Never grants authority or replaces canWrite. */
-export function kabiroWriterLabel(value: KabiroWriterStatus): string {
-  if (value.state === "unavailable") return "Workspace unavailable";
-  if (value.state === "agent") return "Agent working · Observation mode";
-  if (value.canWrite) return "You are editing";
-  return "Read-only · Observation mode";
-}
-
 export interface KabiroRuntimeReference {
   readonly workspaceID: string;
   readonly attemptID: string;
@@ -28,11 +14,94 @@ export interface KabiroRuntimeState {
   readonly writerState?: KabiroWriterState;
   readonly canWrite?: boolean;
 }
+export type RuntimeProcess = {
+  readonly name: string;
+  readonly label?: string;
+  readonly state: "starting" | "running" | "stopping" | "stopped" | "failed";
+  readonly output: string;
+  readonly startedAt?: string;
+  readonly exitCode?: number;
+};
+export type RuntimeProcessPatch = {
+  readonly name: string;
+  readonly label?: string | null;
+  readonly state?: RuntimeProcess["state"];
+  readonly output?: string;
+  readonly outputAppend?: string;
+  readonly startedAt?: string | null;
+  readonly exitCode?: number | null;
+};
+export type RuntimeProcessDelta = {
+  readonly removed?: readonly string[];
+  readonly updated?: readonly RuntimeProcessPatch[];
+};
+
+const MAX_PROCESS_OUTPUT_CHARS = 32 << 10;
+
+export function applyProcessDelta(
+  current: readonly RuntimeProcess[],
+  delta: RuntimeProcessDelta,
+): RuntimeProcess[] {
+  const removed = new Set(delta.removed ?? []);
+  const byName = new Map<string, RuntimeProcess>();
+  const order: string[] = [];
+  for (const proc of current) {
+    if (removed.has(proc.name)) continue;
+    byName.set(proc.name, { ...proc });
+    order.push(proc.name);
+  }
+  for (const patch of delta.updated ?? []) {
+    const existing = byName.get(patch.name);
+    if (!existing) order.push(patch.name);
+    const label = patch.label === null ? undefined : (patch.label ?? existing?.label);
+    const startedAt =
+      patch.startedAt === null ? undefined : (patch.startedAt ?? existing?.startedAt);
+    const exitCode = patch.exitCode === null ? undefined : (patch.exitCode ?? existing?.exitCode);
+    let output = existing?.output ?? "";
+    if (patch.output !== undefined) {
+      output = patch.output;
+    } else if (patch.outputAppend) {
+      const combined = `${output}${patch.outputAppend}`;
+      if (combined.length > MAX_PROCESS_OUTPUT_CHARS) {
+        const tail = combined.slice(-MAX_PROCESS_OUTPUT_CHARS);
+        output = patch.name === "setup" ? tail.replace(/^[^\n]*\n?/, "") : tail;
+      } else {
+        output = combined;
+      }
+    }
+    byName.set(patch.name, {
+      name: patch.name,
+      state: patch.state ?? existing?.state ?? "starting",
+      output,
+      ...(label !== undefined ? { label } : {}),
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+    });
+  }
+  return order
+    .flatMap((name) => {
+      const proc = byName.get(name);
+      return proc ? [proc] : [];
+    })
+    .slice(0, 16);
+}
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const PREPARING = new Set(["loading", "starting", "reconnecting"]);
 export const UNAVAILABLE_RUNTIME_STATES = new Set(["failed", "stopped", "paused"]);
 const PAUSE_UNCONFIRMED = "Pause status could not be confirmed. Click Refresh or Retry Pause.";
+
+export const kabiroWriterLabel = (v: {
+  readonly state: KabiroWriterState;
+  readonly canWrite: boolean;
+}) =>
+  v.state === "unavailable"
+    ? "Workspace unavailable"
+    : v.state === "agent"
+      ? "Agent working · Observation mode"
+      : v.canWrite
+        ? "You are editing"
+        : "Read-only · Observation mode";
 
 export function kabiroWorkspaceRuntimePath(workspaceID: string, href = window.location.href) {
   if (!UUID.test(workspaceID)) throw new Error("Workspace identity is invalid");
@@ -69,23 +138,21 @@ export const readyRuntime = (
     ? { workspaceID: v.workspaceID, attemptID: v.attemptID }
     : undefined;
 
-function boundedFailure(failure: string, limit = 240) {
-  const text = failure.replace(/\s+/g, " ").trim();
-  if (text.length <= limit) return text;
-  const cut = text.slice(0, limit);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), limit - 40))}…`;
-}
-
 export function runtimePreparationCopy(v: KabiroRuntimeState | undefined) {
   if (!v) return "Select a Workspace to use its environment.";
-  if (v.failure) return boundedFailure(v.failure);
+  if (v.failure) {
+    const text = v.failure.replace(/\s+/g, " ").trim();
+    if (text.length <= 240) return text;
+    const cut = text.slice(0, 240);
+    return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), 200))}…`;
+  }
   if (PREPARING.has(v.state)) return "Starting environment… Your open files stay intact.";
-  if (v.state === "paused")
-    return "Environment paused. Resume to use terminals or previews — you can still browse files.";
-  return "Environment stopped. Start it when you need a terminal or preview.";
+  return v.state === "paused"
+    ? "Environment paused. Resume to use terminals or previews — you can still browse files."
+    : "Environment stopped. Start it when you need a terminal or preview.";
 }
 
-export function createReconnectTimer(options: {
+export function createReconnectTimer(opts: {
   baseMs: number;
   maxMs: number;
   maxAttempts?: number;
@@ -101,14 +168,14 @@ export function createReconnectTimer(options: {
       return timer !== undefined;
     },
     cancel,
-    reset: () => {
+    reset() {
       cancel();
       attempts = 0;
     },
     schedule(cb: () => void) {
-      if (options.maxAttempts !== undefined && attempts >= options.maxAttempts) return null;
+      if (opts.maxAttempts !== undefined && attempts >= opts.maxAttempts) return null;
       cancel();
-      const delay = Math.min(options.baseMs * 2 ** Math.min(attempts++, 10), options.maxMs);
+      const delay = Math.min(opts.baseMs * 2 ** Math.min(attempts++, 10), opts.maxMs);
       timer = setTimeout(() => {
         timer = undefined;
         cb();
@@ -118,28 +185,8 @@ export function createReconnectTimer(options: {
   };
 }
 
-const WRITER_STATES = new Set(["human", "agent", "unavailable"]);
-
-function isValidRuntimeState(val: unknown, workspaceID: string): val is KabiroRuntimeState {
-  if (!val || typeof val !== "object") return false;
-  const v = val as Record<string, unknown>;
-  return (
-    v["workspaceID"] === workspaceID &&
-    typeof v["state"] === "string" &&
-    "attemptID" in v &&
-    (v["attemptID"] === null ||
-      (typeof v["attemptID"] === "string" && UUID.test(v["attemptID"]))) &&
-    "failure" in v &&
-    (v["failure"] === null || typeof v["failure"] === "string") &&
-    (v["writerState"] === undefined ||
-      (typeof v["writerState"] === "string" && WRITER_STATES.has(v["writerState"]))) &&
-    (v["canWrite"] === undefined || typeof v["canWrite"] === "boolean")
-  );
-}
-
 export class KabiroRuntimeContext {
   readonly #listeners = new Set<(state: KabiroRuntimeState | undefined) => void>();
-  readonly #prepareTimer: ReturnType<typeof createReconnectTimer>;
   #value: KabiroRuntimeState | undefined;
   #selection = 0;
   #cancel: AbortController | undefined;
@@ -154,17 +201,9 @@ export class KabiroRuntimeContext {
       input: RequestInfo | URL,
       init?: RequestInit,
     ) => Promise<Response> = (...a) => fetch(...a),
-    prepareTimerOptions: { baseMs: number; maxMs: number; maxAttempts?: number } = {
-      baseMs: 1_000,
-      maxMs: 5_000,
-      maxAttempts: 40,
-    },
-  ) {
-    this.#prepareTimer = createReconnectTimer(prepareTimerOptions);
-  }
+  ) {}
 
   dispose() {
-    this.#prepareTimer.reset();
     this.#cancel?.abort();
     this.#cancel = undefined;
     this.#listeners.clear();
@@ -191,12 +230,10 @@ export class KabiroRuntimeContext {
     if (this.#value?.workspaceID === rt.workspaceID && this.#value.attemptID === rt.attemptID)
       void this.observe();
   }
-  allowsWrite(workspaceID: string) {
-    return this.#value?.workspaceID === workspaceID && this.#value.canWrite === true;
-  }
-  agentActiveFor(workspaceID: string) {
-    return this.#value?.workspaceID === workspaceID && this.#value.writerState === "agent";
-  }
+  allowsWrite = (ws: string) => this.#value?.workspaceID === ws && this.#value.canWrite === true;
+  agentActiveFor = (ws: string) =>
+    this.#value?.workspaceID === ws && this.#value.writerState === "agent";
+
   async use() {
     const cur = this.#value;
     if (cur?.canWrite !== true || cur.state !== "ready" || Date.now() - this.#lastActivity < 15_000)
@@ -211,8 +248,7 @@ export class KabiroRuntimeContext {
     } catch {}
   }
   async observe() {
-    const cur = this.#value;
-    const signal = this.#cancel?.signal;
+    const [cur, signal] = [this.#value, this.#cancel?.signal];
     if (!cur || !signal || signal.aborted || this.#observing) return;
     this.#observing = true;
     try {
@@ -231,8 +267,7 @@ export class KabiroRuntimeContext {
       cur.state === "unavailable"
     )
       return;
-    const selection = this.#selection;
-    const signal = this.#resetCancel();
+    const [selection, signal] = [this.#selection, this.#resetCancel()];
     this.#preparationFailure = undefined;
     this.#set({ ...cur, state: "starting", failure: null });
     await this.#fetch(cur.workspaceID, selection, signal, true);
@@ -241,23 +276,24 @@ export class KabiroRuntimeContext {
     const cur = this.#value;
     if (
       !cur?.attemptID ||
-      cur.canWrite !== true ||
+      !cur.canWrite ||
       this.#pausing ||
       (cur.state !== "ready" && cur.state !== "failed")
     )
       return;
-    const selection = this.#selection;
-    const signal = this.#resetCancel();
+    const [selection, signal] = [this.#selection, this.#resetCancel()];
     this.#preparationFailure = undefined;
     this.#pausing = true;
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(cur.workspaceID, this.href())}/pause`,
-        { method: "POST", credentials: "same-origin", signal },
+        {
+          method: "POST",
+          credentials: "same-origin",
+          signal,
+        },
       );
-      const r = (await res.json().catch(() => null)) as { state?: unknown } | null;
-      if (!res.ok || !r || typeof r !== "object" || typeof r.state !== "string")
-        throw new Error(PAUSE_UNCONFIRMED);
+      if (!res.ok) throw new Error(PAUSE_UNCONFIRMED);
       if (!signal.aborted && selection === this.#selection)
         await this.#fetch(cur.workspaceID, selection, signal);
     } catch {
@@ -269,77 +305,54 @@ export class KabiroRuntimeContext {
   }
   #resetCancel() {
     this.#pausing = false;
-    this.#prepareTimer.reset();
     this.#cancel?.abort();
     this.#cancel = new AbortController();
     return this.#cancel.signal;
-  }
-  #syncStandaloneRefresh(state: KabiroRuntimeState, selection: number, signal: AbortSignal) {
-    if (
-      typeof window !== "undefined" &&
-      window.parent === window &&
-      PREPARING.has(state.state) &&
-      !state.failure
-    )
-      this.#prepareTimer.schedule(() => {
-        if (!signal.aborted && selection === this.#selection) void this.observe();
-      });
-    else this.#prepareTimer.reset();
   }
   async #fetch(workspaceID: string, selection: number, signal: AbortSignal, prepare = false) {
     try {
       const res = await this.fetcher(
         `${kabiroWorkspaceRuntimePath(workspaceID, this.href())}${prepare ? "/ensure" : ""}`,
-        {
-          method: prepare ? "POST" : "GET",
-          credentials: "same-origin",
-          cache: "no-store",
-          signal,
-        },
+        { method: prepare ? "POST" : "GET", credentials: "same-origin", cache: "no-store", signal },
       );
-      const val: unknown = await res.json().catch(() => null);
-      if (!res.ok) {
-        const err = (val as { error?: unknown } | null)?.error;
-        throw new Error(typeof err === "string" ? err : "Workspace compute is unavailable");
-      }
-      if (!isValidRuntimeState(val, workspaceID))
+      const val = (await res.json().catch(() => null)) as
+        | (KabiroRuntimeState & { error?: string })
+        | null;
+      if (!res.ok) throw new Error(val?.error ?? "Workspace compute is unavailable");
+      if (!val || val.workspaceID !== workspaceID)
         throw new Error("Workspace compute context is invalid");
       if (signal.aborted || selection !== this.#selection) return;
-      const keepFailure =
+      const keep =
         Boolean(this.#preparationFailure) &&
         !val.failure &&
         ["stopped", "paused", "starting"].includes(val.state);
-      if (!keepFailure) this.#preparationFailure = undefined;
-      const next =
-        keepFailure && this.#preparationFailure
+      if (!keep) this.#preparationFailure = undefined;
+      this.#set(
+        keep && this.#preparationFailure
           ? { ...val, state: "failed", failure: this.#preparationFailure }
-          : val;
-      this.#set(next);
-      this.#syncStandaloneRefresh(next, selection, signal);
+          : val,
+      );
     } catch (cause) {
       if (signal.aborted || selection !== this.#selection) return;
-      if (prepare)
-        this.#preparationFailure =
-          cause instanceof Error ? cause.message : "Workspace preparation is unconfirmed";
-      this.#prepareTimer.reset();
+      const failure = cause instanceof Error ? cause.message : "Workspace compute is unavailable";
+      if (prepare) this.#preparationFailure = failure;
       this.#set({
         workspaceID,
         attemptID: null,
         state: "failed",
-        failure: cause instanceof Error ? cause.message : "Workspace compute is unavailable",
+        failure,
         writerState: "unavailable",
         canWrite: false,
       });
     }
   }
   #set(value: KabiroRuntimeState) {
+    const v = this.#value;
     if (
-      this.#value?.workspaceID === value.workspaceID &&
-      this.#value.attemptID === value.attemptID &&
-      this.#value.state === value.state &&
-      this.#value.failure === value.failure &&
-      this.#value.writerState === value.writerState &&
-      this.#value.canWrite === value.canWrite
+      v &&
+      (["workspaceID", "attemptID", "state", "failure", "writerState", "canWrite"] as const).every(
+        (k) => v[k] === value[k],
+      )
     )
       return;
     this.#value = value;
@@ -348,19 +361,8 @@ export class KabiroRuntimeContext {
 }
 export const kabiroRuntimeContext = new KabiroRuntimeContext();
 
-export async function openKabiroPreview(
-  rt: KabiroRuntimeReference,
-  process: string,
-  label: string,
-) {
-  if (window.parent === window) return;
-  const origin = await authorizedKabiroOrigin(window.location.href, document.referrer);
-  if (origin)
-    window.parent.postMessage(
-      { type: "kabiro:open-development-preview", ...rt, process, label },
-      origin,
-    );
-}
+export const openKabiroPreview = (rt: KabiroRuntimeReference, process: string, label: string) =>
+  postParentMessage({ type: "kabiro:open-development-preview", ...rt, process, label });
 
 export async function runKabiroProcessAction(
   rt: KabiroRuntimeReference,
@@ -377,27 +379,6 @@ export async function runKabiroProcessAction(
   }
 }
 
-export type RuntimeProcess = {
-  readonly name: string;
-  readonly label?: string;
-  readonly state: "starting" | "running" | "stopping" | "stopped" | "failed";
-  readonly output: string;
-  readonly startedAt?: string;
-  readonly exitCode?: number;
-};
-
-type ProcessHost = {
-  focusService(name?: string): void;
-  openOrCreateTerminal(): void;
-  triggerProcessAction(name: string, action: "start" | "stop" | "restart"): Promise<void>;
-};
-
-const LIFECYCLE_LABELS: Partial<Record<KabiroRuntimeState["state"], string>> = {
-  starting: "Starting workspace…",
-  failed: "Retry workspace",
-  paused: "Resume workspace",
-};
-
 export const processLabel = (p: Pick<RuntimeProcess, "name" | "label">) =>
   p.label ??
   (p.name === "setup"
@@ -407,58 +388,10 @@ export const processLabel = (p: Pick<RuntimeProcess, "name" | "label">) =>
       : p.name.replace(/^app-/, "").replaceAll("-", " "));
 
 export function processStateLabel(p: RuntimeProcess) {
-  if ((p.state === "failed" || p.state === "stopped") && p.exitCode !== undefined)
-    return `${p.state === "failed" ? "Failed" : "Stopped"} · exit ${p.exitCode}`;
-  if (p.state === "running" && p.startedAt) {
-    const s = Math.max(0, Math.floor((Date.now() - Date.parse(p.startedAt)) / 1_000));
-    const m = Math.floor(s / 60);
-    return m > 0 ? `Running · ${m}m ${s % 60}s` : `Running · ${s}s`;
-  }
-  return (p.state[0]?.toUpperCase() ?? "") + p.state.slice(1);
-}
-
-export function buildServiceActions(
-  p: RuntimeProcess,
-  rt: KabiroRuntimeReference,
-  canWrite: boolean,
-  busy: boolean,
-  runAction: (action: "start" | "stop" | "restart") => void,
-) {
-  const name = processLabel(p);
-  const canStart = p.state === "stopped" || p.state === "failed";
-  const life = canStart ? "Start" : "Stop";
-  const tip = (a: string) =>
-    canWrite ? `${a} ${name}` : "Observation mode. Request editing to control services.";
-  return [
-    {
-      icon: "debug-restart",
-      label: "Restart",
-      menu: `Restart ${name}`,
-      title: tip("Restart"),
-      control: "process-restart",
-      disabled: !canWrite || busy || p.state === "starting" || p.state === "stopping",
-      run: () => runAction("restart"),
-    },
-    {
-      icon: canStart ? "play" : "debug-stop",
-      label: life,
-      menu: `${life} ${name}`,
-      title: tip(life),
-      control: "process-lifecycle",
-      disabled: !canWrite || busy || p.state === "stopping",
-      busy,
-      run: () => runAction(canStart ? "start" : "stop"),
-    },
-    {
-      icon: "link-external",
-      label: "Preview",
-      menu: "Open in Preview",
-      title: `Open ${name} in Preview`,
-      control: "process-preview",
-      disabled: p.state !== "running",
-      run: () => void openKabiroPreview(rt, p.name, name),
-    },
-  ] as const;
+  const label = (p.state[0]?.toUpperCase() ?? "") + p.state.slice(1);
+  return (p.state === "failed" || p.state === "stopped") && p.exitCode !== undefined
+    ? `${label} · exit ${p.exitCode}`
+    : label;
 }
 
 export function computeLifecycleAction(state: KabiroRuntimeState, canWrite: boolean) {
@@ -466,49 +399,17 @@ export function computeLifecycleAction(state: KabiroRuntimeState, canWrite: bool
   const checking = state.state === "starting" && Boolean(state.failure);
   const label = checking
     ? "Check compute status"
-    : (LIFECYCLE_LABELS[state.state] ?? "Start workspace");
+    : state.state === "starting"
+      ? "Starting workspace…"
+      : state.state === "failed"
+        ? "Retry workspace"
+        : state.state === "paused"
+          ? "Resume workspace"
+          : "Start workspace";
   return {
-    checking,
     pending,
     label,
-    icon: checking ? "sync" : "play",
-    disabled: pending || (label !== "Check compute status" && !canWrite),
+    disabled: pending || (!checking && !canWrite),
     run: () => void (checking ? kabiroRuntimeContext.observe() : kabiroRuntimeContext.prepare()),
   };
 }
-
-class KabiroProcessHub {
-  readonly #listeners = new Set<(processes: readonly RuntimeProcess[]) => void>();
-  #processes: RuntimeProcess[] = [];
-  #host: ProcessHost | undefined;
-  get processes(): readonly RuntimeProcess[] {
-    return this.#processes;
-  }
-  attach = (host: ProcessHost) => {
-    this.#host = host;
-  };
-  detach = (host: ProcessHost) => {
-    if (this.#host === host) this.#host = undefined;
-  };
-  publish(processes: RuntimeProcess[]) {
-    this.#processes = processes;
-    for (const l of this.#listeners) l(processes);
-  }
-  subscribe(listener: (processes: readonly RuntimeProcess[]) => void) {
-    this.#listeners.add(listener);
-    listener(this.#processes);
-    return { dispose: () => this.#listeners.delete(listener) };
-  }
-  focusService = (name?: string) => this.#host?.focusService(name);
-  openTerminal = () => this.#host?.openOrCreateTerminal();
-  runAction = (name: string, action: "start" | "stop" | "restart") =>
-    this.#host?.triggerProcessAction(name, action) ?? Promise.resolve();
-  restartAllApps = () =>
-    Promise.allSettled(
-      this.#processes
-        .filter((p) => p.name !== "setup")
-        .map((p) => this.runAction(p.name, "restart")),
-    ).then(() => {});
-}
-
-export const kabiroProcessHub = new KabiroProcessHub();

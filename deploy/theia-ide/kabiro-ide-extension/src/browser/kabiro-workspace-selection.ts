@@ -4,44 +4,41 @@ import URI from "@theia/core/lib/common/uri";
 import { inject, injectable } from "@theia/core/shared/inversify";
 import type { FileStat } from "@theia/filesystem/lib/common/files";
 import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service";
-import { authorizedKabiroOrigin, listenKabiroParentMessages } from "./kabiro-parent-context";
+import {
+  authorizedKabiroOrigin,
+  onParentMessage,
+  postParentMessage,
+} from "./kabiro-parent-context";
 import { kabiroRuntimeContext } from "./kabiro-runtime-context";
 import { workspaceResource, workspaceScheme } from "./kabiro-workspace-files";
-import { KabiroWorkspaceLabels } from "./kabiro-workspace-labels";
-import { requestedWorkspace, selectedWorkspaceLocation } from "./kabiro-workspace-location";
+import {
+  KabiroWorkspaceLabels,
+  requestedWorkspace,
+  selectedWorkspaceLocation,
+} from "./kabiro-workspace-integration";
 
-// Keep Theia's root/preference/watch lifecycle. Only selection and URI identity
-// differ; selecting Kabiro source never invokes upstream's window-reload path.
 @injectable()
 export class KabiroWorkspaceSelection extends WorkspaceService {
   private selection = 0;
-  private navigatorWorkspace: string | undefined;
-  private kabiroOrigin: string | undefined;
-  private unbindParentMessages: (() => void) | undefined;
+  private navigatorWorkspace?: string;
+  private kabiroOrigin?: string;
+  private unbindParent?: () => void;
   private readonly sourceReady = new Deferred<void>();
-  @inject(KabiroWorkspaceLabels)
-  protected readonly workspaceLabels!: KabiroWorkspaceLabels;
+  @inject(KabiroWorkspaceLabels) protected readonly workspaceLabels!: KabiroWorkspaceLabels;
 
   override get ready(): Promise<void> {
     return this.sourceReady.promise;
   }
-
   override get roots(): Promise<FileStat[]> {
     return this.sourceReady.promise.then(() => super.roots);
   }
+
   private readonly selected = (value: unknown): void => {
-    if (
-      typeof value !== "object" ||
-      value === null ||
-      !("type" in value) ||
-      value.type !== "kabiro:select-workspace" ||
-      !("workspaceID" in value) ||
-      typeof value.workspaceID !== "string"
-    )
-      return;
-    void this.select(value.workspaceID).catch(() =>
-      this.messageService.error("Workspace source is unavailable. Retry opening the Workspace."),
-    );
+    const wsID = (value as { workspaceID?: unknown } | null)?.workspaceID;
+    if (typeof wsID === "string")
+      void this.select(wsID).catch(() =>
+        this.messageService.error("Workspace source is unavailable. Retry opening the Workspace."),
+      );
   };
 
   protected override getDefaultWorkspaceUri(): MaybePromise<string | undefined> {
@@ -50,24 +47,14 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
       ? undefined
       : super.getDefaultWorkspaceUri();
   }
-
-  protected override getWorkspacePath(resource: URI): string {
-    return resource.scheme === workspaceScheme
-      ? resource.toString()
-      : super.getWorkspacePath(resource);
+  protected override getWorkspacePath(r: URI): string {
+    return r.scheme === workspaceScheme ? r.toString() : super.getWorkspacePath(r);
   }
-
   protected override setURLFragment(workspacePath: string): void {
-    const resource = new URI(workspacePath);
-    if (resource.scheme === workspaceScheme) {
-      window.history.replaceState(
-        null,
-        "",
-        selectedWorkspaceLocation(window.location.href, resource),
-      );
-    } else {
-      super.setURLFragment(workspacePath);
-    }
+    const r = new URI(workspacePath);
+    if (r.scheme === workspaceScheme)
+      window.history.replaceState(null, "", selectedWorkspaceLocation(window.location.href, r));
+    else super.setURLFragment(workspacePath);
   }
 
   protected override async doInit(): Promise<void> {
@@ -76,62 +63,53 @@ export class KabiroWorkspaceSelection extends WorkspaceService {
       super.doInit(),
     ]);
     this.kabiroOrigin = origin;
-    const workspaceID = requestedWorkspace(window.location.href);
-    this.unbindParentMessages?.();
-    this.unbindParentMessages = listenKabiroParentMessages((data) => this.selected(data), {
-      bufferEarly: true,
-    });
-    // The embedded opener may have no Workspace query. Signal the parent below,
-    // but keep roots/layout storage gated until select installs its first root.
-    // Otherwise Theia restores _global_ editors and may wake a former Workspace.
-    if (!workspaceID && window.parent === window) this.sourceReady.resolve();
-    if (this.kabiroOrigin && window.parent !== window)
-      window.parent.postMessage({ type: "kabiro:ide-ready" }, this.kabiroOrigin);
-    if (workspaceID) {
-      void this.select(workspaceID).catch(() =>
+    const wsID = requestedWorkspace(window.location.href);
+    this.unbindParent?.();
+    this.unbindParent = onParentMessage("kabiro:select-workspace", this.selected);
+    if (!wsID && window.parent === window) this.sourceReady.resolve();
+    if (this.kabiroOrigin) void postParentMessage({ type: "kabiro:ide-ready" }, this.kabiroOrigin);
+    if (wsID)
+      void this.select(wsID).catch(() =>
         this.messageService.error("Workspace source is unavailable. Retry opening the Workspace."),
       );
-    }
   }
 
-  async select(workspaceID: string): Promise<void> {
-    if (this.workspace?.resource.toString() === `${workspaceScheme}://${workspaceID}/`) {
+  async select(wsID: string): Promise<void> {
+    const target = `${workspaceScheme}://${wsID}/`;
+    if (this.workspace?.resource.toString() === target) {
       this.sourceReady.resolve();
-      if (this.navigatorWorkspace === workspaceID) this.acknowledge(workspaceID);
+      if (this.navigatorWorkspace === wsID) this.acknowledge(wsID);
       return;
     }
     const serial = ++this.selection;
-    const root = new URI(`${workspaceScheme}://${workspaceID}/`);
+    const root = new URI(target);
     workspaceResource(root);
     const [stat] = await Promise.all([
       this.fileService.resolve(root),
-      this.workspaceLabels.prepare(workspaceID),
+      this.workspaceLabels.prepare(wsID),
     ]);
     if (serial !== this.selection) return;
     await this.setWorkspace(stat);
     if (serial !== this.selection) return;
-    kabiroRuntimeContext.select(workspaceID);
+    kabiroRuntimeContext.select(wsID);
     this.sourceReady.resolve();
-    if (this.navigatorWorkspace === workspaceID) this.acknowledge(workspaceID);
+    if (this.navigatorWorkspace === wsID) this.acknowledge(wsID);
   }
 
-  navigatorReady(workspaceID: string): void {
-    if (this.workspace?.resource.toString() !== `${workspaceScheme}://${workspaceID}/`) return;
-    this.navigatorWorkspace = workspaceID;
-    this.acknowledge(workspaceID);
+  navigatorReady(wsID: string): void {
+    if (this.workspace?.resource.toString() !== `${workspaceScheme}://${wsID}/`) return;
+    this.navigatorWorkspace = wsID;
+    this.acknowledge(wsID);
   }
 
   private acknowledge(workspaceID: string): void {
-    if (this.kabiroOrigin && window.parent !== window)
-      window.parent.postMessage(
-        { type: "kabiro:workspace-selected", workspaceID },
-        this.kabiroOrigin,
-      );
+    if (this.kabiroOrigin)
+      void postParentMessage({ type: "kabiro:workspace-selected", workspaceID }, this.kabiroOrigin);
   }
 
   onStop(): void {
     this.selection++;
-    this.unbindParentMessages?.();
-    this.unbindParentMessages = undefined;
+    this.unbindParent?.();
+    this.unbindParent = undefined;
   }
 }

@@ -8,136 +8,88 @@ import (
 
 func validAssignment() Assignment {
 	return Assignment{
-		Version: AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1,
-		WorkspaceFolder: "/workspace/outer",
-		RepositoryURL:   "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
-		Revision: "main", ActorTemplatePath: ".kabiro/actor-template.json",
-		ControlURL: "wss://kabiro.example.test/runtime/connect",
-		Channels:   []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
+		Version: AssignmentVersion, RuntimeAttemptID: "runtime-test", Generation: 1, WorkspaceFolder: "/workspace/outer",
+		RepositoryURL: "file:///kabiro/source/project.bundle", RepositoryIdentity: "20e65e28-8bad-4c05-a063-3b629808d549",
+		Revision: "main", ActorTemplatePath: ".kabiro/actor-template.json", ControlURL: "wss://kabiro.example.test/runtime/connect",
+		Channels: []Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:4300", HealthPath: "/health"}},
 	}
 }
 
-func TestAssignmentValidation(t *testing.T) {
+func TestAssignmentValidationAndRoundTrip(t *testing.T) {
 	a := validAssignment()
-	if err := a.Validate(); err != nil {
-		t.Fatalf("valid assignment failed: %v", err)
-	}
 	a.CheckoutFolder = "/workspace"
 	if err := a.Validate(); err != nil {
-		t.Fatalf("container cwd beneath a known checkout root failed: %v", err)
+		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name   string
 		mutate func(*Assignment)
 	}{
-		{"traversing Dev Container path", func(v *Assignment) { v.ActorTemplatePath = "../devcontainer.json" }},
-		{"remote target", func(v *Assignment) { v.Channels[0].Target = "http://example.com:4300" }},
-		{"relative checkout root", func(v *Assignment) { v.CheckoutFolder = "workspace" }},
-		{"unclean checkout root", func(v *Assignment) { v.CheckoutFolder = "/workspace/other/.." }},
-		{"checkout root excludes cwd", func(v *Assignment) { v.CheckoutFolder = "/another-checkout" }},
-		{"control URL credentials", func(v *Assignment) { v.ControlURL = "wss://token@kabiro.example.test/connect" }},
-		{"duplicate channel", func(v *Assignment) { v.Channels = append(v.Channels, v.Channels[0]) }},
-		{"missing generation", func(v *Assignment) { v.Generation = 0 }},
+		{"traversal", func(v *Assignment) { v.ActorTemplatePath = "../devcontainer.json" }},
+		{"remote-target", func(v *Assignment) { v.Channels[0].Target = "http://example.com:4300" }},
+		{"rel-checkout", func(v *Assignment) { v.CheckoutFolder = "workspace" }},
+		{"unclean-checkout", func(v *Assignment) { v.CheckoutFolder = "/workspace/other/.." }},
+		{"outside-checkout", func(v *Assignment) { v.CheckoutFolder = "/another-checkout" }},
+		{"ctrl-creds", func(v *Assignment) { v.ControlURL = "wss://token@kabiro.example.test/connect" }},
+		{"dup-channel", func(v *Assignment) { v.Channels = append(v.Channels, v.Channels[0]) }},
+		{"zero-gen", func(v *Assignment) { v.Generation = 0 }},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := validAssignment()
-			tc.mutate(&c)
-			if c.Validate() == nil {
-				t.Fatal("invalid assignment passed validation")
-			}
-		})
-	}
-}
-
-func TestAssignmentRepositoryUsesPrivateLinuxHostWithoutAllowingPublicHTTP(t *testing.T) {
-	for _, v := range []string{"http://192.168.139.2:3001/kabiro/project.git", "http://[fd00::2]:3001/kabiro/project.git"} {
-		a := validAssignment()
-		a.RepositoryURL = v
-		if err := a.Validate(); err != nil {
-			t.Fatalf("Linux-hosted Kabiro repository rejected: %v", err)
+		c := validAssignment()
+		tc.mutate(&c)
+		if c.Validate() == nil {
+			t.Fatalf("%s passed", tc.name)
 		}
 	}
-	for _, v := range []string{"http://8.8.8.8/project.git", "http://169.254.169.254/project.git", "http://example.com/project.git", "http://secret@192.168.139.2/project.git", "http://[invalid/project.git"} {
-		t.Run(v, func(t *testing.T) {
-			a := validAssignment()
-			a.RepositoryURL = v
-			if a.Validate() == nil {
-				t.Fatal("unsafe repository assignment admitted")
-			}
-		})
+	for i, u := range []string{
+		"http://192.168.139.2:3001/kabiro/project.git", "http://[fd00::2]:3001/kabiro/project.git",
+		"http://8.8.8.8/project.git", "http://169.254.169.254/project.git", "http://example.com/project.git",
+		"http://secret@192.168.139.2/project.git", "http://[invalid/project.git",
+	} {
+		c := validAssignment()
+		c.RepositoryURL = u
+		if (c.Validate() == nil) != (i < 2) {
+			t.Fatalf("repo URL %s mismatch", u)
+		}
 	}
-}
-
-func TestAgentChannelAndProcessEnvironment(t *testing.T) {
-	a := validAssignment()
-	a.Channels = append(a.Channels, Channel{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:4096", HealthPath: "/global/health"})
-	a.Processes = []Process{{Name: "agent", Command: []string{"opencode", "serve"}, Env: map[string]string{"KABIRO_MODEL_TOKEN": "token"}}}
-	if err := a.Validate(); err != nil {
-		t.Fatalf("agent assignment failed: %v", err)
-	}
-	a.Processes[0].Env["INVALID NAME"] = "value"
-	if a.Validate() == nil {
-		t.Fatal("invalid process environment passed validation")
-	}
-}
-
-func TestAssignmentControlURLRequiresTLSOutsideLocalEndpoints(t *testing.T) {
-	for _, url := range []string{
+	for i, u := range []string{
 		"wss://kabiro.example.test/internal/runtime-connect", "ws://127.0.0.1:3000/internal/runtime-connect",
 		"ws://localhost:3000/internal/runtime-connect", "ws://[::1]:3000/internal/runtime-connect",
 		"ws://kabiro.portable.svc:3000/internal/runtime-connect", "ws://host.orb.internal:3000/internal/runtime-connect",
 		"ws://192.168.139.2:3000/internal/runtime-connect",
-	} {
-		a := validAssignment()
-		a.ControlURL = url
-		if err := a.Validate(); err != nil {
-			t.Fatalf("%s was rejected: %v", url, err)
-		}
-	}
-	for _, url := range []string{
 		"ws://kabiro.example.test/internal/runtime-connect", "ws://203.0.113.10:3000/internal/runtime-connect",
 		"ws://unassigned.invalid:8080/", "ws://unassigned.invalid/other", "ws://unassigned.invalid/",
 	} {
-		a := validAssignment()
-		a.ControlURL = url
-		if a.Validate() == nil {
-			t.Fatalf("%s would send the Bearer capability over plain HTTP", url)
+		c := validAssignment()
+		c.ControlURL = u
+		if (c.Validate() == nil) != (i < 7) {
+			t.Fatalf("control URL %s mismatch", u)
 		}
 	}
-}
-
-func TestProcessShouldAutoStartDefaultsTrueAndRoundTrips(t *testing.T) {
 	trueVal, falseVal := true, false
-	if !(Process{Name: "app"}).ShouldAutoStart() {
-		t.Fatal("nil AutoStart should default to true")
+	if !(Process{Name: "app"}).ShouldAutoStart() || !(Process{Name: "app", AutoStart: &trueVal}).ShouldAutoStart() || (Process{Name: "app-lazy", AutoStart: &falseVal}).ShouldAutoStart() {
+		t.Fatal("ShouldAutoStart mismatch")
 	}
-	if !(Process{Name: "app", AutoStart: &trueVal}).ShouldAutoStart() {
-		t.Fatal("true AutoStart should be true")
-	}
-	if (Process{Name: "app-lazy", AutoStart: &falseVal}).ShouldAutoStart() {
-		t.Fatal("false AutoStart should be false")
-	}
-	a := validAssignment()
-	a.Processes = []Process{
-		{Name: "app", Command: []string{"node", "server.js"}},
+	ap := validAssignment()
+	ap.Channels = append(ap.Channels, Channel{Name: "agent", Kind: "agent", Target: "http://127.0.0.1:4096", HealthPath: "/global/health"})
+	ap.Processes = []Process{
+		{Name: "agent", Command: []string{"opencode", "serve"}, Env: map[string]string{"KABIRO_MODEL_TOKEN": "token"}},
 		{Name: "app-lazy", Command: []string{"node", "docs.js"}, AutoStart: &falseVal},
 	}
-	raw, err := json.Marshal(a)
+	raw, err := json.Marshal(ap)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var decoded Assignment
-	decoder := json.NewDecoder(strings.NewReader(string(raw)))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&decoded); err != nil {
-		t.Fatalf("decode assignment failed with autoStart: %v", err)
+	decoded, err := DecodeStrictJSON[Assignment](strings.NewReader(string(raw)))
+	if err != nil || decoded.Validate() != nil {
+		t.Fatalf("roundtrip: %v", err)
 	}
-	if err := decoded.Validate(); err != nil {
-		t.Fatalf("Validate failed with autoStart: %v", err)
-	}
-	p1, ok1 := decoded.Process("app")
+	p1, ok1 := decoded.Process("agent")
 	p2, ok2 := decoded.Process("app-lazy")
 	if !ok1 || !p1.ShouldAutoStart() || !ok2 || p2.ShouldAutoStart() {
-		t.Fatalf("decoded process autoStart mismatch: p1=%+v p2=%+v", p1, p2)
+		t.Fatalf("decoded processes: %+v %+v", p1, p2)
+	}
+	ap.Processes[0].Env["INVALID NAME"] = "value"
+	if ap.Validate() == nil {
+		t.Fatal("invalid env passed")
 	}
 }

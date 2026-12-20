@@ -4,29 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 
 	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
+	"kabiro.dev/services/runtime-connector/internal/trust"
 )
 
-// Project users can write the repository's config, hooks, attributes and
-// fsmonitor settings, so every Git process the privileged Parent starts uses
-// this shared hardening. -c values override repository config for the same key.
 var hardenedGitConfig = []string{
-	"-c", "core.hooksPath=/dev/null",
-	"-c", "core.fsmonitor=false",
-	"-c", "credential.helper=",
-	"-c", "commit.gpgSign=false",
-	"-c", "protocol.ext.allow=never",
+	"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+	"-c", "credential.helper=", "-c", "commit.gpgSign=false", "-c", "protocol.ext.allow=never",
 }
 
-// Only these inherited variables reach Parent Git. Everything else in the
-// Connector's environment, including tokens and Runtime grants, stays out.
 var gitEnvironmentAllowlist = []string{
 	"PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR",
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "CURL_CA_BUNDLE",
@@ -34,211 +29,232 @@ var gitEnvironmentAllowlist = []string{
 	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
 }
 
-func HardenedGitEnvironment(extra ...string) []string {
-	environment := []string{
-		"HOME=/nonexistent",
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
-		"GIT_ALLOW_PROTOCOL=file:http:https",
+// RunOptions configures a hardened Git invocation via Run or Command.
+type RunOptions struct {
+	Workspace   string
+	Config      []string
+	Env         []string
+	ExtraEnv    []string
+	UID, GID    int  // when > 0 (or DevUser), drops credentials if running as root
+	DevUser     bool // shorthand for UID/GID 1000
+	MaxBytes    int  // > 0 caps output via a strict bounded buffer
+	MaxBytesErr error
+	SplitStderr bool // captures stdout only (exec.Cmd.Output semantics)
+	DiscardErr  bool // discards stderr (requires SplitStderr or MaxBytes)
+	NoTrim      bool
+}
+
+func hardenedGitEnv(droppingToNonRoot bool, extra ...string) []string {
+	env := []string{
+		"HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_ALLOW_PROTOCOL=file:http:https",
 	}
+	privateTrust := filepath.Join(trust.BootstrapStateDirectory, "trust.pem")
 	for _, name := range gitEnvironmentAllowlist {
-		if value, present := os.LookupEnv(name); present {
-			environment = append(environment, name+"="+value)
+		if val, ok := os.LookupEnv(name); ok {
+			if droppingToNonRoot && (name == "GIT_SSL_CAINFO" || name == "SSL_CERT_FILE") && val == privateTrust {
+				if _, err := os.Stat(trust.ProjectTrustFile); err == nil {
+					val = trust.ProjectTrustFile
+				}
+			}
+			env = append(env, name+"="+val)
 		}
 	}
-	return append(environment, extra...)
+	return append(env, extra...)
 }
 
-func dropToDevUser(command *exec.Cmd) {
-	if os.Geteuid() != 0 {
-		return
+// Command builds a hardened Git process with scrubbed environment and optional privilege drop.
+func Command(ctx context.Context, opts RunOptions, args ...string) *exec.Cmd {
+	uid, gid := opts.UID, opts.GID
+	if opts.DevUser {
+		uid, gid = 1000, 1000
 	}
-	if command.SysProcAttr == nil {
-		command.SysProcAttr = &syscall.SysProcAttr{}
-	}
-	command.SysProcAttr.Credential = &syscall.Credential{Uid: 1000, Gid: 1000, Groups: []uint32{}}
-}
-
-func runGitOutput(command *exec.Cmd, subcommand string) (string, error) {
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %s failed: %w: %s", subcommand, err, strings.TrimSpace(string(output)))
-	}
-	return strings.TrimSpace(string(output)), nil
-}
-
-// HardenedGitCommand builds a Git process with hardened config and a scrubbed
-// environment. An empty workspace runs outside any repository (clone).
-func HardenedGitCommand(ctx context.Context, workspace string, config []string, arguments ...string) *exec.Cmd {
 	base := append([]string{}, hardenedGitConfig...)
-	if workspace != "" {
-		base = append(base, "-c", "safe.directory="+workspace)
+	if opts.Workspace != "" {
+		base = append(base, "-c", "safe.directory="+opts.Workspace)
 	}
-	base = append(base, config...)
-	if workspace != "" {
-		base = append(base, "-C", workspace)
+	base = append(base, opts.Config...)
+	if opts.Workspace != "" {
+		base = append(base, "-C", opts.Workspace)
 	}
-	command := procutil.OwnedCommand(ctx, "git", append(base, arguments...)...)
-	command.Env = HardenedGitEnvironment()
-	return command
-}
-
-func GitOutput(ctx context.Context, workspace string, arguments ...string) (string, error) {
-	return runGitOutput(WorkspaceGitCommand(ctx, workspace, arguments...), arguments[0])
-}
-
-// WorkspaceGitCommand runs Git against a Project workspace checkout as the
-// development user (UID 1000 when running as root) so local commit/filter work
-// never becomes root-owned or inherits network credentials.
-func WorkspaceGitCommand(ctx context.Context, workspace string, arguments ...string) *exec.Cmd {
-	command := HardenedGitCommand(ctx, workspace, nil, arguments...)
-	dropToDevUser(command)
-	return command
-}
-
-func hardenedGitOutputWithEnv(ctx context.Context, workspace string, config, environment []string, arguments ...string) (string, error) {
-	command := HardenedGitCommand(ctx, workspace, config, arguments...)
-	if environment != nil {
-		command.Env = environment
+	cmd := procutil.OwnedCommand(ctx, "git", append(base, args...)...)
+	dropping := false
+	if os.Geteuid() == 0 && uid > 0 && gid > 0 {
+		if cmd.SysProcAttr == nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}
+		dropping = true
 	}
-	return runGitOutput(command, arguments[0])
+	if opts.Env != nil {
+		cmd.Env = opts.Env
+	} else {
+		cmd.Env = hardenedGitEnv(dropping, opts.ExtraEnv...)
+	}
+	return cmd
 }
 
-func fetchIntegration(ctx context.Context, workspace string, message protocol.Message) error {
-	environment, cleanCredentials, err := commitGitEnvironment(message)
+// Run executes a hardened Git command and returns its output.
+func Run(ctx context.Context, opts RunOptions, args ...string) (string, error) {
+	cmd := Command(ctx, opts, args...)
+	var out string
+	var err error
+	switch {
+	case opts.MaxBytes > 0:
+		limitErr := opts.MaxBytesErr
+		if limitErr == nil {
+			limitErr = errors.New("git output exceeds its bound")
+		}
+		buf := procutil.NewStrictBoundedBuffer(opts.MaxBytes, limitErr)
+		cmd.Stdout, cmd.Stderr = buf, buf
+		if opts.DiscardErr {
+			cmd.Stderr = io.Discard
+		}
+		err, out = cmd.Run(), buf.String()
+		if buf.Truncated() {
+			return out, limitErr
+		}
+	case opts.SplitStderr:
+		raw, e := cmd.Output()
+		out, err = string(raw), e
+	default:
+		raw, e := cmd.CombinedOutput()
+		out, err = string(raw), e
+	}
+	if !opts.NoTrim {
+		out = strings.TrimSpace(out)
+	}
 	if err != nil {
-		return errors.New("integration credentials are unavailable")
+		if opts.SplitStderr || opts.MaxBytes > 0 {
+			return out, err
+		}
+		sub := ""
+		if len(args) > 0 {
+			sub = args[0]
+		}
+		return "", fmt.Errorf("git %s failed: %w: %s", sub, err, out)
 	}
-	defer cleanCredentials()
-	if _, err := hardenedGitOutputWithEnv(
-		ctx, workspace,
-		[]string{"-c", "http.followRedirects=false", "-c", "transfer.unpackLimit=1"},
-		environment,
-		"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--", message.RepositoryURL, message.MergeParentSHA,
-	); err != nil {
-		return errors.New("integration source could not be fetched")
-	}
-	return nil
+	return out, nil
 }
 
-func lsRemoteSHA(ctx context.Context, workspace string, environment []string, destination, ref string) (string, error) {
-	remote, err := hardenedGitOutputWithEnv(
-		ctx, workspace, []string{"-c", "http.followRedirects=false"}, environment,
-		"ls-remote", "--", destination, ref,
-	)
-	if err != nil {
-		return "", err
+func HardenedGitCommand(ctx context.Context, workspace string, config []string, args ...string) *exec.Cmd {
+	return Command(ctx, RunOptions{Workspace: workspace, Config: config}, args...)
+}
+
+func GitOutput(ctx context.Context, workspace string, args ...string) (string, error) {
+	return Run(ctx, RunOptions{Workspace: workspace, DevUser: true}, args...)
+}
+
+func commitArgs(authorName, authorEmail, message, operationID string) []string {
+	return []string{
+		"-c", "user.name=" + authorName, "-c", "user.email=" + authorEmail,
+		"commit", "--cleanup=verbatim", "-m", message + "\n\nKabiro-Operation: " + operationID,
 	}
-	if fields := strings.Fields(remote); len(fields) > 0 {
-		return fields[0], nil
-	}
-	return "", nil
+}
+
+func fetchNoWriteArgs(repoURL, refspec string) []string {
+	return []string{"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--", repoURL, refspec}
 }
 
 func porcelainPushConfirmed(output, ref string) bool {
 	target := ":" + ref + "\t"
 	for _, line := range strings.Split(output, "\n") {
-		if len(line) == 0 || !strings.Contains(line, target) {
-			continue
-		}
-		switch line[0] {
-		case ' ', '\t', '=', '*':
+		if len(line) > 0 && strings.Contains(line, target) && strings.ContainsRune(" \t=*", rune(line[0])) {
 			return true
 		}
 	}
 	return false
 }
 
-func PrepareCommit(ctx context.Context, workspace string, message protocol.Message) (string, error) {
-	if message.OperationID == "" || message.ExpectedSHA == "" || message.CommitMessage == "" || message.AuthorName == "" || message.AuthorEmail == "" {
+func PrepareCommit(ctx context.Context, workspace string, msg protocol.Message) (string, error) {
+	if msg.OperationID == "" || msg.ExpectedSHA == "" || msg.CommitMessage == "" || msg.AuthorName == "" || msg.AuthorEmail == "" {
 		return "", errors.New("commit operation is incomplete")
 	}
 	timeout := procutil.GitOperationTimeout
-	if message.Action == "git-prepare-integration" {
+	if msg.Action == "git-prepare-integration" {
 		timeout = procutil.GitRemoteTimeout
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	head, err := GitOutput(ctx, workspace, "rev-parse", "HEAD")
+	git := func(args ...string) (string, error) { return GitOutput(ctx, workspace, args...) }
+	head, err := git("rev-parse", "HEAD")
 	if err != nil {
 		return "", err
 	}
-	commitMessage := message.CommitMessage + "\n\nKabiro-Operation: " + message.OperationID
-	expectedParents := message.ExpectedSHA
-	if message.MergeParentSHA != "" {
-		if !protocol.ValidCommitSHA(message.MergeParentSHA) || message.MergeParentSHA == message.ExpectedSHA {
+	commitMessage := msg.CommitMessage + "\n\nKabiro-Operation: " + msg.OperationID
+	expectedParents := msg.ExpectedSHA
+	if msg.MergeParentSHA != "" {
+		if !protocol.ValidCommitSHA(msg.MergeParentSHA) || msg.MergeParentSHA == msg.ExpectedSHA {
 			return "", errors.New("integration parent is invalid")
 		}
-		expectedParents += " " + message.MergeParentSHA
+		expectedParents += " " + msg.MergeParentSHA
 	}
-	if head != message.ExpectedSHA {
-		body, bodyErr := GitOutput(ctx, workspace, "show", "-s", "--format=%B", "HEAD")
-		parents, parentErr := GitOutput(ctx, workspace, "show", "-s", "--format=%P", "HEAD")
+	if head != msg.ExpectedSHA {
+		body, bodyErr := git("show", "-s", "--format=%B", "HEAD")
+		parents, parentErr := git("show", "-s", "--format=%P", "HEAD")
 		if bodyErr == nil && parentErr == nil && body == strings.TrimSpace(commitMessage) && parents == expectedParents {
 			return head, nil
 		}
 		return "", errors.New("workspace HEAD no longer matches the commit intent")
 	}
-	if message.Action == "git-prepare-integration" {
-		if message.MergeParentSHA == "" || message.RepositoryURL == "" {
+	if msg.Action == "git-prepare-integration" {
+		if msg.MergeParentSHA == "" || msg.RepositoryURL == "" {
 			return "", errors.New("integration intent is incomplete")
 		}
-		if !repositoryurl.Valid(message.RepositoryURL) {
+		if !repositoryurl.Valid(msg.RepositoryURL) {
 			return "", errors.New("integration source is not an admitted repository URL")
 		}
-		status, err := GitOutput(ctx, workspace, "status", "--porcelain")
-		if err != nil || status != "" {
+		if status, err := git("status", "--porcelain"); err != nil || status != "" {
 			return "", errors.New("integration requires a clean checkout")
 		}
-		if _, err := GitOutput(ctx, workspace, "rev-parse", "--verify", "MERGE_HEAD"); err == nil {
+		if _, err := git("rev-parse", "--verify", "MERGE_HEAD"); err == nil {
 			return "", errors.New("another integration is already in progress")
 		}
-		if err := fetchIntegration(ctx, workspace, message); err != nil {
-			return "", err
+		env, cleanCreds, err := commitGitEnvironment(msg)
+		if err != nil {
+			return "", errors.New("integration credentials are unavailable")
 		}
-		_, mergeError := GitOutput(ctx, workspace,
-			"-c", "user.name="+message.AuthorName, "-c", "user.email="+message.AuthorEmail,
-			"merge", "--no-ff", "--no-commit", message.MergeParentSHA)
-		if mergeError != nil {
-			unmerged, observationErr := GitOutput(ctx, workspace, "ls-files", "--unmerged")
-			if observationErr == nil && unmerged != "" {
+		defer cleanCreds()
+		if _, err := Run(ctx, RunOptions{
+			Workspace: workspace, Env: env,
+			Config: []string{"-c", "http.followRedirects=false", "-c", "transfer.unpackLimit=1"},
+		}, fetchNoWriteArgs(msg.RepositoryURL, msg.MergeParentSHA)...); err != nil {
+			return "", errors.New("integration source could not be fetched")
+		}
+		if _, err := git("-c", "user.name="+msg.AuthorName, "-c", "user.email="+msg.AuthorEmail,
+			"merge", "--no-ff", "--no-commit", msg.MergeParentSHA); err != nil {
+			if unmerged, e := git("ls-files", "--unmerged"); e == nil && unmerged != "" {
 				return "", errors.New("integration has conflicts")
 			}
 			return "", errors.New("integration outcome is unconfirmed")
 		}
 	}
-	mergeHead, mergeErr := GitOutput(ctx, workspace, "rev-parse", "--verify", "MERGE_HEAD")
-	if message.MergeParentSHA != "" {
-		if mergeErr != nil || mergeHead != message.MergeParentSHA {
+	mergeHead, mergeErr := git("rev-parse", "--verify", "MERGE_HEAD")
+	if msg.MergeParentSHA != "" {
+		if mergeErr != nil || mergeHead != msg.MergeParentSHA {
 			return "", errors.New("workspace merge no longer matches the integration intent")
 		}
 	} else if mergeErr == nil {
 		return "", errors.New("an ordinary commit cannot accept an unadmitted merge")
 	}
-	status, err := GitOutput(ctx, workspace, "status", "--porcelain")
-	if err != nil {
+	if status, err := git("status", "--porcelain"); err != nil {
 		return "", err
-	}
-	if status == "" && message.MergeParentSHA == "" {
+	} else if status == "" && msg.MergeParentSHA == "" {
 		return "", errors.New("workspace has no changes to commit")
 	}
-	if _, err := GitOutput(ctx, workspace, "add", "-A"); err != nil {
+	if _, err := git("add", "-A"); err != nil {
 		return "", err
 	}
-	if _, err := runGitOutput(WorkspaceGitCommand(
-		ctx, workspace,
-		"-c", "user.name="+message.AuthorName, "-c", "user.email="+message.AuthorEmail,
-		"commit", "--cleanup=verbatim", "-m", commitMessage,
-	), "commit"); err != nil {
+	if _, err := git(commitArgs(msg.AuthorName, msg.AuthorEmail, msg.CommitMessage, msg.OperationID)...); err != nil {
 		return "", err
 	}
-	return GitOutput(ctx, workspace, "rev-parse", "HEAD")
+	return git("rev-parse", "HEAD")
 }
 
-func commitGitEnvironment(message protocol.Message) ([]string, func(), error) {
-	environment := HardenedGitEnvironment()
-	if message.Username == "" && message.Password == "" {
-		return environment, func() {}, nil
+func commitGitEnvironment(msg protocol.Message) ([]string, func(), error) {
+	env := hardenedGitEnv(false)
+	if msg.Username == "" && msg.Password == "" {
+		return env, func() {}, nil
 	}
 	askpass, err := os.CreateTemp("", "kabiro-git-askpass-*")
 	if err != nil {
@@ -246,24 +262,17 @@ func commitGitEnvironment(message protocol.Message) ([]string, func(), error) {
 	}
 	path := askpass.Name()
 	cleanup := func() { os.Remove(path) }
-	if _, err := askpass.WriteString("#!/bin/sh\ncase \"$1\" in *Username*) printf %s \"$KABIRO_GIT_USERNAME\";; *) printf %s \"$KABIRO_GIT_PASSWORD\";; esac\n"); err != nil {
-		askpass.Close()
+	_, wErr := askpass.WriteString("#!/bin/sh\ncase \"$1\" in *Username*) printf %s \"$KABIRO_GIT_USERNAME\";; *) printf %s \"$KABIRO_GIT_PASSWORD\";; esac\n")
+	cErr := askpass.Close()
+	if wErr != nil || cErr != nil || os.Chmod(path, 0700) != nil {
 		cleanup()
-		return nil, nil, err
+		return nil, nil, errors.New("git askpass could not be prepared")
 	}
-	if err := askpass.Close(); err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	if err := os.Chmod(path, 0700); err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	return append(environment, "GIT_ASKPASS="+path, "KABIRO_GIT_USERNAME="+message.Username, "KABIRO_GIT_PASSWORD="+message.Password), cleanup, nil
+	return append(env, "GIT_ASKPASS="+path, "KABIRO_GIT_USERNAME="+msg.Username, "KABIRO_GIT_PASSWORD="+msg.Password), cleanup, nil
 }
 
-func PushCommit(ctx context.Context, workspace string, message protocol.Message) (string, error) {
-	if message.Branch == "" || message.ExpectedSHA == "" || message.CommitSHA == "" {
+func PushCommit(ctx context.Context, workspace string, msg protocol.Message) (string, error) {
+	if msg.Branch == "" || msg.ExpectedSHA == "" || msg.CommitSHA == "" {
 		return "", errors.New("push operation is incomplete")
 	}
 	ctx, cancel := context.WithTimeout(ctx, procutil.GitRemoteTimeout)
@@ -272,52 +281,47 @@ func PushCommit(ctx context.Context, workspace string, message protocol.Message)
 	if err != nil {
 		return "", err
 	}
-	if head != message.CommitSHA {
+	if head != msg.CommitSHA {
 		return "", errors.New("workspace HEAD no longer matches the push intent")
 	}
-	if !repositoryurl.Valid(message.RepositoryURL) {
+	if !repositoryurl.Valid(msg.RepositoryURL) {
 		return "", errors.New("push destination is not an admitted repository URL")
 	}
-	environment, cleanupCreds, err := commitGitEnvironment(message)
+	env, cleanupCreds, err := commitGitEnvironment(msg)
 	if err != nil {
 		return "", err
 	}
 	defer cleanupCreds()
-	ref := "refs/heads/" + message.Branch
-	destination := message.RepositoryURL
-	// Verify fast-forward ancestry locally before using --force-with-lease so the
-	// lease acts strictly as an atomic remote CAS and never force-pushes history.
-	if err := WorkspaceGitCommand(ctx, workspace, "merge-base", "--is-ancestor", message.ExpectedSHA, message.CommitSHA).Run(); err != nil {
-		remoteSHA, lsErr := lsRemoteSHA(ctx, workspace, environment, destination, ref)
+	ref, dest := "refs/heads/"+msg.Branch, msg.RepositoryURL
+	runRemote := func(args ...string) (string, error) {
+		return Run(ctx, RunOptions{Workspace: workspace, Config: []string{"-c", "http.followRedirects=false"}, Env: env}, args...)
+	}
+	observeRemote := func(pushErr error) (string, error) {
+		remote, lsErr := runRemote("ls-remote", "--", dest, ref)
 		if lsErr != nil {
 			return "", errors.New("remote branch could not be observed")
 		}
-		if remoteSHA == message.CommitSHA {
+		var remoteSHA string
+		if fields := strings.Fields(remote); len(fields) > 0 {
+			remoteSHA = fields[0]
+		}
+		if remoteSHA == msg.CommitSHA {
 			return remoteSHA, nil
 		}
-		return "", errors.New("remote branch no longer matches the push intent")
-	}
-	out, pushErr := hardenedGitOutputWithEnv(
-		ctx, workspace, []string{"-c", "http.followRedirects=false"}, environment,
-		"push", "--porcelain", "--force-with-lease="+ref+":"+message.ExpectedSHA, "--", destination, message.CommitSHA+":"+ref,
-	)
-	if pushErr == nil && porcelainPushConfirmed(out, ref) {
-		return message.CommitSHA, nil
-	}
-	// On push failure or unconfirmed porcelain output, observe the remote ref once
-	// to distinguish idempotent push recovery, concurrent remote drift, or transport errors.
-	remoteSHA, lsErr := lsRemoteSHA(ctx, workspace, environment, destination, ref)
-	if lsErr != nil {
-		return "", errors.New("remote branch could not be observed")
-	}
-	if remoteSHA == message.CommitSHA {
-		return remoteSHA, nil
-	}
-	if remoteSHA != message.ExpectedSHA {
-		return "", errors.New("remote branch no longer matches the push intent")
-	}
-	if pushErr != nil {
+		if remoteSHA != msg.ExpectedSHA {
+			return "", errors.New("remote branch no longer matches the push intent")
+		}
+		if pushErr == nil {
+			return "", errors.New("pushed commit was not observed on the remote branch")
+		}
 		return "", pushErr
 	}
-	return "", errors.New("pushed commit was not observed on the remote branch")
+	if Command(ctx, RunOptions{Workspace: workspace, DevUser: true}, "merge-base", "--is-ancestor", msg.ExpectedSHA, msg.CommitSHA).Run() != nil {
+		return observeRemote(nil)
+	}
+	out, pushErr := runRemote("push", "--porcelain", "--force-with-lease="+ref+":"+msg.ExpectedSHA, "--", dest, msg.CommitSHA+":"+ref)
+	if pushErr == nil && porcelainPushConfirmed(out, ref) {
+		return msg.CommitSHA, nil
+	}
+	return observeRemote(pushErr)
 }

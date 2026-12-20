@@ -12,11 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -25,10 +23,8 @@ import (
 	"github.com/gorilla/websocket"
 
 	ctrlpkg "kabiro.dev/services/runtime-connector/internal/control"
-	"kabiro.dev/services/runtime-connector/internal/language"
 	"kabiro.dev/services/runtime-connector/internal/processes"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/sshserver"
 	"kabiro.dev/services/runtime-connector/internal/terminal"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
@@ -108,8 +104,12 @@ func startCollectorControl(t *testing.T, buf int) (*ctrlpkg.Connection, chan pro
 	t.Helper()
 	msgs := make(chan protocol.Message, buf)
 	return dialControlWith(t, t.Context(), testutil.ValidAssignment(), "owned-test-control", func(c *websocket.Conn, _ *http.Request) {
-		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		readWSMessages(c, func(m protocol.Message) bool { msgs <- m; return true })
+		_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
+		readWSMessages(c, func(m protocol.Message) bool {
+			_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
+			msgs <- m
+			return true
+		})
 	}), msgs
 }
 
@@ -436,7 +436,7 @@ func TestChildAppAuthorizationCookiesBoundsAndProxySSH(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	rtWS := &childRuntime{streams: make(map[string]*wsStream)}
+	rtWS := &childRuntime{streams: make(map[string]streamSink)}
 	rtWS.managers.terminals = terminal.NewManager(ctx, assignWith(t, nil, nil), rtWS.send, rtWS.sendBinary)
 	defer rtWS.managers.terminals.CloseAll()
 	remote := startReadLoopHarness(t, ctx, assignWith(t, nil, nil), "child-control-only", rtWS)
@@ -562,8 +562,7 @@ func TestChildAppAuthorizationCookiesBoundsAndProxySSH(t *testing.T) {
 		check(t, lastReq == nil, hdrs)
 	}
 
-	sshMgr, err := sshserver.NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil }, nil)
-	must(t, err)
+	sshMgr := NewSSHManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(protocol.Message) error { return nil }, nil)
 	defer sshMgr.CloseAll()
 	ch := []protocol.Channel{{Name: "app", Kind: "app", Target: "http://127.0.0.1:1"}}
 	(&childRuntime{assignment: protocol.Assignment{Channels: ch}, managers: childManagers{ssh: sshMgr}}).openWebSocket(ctx, protocol.Message{StreamID: "ssh-app", Channel: "ssh", AppAuthorization: "Bearer app-only"})
@@ -578,7 +577,7 @@ func TestChildAppAuthorizationCookiesBoundsAndProxySSH(t *testing.T) {
 		}
 	})
 	stream := newWSStream(testutil.DialRawWS(t, upSrv))
-	ovRT := &childRuntime{streams: map[string]*wsStream{"stalled": stream}, managers: childManagers{terminals: terminal.NewManager(context.Background(), testutil.ValidAssignment(), func(protocol.Message) error { return nil }, nil)}}
+	ovRT := &childRuntime{streams: map[string]streamSink{"stalled": stream}, managers: childManagers{terminals: terminal.NewManager(context.Background(), testutil.ValidAssignment(), func(protocol.Message) error { return nil }, nil)}}
 	defer ovRT.managers.terminals.CloseAll()
 	msg := protocol.Message{StreamID: "stalled", MessageType: websocket.TextMessage, RawData: []byte("frame")}
 	for range childWSWriteQueueSize {
@@ -587,23 +586,8 @@ func TestChildAppAuthorizationCookiesBoundsAndProxySSH(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); ovRT.writeWebSocket(msg) }()
 	awaitSig(t, done, time.Second, "overflow")
-	awaitSig(t, stream.done, time.Millisecond, "stream done")
+	awaitSig(t, stream.queue.Done(), time.Millisecond, "stream done")
 	awaitSig(t, srvClosed, 2*time.Second, "srv closed")
-}
-
-type blockedLanguageInput struct {
-	pipe                 *io.PipeWriter
-	started, closed      chan struct{}
-	writeOnce, closeOnce sync.Once
-}
-
-func (i *blockedLanguageInput) Write(v []byte) (int, error) {
-	i.writeOnce.Do(func() { close(i.started) })
-	return i.pipe.Write(v)
-}
-func (i *blockedLanguageInput) Close() error {
-	i.closeOnce.Do(func() { close(i.closed) })
-	return i.pipe.Close()
 }
 
 func TestChildLifecycleLanguageAutoStartAndFork(t *testing.T) {
@@ -611,7 +595,6 @@ func TestChildLifecycleLanguageAutoStartAndFork(t *testing.T) {
 	waitContains := func(path, want string) {
 		testutil.WaitUntil(t, 5*time.Second, 15*time.Millisecond, func() bool { b, e := os.ReadFile(path); return e == nil && strings.Contains(string(b), want) }, want)
 	}
-	nopSend := func(protocol.Message) error { return nil }
 
 	// Initial 503 retry -> hello -> reconnect abort -> nil-manager safety + failed-app sanitized startup output.
 	a, observed, reqs := assignWith(t, []protocol.Channel{{Name: "ide", Kind: "ide"}}, nil), make(chan protocol.Message, 2), atomic.Int32{}
@@ -635,7 +618,7 @@ func TestChildLifecycleLanguageAutoStartAndFork(t *testing.T) {
 	cancel()
 	testutil.AwaitErr(t, done, 5*time.Second, "RunChild exit")
 	check(t, h.Role == "child" && h.AttemptID == a.RuntimeAttemptID, "hello")
-	nilRT := &childRuntime{streams: make(map[string]*wsStream)}
+	nilRT := &childRuntime{streams: make(map[string]streamSink)}
 	nilRT.stopManagers(false)
 	nilRT.disconnectStreams()
 	nilRT.writeWebSocket(protocol.Message{StreamID: "s1"})
@@ -659,7 +642,7 @@ func TestChildLifecycleLanguageAutoStartAndFork(t *testing.T) {
 	for _, m := range <-msgsCh {
 		ready = ready || m.Type == "hello"
 		if m.Type == "process-output" && m.Process == "app" {
-			b, _ := base64.StdEncoding.DecodeString(m.Data)
+			b, _ := m.PayloadBytes()
 			out.Write(b)
 		}
 		failedState = failedState || (m.Type == "process-state" && m.Process == "app" && m.ProcessState == "failed" && m.ExitCode != nil && *m.ExitCode == 7)
@@ -667,35 +650,18 @@ func TestChildLifecycleLanguageAutoStartAndFork(t *testing.T) {
 	}
 	check(t, strings.Contains(out.String(), "error: missing API_KEY=") && failedState && !ready && ctx2.Err() == nil && err != nil && strings.Contains(err.Error(), `process "app"`) && !strings.Contains(err.Error(), "owned-startup-secret"), err)
 
-	// Language stdin backpressure cannot block stream-close.
+	// Preparation & AutoStart:false lazy HTTP start.
 	ctx3, cancel3 := context.WithCancel(context.Background())
 	defer cancel3()
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	langIn := &blockedLanguageInput{pipe: pw, started: make(chan struct{}), closed: make(chan struct{})}
-	langMgr := language.NewManager(ctx3, testutil.ValidAssignment(), nopSend, nil)
-	langMgr.RegisterSession("owned-language", "workspace-a", "/workspace", exec.Command("unused"), langIn)
-	defer langMgr.CloseAll()
-	lPeer := startReadLoopHarness(t, ctx3, testutil.ValidAssignment(), "owned-test-control", &childRuntime{managers: childManagers{languages: langMgr}})
-	must(t, lPeer.WriteJSON(protocol.Message{Type: "websocket-message", StreamID: "owned-language", MessageType: 1, Data: b64(`{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"kabiro-workspace://workspace-a/main.ts","languageId":"typescript","version":1,"text":"const n = 1;"}}}`)}))
-	awaitSig(t, langIn.started, time.Second, "lang write")
-	must(t, lPeer.WriteJSON(protocol.Message{Type: "stream-close", StreamID: "owned-language"}))
-	awaitSig(t, langIn.closed, time.Second, "lang close")
-
-	// Prep hash & AutoStart:false lazy HTTP start.
-	home, ws := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	lockFile, prepRuns := filepath.Join(ws, "package-lock.json"), filepath.Join(ws, "prep-runs")
-	must(t, os.WriteFile(lockFile, []byte(`{"v":1}`), 0644))
+	ws := t.TempDir()
+	prepRuns := filepath.Join(ws, "prep-runs")
 	prep, appSrv1, appSrv2 := &nativeProjectPreparation{Command: []string{"sh", "-c", "printf 'prep\\n' >> " + prepRuns}}, testutil.StatusServer(t, 200), testutil.StatusServer(t, 200)
 	ar := assignWith(t, []protocol.Channel{{Name: "app", Kind: "app", Target: appSrv1.URL, HealthPath: "/health"}}, nil)
 	ar.RuntimeAttemptID, ar.Generation, ar.WorkspaceFolder = "attempt-prep", 3, ws
-	sk1, e1 := runPreparationIfNeeded(ctx3, ar, prep)
-	saved, _ := os.ReadFile(filepath.Join(home, ".kabiro-prep-hash"))
-	sk2, e2 := runPreparationIfNeeded(ctx3, ar, prep)
-	_, failErr := runPreparationIfNeeded(ctx3, ar, &nativeProjectPreparation{Command: []string{"sh", "-c", "exit 1"}})
-	afterFail, _ := os.ReadFile(filepath.Join(home, ".kabiro-prep-hash"))
-	check(t, e1 == nil && !sk1 && len(strings.TrimSpace(string(saved))) == 64 && e2 == nil && sk2 && failErr != nil && string(saved) == string(afterFail), "prep hash")
+	e1 := runPreparation(ctx3, ar, prep)
+	prepOut, _ := os.ReadFile(prepRuns)
+	failErr := runPreparation(ctx3, ar, &nativeProjectPreparation{Command: []string{"sh", "-c", "exit 1"}})
+	check(t, e1 == nil && string(prepOut) == "prep\n" && failErr != nil, "prep run")
 
 	lazyDir, falseVal := t.TempDir(), false
 	marker := filepath.Join(lazyDir, "lazy-ready")

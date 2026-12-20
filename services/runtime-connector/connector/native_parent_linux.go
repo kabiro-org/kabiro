@@ -3,14 +3,12 @@ package connector
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
 	"os"
-	"strconv"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,102 +25,132 @@ import (
 	"kabiro.dev/services/runtime-connector/workspacefiles"
 )
 
-// nativeSourceOwner serves the canonical checkout in-process inside the trusted
-// kabiro-control container. Project code runs in the separate untrusted work
-// container and never sees control credentials or this handler.
+type dynamicBootstrap struct {
+	Version           int    `json:"version"`
+	ProjectID         string `json:"projectId"`
+	ControlURL        string `json:"controlUrl"`
+	BootstrapToken    string `json:"bootstrapToken"`
+	KabiroCA          string `json:"kabiroCA"`
+	WorkspaceFolder   string `json:"workspaceFolder"`
+	ConnectorStateDir string `json:"connectorStateDir"`
+}
+
+type runtimeBootstrapResponse struct {
+	AttemptID   string                        `json:"attemptId"`
+	Generation  uint64                        `json:"generation"`
+	ParentToken string                        `json:"parentToken"`
+	Assignment  protocol.Assignment           `json:"assignment"`
+	Source      workspacefiles.Initialization `json:"source"`
+}
+
+func decodeSubstrateBootstrap(text string) (dynamicBootstrap, error) {
+	b, err := protocol.DecodeStrictJSON[dynamicBootstrap](strings.NewReader(text))
+	if err != nil || b.Version != 2 || b.ProjectID == "" || b.BootstrapToken == "" ||
+		b.WorkspaceFolder != "/var/lib/kabiro/source/project" || b.ConnectorStateDir != trust.BootstrapStateDirectory {
+		return dynamicBootstrap{}, errors.New("invalid native bootstrap assignment")
+	}
+	if _, err := controlHTTPOrigin(b.ControlURL); err != nil {
+		return dynamicBootstrap{}, errors.New("invalid native bootstrap control URL")
+	}
+	return b, nil
+}
+
+func fetchRuntimeBootstrap(ctx context.Context, cfg dynamicBootstrap, actorUID string, client *http.Client) (runtimeBootstrapResponse, error) {
+	res, err := fetchControlJSON[runtimeBootstrapResponse](ctx, client, cfg.ControlURL, "/internal/runtime-bootstrap", map[string]string{
+		"Authorization": "Bearer " + cfg.BootstrapToken, "X-Kabiro-Project-ID": cfg.ProjectID, "X-Kabiro-Runtime-Actor-UID": actorUID,
+	}, "native bootstrap")
+	if err != nil {
+		return runtimeBootstrapResponse{}, err
+	}
+	if err := res.Assignment.Validate(); err != nil {
+		return runtimeBootstrapResponse{}, err
+	}
+	if res.AttemptID == "" || res.Generation == 0 || res.ParentToken == "" {
+		return runtimeBootstrapResponse{}, errors.New("native bootstrap attempt identity is invalid")
+	}
+	return res, nil
+}
+
+func readSavedActorUID(stateDir string) string {
+	b, err := os.ReadFile(filepath.Join(stateDir, "active-actor-uid"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func writeSavedActorUID(stateDir, uid string) error {
+	return procutil.WriteFileAtomic(filepath.Join(stateDir, "active-actor-uid"), []byte(uid+"\n"), 0600)
+}
+
+// nativeSourceOwner serves the canonical checkout in-process inside kabiro-control.
 type nativeSourceOwner struct {
 	mu          sync.RWMutex
-	service     http.Handler
+	service     protocol.SourceHandler
 	stop        func()
-	start       func(workspaceID string, epoch uint64) (http.Handler, func(), error)
+	start       func(workspaceID string, epoch uint64) (protocol.SourceHandler, func(), error)
 	workspaceID string
 	ready       atomic.Bool
 	epoch       atomic.Uint64
 }
 
-func (owner *nativeSourceOwner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	owner.mu.RLock()
-	service := owner.service
-	ready := owner.ready.Load()
-	owner.mu.RUnlock()
-	if !ready || service == nil {
+func (o *nativeSourceOwner) Handle(ctx context.Context, req protocol.SourceRequest, w http.ResponseWriter) {
+	o.mu.RLock()
+	svc, ready := o.service, o.ready.Load()
+	o.mu.RUnlock()
+	if !ready || svc == nil {
 		http.Error(w, "Native Source is unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	service.ServeHTTP(w, r)
+	svc(ctx, req, w)
 }
 
-func (owner *nativeSourceOwner) Rebind(workspaceID string, epoch uint64) error {
+func (o *nativeSourceOwner) Rebind(workspaceID string, epoch uint64) error {
 	if !protocol.IdentityPattern.MatchString(workspaceID) || epoch == 0 {
 		return errors.New("native Source rebind identity is invalid")
 	}
-	owner.mu.Lock()
-	defer owner.mu.Unlock()
-	if owner.start != nil {
-		owner.ready.Store(false)
-		if owner.stop != nil {
-			owner.stop()
-			owner.stop = nil
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.start != nil {
+		o.ready.Store(false)
+		if o.stop != nil {
+			o.stop()
+			o.stop = nil
 		}
-		owner.service = nil
-		service, stop, err := owner.start(workspaceID, epoch)
+		o.service = nil
+		svc, stop, err := o.start(workspaceID, epoch)
 		if err != nil {
 			return err
 		}
-		owner.service, owner.stop = service, stop
-		owner.workspaceID = workspaceID
-		owner.epoch.Store(epoch)
-		owner.ready.Store(true)
-		return nil
+		o.service, o.stop = svc, stop
+		o.ready.Store(true)
 	}
-	owner.workspaceID = workspaceID
-	owner.epoch.Store(epoch)
+	o.workspaceID = workspaceID
+	o.epoch.Store(epoch)
 	return nil
 }
 
-func (owner *nativeSourceOwner) close() {
-	owner.mu.Lock()
-	defer owner.mu.Unlock()
-	owner.ready.Store(false)
-	if owner.stop != nil {
-		owner.stop()
-		owner.stop = nil
+func (o *nativeSourceOwner) close() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ready.Store(false)
+	if o.stop != nil {
+		o.stop()
+		o.stop = nil
 	}
 }
 
-func startNativeSource(workspaceID string, epoch uint64) (http.Handler, func(), error) {
+func startNativeSource(workspaceID string, _ uint64) (protocol.SourceHandler, func(), error) {
 	source, err := workspacefiles.Open("/var/lib/kabiro/source/project")
 	if err != nil {
 		return nil, nil, errors.New("native canonical Source is unavailable")
 	}
-	var token [32]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		_ = source.Close()
-		return nil, nil, errors.New("native Source identity is unavailable")
-	}
-	access := workspacefiles.Access{
-		WorkspaceID: workspaceID,
-		ServiceID:   "source-" + strings.ReplaceAll(workspaceID, "-", ""),
-		Epoch:       epoch,
-		Token:       hex.EncodeToString(token[:]),
-	}
-	svc, err := workspacefiles.NewService(source, access)
+	svc, err := workspacefiles.NewService(source, workspaceID)
 	if err != nil {
 		_ = source.Close()
 		return nil, nil, err
 	}
-	epochHeader := strconv.FormatUint(access.Epoch, 10)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set("Authorization", "Bearer "+access.Token)
-		r.Header.Set("X-Kabiro-Source-Service", access.ServiceID)
-		r.Header.Set("X-Kabiro-Source-Epoch", epochHeader)
-		svc.ServeHTTP(w, r)
-	})
-	cleanup := func() {
-		svc.Revoke()
-		_ = source.Close()
-	}
-	return handler, cleanup, nil
+	return svc.Handle, func() { svc.Revoke(); _ = source.Close() }, nil
 }
 
 type nativeControllerOptions struct {
@@ -134,12 +162,9 @@ type nativeControllerOptions struct {
 }
 
 func selectNativeBootstrapTrust(workspaceFolder, connectorStateDir, kabiroCA string) (string, []byte, error) {
-	if workspaceFolder != "/var/lib/kabiro/source/project" ||
-		connectorStateDir != trust.BootstrapStateDirectory {
+	if workspaceFolder != "/var/lib/kabiro/source/project" || connectorStateDir != trust.BootstrapStateDirectory {
 		return "", nil, errors.New("native bootstrap trust requires its fixed private paths")
 	}
-	// Always read the native projection, never ambient SSL_CERT_FILE or a
-	// retained combined bundle. A cold boot must not accumulate old Kabiro CAs.
 	bundle, err := os.ReadFile(trust.BootstrapTrustProjection)
 	if err != nil {
 		return "", nil, errors.New("native trust projection is unavailable")
@@ -167,20 +192,15 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err := workspacefiles.ValidateActorSourceIdentity("/var/lib/kabiro/source"); err != nil {
 		return err
 	}
-	for path, mode := range map[string]os.FileMode{
-		trust.BootstrapStateDirectory: 0700,
-		"/var/lib/kabiro/source":      0755,
-		trust.ProjectTrustDirectory:   0755,
-		skills.ControlDirectory:       0755,
+	for p, mode := range map[string]os.FileMode{
+		trust.BootstrapStateDirectory: 0700, "/var/lib/kabiro/source": 0755,
+		trust.ProjectTrustDirectory: 0755, skills.ControlDirectory: 0755,
 	} {
-		var state unix.Stat_t
-		if unix.Lstat(path, &state) != nil || state.Mode&unix.S_IFMT != unix.S_IFDIR ||
-			state.Uid != 0 || state.Gid != 0 {
+		var st unix.Stat_t
+		if unix.Lstat(p, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != 0 || st.Gid != 0 {
 			return errors.New("native controller volume owner is unavailable")
 		}
-		// Native durable directories may initially be world-writable. Tighten
-		// only these fixed, root-owned Kabiro mounts before any entry grant.
-		if err := os.Chmod(path, mode); err != nil {
+		if err := os.Chmod(p, mode); err != nil {
 			return err
 		}
 	}
@@ -193,10 +213,16 @@ func RunSubstrateParent(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := publishNativeProjectTrust(caBytes); err != nil {
+	var dirSt unix.Stat_t
+	if unix.Lstat(trust.ProjectTrustDirectory, &dirSt) != nil || dirSt.Mode&unix.S_IFMT != unix.S_IFDIR || dirSt.Uid != 0 || dirSt.Gid != 0 || dirSt.Mode&0022 != 0 {
+		return errors.New("native public trust volume owner is invalid")
+	}
+	if len(caBytes) == 0 {
+		return errors.New("native public trust bytes are invalid")
+	}
+	if err := procutil.WriteFileAtomic(trust.ProjectTrustFile, caBytes, 0644); err != nil {
 		return err
 	}
-
 	tlsConfig, err := control.TLSConfig()
 	if err != nil {
 		return err
@@ -213,10 +239,8 @@ func RunSubstrateParent(ctx context.Context) error {
 	_, checkoutStatErr := os.Lstat("/var/lib/kabiro/source/project")
 	savedUID := readSavedActorUID(cfg.ConnectorStateDir)
 	if checkoutStatErr == nil && savedUID != "" && savedUID != actorUID {
-		// Rootfs-snapshot SourceTag fork: existing checkout came from another Actor UID.
 		err = workspacefiles.ReconcileForkedCheckout(initCtx, "/var/lib/kabiro/source/project", sourceInit)
 	} else {
-		// Cold boot (checkout absent) or same-actor resume (keeps dirty worktree untouched).
 		err = workspacefiles.InitializeActor(initCtx, "/var/lib/kabiro/source", sourceInit)
 	}
 	cancelInit()
@@ -226,58 +250,33 @@ func RunSubstrateParent(ctx context.Context) error {
 	if err := writeSavedActorUID(cfg.ConnectorStateDir, actorUID); err != nil {
 		return err
 	}
-
 	handler, closeSource, err := startNativeSource(sourceInit.WorkspaceID, assignment.Generation)
 	if err != nil {
 		return err
 	}
-	owner := &nativeSourceOwner{
-		service:     handler,
-		stop:        closeSource,
-		start:       startNativeSource,
-		workspaceID: sourceInit.WorkspaceID,
-	}
+	owner := &nativeSourceOwner{service: handler, stop: closeSource, start: startNativeSource, workspaceID: sourceInit.WorkspaceID}
 	owner.epoch.Store(assignment.Generation)
 	owner.ready.Store(true)
 	defer owner.close()
-	assignment.SetNativeSource(owner)
+	assignment.SetNativeSource(owner.Handle)
 	assignment.SetNativeActorUID(actorUID)
 
-	opts := nativeControllerOptions{
+	return runNativeControllerWithOptions(ctx, assignment, parentToken, owner, nativeControllerOptions{
 		readActorUID: readNativeActorUID,
 		onFork: func(forkCtx context.Context, newUID string) (runtimeBootstrapResponse, error) {
-			fetchCtx, cancelFetch := context.WithTimeout(forkCtx, 3*time.Minute)
-			defer cancelFetch()
-			resp, fetchErr := fetchRuntimeBootstrap(fetchCtx, cfg, newUID, bootstrapClient)
-			if fetchErr != nil {
-				return runtimeBootstrapResponse{}, fetchErr
+			fCtx, cancel := context.WithTimeout(forkCtx, 3*time.Minute)
+			defer cancel()
+			r, err := fetchRuntimeBootstrap(fCtx, cfg, newUID, bootstrapClient)
+			if err == nil {
+				_ = os.Setenv("KABIRO_SUBSTRATE_ACTOR_UID", newUID)
 			}
-			_ = os.Setenv("KABIRO_SUBSTRATE_ACTOR_UID", newUID)
-			return resp, nil
+			return r, err
 		},
 		reconcile: workspacefiles.ReconcileForkedCheckout,
-		recordUID: func(uid string) error {
-			return writeSavedActorUID(cfg.ConnectorStateDir, uid)
-		},
-	}
-	return runNativeControllerWithOptions(ctx, assignment, parentToken, owner, opts)
+		recordUID: func(uid string) error { return writeSavedActorUID(cfg.ConnectorStateDir, uid) },
+	})
 }
 
-func publishNativeProjectTrust(content []byte) error {
-	var directory unix.Stat_t
-	if unix.Lstat(trust.ProjectTrustDirectory, &directory) != nil ||
-		directory.Mode&unix.S_IFMT != unix.S_IFDIR || directory.Uid != 0 ||
-		directory.Gid != 0 || directory.Mode&0022 != 0 {
-		return errors.New("native public trust volume owner is invalid")
-	}
-	if len(content) == 0 {
-		return errors.New("native public trust bytes are invalid")
-	}
-	return procutil.WriteFileAtomic(trust.ProjectTrustFile, content, 0644)
-}
-
-// Only Kabiro control and Source operations live here. Substrate owns Project
-// containers; this process never starts, supervises or stops a container daemon.
 func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Assignment, token string, source *nativeSourceOwner, opts nativeControllerOptions) error {
 	var ready atomic.Bool
 	addr := opts.readyzAddr
@@ -298,58 +297,48 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 	}
 	go func() { _ = server.Serve(listener) }()
 	defer server.Close()
-	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
-	defer stop()
+	defer context.AfterFunc(ctx, func() { _ = server.Close() })()
 
-	var assignmentMu sync.RWMutex
-	currentAssignment := assignment
-	getAssignment := func() protocol.Assignment {
-		assignmentMu.RLock()
-		cur := currentAssignment
-		assignmentMu.RUnlock()
-		return cur
-	}
-	setAssignment := func(next protocol.Assignment) {
-		assignmentMu.Lock()
-		currentAssignment = next
-		assignmentMu.Unlock()
-	}
+	var currentAssignment atomic.Pointer[protocol.Assignment]
+	aCopy := assignment
+	currentAssignment.Store(&aCopy)
 
-	handle := func(ctx context.Context, message protocol.Message) protocol.Message {
-		cur := getAssignment()
-		switch message.Action {
+	handle := func(ctx context.Context, msg protocol.Message) protocol.Message {
+		switch msg.Action {
 		case "skills-install", "workspace-git", "git-prepare-commit", "git-prepare-integration", "git-push":
-			return handleParentOperation(ctx, cur, message)
+			return handleParentOperation(ctx, *currentAssignment.Load(), msg)
 		default:
-			return protocol.Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action,
+			return protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action,
 				Error: "operation requires its native Work or isolated browser owner"}
 		}
 	}
 	opCtx, cancelOps := context.WithCancel(ctx)
 	var inspectionWG sync.WaitGroup
 	inspectionSlots := make(chan struct{}, procutil.ParentOperationQueueLimit)
-	defer func() {
-		cancelOps()
-		inspectionWG.Wait()
-	}()
+	defer func() { cancelOps(); inspectionWG.Wait() }()
 	operations := startParentOperations(opCtx, handle)
 	defer operations.stop()
 
-	activeUID := assignment.NativeActorUID()
-	reconcile := opts.reconcile
+	activeUID, reconcile := assignment.NativeActorUID(), opts.reconcile
 	if reconcile == nil {
 		reconcile = workspacefiles.ReconcileForkedCheckout
 	}
 
 	var backoff control.Backoff
+	sleepBackoff := func() bool {
+		if wake, _ := control.SleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
+			backoff.Reset()
+		}
+		return ctx.Err() != nil
+	}
 	for ctx.Err() == nil {
 		if opts.readActorUID != nil && opts.onFork != nil {
 			if uid, uidErr := opts.readActorUID(); uidErr == nil && uid != "" && uid != activeUID {
 				resp, forkErr := opts.onFork(ctx, uid)
 				if forkErr == nil {
-					reconcileCtx, cancelReconcile := context.WithTimeout(ctx, 120*time.Second)
-					forkErr = reconcile(reconcileCtx, resp.Assignment.WorkspaceFolder, resp.Source)
-					cancelReconcile()
+					rCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
+					forkErr = reconcile(rCtx, resp.Assignment.WorkspaceFolder, resp.Source)
+					cancel()
 				}
 				if forkErr == nil && source != nil {
 					forkErr = source.Rebind(resp.Source.WorkspaceID, resp.Assignment.Generation)
@@ -358,45 +347,36 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 					forkErr = opts.recordUID(uid)
 				}
 				if forkErr != nil {
-					if wake, _ := control.SleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
-						backoff.Reset()
-					}
-					if ctx.Err() != nil {
+					if sleepBackoff() {
 						return nil
 					}
 					continue
 				}
-				resp.Assignment.SetNativeSource(source)
+				resp.Assignment.SetNativeSource(source.Handle)
 				resp.Assignment.SetNativeActorUID(uid)
-				setAssignment(resp.Assignment)
-				assignment = resp.Assignment
-				token = resp.ParentToken
-				activeUID = uid
+				next := resp.Assignment
+				currentAssignment.Store(&next)
+				assignment, token, activeUID = next, resp.ParentToken, uid
 				backoff.Reset()
 			}
 		}
 
 		controlConn, err := control.Dial(ctx, assignment, "parent", token)
 		if err != nil {
-			if wake, _ := control.SleepWithWakeDetection(ctx, backoff.Next(), nil); wake {
-				backoff.Reset()
-			}
-			if ctx.Err() != nil {
+			if sleepBackoff() {
 				return nil
 			}
 			continue
 		}
 		connCtx, cancelConn := context.WithCancel(ctx)
 		var sourceStreams *control.ParentSourceStreams
-		if handler := assignment.NativeSource(); handler != nil {
-			sourceStreams = control.NewParentSourceStreams(handler)
+		if h := assignment.NativeSource(); h != nil {
+			sourceStreams = control.NewParentSourceStreams(h)
 		}
 		closeOnCancel := context.AfterFunc(ctx, func() { _ = controlConn.Close() })
 		hello := protocol.Message{Type: "hello", Role: "parent", AttemptID: assignment.RuntimeAttemptID, Generation: assignment.Generation}
 		if source != nil && source.ready.Load() {
 			hello.Channels = control.ParentChannels(assignment)
-			epoch := source.epoch.Load()
-			hello.SourceEpoch = &epoch
 		}
 		err = controlConn.Write(hello)
 		if err == nil {
@@ -405,12 +385,11 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 		ready.Store(err == nil)
 		backoff.Reset()
 		for err == nil {
-			var message protocol.Message
-			err = controlConn.Read(&message)
-			if err != nil {
+			var msg protocol.Message
+			if err = controlConn.Read(&msg); err != nil {
 				break
 			}
-			switch message.Type {
+			switch msg.Type {
 			case "stop":
 				_ = controlConn.Write(protocol.Message{Type: "status", Phase: "stopping"})
 				ready.Store(false)
@@ -420,50 +399,54 @@ func runNativeControllerWithOptions(ctx context.Context, assignment protocol.Ass
 				return nil
 			case "http-request":
 				if sourceStreams != nil {
-					sourceStreams.Start(connCtx, controlConn, message)
+					sourceStreams.Start(connCtx, controlConn, msg)
+				}
+			case "stream-data":
+				if sourceStreams != nil {
+					sourceStreams.WriteBody(msg.StreamID, msg.RawData)
+				}
+			case "stream-end":
+				if sourceStreams != nil {
+					sourceStreams.EndBody(msg.StreamID)
 				}
 			case "stream-close":
 				if sourceStreams != nil {
-					sourceStreams.Close(message.StreamID)
+					sourceStreams.Close(msg.StreamID)
 				}
 			case "operation-request":
-				if message.Action == "browser-inspection" {
+				if msg.Action == "browser-inspection" {
 					select {
 					case inspectionSlots <- struct{}{}:
-						inspectionWG.Add(1)
-						go func(conn *control.Connection, msg protocol.Message) {
-							defer func() {
-								<-inspectionSlots
-								inspectionWG.Done()
-							}()
-							response := handleNativeBrowserInspection(opCtx, getAssignment(), source, msg)
-							if err := conn.Write(response); err != nil {
-								conn.Close()
+						inspectionWG.Go(func() {
+							defer func() { <-inspectionSlots }()
+							if controlConn.Write(handleNativeBrowserInspection(opCtx, *currentAssignment.Load(), source, msg)) != nil {
+								controlConn.Close()
 							}
-						}(controlConn, message)
+						})
 					default:
-						_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: message.OperationID,
-							Action: message.Action, Error: "native controller operation queue is full"})
+						_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "native controller operation queue is full"})
 					}
 					break
 				}
-				if !operations.submit(controlConn, message) {
-					_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: message.OperationID,
-						Action: message.Action, Error: "native controller operation queue is full"})
+				if !operations.submit(controlConn, msg) {
+					_ = controlConn.Write(protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action, Error: "native controller operation queue is full"})
 				}
 			}
 		}
 		ready.Store(false)
 		cancelConn()
+		if sourceStreams != nil {
+			sourceStreams.CloseAll()
+		}
 		closeOnCancel()
 		controlConn.Close()
 	}
 	return nil
 }
 
-func handleNativeBrowserInspection(ctx context.Context, assignment protocol.Assignment, source *nativeSourceOwner, message protocol.Message) protocol.Message {
-	response := protocol.Message{Type: "operation-response", OperationID: message.OperationID, Action: message.Action}
-	scope, app, err := browser.DecodeInspectionRequest(message, assignment)
+func handleNativeBrowserInspection(ctx context.Context, assignment protocol.Assignment, source *nativeSourceOwner, msg protocol.Message) protocol.Message {
+	resp := protocol.Message{Type: "operation-response", OperationID: msg.OperationID, Action: msg.Action}
+	scope, app, err := browser.DecodeInspectionRequest(msg, assignment)
 	if err == nil && source == nil {
 		err = errors.New("browser inspection native Source is unavailable")
 	}
@@ -477,13 +460,14 @@ func handleNativeBrowserInspection(ctx context.Context, assignment protocol.Assi
 	if err == nil {
 		bounded, cancel := context.WithDeadline(ctx, scope.ExpiresAt)
 		defer cancel()
-		var inspection *browser.InspectionContext
-		if inspection, err = readBrowserCheckoutContext(bounded, assignment, scope, app); err == nil {
+		if inspection, e := readBrowserCheckoutContext(bounded, assignment, scope, app); e == nil {
 			var data []byte
 			data, err = json.Marshal(inspection)
-			response.Data = string(data)
+			resp.Data = string(data)
+		} else {
+			err = e
 		}
 	}
-	response.Error = protocol.ErrorText(err)
-	return response
+	resp.Error = protocol.ErrorText(err)
+	return resp
 }

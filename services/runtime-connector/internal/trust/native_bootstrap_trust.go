@@ -19,38 +19,24 @@ const (
 )
 
 func ValidCertificates(data []byte) bool {
-	if len(data) == 0 || len(data) > BootstrapTrustLimit || bytes.Contains(data, []byte("PRIVATE KEY")) {
-		return false
-	}
-	return x509.NewCertPool().AppendCertsFromPEM(data)
+	return len(data) > 0 && len(data) <= BootstrapTrustLimit &&
+		!bytes.Contains(data, []byte("PRIVATE KEY")) &&
+		x509.NewCertPool().AppendCertsFromPEM(data)
 }
 
-// PrepareBootstrapTrust publishes the combined native + optional Kabiro public trust
-// bundle. When kabiro is empty (public WebPKI TLS such as Let's Encrypt), Substrate's
-// native trust projection is used as-is.
-func PrepareBootstrapTrust(directory string, native []byte, kabiro string) (string, error) {
-	path, _, err := PrepareBootstrapTrustBundle(directory, native, kabiro)
-	return path, err
-}
-
-// PrepareBootstrapTrustBundle performs PrepareBootstrapTrust and returns the
-// already-validated combined certificate bytes for immediate reuse.
+// PrepareBootstrapTrustBundle publishes the combined native + optional Kabiro public trust
+// bundle and returns the validated certificate bytes for immediate reuse.
 func PrepareBootstrapTrustBundle(directory string, native []byte, kabiro string) (string, []byte, error) {
 	denied := errors.New("native bootstrap public trust is unavailable")
 	if !ValidCertificates(native) {
 		return "", nil, denied
 	}
-	var expected []byte
-	if kabiro == "" {
-		expected = bytes.Clone(native)
-	} else {
+	expected := bytes.Clone(native)
+	if kabiro != "" {
 		if !ValidCertificates([]byte(kabiro)) || len(native)+1+len(kabiro) > BootstrapTrustLimit {
 			return "", nil, denied
 		}
-		expected = make([]byte, 0, len(native)+1+len(kabiro))
-		expected = append(expected, native...)
-		expected = append(expected, '\n')
-		expected = append(expected, kabiro...)
+		expected = append(append(expected, '\n'), kabiro...)
 	}
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return "", nil, denied

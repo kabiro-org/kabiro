@@ -3,79 +3,48 @@ import * as core from "@theia/core/lib/common";
 import URI from "@theia/core/lib/common/uri";
 import { inject, injectable } from "@theia/core/shared/inversify";
 import { EditorManager } from "@theia/editor/lib/browser/editor-manager";
-import type { EditorWidget } from "@theia/editor/lib/browser/editor-widget";
-import { ContentLines } from "@theia/scm/lib/browser/dirty-diff/content-lines";
-import { DiffComputer } from "@theia/scm/lib/browser/dirty-diff/diff-computer";
-import { DirtyDiffDecorator } from "@theia/scm/lib/browser/dirty-diff/dirty-diff-decorator";
 import type * as scm from "@theia/scm/lib/browser/scm-provider";
 import type { ScmRepository } from "@theia/scm/lib/browser/scm-repository";
 import { ScmService } from "@theia/scm/lib/browser/scm-service";
 import { ScmTreeWidget } from "@theia/scm/lib/browser/scm-tree-widget";
 import * as git from "./kabiro-git-client";
-import { authorizedKabiroOrigin } from "./kabiro-parent-context";
+import { postParentMessage } from "./kabiro-parent-context";
 import * as rtCtx from "./kabiro-runtime-context";
 import { workspaceScheme } from "./kabiro-workspace-files";
 
 export const kabiroGitScheme = "kabiro-git";
 type DiffGroup = "staged" | "working" | "ticket-base";
-type GitAction = Parameters<git.KabiroGitClient["request"]>[1];
 type MutableGroup = scm.ScmResourceGroup & { resources: scm.ScmResource[] };
-type CmdRow = readonly [
-  string,
-  string,
-  string,
-  GitAction,
-  ((s: git.KabiroGitStatus) => string)?,
-  boolean?,
-];
 
 const cid = (id: string) => `kabiro.scm.${id}`;
-const btn = (id: string, title: string, tooltip?: string): scm.ScmCommand => ({
-  command: cid(id),
-  title,
-  ...(tooltip ? { tooltip } : {}),
-});
-const btns = (...rows: Array<[string, string]>) => rows.map(([i, t]) => btn(i, t));
+const btn = (id: string, title: string): scm.ScmCommand => ({ command: cid(id), title });
 const gitUri = (ws: string, p: string, ref: string) =>
   new URI(`${kabiroGitScheme}://${ws}/`).resolve(p).withQuery(`ref=${encodeURIComponent(ref)}`);
 const wsUri = (ws: string, p: string) => new URI(`${workspaceScheme}://${ws}/`).resolve(p);
-const isWs = (u?: URI): u is URI => u?.scheme === workspaceScheme;
 const stripSlash = (u: URI) => u.path.toString().replace(/^\/+/, "");
-const dec = (l: string, tip: string, tok: string, st?: boolean): scm.ScmResourceDecorations => ({
-  letter: l,
-  tooltip: tip,
-  ...(st ? { strikeThrough: st } : {}),
-  color: `var(--theia-gitDecoration-${tok}ResourceForeground)`,
-});
-const GIT_DEC: Record<string, scm.ScmResourceDecorations> = {
-  A: dec("A", "Added", "added"),
-  D: dec("D", "Deleted", "deleted", true),
-  R: dec("R", "Renamed", "renamed"),
-  "?": dec("U", "Untracked", "untracked"),
-  M: dec("M", "Modified", "modified"),
-};
+const DEC = Object.fromEntries(
+  (
+    [
+      ["A", "A", "Added", "added"],
+      ["D", "D", "Deleted", "deleted", true],
+      ["R", "R", "Renamed", "renamed"],
+      ["?", "U", "Untracked", "untracked"],
+      ["M", "M", "Modified", "modified"],
+    ] as const
+  ).map(([k, letter, tooltip, tok, strikeThrough]) => [
+    k,
+    {
+      letter,
+      tooltip,
+      ...(strikeThrough ? { strikeThrough } : {}),
+      color: `var(--theia-gitDecoration-${tok}ResourceForeground)`,
+    },
+  ]),
+) as Record<string, scm.ScmResourceDecorations>;
 
 @injectable()
 export class KabiroGitResourceResolver implements core.ResourceResolver {
   readonly client = new git.KabiroGitClient();
-  readonly #cache = new Map<string, string>();
-
-  clearWorkspace(ws: string) {
-    for (const k of this.#cache.keys())
-      if (k.startsWith(`${kabiroGitScheme}://${ws}/`)) this.#cache.delete(k);
-  }
-
-  async readContent(ws: string, path: string, ref: string): Promise<string> {
-    if (ref === "EMPTY") return "";
-    const key = gitUri(ws, path, ref).toString();
-    const hit = this.#cache.get(key);
-    if (hit !== undefined) return hit;
-    const res = await this.client.show(ws, path, ref);
-    const text = res.exists ? res.content : "";
-    this.#cache.set(key, text);
-    return text;
-  }
-
   async resolve(uri: URI): Promise<core.Resource> {
     if (uri.scheme !== kabiroGitScheme) throw new Error("Not a Kabiro Git resource");
     const ref = new URLSearchParams(uri.query).get("ref") || "HEAD";
@@ -84,7 +53,11 @@ export class KabiroGitResourceResolver implements core.ResourceResolver {
       readOnly: true,
       autosaveable: false,
       dispose() {},
-      readContents: () => this.readContent(uri.authority, stripSlash(uri), ref),
+      readContents: async () => {
+        if (ref === "EMPTY") return "";
+        const res = await this.client.show(uri.authority, stripSlash(uri), ref);
+        return res.exists ? res.content : "";
+      },
     };
   }
 }
@@ -134,53 +107,52 @@ class KabiroScmProvider implements scm.ScmProvider {
   }
 
   #syncMeta(kind: "personal" | "ticket") {
-    const ticket = kind === "ticket";
-    const st = this.status;
-    const br = st?.branch || "Detached HEAD";
-    const n = st?.files.length ?? 0;
+    const [ticket, st] = [kind === "ticket", this.status];
+    const [br, n] = [st?.branch || "Detached HEAD", st?.files.length ?? 0];
     this.label = ticket ? "Ticket Git" : "Git";
     this.providerContextValue = kind;
     this.groups = ticket
       ? [this.#g.staged, this.#g.working, this.#g["ticket-base"]]
       : [this.#g.staged, this.#g.working];
     this.statusBarCommands = [
-      btn(
-        ticket ? "refresh" : "switchBranch",
-        `$(git-branch) ${br}${n ? `* (${n})` : ""}`,
-        ticket ? "Ticket branch (managed by Kabiro)" : "Switch or create a branch",
-      ),
+      btn(ticket ? "refresh" : "switchBranch", `$(git-branch) ${br}${n ? `* (${n})` : ""}`),
     ];
-    const stash = [
-      btn("stashPush", "Stash Changes"),
-      ...(st?.stashes?.length ? [btn("stashPop", "Pop Stash")] : []),
-      btn("refresh", "Refresh"),
-    ];
-    const command = ticket
-      ? btn(
-          "submitTicket",
-          n ? "$(rocket) Commit & Submit" : "$(rocket) Submit & Verify",
-          "Submit ticket changes for verification and review",
-        )
-      : n
-        ? btn("commit", "$(check) Commit", "Commit staged (or all) changes")
-        : btn("push", "$(cloud-upload) Push", `Push ${st?.branch ?? "branch"} to remote`);
+    const row = (pairs: ReadonlyArray<readonly [string, string]>) =>
+      pairs.map(([i, t]) => btn(i, t));
     this.actionButton = {
       enabled: Boolean(st),
-      command,
-      secondaryCommands: ticket
-        ? [
-            btns(
-              ["commit", "Commit Locally"],
-              ["stageAll", "Stage All Changes"],
-              ["unstageAll", "Unstage All Changes"],
-            ),
-            stash,
-          ]
-        : [
-            btns(["commit", "Commit"], ["push", "Push"], ["pull", "Pull"], ["fetch", "Fetch"]),
-            btns(["createBranch", "New Branch…"], ["switchBranch", "Switch Branch…"]),
-            stash,
-          ],
+      command: ticket
+        ? btn("submitTicket", n ? "$(rocket) Commit & Submit" : "$(rocket) Submit & Verify")
+        : n
+          ? btn("commit", "$(check) Commit")
+          : btn("push", "$(cloud-upload) Push"),
+      secondaryCommands: [
+        ...(ticket
+          ? [
+              row([
+                ["commit", "Commit Locally"],
+                ["stageAll", "Stage All"],
+                ["unstageAll", "Unstage All"],
+              ]),
+            ]
+          : [
+              row([
+                ["commit", "Commit"],
+                ["push", "Push"],
+                ["pull", "Pull"],
+                ["fetch", "Fetch"],
+              ]),
+              row([
+                ["createBranch", "New Branch…"],
+                ["switchBranch", "Switch Branch…"],
+              ]),
+            ]),
+        [
+          btn("stashPush", "Stash Changes"),
+          ...(st?.stashes?.length ? [btn("stashPop", "Pop Stash")] : []),
+          btn("refresh", "Refresh"),
+        ],
+      ],
     };
   }
 
@@ -189,11 +161,10 @@ class KabiroScmProvider implements scm.ScmProvider {
     const toRes = (f: git.KabiroGitFile, key: DiffGroup, code: string): scm.ScmResource => ({
       sourceUri: wsUri(this.workspaceID, f.path),
       group: this.#g[key],
-      decorations: GIT_DEC[code.trim()[0] ?? "M"] ?? GIT_DEC.M,
+      decorations: DEC[code.trim()[0] ?? "M"] ?? DEC.M,
       open: () => this.openDiff(f, key),
     });
-    const staged: scm.ScmResource[] = [];
-    const working: scm.ScmResource[] = [];
+    const [staged, working]: [scm.ScmResource[], scm.ScmResource[]] = [[], []];
     for (const f of status?.files ?? []) {
       const [x = " ", y = " "] = f.status;
       if (x !== " " && x !== "?") staged.push(toRes(f, "staged", x));
@@ -205,12 +176,11 @@ class KabiroScmProvider implements scm.ScmProvider {
     this.#g["ticket-base"].resources = (status?.baseFiles ?? []).map((f) =>
       toRes(f, "ticket-base", f.status),
     );
-    const [e0, e1, e2, e3] = [this.#e0, this.#e1, this.#e2, this.#e3];
     this.#syncMeta(kind);
-    e1.fire();
-    e2.fire(this.statusBarCommands);
-    e3.fire(this.actionButton);
-    e0.fire();
+    this.#e1.fire();
+    this.#e2.fire(this.statusBarCommands);
+    this.#e3.fire(this.actionButton);
+    this.#e0.fire();
   }
 
   dispose() {
@@ -225,12 +195,10 @@ export class KabiroScmContribution
     core.CommandContribution,
     core.MenuContribution
 {
-  readonly #diff = new DiffComputer();
   readonly #toDispose = new core.DisposableCollection();
   #runtime?: rtCtx.KabiroRuntimeState;
   #provider?: KabiroScmProvider;
   #repo?: ScmRepository;
-  #origin?: string;
   #busy = false;
   #serial = 0;
   #timer?: ReturnType<typeof setTimeout>;
@@ -241,31 +209,22 @@ export class KabiroScmContribution
     @inject(browser.OpenerService) private readonly opener: browser.OpenerService,
     @inject(browser.QuickInputService) private readonly qi: browser.QuickInputService,
     @inject(core.MessageService) private readonly msg: core.MessageService,
-    @inject(DirtyDiffDecorator) private readonly gutter: DirtyDiffDecorator,
     @inject(KabiroGitResourceResolver) private readonly resolver: KabiroGitResourceResolver,
   ) {}
 
-  async onDidInitializeLayout() {
-    this.#origin = await authorizedKabiroOrigin(window.location.href, document.referrer);
+  onDidInitializeLayout() {
+    const watchSave = (w: {
+      saveable: { dirty: boolean; onDirtyChanged: core.Event<void> };
+      onDispose: core.Event<void>;
+    }) => {
+      const sub = w.saveable.onDirtyChanged(() => !w.saveable.dirty && this.#scheduleRefresh(200));
+      w.onDispose(() => sub.dispose());
+    };
     this.#toDispose.pushAll([
       rtCtx.kabiroRuntimeContext.subscribe((s) => this.#onRuntime(s)),
-      this.editors.onCreated((w) => this.#watch(w)),
-      this.editors.onActiveEditorChanged((w) => {
-        if (this.#origin && window.parent !== window) {
-          const u = w?.editor.uri;
-          window.parent.postMessage(
-            {
-              type: "kabiro:active-file",
-              workspaceID: isWs(u) ? u.authority : this.#runtime?.workspaceID,
-              path: (isWs(u) ? stripSlash(u) : undefined) || undefined,
-            },
-            this.#origin,
-          );
-        }
-        if (w) void this.#gutter(w);
-      }),
+      this.editors.onCreated(watchSave),
     ]);
-    for (const w of this.editors.all) this.#watch(w);
+    for (const w of this.editors.all) watchSave(w);
     window.addEventListener("focus", this.#onFocus);
   }
 
@@ -277,12 +236,10 @@ export class KabiroScmContribution
   }
 
   readonly #onFocus = () => this.#provider && this.#scheduleRefresh(150);
-
   #scheduleRefresh(ms: number) {
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => void this.#refresh(), ms);
   }
-
   #detach() {
     this.#repo?.dispose();
     this.#provider?.dispose();
@@ -290,13 +247,11 @@ export class KabiroScmContribution
   }
 
   #onRuntime(state: rtCtx.KabiroRuntimeState | undefined) {
-    const prev = this.#runtime?.workspaceID;
-    this.#runtime = state;
-    if (state?.workspaceID !== prev) {
+    if (state?.workspaceID !== this.#runtime?.workspaceID) {
       this.#serial++;
-      if (prev) this.resolver.clearWorkspace(prev);
       this.#detach();
     }
+    this.#runtime = state;
     if (state?.state !== "ready" || !state.workspaceID) return;
     if (this.#provider?.workspaceID !== state.workspaceID) {
       this.#detach();
@@ -304,54 +259,17 @@ export class KabiroScmContribution
       this.#provider = new KabiroScmProvider(state.workspaceID, kind, (f, g) =>
         this.#openDiff(state.workspaceID, f, g),
       );
-      const placeholder =
-        kind === "ticket"
-          ? "Commit message (optional checkpoint on ticket branch)"
-          : "Message (⌘Enter to commit)";
-      this.#repo = this.scm.registerScmProvider(this.#provider, { input: { placeholder } });
+      this.#repo = this.scm.registerScmProvider(this.#provider, {
+        input: {
+          placeholder:
+            kind === "ticket"
+              ? "Commit message (optional checkpoint)"
+              : "Message (⌘Enter to commit)",
+        },
+      });
       this.scm.selectedRepository = this.#repo;
     }
     void this.#refresh();
-  }
-
-  #watch(w: EditorWidget) {
-    if (!isWs(w.editor.uri)) return;
-    let t: ReturnType<typeof setTimeout> | undefined;
-    const sched = () => {
-      clearTimeout(t);
-      t = setTimeout(() => void this.#gutter(w), 250);
-    };
-    const cSub = w.editor.onDocumentContentChanged(sched);
-    const dSub = w.saveable.onDirtyChanged(() => {
-      if (w.saveable.dirty) return;
-      this.#scheduleRefresh(200);
-      sched();
-    });
-    w.onDispose(() => {
-      clearTimeout(t);
-      cSub.dispose();
-      dSub.dispose();
-    });
-    void this.#gutter(w);
-  }
-
-  async #gutter(w: EditorWidget) {
-    const u = w.editor.uri;
-    const path = isWs(u) ? stripSlash(u) : "";
-    if (!path || this.#runtime?.workspaceID !== u.authority || this.#runtime.state !== "ready")
-      return;
-    try {
-      const head = await this.resolver.readContent(u.authority, path, "HEAD");
-      const diff = this.#diff.computeDirtyDiff(
-        ContentLines.arrayLike(ContentLines.fromString(head)),
-        ContentLines.arrayLike(ContentLines.fromTextEditorDocument(w.editor.document)),
-      );
-      this.gutter.applyDecorations({
-        editor: w.editor,
-        changes: diff.changes,
-        previousRevisionUri: gitUri(u.authority, path, "HEAD"),
-      });
-    } catch {}
   }
 
   async #openDiff(ws: string, file: git.KabiroGitFile, group: DiffGroup) {
@@ -376,19 +294,20 @@ export class KabiroScmContribution
     }
   }
 
-  #saveBuffers(ws: string) {
-    return Promise.all(
+  #saveBuffers = (ws: string) =>
+    Promise.all(
       this.editors.all
-        .filter((w) => isWs(w.editor.uri) && w.editor.uri.authority === ws && w.saveable.dirty)
+        .filter(
+          (w) =>
+            w.editor.uri.scheme === workspaceScheme &&
+            w.editor.uri.authority === ws &&
+            w.saveable.dirty,
+        )
         .map((w) => w.saveable.save()),
     );
-  }
 
-  #apply(ws: string, raw: unknown) {
-    const next = git.kabiroGitStatus(raw);
-    this.resolver.clearWorkspace(ws);
+  #apply(next: git.KabiroGitStatus) {
     this.#provider?.update(next, this.#runtime?.kind === "ticket" ? "ticket" : "personal");
-    for (const w of this.editors.all) void this.#gutter(w);
     return next;
   }
 
@@ -397,20 +316,18 @@ export class KabiroScmContribution
     if (!rt || !this.#provider || this.#busy) return;
     const serial = this.#serial;
     try {
-      const raw = await this.resolver.client.request(rt.workspaceID, "status");
-      if (serial === this.#serial && this.#provider) this.#apply(rt.workspaceID, raw);
+      const next = await this.resolver.client.request(rt.workspaceID, "status");
+      if (serial === this.#serial && this.#provider) this.#apply(next);
     } catch {}
   }
 
-  async #mutate(action: GitAction, extra: Record<string, unknown> = {}, save = false) {
-    const rt = rtCtx.readyRuntime(this.#runtime);
-    const st = this.#provider?.status;
+  async #mutate(action: git.KabiroGitAction, extra: Record<string, unknown> = {}, save = false) {
+    const [rt, st] = [rtCtx.readyRuntime(this.#runtime), this.#provider?.status];
     if (!rt || !st || this.#busy) return undefined;
     if (!rtCtx.kabiroRuntimeContext.allowsWrite(rt.workspaceID)) {
-      const agent = rtCtx.kabiroRuntimeContext.agentActiveFor(rt.workspaceID);
       void this.msg.warn(
-        agent
-          ? "The coding agent is currently editing. Wait for it to finish before making Git changes."
+        rtCtx.kabiroRuntimeContext.agentActiveFor(rt.workspaceID)
+          ? "Wait for the coding agent to finish before making Git changes."
           : "Editing access is required for Git changes.",
       );
       return undefined;
@@ -419,14 +336,12 @@ export class KabiroScmContribution
     const serial = this.#serial;
     this.#busy = true;
     try {
-      const raw = await this.resolver.client.request(rt.workspaceID, action, {
+      const next = await this.resolver.client.request(rt.workspaceID, action, {
         commandID: crypto.randomUUID(),
         expectedHead: st.head,
         ...extra,
       });
-      return serial === this.#serial && this.#provider
-        ? this.#apply(rt.workspaceID, raw)
-        : undefined;
+      return serial === this.#serial && this.#provider ? this.#apply(next) : undefined;
     } catch (e) {
       void this.msg.error(e instanceof Error ? e.message : "Git operation failed.");
       return undefined;
@@ -455,22 +370,25 @@ export class KabiroScmContribution
         { id: cid(id), label, iconClass: browser.codicon(icon) },
         { execute },
       );
-    const regPath = (id: string, label: string, icon: string, fn: (path: string) => unknown) =>
-      reg(id, label, icon, (arg: unknown) => {
-        const u =
-          arg && typeof arg === "object" && "sourceUri" in arg && arg.sourceUri instanceof URI
-            ? arg.sourceUri
-            : arg instanceof URI
-              ? arg
-              : undefined;
-        return isWs(u) ? fn(stripSlash(u)) : undefined;
-      });
-    const push = async (extra: Record<string, unknown> = {}) => {
-      const n = await this.#mutate("push", extra);
-      if (n) void this.msg.info(`Pushed ${n.branch} to remote.`);
+    const pathOf = (arg: unknown) => {
+      const u =
+        arg && typeof arg === "object" && "sourceUri" in arg && arg.sourceUri instanceof URI
+          ? arg.sourceUri
+          : arg instanceof URI
+            ? arg
+            : undefined;
+      return u?.scheme === workspaceScheme ? stripSlash(u) : undefined;
     };
-
-    const simple: readonly CmdRow[] = [
+    const simple: ReadonlyArray<
+      readonly [
+        string,
+        string,
+        string,
+        git.KabiroGitAction,
+        ((s: git.KabiroGitStatus) => string)?,
+        boolean?,
+      ]
+    > = [
       ["stageAll", "Stage All Changes", "add", "stage"],
       ["unstageAll", "Unstage All Changes", "remove", "unstage"],
       ["fetch", "Fetch", "cloud-download", "fetch", () => "Fetched latest remote changes."],
@@ -493,16 +411,20 @@ export class KabiroScmContribution
       ["stage", "Stage Changes", "add", "stage"],
       ["unstage", "Unstage Changes", "remove", "unstage"],
     ] as const)
-      regPath(id, label, icon, (path) => void this.#mutate(act, { path }));
+      reg(id, label, icon, (a) => {
+        const p = pathOf(a);
+        if (p) void this.#mutate(act, { path: p });
+      });
 
     reg("refresh", "Refresh Git Status", "refresh", () => void this.#refresh());
-    regPath("discard", "Discard Changes", "discard", async (path) => {
-      if (window.confirm(`Discard all uncommitted changes in ${path}?`))
-        await this.#mutate("discard", { path });
+    reg("discard", "Discard Changes", "discard", async (a) => {
+      const p = pathOf(a);
+      if (p && window.confirm(`Discard all uncommitted changes in ${p}?`))
+        await this.#mutate("discard", { path: p });
     });
-    regPath("openFile", "Open File", "go-to-file", async (path) => {
-      const ws = this.#provider?.workspaceID;
-      if (ws) await this.editors.open(wsUri(ws, path), { mode: "activate" });
+    reg("openFile", "Open File", "go-to-file", async (a) => {
+      const [p, ws] = [pathOf(a), this.#provider?.workspaceID];
+      if (p && ws) await this.editors.open(wsUri(ws, p), { mode: "activate" });
     });
     reg("commit", "Commit", "check", async () => {
       const n = await this.#commit(
@@ -533,38 +455,38 @@ export class KabiroScmContribution
     reg("push", "Push", "cloud-upload", async () => {
       const st = this.#provider?.status;
       if (!st) return;
+      const push = async (extra: Record<string, unknown> = {}) => {
+        const n = await this.#mutate("push", extra);
+        if (n) void this.msg.info(`Pushed ${n.branch} to remote.`);
+      };
       if (st.defaultBranch && st.branch === st.defaultBranch) {
         const pick = await this.qi.showQuickPick(
           [
             { label: "$(git-branch-create) Create a new branch & push (Recommended)", id: "new" },
             { label: `$(warning) Push directly to ${st.branch}`, id: "direct" },
           ],
-          {
-            placeholder: `You are on the default branch (${st.branch}). How would you like to push?`,
-          },
+          { placeholder: `On default branch (${st.branch}). How would you like to push?` },
         );
         if (!pick) return;
-        if (pick.id === "new")
-          return void (
-            (await this.#createBranch("New branch name", "feat/my-change")) && (await push())
-          );
-        return push({ allowDefaultBranch: true });
+        return pick.id === "new"
+          ? void ((await this.#createBranch("New branch name", "feat/my-change")) && (await push()))
+          : push({ allowDefaultBranch: true });
       }
       await push();
     });
     reg("switchBranch", "Switch Branch…", "git-branch", async () => {
       const st = this.#provider?.status;
       if (!st) return;
-      const items = [
-        { label: "$(git-branch-create) Create new branch…", id: "__create__" },
-        ...(st.branches ?? []).map((b) => ({
-          label: `${b === st.branch ? "$(check) " : "$(git-branch) "}${b}`,
-          id: b,
-        })),
-      ];
-      const pick = await this.qi.showQuickPick(items, {
-        placeholder: `Current branch: ${st.branch}`,
-      });
+      const pick = await this.qi.showQuickPick(
+        [
+          { label: "$(git-branch-create) Create new branch…", id: "__create__" },
+          ...(st.branches ?? []).map((b) => ({
+            label: `${b === st.branch ? "$(check) " : "$(git-branch) "}${b}`,
+            id: b,
+          })),
+        ],
+        { placeholder: `Current branch: ${st.branch}` },
+      );
       if (!pick || pick.id === st.branch) return;
       const creating = pick.id === "__create__";
       const n = creating
@@ -573,8 +495,7 @@ export class KabiroScmContribution
       if (n) void this.msg.info(`Switched to ${creating ? "new " : ""}branch ${n.branch}.`);
     });
     reg("submitTicket", "Submit & Verify", "rocket", async () => {
-      const rt = rtCtx.readyRuntime(this.#runtime);
-      const st = this.#provider?.status;
+      const [rt, st] = [rtCtx.readyRuntime(this.#runtime), this.#provider?.status];
       if (!rt || !st) return;
       await this.#saveBuffers(rt.workspaceID);
       if (
@@ -584,13 +505,8 @@ export class KabiroScmContribution
         }))
       )
         return;
-      if (this.#origin && window.parent !== window) {
-        window.parent.postMessage(
-          { type: "kabiro:submit-ticket", workspaceID: rt.workspaceID },
-          this.#origin,
-        );
-        void this.msg.info("Submitting ticket changes for verification…");
-      }
+      await postParentMessage({ type: "kabiro:submit-ticket", workspaceID: rt.workspaceID });
+      void this.msg.info("Submitting ticket changes for verification…");
     });
   }
 

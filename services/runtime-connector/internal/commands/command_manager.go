@@ -2,11 +2,10 @@ package commands
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"os"
+	"maps"
 	"os/exec"
 	"path/filepath"
 	"sync"
@@ -19,67 +18,17 @@ import (
 const (
 	commandOutputBytes    = 32 << 10
 	maxConcurrentCommands = 8
+	maxRecentCompleted    = 64
 )
 
-// SnapshotView reads bounded output windows from optional tail buffers into view.
-func SnapshotView(view protocol.CommandView, stdout, stderr *procutil.TailBuffer, cursor protocol.CommandRead, maxChunk uint64) protocol.CommandView {
-	var lostOut, lostErr bool
-	if stdout != nil {
-		view.Stdout, view.StdoutFrom, view.StdoutNext, lostOut = stdout.Read(cursor.Stdout, maxChunk)
-	}
-	if stderr != nil {
-		view.Stderr, view.StderrFrom, view.StderrNext, lostErr = stderr.Read(cursor.Stderr, maxChunk)
-	}
-	view.OutputLost = lostOut || lostErr
-	if view.ExitCode != nil {
-		code := *view.ExitCode
-		view.ExitCode = &code
-	}
-	return view
-}
-
-// FinishView records exit metadata on view.
-func FinishView(view *protocol.CommandView, exitCode int, cancelled bool) {
-	view.ExitCode = &exitCode
-	view.State = "exited"
-	if cancelled {
-		view.State = "cancelled"
-	}
-	view.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
-}
-
-// PublishView emits a compact command-state message without buffered output payloads.
-func PublishView(send func(protocol.Message) error, view protocol.CommandView, activeCount *int) {
-	if send == nil {
-		return
-	}
-	view.Stdout, view.Stderr = nil, nil
-	if data, err := json.Marshal(view); err == nil {
-		_ = send(protocol.Message{Type: "command-state", Data: string(data), CommandCount: activeCount})
-	}
-}
-
-// TrackCompleted appends id and returns IDs whose output (>128) or entry (>512) should be evicted.
-func TrackCompleted(order *[]string, id string) (evictOutput, evictEntry string) {
-	*order = append(*order, id)
-	if len(*order) > 128 {
-		evictOutput = (*order)[len(*order)-129]
-	}
-	if len(*order) > 512 {
-		evictEntry = (*order)[0]
-		*order = (*order)[1:]
-	}
-	return evictOutput, evictEntry
-}
-
 type workspaceCommand struct {
-	view       protocol.CommandView
-	definition string
-	process    *exec.Cmd
-	stdout     procutil.TailBuffer
-	stderr     procutil.TailBuffer
-	done       chan struct{}
-	cancelled  bool
+	view           protocol.CommandView
+	command, cwd   string
+	env            map[string]string
+	process        *exec.Cmd
+	stdout, stderr procutil.TailBuffer
+	done           chan struct{}
+	cancelled      bool
 }
 
 type Manager struct {
@@ -91,86 +40,69 @@ type Manager struct {
 	send       func(protocol.Message) error
 }
 
-func NewManager(ctx context.Context, assignment protocol.Assignment, send func(protocol.Message) error) *Manager {
-	return &Manager{ctx: ctx, assignment: assignment, commands: make(map[string]*workspaceCommand), send: send}
+func NewManager(ctx context.Context, a protocol.Assignment, send func(protocol.Message) error) *Manager {
+	return &Manager{ctx: ctx, assignment: a, commands: map[string]*workspaceCommand{}, send: send}
 }
 
-func (manager *Manager) Start(input protocol.CommandRequest) (protocol.CommandView, error) {
-	if !procutil.CommandIDPattern.MatchString(input.ID) || input.Command == "" || len(input.Command) > 64<<10 {
+func (m *Manager) Start(in protocol.CommandRequest) (protocol.CommandView, error) {
+	if !procutil.CommandIDPattern.MatchString(in.ID) || in.Command == "" || len(in.Command) > 64<<10 {
 		return protocol.CommandView{}, errors.New("invalid command identity or input")
 	}
-	if input.Digest != "" {
-		if len(input.Digest) != 64 {
-			return protocol.CommandView{}, errors.New("invalid command digest")
-		}
-		if _, err := hex.DecodeString(input.Digest); err != nil {
+	if in.Digest != "" {
+		if _, err := hex.DecodeString(in.Digest); len(in.Digest) != 64 || err != nil {
 			return protocol.CommandView{}, errors.New("invalid command digest")
 		}
 	}
-	if input.Cwd == "" {
-		input.Cwd = manager.assignment.WorkspaceFolder
+	if in.Cwd == "" {
+		in.Cwd = m.assignment.WorkspaceFolder
 	}
-	if !filepath.IsAbs(input.Cwd) || len(input.Cwd) > 4096 {
+	if !filepath.IsAbs(in.Cwd) || len(in.Cwd) > 4096 {
 		return protocol.CommandView{}, errors.New("command working directory must be absolute")
 	}
-	definition, err := json.Marshal(input)
-	if err != nil || len(definition) > 256<<10 {
-		return protocol.CommandView{}, errors.New("invalid command definition")
-	}
-	hash := sha256.Sum256(definition)
-	fingerprint := hex.EncodeToString(hash[:])
-	manager.mutex.Lock()
-	if previous := manager.commands[input.ID]; previous != nil {
-		if previous.definition != fingerprint {
-			manager.mutex.Unlock()
+	m.mutex.Lock()
+	if prev := m.commands[in.ID]; prev != nil {
+		if prev.command != in.Command || prev.cwd != in.Cwd || prev.view.Digest != in.Digest || !maps.Equal(prev.env, in.Env) {
+			m.mutex.Unlock()
 			return protocol.CommandView{}, errors.New("command identity already records different input")
 		}
-		view := manager.snapshot(previous, protocol.CommandRead{})
-		manager.mutex.Unlock()
+		view := snapshotCommand(prev, protocol.CommandRead{})
+		m.mutex.Unlock()
 		return view, nil
 	}
-	if manager.activeCountLocked() >= maxConcurrentCommands || manager.ctx.Err() != nil {
-		manager.mutex.Unlock()
+	if m.activeCountLocked() >= maxConcurrentCommands || m.ctx.Err() != nil {
+		m.mutex.Unlock()
 		return protocol.CommandView{}, errors.New("command execution is unavailable")
 	}
-	process := procutil.OwnedCommand(manager.ctx, procutil.DefaultShell(), "-lc", input.Command)
-	process.Dir = input.Cwd
-	environment := procutil.AppendWorkspaceToolPath(manager.assignment.WorkspaceFolder, procutil.AssignedEnvironment(os.Environ(), manager.assignment.RuntimeEnvironment))
-	process.Env = procutil.AssignedEnvironment(environment, input.Env)
-	command := &workspaceCommand{
-		view:       protocol.CommandView{ID: input.ID, Digest: input.Digest, State: "starting"},
-		definition: fingerprint, process: process, done: make(chan struct{}),
+	proc := procutil.OwnedCommand(m.ctx, procutil.DefaultShell(), "-lc", in.Command)
+	proc.Dir = in.Cwd
+	proc.Env = procutil.AssignedEnvironment(procutil.WorkspaceEnvironment(m.assignment.WorkspaceFolder, m.assignment.RuntimeEnvironment, nil, ""), in.Env)
+	cmd := &workspaceCommand{
+		view:    protocol.CommandView{ID: in.ID, Digest: in.Digest, State: "starting"},
+		command: in.Command, cwd: in.Cwd, env: maps.Clone(in.Env), process: proc, done: make(chan struct{}),
 	}
-	process.Stdout = commandOutputWriter{manager: manager, command: command}
-	process.Stderr = commandOutputWriter{manager: manager, command: command, stderr: true}
-	// Keep the execution key before Start. Kabiro separately records dispatch intent durably.
-	manager.commands[input.ID] = command
-	manager.mutex.Unlock()
+	proc.Stdout, proc.Stderr = commandOutputWriter{m, cmd, false}, commandOutputWriter{m, cmd, true}
+	m.commands[in.ID] = cmd
+	m.mutex.Unlock()
 
-	err = process.Start()
-
-	manager.mutex.Lock()
+	err := proc.Start()
+	m.mutex.Lock()
 	if err != nil {
-		command.view.State = "failed"
-		command.process = nil
-		command.view.CompletedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		close(command.done)
-		view := manager.snapshot(command, protocol.CommandRead{})
-		manager.mutex.Unlock()
-		manager.publish(view)
+		cmd.view.State, cmd.process, cmd.view.CompletedAt = "failed", nil, time.Now().UTC().Format(time.RFC3339Nano)
+		close(cmd.done)
+		view := snapshotCommand(cmd, protocol.CommandRead{})
+		m.mutex.Unlock()
+		m.publish(view)
 		return view, nil
 	}
-	command.view.State = "running"
-	command.view.PID = process.Process.Pid
-	command.view.StartedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if command.cancelled || manager.ctx.Err() != nil {
-		command.cancelled = true
-		procutil.StopAssignedProcess(process)
+	cmd.view.State, cmd.view.PID, cmd.view.StartedAt = "running", proc.Process.Pid, time.Now().UTC().Format(time.RFC3339Nano)
+	if cmd.cancelled || m.ctx.Err() != nil {
+		cmd.cancelled = true
+		procutil.StopAssignedProcess(proc)
 	}
-	view := manager.snapshot(command, protocol.CommandRead{})
-	manager.mutex.Unlock()
-	manager.publish(view)
-	go manager.wait(command, process)
+	view := snapshotCommand(cmd, protocol.CommandRead{})
+	m.mutex.Unlock()
+	m.publish(view)
+	go m.wait(cmd, proc)
 	return view, nil
 }
 
@@ -180,115 +112,128 @@ type commandOutputWriter struct {
 	stderr  bool
 }
 
-func (writer commandOutputWriter) Write(data []byte) (int, error) {
-	writer.manager.mutex.Lock()
-	if writer.stderr {
-		writer.command.stderr.Append(data, commandOutputBytes)
+func (w commandOutputWriter) Write(data []byte) (int, error) {
+	w.manager.mutex.Lock()
+	if w.stderr {
+		w.command.stderr.Append(data, commandOutputBytes)
 	} else {
-		writer.command.stdout.Append(data, commandOutputBytes)
+		w.command.stdout.Append(data, commandOutputBytes)
 	}
-	writer.manager.mutex.Unlock()
+	w.manager.mutex.Unlock()
 	return len(data), nil
 }
 
-func (manager *Manager) snapshot(command *workspaceCommand, cursor protocol.CommandRead) protocol.CommandView {
-	return SnapshotView(command.view, &command.stdout, &command.stderr, cursor, 0)
+func snapshotCommand(c *workspaceCommand, cur protocol.CommandRead) protocol.CommandView {
+	v := c.view
+	var lostOut, lostErr bool
+	v.Stdout, v.StdoutFrom, v.StdoutNext, lostOut = c.stdout.Read(cur.Stdout, 0)
+	v.Stderr, v.StderrFrom, v.StderrNext, lostErr = c.stderr.Read(cur.Stderr, 0)
+	v.OutputLost = lostOut || lostErr
+	if v.ExitCode != nil {
+		code := *v.ExitCode
+		v.ExitCode = &code
+	}
+	return v
 }
 
-func (manager *Manager) Read(input protocol.CommandRead) (protocol.CommandView, error) {
-	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	command := manager.commands[input.ID]
-	if command == nil {
+func (m *Manager) Read(in protocol.CommandRead) (protocol.CommandView, error) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	cmd := m.commands[in.ID]
+	if cmd == nil {
 		return protocol.CommandView{}, errors.New("command outcome is unavailable in this runtime")
 	}
-	return manager.snapshot(command, input), nil
+	return snapshotCommand(cmd, in), nil
 }
 
-func (manager *Manager) wait(command *workspaceCommand, process *exec.Cmd) {
-	_ = process.Wait()
-	manager.mutex.Lock()
-	FinishView(&command.view, process.ProcessState.ExitCode(), command.cancelled || manager.ctx.Err() != nil)
-	command.process = nil
-	if outID, delID := TrackCompleted(&manager.completed, command.view.ID); outID != "" {
-		if oldest := manager.commands[outID]; oldest != nil {
-			oldest.stdout.Data, oldest.stderr.Data = nil, nil
-		}
-		if delID != "" {
-			delete(manager.commands, delID)
-		}
+func (m *Manager) wait(cmd *workspaceCommand, proc *exec.Cmd) {
+	_ = proc.Wait()
+	m.mutex.Lock()
+	code := proc.ProcessState.ExitCode()
+	cmd.view.ExitCode, cmd.view.State = &code, "exited"
+	if cmd.cancelled || m.ctx.Err() != nil {
+		cmd.view.State = "cancelled"
 	}
-	view := manager.snapshot(command, protocol.CommandRead{})
-	close(command.done)
-	manager.mutex.Unlock()
-	manager.publish(view)
+	cmd.view.CompletedAt, cmd.process = time.Now().UTC().Format(time.RFC3339Nano), nil
+	m.completed = append(m.completed, cmd.view.ID)
+	if len(m.completed) > maxRecentCompleted {
+		delete(m.commands, m.completed[0])
+		m.completed = m.completed[1:]
+	}
+	view := snapshotCommand(cmd, protocol.CommandRead{})
+	close(cmd.done)
+	m.mutex.Unlock()
+	m.publish(view)
 }
 
-func cancelLocked(command *workspaceCommand) {
-	if command.view.State == "running" {
-		command.cancelled = true
-		procutil.StopAssignedProcess(command.process)
-	} else if command.view.State == "starting" {
-		command.cancelled = true
+func cancelLocked(cmd *workspaceCommand) {
+	if cmd.view.State == "running" {
+		cmd.cancelled = true
+		procutil.StopAssignedProcess(cmd.process)
+	} else if cmd.view.State == "starting" {
+		cmd.cancelled = true
 	}
 }
 
-func (manager *Manager) Cancel(id string) (protocol.CommandView, error) {
-	manager.mutex.Lock()
-	command := manager.commands[id]
-	if command == nil {
-		manager.mutex.Unlock()
+func (m *Manager) Cancel(id string) (protocol.CommandView, error) {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	cmd := m.commands[id]
+	if cmd == nil {
 		return protocol.CommandView{}, errors.New("command outcome is unavailable in this runtime")
 	}
-	cancelLocked(command)
-	view := manager.snapshot(command, protocol.CommandRead{})
-	manager.mutex.Unlock()
-	return view, nil
+	cancelLocked(cmd)
+	return snapshotCommand(cmd, protocol.CommandRead{}), nil
 }
 
-func (manager *Manager) publish(view protocol.CommandView) {
-	// Transport loss never cancels an admitted command. Reconnect republishes compact state.
-	count := manager.ActiveCount()
-	PublishView(manager.send, view, &count)
+func (m *Manager) publish(view protocol.CommandView) {
+	if m.send == nil {
+		return
+	}
+	count := m.ActiveCount()
+	view.Stdout, view.Stderr = nil, nil
+	if data, err := json.Marshal(view); err == nil {
+		_ = m.send(protocol.Message{Type: "command-state", Data: string(data), CommandCount: &count})
+	}
 }
 
-func (manager *Manager) activeCountLocked() int {
-	count := 0
-	for _, command := range manager.commands {
-		if command.view.State == "starting" || command.view.State == "running" {
-			count++
+func (m *Manager) activeCountLocked() int {
+	n := 0
+	for _, c := range m.commands {
+		if c.view.State == "starting" || c.view.State == "running" {
+			n++
 		}
 	}
-	return count
+	return n
 }
 
-func (manager *Manager) ActiveCount() int {
-	manager.mutex.Lock()
-	defer manager.mutex.Unlock()
-	return manager.activeCountLocked()
+func (m *Manager) ActiveCount() int {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	return m.activeCountLocked()
 }
 
-func (manager *Manager) Reconnect() {
-	manager.mutex.Lock()
-	views := make([]protocol.CommandView, 0, len(manager.commands))
-	for _, command := range manager.commands {
-		views = append(views, manager.snapshot(command, protocol.CommandRead{}))
+func (m *Manager) Reconnect() {
+	m.mutex.Lock()
+	views := make([]protocol.CommandView, 0, len(m.commands))
+	for _, c := range m.commands {
+		views = append(views, snapshotCommand(c, protocol.CommandRead{}))
 	}
-	manager.mutex.Unlock()
-	for _, view := range views {
-		manager.publish(view)
+	m.mutex.Unlock()
+	for _, v := range views {
+		m.publish(v)
 	}
 }
 
-func (manager *Manager) Close() {
-	manager.mutex.Lock()
-	commands := make([]*workspaceCommand, 0, len(manager.commands))
-	for _, command := range manager.commands {
-		cancelLocked(command)
-		commands = append(commands, command)
+func (m *Manager) Close() {
+	m.mutex.Lock()
+	cmds := make([]*workspaceCommand, 0, len(m.commands))
+	for _, c := range m.commands {
+		cancelLocked(c)
+		cmds = append(cmds, c)
 	}
-	manager.mutex.Unlock()
-	for _, command := range commands {
-		<-command.done
+	m.mutex.Unlock()
+	for _, c := range cmds {
+		<-c.done
 	}
 }

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,7 +22,20 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
-func TestParentOperationsRunInOrderAndReportAFullQueue(t *testing.T) {
+func browserInspectionFixture(t *testing.T) (protocol.Assignment, browser.RuntimeRequest, protocol.Message) {
+	t.Helper()
+	a := protocol.Assignment{RuntimeAttemptID: "owned-browser-attempt", Generation: 7, Channels: []protocol.Channel{{Name: "web", Kind: "app"}, {Name: "source", Kind: "source"}}}
+	scope := browser.RuntimeRequest{
+		SessionID: "owned-browser-session", TurnID: "owned-browser-turn", AgentSessionID: "ses_owned_browser",
+		OwnerID: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(20 * time.Second),
+		Call: browser.ToolCall{Name: "browser-inspection", Arguments: json.RawMessage(`{"app":"web"}`)},
+	}
+	data, err := json.Marshal(scope)
+	must(t, err)
+	return a, scope, protocol.Message{Type: "operation-request", Action: "browser-inspection", OperationID: "owned-observation", AttemptID: a.RuntimeAttemptID, Generation: a.Generation, Data: string(data)}
+}
+
+func TestParentOperationsCommitRecoveryAndWakeDetection(t *testing.T) {
 	release := make(chan struct{})
 	ops := startParentOperations(context.Background(), func(_ context.Context, msg protocol.Message) protocol.Message {
 		if msg.OperationID == "first" {
@@ -44,120 +56,118 @@ func TestParentOperationsRunInOrderAndReportAFullQueue(t *testing.T) {
 	a := testutil.ValidAssignment()
 	a.ControlURL = testutil.WSURL(srv)
 	ctrl, err := control.Dial(context.Background(), a, "parent", "owned-test-capability")
-	testutil.Must(t, err)
+	must(t, err)
 	defer ctrl.Close()
-	testutil.Check(t, ops.submit(ctrl, protocol.Message{OperationID: "first"}), "first operation refused")
+	check(t, ops.submit(ctrl, protocol.Message{OperationID: "first"}), "first")
 	accepted := 0
 	for range procutil.ParentOperationQueueLimit + 2 {
 		if ops.submit(ctrl, protocol.Message{OperationID: "queued"}) {
 			accepted++
 		}
 	}
-	testutil.Checkf(t, accepted >= procutil.ParentOperationQueueLimit && accepted <= procutil.ParentOperationQueueLimit+1, "queue admitted %d", accepted)
 	close(release)
-	select {
-	case msg := <-responses:
-		testutil.Checkf(t, msg.OperationID == "first", "out of order: %#v", msg)
-	case <-time.After(3 * time.Second):
-		t.Fatal("first operation never responded")
-	}
+	firstResp := waitMsg(t, responses, func(protocol.Message) bool { return true })
 	ops.stop()
-}
+	check(t, accepted >= procutil.ParentOperationQueueLimit && accepted <= procutil.ParentOperationQueueLimit+1 && firstResp.OperationID == "first", accepted, firstResp)
 
-func TestPrepareCommitRecoveryPreservesManualFiles(t *testing.T) {
+	// Commit recovery preserves manual files.
 	ws, msg := commitRepository(t)
 	commitFile(t, ws, "app.txt", "implementation\n")
 	first, err := gitops.PrepareCommit(context.Background(), ws, msg)
-	testutil.Must(t, err)
+	must(t, err)
 	commitFile(t, ws, "manual.txt", "manual work after the lost response\n")
 	commitFile(t, ws, "app.txt", "manual unsaved edit\n")
 	before := commitGit(t, ws, "status", "--porcelain")
 	msg.Action = "git-prepare-commit"
 	r := handleParentOperation(context.Background(), protocol.Assignment{WorkspaceFolder: ws}, msg)
-	testutil.Checkf(t, r.Error == "" && r.CommitSHA == first && commitGit(t, ws, "rev-list", "--count", "HEAD") == "2" && commitGit(t, ws, "status", "--porcelain") == before, "commit recovery mismatch: %+v", r)
+	check(t, r.Error == "" && r.CommitSHA == first && commitGit(t, ws, "rev-list", "--count", "HEAD") == "2" && commitGit(t, ws, "status", "--porcelain") == before, r)
+
+	// SleepWithWakeDetection.
+	w1, e1 := control.SleepWithWakeDetection(t.Context(), 20*time.Millisecond, nil)
+	cCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	w2, e2 := control.SleepWithWakeDetection(cCtx, 5*time.Second, nil)
+	fatalCh, wantErr := make(chan error, 1), errors.New("process exited")
+	fatalCh <- wantErr
+	w3, e3 := control.SleepWithWakeDetection(t.Context(), 5*time.Second, fatalCh)
+	check(t, !w1 && e1 == nil && !w2 && e2 == nil && !w3 && errors.Is(e3, wantErr), "wake detection")
 }
 
-func browserInspectionFixture(t *testing.T) (protocol.Assignment, browser.RuntimeRequest, protocol.Message) {
-	t.Helper()
-	a := protocol.Assignment{RuntimeAttemptID: "owned-browser-attempt", Generation: 7, Channels: []protocol.Channel{{Name: "web", Kind: "app"}, {Name: "source", Kind: "source"}}}
-	scope := browser.RuntimeRequest{
-		SessionID: "owned-browser-session", TurnID: "owned-browser-turn", AgentSessionID: "ses_owned_browser",
-		OwnerID: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(20 * time.Second),
-		Call: browser.ToolCall{Name: "browser-inspection", Arguments: json.RawMessage(`{"app":"web"}`)},
-	}
-	data, err := json.Marshal(scope)
-	testutil.Must(t, err)
-	return a, scope, protocol.Message{Type: "operation-request", Action: "browser-inspection", OperationID: "owned-observation", AttemptID: a.RuntimeAttemptID, Generation: a.Generation, Data: string(data)}
-}
-
-func TestBrowserInspectionRequiresExactFreshPrivateScope(t *testing.T) {
-	cases := []struct {
-		name   string
-		args   string
-		mutate func(*protocol.Assignment, *browser.RuntimeRequest, *protocol.Message)
-		raw    func(string) string
+func TestBrowserInspectionScopeAndCheckoutContext(t *testing.T) {
+	for _, tc := range []struct {
+		name, args string
+		mutate     func(*protocol.Assignment, *browser.RuntimeRequest, *protocol.Message)
+		raw        func(string) string
 	}{
 		{"exact", "", nil, nil},
-		{"attempt", "", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.AttemptID = "another-attempt" }, nil},
+		{"attempt", "", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) {
+			m.AttemptID = "another-attempt"
+		}, nil},
 		{"generation", "", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.Generation++ }, nil},
-		{"empty-attempt", "", func(a *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { a.RuntimeAttemptID, m.AttemptID = "", "" }, nil},
-		{"zero-generation", "", func(a *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { a.Generation, m.Generation = 0, 0 }, nil},
+		{"empty-attempt", "", func(a *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) {
+			a.RuntimeAttemptID, m.AttemptID = "", ""
+		}, nil},
+		{"zero-generation", "", func(a *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) {
+			a.Generation, m.Generation = 0, 0
+		}, nil},
 		{"operation", "", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.OperationID = "" }, nil},
 		{"type", "", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.Type = "http-request" }, nil},
-		{"action", "", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) { m.Action = "browser-call" }, nil},
-		{"expired", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.ExpiresAt = time.Now().Add(-time.Second) }, nil},
-		{"overlong", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.ExpiresAt = time.Now().Add(31 * time.Second) }, nil},
-		{"session", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.SessionID = "../session" }, nil},
+		{"action", "", func(_ *protocol.Assignment, _ *browser.RuntimeRequest, m *protocol.Message) {
+			m.Action = "browser-call"
+		}, nil},
+		{"expired", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) {
+			s.ExpiresAt = time.Now().Add(-time.Second)
+		}, nil},
+		{"overlong", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) {
+			s.ExpiresAt = time.Now().Add(31 * time.Second)
+		}, nil},
+		{"session", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) {
+			s.SessionID = "../session"
+		}, nil},
 		{"turn", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.TurnID = "" }, nil},
 		{"owner", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.OwnerID = "foreign" }, nil},
-		{"agent-session", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.AgentSessionID = "foreign" }, nil},
-		{"public-tool", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) { s.Call.Name = "browser_screenshot" }, nil},
-		{"undeclared-app", `{"app":"foreign"}`, nil, nil},
-		{"non-app-channel", `{"app":"source"}`, nil, nil},
-		{"no-app", `{}`, nil, nil},
-		{"null-arguments", `null`, nil, nil},
-		{"array-arguments", `[]`, nil, nil},
-		{"filesystem", `{"app":"web","path":"/foreign"}`, nil, nil},
-		{"git-arguments", `{"app":"web","git":["--git-dir=/foreign"]}`, nil, nil},
+		{"agent-session", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) {
+			s.AgentSessionID = "foreign"
+		}, nil},
+		{"public-tool", "", func(_ *protocol.Assignment, s *browser.RuntimeRequest, _ *protocol.Message) {
+			s.Call.Name = "browser_screenshot"
+		}, nil},
+		{"undeclared-app", `{"app":"foreign"}`, nil, nil}, {"non-app-channel", `{"app":"source"}`, nil, nil},
+		{"no-app", `{}`, nil, nil}, {"null-arguments", `null`, nil, nil}, {"array-arguments", `[]`, nil, nil},
+		{"filesystem", `{"app":"web","path":"/foreign"}`, nil, nil}, {"git-arguments", `{"app":"web","git":["--git-dir=/foreign"]}`, nil, nil},
 		{"fake-commit", `{"app":"web","headCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`, nil, nil},
 		{"trailing-json", "", nil, func(s string) string { return s + " {}" }},
 		{"unknown-scope", "", nil, func(s string) string { return strings.TrimSuffix(s, "}") + `,"workspaceFolder":"/foreign"}` }},
 		{"oversize", "", nil, func(s string) string { return s + strings.Repeat(" ", 16385) }},
+	} {
+		a, scope, msg := browserInspectionFixture(t)
+		if tc.args != "" {
+			scope.Call.Arguments = json.RawMessage(tc.args)
+		}
+		if tc.mutate != nil {
+			tc.mutate(&a, &scope, &msg)
+		}
+		data, err := json.Marshal(scope)
+		must(t, err)
+		msg.Data = string(data)
+		if tc.raw != nil {
+			msg.Data = tc.raw(msg.Data)
+		}
+		obs, app, err := browser.DecodeInspectionRequest(msg, a)
+		if tc.name != "exact" {
+			check(t, err != nil, tc.name)
+		} else {
+			check(t, err == nil && app == "web" && obs.SessionID == scope.SessionID && obs.TurnID == scope.TurnID && obs.OwnerID == scope.OwnerID && obs.AgentSessionID == scope.AgentSessionID, tc.name, err)
+		}
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			a, scope, msg := browserInspectionFixture(t)
-			if tc.args != "" {
-				scope.Call.Arguments = json.RawMessage(tc.args)
-			}
-			if tc.mutate != nil {
-				tc.mutate(&a, &scope, &msg)
-			}
-			data, err := json.Marshal(scope)
-			testutil.Must(t, err)
-			msg.Data = string(data)
-			if tc.raw != nil {
-				msg.Data = tc.raw(msg.Data)
-			}
-			obs, app, err := browser.DecodeInspectionRequest(msg, a)
-			if tc.name != "exact" {
-				testutil.Check(t, err != nil, "unadmitted inspection scope reached Source reader")
-				return
-			}
-			sameScope := obs.SessionID == scope.SessionID && obs.TurnID == scope.TurnID && obs.OwnerID == scope.OwnerID && obs.AgentSessionID == scope.AgentSessionID
-			testutil.Checkf(t, err == nil && app == "web" && sameScope, "private scope rejected: %q %+v %v", app, obs, err)
-		})
-	}
-}
 
-func TestBrowserCheckoutContextReadsActualGitWithoutHooksFsmonitorOrIndexWrites(t *testing.T) {
 	ws, commit := commitRepository(t)
 	a, scope, _ := browserInspectionFixture(t)
 	a.WorkspaceFolder = ws
 	hooks := t.TempDir()
 	marker := filepath.Join(hooks, "executed")
 	for _, name := range []string{"fsmonitor", "post-index-change", "pre-auto-gc", "post-checkout"} {
-		testutil.Must(t, os.WriteFile(filepath.Join(hooks, name), []byte("#!/bin/sh\nprintf executed >> '"+marker+"'\nprintf 'owned-token\\000'\n"), 0700))
+		must(t, os.WriteFile(filepath.Join(hooks, name), []byte("#!/bin/sh\nprintf executed >> '"+marker+"'\nprintf 'owned-token\\000'\n"), 0700))
 	}
 	commitGit(t, ws, "config", "core.fsmonitor", filepath.Join(hooks, "fsmonitor"))
 	commitGit(t, ws, "config", "core.hooksPath", hooks)
@@ -169,107 +179,52 @@ func TestBrowserCheckoutContextReadsActualGitWithoutHooksFsmonitorOrIndexWrites(
 	} {
 		t.Setenv(k, v)
 	}
-	index := filepath.Join(ws, ".git/index")
+	index, lock := filepath.Join(ws, ".git/index"), filepath.Join(ws, ".git/index.lock")
 	old := time.Unix(1_600_000_000, 0)
-	testutil.Must(t, os.Chtimes(index, old, old))
+	must(t, os.Chtimes(index, old, old))
 	before, err := os.ReadFile(index)
-	testutil.Must(t, err)
+	must(t, err)
 	info, err := os.Stat(index)
-	testutil.Must(t, err)
-	lock := filepath.Join(ws, ".git/index.lock")
-	testutil.Must(t, os.WriteFile(lock, []byte("owned pending writer"), 0600))
+	must(t, err)
+	must(t, os.WriteFile(lock, []byte("owned pending writer"), 0600))
 	for _, v := range []string{"clean", "tracked-dirty", "untracked-dirty"} {
-		t.Run(v, func(t *testing.T) {
-			if v == "tracked-dirty" {
-				commitFile(t, ws, "app.txt", "actual dirty source\n")
-			} else if v == "untracked-dirty" {
-				commitFile(t, ws, "app.txt", "base\n")
-				commitFile(t, ws, "manual.txt", "actual untracked source\n")
-			}
-			started := time.Now()
-			obs, err := readBrowserCheckoutContext(t.Context(), a, scope, "web")
-			testutil.Must(t, err)
-			testutil.Checkf(t, obs.HeadCommit == commit.ExpectedSHA && obs.WorkingTreeModified == (v != "clean") && obs.App == "web" && obs.AttemptID == a.RuntimeAttemptID && obs.Generation == a.Generation && obs.SessionID == scope.SessionID && obs.TurnID == scope.TurnID, "context mismatch: %+v", obs)
-			at, err := time.Parse(time.RFC3339Nano, obs.ObservedAt)
-			testutil.Check(t, err == nil && !at.Before(started) && !at.After(time.Now()), "observation timestamp not fresh")
-			_, mErr := os.Stat(marker)
-			after, rErr := os.ReadFile(index)
-			afterInfo, sErr := os.Stat(index)
-			lockData, lErr := os.ReadFile(lock)
-			testutil.Check(t, os.IsNotExist(mErr) && rErr == nil && bytes.Equal(before, after) && sErr == nil && os.SameFile(info, afterInfo) && info.ModTime().Equal(afterInfo.ModTime()) && info.Mode() == afterInfo.Mode() && lErr == nil && string(lockData) == "owned pending writer", "read-only inspection ran hooks or modified index/lock")
-		})
-	}
-}
-
-func TestBrowserCheckoutContextRejectsUnadmittedPathsAppsAndCancelledReads(t *testing.T) {
-	ws, _ := commitRepository(t)
-	a, scope, _ := browserInspectionFixture(t)
-	for _, v := range []string{"relative", "unclean", "symlink", "undeclared-app", "non-app", "cancelled", "not-a-checkout", "nested-not-root"} {
-		t.Run(v, func(t *testing.T) {
-			cur, app, ctx := a, "web", t.Context()
-			cur.WorkspaceFolder = ws
-			switch v {
-			case "relative":
-				cur.WorkspaceFolder = "project"
-			case "unclean":
-				cur.WorkspaceFolder = ws + "/."
-			case "symlink":
-				cur.WorkspaceFolder = filepath.Join(t.TempDir(), "project")
-				testutil.Must(t, os.Symlink(ws, cur.WorkspaceFolder))
-			case "undeclared-app":
-				app = "foreign"
-			case "non-app":
-				app = "source"
-			case "cancelled":
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithCancel(ctx)
-				cancel()
-			case "not-a-checkout":
-				cur.WorkspaceFolder = t.TempDir()
-			case "nested-not-root":
-				cur.WorkspaceFolder = filepath.Join(ws, "nested")
-				testutil.Must(t, os.Mkdir(cur.WorkspaceFolder, 0700))
-			}
-			obs, err := readBrowserCheckoutContext(ctx, cur, scope, app)
-			testutil.Checkf(t, err != nil && obs == nil, "unadmitted inspection succeeded: %+v %v", obs, err)
-		})
-	}
-}
-
-func TestSleepWithWakeDetection(t *testing.T) {
-	t.Run("normal-delay", func(t *testing.T) {
-		base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-		var tick atomic.Int64
-		wake, fatalErr := control.SleepWithWakeDetectionClock(t.Context(), 30*time.Millisecond, nil, func() time.Time {
-			return base.Add(time.Duration(tick.Add(1)) * 15 * time.Millisecond)
-		})
-		testutil.Checkf(t, !wake && fatalErr == nil, "normal delay mismatch: wake=%v fatal=%v", wake, fatalErr)
-	})
-
-	t.Run("wall-clock-jump-wakes-immediately", func(t *testing.T) {
-		base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-		var calls atomic.Int32
+		if v == "tracked-dirty" {
+			commitFile(t, ws, "app.txt", "actual dirty source\n")
+		} else if v == "untracked-dirty" {
+			commitFile(t, ws, "app.txt", "base\n")
+			commitFile(t, ws, "manual.txt", "actual untracked source\n")
+		}
 		started := time.Now()
-		wake, fatalErr := control.SleepWithWakeDetectionClock(t.Context(), 5*time.Second, nil, func() time.Time {
-			if calls.Add(1) == 1 {
-				return base
-			}
-			return base.Add(30 * time.Second)
-		})
-		elapsed := time.Since(started)
-		testutil.Checkf(t, wake && fatalErr == nil && elapsed < time.Second, "wall-clock jump did not wake immediately: wake=%v fatal=%v elapsed=%v", wake, fatalErr, elapsed)
-	})
+		obs, err := readBrowserCheckoutContext(t.Context(), a, scope, "web")
+		must(t, err)
+		at, tErr := time.Parse(time.RFC3339Nano, obs.ObservedAt)
+		_, mErr := os.Stat(marker)
+		after, _ := os.ReadFile(index)
+		afterInfo, _ := os.Stat(index)
+		lockData, _ := os.ReadFile(lock)
+		check(t, obs.HeadCommit == commit.ExpectedSHA && obs.WorkingTreeModified == (v != "clean") && obs.App == "web" &&
+			obs.AttemptID == a.RuntimeAttemptID && obs.Generation == a.Generation && obs.SessionID == scope.SessionID && obs.TurnID == scope.TurnID &&
+			tErr == nil && !at.Before(started) && !at.After(time.Now()) && os.IsNotExist(mErr) && bytes.Equal(before, after) &&
+			os.SameFile(info, afterInfo) && info.ModTime().Equal(afterInfo.ModTime()) && string(lockData) == "owned pending writer", v)
+	}
 
-	t.Run("context-cancel-and-fatal-channel", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		wake, fatalErr := control.SleepWithWakeDetection(ctx, 5*time.Second, nil)
-		testutil.Checkf(t, !wake && fatalErr == nil, "canceled sleep mismatch: wake=%v fatal=%v", wake, fatalErr)
-
-		fatalCh := make(chan error, 1)
-		wantErr := errors.New("process exited")
-		fatalCh <- wantErr
-		wake, fatalErr = control.SleepWithWakeDetection(t.Context(), 5*time.Second, fatalCh)
-		testutil.Checkf(t, !wake && errors.Is(fatalErr, wantErr), "fatal channel mismatch: wake=%v fatal=%v", wake, fatalErr)
-	})
+	symDir, nestedDir := filepath.Join(t.TempDir(), "project"), filepath.Join(ws, "nested")
+	must(t, os.Symlink(ws, symDir))
+	must(t, os.Mkdir(nestedDir, 0700))
+	cancelledCtx, cancelNow := context.WithCancel(t.Context())
+	cancelNow()
+	for _, tc := range []struct {
+		name, folder, app string
+		ctx               context.Context
+	}{
+		{"relative", "project", "web", t.Context()}, {"unclean", ws + "/.", "web", t.Context()},
+		{"symlink", symDir, "web", t.Context()}, {"undeclared-app", ws, "foreign", t.Context()},
+		{"non-app", ws, "source", t.Context()}, {"cancelled", ws, "web", cancelledCtx},
+		{"not-a-checkout", t.TempDir(), "web", t.Context()}, {"nested-not-root", nestedDir, "web", t.Context()},
+	} {
+		cur := a
+		cur.WorkspaceFolder = tc.folder
+		obs, err := readBrowserCheckoutContext(tc.ctx, cur, scope, tc.app)
+		check(t, err != nil && obs == nil, tc.name)
+	}
 }

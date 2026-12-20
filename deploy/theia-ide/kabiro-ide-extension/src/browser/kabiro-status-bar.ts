@@ -16,10 +16,9 @@ export class KabiroStatusBar extends StatusBarImpl {
           : entry.tooltip instanceof HTMLElement
             ? (entry.tooltip.textContent ?? "")
             : "";
-    const description = tooltip.replace(/\s+/g, " ").trim();
-    const label = [...new Set([title, description].filter(Boolean))].join(", ") || "Editor status";
-    // Keep the original rich hover, trust restrictions, command and click handler.
-    // Only the upstream string-coercing accessibility fallback needs replacement.
+    const label =
+      [...new Set([title, tooltip.replace(/\s+/g, " ").trim()].filter(Boolean))].join(", ") ||
+      "Editor status";
     return super.setElement(id, { ...entry, accessibilityInformation: { label } });
   }
 }

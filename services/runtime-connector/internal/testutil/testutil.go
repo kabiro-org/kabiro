@@ -120,12 +120,10 @@ func StartWSServer(t testing.TB, subprotocol bool, handle func(*websocket.Conn, 
 		up.Subprotocols = []string{protocol.ConnectorProtocol}
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := up.Upgrade(w, r, nil)
-		if err != nil {
-			return
+		if c, err := up.Upgrade(w, r, nil); err == nil {
+			defer c.Close()
+			handle(c, r)
 		}
-		defer conn.Close()
-		handle(conn, r)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -133,25 +131,25 @@ func StartWSServer(t testing.TB, subprotocol bool, handle func(*websocket.Conn, 
 
 func DialRawWS(t testing.TB, srv *httptest.Server) *websocket.Conn {
 	t.Helper()
-	conn, resp, err := websocket.DefaultDialer.Dial(WSURL(srv), nil)
+	c, resp, err := websocket.DefaultDialer.Dial(WSURL(srv), nil)
 	if resp != nil && resp.Body != nil {
 		resp.Body.Close()
 	}
 	Must(t, err)
-	t.Cleanup(func() { conn.Close() })
-	return conn
+	t.Cleanup(func() { c.Close() })
+	return c
 }
 
 func CertPEM(cert *x509.Certificate) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 }
 
-func SelfSignedCert(t testing.TB, commonName string, forServer bool) ([]byte, *ecdsa.PrivateKey, []byte) {
+func SelfSignedCert(t testing.TB, cn string, forServer bool) ([]byte, *ecdsa.PrivateKey, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	Must(t, err)
 	cert := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: commonName},
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: cn},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
@@ -182,12 +180,7 @@ func StartCONNECTProxy(t testing.TB, targetAddr string, before func(w http.Respo
 			return
 		}
 		defer upstream.Close()
-		hj, ok := w.(http.Hijacker)
-		if !ok {
-			t.Error("proxy ResponseWriter does not support Hijack")
-			return
-		}
-		client, _, err := hj.Hijack()
+		client, _, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			t.Error(err)
 			return
@@ -209,11 +202,10 @@ func RunTestSubprocess(t testing.TB, testName string, dropKeys, dropPrefixes []s
 	cmd := exec.Command(os.Args[0], "-test.run=^"+testName+"$")
 	for _, entry := range os.Environ() {
 		name := strings.SplitN(entry, "=", 2)[0]
-		if strings.Contains(strings.ToLower(name), "proxy") || slices.Contains(dropKeys, name) ||
-			slices.ContainsFunc(dropPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
-			continue
+		if !strings.Contains(strings.ToLower(name), "proxy") && !slices.Contains(dropKeys, name) &&
+			!slices.ContainsFunc(dropPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }) {
+			cmd.Env = append(cmd.Env, entry)
 		}
-		cmd.Env = append(cmd.Env, entry)
 	}
 	cmd.Env = append(cmd.Env, extraEnv...)
 	if out, err := cmd.CombinedOutput(); err != nil {

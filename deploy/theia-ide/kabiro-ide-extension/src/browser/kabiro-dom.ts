@@ -1,15 +1,15 @@
 type ElementAttributes = {
-  class?: string;
-  role?: string;
-  title?: string;
-  type?: string;
-  placeholder?: string;
-  value?: string;
-  hidden?: boolean;
-  disabled?: boolean;
-  tabIndex?: number;
-  dataset?: Record<string, string | undefined>;
-  on?: Partial<{ [K in keyof HTMLElementEventMap]: (event: HTMLElementEventMap[K]) => void }>;
+  class?: string | undefined;
+  role?: string | undefined;
+  title?: string | undefined;
+  type?: string | undefined;
+  hidden?: boolean | undefined;
+  disabled?: boolean | undefined;
+  tabIndex?: number | undefined;
+  dataset?: Record<string, string | undefined> | undefined;
+  on?:
+    | Partial<{ [K in keyof HTMLElementEventMap]: (event: HTMLElementEventMap[K]) => void }>
+    | undefined;
   [attr: `aria-${string}`]: string | undefined;
 };
 
@@ -28,8 +28,8 @@ export function el<K extends keyof HTMLElementTagNameMap>(
         for (const [k, v] of Object.entries(value as Record<string, string | undefined>))
           if (v !== undefined) node.dataset[k] = v;
       } else if (key === "on") {
-        for (const [event, handler] of Object.entries(value as Record<string, EventListener>))
-          if (handler) node.addEventListener(event, handler);
+        for (const [ev, fn] of Object.entries(value as Record<string, EventListener>))
+          if (fn) node.addEventListener(ev, fn);
       } else if (key === "role" || key.startsWith("aria-")) node.setAttribute(key, String(value));
       else Object.assign(node, { [key]: value });
     }
@@ -78,51 +78,44 @@ export const iconBtn = (
     codicon(icon),
   );
 
-export const consoleRow = (
-  active: boolean,
-  main: HTMLElement,
-  actions?: HTMLElement | false,
-  onContext?: (e: MouseEvent) => void,
-) =>
-  el(
-    "div",
-    {
-      class: active ? "kabiro-console-row active" : "kabiro-console-row",
-      ...(onContext ? { on: { contextmenu: onContext } } : {}),
-    },
-    main,
-    actions,
-  );
+export const consoleRow = (active: boolean, main: HTMLElement, actions?: HTMLElement | false) =>
+  el("div", active ? "kabiro-console-row active" : "kabiro-console-row", main, actions);
 
-export function mountInlineRename(
-  target: HTMLElement,
-  current: string,
-  ariaLabel: string,
-  onCommit: (next: string) => void,
-) {
-  let done = false;
-  const commit = () => {
-    if (done) return;
-    done = true;
-    const next = input.value.trim().slice(0, 32) || current;
-    input.remove();
-    onCommit(next);
-  };
-  const input = el("input", {
-    class: "kabiro-console-rename",
-    value: current,
-    "aria-label": ariaLabel,
-    on: {
-      keydown: (e) => {
-        if (e.key !== "Enter" && e.key !== "Escape") return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.key === "Escape") input.value = current;
-        commit();
-      },
+type Pointer = Pick<
+  PointerEvent,
+  "pointerId" | "pointerType" | "isPrimary" | "button" | "clientX" | "clientY"
+>;
+
+export function treeTouchGesture() {
+  let pressed: { pointerID: number; nodeID: string; x: number; y: number } | undefined;
+  return {
+    down(e: Pointer, nodeID: string) {
+      pressed =
+        e.pointerType === "touch" && e.isPrimary && e.button === 0
+          ? { pointerID: e.pointerId, nodeID, x: e.clientX, y: e.clientY }
+          : undefined;
     },
-  });
-  input.addEventListener("blur", commit, { once: true });
-  target.replaceWith(input);
-  input.select();
+    up(e: Pointer) {
+      const orig = pressed;
+      pressed = undefined;
+      return orig &&
+        e.pointerType === "touch" &&
+        e.isPrimary &&
+        e.pointerId === orig.pointerID &&
+        Math.hypot(e.clientX - orig.x, e.clientY - orig.y) <= 10
+        ? orig.nodeID
+        : undefined;
+    },
+    cancel() {
+      pressed = undefined;
+    },
+  };
+}
+
+export function isTreeTouchClick(event: Event) {
+  const n = event as Event & {
+    pointerType?: string;
+    sourceCapabilities?: { firesTouchEvents?: boolean };
+  };
+  return n.pointerType === "touch" || n.sourceCapabilities?.firesTouchEvents === true;
 }

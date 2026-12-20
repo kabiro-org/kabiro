@@ -1,15 +1,17 @@
 package workspacefiles
 
 import (
+	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -17,48 +19,25 @@ import (
 	"kabiro.dev/services/runtime-connector/internal/protocol"
 )
 
-type Access struct {
-	WorkspaceID string `json:"workspaceId"`
-	ServiceID   string `json:"serviceId"`
-	Epoch       uint64 `json:"epoch"`
-	Token       string `json:"token"`
-}
-
 type Service struct {
-	source *Source
-	access Access
-	ctx    context.Context
-	revoke context.CancelFunc
-	life   sync.RWMutex
-	active bool
+	source      *Source
+	workspaceID string
+	ctx         context.Context
+	revoke      context.CancelFunc
+	revoked     atomic.Bool
 }
 
 var sourceIdentity = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-func NewService(source *Source, access Access) (*Service, error) {
-	if source == nil || !sourceIdentity.MatchString(access.WorkspaceID) || !sourceIdentity.MatchString(access.ServiceID) ||
-		access.Epoch == 0 || len(access.Token) < 32 || len(access.Token) > 256 || strings.ContainsAny(access.Token, "\r\n ") {
+func NewService(source *Source, workspaceID string) (*Service, error) {
+	if source == nil || !sourceIdentity.MatchString(workspaceID) {
 		return nil, errors.New("invalid source service assignment")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{source: source, access: access, ctx: ctx, revoke: cancel, active: true}, nil
+	return &Service{source: source, workspaceID: workspaceID, ctx: ctx, revoke: cancel}, nil
 }
 
-// Kabiro rechecks current human authority before forwarding each operation.
-// This service capability is server-only and independent of Runtime Attempts.
-func (service *Service) authorized(request *http.Request) bool {
-	return service.active &&
-		request.Header.Get("X-Kabiro-Source-Service") == service.access.ServiceID &&
-		request.Header.Get("X-Kabiro-Source-Epoch") == strconv.FormatUint(service.access.Epoch, 10) &&
-		subtle.ConstantTimeCompare([]byte(request.Header.Get("Authorization")), []byte("Bearer "+service.access.Token)) == 1
-}
-
-func (service *Service) Revoke() {
-	service.life.Lock()
-	defer service.life.Unlock()
-	service.active = false
-	service.revoke()
-}
+func (s *Service) Revoke() { s.revoked.Store(true); s.revoke() }
 
 type sourceRequest struct {
 	Path        string  `json:"path"`
@@ -70,133 +49,206 @@ type sourceRequest struct {
 	Recursive   bool    `json:"recursive,omitempty"`
 }
 
-func (service *Service) ServeHTTP(response http.ResponseWriter, request *http.Request) {
-	response.Header().Set("Cache-Control", "no-store")
-	response.Header().Set("X-Content-Type-Options", "nosniff")
-	service.life.RLock()
-	if !service.authorized(request) {
-		service.life.RUnlock()
-		sourceError(response, http.StatusForbidden, "Source access is unavailable")
+func headerValue(headers map[string]string, name string) string {
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+func (s *Service) handleRawRead(req protocol.SourceRequest, w http.ResponseWriter) {
+	rawPath, err := url.PathUnescape(headerValue(req.Headers, "x-kabiro-source-path"))
+	if err != nil {
+		sourceError(w, http.StatusBadRequest, "Invalid source path")
 		return
 	}
-	prefix := "/v1/workspaces/" + service.access.WorkspaceID + "/"
-	if !strings.HasPrefix(request.URL.Path, prefix) || request.URL.RawQuery != "" {
-		service.life.RUnlock()
-		sourceError(response, http.StatusNotFound, "Source operation is unavailable")
+	f, meta, version, err := s.source.OpenRead(rawPath)
+	if err != nil {
+		s.error(w, err)
 		return
 	}
-	operation := strings.TrimPrefix(request.URL.Path, prefix)
-	if operation == "events" && request.Method == http.MethodGet {
-		service.life.RUnlock() // Revocation must be able to close a long-lived stream.
-		service.events(response, request)
+	defer f.Close()
+	etag := `"` + version + `"`
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Kabiro-Source-Version", version)
+	w.Header().Set("X-Kabiro-Source-Size", strconv.FormatInt(meta.Size, 10))
+	w.Header().Set("X-Kabiro-Source-Mtime", strconv.FormatInt(meta.Mtime, 10))
+	w.Header().Set("X-Kabiro-Source-Ctime", strconv.FormatInt(meta.Ctime, 10))
+	if inm := headerValue(req.Headers, "if-none-match"); inm != "" {
+		for part := range strings.SplitSeq(inm, ",") {
+			trimmed := strings.TrimPrefix(strings.TrimSpace(part), "W/")
+			if trimmed == "*" || trimmed == etag {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.CopyN(w, f, meta.Size)
+}
+
+func (s *Service) handleRawWrite(req protocol.SourceRequest, w http.ResponseWriter) {
+	rawPath, err := url.PathUnescape(headerValue(req.Headers, "x-kabiro-source-path"))
+	if err != nil {
+		sourceError(w, http.StatusBadRequest, "Invalid source path")
 		return
 	}
-	defer service.life.RUnlock()
-	if request.Method != http.MethodPost {
-		sourceError(response, http.StatusMethodNotAllowed, "Source operation requires POST")
+	body := req.Body
+	if body == nil {
+		body = bytes.NewReader(nil)
+	}
+	value, err := s.source.WriteStream(rawPath, body, headerValue(req.Headers, "x-kabiro-source-version"))
+	if err != nil {
+		s.error(w, err)
 		return
 	}
-	input, decodeErr := protocol.DecodeStrictJSON[sourceRequest](http.MaxBytesReader(response, request.Body, 4<<20))
-	if decodeErr != nil {
-		sourceError(response, http.StatusBadRequest, "Invalid source request")
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (s *Service) Handle(ctx context.Context, req protocol.SourceRequest, w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if s.revoked.Load() {
+		sourceError(w, http.StatusForbidden, "Source access is unavailable")
+		return
+	}
+	op, ok := strings.CutPrefix(req.Path, "/v1/workspaces/"+s.workspaceID+"/")
+	if !ok {
+		sourceError(w, http.StatusNotFound, "Source operation is unavailable")
+		return
+	}
+	if op == "events" && req.Method == http.MethodGet {
+		s.events(ctx, w)
+		return
+	}
+	if req.Method != http.MethodPost {
+		sourceError(w, http.StatusMethodNotAllowed, "Source operation requires POST")
+		return
+	}
+	if headerValue(req.Headers, "x-kabiro-source-raw") == "1" {
+		if op == "read" {
+			s.handleRawRead(req, w)
+			return
+		}
+		if op == "write" {
+			s.handleRawWrite(req, w)
+			return
+		}
+	}
+	var body []byte
+	if req.Body != nil {
+		var rErr error
+		body, rErr = io.ReadAll(io.LimitReader(req.Body, (4<<20)+1))
+		if rErr != nil || len(body) > 4<<20 {
+			sourceError(w, http.StatusBadRequest, "Invalid source request")
+			return
+		}
+	}
+	in, err := protocol.DecodeStrictJSON[sourceRequest](bytes.NewReader(body))
+	if err != nil {
+		sourceError(w, http.StatusBadRequest, "Invalid source request")
 		return
 	}
 	var value any
-	var err error
-	switch operation {
+	switch op {
 	case "stat":
-		value, err = service.source.Stat(input.Path)
+		value, err = s.source.Stat(in.Path)
 	case "list":
-		value, err = service.source.List(input.Path)
+		value, err = s.source.List(in.Path)
 	case "files":
-		if input.Path != "" || input.Search != nil {
-			sourceError(response, http.StatusBadRequest, "Invalid source file listing")
+		if in.Path != "" || in.Search != nil {
+			sourceError(w, http.StatusBadRequest, "Invalid source file listing")
 			return
 		}
-		value, err = service.source.Files(request.Context())
+		value, err = s.source.Files(ctx)
 	case "read":
-		value, err = service.source.Read(input.Path)
+		value, err = s.source.Read(in.Path)
 	case "write":
-		value, err = service.source.Write(input.Path, input.Content, input.Version)
+		value, err = s.source.Write(in.Path, in.Content, in.Version)
 	case "mkdir":
-		err = service.source.Mkdir(input.Path)
+		err = s.source.Mkdir(in.Path)
 	case "rename":
-		err = service.source.Rename(input.Path, input.Destination, input.Overwrite)
+		err = s.source.Rename(in.Path, in.Destination, in.Overwrite)
 	case "delete":
-		err = service.source.Delete(input.Path, input.Recursive)
+		err = s.source.Delete(in.Path, in.Recursive)
 	case "search":
-		if input.Search == nil || input.Path != "" {
-			sourceError(response, http.StatusBadRequest, "Invalid source search")
+		if in.Search == nil || in.Path != "" {
+			sourceError(w, http.StatusBadRequest, "Invalid source search")
 			return
 		}
-		value, err = service.source.Search(request.Context(), *input.Search)
+		value, err = s.source.Search(ctx, *in.Search)
 	default:
-		sourceError(response, http.StatusNotFound, "Source operation is unavailable")
+		sourceError(w, http.StatusNotFound, "Source operation is unavailable")
 		return
 	}
 	if err != nil {
-		service.error(response, err)
+		s.error(w, err)
 		return
 	}
-	response.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(response).Encode(value)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value)
 }
 
-func sourceError(response http.ResponseWriter, status int, message string) {
-	response.Header().Set("Content-Type", "application/json")
-	response.WriteHeader(status)
-	_ = json.NewEncoder(response).Encode(map[string]string{"error": message})
+func sourceError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 
-func (service *Service) error(response http.ResponseWriter, err error) {
+func (s *Service) error(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrConflict):
-		sourceError(response, http.StatusConflict, ErrConflict.Error())
+	case errors.Is(err, ErrConflict), errors.Is(err, unix.EISDIR), errors.Is(err, unix.ENOTDIR):
+		sourceError(w, http.StatusConflict, ErrConflict.Error())
 	case errors.Is(err, ErrTooLarge):
-		sourceError(response, http.StatusRequestEntityTooLarge, ErrTooLarge.Error())
+		sourceError(w, http.StatusRequestEntityTooLarge, ErrTooLarge.Error())
 	case errors.Is(err, unix.ENOENT):
-		sourceError(response, http.StatusNotFound, "Source entry was not found")
+		sourceError(w, http.StatusNotFound, "Source entry was not found")
 	case errors.Is(err, unix.EACCES), errors.Is(err, unix.EPERM), errors.Is(err, unix.ELOOP), errors.Is(err, unix.EXDEV), errors.Is(err, ErrPath):
-		sourceError(response, http.StatusForbidden, ErrPath.Error())
+		sourceError(w, http.StatusForbidden, ErrPath.Error())
 	default:
-		sourceError(response, http.StatusServiceUnavailable, "Source operation is unavailable")
+		sourceError(w, http.StatusServiceUnavailable, "Source operation is unavailable")
 	}
 }
 
-func (service *Service) events(response http.ResponseWriter, request *http.Request) {
-	ctx, cancel := context.WithCancel(request.Context())
+func (s *Service) events(reqCtx context.Context, w http.ResponseWriter) {
+	ctx, cancel := context.WithCancel(reqCtx)
 	defer cancel()
-	stop := context.AfterFunc(service.ctx, cancel)
-	defer stop()
-	stream, err := service.source.Watch(ctx)
+	defer context.AfterFunc(s.ctx, cancel)()
+	stream, err := s.source.Watch(ctx)
 	if err != nil {
-		service.error(response, err)
+		s.error(w, err)
 		return
 	}
-	flusher, ok := response.(http.Flusher)
+	flusher, ok := w.(http.Flusher)
 	if !ok {
-		sourceError(response, http.StatusServiceUnavailable, "Source events are unavailable")
+		sourceError(w, http.StatusServiceUnavailable, "Source events are unavailable")
 		return
 	}
 	send := func(frame []byte) bool {
-		if _, err := response.Write(frame); err != nil {
+		if _, err := w.Write(frame); err != nil {
 			return false
 		}
 		flusher.Flush()
 		return true
 	}
-	response.Header().Set("Content-Type", "text/event-stream")
-	response.WriteHeader(http.StatusOK)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
 	if !send([]byte("data: {\"kind\":\"resync\",\"path\":\"\"}\n\n")) {
 		return
 	}
-	heartbeat := time.NewTicker(25 * time.Second)
-	defer heartbeat.Stop()
+	hb := time.NewTicker(25 * time.Second)
+	defer hb.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-heartbeat.C:
+		case <-hb.C:
 			if !send([]byte(": source\n\n")) {
 				return
 			}
@@ -204,8 +256,7 @@ func (service *Service) events(response http.ResponseWriter, request *http.Reque
 			if !open {
 				return
 			}
-			encoded, err := json.Marshal(change)
-			if err != nil || !send(append(append([]byte("data: "), encoded...), '\n', '\n')) {
+			if encoded, err := json.Marshal(change); err != nil || !send(append(append([]byte("data: "), encoded...), '\n', '\n')) {
 				return
 			}
 		}

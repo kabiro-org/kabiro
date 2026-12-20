@@ -27,7 +27,6 @@ import { WorkspaceService } from "@theia/workspace/lib/browser/workspace-service
 import { WorkspaceServer } from "@theia/workspace/lib/common/workspace-protocol";
 import { KabiroActivityNavigation } from "./kabiro-activity-navigation";
 import { KabiroChromeContribution } from "./kabiro-chrome";
-import { KabiroComputeStatusContribution } from "./kabiro-compute-status";
 import { KabiroLanguageGrammars } from "./kabiro-language-grammars";
 import { KabiroLanguageTools } from "./kabiro-language-tools";
 import {
@@ -35,29 +34,35 @@ import {
   KabiroRuntimeWidget,
   kabiroRuntimeWidgetID,
 } from "./kabiro-runtime-widget";
-import { KabiroSourceClient } from "./kabiro-source-client";
-import { KabiroStatusBar } from "./kabiro-status-bar";
-import { KabiroWorkspaceFileSearch } from "./kabiro-workspace-file-search";
-import { KabiroWorkspaceFileContribution, KabiroWorkspaceFiles } from "./kabiro-workspace-files";
-import { KabiroWorkspaceLabels } from "./kabiro-workspace-labels";
-import { KabiroWorkspaceNavigator, KabiroWorkspaceTree } from "./kabiro-workspace-navigator";
-import { KabiroWorkspaceSearch } from "./kabiro-workspace-search";
-import { KabiroWorkspaceSelection } from "./kabiro-workspace-selection";
-import { KabiroWorkspaceWidget } from "./kabiro-workspace-widget";
-import "./kabiro-ide.css";
 import {
   KabiroGitResourceResolver,
   KabiroScmContribution,
   kabiroGitScheme,
 } from "./kabiro-scm-provider";
+import { KabiroSourceClient } from "./kabiro-source-client";
+import { KabiroStatusBar } from "./kabiro-status-bar";
+import { KabiroWorkspaceFileContribution, KabiroWorkspaceFiles } from "./kabiro-workspace-files";
+import {
+  KabiroWorkspaceLabels,
+  KabiroWorkspaceNavigator,
+  KabiroWorkspaceTree,
+  KabiroWorkspaceWidget,
+} from "./kabiro-workspace-integration";
+import { KabiroWorkspaceFileSearch, KabiroWorkspaceSearch } from "./kabiro-workspace-search";
+import { KabiroWorkspaceSelection } from "./kabiro-workspace-selection";
+import "./kabiro-ide.css";
 
 const emptyEvent = new Emitter<never>().event;
-const disabledLocalFileErr = (code: FileSystemProviderErrorCode) => async (): Promise<never> => {
+const deny = (code: FileSystemProviderErrorCode) => async (): Promise<never> => {
   throw createFileSystemProviderError(
     "Local browser filesystem is disabled on the shared developer IDE",
     code,
   );
 };
+const [notFound, noPerm] = [
+  deny(FileSystemProviderErrorCode.FileNotFound),
+  deny(FileSystemProviderErrorCode.NoPermissions),
+];
 const disabledLocalFileProvider: FileSystemProvider = {
   capabilities:
     FileSystemProviderCapabilities.FileReadWrite | FileSystemProviderCapabilities.Readonly,
@@ -65,120 +70,113 @@ const disabledLocalFileProvider: FileSystemProvider = {
   onDidChangeFile: emptyEvent,
   onFileWatchError: emptyEvent,
   watch: () => Disposable.NULL,
-  stat: disabledLocalFileErr(FileSystemProviderErrorCode.FileNotFound),
-  readdir: disabledLocalFileErr(FileSystemProviderErrorCode.FileNotFound),
-  readFile: disabledLocalFileErr(FileSystemProviderErrorCode.FileNotFound),
-  mkdir: disabledLocalFileErr(FileSystemProviderErrorCode.NoPermissions),
-  delete: disabledLocalFileErr(FileSystemProviderErrorCode.NoPermissions),
-  rename: disabledLocalFileErr(FileSystemProviderErrorCode.NoPermissions),
-  writeFile: disabledLocalFileErr(FileSystemProviderErrorCode.NoPermissions),
+  stat: notFound,
+  readdir: notFound,
+  readFile: notFound,
+  mkdir: noPerm,
+  delete: noPerm,
+  rename: noPerm,
+  writeFile: noPerm,
 };
 
 export default new ContainerModule((bind, _unbind, isBound, rebind) => {
-  const bindOrRebind = <T>(id: Parameters<typeof bind<T>>[0], value: T) =>
+  const setConst = <T>(id: Parameters<typeof bind<T>>[0], value: T) =>
     (isBound(id) ? rebind(id) : bind(id)).toConstantValue(value);
-  bindOrRebind(CliPreferences, {
+  const bindScheme = (
+    scheme: string,
+    error: string,
+    service: new (...args: never[]) => ResourceResolver,
+  ) =>
+    bind<ResourceResolver>(ResourceResolver).toDynamicValue(({ container }) => ({
+      resolve(uri) {
+        if (uri.scheme !== scheme) throw new Error(error);
+        return container.get(service).resolve(uri);
+      },
+    }));
+
+  setConst(CliPreferences, {
     getPreferences: async () => [],
     getSessionPreferences: async () => [],
   });
-  bindOrRebind(WorkspaceServer, {
+  setConst(WorkspaceServer, {
     getMostRecentlyUsedWorkspace: async () => undefined,
     setMostRecentlyUsedWorkspace: async () => {},
     removeRecentWorkspace: async () => {},
     getRecentWorkspaces: async () => [],
   });
-  bindOrRebind(FileSystemProvider, disabledLocalFileProvider);
-  bind(KabiroLanguageGrammars).toSelf().inSingletonScope();
-  bind(LanguageGrammarDefinitionContribution).toService(KabiroLanguageGrammars);
+  setConst(FileSystemProvider, disabledLocalFileProvider);
+
   rebind(ApplicationShellOptions).toConstantValue({
     leftPanel: { initialSizeRatio: 0.24 },
     bottomPanel: { initialSizeRatio: 0.28 },
   });
+  for (const [impl, iface] of [
+    [KabiroLanguageGrammars, LanguageGrammarDefinitionContribution],
+    [KabiroWorkspaceLabels, LabelProviderContribution],
+  ] as const) {
+    bind(impl).toSelf().inSingletonScope();
+    bind(iface).toService(impl);
+  }
   bind(KabiroStatusBar).toSelf().inSingletonScope();
   rebind(StatusBarImpl).toService(KabiroStatusBar);
   rebind(StatusBar).toService(KabiroStatusBar);
-  bind(KabiroWorkspaceLabels).toSelf().inSingletonScope();
-  bind(LabelProviderContribution).toService(KabiroWorkspaceLabels);
   rebind(WorkspaceService).to(KabiroWorkspaceSelection).inSingletonScope();
   rebind(FileNavigatorWidget).toDynamicValue(({ container }) => {
-    const navigator = createFileNavigatorContainer(container);
-    navigator.rebind(FileNavigatorTree).to(KabiroWorkspaceTree).inSingletonScope();
-    navigator.rebind(FileNavigatorModel).to(KabiroWorkspaceNavigator).inSingletonScope();
-    navigator.rebind(FileNavigatorWidget).to(KabiroWorkspaceWidget).inSingletonScope();
-    return navigator.get(FileNavigatorWidget);
+    const nav = createFileNavigatorContainer(container);
+    nav.rebind(FileNavigatorTree).to(KabiroWorkspaceTree).inSingletonScope();
+    nav.rebind(FileNavigatorModel).to(KabiroWorkspaceNavigator).inSingletonScope();
+    nav.rebind(FileNavigatorWidget).to(KabiroWorkspaceWidget).inSingletonScope();
+    return nav.get(FileNavigatorWidget);
   });
+
   bind(KabiroSourceClient)
     .toDynamicValue(() => new KabiroSourceClient(new URL("./", window.location.href)))
     .inSingletonScope();
   bind(KabiroWorkspaceFiles)
-    .toDynamicValue(
-      (context) => new KabiroWorkspaceFiles(context.container.get(KabiroSourceClient)),
-    )
+    .toDynamicValue(({ container }) => new KabiroWorkspaceFiles(container.get(KabiroSourceClient)))
     .inSingletonScope();
   rebind(FileSearchService)
     .toDynamicValue(
-      (context) => new KabiroWorkspaceFileSearch(context.container.get(KabiroSourceClient)),
+      ({ container }) => new KabiroWorkspaceFileSearch(container.get(KabiroSourceClient)),
     )
     .inSingletonScope();
   rebind(SearchInWorkspaceServer)
     .toDynamicValue(
-      (context) =>
+      ({ container }) =>
         new KabiroWorkspaceSearch(
-          context.container.get(KabiroSourceClient),
-          context.container.get(SearchInWorkspaceClientImpl),
+          container.get(KabiroSourceClient),
+          container.get(SearchInWorkspaceClientImpl),
         ),
     )
     .inSingletonScope();
   bind(FileServiceContribution)
     .toDynamicValue(
-      (context) => new KabiroWorkspaceFileContribution(context.container.get(KabiroWorkspaceFiles)),
+      ({ container }) => new KabiroWorkspaceFileContribution(container.get(KabiroWorkspaceFiles)),
     )
     .inSingletonScope();
 
-  bind(KabiroChromeContribution).toSelf().inSingletonScope();
-  bind(FrontendApplicationContribution).toService(KabiroChromeContribution);
-  bind(KabiroActivityNavigation).toSelf().inSingletonScope();
-  bind(FrontendApplicationContribution).toService(KabiroActivityNavigation);
-  bind<ResourceResolver>(ResourceResolver).toDynamicValue(({ container }) => ({
-    resolve(uri) {
-      if (uri.scheme !== "kabiro-activity") throw new Error("Not a recorded activity diff");
-      return container.get(KabiroActivityNavigation).resolve(uri);
-    },
-  }));
-
-  bind(KabiroLanguageTools).toSelf().inSingletonScope();
-  bind(FrontendApplicationContribution).toService(KabiroLanguageTools);
-  // Resolving ResourceProvider builds EditorManager itself. Defer the language
-  // contribution lookup until an actual dependency document is opened.
-  bind<ResourceResolver>(ResourceResolver).toDynamicValue(({ container }) => ({
-    resolve(uri) {
-      if (uri.scheme !== "kabiro-language") throw new Error("Not a project dependency document");
-      return container.get(KabiroLanguageTools).resolve(uri);
-    },
-  }));
+  for (const contrib of [
+    KabiroChromeContribution,
+    KabiroActivityNavigation,
+    KabiroLanguageTools,
+    KabiroScmContribution,
+  ] as const) {
+    bind(contrib).toSelf().inSingletonScope();
+    bind(FrontendApplicationContribution).toService(contrib);
+  }
+  bind(KabiroGitResourceResolver).toSelf().inSingletonScope();
+  bindScheme("kabiro-activity", "Not a recorded activity diff", KabiroActivityNavigation);
+  bindScheme(kabiroGitScheme, "Not a Kabiro Git resource", KabiroGitResourceResolver);
 
   bind(KabiroRuntimeWidget).toSelf();
   bind(WidgetFactory)
-    .toDynamicValue((context) => ({
+    .toDynamicValue(({ container }) => ({
       id: kabiroRuntimeWidgetID,
-      createWidget: () => context.container.get(KabiroRuntimeWidget),
+      createWidget: () => container.get(KabiroRuntimeWidget),
     }))
     .inSingletonScope();
   bindViewContribution(bind, KabiroRuntimeContribution);
   bind(FrontendApplicationContribution).toService(KabiroRuntimeContribution);
-
-  bind(KabiroComputeStatusContribution).toSelf().inSingletonScope();
-  bind(FrontendApplicationContribution).toService(KabiroComputeStatusContribution);
-
-  bind(KabiroGitResourceResolver).toSelf().inSingletonScope();
-  bind<ResourceResolver>(ResourceResolver).toDynamicValue(({ container }) => ({
-    resolve(uri) {
-      if (uri.scheme !== kabiroGitScheme) throw new Error("Not a Kabiro Git resource");
-      return container.get(KabiroGitResourceResolver).resolve(uri);
-    },
-  }));
-  bind(KabiroScmContribution).toSelf().inSingletonScope();
-  bind(FrontendApplicationContribution).toService(KabiroScmContribution);
   bind(CommandContribution).toService(KabiroScmContribution);
   bind(MenuContribution).toService(KabiroScmContribution);
 });

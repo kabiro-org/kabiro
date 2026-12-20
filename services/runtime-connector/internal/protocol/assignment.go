@@ -1,8 +1,10 @@
 package protocol
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -12,6 +14,15 @@ import (
 
 	"kabiro.dev/services/runtime-connector/internal/repositoryurl"
 )
+
+type SourceRequest struct {
+	Method  string
+	Path    string
+	Headers map[string]string
+	Body    io.Reader
+}
+
+type SourceHandler func(ctx context.Context, req SourceRequest, w http.ResponseWriter)
 
 const AssignmentVersion = 1
 
@@ -23,12 +34,10 @@ var (
 )
 
 type Assignment struct {
-	Version          int    `json:"version"`
-	RuntimeAttemptID string `json:"runtimeAttemptId"`
-	Generation       uint64 `json:"generation"`
-	WorkspaceFolder  string `json:"workspaceFolder"`
-	// Observed native Work checkout root, which may contain the selected
-	// Workspace folder.
+	Version            int               `json:"version"`
+	RuntimeAttemptID   string            `json:"runtimeAttemptId"`
+	Generation         uint64            `json:"generation"`
+	WorkspaceFolder    string            `json:"workspaceFolder"`
 	CheckoutFolder     string            `json:"checkoutFolder,omitempty"`
 	RepositoryURL      string            `json:"repositoryUrl"`
 	RepositoryIdentity string            `json:"repositoryIdentity"`
@@ -40,28 +49,14 @@ type Assignment struct {
 	ConnectorStateDir  string            `json:"connectorStateDir,omitempty"`
 	EnvironmentVersion *uint64           `json:"environmentVersion,omitempty"`
 	RuntimeEnvironment map[string]string `json:"-"`
-	// Set only by the verified native bootstrap, never decoded from Project JSON.
-	nativeActorUID string
-	// Installed only by native-parent after checkout and Actor identity validation.
-	// Never serialized into the Child or accepted from a Project assignment.
-	nativeSource http.Handler
+	nativeActorUID     string
+	nativeSource       SourceHandler
 }
 
-func (assignment Assignment) NativeActorUID() string {
-	return assignment.nativeActorUID
-}
-
-func (assignment *Assignment) SetNativeActorUID(uid string) {
-	assignment.nativeActorUID = uid
-}
-
-func (assignment Assignment) NativeSource() http.Handler {
-	return assignment.nativeSource
-}
-
-func (assignment *Assignment) SetNativeSource(handler http.Handler) {
-	assignment.nativeSource = handler
-}
+func (a Assignment) NativeActorUID() string           { return a.nativeActorUID }
+func (a *Assignment) SetNativeActorUID(u string)      { a.nativeActorUID = u }
+func (a Assignment) NativeSource() SourceHandler      { return a.nativeSource }
+func (a *Assignment) SetNativeSource(h SourceHandler) { a.nativeSource = h }
 
 type Channel struct {
 	Name       string `json:"name"`
@@ -78,107 +73,63 @@ type Process struct {
 	AutoStart *bool             `json:"autoStart,omitempty"`
 }
 
-func (process Process) ShouldAutoStart() bool {
-	return process.AutoStart == nil || *process.AutoStart
-}
+func (p Process) ShouldAutoStart() bool { return p.AutoStart == nil || *p.AutoStart }
 
-func (assignment Assignment) Validate() error {
-	if assignment.Version != AssignmentVersion {
-		return fmt.Errorf("assignment version must be %d", AssignmentVersion)
+func (a Assignment) Validate() error {
+	if a.Version != AssignmentVersion || a.RuntimeAttemptID == "" || a.Generation == 0 {
+		return errors.New("assignment version, attempt identity, or generation is invalid")
 	}
-	if assignment.RuntimeAttemptID == "" || len(assignment.RuntimeAttemptID) > 64 {
-		return errors.New("runtime attempt identity is invalid")
-	}
-	if assignment.Generation == 0 {
-		return errors.New("generation must be positive")
-	}
-	if !filepath.IsAbs(assignment.WorkspaceFolder) || filepath.Clean(assignment.WorkspaceFolder) != assignment.WorkspaceFolder {
+	if !filepath.IsAbs(a.WorkspaceFolder) || filepath.Clean(a.WorkspaceFolder) != a.WorkspaceFolder {
 		return errors.New("workspace folder must be a clean absolute path")
 	}
-	if assignment.CheckoutFolder != "" {
-		relative, err := filepath.Rel(assignment.CheckoutFolder, assignment.WorkspaceFolder)
-		if !filepath.IsAbs(assignment.CheckoutFolder) || filepath.Clean(assignment.CheckoutFolder) != assignment.CheckoutFolder ||
-			err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+	if a.CheckoutFolder != "" {
+		rel, err := filepath.Rel(a.CheckoutFolder, a.WorkspaceFolder)
+		if !filepath.IsAbs(a.CheckoutFolder) || filepath.Clean(a.CheckoutFolder) != a.CheckoutFolder || err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return errors.New("checkout folder must be a clean absolute ancestor of the workspace folder")
 		}
 	}
-	if !repositoryurl.Valid(assignment.RepositoryURL) {
-		return errors.New("repository URL must use HTTPS, file, or the local Kabiro bridge without credentials")
+	if !repositoryurl.Valid(a.RepositoryURL) {
+		return errors.New("repository URL must use HTTPS, file, or a private Kabiro endpoint without credentials")
 	}
-	if !IdentityPattern.MatchString(assignment.RepositoryIdentity) {
-		return errors.New("repository identity is invalid")
-	}
-	if assignment.Revision == "" || strings.HasPrefix(assignment.Revision, "-") || strings.Contains(assignment.Revision, "..") {
-		return errors.New("repository revision is invalid")
-	}
-	if filepath.IsAbs(assignment.ActorTemplatePath) || filepath.Clean(assignment.ActorTemplatePath) != assignment.ActorTemplatePath || strings.HasPrefix(assignment.ActorTemplatePath, "..") {
+	if filepath.IsAbs(a.ActorTemplatePath) || filepath.Clean(a.ActorTemplatePath) != a.ActorTemplatePath || strings.HasPrefix(a.ActorTemplatePath, "..") {
 		return errors.New("Project ActorTemplate path must stay within the workspace")
 	}
-	control, err := url.Parse(assignment.ControlURL)
-	if err != nil || (control.Scheme != "ws" && control.Scheme != "wss") || control.Host == "" || control.User != nil {
-		return errors.New("control URL must be an absolute ws or wss URL without user information")
+	ctrl, err := url.Parse(a.ControlURL)
+	if err != nil || (ctrl.Scheme != "ws" && ctrl.Scheme != "wss") || ctrl.Host == "" || ctrl.User != nil || (ctrl.Scheme == "ws" && !repositoryurl.PrivateHost(ctrl.Hostname())) {
+		return errors.New("control URL is invalid or requires wss")
 	}
-	// The Bearer capability crosses this connection. Plain ws is limited to the
-	// local or private installation endpoints.
-	if control.Scheme == "ws" && !repositoryurl.PrivateHost(control.Hostname()) {
-		return errors.New("control URL must use wss unless it targets a loopback or private installation endpoint")
+	if len(a.Channels) == 0 {
+		return errors.New("assignment must declare at least one channel")
 	}
-	if len(assignment.Channels) == 0 || len(assignment.Channels) > 16 {
-		return errors.New("assignment must declare between one and sixteen channels")
-	}
-	seenChannels := make(map[string]struct{}, len(assignment.Channels))
-	for _, channel := range assignment.Channels {
-		if !ChannelPattern.MatchString(channel.Name) {
-			return fmt.Errorf("channel %q has an invalid name", channel.Name)
+	seenCh := make(map[string]bool, len(a.Channels))
+	for _, ch := range a.Channels {
+		if ch.Name == "" {
+			return errors.New("channel name is required")
 		}
-		if _, exists := seenChannels[channel.Name]; exists {
-			return fmt.Errorf("channel %q is duplicated", channel.Name)
+		if seenCh[ch.Name] {
+			return fmt.Errorf("channel %q is duplicated", ch.Name)
 		}
-		seenChannels[channel.Name] = struct{}{}
-		if channel.Kind != "app" && channel.Kind != "ide" && channel.Kind != "agent" && channel.Kind != "verification" {
-			return fmt.Errorf("channel %q has an invalid kind", channel.Name)
-		}
-		// The interactive capability scopes Connector PTY/process operations.
-		// The developer's editor is independent and has no runtime HTTP target.
-		if channel.Kind == "ide" {
-			if channel.Target != "" || channel.HealthPath != "" {
+		seenCh[ch.Name] = true
+		if ch.Kind == "ide" {
+			if ch.Target != "" || ch.HealthPath != "" {
 				return errors.New("interactive capability cannot declare an editor target")
 			}
-			continue
-		}
-		if err := ValidateTarget(channel.Target); err != nil {
-			return fmt.Errorf("channel %q: %w", channel.Name, err)
-		}
-		if channel.HealthPath == "" || !strings.HasPrefix(channel.HealthPath, "/") || strings.HasPrefix(channel.HealthPath, "//") {
-			return fmt.Errorf("channel %q has an invalid health path", channel.Name)
+		} else if err := ValidateTarget(ch.Target); err != nil {
+			return fmt.Errorf("channel %q: %w", ch.Name, err)
 		}
 	}
-	if len(assignment.Processes) > 16 {
-		return errors.New("assignment declares too many processes")
-	}
-	seenProcesses := make(map[string]struct{}, len(assignment.Processes))
-	for _, process := range assignment.Processes {
-		if !ChannelPattern.MatchString(process.Name) {
-			return fmt.Errorf("process %q has an invalid name", process.Name)
+	seenProc := make(map[string]bool, len(a.Processes))
+	for _, proc := range a.Processes {
+		if proc.Name == "" || len(proc.Command) == 0 {
+			return fmt.Errorf("process %q is invalid", proc.Name)
 		}
-		if _, exists := seenProcesses[process.Name]; exists {
-			return fmt.Errorf("process %q is duplicated", process.Name)
+		if seenProc[proc.Name] {
+			return fmt.Errorf("process %q is duplicated", proc.Name)
 		}
-		seenProcesses[process.Name] = struct{}{}
-		if len(process.Label) > 64 || strings.TrimSpace(process.Label) != process.Label {
-			return fmt.Errorf("process %q has an invalid label", process.Name)
-		}
-		if len(process.Command) == 0 || len(process.Command) > 32 {
-			return fmt.Errorf("process %q has an invalid command", process.Name)
-		}
-		for _, argument := range process.Command {
-			if argument == "" || strings.ContainsRune(argument, 0) {
-				return fmt.Errorf("process %q has an invalid command argument", process.Name)
-			}
-		}
-		for name, value := range process.Env {
-			if !EnvNamePattern.MatchString(name) || strings.ContainsRune(value, 0) {
-				return fmt.Errorf("process %q has an invalid environment entry", process.Name)
+		seenProc[proc.Name] = true
+		for k, v := range proc.Env {
+			if !EnvNamePattern.MatchString(k) || strings.ContainsRune(v, 0) {
+				return fmt.Errorf("process %q has an invalid environment entry", proc.Name)
 			}
 		}
 	}
@@ -186,39 +137,34 @@ func (assignment Assignment) Validate() error {
 }
 
 func ValidateTarget(value string) error {
-	target, err := url.Parse(value)
-	if err != nil || target.Scheme != "http" || target.Host == "" || target.User != nil || target.RawQuery != "" || target.Fragment != "" {
+	t, err := url.Parse(value)
+	if err != nil || t.Scheme != "http" || t.Host == "" || t.User != nil || t.RawQuery != "" || t.Fragment != "" {
 		return errors.New("target must be an absolute local HTTP URL")
 	}
-	host := target.Hostname()
-	if host != "localhost" {
-		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() {
+	if host := t.Hostname(); host != "localhost" {
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
 			return errors.New("target host must be loopback")
 		}
 	}
-	if target.Port() == "" {
-		return errors.New("target must include a port")
-	}
-	if target.Path != "" && target.Path != "/" {
-		return errors.New("target must not include a path")
+	if t.Port() == "" || (t.Path != "" && t.Path != "/") {
+		return errors.New("target must include a port and no path")
 	}
 	return nil
 }
 
-func (assignment Assignment) Channel(name string) (Channel, bool) {
-	for _, channel := range assignment.Channels {
-		if channel.Name == name {
-			return channel, true
+func (a Assignment) Channel(name string) (Channel, bool) {
+	for _, ch := range a.Channels {
+		if ch.Name == name {
+			return ch, true
 		}
 	}
 	return Channel{}, false
 }
 
-func (assignment Assignment) Process(name string) (Process, bool) {
-	for _, process := range assignment.Processes {
-		if process.Name == name {
-			return process, true
+func (a Assignment) Process(name string) (Process, bool) {
+	for _, p := range a.Processes {
+		if p.Name == name {
+			return p, true
 		}
 	}
 	return Process{}, false

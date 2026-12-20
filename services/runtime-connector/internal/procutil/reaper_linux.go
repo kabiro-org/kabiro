@@ -15,15 +15,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type zombieCandidate struct {
-	startTime string
-}
+type zombieCandidate struct{ startTime string }
 
-// StartPID1ZombieReaper reaps orphaned grandchild processes reparented to PID 1
-// in Linux/gVisor containers without racing Go's os/exec.Cmd.Wait() on direct
-// children. Only processes that remain in state 'Z' with ppid == 1 across two
-// consecutive observations with the same /proc/<pid>/stat start_time are reaped
-// via Wait4(specificPID), so direct short-lived exec.Cmd calls are never stolen.
 func StartPID1ZombieReaper(ctx context.Context) {
 	if os.Getpid() != 1 {
 		return
@@ -34,7 +27,7 @@ func StartPID1ZombieReaper(ctx context.Context) {
 		defer signal.Stop(ch)
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
-		seen := make(map[int]zombieCandidate)
+		seen := map[int]zombieCandidate{}
 		for {
 			select {
 			case <-ctx.Done():
@@ -53,13 +46,10 @@ func reapAgedPID1Zombies(prev map[int]zombieCandidate) map[int]zombieCandidate {
 	if err != nil {
 		return prev
 	}
-	next := make(map[int]zombieCandidate)
+	next := map[int]zombieCandidate{}
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
 		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 1 {
+		if !entry.IsDir() || err != nil || pid <= 1 {
 			continue
 		}
 		state, ppid, startTime, ok := readProcStatSummary(filepath.Join("/proc", entry.Name(), "stat"))
@@ -76,10 +66,8 @@ func reapAgedPID1Zombies(prev map[int]zombieCandidate) map[int]zombieCandidate {
 	return next
 }
 
-// readProcStatSummary parses state, ppid, and start_time (field 22) from
-// /proc/<pid>/stat, handling arbitrary comm names containing spaces or ')'.
-func readProcStatSummary(path string) (byte, int, string, bool) {
-	raw, err := os.ReadFile(path)
+func readProcStatSummary(p string) (byte, int, string, bool) {
+	raw, err := os.ReadFile(p)
 	if err != nil {
 		return 0, 0, "", false
 	}
@@ -89,7 +77,6 @@ func readProcStatSummary(path string) (byte, int, string, bool) {
 		return 0, 0, "", false
 	}
 	fields := strings.Fields(text[closeIdx+2:])
-	// fields[0]=state (field 3), fields[1]=ppid (field 4), fields[19]=starttime (field 22)
 	if len(fields) < 20 || len(fields[0]) == 0 {
 		return 0, 0, "", false
 	}

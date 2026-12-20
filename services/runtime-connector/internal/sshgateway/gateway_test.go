@@ -5,11 +5,16 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,8 +24,9 @@ import (
 	"github.com/gorilla/websocket"
 	"golang.org/x/crypto/ssh"
 
+	"kabiro.dev/services/runtime-connector/connector"
+	"kabiro.dev/services/runtime-connector/internal/procutil"
 	"kabiro.dev/services/runtime-connector/internal/protocol"
-	"kabiro.dev/services/runtime-connector/internal/sshserver"
 	"kabiro.dev/services/runtime-connector/internal/testutil"
 )
 
@@ -47,22 +53,43 @@ func generateTestClientKey(t *testing.T) (ssh.Signer, string) {
 	return signer, ssh.FingerprintSHA256(signer.PublicKey())
 }
 
-func TestHostSignerFromSeedIsDeterministic(t *testing.T) {
-	s1, err := HostSignerFromSeed([]byte("stable-installation-seed"))
-	must(t, err)
-	s2, err := HostSignerFromSeed([]byte("stable-installation-seed"))
-	must(t, err)
-	testutil.Check(t, ssh.FingerprintSHA256(s1.PublicKey()) == ssh.FingerprintSHA256(s2.PublicKey()), "expected deterministic host key fingerprint from same seed")
+func ensureTestSFTPServer(t *testing.T) {
+	t.Helper()
+	for _, p := range []string{"/usr/lib/openssh/sftp-server", "/usr/libexec/openssh/sftp-server", "/usr/libexec/sftp-server"} {
+		if _, err := os.Stat(p); err == nil {
+			return
+		}
+	}
+	if _, err := exec.LookPath("sftp-server"); err == nil {
+		return
+	}
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, "sftp-server"), []byte("#!/bin/sh\ndd bs=9 count=1 >/dev/null 2>&1\nprintf '\\000\\000\\000\\005\\002\\000\\000\\000\\003'\n"), 0o700))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
-	ctx := t.Context()
+func readSSHBanner(conn net.Conn, timeout time.Duration) (string, error) {
+	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	_ = conn.SetReadDeadline(time.Time{})
+	return line, err
+}
+
+func TestGatewayEndToEndSingleTerminationAndLimits(t *testing.T) {
+	s1, e1 := HostSignerFromSeed([]byte("stable-installation-seed"))
+	s2, e2 := HostSignerFromSeed([]byte("stable-installation-seed"))
+	testutil.Check(t, e1 == nil && e2 == nil && ssh.FingerprintSHA256(s1.PublicKey()) == ssh.FingerprintSHA256(s2.PublicKey()), "deterministic seed")
+
+	ensureTestSFTPServer(t)
+	ctx, workspace := t.Context(), t.TempDir()
+	must(t, os.WriteFile(filepath.Join(workspace, "hello.txt"), []byte("kabiro-workspace"), 0o600))
 	allowedSigner, allowedFP := generateTestClientKey(t)
 	blockedSigner, _ := generateTestClientKey(t)
 	const secret, expectedUser, issuedToken = "test-gateway-secret", "ws-12345678-9abc-4def-8012-3456789abcde", "one-time-stream-token"
 
 	var activeWS atomic.Pointer[websocket.Conn]
 	var wsWriteMu sync.Mutex
+	var observedMuxFrames atomic.Int64
 	withWS := func(fn func(*websocket.Conn) error) error {
 		ws := activeWS.Load()
 		if ws == nil {
@@ -72,34 +99,26 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 		defer wsWriteMu.Unlock()
 		return fn(ws)
 	}
-	mgr, err := sshserver.NewManager(ctx, protocol.Assignment{WorkspaceFolder: t.TempDir()}, func(msg protocol.Message) error {
-		if msg.Type == "stream-close" || msg.Type == "websocket-close" {
+	mgr := connector.NewSSHManager(ctx, protocol.Assignment{WorkspaceFolder: workspace}, func(msg protocol.Message) error {
+		if msg.Type == "stream-close" || msg.Type == "stream-error" {
 			return withWS(func(ws *websocket.Conn) error { return ws.Close() })
 		}
 		return nil
 	}, func(_, _ byte, _ string, payload []byte) error {
 		return withWS(func(ws *websocket.Conn) error { return ws.WriteMessage(websocket.BinaryMessage, payload) })
 	})
-	must(t, err)
+	defer mgr.CloseAll()
 
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mux := http.NewServeMux()
 	var backend *httptest.Server
 	mux.HandleFunc("/internal/ssh-gateway/authorize", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(GatewaySecretHeader) != secret {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
 		var req authorizeRequest
-		if json.NewDecoder(r.Body).Decode(&req) != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if req.Username != expectedUser || req.Fingerprint != allowedFP {
+		if r.Header.Get(GatewaySecretHeader) != secret || json.NewDecoder(r.Body).Decode(&req) != nil || req.Username != expectedUser || req.Fingerprint != allowedFP {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		json.NewEncoder(w).Encode(authorizeResponse{StreamToken: issuedToken, StreamURL: testutil.WSURL(backend) + "/internal/ssh-gateway/stream"})
+		_ = json.NewEncoder(w).Encode(authorizeResponse{StreamToken: issuedToken, StreamURL: testutil.WSURL(backend) + "/internal/ssh-gateway/stream"})
 	})
 	mux.HandleFunc("/internal/ssh-gateway/stream", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get(GatewaySecretHeader) != secret || r.Header.Get(StreamTokenHeader) != issuedToken {
@@ -113,18 +132,12 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 		activeWS.Store(ws)
 		const streamID = "gateway-stream-1"
 		mgr.Attach(protocol.Message{Type: "websocket-open", StreamID: streamID, Channel: "ssh"})
-		defer func() {
-			mgr.Detach(streamID)
-			activeWS.CompareAndSwap(ws, nil)
-			_ = ws.Close()
-		}()
-		for {
-			mt, data, err := ws.ReadMessage()
-			if err != nil {
-				return
-			}
+		defer func() { mgr.Detach(streamID); activeWS.CompareAndSwap(ws, nil); _ = ws.Close() }()
+		for mt, data, err := ws.ReadMessage(); err == nil; mt, data, err = ws.ReadMessage() {
 			if mt == websocket.BinaryMessage {
-				_, _ = mgr.Write(protocol.Message{Type: "stream-data", StreamID: streamID, MessageType: websocket.BinaryMessage, RawData: data})
+				testutil.Check(t, !bytes.HasPrefix(data, []byte("SSH-2.0-")), "inner SSH banner")
+				observedMuxFrames.Add(1)
+				_, _ = mgr.Write(protocol.Message{Type: "websocket-message", StreamID: streamID, MessageType: websocket.BinaryMessage, RawData: data})
 			}
 		}
 	})
@@ -138,7 +151,7 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 	defer gw.Close()
 
 	_, blockedErr := ssh.Dial("tcp", addr.String(), &ssh.ClientConfig{User: expectedUser, Auth: []ssh.AuthMethod{ssh.PublicKeys(blockedSigner)}, HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 5 * time.Second})
-	testutil.Check(t, blockedErr != nil, "expected unregistered SSH public key to be rejected")
+	testutil.Check(t, blockedErr != nil, "blocked key admitted")
 
 	var seenHostFP string
 	client, err := ssh.Dial("tcp", addr.String(), &ssh.ClientConfig{
@@ -150,21 +163,24 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 	})
 	must(t, err)
 	defer client.Close()
-	testutil.Checkf(t, seenHostFP == gw.HostKeyFingerprint(), "host key mismatch: got %s want %s", seenHostFP, gw.HostKeyFingerprint())
-	ok, _, err := client.SendRequest("keepalive@openssh.com", true, nil)
-	must(t, err)
-	testutil.Check(t, ok, "expected keepalive global request through gateway to succeed")
+	ok1, _, eK := client.SendRequest("keepalive@openssh.com", true, nil)
+	ok2, _, eU := client.SendRequest("unsupported@example.com", true, nil)
+	testutil.Check(t, seenHostFP == gw.HostKeyFingerprint() && eK == nil && ok1 && eU == nil && !ok2, "host/global reqs")
 
+	// Exec with env filtering, stdin/stdout/stderr, exit status.
 	sess, err := client.NewSession()
 	must(t, err)
+	must(t, sess.Setenv("LANG", "en_US.UTF-8"))
+	testutil.Check(t, sess.Setenv("LD_PRELOAD", "/tmp/evil.so") != nil && sess.Setenv("KABIRO_TOKEN", "secret") != nil, "blocked env")
 	sess.Stdin = strings.NewReader("hello-from-stdin")
 	var stdout, stderr bytes.Buffer
 	sess.Stdout, sess.Stderr = &stdout, &stderr
-	execErr := sess.Run("cat; echo err-line >&2; exit 9")
+	execErr := sess.Run("cat hello.txt; echo; cat; echo err-line >&2; exit 9")
 	_ = sess.Close()
-	exitErr, isExit := execErr.(*ssh.ExitError)
-	testutil.Checkf(t, isExit && exitErr.ExitStatus() == 9 && stdout.String() == "hello-from-stdin" && strings.TrimSpace(stderr.String()) == "err-line", "unexpected exec result: err=%v stdout=%q stderr=%q", execErr, stdout.String(), stderr.String())
+	var exitErr *ssh.ExitError
+	testutil.Check(t, errors.As(execErr, &exitErr) && exitErr.ExitStatus() == 9 && stdout.String() == "kabiro-workspace\nhello-from-stdin" && strings.TrimSpace(stderr.String()) == "err-line", execErr)
 
+	// PTY shell + resize + concurrent mux exec.
 	ptySess, err := client.NewSession()
 	must(t, err)
 	must(t, ptySess.RequestPty("xterm-256color", 24, 80, ssh.TerminalModes{}))
@@ -173,123 +189,117 @@ func TestGatewayEndToEndPublicKeyAuthExecPTYForwardAndRevocation(t *testing.T) {
 	var ptyOut lockedBuffer
 	ptySess.Stdout = &ptyOut
 	must(t, ptySess.Shell())
-	io.WriteString(ptyIn, "echo READY\n")
-	testutil.WaitUntil(t, 5*time.Second, 20*time.Millisecond, func() bool { return strings.Contains(ptyOut.String(), "READY") }, "PTY shell did not become ready")
+	_, _ = io.WriteString(ptyIn, "printf '%s\\n' \"REA\"\"DY\"\n")
+	testutil.WaitUntil(t, 5*time.Second, 20*time.Millisecond, func() bool { return strings.Contains(ptyOut.String(), "READY") }, "pty ready")
 	must(t, ptySess.WindowChange(40, 120))
 	time.Sleep(50 * time.Millisecond)
-	io.WriteString(ptyIn, "stty size\nexit 0\n")
+	muxExec, err := client.NewSession()
+	must(t, err)
+	muxOut, err := muxExec.CombinedOutput("printf multiplexed-ok")
+	_ = muxExec.Close()
+	_, _ = io.WriteString(ptyIn, "stty size\nexit 0\n")
 	must(t, ptySess.Wait())
 	_ = ptySess.Close()
-	testutil.Checkf(t, strings.Contains(ptyOut.String(), "40 120"), "expected resized PTY '40 120', got %q", ptyOut.String())
+	testutil.Check(t, err == nil && string(muxOut) == "multiplexed-ok" && strings.Contains(ptyOut.String(), "40 120"), ptyOut.String())
 
-	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
+	// SFTP subsystem + bogus subsystem rejection.
+	badSubCh, badSubReqs, err := client.OpenChannel("session", nil)
 	must(t, err)
-	defer echoLn.Close()
+	go ssh.DiscardRequests(badSubReqs)
+	subBad, err := badSubCh.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"bogus"}))
+	_ = badSubCh.Close()
+	sftpCh, sftpReqs, err2 := client.OpenChannel("session", nil)
+	must(t, err2)
+	go ssh.DiscardRequests(sftpReqs)
+	subOK, err3 := sftpCh.SendRequest("subsystem", true, ssh.Marshal(struct{ Name string }{"sftp"}))
+	_, _ = sftpCh.Write([]byte{0, 0, 0, 5, 1, 0, 0, 0, 3})
+	var hdr [9]byte
+	_, err4 := io.ReadFull(sftpCh, hdr[:])
+	_ = sftpCh.Close()
+	testutil.Check(t, err == nil && !subBad && err3 == nil && subOK && err4 == nil && binary.BigEndian.Uint32(hdr[:4]) >= 5 && hdr[4] == 2 && binary.BigEndian.Uint32(hdr[5:9]) == 3, "sftp")
+
+	// Direct-tcpip loopback forwarding + 4 MiB flow control + non-loopback rejection.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	defer ln.Close()
 	go func() {
-		if c, err := echoLn.Accept(); err == nil {
-			defer c.Close()
-			io.Copy(c, c)
+		for c, e := ln.Accept(); e == nil; c, e = ln.Accept() {
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
 		}
 	}()
-	fwd, err := client.Dial("tcp", echoLn.Addr().String())
-	must(t, err)
-	fwd.Write([]byte("ping-gateway"))
-	if cw, ok := fwd.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
+	for _, payload := range [][]byte{[]byte("ping-gateway"), bytes.Repeat([]byte("0123456789abcdef"), (4<<20)/16+13)} {
+		fwd, err := client.Dial("tcp", ln.Addr().String())
+		must(t, err)
+		wDone := make(chan error, 1)
+		go func() {
+			_, wErr := fwd.Write(payload)
+			if cw, ok := fwd.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+			}
+			wDone <- wErr
+		}()
+		got, err := io.ReadAll(fwd)
+		_ = fwd.Close()
+		testutil.Check(t, err == nil && <-wDone == nil && bytes.Equal(got, payload), len(payload))
 	}
-	reply, _ := io.ReadAll(fwd)
-	_ = fwd.Close()
-	testutil.Checkf(t, string(reply) == "ping-gateway", "unexpected loopback forward reply: %q", string(reply))
-	if c, err := client.Dial("tcp", "192.0.2.1:80"); err == nil {
-		_ = c.Close()
-		t.Fatal("expected non-loopback direct-tcpip to be rejected")
+	for _, blocked := range []string{"192.0.2.1:80", "example.com:443"} {
+		if c, err := client.Dial("tcp", blocked); err == nil {
+			_ = c.Close()
+			t.Fatalf("non-loopback %s admitted", blocked)
+		}
 	}
 
+	// no-more-sessions, env allowlist, backend revocation.
+	okNMS, _, err := client.SendRequest("no-more-sessions@openssh.com", true, nil)
+	_, extraErr := client.NewSession()
+	testutil.Check(t, err == nil && okNMS && extraErr != nil && observedMuxFrames.Load() > 0, "no-more-sessions")
+	for _, tc := range []struct {
+		k, v string
+		ok   bool
+	}{
+		{"LANG", "en_US.UTF-8", true}, {"COLORTERM", "truecolor", true}, {"VSCODE_IPC_HOOK_CLI", "/tmp/ipc", true},
+		{"LD_PRELOAD", "/tmp/evil.so", false}, {"DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib", false},
+		{"KABIRO_TOKEN", "secret", false}, {"OPENCODE_PASSWORD", "secret", false}, {"PATH", "/tmp/bin", false}, {"BASH_ENV", "/tmp/pwn.sh", false},
+	} {
+		testutil.Check(t, procutil.AllowedClientEnv(tc.k, tc.v) == tc.ok, tc.k)
+	}
 	if ws := activeWS.Load(); ws != nil {
 		_ = ws.Close()
 	}
 	waitDone := make(chan struct{})
 	go func() { _ = client.Wait(); close(waitDone) }()
-	testutil.AwaitSig(t, waitDone, 5*time.Second, "SSH client did not disconnect after backend revocation")
-}
+	testutil.AwaitSig(t, waitDone, 5*time.Second, "revocation disconnect")
 
-func readSSHBanner(conn net.Conn, timeout time.Duration) (string, error) {
-	_ = conn.SetReadDeadline(time.Now().Add(timeout))
-	line, err := bufio.NewReader(conn).ReadString('\n')
-	_ = conn.SetReadDeadline(time.Time{})
-	return line, err
-}
-
-func TestGatewayConcurrencyLimits(t *testing.T) {
-	testutil.Checkf(t, authRequestTimeout == 120*time.Second && sshHandshakeTimeout == 135*time.Second && maxConcurrentHandshakes == 64 && maxActiveConnections == 256,
-		"unexpected default gateway limits: auth=%v handshake=%v handshakes=%d active=%d", authRequestTimeout, sshHandshakeTimeout, maxConcurrentHandshakes, maxActiveConnections)
-	defaultGW, err := New(Config{
-		ListenAddr:   "127.0.0.1:0",
-		AuthorizeURL: "http://127.0.0.1:1/authorize",
-		Secret:       "limit-test-secret",
-		HostKeySeed:  []byte("limit-test-seed"),
-	})
+	// Concurrency limits.
+	defaultGW, err := New(Config{ListenAddr: "127.0.0.1:0", AuthorizeURL: "http://127.0.0.1:1/authorize", Secret: "s", HostKeySeed: []byte("seed")})
 	must(t, err)
-	testutil.Checkf(t, defaultGW.maxActive == 256 && cap(defaultGW.handshakeSem) == 64, "unexpected default gateway config: maxActive=%d handshakes=%d", defaultGW.maxActive, cap(defaultGW.handshakeSem))
-
-	for _, tc := range []struct {
-		name          string
-		maxHandshakes int
-		maxActive     int
-	}{
-		{"handshake semaphore cap", 2, 10},
-		{"total active connections cap", 10, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			gw, err := New(Config{
-				ListenAddr:              "127.0.0.1:0",
-				AuthorizeURL:            "http://127.0.0.1:1/authorize",
-				Secret:                  "limit-test-secret",
-				HostKeySeed:             []byte("limit-test-seed"),
-				MaxConcurrentHandshakes: tc.maxHandshakes,
-				MaxActiveConnections:    tc.maxActive,
-			})
+	testutil.Check(t, authRequestTimeout == 120*time.Second && sshHandshakeTimeout == 135*time.Second && maxConcurrentHandshakes == 64 && maxActiveConnections == 256 && defaultGW.maxActive == 256 && cap(defaultGW.handshakeSem) == 64, "defaults")
+	for _, tc := range [][2]int{{2, 10}, {10, 2}} {
+		lgw, err := New(Config{ListenAddr: "127.0.0.1:0", AuthorizeURL: "http://127.0.0.1:1/authorize", Secret: "s", HostKeySeed: []byte("seed"), MaxConcurrentHandshakes: tc[0], MaxActiveConnections: tc[1]})
+		must(t, err)
+		la, err := lgw.Start(t.Context())
+		must(t, err)
+		var held []net.Conn
+		for range 2 {
+			c, err := net.DialTimeout("tcp", la.String(), 2*time.Second)
 			must(t, err)
-			addr, err := gw.Start(t.Context())
-			must(t, err)
-			defer gw.Close()
-
-			held := make([]net.Conn, 0, 2)
-			defer func() {
-				for _, c := range held {
-					_ = c.Close()
-				}
-			}()
-
-			for i := range 2 {
-				c, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
-				must(t, err)
-				held = append(held, c)
-				banner, err := readSSHBanner(c, 2*time.Second)
-				must(t, err)
-				testutil.Checkf(t, strings.HasPrefix(banner, "SSH-2.0-KabiroGateway"), "connection %d expected gateway banner, got %q", i, banner)
-			}
-
-			excess, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
-			must(t, err)
-			banner, readErr := readSSHBanner(excess, 2*time.Second)
-			_ = excess.Close()
-			testutil.Checkf(t, readErr != nil && !strings.HasPrefix(banner, "SSH-2.0-KabiroGateway"), "expected 3rd connection to be rejected by %s, got banner=%q err=%v", tc.name, banner, readErr)
-
-			_ = held[0].Close()
-			held = held[1:]
-			testutil.WaitUntil(t, 2*time.Second, 10*time.Millisecond, func() bool {
-				gw.mu.Lock()
-				defer gw.mu.Unlock()
-				return len(gw.conns) < 2
-			}, "released connection slot did not clear")
-
-			replacement, err := net.DialTimeout("tcp", addr.String(), 2*time.Second)
-			must(t, err)
-			defer replacement.Close()
-			banner, err = readSSHBanner(replacement, 2*time.Second)
-			must(t, err)
-			testutil.Checkf(t, strings.HasPrefix(banner, "SSH-2.0-KabiroGateway"), "expected replacement connection after slot release to receive banner, got %q", banner)
-		})
+			held = append(held, c)
+			b, err := readSSHBanner(c, 2*time.Second)
+			testutil.Check(t, err == nil && strings.HasPrefix(b, "SSH-2.0-KabiroGateway"), b)
+		}
+		ex, err := net.DialTimeout("tcp", la.String(), 2*time.Second)
+		must(t, err)
+		b, rErr := readSSHBanner(ex, 2*time.Second)
+		_ = ex.Close()
+		testutil.Check(t, rErr != nil && !strings.HasPrefix(b, "SSH-2.0-KabiroGateway"), tc)
+		_ = held[0].Close()
+		testutil.WaitUntil(t, 2*time.Second, 10*time.Millisecond, func() bool { lgw.mu.Lock(); defer lgw.mu.Unlock(); return len(lgw.conns) < 2 }, "slot release")
+		rep, err := net.DialTimeout("tcp", la.String(), 2*time.Second)
+		must(t, err)
+		b, err = readSSHBanner(rep, 2*time.Second)
+		_ = rep.Close()
+		_ = held[1].Close()
+		_ = lgw.Close()
+		testutil.Check(t, err == nil && strings.HasPrefix(b, "SSH-2.0-KabiroGateway"), b)
 	}
 }

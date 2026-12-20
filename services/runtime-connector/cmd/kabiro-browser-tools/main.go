@@ -27,15 +27,10 @@ func resolveMode(argv []string) (string, []string, bool) {
 	case "kabiro-browser-worker":
 		return modeBrowserWorker, argv[1:], true
 	}
-	if len(argv) < 2 {
-		return "", nil, false
-	}
-	switch argv[1] {
-	case modeNativeBrowser, modeBrowserWorker:
+	if len(argv) >= 2 && (argv[1] == modeNativeBrowser || argv[1] == modeBrowserWorker) {
 		return argv[1], argv[2:], true
-	default:
-		return "", nil, false
 	}
+	return "", nil, false
 }
 
 func main() {
@@ -44,57 +39,22 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: kabiro-browser-tools <native-browser|browser-worker> [args...]")
 		os.Exit(1)
 	}
-	var code int
-	switch mode {
-	case modeNativeBrowser:
-		code = runNativeBrowser(args)
-	case modeBrowserWorker:
-		code = runBrowserWorker(args)
-	default:
-		code = 1
+	argErr, protErr, run := "browser worker accepts no command arguments", "protect browser worker process failed", browser.RunBrowserWorker
+	if mode == modeNativeBrowser {
+		argErr, protErr, run = "native Browser accepts only its fixed Kabiro bootstrap", "native Browser control process could not be protected", browser.RunNativeBrowserGateway
 	}
-	if code != 0 {
-		os.Exit(code)
-	}
-}
-
-func runNativeBrowser(args []string) int {
 	if len(args) != 0 {
-		fmt.Fprintln(os.Stderr, "native Browser accepts only its fixed Kabiro bootstrap")
-		return 1
+		fmt.Fprintln(os.Stderr, argErr)
+		os.Exit(1)
 	}
 	if procutil.ProtectProcess() != nil {
-		fmt.Fprintln(os.Stderr, "native Browser control process could not be protected")
-		return 1
+		fmt.Fprintln(os.Stderr, protErr)
+		os.Exit(1)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	if err := browser.RunNativeBrowserGateway(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
-	return 0
-}
-
-func runBrowserWorker(args []string) int {
-	preview := len(args) == 1 && args[0] == "--preview"
-	if len(args) != 0 && !preview {
-		fmt.Fprintln(os.Stderr, "browser worker accepts no command arguments")
-		return 1
-	}
-	if err := procutil.ProtectProcess(); err != nil {
-		fmt.Fprintln(os.Stderr, "protect browser worker process failed")
-		return 1
-	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-	run := browser.RunBrowserWorker
-	if preview {
-		run = browser.RunPreviewDesktopWorker
-	}
 	if err := run(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return 1
+		os.Exit(1)
 	}
-	return 0
 }
