@@ -52,8 +52,7 @@ async function resolveReviewAuthorityIn(
         and(
           eq(change.id, changeID),
           eq(change.headSha, row.commitSHA),
-          eq(change.submissionState, "succeeded"),
-          eq(change.submissionCommitSha, row.commitSHA),
+          eq(change.commitSource, "workspace"),
         ),
       ),
   ]);

@@ -82,13 +82,11 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
   const { turn, verification: verified } = latestChangeLaterals(db);
   const superseded = and(
     eq(changeTable.commitSource, "workspace"),
-    eq(changeTable.submissionState, "succeeded"),
-    eq(changeTable.submissionCommitSha, changeTable.headSha),
     eq(changeTable.sessionState, "committed"),
     isNull(changeTable.cancelRequestedAt),
     ne(query<string>`${turn.input}->>'kind'`, "change-review"),
     inArray(turn.state, ["completed", "failed", "stopped"]),
-    lt(turn.updatedAt, changeTable.submissionCreatedAt),
+    lt(turn.updatedAt, changeTable.committedAt),
   );
   const failedVerification = alias(runtimeAttempt, "failed_verification");
   return db

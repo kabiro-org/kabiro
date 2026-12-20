@@ -25,13 +25,10 @@ export async function publishWorkspaceCandidate(
         AND session.head_sha IS NOT NULL
         AND session.failure IS NULL
         AND session.commit_source = 'workspace'
-        AND session.submission_state = 'succeeded'
-        AND session.submission_commit_sha = session.head_sha
-        AND session.session_updated_at <= session.submission_created_at
+        AND session.session_updated_at <= session.committed_at
         AND EXISTS (
           SELECT 1 FROM kabiro.development_workspace workspace
-          WHERE workspace.id = session.submission_workspace_id
-            AND workspace.change_id = session.id
+          WHERE workspace.change_id = session.id
         )
         AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn WHERE change_id=session.id
           AND state IN ('pending','dispatching','running'))

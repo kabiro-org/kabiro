@@ -111,8 +111,6 @@ type RawStateRow = Record<
     | "revBaseSHA"
     | "revTurnState"
     | "commitSource"
-    | "submissionState"
-    | "submissionCommitSha"
     | "pullRequestUrl"
     | "mergeState",
     string | null
@@ -137,7 +135,7 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
       c.session_state AS "sessionState",
       c.approved_requirement_revision_id AS "approvedRequirementRevisionID",
       t.approved_requirement_revision_id AS "ticketApprovedRequirementRevisionID",
-      c.commit_source AS "commitSource", c.submission_state AS "submissionState", c.submission_commit_sha AS "submissionCommitSha",
+      c.commit_source AS "commitSource",
       c.pull_request_number AS "pullRequestNumber", c.pull_request_url AS "pullRequestUrl",
       c.merge_state AS "mergeState",
       c.delivery_approval AS "deliveryApproval", c.staging_promotion AS promotion,
@@ -164,10 +162,7 @@ export async function loadDeliveryState(db: DbExecutor, changeID: string) {
   return {
     ...r,
     hasReviewAuthority: Boolean(r.hasReviewAuthority),
-    workspaceSubmitted:
-      r.commitSource === "workspace" &&
-      r.submissionState === "succeeded" &&
-      r.submissionCommitSha === r.commitSHA,
+    workspaceSubmitted: r.commitSource === "workspace" && r.commitSHA !== null,
     mergeState: r.mergeState ?? null,
     verification:
       r.verId && r.verCommitSHA && r.verState

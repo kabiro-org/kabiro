@@ -55,14 +55,15 @@ export function createWorkspaceSubmission(
       await database.db
         .select({
           requestID: query<string>`${change.submissionId}::text`,
-          workspaceID: query<string>`${change.submissionWorkspaceId}::text`,
+          workspaceID: query<string>`${developmentWorkspace.id}::text`,
           changeID: change.id,
-          attemptID: query<string>`coalesce(${change.submissionAttemptId}, ${change.runtimeAttemptId})::text`,
+          attemptID: query<string>`${change.runtimeAttemptId}::text`,
           submittedBy: query<string>`${change.submissionActorId}::text`,
-          state: query<string>`coalesce(${change.submissionState}, 'failed')`,
-          commitSHA: change.submissionCommitSha,
+          state: query<string>`'succeeded'`,
+          commitSHA: change.headSha,
         })
         .from(change)
+        .innerJoin(developmentWorkspace, eq(developmentWorkspace.changeId, change.id))
         .where(eq(change.submissionId, id))
         .limit(1)
     )[0] ?? null;
@@ -218,12 +219,7 @@ export function createWorkspaceSubmission(
                 commitSource: "workspace",
                 integrationConflictBaseSha: null,
                 submissionId: input.requestID,
-                submissionWorkspaceId: input.workspaceID,
                 submissionActorId: userID,
-                submissionAttemptId: saved.attemptID,
-                submissionState: "succeeded",
-                submissionCommitSha: commitSHA,
-                submissionCreatedAt: query`now()`,
               })
               .where(eq(change.id, saved.changeID));
             if (locked.available)

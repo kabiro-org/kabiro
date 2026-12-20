@@ -128,14 +128,13 @@ test.each([
         ).rejects.toMatchObject({ code: "conflict", status: 409, message: rejection });
         const [saved] = await f.database.client<Record<string, unknown>[]>`
           SELECT head_sha AS head, failure AS "commitError", submission_id::text AS "submissionID",
-            submission_state AS "submissionState", submission_commit_sha AS "submissionCommit"
+            commit_source AS "commitSource"
           FROM kabiro.change WHERE id=${f.changeID}`;
         expect(saved).toEqual({
           head: commit,
           commitError: null,
           submissionID: firstInput.requestID,
-          submissionState: "succeeded",
-          submissionCommit: commit,
+          commitSource: "workspace",
         });
       },
     );
