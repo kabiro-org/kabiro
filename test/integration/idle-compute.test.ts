@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import {
   createIdleCompute,
@@ -40,7 +41,7 @@ test(
           {
             pause: async (id) => {
               expect(id).toBe(owned.attemptID);
-              await database.client`UPDATE kabiro.runtime_attempt SET state='paused' WHERE id=${id}`;
+              await database.client`UPDATE kabiro.workspace SET state='paused' WHERE id=${id}`;
               pauses++;
             },
           },
@@ -49,21 +50,19 @@ test(
           0,
         );
         try {
-          await database.client`UPDATE kabiro.change SET session_state='working' WHERE id=${owned.changeID}`;
+          const prepared = await createChangeAdmission(database, buildModelID).prepare(
+            owned.changeID,
+            owned.userID,
+            {
+              kind: "change-prompt",
+              commandId: uid(),
+              text: "Work",
+            },
+          );
+          activeRuns.start(prepared.run);
           await guard.sweep();
-          await database.client`UPDATE kabiro.change SET session_state='committed' WHERE id=${owned.changeID}`;
-          const commandId = uid();
-          await createChangeAdmission(database, buildModelID).admit(owned.changeID, owned.userID, {
-            kind: "change-prompt",
-            commandId,
-            text: "Work",
-          });
-          for (const state of ["pending", "dispatching", "running"] as const) {
-            await database.client`UPDATE kabiro.agent_turn SET state=${state} WHERE command_id=${commandId}`;
-            await guard.sweep();
-          }
           expect(claims).toBe(0);
-          await database.client`UPDATE kabiro.agent_turn SET state='completed' WHERE command_id=${commandId}`;
+          activeRuns.finish(prepared.run.id);
 
           // Singleflight pause leaves workspace source & approval intact.
           await Promise.all([idle.sweep(), idle.sweep()]);
@@ -78,6 +77,7 @@ test(
             "0–1440",
           );
         } finally {
+          activeRuns.clearProject(owned.projectID);
           await guard.close();
           await idle.close();
           owned.restoreEnvironment();
@@ -113,13 +113,15 @@ test(
         await warm.sweep();
         expect(paused).toEqual([]);
         await f.database
-          .client`UPDATE kabiro.change SET committed_at=now()-interval '31 minutes', session_updated_at=now()-interval '31 minutes' WHERE id=${f.changeID}`;
+          .client`UPDATE kabiro.ticket SET updated_at=now()-interval '31 minutes' WHERE id=${f.changeID}`;
         await f.database
-          .client`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,created_by,state) SELECT ${uid()},${f.changeID},${sha("a")},1,created_by,'pending' FROM kabiro.change WHERE id=${f.changeID}`;
+          .client`UPDATE kabiro.verification SET updated_at=now()-interval '31 minutes' WHERE ticket_id=${f.changeID}`;
+        await f.database
+          .client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,created_by,state) SELECT ${uid()},${f.changeID},${sha("a")},1,created_by,'pending' FROM kabiro.ticket WHERE id=${f.changeID}`;
         await warm.sweep();
         expect(paused).toEqual([]);
         await f.database
-          .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now(),updated_at=now()-interval '31 minutes' WHERE change_id=${f.changeID}`;
+          .client`UPDATE kabiro.verification SET state='cancelled',completed_at=now(),updated_at=now()-interval '31 minutes' WHERE ticket_id=${f.changeID}`;
 
         rejectPause = true;
         await expect(cold.sweep()).rejects.toThrow("Pause unavailable");

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { defaultExecutionPolicy } from "#domain/usage";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import {
   assertInstallationAdmittingIn,
   assertUntrashedTicketIn,
@@ -84,26 +84,29 @@ test(
       await setGen(database.db, projectID, userID, generationID, "failed");
       const convID = uid();
       await database.client`INSERT INTO kabiro.ticket_conversation(id,project_id,mode,created_by) VALUES(${convID},${projectID},'plan',${userID})`;
-      const store = createAgentTurnStore(database);
-      const { turn } = await store.admit(
-        {
-          kind: "project-message",
-          commandId: uid(),
-          projectId: projectID,
-          ticketId: null,
-          conversationId: convID,
-          createdBy: userID,
-          text: "Dispatch",
-        },
-        { mode: "plan", conversationVersion: 1, modelId: "owned-maintenance" },
-      );
-      await store.getPending(turn.id);
-      expect(await store.beginDispatch(turn.id)).not.toBeNull();
-      await expect(beginInstallationMaintenance(database)).rejects.toThrow(
-        "Finish or explicitly stop",
-      );
-      expect((await store.get(turn.id))?.state).toBe("dispatching");
-      await store.settle(turn.id, "completed", "Done");
+      const liveRunID = uid();
+      activeRuns.start({
+        id: liveRunID,
+        commandId: uid(),
+        kind: "plan",
+        projectId: projectID,
+        ticketId: null,
+        conversationId: convID,
+        changeId: null,
+        userId: userID,
+        modelId: "owned-maintenance",
+        skillRevisionIds: [],
+        admittedMcp: {},
+        abort: new AbortController(),
+        startedAt: Date.now(),
+      });
+      try {
+        await expect(beginInstallationMaintenance(database)).rejects.toThrow(
+          "Finish or explicitly stop",
+        );
+      } finally {
+        activeRuns.finish(liveRunID);
+      }
 
       await beginInstallationMaintenance(database);
       expect(await installationInMaintenance(database)).toBe(true);

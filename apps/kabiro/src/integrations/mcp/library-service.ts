@@ -13,7 +13,7 @@ import {
   updateMCPItemIn,
   upsertMCPCurrentRevisionIn,
 } from "#db/library-item";
-import { agentTurn, libraryItem, type MCPProjectGrantRecord } from "#db/schema";
+import { libraryItem, type MCPProjectGrantRecord } from "#db/schema";
 import { canonicalJSON, resolveScopedChoice } from "#domain/schema-primitives";
 import {
   canEditLibraryEntry,
@@ -27,6 +27,7 @@ import {
   mcpSaveInput,
   parseLibraryCoverKey,
 } from "#domain/skills-and-mcp";
+import { activeRuns } from "../../agents/active-runs";
 import { libraryFail, saveAuthorizedLibraryCover } from "../../agents/skills/library-shared";
 import {
   libraryCapabilitiesIn,
@@ -407,8 +408,10 @@ export function createMCPLibrary(database: MCPDatabase) {
       userId: string,
       role: MCPRole,
       personal = true,
-    ) {
+    ): Promise<Record<string, Record<string, unknown>>> {
       const view = await viewIn(db, userId, projectId);
+      const admitted: Record<string, Record<string, unknown>> = {};
+      const liveRun = activeRuns.get(turnId);
       for (const entry of view.entries) {
         const choice = resolveScopedChoice(view.choices, entry.id, role, personal);
         if (!choice || choice.state === "disable") continue;
@@ -422,31 +425,21 @@ export function createMCPLibrary(database: MCPDatabase) {
         }
         const full = await connectionIn(db, entry.connection.id);
         await usableIn(db, full, projectId, userId);
-        const payload = {
+        const payload: Record<string, unknown> = {
           turnId,
           connectionId: full.id,
           revisionId: full.revisionId,
           required: choice.state === "required",
           tools: filterAllowedTools(full.tools, full.allowedTools),
         };
-        await db
-          .update(agentTurn)
-          .set({
-            meta: expression`CASE WHEN COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb) ? ${full.id} THEN ${agentTurn.meta} ELSE jsonb_set(${agentTurn.meta}, '{admittedMcp}', jsonb_set(COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb), ARRAY[${full.id}::text], ${JSON.stringify(payload)}::text::jsonb, true), true) END`,
-          })
-          .where(eq(agentTurn.id, turnId));
+        if (!(full.id in admitted)) admitted[full.id] = payload;
+        if (liveRun && !(full.id in liveRun.admittedMcp)) liveRun.admittedMcp[full.id] = payload;
       }
+      return admitted;
     },
     async assignments(turnId: string): Promise<MCPAssignment[]> {
-      const [row] = await database.db
-        .select({
-          admittedMcp: expression<
-            Record<string, Record<string, unknown>>
-          >`COALESCE(${agentTurn.meta}->'admittedMcp', '{}'::jsonb)`,
-        })
-        .from(agentTurn)
-        .where(eq(agentTurn.id, turnId));
-      return Object.entries(row?.admittedMcp ?? {})
+      const admittedMcp = activeRuns.get(turnId)?.admittedMcp ?? {};
+      return Object.entries(admittedMcp)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([connectionId, p]) => {
           const decoded = normalizeMCPTools(p["tools"]);

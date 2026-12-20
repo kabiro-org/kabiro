@@ -1,7 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { monitoringHook, monitoringIncident, project } from "#db/schema";
-import type { AgentTurnRecord } from "#domain/agent-execution";
 import {
   type attachmentToolCallInput,
   attachmentURL,
@@ -39,6 +38,8 @@ import { readResearch, searchResearch } from "./research-service";
 import {
   filterVisibleEntries,
   type ProjectResponseObserver,
+  type ProjectTurn,
+  type ProjectTurnCommand,
   type ProjectTurnExecutionDeps,
 } from "./turn-admission";
 import {
@@ -48,11 +49,6 @@ import {
   publishProjectOutput,
   type TurnObservationState,
 } from "./turn-publication";
-
-type ProjectTurnCommand = Extract<
-  AgentTurnRecord["command"],
-  { kind: "project-message" | "project-answer" }
->;
 
 export const canAdvanceInterviewRound = (question: InterviewQuestion, answer: InterviewAnswer) =>
   question.type === "free-text" || !answer.customText;
@@ -156,7 +152,7 @@ function buildStudioTool(
 
 async function assembleTurnTools(
   deps: ProjectTurnExecutionDeps,
-  owner: AgentTurnRecord,
+  owner: ProjectTurn,
   command: ProjectTurnCommand,
   signal: AbortSignal,
   authorizeExecution: () => Promise<void>,
@@ -165,8 +161,8 @@ async function assembleTurnTools(
   canDevelop?: boolean,
   requirementsInterview?: boolean,
 ) {
-  const { database, turns, knowledge } = deps;
-  const attachmentTools = createAttachmentTools(database, turns);
+  const { database, knowledge } = deps;
+  const attachmentTools = createAttachmentTools(database);
   const observedSearch = (query: string, source?: "knowledge" | "ticket" | "epic") =>
     searchResearch(database, command.projectId, command.createdBy, query, source);
   const observedRead = async (
@@ -194,7 +190,17 @@ async function assembleTurnTools(
   };
   const baseTools = createKabiroTools({
     database,
-    turn: owner,
+    turn: {
+      id: owner.id,
+      kind: "plan",
+      projectId: command.projectId,
+      ticketId: command.ticketId,
+      conversationId: command.conversationId,
+      userId: command.createdBy,
+      contextId: command.contextId ?? null,
+      personalChat:
+        command.kind === "project-message" && command.ticketId === null && !command.intent,
+    },
     signal,
     authorize: authorizeExecution,
     canDevelop: () => canDevelopIn(database.db, command.createdBy, command.projectId),
@@ -294,9 +300,8 @@ async function assembleTurnTools(
 
 async function tryAdvanceInterviewRound(
   deps: ProjectTurnExecutionDeps,
-  owner: AgentTurnRecord,
+  owner: ProjectTurn,
   command: ProjectTurnCommand,
-  conversationID: string,
   history: ConversationEntry[],
 ) {
   if (command.kind !== "project-answer") return false;
@@ -312,52 +317,40 @@ async function tryAdvanceInterviewRound(
     !canAdvanceInterviewRound(answered.data, command.answer)
   )
     return false;
-  if (!(await deps.turns.beginDispatch(owner.id)))
-    throw new CommandError("conflict", "Interview authority changed");
-  const settled = await deps.turns.settle(
-    owner.id,
-    "completed",
-    "Answer saved. Next question ready.",
-    async (tx) => {
-      const current = await lockConversation(tx, conversationID);
-      if (!current || current.version !== owner.authority.conversationVersion)
-        throw new CommandError("conflict", "Interview changed");
-      const carry = Object.fromEntries(
-        (["visibility", "planningKind", "technicalBase", "fullPlanningSource"] as const).flatMap(
-          (k) => (question.payload[k] !== undefined ? [[k, question.payload[k]]] : []),
-        ),
-      );
-      await appendConversationEntry(tx, current.id, {
-        kind: "question",
-        actor: "project-agent",
-        mode: "plan",
-        body: next.prompt,
-        payload: {
-          ...carry,
-          question: next,
-          roundId: question.payload["roundId"],
-          roundQuestions: parsed.data,
-          roundIndex: Number(index) + 1,
-        },
-        citations: [],
-        inReplyToEntryId: null,
-        requirementRevisionId: null,
-        ...(command.contextId ? { contextId: command.contextId } : {}),
-      });
-    },
-  );
-  if (!settled) deps.onDispatchStarted(owner.id);
+  await deps.database.db.transaction(async (tx) => {
+    const current = await lockConversation(tx, command.conversationId);
+    if (!current || current.version !== owner.authority.conversationVersion)
+      throw new CommandError("conflict", "Interview changed");
+    const carry = Object.fromEntries(
+      (["visibility", "planningKind", "technicalBase", "fullPlanningSource"] as const).flatMap(
+        (k) => (question.payload[k] !== undefined ? [[k, question.payload[k]]] : []),
+      ),
+    );
+    await appendConversationEntry(tx, current.id, {
+      kind: "question",
+      actor: "project-agent",
+      mode: "plan",
+      body: next.prompt,
+      payload: {
+        ...carry,
+        question: next,
+        roundId: question.payload["roundId"],
+        roundQuestions: parsed.data,
+        roundIndex: Number(index) + 1,
+      },
+      citations: [],
+      inReplyToEntryId: null,
+      requirementRevisionId: null,
+      ...(command.contextId ? { contextId: command.contextId } : {}),
+    });
+  });
+  deps.onOutcome?.(owner.id, "completed", "Answer saved. Next question ready.");
   return true;
 }
 
-async function prepareTurnExecutionContext(
-  deps: ProjectTurnExecutionDeps,
-  owner: AgentTurnRecord,
-  command: ProjectTurnCommand,
-  conversationID: string,
-) {
-  const { database, turns, modelConnections, skills } = deps;
-  const { authority } = owner;
+async function prepareTurnExecutionContext(deps: ProjectTurnExecutionDeps, owner: ProjectTurn) {
+  const { database, modelConnections, skills } = deps;
+  const { command, authority } = owner;
   const resolveConn = () =>
     authority.modelConnection
       ? modelConnections.resolve(
@@ -365,70 +358,65 @@ async function prepareTurnExecutionContext(
           authority.modelConnection.version,
         )
       : Promise.resolve(undefined);
-  try {
-    const isAnswer = command.kind === "project-answer";
-    const [rawHistory, canDevelop, prefetched] = await Promise.all([
-      readConversationEntries(database, conversationID, command.contextId),
-      canDevelopIn(database.db, command.createdBy, command.projectId),
-      isAnswer
-        ? Promise.resolve(undefined)
-        : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
-    ]);
-    const history = filterVisibleEntries(rawHistory, canDevelop);
-    if (isAnswer && (await tryAdvanceInterviewRound(deps, owner, command, conversationID, history)))
-      return null;
-    const sourceEntry = isAnswer
-      ? history.find((e) => e.id === command.questionEntryId)
-      : history.find((e) => e.payload["commandId"] === command.commandId);
-    const planningKind = resolvePlanningKind(command, sourceEntry);
-    const technicalPlanning =
-      planningKind === "technical" && sourceEntry?.payload["technicalBase"]
-        ? technicalPlanningBaseInput.parse(sourceEntry.payload["technicalBase"])
+  const isAnswer = command.kind === "project-answer";
+  const [rawHistory, canDevelop, prefetched] = await Promise.all([
+    readConversationEntries(database, command.conversationId, command.contextId),
+    canDevelopIn(database.db, command.createdBy, command.projectId),
+    isAnswer
+      ? Promise.resolve(undefined)
+      : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
+  ]);
+  const history = filterVisibleEntries(rawHistory, canDevelop);
+  if (isAnswer && (await tryAdvanceInterviewRound(deps, owner, command, history))) return null;
+  const sourceEntry = isAnswer
+    ? history.find((e) => e.id === command.questionEntryId)
+    : history.find((e) => e.payload["commandId"] === command.commandId);
+  const planningKind = resolvePlanningKind(command, sourceEntry);
+  const technicalPlanning =
+    planningKind === "technical" && sourceEntry?.payload["technicalBase"]
+      ? technicalPlanningBaseInput.parse(sourceEntry.payload["technicalBase"])
+      : undefined;
+  const fullPlanningSource =
+    command.kind === "project-message"
+      ? command.intent === "full-planning" &&
+        typeof sourceEntry?.payload["sourceCommit"] === "string"
+        ? sourceEntry.payload["sourceCommit"]
+        : undefined
+      : typeof sourceEntry?.payload["fullPlanningSource"] === "string"
+        ? sourceEntry.payload["fullPlanningSource"]
         : undefined;
-    const fullPlanningSource =
-      command.kind === "project-message"
-        ? command.intent === "full-planning" &&
-          typeof sourceEntry?.payload["sourceCommit"] === "string"
-          ? sourceEntry.payload["sourceCommit"]
-          : undefined
-        : typeof sourceEntry?.payload["fullPlanningSource"] === "string"
-          ? sourceEntry.payload["fullPlanningSource"]
-          : undefined;
-    const [[resolvedConnection, loadedSkills], previousTechnicalDesign] = await Promise.all([
-      prefetched
-        ? Promise.resolve(prefetched)
-        : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
-      technicalPlanning?.previousDesignId && command.ticketId
-        ? readPreviousTechnicalDesign(
-            database,
-            command.ticketId,
-            technicalPlanning.previousDesignId,
-          )
-        : Promise.resolve(undefined),
-    ]);
-    return {
-      canDevelop,
-      history,
-      connection:
-        resolvedConnection ??
-        (technicalPlanning
-          ? resolveEnvTechnicalConnection(authority.modelId)
-          : installationPlanningConnection()),
-      loadedSkills,
-      planningKind,
-      technicalPlanning,
-      fullPlanningSource,
-      previousTechnicalDesign,
-    };
-  } catch (cause) {
-    await turns.failPending(
-      owner.id,
-      cause instanceof CommandError
-        ? cause.message
-        : "Project Agent unavailable before dispatch. Your input is saved.",
-    );
-    throw cause;
-  }
+  const [[resolvedConnection, loadedSkills], previousTechnicalDesign] = await Promise.all([
+    prefetched
+      ? Promise.resolve(prefetched)
+      : Promise.all([resolveConn(), skills.load(authority.skillRevisionIds)]),
+    technicalPlanning?.previousDesignId && command.ticketId
+      ? readPreviousTechnicalDesign(database, command.ticketId, technicalPlanning.previousDesignId)
+      : Promise.resolve(undefined),
+  ]);
+  deps.onSkillsLoaded?.(
+    owner.id,
+    loadedSkills.map((s) => ({
+      id: s.id,
+      name: s.content.name,
+      revision: s.revision,
+      digest: s.digest,
+      loaded: true,
+    })),
+  );
+  return {
+    canDevelop,
+    history,
+    connection:
+      resolvedConnection ??
+      (technicalPlanning
+        ? resolveEnvTechnicalConnection(authority.modelId)
+        : installationPlanningConnection()),
+    loadedSkills,
+    planningKind,
+    technicalPlanning,
+    fullPlanningSource,
+    previousTechnicalDesign,
+  };
 }
 
 const initObservationState = (
@@ -448,33 +436,33 @@ const initObservationState = (
 
 export async function executeProjectTurn(
   deps: ProjectTurnExecutionDeps,
-  record: AgentTurnRecord,
+  owner: ProjectTurn,
   observer?: ProjectResponseObserver,
   turnAbort?: AbortController,
 ) {
-  const { database, turns, progress, responses } = deps;
+  const { database, progress, responses } = deps;
   if (deps.isClosed()) return;
-  const owner = await turns.getPending(record.id);
-  if (!owner) return;
   const { command, authority } = owner;
-  if (
-    !command.conversationId ||
-    authority.mode === "build" ||
-    (command.kind !== "project-message" && command.kind !== "project-answer")
-  )
-    throw new Error("Project turn required");
 
-  const prepared = await prepareTurnExecutionContext(deps, owner, command, command.conversationId);
+  let prepared: Awaited<ReturnType<typeof prepareTurnExecutionContext>>;
+  try {
+    prepared = await prepareTurnExecutionContext(deps, owner);
+  } catch (cause) {
+    deps.onOutcome?.(
+      owner.id,
+      "failed",
+      cause instanceof CommandError
+        ? cause.message
+        : "Project Agent unavailable before dispatch. Your input is saved.",
+    );
+    throw cause;
+  }
   if (!prepared) return;
 
   const input = prepared.history.find((e) => e.payload["commandId"] === command.commandId);
   if (!input) {
-    await turns.failPending(owner.id, "The admitted Project input could not be found.");
+    deps.onOutcome?.(owner.id, "failed", "The admitted Project input could not be found.");
     throw new Error("Admitted Project input missing");
-  }
-  if (!(await turns.beginDispatch(owner.id))) {
-    await turns.failPending(owner.id, "The conversation authority changed before dispatch.");
-    throw new CommandError("conflict", "The conversation changed before Agent dispatch");
   }
 
   const abort = turnAbort ?? new AbortController();
@@ -493,7 +481,7 @@ export async function executeProjectTurn(
       Boolean(prepared.technicalPlanning || state.codeRead),
     );
     const requirementsInterview = prepared.planningKind === "interview";
-    let output: Awaited<ReturnType<typeof generateProjectResponse>> | null;
+    let output: Awaited<ReturnType<typeof generateProjectResponse>>;
     try {
       const assembled = await assembleTurnTools(
         deps,
@@ -545,26 +533,20 @@ export async function executeProjectTurn(
       });
     } catch (cause) {
       const classified = classifyExecutionFailure(cause, abort.signal.reason);
-      if (!(await turns.settle(owner.id, classified.status, classified.summary)))
-        deps.onDispatchStarted(owner.id);
+      deps.onOutcome?.(owner.id, classified.status, classified.summary);
       if (classified.status === "stopped") return;
       throw classified.errorToThrow;
     }
 
-    try {
-      await publishProjectOutput(
-        deps,
-        owner,
-        output,
-        state,
-        prepared.planningKind,
-        prepared.technicalPlanning,
-        prepared.fullPlanningSource,
-      );
-    } catch (cause) {
-      deps.onDispatchStarted(owner.id);
-      throw cause;
-    }
+    await publishProjectOutput(
+      deps,
+      owner,
+      output,
+      state,
+      prepared.planningKind,
+      prepared.technicalPlanning,
+      prepared.fullPlanningSource,
+    );
   } finally {
     progress.delete(owner.id);
     responses.delete(abort);

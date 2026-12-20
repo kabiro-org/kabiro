@@ -1,13 +1,6 @@
 import { expect, test } from "bun:test";
 import { attachmentReferenceCases } from "../../../test/fixtures/attachment-files";
-import {
-  type AgentTurnCommand,
-  agentTurnAuthorityInput,
-  agentTurnCommandInput,
-  assertAgentTurnAuthority,
-  changeAgentPromptInput,
-  changeAgentStartInput,
-} from "./agent-execution";
+import { changeAgentPromptInput, changeAgentStartInput } from "./agent-execution";
 import * as CV from "./conversation";
 
 const uid = () => crypto.randomUUID();
@@ -163,30 +156,8 @@ test("conversation messages, interviews, clarification, epics, and attachments",
     expect(CV.attachmentIDs(content), content).toEqual(ids);
 });
 
-test("agent turn commands and authority checks", () => {
-  const cmd: AgentTurnCommand = {
-    kind: "project-message",
-    commandId: uid(),
-    projectId: uid(),
-    createdBy: uid(),
-    conversationId: uid(),
-    ticketId: null,
-    text: "Investigate",
-  };
-  const revId = uid();
-  const auth = {
-    mode: "build" as const,
-    requirementRevisionId: uid(),
-    modelId: "m",
-    skillRevisionIds: [revId],
-  };
-  expect([
-    agentTurnAuthorityInput.parse(auth).requiredSkillRevisionIds,
-    agentTurnAuthorityInput.parse({ ...auth, requiredSkillRevisionIds: [revId] })
-      .requiredSkillRevisionIds,
-  ]).toEqual([[], [revId]]);
-
-  const cid = cmd.commandId;
+test("change agent input validation", () => {
+  const cid = uid();
   expect([
     ok(changeAgentStartInput, {}),
     changeAgentStartInput.parse({ commandId: cid }),
@@ -201,19 +172,4 @@ test("agent turn commands and authority checks", () => {
     { commandId: cid, text: "B", modelId: "unapproved" },
   ])
     expect(ok(changeAgentPromptInput, b)).toBe(false);
-  expect(agentTurnCommandInput.parse({ ...cmd, text: "  Investigate  " })).toMatchObject({
-    text: "Investigate",
-  });
-  expect([
-    ok(agentTurnCommandInput, { ...cmd, text: "x".repeat(12_001) }),
-    ok(agentTurnCommandInput, { ...cmd, arbitraryProvider: "x" }),
-  ]).toEqual([false, false]);
-  expect(() =>
-    assertAgentTurnAuthority(cmd, {
-      mode: "build",
-      conversationVersion: null,
-      modelId: "m",
-      requirementRevisionId: uid(),
-    }),
-  ).toThrow("do not match");
 });

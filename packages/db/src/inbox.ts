@@ -10,21 +10,21 @@ type InboxItemWrite = {
   projectId: string;
   ticketId?: string | null | undefined;
   title: string;
-  preview?: string | undefined;
-  target: "ticket" | "conversation" | "coding" | "review" | "inputs";
+  preview: string;
+  target: "ticket" | "conversation" | "review" | "coding" | "inputs";
   targetId?: string | null | undefined;
-  contextId?: string | null | undefined;
   needsAction: boolean;
 };
 
 export async function upsertInboxItemsIn(db: DbExecutor, input: InboxItemWrite): Promise<void> {
-  const uniqueUsers = [...new Set(input.userIds)].filter(Boolean);
-  if (!uniqueUsers.length) return;
-  const preview = (input.preview ?? "").slice(0, 500);
+  const userIds = [...new Set(input.userIds.filter(Boolean))];
+  if (!userIds.length) return;
+  const preview = input.preview.trim().replace(/\s+/g, " ").slice(0, 240);
+  const title = input.title.trim().slice(0, 180) || "Update";
   await db
     .insert(inboxItem)
     .values(
-      uniqueUsers.map((userId) => ({
+      userIds.map((userId) => ({
         id: crypto.randomUUID(),
         userId,
         itemKey: input.itemKey,
@@ -32,31 +32,28 @@ export async function upsertInboxItemsIn(db: DbExecutor, input: InboxItemWrite):
         eventId: input.eventId,
         projectId: input.projectId,
         ticketId: input.ticketId ?? null,
-        title: input.title,
+        title,
         preview,
         target: input.target,
         targetId: input.targetId ?? null,
-        contextId: input.contextId ?? null,
         needsAction: input.needsAction,
-        unread: true,
-        archived: false,
-        updates: 1,
       })),
     )
     .onConflictDoUpdate({
       target: [inboxItem.userId, inboxItem.itemKey],
       set: {
-        kind: input.kind,
-        eventId: input.eventId,
-        title: input.title,
-        preview,
-        target: input.target,
-        targetId: input.targetId ?? null,
-        contextId: input.contextId ?? null,
-        needsAction: input.needsAction,
+        kind: sql`EXCLUDED.kind`,
+        eventId: sql`EXCLUDED.event_id`,
+        projectId: sql`EXCLUDED.project_id`,
+        ticketId: sql`EXCLUDED.ticket_id`,
+        title: sql`EXCLUDED.title`,
+        preview: sql`EXCLUDED.preview`,
+        target: sql`EXCLUDED.target`,
+        targetId: sql`EXCLUDED.target_id`,
+        needsAction: sql`EXCLUDED.needs_action`,
         unread: true,
         archived: false,
-        updates: sql`${inboxItem.updates} + 1`,
+        updates: sql`CASE WHEN ${inboxItem.eventId} = EXCLUDED.event_id THEN ${inboxItem.updates} ELSE ${inboxItem.updates} + 1 END`,
         updatedAt: sql`now()`,
       },
     });
@@ -64,13 +61,17 @@ export async function upsertInboxItemsIn(db: DbExecutor, input: InboxItemWrite):
 
 export async function resolveInboxItemsIn(
   db: DbExecutor,
-  filter: { itemKey?: string; ticketId?: string; userId?: string },
+  target: { readonly itemKey: string } | { readonly ticketId: string; readonly kind?: string },
 ): Promise<void> {
-  const clauses = [
-    filter.itemKey ? eq(inboxItem.itemKey, filter.itemKey) : undefined,
-    filter.ticketId ? eq(inboxItem.ticketId, filter.ticketId) : undefined,
-    filter.userId ? eq(inboxItem.userId, filter.userId) : undefined,
-  ].filter((c): c is NonNullable<typeof c> => Boolean(c));
-  if (!clauses.length) return;
-  await db.delete(inboxItem).where(and(...clauses));
+  const where =
+    "itemKey" in target
+      ? eq(inboxItem.itemKey, target.itemKey)
+      : and(
+          eq(inboxItem.ticketId, target.ticketId),
+          ...(target.kind ? [eq(inboxItem.kind, target.kind)] : []),
+        );
+  await db
+    .update(inboxItem)
+    .set({ needsAction: false, updatedAt: sql`now()` })
+    .where(and(where, eq(inboxItem.needsAction, true)));
 }

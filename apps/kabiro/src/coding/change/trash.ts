@@ -1,12 +1,12 @@
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
-  agentTurnInvalidationEvents,
   changeInvalidationEvents,
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import { agentTurn, change, ticket, verification as verificationRecord } from "#db/schema";
+import { ticket, verification as verificationRecord, workspace } from "#db/schema";
+import { activeRuns } from "../../agents/active-runs";
 import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { notifyTicketIn, stopChangeWork } from "./dependencies";
@@ -20,47 +20,28 @@ export function createTicketTrashController(
   const running = new Set<string>();
   let closed = false;
 
-  const unstoppedAttempts = (ticketID: string, executor: DbExecutor = database.db) =>
-    executor.execute<{ id: string }>(sql`
-      SELECT a.id FROM kabiro.runtime_attempt a
-      LEFT JOIN kabiro.development_workspace w ON w.id = a.workspace_id
-      LEFT JOIN kabiro.verification v ON v.id = a.verification_id
-      JOIN kabiro.change c ON c.id = COALESCE(a.change_id, v.change_id)
-      WHERE c.ticket_id = ${ticketID}
-        AND (w.kind = 'ticket' OR a.isolated_kind = 'verification')
-        AND a.state <> 'stopped'`);
+  const unstoppedWorkspaces = (ticketID: string, executor: DbExecutor = database.db) =>
+    executor
+      .select({ id: workspace.id })
+      .from(workspace)
+      .where(
+        and(
+          eq(workspace.ticketId, ticketID),
+          eq(workspace.kind, "ticket"),
+          ne(workspace.state, "stopped"),
+        ),
+      );
 
   async function reconcile(ticketID: string) {
     if (closed || running.has(ticketID)) return;
     running.add(ticketID);
     try {
-      const stoppedTurns = await database.db
-        .update(agentTurn)
-        .set({
-          state: "stopped",
-          outcomeSummary: "Ticket moved to Trash.",
-          updatedAt: sql<Date>`now()`,
-        })
-        .where(
-          and(
-            eq(agentTurn.ticketId, ticketID),
-            isNull(agentTurn.changeId),
-            inArray(agentTurn.state, ["pending", "dispatching", "running"]),
-          ),
-        )
-        .returning();
-      if (stoppedTurns.length)
-        await notifyInvalidation(
-          database.db,
-          stoppedTurns.flatMap((row) => agentTurnInvalidationEvents(row)),
-        );
-      const changes = await database.db
-        .select({ id: change.id })
-        .from(change)
-        .where(eq(change.ticketId, ticketID));
-      await stopChangeWork(changes.map((i) => agent.stop(i.id)));
-      await stopChangeWork(changes.map((i) => verification.stopForTrash(i.id)));
-      await stopChangeWork((await unstoppedAttempts(ticketID)).map((i) => runtime.stop(i.id)));
+      const planningRun = activeRuns.byTicket(ticketID);
+      if (planningRun && planningRun.changeId === null)
+        planningRun.abort.abort("Ticket moved to Trash.");
+      await stopChangeWork([agent.stop(ticketID)]);
+      await stopChangeWork([verification.stopForTrash(ticketID)]);
+      await stopChangeWork((await unstoppedWorkspaces(ticketID)).map((w) => runtime.stop(w.id)));
       if (closed) return;
       const [row] = await database.db
         .select({ projectId: ticket.projectId })
@@ -68,7 +49,7 @@ export function createTicketTrashController(
         .where(and(eq(ticket.id, ticketID), isNotNull(ticket.trashedAt)));
       if (row) await notifyTicketIn(database.db, row.projectId, ticketID);
     } catch {
-      /* Unstopped attempts remain observable in runtime_attempt and retry on recovery. */
+      /* Unstopped workspaces remain observable in kabiro.workspace and retry on recovery. */
     } finally {
       running.delete(ticketID);
     }
@@ -85,14 +66,10 @@ export function createTicketTrashController(
             updatedAt: sql<Date>`now()`,
           })
           .where(eq(ticket.id, ticketID))
-          .returning({ projectID: ticket.projectId });
+          .returning({ projectID: ticket.projectId, deliveryState: ticket.deliveryState });
         if (!saved) throw new CommandError("not-found", "Ticket not found");
         await projectAuthorityIn(tx, userID, saved.projectID);
-        const changes = await tx
-          .select({ id: change.id, state: change.state })
-          .from(change)
-          .where(eq(change.ticketId, ticketID));
-        if (changes.some((r) => r.state === "delivering"))
+        if (saved.deliveryState === "delivering")
           throw new CommandError(
             "conflict",
             "Wait for the approved Delivery to finish before moving this Ticket to Trash",
@@ -106,14 +83,11 @@ export function createTicketTrashController(
           })
           .where(
             and(
-              inArray(
-                verificationRecord.changeId,
-                tx.select({ id: change.id }).from(change).where(eq(change.ticketId, ticketID)),
-              ),
+              eq(verificationRecord.ticketId, ticketID),
               inArray(verificationRecord.state, ["pending", "runner-starting", "running"]),
             ),
           )
-          .returning({ changeId: verificationRecord.changeId });
+          .returning({ id: verificationRecord.id });
         await notifyInvalidation(tx, [
           ...ticketInvalidationEvents({
             projectId: saved.projectID,
@@ -121,13 +95,13 @@ export function createTicketTrashController(
             planning: true,
             conversation: true,
           }),
-          ...cancelledVerifications.flatMap((r) =>
-            changeInvalidationEvents({
-              projectId: saved.projectID,
-              changeId: r.changeId,
-              ticketId: ticketID,
-            }),
-          ),
+          ...(cancelledVerifications.length
+            ? changeInvalidationEvents({
+                projectId: saved.projectID,
+                changeId: ticketID,
+                ticketId: ticketID,
+              })
+            : []),
         ]);
       });
       void reconcile(ticketID);
@@ -142,7 +116,7 @@ export function createTicketTrashController(
         await projectAuthorityIn(tx, userID, saved.projectID);
         if (saved.version !== expectedVersion)
           throw new CommandError("conflict", "Ticket changed. Refresh Trash before restoring.");
-        if ((await unstoppedAttempts(ticketID, tx)).length)
+        if ((await unstoppedWorkspaces(ticketID, tx)).length)
           throw new CommandError(
             "conflict",
             "Wait for Workspace stop confirmation before restoring",
@@ -173,15 +147,11 @@ export function createTicketTrashController(
         await notifyTicketIn(tx, saved.projectID, ticketID);
       }),
     async recover() {
-      const tickets = await database.db.execute<{ id: string }>(sql`
-        SELECT DISTINCT t.id FROM kabiro.ticket t
-        JOIN kabiro.change c ON c.ticket_id = t.id
-        LEFT JOIN kabiro.verification v ON v.change_id = c.id
-        JOIN kabiro.runtime_attempt a ON a.change_id = c.id OR a.verification_id = v.id
-        LEFT JOIN kabiro.development_workspace w ON w.id = a.workspace_id
-        WHERE t.trashed_at IS NOT NULL
-          AND (w.kind = 'ticket' OR a.isolated_kind = 'verification')
-          AND a.state <> 'stopped'`);
+      const tickets = await database.db
+        .selectDistinct({ id: ticket.id })
+        .from(ticket)
+        .innerJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
+        .where(and(isNotNull(ticket.trashedAt), ne(workspace.state, "stopped")));
       for (const row of tickets) void reconcile(row.id);
     },
     close() {

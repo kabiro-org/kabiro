@@ -1,17 +1,9 @@
-import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import {
-  agentTurn,
-  authUser,
-  change,
-  reviewFeedback,
-  reviewMedia,
-  runtimeAttempt,
-  verification,
-} from "#db/schema";
+import { authUser, reviewFeedback, reviewMedia, ticket, verification, workspace } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
   feedbackCreateInput,
@@ -24,7 +16,7 @@ import {
   reviewCueSchema,
   type VisualReview,
 } from "#domain/review";
-import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
+import { type ActiveRun, activeRuns } from "../../agents/active-runs";
 import { assertMessageAttachmentsIn } from "../../planning/attachments/api";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
@@ -33,55 +25,79 @@ type Database = ReturnType<typeof createDatabase>;
 type FeedbackAnnotation = NonNullable<z.output<typeof feedbackCreateInput>["annotation"]>;
 type Scenario = VisualReview["scenarios"][number];
 
-const EDITABLE_CHANGE_STATES = new Set(["active", "starting"]);
+const EDITABLE_DELIVERY_STATES = new Set(["building", "verifying", "reviewing", "ready"]);
 const dispatchPayloadInput = z.object({ commandId: z.uuid() });
 
-async function feedbackIn(db: DbExecutor, changeID: string) {
-  return (await db.execute(query`
-    WITH latest_dispatch AS (
-      SELECT DISTINCT ON (entry->>'id') entry->>'id' AS feedback_id, (entry->>'version')::int AS version, turn.state
-      FROM kabiro.agent_turn turn CROSS JOIN LATERAL jsonb_array_elements(COALESCE(turn.review_feedback_batch,'[]'::jsonb)) entry
-      WHERE turn.change_id=${changeID} AND turn.review_feedback_batch IS NOT NULL
-      ORDER BY entry->>'id', turn.created_at DESC, turn.id DESC
-    )
-    SELECT feedback.id,feedback.kind,feedback.state,feedback.version,
-      feedback.author_id AS "authorId",author.name AS author,feedback.commit_sha AS "commitSha",
-      feedback.annotation,feedback.created_at::text AS "createdAt",
-      CASE WHEN feedback.kind<>'thread' OR feedback.state<>'open' THEN NULL
-        WHEN dispatch.version IS NULL OR dispatch.version<feedback.version THEN 'pending'
-        WHEN dispatch.state IN ('failed','stopped') THEN 'retry'
-        WHEN dispatch.state IN ('pending','dispatching','running') THEN 'running'
-        ELSE 'sent' END AS "correctionState",
+async function feedbackIn(
+  db: DbExecutor,
+  ticketID: string,
+  dispatchedVersions?: ReadonlyMap<string, number>,
+): Promise<ReviewFeedback[]> {
+  const rows = await db.execute<Omit<ReviewFeedback, "correctionState">>(query`
+    SELECT feedback.id, feedback.kind, feedback.state, feedback.version,
+      feedback.author_id AS "authorId", author.name AS author, feedback.commit_sha AS "commitSha",
+      feedback.annotation, feedback.created_at::text AS "createdAt",
       COALESCE(feedback.messages, '[]'::jsonb) AS messages
-    FROM kabiro.review_feedback feedback JOIN auth."user" author ON author.id=feedback.author_id
-    LEFT JOIN latest_dispatch dispatch ON dispatch.feedback_id=feedback.id::text
-    WHERE feedback.change_id=${changeID} ORDER BY feedback.created_at,feedback.id`)) as unknown as ReviewFeedback[];
+    FROM kabiro.review_feedback feedback
+    JOIN auth."user" author ON author.id=feedback.author_id
+    WHERE feedback.ticket_id=${ticketID}
+    ORDER BY feedback.created_at, feedback.id`);
+  const activeRun = activeRuns.byChange(ticketID);
+  const activeBatch = new Map(
+    (activeRun?.feedbackBatch ?? []).map((entry) => [entry.id, entry.version]),
+  );
+  return rows.map((row) => {
+    let correctionState: ReviewFeedback["correctionState"] = null;
+    if (row.kind === "thread" && row.state === "open") {
+      const runningVersion = activeBatch.get(row.id);
+      const sentVersion = dispatchedVersions?.get(row.id);
+      if (runningVersion !== undefined && runningVersion >= row.version)
+        correctionState = "running";
+      else if (sentVersion !== undefined && sentVersion >= row.version) correctionState = "sent";
+      else correctionState = "pending";
+    }
+    return { ...row, correctionState };
+  });
 }
 
 export async function reviewChangeIn(
   db: DbExecutor,
-  changeID: string,
+  ticketID: string,
   userID: string,
   write = false,
 ) {
   const [current] = await db
     .select({
-      projectID: change.projectId,
-      state: change.state,
-      commitSHA: query<string>`COALESCE(${change.headSha}, ${change.baseSha})`,
+      projectID: ticket.projectId,
+      state: ticket.state,
+      deliveryState: ticket.deliveryState,
+      trashedAt: ticket.trashedAt,
+      branchName: ticket.branchName,
+      commitSHA: query<string>`COALESCE(${ticket.headSha}, ${ticket.baseSha}, '')`,
     })
-    .from(change)
-    .where(eq(change.id, changeID));
-  if (!current) throw new CommandError("not-found", "Change not found");
+    .from(ticket)
+    .where(eq(ticket.id, ticketID));
+  if (!current?.branchName) throw new CommandError("not-found", "Change not found");
   await projectAccessIn(db, userID, current.projectID);
-  if (write && !EDITABLE_CHANGE_STATES.has(current.state))
+  const editable =
+    current.trashedAt === null &&
+    current.state !== "cancelled" &&
+    current.state !== "done" &&
+    current.deliveryState !== null &&
+    EDITABLE_DELIVERY_STATES.has(current.deliveryState);
+  if (write && !editable)
     throw new CommandError("conflict", "Review feedback is read-only after Delivery starts");
-  return current;
+  return {
+    projectID: current.projectID,
+    state: current.deliveryState ?? current.state,
+    commitSHA: current.commitSHA,
+    editable,
+  };
 }
 
 async function appendMessageAndNotify(
   tx: DbExecutor,
-  p: { changeID: string; projectID: string; feedbackId: string; userID: string; body: string },
+  p: { ticketID: string; projectID: string; feedbackId: string; userID: string; body: string },
 ) {
   const [user] = await tx
     .select({ name: authUser.name })
@@ -105,29 +121,23 @@ async function appendMessageAndNotify(
     content: p.body,
     shared: true,
   });
-  await notifyChangeById(tx, p.changeID);
+  await notifyChangeById(tx, p.ticketID);
 }
 
 async function executeFeedbackToolInTx(
   tx: DbExecutor,
-  turnID: string,
+  run: ActiveRun,
   call: z.output<typeof feedbackToolCallInput>,
   mediaBytes?: (id: string) => Promise<Uint8Array>,
 ): Promise<BuildBrowserResult> {
-  const [bundle] = await tx
-    .select({
-      changeID: agentTurn.changeId,
-      userID: agentTurn.createdBy,
-      selection: agentTurn.reviewFeedbackBatch,
-    })
-    .from(agentTurn)
-    .where(and(eq(agentTurn.id, turnID), isNotNull(agentTurn.reviewFeedbackBatch)));
-  if (!bundle?.changeID || !Array.isArray(bundle.selection))
+  const ticketID = run.changeId;
+  const selection = run.feedbackBatch;
+  if (!ticketID || !Array.isArray(selection) || selection.length === 0)
     throw new CommandError("forbidden", "This turn has no human revision batch");
-  await reviewChangeIn(tx, bundle.changeID, bundle.userID, true);
+  await reviewChangeIn(tx, ticketID, run.userId, true);
   if (call.name === "feedback_list")
-    return { content: [{ type: "text", text: JSON.stringify(bundle.selection) }] };
-  const selected = bundle.selection.find((item) => item.id === call.arguments.feedbackId);
+    return { content: [{ type: "text", text: JSON.stringify(selection) }] };
+  const selected = selection.find((item) => item.id === call.arguments.feedbackId);
   if (!selected) throw new CommandError("forbidden", "Thread is not in this revision batch");
   const [feedback] = await tx
     .select({
@@ -141,7 +151,7 @@ async function executeFeedbackToolInTx(
       messages: reviewFeedback.messages,
     })
     .from(reviewFeedback)
-    .where(and(eq(reviewFeedback.id, selected.id), eq(reviewFeedback.changeId, bundle.changeID)));
+    .where(and(eq(reviewFeedback.id, selected.id), eq(reviewFeedback.ticketId, ticketID)));
   if (!feedback) throw new CommandError("not-found", "Feedback not found");
   const alreadyImplemented =
     feedback.state === "implemented" && feedback.version === selected.version + 1;
@@ -196,7 +206,7 @@ async function executeFeedbackToolInTx(
         "conflict",
         "Thread changed. Ask the human to request a new revision.",
       );
-    await notifyChangeById(tx, bundle.changeID);
+    await notifyChangeById(tx, ticketID);
   }
   return {
     content: [
@@ -210,7 +220,7 @@ async function executeFeedbackToolInTx(
 
 async function resolveFeedbackAnnotation(
   db: DbExecutor,
-  changeID: string,
+  ticketID: string,
   userID: string,
   defaultCommitSHA: string,
   annotation: FeedbackAnnotation | undefined,
@@ -220,14 +230,14 @@ async function resolveFeedbackAnnotation(
     ? await db
         .select({
           commitSHA: reviewMedia.commitSha,
-          attemptID: reviewMedia.runtimeAttemptId,
+          workspaceID: reviewMedia.workspaceId,
           context: query<Record<string, unknown> | null>`${reviewMedia.sourceContext}`,
         })
         .from(reviewMedia)
         .where(
           and(
             eq(reviewMedia.id, annotation.mediaId),
-            eq(reviewMedia.changeId, changeID),
+            eq(reviewMedia.ticketId, ticketID),
             eq(reviewMedia.kind, "still"),
             eq(reviewMedia.state, "complete"),
             eq(reviewMedia.createdBy, userID),
@@ -252,20 +262,20 @@ async function resolveFeedbackAnnotation(
       },
     };
   }
-  const attemptID = annotation.attemptId ?? media?.attemptID;
-  if (!attemptID || (media && media.attemptID !== attemptID))
+  const workspaceID = annotation.attemptId ?? media?.workspaceID;
+  if (!workspaceID || (media && media.workspaceID !== workspaceID))
     throw new CommandError("conflict", "Preview context changed its Runtime Attempt");
-  const [attempt] = await db
-    .select({ commitSHA: runtimeAttempt.revision })
-    .from(runtimeAttempt)
-    .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.changeId, changeID)));
-  if (!attempt?.commitSHA)
+  const [ws] = await db
+    .select({ commitSHA: workspace.revision })
+    .from(workspace)
+    .where(and(eq(workspace.id, workspaceID), eq(workspace.ticketId, ticketID)));
+  if (!ws?.commitSHA)
     throw new CommandError("conflict", "Preview does not belong to this Ticket Change");
   return {
-    commitSHA: attempt.commitSHA,
+    commitSHA: ws.commitSHA,
     annotation: {
       ...annotation,
-      attemptId: attemptID,
+      attemptId: workspaceID,
       representation: media ? "original" : "unavailable",
     } as FeedbackAnnotation,
   };
@@ -341,30 +351,33 @@ export function createVisualReviewController(
   database: Database,
   mediaBytes?: (id: string) => Promise<Uint8Array>,
 ) {
-  const turns = createAgentTurnAuthority(database);
+  const dispatchedVersions = new Map<string, Map<string, number>>();
+  const recordDispatched = (ticketID: string, batch: Array<{ id: string; version: number }>) => {
+    let map = dispatchedVersions.get(ticketID);
+    if (!map) {
+      map = new Map();
+      dispatchedVersions.set(ticketID, map);
+    }
+    for (const item of batch) map.set(item.id, Math.max(map.get(item.id) ?? 0, item.version));
+  };
+
   return {
     async tools(turnID: string) {
-      const [bundle] = await database.db
-        .select({ id: agentTurn.id })
-        .from(agentTurn)
-        .where(and(eq(agentTurn.id, turnID), isNotNull(agentTurn.reviewFeedbackBatch)));
-      return bundle ? feedbackToolCatalogue : [];
+      const run = activeRuns.get(turnID);
+      return run?.feedbackBatch?.length ? feedbackToolCatalogue : [];
     },
     async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const call = feedbackToolCallInput.parse(raw);
-      let result: BuildBrowserResult | undefined;
-      const allowed = await turns.validateExecution(turnID, async (tx) => {
-        result = await executeFeedbackToolInTx(tx, turnID, call, mediaBytes);
-      });
-      if (!allowed || !result)
+      const run = activeRuns.get(turnID);
+      if (!run?.changeId || !run.feedbackBatch?.length)
         throw new CommandError("conflict", "Correction turn no longer owns this feedback");
-      return result;
+      return database.db.transaction((tx) => executeFeedbackToolInTx(tx, run, call, mediaBytes));
     },
-    async get(changeID: string, userID: string): Promise<VisualReview> {
+    async get(ticketID: string, userID: string): Promise<VisualReview> {
       const db = database.db;
-      const currentChange = await reviewChangeIn(db, changeID, userID, false);
-      const [feedback, [recording], [review], [busy]] = await Promise.all([
-        feedbackIn(db, changeID),
+      const currentChange = await reviewChangeIn(db, ticketID, userID, false);
+      const [feedback, [recording], [review]] = await Promise.all([
+        feedbackIn(db, ticketID, dispatchedVersions.get(ticketID)),
         db
           .select({
             id: reviewMedia.id,
@@ -378,7 +391,7 @@ export function createVisualReviewController(
             sourceContext: reviewMedia.sourceContext,
           })
           .from(reviewMedia)
-          .where(and(eq(reviewMedia.changeId, changeID), eq(reviewMedia.kind, "recording")))
+          .where(and(eq(reviewMedia.ticketId, ticketID), eq(reviewMedia.kind, "recording")))
           .orderBy(
             query`CASE WHEN ${reviewMedia.state}='complete' THEN 0 ELSE 1 END`,
             desc(reviewMedia.createdAt),
@@ -388,20 +401,11 @@ export function createVisualReviewController(
         db
           .select({ id: verification.reviewId, scenarios: verification.reviewScenarios })
           .from(verification)
-          .where(and(eq(verification.changeId, changeID), isNotNull(verification.reviewId)))
+          .where(and(eq(verification.ticketId, ticketID), isNotNull(verification.reviewId)))
           .orderBy(desc(verification.createdAt))
           .limit(1),
-        db
-          .select({ id: agentTurn.id })
-          .from(agentTurn)
-          .where(
-            and(
-              eq(agentTurn.changeId, changeID),
-              inArray(agentTurn.state, ["pending", "dispatching", "running"]),
-            ),
-          )
-          .limit(1),
       ]);
+      const busy = activeRuns.hasActiveChange(ticketID);
       const scenarioReviewId = recording ? recording.reviewId : (review?.id ?? null);
       const scenarioSource =
         scenarioReviewId && scenarioReviewId === review?.id
@@ -424,12 +428,11 @@ export function createVisualReviewController(
               .max(256)
               .safeParse((recording.sourceContext as { cues?: unknown }).cues)
           : undefined;
-      const editable = EDITABLE_CHANGE_STATES.has(currentChange.state);
       return {
         feedback,
-        readOnly: !editable,
+        readOnly: !currentChange.editable,
         currentCommitSha: currentChange.commitSHA,
-        canSendCorrections: !busy && editable,
+        canSendCorrections: !busy && currentChange.editable,
         recordingCurrent: Boolean(recording && recording.reviewId === review?.id),
         recording: recording
           ? {
@@ -449,14 +452,14 @@ export function createVisualReviewController(
         cues: (parsedCues?.success ? parsedCues.data : []) as ReviewCue[],
       };
     },
-    async create(changeID: string, userID: string, raw: unknown) {
+    async create(ticketID: string, userID: string, raw: unknown) {
       const input = feedbackCreateInput.parse(raw);
       return database.db.transaction(async (tx) => {
-        const current = await reviewChangeIn(tx, changeID, userID, true);
+        const current = await reviewChangeIn(tx, ticketID, userID, true);
         await assertMessageAttachmentsIn(tx, current.projectID, userID, input.body);
         const { commitSHA, annotation } = await resolveFeedbackAnnotation(
           tx,
-          changeID,
+          ticketID,
           userID,
           current.commitSHA,
           input.annotation,
@@ -464,7 +467,7 @@ export function createVisualReviewController(
         const id = crypto.randomUUID();
         await tx.insert(reviewFeedback).values({
           id,
-          changeId: changeID,
+          ticketId: ticketID,
           authorId: userID,
           kind: input.kind,
           commitSha: commitSHA,
@@ -472,7 +475,7 @@ export function createVisualReviewController(
           mediaId: input.annotation?.mediaId ?? null,
         });
         await appendMessageAndNotify(tx, {
-          changeID,
+          ticketID,
           projectID: current.projectID,
           feedbackId: id,
           userID,
@@ -481,15 +484,15 @@ export function createVisualReviewController(
         return { feedbackId: id };
       });
     },
-    async update(changeID: string, userID: string, raw: unknown) {
+    async update(ticketID: string, userID: string, raw: unknown) {
       const input = feedbackUpdateInput.parse(raw);
       return database.db.transaction(async (tx) => {
-        const current = await reviewChangeIn(tx, changeID, userID, true);
+        const current = await reviewChangeIn(tx, ticketID, userID, true);
         const [feedback] = await tx
           .select({ version: reviewFeedback.version, authorID: reviewFeedback.authorId })
           .from(reviewFeedback)
           .where(
-            and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.changeId, changeID)),
+            and(eq(reviewFeedback.id, input.feedbackId), eq(reviewFeedback.ticketId, ticketID)),
           );
         if (!feedback) throw new CommandError("not-found", "Feedback not found");
         const staleMsg = "Feedback changed. Reload before replying or resolving.";
@@ -513,7 +516,7 @@ export function createVisualReviewController(
           await assertMessageAttachmentsIn(tx, current.projectID, userID, input.body);
           await bump();
           await appendMessageAndNotify(tx, {
-            changeID,
+            ticketID,
             projectID: current.projectID,
             feedbackId: input.feedbackId,
             userID,
@@ -524,20 +527,22 @@ export function createVisualReviewController(
         if (feedback.authorID !== userID)
           await projectDevelopmentAuthorityIn(tx, userID, current.projectID);
         await bump(input.action === "resolve" ? "resolved" : "open");
-        await notifyChangeById(tx, changeID);
+        await notifyChangeById(tx, ticketID);
         return { feedbackId: input.feedbackId };
       });
     },
     async dispatch(
-      changeID: string,
+      ticketID: string,
       userID: string,
       raw: unknown,
       admit: (tx: DbExecutor, text: string, commandID: string) => Promise<string>,
     ) {
       const input = dispatchPayloadInput.parse(raw);
       return database.db.transaction(async (tx) => {
-        await reviewChangeIn(tx, changeID, userID, true);
-        const pending = pendingReviewThreads(await feedbackIn(tx, changeID));
+        await reviewChangeIn(tx, ticketID, userID, true);
+        const pending = pendingReviewThreads(
+          await feedbackIn(tx, ticketID, dispatchedVersions.get(ticketID)),
+        );
         if (!pending.length)
           throw new CommandError("conflict", "No open Threads are pending revision.");
         const batch = pending.map((i) => ({ id: i.id, version: i.version }));
@@ -554,12 +559,9 @@ export function createVisualReviewController(
           ),
         ].join("\n\n");
         const turnId = await admit(tx, text, input.commandId);
-        await tx
-          .update(agentTurn)
-          .set({
-            reviewFeedbackBatch: query`COALESCE(${agentTurn.reviewFeedbackBatch}, ${JSON.stringify(batch)}::text::jsonb)`,
-          })
-          .where(eq(agentTurn.id, turnId));
+        const run = activeRuns.get(turnId);
+        if (run) run.feedbackBatch = batch;
+        recordDispatched(ticketID, batch);
         return { turnId };
       });
     },

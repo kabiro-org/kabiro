@@ -1,93 +1,72 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, libraryItem, modelConnection } from "#db/schema";
-import type { AgentTurnAuthority } from "#domain/agent-execution";
-import type { TurnObservation } from "#domain/conversation";
+import { libraryItem } from "#db/schema";
+import type { AgentTurnState, TurnObservation } from "#domain/conversation";
+import { type ActiveRun, activeRuns } from "../active-runs";
+
+export const changeOutcomeScope = (changeID: string) => `change:${changeID}`;
+
+export function buildTurnObservation(
+  run: ActiveRun,
+  state: AgentTurnState,
+  summary?: string | null,
+  skills: TurnObservation["skills"] = [],
+): TurnObservation {
+  const isBuild = run.kind !== "plan";
+  return {
+    id: run.id,
+    commandId: run.commandId,
+    state,
+    summary: summary ?? null,
+    engine: isBuild ? "opencode" : "native",
+    mode: isBuild ? "build" : "plan",
+    ...(run.kind === "review" ? { purpose: "review" as const } : {}),
+    modelId: run.modelId,
+    ...(isBuild && run.codingReasoning ? { codingReasoning: run.codingReasoning } : {}),
+    skills,
+  };
+}
 
 export async function readTurnObservation(
   database: ReturnType<typeof createDatabase>,
   target: { changeID: string; turnID?: string } | { conversationID: string; contextID?: string },
-) {
-  const db = database.db;
-  const scope =
-    "changeID" in target
-      ? and(
-          eq(agentTurn.changeId, target.changeID),
-          target.turnID != null ? eq(agentTurn.id, target.turnID) : undefined,
-        )
-      : and(eq(agentTurn.conversationId, target.conversationID), isNull(agentTurn.changeId));
-  const [row] = await db
-    .select({
-      id: agentTurn.id,
-      commandId: agentTurn.commandId,
-      state: agentTurn.state,
-      summary: agentTurn.outcomeSummary,
-      authority: agentTurn.authority,
-      loadedSkillRevisionIds: sql<
-        string[]
-      >`COALESCE(${agentTurn.meta}->'loadedSkillRevisionIds', '[]'::jsonb)`,
-      provider: modelConnection.provider,
-    })
-    .from(agentTurn)
-    .leftJoin(
-      modelConnection,
-      and(
-        eq(
-          sql`${modelConnection.id}::text`,
-          sql`${agentTurn.authority}#>>'{modelConnection,connectionID}'`,
-        ),
-        eq(
-          sql`${modelConnection.version}::text`,
-          sql`${agentTurn.authority}#>>'{modelConnection,version}'`,
-        ),
-      ),
-    )
-    .where(scope)
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1);
-  if (!row) return undefined;
-  const authority = row.authority as AgentTurnAuthority;
-  const loadedSkills = new Set(row.loadedSkillRevisionIds);
-  const skills = authority.skillRevisionIds.length
-    ? (
-        await db
-          .select({
-            id: libraryItem.currentRevisionId,
-            name: sql<string>`${libraryItem.currentContent}->>'name'`,
-            revision: libraryItem.latestRevision,
-            digest: libraryItem.currentContentDigest,
-          })
-          .from(libraryItem)
-          .where(
-            and(
-              eq(libraryItem.kind, "skill"),
-              inArray(libraryItem.currentRevisionId, authority.skillRevisionIds),
-            ),
-          )
-          .orderBy(
-            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], ${libraryItem.currentRevisionId})`,
-          )
-      )
-        .filter(
-          (skill): skill is typeof skill & { id: string; digest: string } =>
-            skill.id !== null && skill.digest !== null,
-        )
-        .map((skill) => ({ ...skill, loaded: loadedSkills.has(skill.id) }))
+): Promise<TurnObservation | undefined> {
+  const isChange = "changeID" in target;
+  const scope = isChange
+    ? changeOutcomeScope(target.changeID)
+    : `conversation:${target.conversationID}`;
+  const run = isChange
+    ? target.turnID
+      ? activeRuns.get(target.turnID)?.changeId === target.changeID
+        ? activeRuns.get(target.turnID)
+        : undefined
+      : activeRuns.byChange(target.changeID)
+    : activeRuns.byConversation(target.conversationID);
+  if (!run) {
+    const outcome = activeRuns.lastOutcome(scope);
+    return outcome && (!isChange || !target.turnID || outcome.id === target.turnID)
+      ? outcome
+      : undefined;
+  }
+  const skillRows = run.skillRevisionIds.length
+    ? await database.db
+        .select({
+          id: libraryItem.currentRevisionId,
+          name: sql<string>`${libraryItem.currentContent}->>'name'`,
+          revision: libraryItem.latestRevision,
+          digest: libraryItem.currentContentDigest,
+        })
+        .from(libraryItem)
+        .where(and(eqSkill, inArray(libraryItem.currentRevisionId, run.skillRevisionIds)))
     : [];
-  return {
-    id: row.id,
-    commandId: row.commandId,
-    state: row.state,
-    summary: row.summary,
-    engine: authority.mode === "build" ? "opencode" : "native",
-    mode: authority.mode,
-    ...(authority.mode === "build" && authority.review ? { purpose: "review" as const } : {}),
-    modelId: authority.modelId,
-    ...(authority.mode === "build" &&
-    authority.codingReasoning &&
-    (row.provider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai") === "openai"
-      ? { codingReasoning: authority.codingReasoning }
-      : {}),
-    skills,
-  } satisfies TurnObservation;
+  const skills = skillRows.flatMap((s) =>
+    s.id && s.digest
+      ? [{ id: s.id, name: s.name, revision: s.revision, digest: s.digest, loaded: false }]
+      : [],
+  );
+  const state: AgentTurnState =
+    run.kind === "plan" || (run.sessionId && run.promptId) ? "running" : "dispatching";
+  return buildTurnObservation(run, state, null, skills);
 }
+
+const eqSkill = sql`${libraryItem.kind} = 'skill'`;

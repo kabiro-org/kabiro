@@ -2,11 +2,16 @@ import { and, desc, eq, exists, gt, inArray, isNotNull, type SQLWrapper, sql } f
 import { alias } from "drizzle-orm/pg-core";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { conversationEntry, ticket, ticketConversation, ticketRevision } from "#db/schema";
-import { type AgentTurnCommand, agentTurnCommandInput } from "#domain/agent-execution";
 import {
+  type InterviewAnswer,
   interviewQuestionInput,
+  type NonTicketConversationSpace,
   normalizeInterviewAnswer,
+  type PlanningIntent,
   type ProjectAgentProgress,
+  type ResponseLocale,
+  type StudioFocus,
+  type TurnObservation,
 } from "#domain/conversation";
 import type { ModelConnectionReference } from "#domain/models";
 import { technicalPlanningBaseInput } from "#domain/requirement";
@@ -14,7 +19,6 @@ import type { createMCPConnections } from "../../integrations/mcp/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
-import type { createAgentTurnStore } from "../agent/api";
 import {
   appendConversationEntry,
   type ConversationEntry,
@@ -23,7 +27,6 @@ import {
 } from "../conversations/api";
 import type { createModelConnections, createModelSettingsController } from "../models/api";
 import type { createSkillController } from "../skills/api";
-import { assertSameCommandScope } from "../turn-authority/api";
 import type { ProjectStreamRuntime } from "./response-stream";
 import { admittedProjectContext, admittedTicketContext } from "./ticket-context";
 
@@ -41,33 +44,72 @@ export type ProjectKnowledgeTools = Pick<
   ReturnType<typeof createKnowledgeController>,
   "codePaths" | "code"
 > & { headCommit?: (projectID: string, userID: string) => Promise<string> };
+
+type ProjectCommandBase = {
+  commandId: string;
+  projectId: string;
+  ticketId: string | null;
+  conversationId: string;
+  createdBy: string;
+  space?: NonTicketConversationSpace | undefined;
+  contextId?: string | undefined;
+  locale?: ResponseLocale | undefined;
+};
+type ProjectMessageCommand = ProjectCommandBase & {
+  kind: "project-message";
+  text: string;
+  studioFocus?: StudioFocus | undefined;
+  intent?: PlanningIntent | undefined;
+  sourceCommit?: string | undefined;
+};
+type ProjectAnswerCommand = ProjectCommandBase & {
+  kind: "project-answer";
+  questionEntryId: string;
+  answer: InterviewAnswer;
+};
+export type ProjectTurnCommand = ProjectMessageCommand | ProjectAnswerCommand;
 export type ProjectTurnRequest =
-  | Omit<Extract<AgentTurnCommand, { kind: "project-message" }>, "conversationId">
-  | Omit<Extract<AgentTurnCommand, { kind: "project-answer" }>, "conversationId">;
+  Omit<ProjectMessageCommand, "conversationId"> | Omit<ProjectAnswerCommand, "conversationId">;
+
+export type ProjectTurn = {
+  id: string;
+  command: ProjectTurnCommand;
+  authority: {
+    mode: "plan";
+    conversationVersion: number;
+    modelId: string;
+    modelConnection?: ModelConnectionReference | undefined;
+    skillRevisionIds: string[];
+    requiredSkillRevisionIds: string[];
+  };
+};
+
 export type ProjectTurnAdmissionDeps = {
   database: ProjectAgentDatabase;
-  turns: ReturnType<typeof createAgentTurnStore>;
   modelSettings: ReturnType<typeof createModelSettingsController>;
   modelConnections: ReturnType<typeof createModelConnections>;
   skills: ReturnType<typeof createSkillController>;
 };
 export type ProjectTurnExecutionDeps = {
   database: ProjectAgentDatabase;
-  turns: ReturnType<typeof createAgentTurnStore>;
   modelConnections: ReturnType<typeof createModelConnections>;
   skills: ReturnType<typeof createSkillController>;
   progress: Map<string, ProjectAgentProgress>;
   responses: Set<AbortController>;
   streamRuntime: ProjectStreamRuntime;
   setDeveloperRestricted?: (turnID: string, check: () => boolean) => void;
+  onSkillsLoaded?: (turnID: string, skills: TurnObservation["skills"]) => void;
+  onOutcome?: (turnID: string, state: "completed" | "failed" | "stopped", summary: string) => void;
   isClosed: () => boolean;
-  onDispatchStarted: (turnID: string) => void;
   knowledge?: ProjectKnowledgeTools;
   mcp?: ReturnType<typeof createMCPConnections>;
   coordinator?: WorkerCoordinator;
 };
 
-type ProjectAnswerCommand = Extract<AgentTurnCommand, { kind: "project-answer" }>;
+export type AdmittedProjectTurn =
+  | { replayed: true; turnId: string; conversationId: string }
+  | { replayed: false; turn: ProjectTurn };
+
 const sameContext = (col: SQLWrapper, contextId?: string) =>
   sql<boolean>`${col}->>'contextId' IS NOT DISTINCT FROM ${contextId ?? null}`;
 
@@ -247,8 +289,8 @@ async function validateAndNormalizeAnswer(
 async function persistAdmittedProjectEntry(
   admitTx: DbExecutor,
   current: { id: string; mode: "plan" | "build" },
-  record: { id: string },
-  command: AgentTurnCommand,
+  turnId: string,
+  command: ProjectTurnCommand,
 ) {
   const [ticketContext, projectContext] = await Promise.all([
     admittedTicketContext(admitTx, command.projectId, command.ticketId),
@@ -261,15 +303,11 @@ async function persistAdmittedProjectEntry(
     createdBy: command.createdBy,
     ...(command.contextId ? { contextId: command.contextId } : {}),
   };
-  const locale =
-    (command.kind === "project-message" || command.kind === "project-answer") && command.locale
-      ? { locale: command.locale }
-      : {};
   const commonPayload = {
     commandId: command.commandId,
-    turnId: record.id,
+    turnId,
     projectContext,
-    ...locale,
+    ...(command.locale ? { locale: command.locale } : {}),
     ...(ticketContext ? { ticketContext } : {}),
   };
   if (command.kind === "project-message") {
@@ -279,7 +317,7 @@ async function persistAdmittedProjectEntry(
         ? await resolveTechnicalPlanningBase(
             admitTx,
             command.ticketId,
-            record.id,
+            turnId,
             command.sourceCommit,
             ticketContext,
             !isTech,
@@ -303,7 +341,6 @@ async function persistAdmittedProjectEntry(
     });
     return;
   }
-  if (command.kind !== "project-answer") throw new Error("Project command required");
   const { devOnly, normalized } = await validateAndNormalizeAnswer(admitTx, current.id, command);
   await appendConversationEntry(admitTx, current.id, {
     ...base,
@@ -323,17 +360,30 @@ async function admitProjectTurnInTransaction(
   deps: ProjectTurnAdmissionDeps,
   request: ProjectTurnRequest,
   tx: DbExecutor,
-) {
-  const { turns, modelSettings, modelConnections, skills } = deps;
-  const previous = await turns.getByCommand(request.commandId, tx);
-  if (previous) {
+): Promise<AdmittedProjectTurn> {
+  const { modelSettings, modelConnections, skills } = deps;
+  const [existing] = await tx
+    .select({
+      conversationId: conversationEntry.conversationId,
+      projectId: ticketConversation.projectId,
+      createdBy: conversationEntry.createdBy,
+      turnId: sql<string | null>`${conversationEntry.payload}->>'turnId'`,
+    })
+    .from(conversationEntry)
+    .innerJoin(ticketConversation, eq(ticketConversation.id, conversationEntry.conversationId))
+    .where(eq(sql<string>`${conversationEntry.payload}->>'commandId'`, request.commandId))
+    .limit(1);
+  if (existing) {
     await projectAuthorityIn(tx, request.createdBy, request.projectId);
-    assertSameCommandScope(previous.command, {
-      projectId: request.projectId,
-      createdBy: request.createdBy,
-    });
-    return { turn: previous, replayed: true };
+    if (existing.projectId !== request.projectId || existing.createdBy !== request.createdBy)
+      throw new CommandError("conflict", "This command belongs to another conversation");
+    return {
+      replayed: true,
+      conversationId: existing.conversationId,
+      turnId: existing.turnId ?? crypto.randomUUID(),
+    };
   }
+
   const root = await ensureConversationIn(
     tx,
     request.projectId,
@@ -345,7 +395,7 @@ async function admitProjectTurnInTransaction(
   if (!current) throw new CommandError("conflict", "This conversation is read-only.");
   if (current.mode === "build")
     throw new CommandError("conflict", "Build messages belong to the Change Agent");
-  const command = agentTurnCommandInput.parse({ ...request, conversationId: current.id });
+  const command: ProjectTurnCommand = { ...request, conversationId: current.id };
   if (
     command.kind === "project-message" &&
     (command.intent === "full-planning" ||
@@ -364,23 +414,21 @@ async function admitProjectTurnInTransaction(
     command.kind === "project-message"
       ? command.intent === "technical-planning" ||
         (command.intent === undefined && Boolean(command.ticketId) && Boolean(command.sourceCommit))
-      : command.kind === "project-answer"
-        ? (
-            await tx
-              .select({
-                planningKind: sql<string | null>`${conversationEntry.payload}->>'planningKind'`,
-              })
-              .from(conversationEntry)
-              .where(
-                and(
-                  eq(conversationEntry.id, command.questionEntryId),
-                  eq(conversationEntry.conversationId, current.id),
-                  eq(conversationEntry.kind, "question"),
-                  sameContext(conversationEntry.payload, command.contextId),
-                ),
-              )
-          )[0]?.planningKind === "technical"
-        : false;
+      : (
+          await tx
+            .select({
+              planningKind: sql<string | null>`${conversationEntry.payload}->>'planningKind'`,
+            })
+            .from(conversationEntry)
+            .where(
+              and(
+                eq(conversationEntry.id, command.questionEntryId),
+                eq(conversationEntry.conversationId, current.id),
+                eq(conversationEntry.kind, "question"),
+                sameContext(conversationEntry.payload, command.contextId),
+              ),
+            )
+        )[0]?.planningKind === "technical";
   const { modelId, modelConnection } = isTechnicalDesign
     ? await resolveTechnicalDesignModel({ modelSettings, modelConnections }, tx, scope)
     : {
@@ -388,19 +436,23 @@ async function admitProjectTurnInTransaction(
         modelConnection: await modelConnections.reference("planning", tx),
       };
   const assignedSkills = await skills.resolveAssignment("planning", tx, scope);
-  return turns.admitIn(
-    tx,
-    command,
-    {
-      mode: current.mode,
-      conversationVersion: current.version,
-      ...(modelConnection ? { modelConnection } : {}),
-      modelId,
-      skillRevisionIds: assignedSkills.revisionIds,
-      requiredSkillRevisionIds: assignedSkills.requiredRevisionIds,
+  const turnId = crypto.randomUUID();
+  await persistAdmittedProjectEntry(tx, current, turnId, command);
+  return {
+    replayed: false,
+    turn: {
+      id: turnId,
+      command,
+      authority: {
+        mode: "plan",
+        conversationVersion: current.version,
+        ...(modelConnection ? { modelConnection } : {}),
+        modelId,
+        skillRevisionIds: assignedSkills.revisionIds,
+        requiredSkillRevisionIds: assignedSkills.requiredRevisionIds,
+      },
     },
-    (admitTx, record) => persistAdmittedProjectEntry(admitTx, current, record, command),
-  );
+  };
 }
 
 export const admitProjectTurn = (

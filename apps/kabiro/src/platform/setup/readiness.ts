@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { and, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
-import { type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
+import { type ProjectSetupReadinessEntry, project, workspace } from "#db/schema";
 import type { SetupTask, SetupTaskView } from "#domain/project";
 import type { createEnvironmentController } from "../../coding/environments/api";
 import { plainErrorMessage } from "../../shared/command-error";
@@ -114,14 +114,14 @@ export function createSetupReadiness(input: {
       readiness["main-preview"]?.state === "running"
         ? (readiness["main-preview"].operationId ?? null)
         : null;
-    const [attempt] = previewOpID
+    const [previewWs] = previewOpID
       ? await db
-          .select({ state: runtimeAttempt.state })
-          .from(runtimeAttempt)
+          .select({ state: workspace.state })
+          .from(workspace)
           .where(
             and(
-              eq(runtimeAttempt.projectId, projectID),
-              expression`${runtimeAttempt.id}::text = ${previewOpID}`,
+              eq(workspace.projectId, projectID),
+              expression`${workspace.id}::text = ${previewOpID}`,
             ),
           )
       : [];
@@ -131,7 +131,7 @@ export function createSetupReadiness(input: {
         ? (rawGen as GenerationSummary)
         : undefined;
     return TASK_ORDER.flatMap((task) =>
-      readiness[task] ? [observeEntry(task, readiness[task], gen, attempt?.state)] : [],
+      readiness[task] ? [observeEntry(task, readiness[task], gen, previewWs?.state)] : [],
     );
   }
 

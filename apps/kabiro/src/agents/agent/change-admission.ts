@@ -1,20 +1,15 @@
-import { and, desc, eq, inArray, isNotNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, sql as query } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
 import {
-  agentTurn,
-  change,
   knowledgePage,
   modelConnection as modelConnectionTable,
-  runtimeAttempt,
   ticket,
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
 import {
-  type AgentTurnAuthority,
-  type AgentTurnCommand,
   buildBrowserInstructions,
   changeAgentPromptInput,
   changeAgentRepairInput,
@@ -25,6 +20,7 @@ import { requireDeliveredPrerequisites } from "../../coding/change/api";
 import { searchExpression } from "../../planning/knowledge/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { activeRuns } from "../active-runs";
 import { ensureConversationIn } from "../conversations/api";
 import { codingReasoningIn } from "../models/api";
 import {
@@ -33,12 +29,7 @@ import {
   nativeSkillManifest,
   skillAdvertisement,
 } from "../skills/api";
-import {
-  assertSameCommandScope,
-  type CommandScopeExpectation,
-  createAgentTurnStore,
-  type TurnMcpBinding,
-} from "../turn-authority/api";
+import type { PreparedRun, TurnMcpBinding } from "./controller-types";
 
 export type AdmissionDatabase = ReturnType<typeof createDatabase>;
 type DefaultModelResolver =
@@ -61,14 +52,6 @@ export type ChangeAgentInput =
       text: string;
       contextId?: string;
     };
-
-type BuildTurnIntent = {
-  sessionID: string;
-  promptText: string;
-  bootstrap: boolean;
-  title: string;
-  skillAttachments?: unknown;
-};
 
 const specSchema = z.object({
   summary: z.string(),
@@ -98,95 +81,6 @@ export const formatTechnicalDesign = (
         sources: td.meta?.citations ?? [],
       })
     : null;
-
-const requireChangeAuthority = (
-  db: DbExecutor,
-  userID: string,
-  projectID: string,
-  input: ChangeAgentInput,
-) =>
-  input.kind === "change-start" && input.codingReasoning
-    ? projectDevelopmentAuthorityIn(db, userID, projectID)
-    : projectAuthorityIn(db, userID, projectID);
-
-export async function readFirstTurnAuthorityIn(
-  db: DbExecutor,
-  changeID: string,
-  excludeReview = false,
-): Promise<AgentTurnAuthority | undefined> {
-  const [first] = await db
-    .select({ authority: agentTurn.authority })
-    .from(agentTurn)
-    .where(
-      excludeReview
-        ? and(
-            eq(agentTurn.changeId, changeID),
-            query`${agentTurn.input}->>'kind' <> 'change-review'`,
-          )
-        : eq(agentTurn.changeId, changeID),
-    )
-    .orderBy(agentTurn.createdAt, agentTurn.id)
-    .limit(1);
-  return first ? (first.authority as AgentTurnAuthority) : undefined;
-}
-
-export async function admitBuildTurn(
-  tx: DbExecutor,
-  options: {
-    turns: ReturnType<typeof createAgentTurnStore>;
-    changeID: string;
-    commandID: string;
-    requireAuthority: (db: DbExecutor) => Promise<unknown>;
-    replayExpectation: CommandScopeExpectation;
-    notifyRestart?: boolean;
-    prepare: (db: DbExecutor) => Promise<{
-      command: AgentTurnCommand;
-      authority: Extract<AgentTurnAuthority, { mode: "build" }>;
-      buildIntent: (
-        innerTx: DbExecutor,
-        record: { id: string; command: AgentTurnCommand },
-      ) => Promise<BuildTurnIntent>;
-      afterIntent?: (innerTx: DbExecutor, turnID: string) => Promise<void>;
-    }>;
-  },
-) {
-  const existing = await options.turns.getByCommand(options.commandID, tx);
-  if (existing) {
-    await options.requireAuthority(tx);
-    assertSameCommandScope(existing.command, options.replayExpectation);
-    return { turn: existing, replayed: true };
-  }
-  const prepared = await options.prepare(tx);
-  return options.turns.admitIn(
-    tx,
-    prepared.command,
-    prepared.authority,
-    async (innerTx, record) => {
-      const restarted = await innerTx
-        .update(change)
-        .set({ state: "starting", failure: null, version: query`${change.version}+1` })
-        .where(and(eq(change.id, options.changeID), eq(change.state, "failed")))
-        .returning({ id: change.id });
-      if (options.notifyRestart && restarted.length > 0)
-        await notifyChangeById(innerTx, options.changeID);
-      const intent = await prepared.buildIntent(innerTx, record);
-      const skillsPatch =
-        intent.skillAttachments !== undefined
-          ? query` || jsonb_build_object('codingSkillAttachments', ${JSON.stringify(intent.skillAttachments)}::text::jsonb)`
-          : query``;
-      await innerTx
-        .update(agentTurn)
-        .set({
-          codingSessionId: intent.sessionID,
-          codingPromptId: `msg_kabiro_${record.id.replaceAll("-", "")}`,
-          codingIntentCreatedAt: query`COALESCE(${agentTurn.codingIntentCreatedAt}, now())`,
-          meta: query`${agentTurn.meta} || jsonb_build_object('codingPromptText', ${intent.promptText}::text, 'codingBootstrap', ${intent.bootstrap}::boolean, 'codingSessionTitle', ${intent.title}::text)${skillsPatch}`,
-        })
-        .where(and(eq(agentTurn.id, record.id), eq(agentTurn.changeId, options.changeID)));
-      await prepared.afterIntent?.(innerTx, record.id);
-    },
-  );
-}
 
 export async function buildKnowledgeContext(db: DbExecutor, projectID: string, queryText: string) {
   const text = searchExpression(queryText);
@@ -218,72 +112,32 @@ export async function buildKnowledgeContext(db: DbExecutor, projectID: string, q
   ].join("\n");
 }
 
-async function assertSessionReady(
-  db: DbExecutor,
-  changeID: string,
-  state: { sessionState: string | null; sessionID: string | null },
-  kind: ChangeAgentInput["kind"],
-) {
-  if (state.sessionState === "starting" || state.sessionState === "working")
-    throw new CommandError("conflict", "The Change Agent already owns active Build work");
-  if (kind !== "change-start" && !state.sessionID)
-    throw new CommandError("conflict", "Change Agent has not been started");
-  if (kind === "change-repair" && state.sessionState !== "committed")
-    throw new CommandError("conflict", "Automatic repair is paused. Resume Build manually.");
-  if (state.sessionState !== null) return;
-  const [assigned] = await db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.changeId, changeID),
-        isNotNull(agentTurn.codingPromptId),
-        isNotNull(agentTurn.codingRuntimeAttemptId),
-      ),
-    )
-    .limit(1);
-  if (assigned)
-    throw new CommandError("conflict", "The previous Agent writer has not been safely released");
+function validateInput(input: ChangeAgentInput) {
+  if (input.kind === "change-start") {
+    changeAgentStartInput.parse({
+      commandId: input.commandId,
+      codingReasoning: input.codingReasoning,
+    });
+    return;
+  }
+  const schema = input.kind === "change-repair" ? changeAgentRepairInput : changeAgentPromptInput;
+  schema.parse({ commandId: input.commandId, text: input.text });
 }
 
-async function isChangeStateAdmittable(
-  db: DbExecutor,
-  row: { state: string; runtimeAttemptId: string | null; sessionState: string | null },
-  allowCommissioningStart: boolean,
-): Promise<boolean> {
-  if (row.state === "active") return true;
-  if (row.state === "starting") return Boolean(row.runtimeAttemptId) || allowCommissioningStart;
-  if (
-    row.state !== "failed" ||
-    !row.runtimeAttemptId ||
-    ![null, "failed", "stopped"].includes(row.sessionState)
-  )
-    return false;
-  const [attempt] = await db
-    .select({ id: runtimeAttempt.id })
-    .from(runtimeAttempt)
-    .where(
-      and(
-        eq(runtimeAttempt.id, row.runtimeAttemptId),
-        inArray(runtimeAttempt.state, ["failed", "stopped"]),
-      ),
-    );
-  return Boolean(attempt);
-}
-
-function composeBuildPrompt(params: {
+function composePromptText(params: {
   includeFull: boolean;
   isStart: boolean;
   userPrompt: string;
   technicalDesign: string | null;
   canonicalSpec: string;
   knowledge: string;
-  browserNote: string;
+  runID: string;
   criteriaCount: number;
   admittedSkills: Parameters<typeof skillAdvertisement>[0];
 }) {
   const preserve =
     "Preserve existing human edits in this checkout. Inspect the diff before editing; do not discard unrelated work.";
+  const browser = buildBrowserInstructions(params.runID);
   const parts = params.includeFull
     ? [
         params.userPrompt,
@@ -291,14 +145,86 @@ function composeBuildPrompt(params: {
         preserve,
         ...(params.isStart ? [] : ["Approved specification:", params.canonicalSpec]),
         params.knowledge,
-        params.browserNote,
+        browser,
         buildGoalInstructions(params.criteriaCount),
       ]
-    : [params.userPrompt, preserve, params.knowledge, params.browserNote];
+    : [params.userPrompt, preserve, params.knowledge, browser];
   const base = parts.filter(Boolean).join("\n\n");
   return params.includeFull && params.admittedSkills.length
     ? `${base}\n\nKabiro-approved Build Skills (guidance only; do not commit, push, approve, or merge):\n\n${skillAdvertisement(params.admittedSkills)}`
     : base;
+}
+
+async function loadAdmittableTicket(
+  tx: DbExecutor,
+  ticketID: string,
+  userID: string,
+  input: ChangeAgentInput,
+) {
+  const techDesign = alias(ticketRevision, "tech_design");
+  const [row] = await tx
+    .select({
+      projectID: ticket.projectId,
+      title: ticket.title,
+      description: ticket.description,
+      trashedAt: ticket.trashedAt,
+      reqId: ticket.approvedRequirementRevisionId,
+      deliveryState: ticket.deliveryState,
+      opencodeSessionId: ticket.opencodeSessionId,
+      tdContent: techDesign.canonicalContent,
+      tdMeta: techDesign.meta,
+    })
+    .from(ticket)
+    .leftJoin(
+      techDesign,
+      and(
+        eq(techDesign.id, ticket.approvedTechnicalDesignRevisionId),
+        eq(techDesign.kind, "technical_design"),
+      ),
+    )
+    .where(eq(ticket.id, ticketID))
+    .limit(1);
+  if (
+    !row ||
+    row.trashedAt ||
+    !row.reqId ||
+    row.deliveryState === "delivered" ||
+    row.deliveryState === "delivering"
+  )
+    throw new CommandError("conflict", BUILD_REQUIRED);
+  if (activeRuns.hasActiveChange(ticketID))
+    throw new CommandError("conflict", "The Change Agent already owns active Build work");
+
+  await (input.kind === "change-start" && input.codingReasoning
+    ? projectDevelopmentAuthorityIn(tx, userID, row.projectID)
+    : projectAuthorityIn(tx, userID, row.projectID));
+
+  const [latestReq] = await tx
+    .select({ id: ticketRevision.id, canonicalContent: ticketRevision.canonicalContent })
+    .from(ticketRevision)
+    .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
+    .orderBy(desc(ticketRevision.ordinal))
+    .limit(1);
+  if (!latestReq || latestReq.id !== row.reqId) throw new CommandError("conflict", BUILD_REQUIRED);
+
+  await ensureConversationIn(tx, row.projectID, ticketID, userID);
+  const [conversation] = await tx
+    .select({ id: ticketConversation.id, mode: ticketConversation.mode })
+    .from(ticketConversation)
+    .where(eq(ticketConversation.ticketId, ticketID))
+    .limit(1);
+  if (conversation && conversation.mode !== "build")
+    throw new CommandError("conflict", "Build mode is required");
+  await requireDeliveredPrerequisites(tx, row.projectID, ticketID);
+
+  const existingSession =
+    row.opencodeSessionId && !row.opencodeSessionId.startsWith("ses_kabiro_review_")
+      ? row.opencodeSessionId
+      : null;
+  if (input.kind !== "change-start" && !existingSession)
+    throw new CommandError("conflict", "Change Agent has not been started");
+
+  return { row, latestReq, conversation, existingSession };
 }
 
 export function createChangeAdmission(
@@ -307,7 +233,6 @@ export function createChangeAdmission(
   resolveConnection?: (tx: DbExecutor) => Promise<ModelConnectionReference | undefined>,
   mcpBinding?: TurnMcpBinding,
 ) {
-  const turns = createAgentTurnStore(database, mcpBinding);
   const skills = createSkillController(database);
 
   async function resolveModel(
@@ -336,310 +261,129 @@ export function createChangeAdmission(
             ),
           )
       : [];
-    if (
-      input.kind === "change-start" &&
-      input.codingReasoning &&
-      (conn?.provider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai") !== "openai"
-    )
+    const provider = conn?.provider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai";
+    if (input.kind === "change-start" && input.codingReasoning && provider !== "openai")
       throw new CommandError(
         "conflict",
         "Reasoning selection is available for OpenAI Coding models only.",
       );
-    return { modelID, modelConnection, codingReasoning };
-  }
-
-  async function resolveCodingSessionIn(
-    db: DbExecutor,
-    changeID: string,
-    locked: { opencodeSessionId: string | null; sessionState: string | null },
-  ) {
-    const [implTurn] = await db
-      .select({
-        codingSessionId: agentTurn.codingSessionId,
-        confirmed: query<boolean>`EXISTS(SELECT 1 FROM kabiro.agent_turn ct WHERE ct.change_id = ${changeID} AND ct.coding_session_id = ${agentTurn.codingSessionId} AND ct.state IN ('dispatching', 'running', 'completed', 'stopped'))`,
-      })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.changeId, changeID),
-          isNotNull(agentTurn.codingSessionId),
-          query`(${agentTurn.authority}->'review') IS NULL`,
-        ),
-      )
-      .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-      .limit(1);
-    const fallback =
-      locked.opencodeSessionId && !locked.opencodeSessionId.startsWith("ses_kabiro_review_")
-        ? locked.opencodeSessionId
-        : null;
-    const candidate = implTurn?.codingSessionId ?? fallback;
-    const nativeConfirmed = Boolean(
-      candidate &&
-        ((implTurn?.codingSessionId === candidate && implTurn.confirmed) ||
-          (locked.opencodeSessionId === candidate && locked.sessionState === "committed")),
-    );
-    return { nativeConfirmed, sessionID: nativeConfirmed ? candidate : null };
-  }
-
-  async function loadRevisions(
-    db: DbExecutor,
-    changeID: string,
-    userID: string,
-    locked: {
-      projectID: string;
-      ticketID: string;
-      ticketReqId: string;
-      techDesignId: string | null;
-      opencodeSessionId: string | null;
-      sessionState: string | null;
-    },
-  ) {
-    const [[latestReq], [td]] = await Promise.all([
-      db
-        .select({ id: ticketRevision.id, canonicalContent: ticketRevision.canonicalContent })
-        .from(ticketRevision)
-        .where(
-          and(eq(ticketRevision.ticketId, locked.ticketID), eq(ticketRevision.kind, "requirement")),
-        )
-        .orderBy(desc(ticketRevision.ordinal))
-        .limit(1),
-      locked.techDesignId
-        ? db
-            .select({ content: ticketRevision.canonicalContent, meta: ticketRevision.meta })
-            .from(ticketRevision)
-            .where(
-              and(
-                eq(ticketRevision.id, locked.techDesignId),
-                eq(ticketRevision.kind, "technical_design"),
-              ),
-            )
-        : Promise.resolve([]),
-    ]);
-    if (!latestReq || latestReq.id !== locked.ticketReqId)
-      throw new CommandError("conflict", BUILD_REQUIRED);
-    await ensureConversationIn(db, locked.projectID, locked.ticketID, userID);
-    const [conversation] = await db
-      .select({
-        id: ticketConversation.id,
-        mode: ticketConversation.mode,
-        version: ticketConversation.version,
-      })
-      .from(ticketConversation)
-      .where(eq(ticketConversation.ticketId, locked.ticketID));
-    if (conversation && conversation.mode !== "build")
-      throw new CommandError("conflict", "Build mode is required");
-    const { nativeConfirmed, sessionID } = await resolveCodingSessionIn(db, changeID, locked);
     return {
-      latestReq,
-      technicalDesign: formatTechnicalDesign(td),
-      conversation,
-      nativeConfirmed,
-      sessionID,
+      modelID,
+      modelConnection,
+      codingReasoning: provider === "openai" ? codingReasoning : undefined,
     };
   }
 
-  async function admitWithOptions(
-    db: DbExecutor,
-    changeID: string,
+  async function prepareIn(
+    tx: DbExecutor,
+    ticketID: string,
     userID: string,
     input: ChangeAgentInput,
-    allowCommissioningStart: boolean,
-  ) {
-    if (input.kind === "change-start")
-      changeAgentStartInput.parse({
-        commandId: input.commandId,
-        codingReasoning: input.codingReasoning,
-      });
-    else
-      (input.kind === "change-repair" ? changeAgentRepairInput : changeAgentPromptInput).parse({
-        commandId: input.commandId,
-        text: input.text,
-      });
-    const [locked] = await db
-      .select({
-        projectID: change.projectId,
-        ticketID: change.ticketId,
-        state: change.state,
-        runtimeAttemptId: change.runtimeAttemptId,
-        cancelRequestedAt: change.cancelRequestedAt,
-        changeReqId: change.approvedRequirementRevisionId,
-        opencodeSessionId: change.opencodeSessionId,
-        sessionState: change.sessionState,
-        title: ticket.title,
-        description: ticket.description,
-        trashedAt: ticket.trashedAt,
-        ticketReqId: ticket.approvedRequirementRevisionId,
-        techDesignId: ticket.approvedTechnicalDesignRevisionId,
-      })
-      .from(change)
-      .innerJoin(ticket, eq(ticket.id, change.ticketId))
-      .where(eq(change.id, changeID));
-    if (!locked) throw new CommandError("conflict", BUILD_REQUIRED);
+  ): Promise<PreparedRun> {
+    validateInput(input);
+    if (activeRuns.hasActiveChange(ticketID))
+      throw new CommandError("conflict", "The Change Agent already owns active Build work");
 
-    return admitBuildTurn(db, {
-      turns,
-      changeID,
-      commandID: input.commandId,
-      requireAuthority: (tx) => requireChangeAuthority(tx, userID, locked.projectID, input),
-      replayExpectation: { projectId: locked.projectID, createdBy: userID },
-      notifyRestart: true,
-      prepare: async (tx) => {
-        if (
-          locked.cancelRequestedAt ||
-          locked.trashedAt ||
-          !locked.ticketReqId ||
-          locked.ticketReqId !== locked.changeReqId ||
-          !(await isChangeStateAdmittable(tx, locked, allowCommissioningStart))
-        )
-          throw new CommandError("conflict", BUILD_REQUIRED);
-        const { latestReq, technicalDesign, conversation, nativeConfirmed, sessionID } =
-          await loadRevisions(tx, changeID, userID, { ...locked, ticketReqId: locked.ticketReqId });
-        await requireChangeAuthority(tx, userID, locked.projectID, input);
-        await requireDeliveredPrerequisites(tx, locked.projectID, locked.ticketID);
-        const firstAuthority = await readFirstTurnAuthorityIn(tx, changeID);
-        const { modelID, modelConnection, codingReasoning } = await resolveModel(
-          tx,
-          locked.projectID,
-          userID,
-          input,
-        );
-        const assignedSkills = firstAuthority
-          ? {
-              revisionIds: firstAuthority.skillRevisionIds,
-              requiredRevisionIds: firstAuthority.requiredSkillRevisionIds,
-            }
-          : await skills.resolveAssignment("build", tx, {
-              projectID: locked.projectID,
-              userID,
-              personal: true,
-            });
-        const admittedSkills = await skills.load(assignedSkills.revisionIds, tx);
-        await assertSessionReady(
-          tx,
-          changeID,
-          { sessionState: locked.sessionState, sessionID },
-          input.kind,
-        );
-        return {
-          command: {
-            ...input,
-            projectId: locked.projectID,
-            ticketId: locked.ticketID,
-            conversationId: conversation?.id ?? null,
-            changeId: changeID,
-            createdBy: userID,
-          },
-          authority: {
-            mode: "build",
-            modelId: modelID,
-            ...(modelConnection ? { modelConnection } : {}),
-            ...(codingReasoning ? { codingReasoning } : {}),
-            skillRevisionIds: assignedSkills.revisionIds,
-            requiredSkillRevisionIds: assignedSkills.requiredRevisionIds,
-            requirementRevisionId: latestReq.id,
-            conversationVersion: conversation?.version ?? null,
-          },
-          buildIntent: async (innerTx, record) => {
-            const isBootstrap =
-              input.kind === "change-start" || !nativeConfirmed || !firstAuthority;
-            const includeFull = isBootstrap || input.kind === "change-repair";
-            const userPrompt =
-              input.kind === "change-start"
-                ? `Implement the approved ticket: ${locked.title}\n\n${locked.description}\n\nApproved specification:\n${latestReq.canonicalContent}\n\nWork only in the current checkout. Run local checks. Do not commit or push.`
-                : record.command.kind === "change-prompt" || record.command.kind === "change-repair"
-                  ? record.command.text
-                  : "";
-            const spec = specSchema.parse(JSON.parse(latestReq.canonicalContent));
-            const queryText =
-              input.kind === "change-start"
-                ? [locked.title, locked.description, spec.summary, ...spec.acceptanceCriteria].join(
-                    "\n",
-                  )
-                : userPrompt;
-            const knowledge = await buildKnowledgeContext(innerTx, locked.projectID, queryText);
-            return {
-              sessionID: sessionID ?? `ses_kabiro_${changeID.replaceAll("-", "")}`,
-              promptText: composeBuildPrompt({
-                includeFull,
-                isStart: input.kind === "change-start",
-                userPrompt,
-                technicalDesign,
-                canonicalSpec: latestReq.canonicalContent,
-                knowledge,
-                browserNote: buildBrowserInstructions(record.id),
-                criteriaCount: spec.acceptanceCriteria.length,
-                admittedSkills,
-              }),
-              bootstrap: isBootstrap,
-              title: locked.title,
-              skillAttachments: nativeInputSkills(
-                userPrompt,
-                admittedSkills,
-                assignedSkills.requiredRevisionIds,
-              ),
-            };
-          },
-        };
-      },
+    const { row, latestReq, conversation, existingSession } = await loadAdmittableTicket(
+      tx,
+      ticketID,
+      userID,
+      input,
+    );
+    const { modelID, modelConnection, codingReasoning } = await resolveModel(
+      tx,
+      row.projectID,
+      userID,
+      input,
+    );
+    const assignedSkills = await skills.resolveAssignment("build", tx, {
+      projectID: row.projectID,
+      userID,
+      personal: true,
     });
+    const admittedSkills = await skills.load(assignedSkills.revisionIds, tx);
+
+    const runID = crypto.randomUUID();
+    const rawMcp = await mcpBinding?.admitMcpIn?.(
+      database,
+      tx,
+      runID,
+      row.projectID,
+      userID,
+      "build",
+      true,
+    );
+    const admittedMcp =
+      rawMcp && typeof rawMcp === "object"
+        ? (rawMcp as Record<string, Record<string, unknown>>)
+        : {};
+    const isStart = input.kind === "change-start";
+    const isBootstrap = isStart || !existingSession;
+    const userPrompt = isStart
+      ? `Implement the approved ticket: ${row.title}\n\n${row.description}\n\nApproved specification:\n${latestReq.canonicalContent}\n\nWork only in the current checkout. Run local checks. Do not commit or push.`
+      : input.text;
+    const spec = specSchema.parse(JSON.parse(latestReq.canonicalContent));
+    const queryText = isStart
+      ? [row.title, row.description, spec.summary, ...spec.acceptanceCriteria].join("\n")
+      : userPrompt;
+    const knowledge = await buildKnowledgeContext(tx, row.projectID, queryText);
+    const sessionID = existingSession ?? `ses_kabiro_${ticketID.replaceAll("-", "")}`;
+    const promptID = `msg_kabiro_${runID.replaceAll("-", "")}`;
+    const promptText = composePromptText({
+      includeFull: isBootstrap || input.kind === "change-repair",
+      isStart,
+      userPrompt,
+      technicalDesign: formatTechnicalDesign(
+        row.tdContent ? { content: row.tdContent, meta: row.tdMeta } : undefined,
+      ),
+      canonicalSpec: latestReq.canonicalContent,
+      knowledge,
+      runID,
+      criteriaCount: spec.acceptanceCriteria.length,
+      admittedSkills,
+    });
+
+    return {
+      run: {
+        id: runID,
+        commandId: input.commandId,
+        kind: input.kind === "change-repair" ? "repair" : "build",
+        projectId: row.projectID,
+        ticketId: ticketID,
+        conversationId: conversation?.id ?? null,
+        changeId: ticketID,
+        userId: userID,
+        modelId: modelID,
+        ...(modelConnection ? { modelConnection } : {}),
+        ...(codingReasoning ? { codingReasoning } : {}),
+        skillRevisionIds: assignedSkills.revisionIds,
+        sessionId: sessionID,
+        promptId: promptID,
+        ...(isStart ? {} : { promptText: input.text }),
+        admittedMcp,
+        abort: new AbortController(),
+        startedAt: Date.now(),
+      },
+      intent: {
+        turnID: runID,
+        changeID: ticketID,
+        sessionID,
+        promptID,
+        bootstrap: isBootstrap,
+        title: row.title,
+        criteria: spec.acceptanceCriteria.length,
+        text: promptText,
+        userText: isStart ? null : input.text,
+        skillManifest: nativeSkillManifest(admittedSkills),
+        skills: nativeInputSkills(userPrompt, admittedSkills, assignedSkills.requiredRevisionIds),
+        isReview: false,
+      },
+    };
   }
 
   return {
-    admitIn: (tx: DbExecutor, changeID: string, userID: string, input: ChangeAgentInput) =>
-      admitWithOptions(tx, changeID, userID, input, input.kind === "change-start"),
-    admit: (changeID: string, userID: string, input: ChangeAgentInput) =>
-      database.db.transaction((tx) => admitWithOptions(tx, changeID, userID, input, false)),
-    async intent(turnID: string) {
-      const [row] = await database.db
-        .select({
-          turnID: agentTurn.id,
-          changeID: agentTurn.changeId,
-          sessionID: agentTurn.codingSessionId,
-          promptID: agentTurn.codingPromptId,
-          text: query<string | null>`${agentTurn.meta}->>'codingPromptText'`,
-          bootstrap: query<boolean | null>`(${agentTurn.meta}->>'codingBootstrap')::boolean`,
-          title: query<string | null>`${agentTurn.meta}->>'codingSessionTitle'`,
-          attemptID: agentTurn.codingRuntimeAttemptId,
-          authority: agentTurn.authority,
-          skills: query<
-            Array<{ id: string }>
-          >`COALESCE(${agentTurn.meta}->'codingSkillAttachments', '[]'::jsonb)`,
-          criteria: query<number>`jsonb_array_length(${ticketRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
-        })
-        .from(agentTurn)
-        .innerJoin(
-          ticketRevision,
-          and(
-            eq(ticketRevision.id, query`(${agentTurn.authority}->>'requirementRevisionId')::uuid`),
-            eq(ticketRevision.kind, "requirement"),
-          ),
-        )
-        .where(and(eq(agentTurn.id, turnID), isNotNull(agentTurn.codingPromptId)));
-      if (
-        !row?.changeID ||
-        !row.sessionID ||
-        !row.promptID ||
-        !row.text ||
-        row.bootstrap === null ||
-        !row.title
-      )
-        throw new Error("Change Agent dispatch intent not found");
-      const admittedSkills = await skills.load(
-        (row.authority as AgentTurnAuthority).skillRevisionIds,
-      );
-      return {
-        turnID: row.turnID,
-        changeID: row.changeID,
-        sessionID: row.sessionID,
-        promptID: row.promptID,
-        bootstrap: row.bootstrap,
-        title: row.title,
-        attemptID: row.attemptID,
-        criteria: row.criteria,
-        text: row.text,
-        skillManifest: nativeSkillManifest(admittedSkills),
-        skills: row.skills,
-      };
-    },
+    prepareIn,
+    prepare: (ticketID: string, userID: string, input: ChangeAgentInput) =>
+      database.db.transaction((tx) => prepareIn(tx, ticketID, userID, input)),
   };
 }

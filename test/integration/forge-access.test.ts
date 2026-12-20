@@ -16,7 +16,6 @@ import {
   withMockHttpServer,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
 test(
   "Forge branch protection, origin admission, declared App previews without compute, and repository mirrors",
@@ -85,14 +84,14 @@ test(
                   const stranger = await seedUser(sql, { name: "Stranger" });
                   await sql`UPDATE kabiro.project SET setup_readiness = jsonb_set(setup_readiness, '{configuration}'::text[], '{"state":"ready"}'::jsonb) WHERE id=${previewProj}`;
                   const ws = uid();
-                  await sql`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by) VALUES(${ws},${previewProj},'personal',${owned.userID},'main',${rev},${owned.userID})`;
-                  const attempt = await recordUncreatedWorkspaceAttempt(database, {
-                    workspaceID: ws,
-                    createdBy: owned.userID,
-                    generation: 1,
+                  const spec = JSON.stringify({
                     connectorURL: "wss://owned-app-preview.invalid/internal/runtime-connect",
+                    egressHosts: [],
+                    workerSelector: {},
+                    environment: { environment: "development", version: 0, secretKey: null },
                   });
-                  await sql`UPDATE kabiro.runtime_attempt SET state='ready',declared_apps='["app","app-editor"]'::jsonb WHERE id=${attempt}`;
+                  await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,declared_apps,atespace,actor_name,spec,created_by)
+                    VALUES(${ws},${previewProj},'personal',${owned.userID},'main',${rev},'ready','["app","app-editor"]'::jsonb,${`proj-${previewProj.replaceAll("-", "")}`},${`runtime-${ws.replaceAll("-", "")}`},${spec}::text::jsonb,${owned.userID})`;
                   const previews = createProjectAppPreviews(
                     database,
                     createForgejoClient({ apiURL: `${forgeOrigin}/api/v1/`, token: "tok" }),
@@ -108,9 +107,7 @@ test(
                     "app-editor",
                   ]);
                   expect(
-                    (await previews(previewProj, owned.userID)).some(
-                      (a) => a.attemptID === attempt,
-                    ),
+                    (await previews(previewProj, owned.userID)).some((a) => a.attemptID === ws),
                   ).toBe(true);
                   await sql`UPDATE kabiro.project SET repository_url='file:///owned/app.git' WHERE id=${previewProj}`;
                   await expect(previews(previewProj, owned.userID)).rejects.toThrow(

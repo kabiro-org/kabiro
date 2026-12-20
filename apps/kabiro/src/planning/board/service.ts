@@ -143,6 +143,32 @@ const notifyTicket = (tx: DbExecutor, projectId: string, ticketId: string) =>
     tx,
     ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
   );
+const assertCanLinkDependency = (
+  owner: Awaited<ReturnType<typeof loadTicketMeta>>,
+  target: Awaited<ReturnType<typeof loadTicketMeta>>,
+  dependencies: readonly { ticketId: string; prerequisiteId: string }[],
+  ticketId: string,
+  prerequisiteId: string,
+) => {
+  if (!owner || owner.trashedAt || owner.convertedToEpicId)
+    throw new CommandError("conflict", "Ticket version conflict");
+  if (!target) throw new CommandError("not-found", "Prerequisite Ticket not found");
+  if (target.trashedAt)
+    throw new CommandError("conflict", "Restore the prerequisite Ticket before linking");
+  if (target.convertedToEpicId)
+    throw new CommandError("conflict", "Link an Epic member instead of the original intent");
+  if (owner.branchName !== null || owner.deliveryState !== null)
+    throw new CommandError(
+      "conflict",
+      "Implementation has already been admitted. Create a new Ticket for new prerequisites.",
+    );
+  if (dependencies.some((e) => e.ticketId === ticketId && e.prerequisiteId === prerequisiteId))
+    throw new CommandError("conflict", "This prerequisite is already linked");
+  if (dependencyWouldCycle(dependencies, ticketId, prerequisiteId))
+    throw new CommandError("conflict", "Ticket dependencies cannot contain a cycle");
+  return owner;
+};
+
 const loadTicketMeta = async (tx: DbExecutor, ticketId: string, projectId: string) =>
   (
     await tx
@@ -150,6 +176,8 @@ const loadTicketMeta = async (tx: DbExecutor, ticketId: string, projectId: strin
         version: ticket.version,
         trashedAt: ticket.trashedAt,
         convertedToEpicId: ticket.convertedToEpicId,
+        branchName: ticket.branchName,
+        deliveryState: ticket.deliveryState,
       })
       .from(ticket)
       .where(and(eq(ticket.id, ticketId), eq(ticket.projectId, projectId)))
@@ -537,10 +565,9 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
     addTicketDependency(userID: string, rawInput: z.input<typeof ticketDependencyInput>) {
       const args = ticketDependencyInput.parse(rawInput);
       return withProjectTx(userID, args.projectId, async (tx) => {
-        const [owner, target, admitted, dependencies] = await Promise.all([
+        const [owner, target, dependencies] = await Promise.all([
           loadTicketMeta(tx, args.ticketId, args.projectId),
           loadTicketMeta(tx, args.prerequisiteId, args.projectId),
-          tx.query.change.findFirst({ columns: { id: true }, where: { ticketId: args.ticketId } }),
           tx
             .select({
               ticketId: ticketDependency.ticketId,
@@ -549,26 +576,13 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
             .from(ticketDependency)
             .where(eq(ticketDependency.projectId, args.projectId)),
         ]);
-        if (!owner || owner.trashedAt || owner.convertedToEpicId)
-          throw new CommandError("conflict", "Ticket version conflict");
-        if (!target) throw new CommandError("not-found", "Prerequisite Ticket not found");
-        if (target.trashedAt)
-          throw new CommandError("conflict", "Restore the prerequisite Ticket before linking");
-        if (target.convertedToEpicId)
-          throw new CommandError("conflict", "Link an Epic member instead of the original intent");
-        if (admitted)
-          throw new CommandError(
-            "conflict",
-            "Implementation has already been admitted. Create a new Ticket for new prerequisites.",
-          );
-        if (
-          dependencies.some(
-            (e) => e.ticketId === args.ticketId && e.prerequisiteId === args.prerequisiteId,
-          )
-        )
-          throw new CommandError("conflict", "This prerequisite is already linked");
-        if (dependencyWouldCycle(dependencies, args.ticketId, args.prerequisiteId))
-          throw new CommandError("conflict", "Ticket dependencies cannot contain a cycle");
+        const validOwner = assertCanLinkDependency(
+          owner,
+          target,
+          dependencies,
+          args.ticketId,
+          args.prerequisiteId,
+        );
         const [inserted] = await tx
           .insert(ticketDependency)
           .values({ ...args, createdBy: userID })
@@ -577,7 +591,7 @@ export function createPlanningService(database: ReturnType<typeof createDatabase
         await notifyTicket(tx, args.projectId, args.ticketId);
         return {
           dependency: { ...inserted, createdAt: inserted.createdAt.getTime() },
-          version: owner.version,
+          version: validOwner.version,
         };
       });
     },

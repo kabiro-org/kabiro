@@ -370,7 +370,7 @@ describe("runtime-origin routing, grants, internal & health protocols", () => {
     ).toBe(404);
     expect([
       txs,
-      grants[0]?.text.includes("a.spec IS NOT NULL"),
+      grants[0]?.text.includes("w.spec IS NOT NULL"),
       grants[0]?.parameters.includes(attemptID),
     ]).toEqual([1, true, true]);
 

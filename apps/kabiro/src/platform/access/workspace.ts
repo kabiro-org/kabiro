@@ -1,15 +1,7 @@
-import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
+import { and, eq, sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import {
-  agentTurn,
-  authUser,
-  change,
-  developmentWorkspace,
-  project,
-  projectMembership,
-  runtimeAttempt,
-  ticket,
-} from "#db/schema";
+import { authUser, project, projectMembership, ticket, workspace } from "#db/schema";
+import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
 import { resolveProjectCapabilities } from "./authority";
 
@@ -34,29 +26,12 @@ export type AuthorizedWorkspaceRow = WorkspaceAuthority & {
   attemptID: string | null;
   attemptState: string | null;
   attemptFailure: string | null;
-  attemptGeneration: string | null;
   attemptReady: boolean;
   attemptReadable: boolean;
   attemptBinding: unknown;
 };
 
-const liveNativeActorSql = expression`(${runtimeAttempt.actorUid} IS NOT NULL AND ${runtimeAttempt.state} <> 'stopped')`;
-
-function attemptJoinCondition(mode: "none" | "latest" | "ready" | "active-change") {
-  if (mode === "none") return expression`false`;
-  const sameWs = eq(runtimeAttempt.workspaceId, developmentWorkspace.id);
-  if (mode === "latest")
-    return and(
-      sameWs,
-      expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${developmentWorkspace.id} AND newer.generation>${runtimeAttempt.generation})`,
-    );
-  if (mode === "ready") return and(sameWs, eq(runtimeAttempt.state, "ready"));
-  return and(
-    sameWs,
-    eq(runtimeAttempt.projectId, developmentWorkspace.projectId),
-    expression`((${developmentWorkspace.changeId} IS NULL AND ${runtimeAttempt.changeId} IS NULL) OR (${developmentWorkspace.changeId} IS NOT NULL AND ${runtimeAttempt.changeId} = ${developmentWorkspace.changeId} AND ${runtimeAttempt.id} = ${change.runtimeAttemptId}))`,
-  );
-}
+const ticketChangeActiveSql = expression<boolean>`(${ticket.branchName} IS NOT NULL OR ${ticket.deliveryState} IS NOT NULL) AND (${ticket.deliveryState} IS NULL OR ${ticket.deliveryState} NOT IN ('delivering', 'delivered')) AND ${ticket.trashedAt} IS NULL`;
 
 export async function resolveAuthorizedWorkspaceIn(
   sql: WorkspaceDb,
@@ -75,28 +50,28 @@ export async function resolveAuthorizedWorkspaceIn(
   const whereClause =
     "workspaceID" in target
       ? and(
-          eq(developmentWorkspace.id, target.workspaceID),
-          ...(options.kind ? [eq(developmentWorkspace.kind, options.kind)] : []),
+          eq(workspace.id, target.workspaceID),
+          ...(options.kind ? [eq(workspace.kind, options.kind)] : []),
         )
       : and(
-          eq(developmentWorkspace.projectId, target.projectID),
-          eq(developmentWorkspace.kind, "personal"),
-          eq(developmentWorkspace.ownerUserId, userID),
+          eq(workspace.projectId, target.projectID),
+          eq(workspace.kind, "personal"),
+          eq(workspace.ownerUserId, userID),
         );
 
   const [row] = await sql
     .select({
-      workspaceID: developmentWorkspace.id,
-      projectID: developmentWorkspace.projectId,
+      workspaceID: workspace.id,
+      projectID: workspace.projectId,
       projectName: project.name,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
-      kind: developmentWorkspace.kind,
-      ownerID: developmentWorkspace.ownerUserId,
-      changeID: developmentWorkspace.changeId,
-      baseSha: change.baseSha,
+      kind: workspace.kind,
+      ownerID: workspace.ownerUserId,
+      ticketID: workspace.ticketId,
+      baseSha: ticket.baseSha,
       ticketTitle: ticket.title,
-      available: expression<boolean>`${developmentWorkspace.kind}='personal' OR (${change.state} IN ('starting','active','failed') AND ${ticket.trashedAt} IS NULL)`,
+      available: expression<boolean>`${workspace.kind} = 'personal' OR (${ticketChangeActiveSql})`,
       accountUserID: authUser.id,
       authorName: authUser.name,
       authorEmail: authUser.email,
@@ -104,29 +79,20 @@ export async function resolveAuthorizedWorkspaceIn(
       administratorSince: authUser.administratorSince,
       role: projectMembership.role,
       manageProject: projectMembership.manageProject,
-      hasActiveCodingTurn: options.write
-        ? expression<boolean>`(${developmentWorkspace.changeId} IS NOT NULL AND EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id = ${developmentWorkspace.changeId} AND t.state IN ('pending','dispatching','running')))`
-        : expression<boolean>`false`,
-      attemptID: runtimeAttempt.id,
-      attemptState: runtimeAttempt.state,
-      attemptFailure: runtimeAttempt.failure,
-      attemptGeneration: expression<string | null>`${runtimeAttempt.generation}::text`,
-      attemptReady: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorSql})`,
-      attemptReadable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorSql})`,
-      attemptBinding: options.includeBinding ? runtimeAttempt.spec : expression<unknown>`NULL`,
+      state: workspace.state,
+      failure: workspace.failure,
+      actorUid: workspace.actorUid,
+      spec: options.includeBinding ? workspace.spec : expression<unknown>`NULL`,
     })
-    .from(developmentWorkspace)
-    .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
+    .from(workspace)
+    .innerJoin(project, eq(project.id, workspace.projectId))
     .leftJoin(authUser, eq(authUser.id, userID))
     .leftJoin(
       projectMembership,
       and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, authUser.id)),
     )
-    .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
-    .leftJoin(ticket, eq(ticket.id, developmentWorkspace.ticketId))
-    .leftJoin(runtimeAttempt, attemptJoinCondition(options.attempt ?? "none"))
+    .leftJoin(ticket, eq(ticket.id, workspace.ticketId))
     .where(whereClause)
-    .orderBy(desc(runtimeAttempt.generation))
     .limit(1);
 
   if (!row) throw new CommandError("not-found", options.notFoundMessage ?? "Workspace not found");
@@ -139,22 +105,41 @@ export async function resolveAuthorizedWorkspaceIn(
     throw new CommandError("forbidden", "Developer access required");
   if (row.kind === "personal" && row.ownerID !== userID)
     throw new CommandError("not-found", "Workspace not found");
-  if (options.write && row.hasActiveCodingTurn)
+
+  const changeID = row.kind === "ticket" ? row.ticketID : null;
+  if (options.write && changeID && activeRuns.hasActiveChange(changeID))
     throw new CommandError(
       "conflict",
       "Coding agent is working on this Ticket. Stop Coding before editing.",
     );
 
-  const {
-    accountUserID: _a,
-    disabledAt: _d,
-    administratorSince: _as,
-    role: _r,
-    manageProject: _mp,
-    hasActiveCodingTurn: _ct,
-    ...authorized
-  } = row;
-  return authorized;
+  const attemptMode = options.attempt ?? "none";
+  const includeAttempt =
+    attemptMode !== "none" && (attemptMode !== "ready" || row.state === "ready");
+  const liveActor = row.actorUid !== null && row.state !== "stopped";
+
+  return {
+    workspaceID: row.workspaceID,
+    projectID: row.projectID,
+    projectName: row.projectName,
+    repositoryURL: row.repositoryURL,
+    defaultBranch: row.defaultBranch,
+    kind: row.kind,
+    ownerID: row.ownerID,
+    changeID,
+    baseSha: row.baseSha,
+    ticketTitle: row.ticketTitle,
+    available: row.available,
+    authorName: row.authorName,
+    authorEmail: row.authorEmail,
+    attemptID: includeAttempt ? row.workspaceID : null,
+    attemptState: includeAttempt ? row.state : null,
+    attemptFailure: includeAttempt ? row.failure : null,
+    attemptReady: includeAttempt && row.state === "ready" && liveActor,
+    attemptReadable:
+      includeAttempt && (row.state === "starting" || row.state === "ready") && liveActor,
+    attemptBinding: includeAttempt ? row.spec : null,
+  };
 }
 
 const pickAuthority = ({
@@ -178,30 +163,3 @@ export const workspaceWriteAuthorityIn = async (
   userID: string,
 ) =>
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }, { write: true }));
-
-export async function readChangeScopeIn(sql: WorkspaceDb, changeID: string) {
-  const [row] = await sql
-    .select({
-      projectID: change.projectId,
-      available: expression<boolean>`${change.state} IN ('starting','active','failed') AND ${change.cancelRequestedAt} IS NULL AND ${ticket.trashedAt} IS NULL`,
-    })
-    .from(change)
-    .innerJoin(ticket, eq(ticket.id, change.ticketId))
-    .where(eq(change.id, changeID));
-  if (!row) throw new CommandError("not-found", "Change not found");
-  return row;
-}
-
-export async function hasActiveCodingTurnIn(sql: WorkspaceDb, changeID: string): Promise<boolean> {
-  const [activeTurn] = await sql
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.changeId, changeID),
-        inArray(agentTurn.state, ["pending", "dispatching", "running"]),
-      ),
-    )
-    .limit(1);
-  return Boolean(activeTurn);
-}

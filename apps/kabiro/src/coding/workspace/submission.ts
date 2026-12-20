@@ -1,16 +1,13 @@
-import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { authUser, change, developmentWorkspace, project, runtimeAttempt } from "#db/schema";
+import { authUser, project, ticket, workspace } from "#db/schema";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import {
-  readChangeScopeIn,
-  workspaceAuthorityIn,
-  workspaceWriteAuthorityIn,
-} from "../../platform/access/workspace";
+import { activeRuns } from "../../agents/active-runs";
+import { workspaceAuthorityIn, workspaceWriteAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import {
@@ -33,6 +30,17 @@ const KNOWN_REJECTIONS = new Set([
   "workspace HEAD no longer matches the commit intent",
   "an ordinary commit cannot accept an unadmitted merge",
 ]);
+const MAX_SUBMISSION_RECEIPTS = 500;
+
+type SubmissionReceipt = {
+  requestID: string;
+  workspaceID: string;
+  changeID: string;
+  attemptID: string;
+  submittedBy: string;
+  state: "succeeded";
+  commitSHA: string;
+};
 
 export function createWorkspaceSubmission(
   database: ReturnType<typeof createDatabase>,
@@ -44,25 +52,16 @@ export function createWorkspaceSubmission(
   const pending = new Set<Promise<unknown>>();
   const queue = createKeyedQueue();
   const committedListeners = new Set<(changeID: string) => void>();
+  const completedSubmissions = new Map<string, SubmissionReceipt>();
   let closing = false;
 
-  const findSubmission = async (id: string) =>
-    (
-      await database.db
-        .select({
-          requestID: query<string>`${change.submissionId}::text`,
-          workspaceID: query<string>`${developmentWorkspace.id}::text`,
-          changeID: change.id,
-          attemptID: query<string>`${change.runtimeAttemptId}::text`,
-          submittedBy: query<string>`${change.submissionActorId}::text`,
-          state: query<string>`'succeeded'`,
-          commitSHA: change.headSha,
-        })
-        .from(change)
-        .innerJoin(developmentWorkspace, eq(developmentWorkspace.changeId, change.id))
-        .where(eq(change.submissionId, id))
-        .limit(1)
-    )[0] ?? null;
+  const rememberReceipt = (receipt: SubmissionReceipt) => {
+    completedSubmissions.set(receipt.requestID, receipt);
+    if (completedSubmissions.size > MAX_SUBMISSION_RECEIPTS) {
+      const oldest = completedSubmissions.keys().next().value;
+      if (oldest !== undefined) completedSubmissions.delete(oldest);
+    }
+  };
 
   async function loadAuthorizedScopeIn(
     tx: DbExecutor,
@@ -73,43 +72,42 @@ export function createWorkspaceSubmission(
     await (write ? workspaceWriteAuthorityIn : workspaceAuthorityIn)(tx, workspaceID, userID);
     const [row] = await tx
       .select({
-        workspaceID: developmentWorkspace.id,
-        changeID: change.id,
-        attemptID: runtimeAttempt.id,
+        workspaceID: workspace.id,
+        ticketID: ticket.id,
+        attemptID: workspace.id,
         repositoryURL: project.repositoryUrl,
-        nativeIntent: runtimeAttempt.spec,
-        branch: change.branchName,
+        nativeIntent: workspace.spec,
+        branch: ticket.branchName,
+        deliveryState: ticket.deliveryState,
         authorName: authUser.name,
         authorEmail: authUser.email,
       })
-      .from(developmentWorkspace)
-      .innerJoin(change, eq(change.id, developmentWorkspace.changeId))
-      .innerJoin(
-        runtimeAttempt,
-        and(
-          eq(runtimeAttempt.id, change.runtimeAttemptId),
-          eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-        ),
-      )
-      .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
+      .from(workspace)
+      .innerJoin(ticket, eq(ticket.id, workspace.ticketId))
+      .innerJoin(project, eq(project.id, workspace.projectId))
       .innerJoin(authUser, eq(authUser.id, userID))
       .where(
         and(
-          eq(developmentWorkspace.id, workspaceID),
-          eq(developmentWorkspace.kind, "ticket"),
-          inArray(change.state, ["active", "starting", "failed"]),
-          isNull(change.cancelRequestedAt),
-          eq(runtimeAttempt.state, "ready"),
+          eq(workspace.id, workspaceID),
+          eq(workspace.kind, "ticket"),
+          eq(workspace.state, "ready"),
+          isNull(ticket.trashedAt),
+          isNotNull(ticket.branchName),
         ),
       );
-    if (!row || !hub.connected(row.attemptID))
+    if (!row?.branch || !hub.connected(row.attemptID))
       throw new CommandError(
         "conflict",
         "Start the selected Ticket Workspace before submitting saved source",
       );
-    if (write && !(await readChangeScopeIn(tx, row.changeID)).available)
+    if (write && (row.deliveryState === "delivered" || Boolean(activeRuns.byTicket(row.ticketID))))
       throw new CommandError("conflict", "Shared submission authority changed");
-    return { ...row, cloneURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent) };
+    return {
+      ...row,
+      branch: row.branch,
+      changeID: row.ticketID,
+      cloneURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent),
+    };
   }
 
   return {
@@ -190,7 +188,7 @@ export function createWorkspaceSubmission(
       const task = (async () => {
         const input = workspaceSubmissionInput.parse(raw);
         return queue.run(input.workspaceID, async () => {
-          const existing = await findSubmission(input.requestID);
+          const existing = completedSubmissions.get(input.requestID);
           if (existing) {
             if (existing.workspaceID !== input.workspaceID || existing.submittedBy !== userID)
               throw new CommandError(
@@ -207,37 +205,18 @@ export function createWorkspaceSubmission(
           );
           const commitSHA = await pushCandidate(saved, input);
           await database.db.transaction(async (tx) => {
-            const locked = await readChangeScopeIn(tx, saved.changeID);
             await tx
-              .update(change)
+              .update(ticket)
               .set({
                 headSha: commitSHA,
-                submittedCommitSha: commitSHA,
-                failure: null,
-                sessionState: query`CASE WHEN ${change.sessionState} IS NULL THEN NULL ELSE 'committed' END`,
-                sessionUpdatedAt: query`CASE WHEN ${change.sessionState} IS NULL THEN ${change.sessionUpdatedAt} ELSE now() END`,
-                committedAt: query`now()`,
-                commitSource: "workspace",
-                integrationConflictBaseSha: null,
-                submissionId: input.requestID,
-                submissionActorId: userID,
+                deliveryState: "verifying",
+                deliveryError: null,
+                updatedAt: query`now()`,
               })
-              .where(eq(change.id, saved.changeID));
-            if (locked.available)
-              await tx
-                .update(change)
-                .set({ state: "active", failure: null, version: query`${change.version}+1` })
-                .where(
-                  and(
-                    eq(change.id, saved.changeID),
-                    eq(change.runtimeAttemptId, saved.attemptID),
-                    inArray(change.state, ["starting", "failed"]),
-                  ),
-                );
-            await notifyChangeById(tx, saved.changeID);
+              .where(eq(ticket.id, saved.ticketID));
+            await notifyChangeById(tx, saved.ticketID);
           });
-          for (const l of committedListeners) l(saved.changeID);
-          return {
+          const receipt: SubmissionReceipt = {
             requestID: input.requestID,
             workspaceID: input.workspaceID,
             changeID: saved.changeID,
@@ -246,6 +225,9 @@ export function createWorkspaceSubmission(
             commitSHA,
             submittedBy: userID,
           };
+          rememberReceipt(receipt);
+          for (const l of committedListeners) l(saved.changeID);
+          return receipt;
         });
       })();
       pending.add(task);
@@ -256,7 +238,7 @@ export function createWorkspaceSubmission(
       }
     },
     async observe(userID: string, id: string) {
-      const record = await findSubmission(z.uuid().parse(id));
+      const record = completedSubmissions.get(z.uuid().parse(id));
       if (!record) throw new CommandError("not-found", "Workspace submission not found");
       await workspaceAuthorityIn(database.db, record.workspaceID, userID);
       return record;

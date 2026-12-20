@@ -11,13 +11,13 @@ import {
 } from "../access/contracts";
 import {
   authMiddleware,
-  idAndInput as idWith,
-  idInput as id,
-  type KabiroFunctionContext,
   noInput as empty,
-  schemaInput as v,
-  twoIdsInput as twoIds,
+  idInput as id,
+  idAndInput as idWith,
+  type KabiroFunctionContext,
   withActor as run,
+  twoIdsInput as twoIds,
+  schemaInput as v,
   writeMiddleware,
 } from "./context";
 

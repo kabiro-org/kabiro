@@ -1,18 +1,18 @@
 import { sql as query } from "drizzle-orm";
 import { candidateReviewResultInput } from "#domain/review";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { publishWorkspaceCandidate } from "../../agents/agent/api";
-import { projectDevelopmentAuthorityIn, requireChangeIn } from "../../platform/access/api";
+import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { createWorkWatch, runBounded } from "../../shared/run-bounded";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { prNum } from "../change/api";
 import type { ChangeCodeDiff, DeliveryView } from "./contracts";
-import { createDeliveryPromotion, ensurePullRequest, reconcileMerge } from "./promotion";
+import { deliverApprovedTicket, ensurePullRequest } from "./promotion";
 import { type RetryDeliveryStep, retryDeliveryStep } from "./retry";
 import {
   type AgentController,
   assertReadyForDelivery,
+  buildDeliveryView,
   countFailedCorrections,
   type Database,
   type DeliveryIntegration,
@@ -40,24 +40,24 @@ export function createDeliveryController(
   database: Database,
   runtime: RuntimeController,
   agent: AgentController,
-  retireBranch: (changeID: string) => Promise<void>,
+  retireBranch: (ticketID: string) => Promise<void>,
   forgeBinding: { client: ForgeClient; owner: string },
   integration?: DeliveryIntegration,
 ) {
   const db = database.db;
   const { client: forge, owner: allowedOwner } = forgeBinding;
-  const reconcilePromotion = createDeliveryPromotion(database, runtime, forge, retireBranch);
   const running = new Map<string, Promise<boolean>>();
   const dirty = new Set<string>();
   const pending = new Set<Promise<unknown>>();
+  const promptedReviewRepairs = new Set<string>();
   const mergeQueue = createKeyedQueue();
   let [closed, reconcilingAll] = [false, false];
   let closing: Promise<void> | undefined;
-  const failedCorrections = (changeID: string) => countFailedCorrections(db, changeID);
+  const failedCorrections = (ticketID: string) => countFailedCorrections(db, ticketID);
   const checks = createDeliveryVerification(database, runtime, forge, agent, failedCorrections);
   const watch = createWorkWatch<string>(
-    (changeID) => {
-      void reconcileTracked(changeID).catch(() => {});
+    (ticketID) => {
+      void reconcileTracked(ticketID).catch(() => {});
     },
     { baseRetryMs: 10_000 },
   );
@@ -67,17 +67,15 @@ export function createDeliveryController(
     const v = state.verification;
     if (
       v?.runnerID ||
-      (v?.runtimeState && !["stopped", "failed"].includes(v.runtimeState)) ||
-      state.state === "delivering"
+      (v?.actorState && !["stopped", "failed"].includes(v.actorState)) ||
+      state.deliveryState === "delivering"
     )
       return true;
-    if (state.state === "delivered") {
-      const p = state.promotion;
-      return Boolean(p && p.state !== "failed" && (!p.completedAt || p.lastError !== null));
-    }
     if (
-      state.state === "cancelled" ||
-      state.state === "failed" ||
+      state.deliveryState === "delivered" ||
+      state.deliveryState === "failed" ||
+      state.deliveryState === null ||
+      state.ticketState === "cancelled" ||
       state.trashed ||
       nextDeliveryAction(state).kind === "noop"
     )
@@ -97,12 +95,12 @@ export function createDeliveryController(
     );
   }
 
-  function reconcileTracked(changeID: string): Promise<boolean> {
+  function reconcileTracked(ticketID: string): Promise<boolean> {
     if (closed) return Promise.resolve(false);
-    watch.clear(changeID);
-    const active = running.get(changeID);
+    watch.clear(ticketID);
+    const active = running.get(ticketID);
     if (active) {
-      dirty.add(changeID);
+      dirty.add(ticketID);
       return active;
     }
     const task = (async (): Promise<boolean> => {
@@ -110,89 +108,85 @@ export function createDeliveryController(
       let followUp: "watch" | "retry" | "none" = "none";
       try {
         do {
-          dirty.delete(changeID);
-          const outcome = await reconcilePass(changeID);
+          dirty.delete(ticketID);
+          const outcome = await reconcilePass(ticketID);
           if (outcome.progressed) progressed = true;
           followUp = outcome.followUp;
-        } while (dirty.delete(changeID) && !closed);
+        } while (dirty.delete(ticketID) && !closed);
         return progressed;
       } finally {
-        running.delete(changeID);
+        running.delete(ticketID);
         if (!closed) {
           if (followUp === "watch") {
-            watch.reset(changeID);
-            watch.schedule(changeID, 5_000);
-          } else if (followUp === "retry") watch.retry(changeID);
-          else watch.reset(changeID);
+            watch.reset(ticketID);
+            watch.schedule(ticketID, 5_000);
+          } else if (followUp === "retry") watch.retry(ticketID);
+          else watch.reset(ticketID);
         }
       }
     })();
-    running.set(changeID, task);
+    running.set(ticketID, task);
     pending.add(task);
     void task.finally(() => void pending.delete(task)).catch(() => {});
     return task;
   }
 
-  const reconcile = (changeID: string): Promise<void> => reconcileTracked(changeID).then(() => {});
+  const reconcile = (ticketID: string): Promise<void> => reconcileTracked(ticketID).then(() => {});
 
-  async function ensureCandidateReview(change: DeliveryState) {
-    const [ver] = await db.execute<{ id: string }>(
-      query`SELECT id FROM kabiro.verification WHERE change_id=${change.id} AND commit_sha=${change.commitSHA} AND state='succeeded'`,
-    );
-    if (!ver || !(await checks.cleanupConfirmed(ver.id))) return;
-    await notifyIf(
-      db,
-      await db.execute<{ id: string }>(query`
-      UPDATE kabiro.verification
-      SET review_id=${crypto.randomUUID()}::uuid, review_state='pending', review_base_sha=${change.baseSHA},
-          review_created_by=${change.userID}::uuid, review_repair_command_id=${crypto.randomUUID()}::uuid,
-          review_focus_id=(
-            SELECT r.id FROM kabiro.verification r JOIN kabiro.agent_turn t ON t.id=r.review_turn_id
-            WHERE r.change_id=${change.id} AND r.commit_sha<>${change.commitSHA}
-              AND r.review_state IN ('passed','changes-requested') AND t.state='completed'
-              AND (r.review_state='passed' OR r.review_repair_prompted_at IS NOT NULL)
-            ORDER BY r.created_at DESC LIMIT 1
-          )
-      WHERE id=${ver.id}::uuid AND review_id IS NULL RETURNING id`),
-      change.id,
-    );
+  async function ensureCandidateReview(state: DeliveryState) {
+    const v = state.verification;
+    if (v?.state !== "succeeded" || !(await checks.cleanupConfirmed(v.id))) return;
+    if (!state.latestReview) {
+      await notifyIf(
+        db,
+        await db.execute<{ id: string }>(query`
+          UPDATE kabiro.verification
+          SET review_id=${crypto.randomUUID()}::uuid, review_state='pending', updated_at=now()
+          WHERE id=${v.id}::uuid AND review_id IS NULL RETURNING id`),
+        state.id,
+      );
+      await db.execute(query`
+        UPDATE kabiro.ticket SET delivery_state='reviewing', updated_at=now()
+        WHERE id=${state.id} AND delivery_state IN ('building','verifying')`);
+    }
     const [review] = await db.execute<{
       id: string;
-      turnID: string | null;
       state: string;
       result: unknown;
-      repairCommandID: string;
-      repaired: boolean;
-      userID: string;
-      sessionState: string | null;
     }>(query`
-      SELECT v.review_id AS id, v.review_turn_id AS "turnID", v.review_state AS state, v.review_result AS result,
-        v.review_repair_command_id AS "repairCommandID", v.review_repair_prompted_at IS NOT NULL AS repaired,
-        COALESCE(v.review_created_by, v.created_by) AS "userID", c.session_state AS "sessionState"
-      FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id
-      WHERE v.id=${ver.id} AND v.commit_sha=${change.commitSHA} AND v.review_id IS NOT NULL LIMIT 1`);
-    if (
-      !review ||
-      (review.sessionState && review.sessionState !== "committed") ||
-      (await hasActiveAgentTurn(db, change.id))
-    )
-      return;
-    if (!review.turnID) {
+      SELECT review_id AS id, review_state AS state, review_result AS result
+      FROM kabiro.verification
+      WHERE id=${v.id} AND commit_sha=${state.commitSHA} AND review_id IS NOT NULL
+      LIMIT 1`);
+    if (!review || hasActiveAgentTurn(state.id)) return;
+    if (review.state === "pending") {
       if (!agent.review) throw new Error("Independent candidate review is not configured");
-      return void (await agent.review(change.id, review.id, review.userID));
+      await agent.review(state.id, review.id, state.userID);
+      return;
     }
-    if (review.state !== "changes-requested" || review.repaired) return;
-    if ((await failedCorrections(change.id)) >= 3)
+    if (review.state === "passed") {
+      await notifyIf(
+        db,
+        await db.execute<{ id: string }>(query`
+          UPDATE kabiro.ticket SET delivery_state='ready', updated_at=now()
+          WHERE id=${state.id} AND delivery_state IN ('verifying','reviewing') RETURNING id`),
+        state.id,
+      );
+      return;
+    }
+    if (review.state !== "changes-requested" || promptedReviewRepairs.has(review.id)) return;
+    if ((await failedCorrections(state.id)) >= 3)
       throw new Error(
         "Automatic correction paused after three failed candidates. Review the findings and resume Build manually.",
       );
     const findings = candidateReviewResultInput
       .parse(review.result)
       .findings.filter((f) => f.severity === "blocking");
+    promptedReviewRepairs.add(review.id);
     await agent.prompt(
-      change.id,
+      state.id,
       [
-        `Independent review of commit ${change.commitSHA} found these reproducible defects within the approved scope:`,
+        `Independent review of commit ${state.commitSHA} found these reproducible defects within the approved scope:`,
         ...findings.map(
           (f, i) =>
             `${i + 1}. ${f.title}${f.path ? ` (${f.path}${f.line ? `:${f.line}` : ""})` : ""}\n${f.explanation}\nReproduction: ${f.reproduction}`,
@@ -200,16 +194,16 @@ export function createDeliveryController(
         "Add or extend regression coverage for each fixed defect where the existing test toolchain supports it. Do not replace failing checks with skipped or weaker tests.",
         "Fix these defects in the retained checkout, preserve unrelated human edits and run the relevant checks. Do not weaken tests, expand scope for cosmetic preferences, commit or push. Kabiro will submit the corrected candidate for new exact Verification and independent review.",
       ].join("\n\n"),
-      change.userID,
-      review.repairCommandID,
+      state.userID,
+      review.id,
       true,
     );
     await notifyIf(
       db,
-      await db.execute<{ id: string }>(
-        query`UPDATE kabiro.verification SET review_repair_prompted_at=now() WHERE review_id=${review.id} AND review_repair_prompted_at IS NULL RETURNING id`,
-      ),
-      change.id,
+      await db.execute<{ id: string }>(query`
+        UPDATE kabiro.ticket SET delivery_state='building', updated_at=now()
+        WHERE id=${state.id} AND delivery_state IN ('verifying','reviewing','ready') RETURNING id`),
+      state.id,
     );
   }
 
@@ -217,7 +211,7 @@ export function createDeliveryController(
     state: DeliveryState,
     repo: ReturnType<typeof forgeRepositoryFromURL>,
   ) {
-    if (!integration || state.state !== "active") return state;
+    if (!integration || !state.baseSHA) return state;
     const base =
       (state.defaultBranch && typeof forge.getBranch === "function"
         ? await forge.getBranch(repo, state.defaultBranch)
@@ -239,53 +233,45 @@ export function createDeliveryController(
       if (action.kind === "cancel") await checks.cancel(state.id, repo);
       return action.kind === "cancel";
     }
-    await publishWorkspaceCandidate(database, state.id);
     await checks.cancel(state.id, repo, state.commitSHA);
-    if (action.kind === "reconcile-delivered") {
-      await reconcilePromotion(state, repo);
-      return true;
-    }
-    if (action.kind === "reconcile-merge") {
-      return mergeQueue.run(state.projectID, async () => {
-        if (closed) return false;
-        const fresh = await loadDeliveryState(db, state.id);
-        if (!fresh) return false;
-        const pull = await ensurePullRequest(db, forge, allowedOwner, fresh);
-        await reconcileMerge(database, forge, fresh, pull.repository);
-        await reconcilePromotion(fresh, pull.repository);
-        return true;
-      });
-    }
     const synced = await syncBaseBranch(state, repo);
     if (!synced) return true;
     state = synced;
     if (nextDeliveryAction(state).kind !== "verify-and-review") return false;
     const pull = await ensurePullRequest(db, forge, allowedOwner, state);
     await checks.ensure(state, pull.repository, pull.pullRequest);
-    if (pull.pullRequest.headSha === state.commitSHA && !pull.pullRequest.merged)
-      await ensureCandidateReview(state);
+    const afterChecks = await loadDeliveryState(db, state.id);
+    if (
+      afterChecks &&
+      pull.pullRequest.headSha === afterChecks.commitSHA &&
+      !pull.pullRequest.merged
+    )
+      await ensureCandidateReview(afterChecks);
     return true;
   }
 
   async function reconcilePass(
-    changeID: string,
+    ticketID: string,
   ): Promise<{ progressed: boolean; followUp: "watch" | "retry" | "none" }> {
     try {
-      const initial = await loadDeliveryState(db, changeID);
+      const initial = await loadDeliveryState(db, ticketID);
       if (!initial) return { progressed: false, followUp: "none" };
       const progressed = await runReconcile(initial);
-      const after = progressed ? await loadDeliveryState(db, changeID) : initial;
+      const after = progressed ? await loadDeliveryState(db, ticketID) : initial;
       return { progressed, followUp: needsDeliveryFollowUp(after) ? "watch" : "none" };
     } catch (cause) {
       const message = failureMessage(cause, "Delivery failed");
       await notifyIf(
         db,
-        await database.client<{ id: string }[]>`
-        UPDATE kabiro.change SET failure=${message}, version=version+1
-        WHERE id=${changeID} AND state NOT IN ('cancelled','delivered') AND failure IS DISTINCT FROM ${message} RETURNING id`,
-        changeID,
+        await db.execute<{ id: string }>(query`
+          UPDATE kabiro.ticket
+          SET delivery_error=${message}, version=version+1, updated_at=now()
+          WHERE id=${ticketID} AND delivery_state IS NOT NULL AND delivery_state <> 'delivered'
+            AND delivery_error IS DISTINCT FROM ${message}
+          RETURNING id`),
+        ticketID,
       );
-      const after = await loadDeliveryState(db, changeID).catch(() => null);
+      const after = await loadDeliveryState(db, ticketID).catch(() => null);
       return { progressed: false, followUp: needsDeliveryFollowUp(after) ? "retry" : "none" };
     }
   }
@@ -301,11 +287,11 @@ export function createDeliveryController(
       if (reconcilingAll) return true;
       reconcilingAll = true;
       try {
-        const changes = await listReconcilableChanges(db);
-        if (!changes.length) return false;
+        const tickets = await listReconcilableChanges(db);
+        if (!tickets.length) return false;
         let progressed = false;
-        await runBounded(changes, 6, async (c) => {
-          if (await reconcileTracked(c.id)) progressed = true;
+        await runBounded(tickets, 6, async (t) => {
+          if (await reconcileTracked(t.id)) progressed = true;
         });
         return progressed;
       } finally {
@@ -316,18 +302,18 @@ export function createDeliveryController(
       if (closed) return;
       const rows = await db.execute<{ id: string }>(query`
         SELECT DISTINCT id FROM (
-          SELECT change_id AS id FROM kabiro.verification WHERE runtime_attempt_id=${attemptID}
+          SELECT ticket_id AS id FROM kabiro.workspace WHERE id=${attemptID}::uuid AND ticket_id IS NOT NULL
           UNION ALL
-          SELECT id FROM kabiro.change WHERE state IN ('delivering','delivered') AND staging_promotion IS NOT NULL
-            AND (staging_promotion->>'completedAt') IS NULL AND (staging_promotion->>'replacementRuntimeAttemptId')=${attemptID}
+          SELECT ticket_id AS id FROM kabiro.verification WHERE id=${attemptID}::uuid OR actor_name=${attemptID}
         ) matched`);
       await runBounded(rows, 4, (r) => reconcileTracked(r.id).then(() => {}));
     },
     async reconcileProject(projectID: string): Promise<void> {
       if (closed) return;
-      const rows = await db.execute<{ id: string }>(
-        query`SELECT id FROM kabiro.change WHERE project_id=${projectID} AND head_sha IS NOT NULL AND state NOT IN ('cancelled','failed','delivered')`,
-      );
+      const rows = await db.execute<{ id: string }>(query`
+        SELECT id FROM kabiro.ticket
+        WHERE project_id=${projectID} AND branch_name IS NOT NULL AND head_sha IS NOT NULL
+          AND trashed_at IS NULL AND delivery_state IN ('building','verifying','reviewing','ready')`);
       await runBounded(rows, 6, (r) => reconcileTracked(r.id).then(() => {}));
     },
     close() {
@@ -336,155 +322,116 @@ export function createDeliveryController(
       closing ??= Promise.allSettled([...pending]).then(() => {});
       return closing;
     },
-    async approve(changeID: string, userID: string) {
-      const change = await loadDeliveryState(db, changeID);
-      if (!change) throw new CommandError("not-found", "Change not found");
-      await projectDevelopmentAuthorityIn(db, userID, change.projectID);
-      const commitSHA = change.commitSHA;
-      if (!commitSHA)
+    async approve(ticketID: string, userID: string) {
+      const state = await loadDeliveryState(db, ticketID);
+      if (!state) throw new CommandError("not-found", "Change not found");
+      await projectDevelopmentAuthorityIn(db, userID, state.projectID);
+      const commitSHA = state.commitSHA;
+      if (!commitSHA || !state.baseSHA || !state.branchName)
         throw new CommandError("conflict", "Change has no delivered commit candidate");
-      await mergeQueue.run(change.projectID, async () => {
-        const repo = forgeRepositoryFromURL(change.repositoryURL);
+      await mergeQueue.run(state.projectID, async () => {
+        const repo = forgeRepositoryFromURL(state.repositoryURL);
         const [pr, base] = await Promise.all([
-          forge.getPullRequest(repo, change.defaultBranch, change.branchName),
+          forge.getPullRequest(repo, state.defaultBranch, state.branchName ?? ""),
           forge.getDefaultBranch(repo),
         ]);
-        if (!pr || pr.headSha !== commitSHA || base.headSha !== change.baseSHA) {
-          if (integration) void reconcile(changeID);
+        if (!pr || pr.headSha !== commitSHA || base.headSha !== state.baseSHA) {
+          if (integration) void reconcile(ticketID);
           throw new CommandError("conflict", "Current commit is not eligible for delivery");
         }
+        const fresh = await loadDeliveryState(db, ticketID);
         try {
-          await database.db.transaction(async (tx) => {
-            const [busy] = await tx.execute<{ id: string }>(
-              query`SELECT id FROM kabiro.change WHERE project_id=${change.projectID} AND state='delivering' AND id<>${changeID} LIMIT 1`,
-            );
-            if (busy)
-              throw new CommandError(
-                "conflict",
-                "Another Change is currently delivering. Wait for its merge to finish before approving.",
-              );
-            const fresh = await loadDeliveryState(tx, changeID);
-            const ver = assertReadyForDelivery(fresh, { commitSHA, baseSHA: change.baseSHA });
-            const cur = fresh?.deliveryApproval ?? null;
-            const reuse =
-              cur?.verificationId === ver.id &&
-              cur.candidateReviewId === ver.reviewID &&
-              cur.approvedBy === userID
-                ? cur
-                : null;
-            const approvalJson = reuse
-              ? null
-              : JSON.stringify({
-                  id: crypto.randomUUID(),
-                  verificationId: ver.id,
-                  commitSha: ver.commitSHA,
-                  approvedBy: userID,
-                  approvedAt: new Date().toISOString(),
-                  candidateReviewId: ver.reviewID,
-                });
-            const createMerge = !fresh?.mergeState || fresh.mergeState === "failed";
-            const transitioned = await notifyIf(
-              tx,
-              await tx.execute<{ id: string }>(query`
-              UPDATE kabiro.change
-              SET state='delivering', failure=NULL, version=version+1,
-                  delivery_approval=COALESCE(${approvalJson}::text::jsonb, delivery_approval),
-                  merge_id=CASE WHEN ${createMerge} THEN ${createMerge ? crypto.randomUUID() : null}::uuid ELSE merge_id END,
-                  merge_sha=CASE WHEN ${createMerge} THEN NULL ELSE merge_sha END,
-                  merge_state=CASE WHEN ${createMerge} THEN 'pending' ELSE merge_state END
-              WHERE id=${changeID} AND state='active' RETURNING id`),
-              changeID,
-            );
-            if (!transitioned)
-              throw new CommandError(
-                "conflict",
-                "Wait for the current implementation to finish before delivery.",
-              );
-          });
+          assertReadyForDelivery(fresh, { commitSHA, baseSHA: state.baseSHA });
         } catch (cause) {
           if (cause instanceof IneligibleCommitError) {
-            if (integration) void reconcile(changeID);
+            if (integration) void reconcile(ticketID);
             throw new CommandError("conflict", "Current commit is not eligible for delivery");
           }
           throw cause;
         }
+        if (!fresh) throw new CommandError("not-found", "Change not found");
+        await deliverApprovedTicket(
+          { database, runtime, forge, allowedOwner, retireBranch },
+          fresh,
+          userID,
+        );
       });
-      void reconcile(changeID);
-      return getDeliveryView(database, changeID);
+      return getDeliveryView(database, ticketID);
     },
-    async cancel(changeID: string) {
-      const change = await loadDeliveryState(db, changeID);
-      if (change) await checks.cancel(changeID, forgeRepositoryFromURL(change.repositoryURL));
+    async cancel(ticketID: string) {
+      const state = await loadDeliveryState(db, ticketID);
+      if (state) await checks.cancel(ticketID, forgeRepositoryFromURL(state.repositoryURL));
     },
-    async retryStep(changeID: string, userID: string, commandID: string, step: RetryStepInput) {
+    async retryStep(ticketID: string, userID: string, commandID: string, step: RetryStepInput) {
       const resolved: RetryDeliveryStep =
         step.kind === "promotion"
-          ? {
-              ...step,
-              defaultHead: async (url) =>
-                (await forge.getDefaultBranch(forgeRepositoryFromURL(url))).headSha,
-            }
+          ? { ...step, runtime }
           : step.kind === "review"
             ? { ...step, agent }
             : step;
-      const admitted = await retryDeliveryStep(database, changeID, userID, commandID, resolved);
-      if (step.kind === "resume-checks" || (admitted && step.kind !== "review"))
-        await reconcile(changeID);
-      else if (admitted && step.kind === "review") watch.schedule(changeID, 5_000);
-      return getDeliveryView(database, changeID);
+      const admitted = await retryDeliveryStep(database, ticketID, userID, commandID, resolved);
+      if (
+        step.kind === "resume-checks" ||
+        (admitted && step.kind !== "review" && step.kind !== "promotion")
+      )
+        await reconcile(ticketID);
+      else if (admitted && step.kind === "review") watch.schedule(ticketID, 5_000);
+      return getDeliveryView(database, ticketID);
     },
-    async stopForTrash(changeID: string) {
-      watch.clear(changeID);
-      const change = await loadDeliveryState(db, changeID);
-      if (!change) return;
-      const repo = forgeRepositoryFromURL(change.repositoryURL);
-      await checks.cancel(changeID, repo);
-      dirty.delete(changeID);
-      while (running.has(changeID)) {
-        const active = running.get(changeID);
-        dirty.delete(changeID);
+    async stopForTrash(ticketID: string) {
+      watch.clear(ticketID);
+      const state = await loadDeliveryState(db, ticketID);
+      if (!state) return;
+      const repo = forgeRepositoryFromURL(state.repositoryURL);
+      await checks.cancel(ticketID, repo);
+      dirty.delete(ticketID);
+      while (running.has(ticketID)) {
+        const active = running.get(ticketID);
+        dirty.delete(ticketID);
         if (!active) break;
         await active.catch(() => {});
       }
-      await checks.cancel(changeID, repo);
-      await checks.revokeRetainedRunners(changeID, repo);
+      await checks.cancel(ticketID, repo);
+      await checks.revokeRetainedRunners(ticketID, repo);
     },
-    get: (changeID: string) => getDeliveryView(database, changeID),
-    async view(userID: string, changeID: string): Promise<DeliveryView> {
-      await requireChangeIn(db, userID, changeID);
-      return requireView(await getDeliveryView(database, changeID));
+    get: (ticketID: string) => getDeliveryView(database, ticketID),
+    async view(userID: string, ticketID: string): Promise<DeliveryView> {
+      const state = await loadDeliveryState(db, ticketID);
+      if (!state) throw new CommandError("not-found", "Change not found");
+      await projectAccessIn(db, userID, state.projectID);
+      return buildDeliveryView(state);
     },
-    async diff(userID: string, changeID: string): Promise<ChangeCodeDiff> {
-      const change = await loadDeliveryState(db, changeID);
-      if (!change) throw new CommandError("not-found", "Change not found");
-      await projectDevelopmentAuthorityIn(db, userID, change.projectID);
-      const repo = forgeRepositoryFromURL(change.repositoryURL);
-      const existingPr = prNum(change.pullRequestNumber);
+    async diff(userID: string, ticketID: string): Promise<ChangeCodeDiff> {
+      const state = await loadDeliveryState(db, ticketID);
+      if (!state?.branchName) throw new CommandError("not-found", "Change not found");
+      await projectDevelopmentAuthorityIn(db, userID, state.projectID);
+      const repo = forgeRepositoryFromURL(state.repositoryURL);
+      const existingPr = prNum(state.prNumber);
       const pr = existingPr
-        ? { number: existingPr, url: change.pullRequestUrl || undefined }
-        : await forge.getPullRequest(repo, change.defaultBranch, change.branchName);
+        ? { number: existingPr, url: state.prUrl || undefined }
+        : await forge.getPullRequest(repo, state.defaultBranch, state.branchName);
       const listed = pr?.number ? await forge.listPullRequestFiles(repo, pr.number) : null;
       const files = listed?.files ?? [];
       return {
         ...(pr?.number ? { pullRequestNumber: pr.number } : {}),
         ...(pr?.url ? { pullRequestUrl: pr.url } : {}),
-        baseBranch: change.defaultBranch,
-        headBranch: change.branchName,
-        ...(change.commitSHA ? { headSha: change.commitSHA } : {}),
+        baseBranch: state.defaultBranch,
+        headBranch: state.branchName,
+        ...(state.commitSHA ? { headSha: state.commitSHA } : {}),
         totalAdditions: files.reduce((s, f) => s + f.additions, 0),
         totalDeletions: files.reduce((s, f) => s + f.deletions, 0),
         truncated: Boolean(listed?.truncated),
         files,
       };
     },
-    approveView: async (userID: string, changeID: string): Promise<DeliveryView> =>
-      requireView(await api.approve(changeID, userID)),
+    approveView: async (userID: string, ticketID: string): Promise<DeliveryView> =>
+      requireView(await api.approve(ticketID, userID)),
     retryStepView: async (
       userID: string,
-      changeID: string,
+      ticketID: string,
       commandID: string,
       step: RetryStepInput,
-    ): Promise<DeliveryView> => requireView(await api.retryStep(changeID, userID, commandID, step)),
+    ): Promise<DeliveryView> => requireView(await api.retryStep(ticketID, userID, commandID, step)),
     reconcile,
   };
   return api;

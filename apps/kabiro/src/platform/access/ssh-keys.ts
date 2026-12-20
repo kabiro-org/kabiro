@@ -9,6 +9,7 @@ import {
 import { CommandError } from "../../shared/command-error";
 
 const MAX_SSH_KEYS_PER_USER = 25;
+
 export type { UserSSHKeyView };
 
 export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {

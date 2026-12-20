@@ -1,14 +1,10 @@
-import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
+import { eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurnInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { agentTurn, installationSetting } from "#db/schema";
+import { installationSetting } from "#db/schema";
+import { activeRuns } from "../../agents/active-runs";
 import { createKeyedQueue } from "../../shared/singleflight";
 
-export {
-  assertInstallationAdmittingIn,
-  assertUntrashedChangeTicketIn,
-  assertUntrashedTicketIn,
-} from "../access/authority";
+export { assertInstallationAdmittingIn, assertUntrashedTicketIn } from "../access/authority";
 
 const INSTALLATION_MAINTENANCE_KEY = "maintenance";
 const runtimeQueue = createKeyedQueue();
@@ -18,30 +14,6 @@ export function withRuntimeSingleflight<T>(key: string, fn: () => Promise<T>): P
 }
 
 type Database = ReturnType<typeof createDatabase>;
-
-export async function quarantineExpiredProjectTurn(
-  database: Database,
-  id: string,
-): Promise<boolean> {
-  const rows = await database.db
-    .update(agentTurn)
-    .set({
-      state: "failed",
-      outcomeSummary:
-        "The response was interrupted before completing. Your input is saved; send a new message to try again.",
-      updatedAt: expression`now()`,
-    })
-    .where(
-      and(
-        isNull(agentTurn.changeId),
-        eq(agentTurn.id, id),
-        inArray(agentTurn.state, ["dispatching", "running"]),
-      ),
-    )
-    .returning();
-  if (rows[0]) await notifyInvalidation(database.db, agentTurnInvalidationEvents(rows[0]));
-  return rows.length === 1;
-}
 
 export async function installationInMaintenance(database: Database): Promise<boolean> {
   const [state] = await database.db
@@ -65,14 +37,11 @@ export async function beginInstallationMaintenance(database: Database) {
       .returning({ key: installationSetting.key });
     if (!state) throw new Error("Installation maintenance state is unavailable");
     const [work] = await tx.execute<{ active: boolean }>(expression`
-      SELECT
-        EXISTS(SELECT 1 FROM kabiro.agent_turn WHERE state IN ('pending','dispatching','running'))
-        OR EXISTS(
-          SELECT 1 FROM kabiro.project p
-          WHERE p.knowledge_state->'generation'->>'state' IN ('pending','running')
-        )
-        AS active`);
-    if (work?.active)
+      SELECT EXISTS(
+        SELECT 1 FROM kabiro.project p
+        WHERE p.knowledge_state->'generation'->>'state' IN ('pending','running')
+      ) AS active`);
+    if (activeRuns.hasAny() || work?.active)
       throw new Error(
         "Finish or explicitly stop active and unresolved work before upgrading. The running installation was not changed.",
       );

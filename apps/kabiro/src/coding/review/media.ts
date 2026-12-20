@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import type { ReviewCue } from "#domain/review";
+import { activeRuns } from "../../agents/active-runs";
 import { createPrivateObjects, type PrivateObjects } from "../../platform/storage/objects";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
@@ -99,11 +100,11 @@ export function createReviewMedia(
     note?: "Unchanged frames shortened.",
     cues?: readonly ReviewCue[],
   ) {
-    const [completed] = await tx.execute<{ changeId: string }>(expression`
+    const [completed] = await tx.execute<{ ticketId: string }>(expression`
       UPDATE kabiro.review_media SET state='complete', byte_length=${proof.bytes}, duration_ms=${durationMs ?? null}, reason=${note ?? null}
         ${cues?.length ? expression`, source_context=${JSON.stringify({ cues })}::text::jsonb` : expression``}
-      WHERE id=${proof.id} AND state IN ('intended','recording') RETURNING change_id AS "changeId"`);
-    if (completed) await notifyChangeById(tx, completed.changeId, { reviewOnly: true });
+      WHERE id=${proof.id} AND state IN ('intended','recording') RETURNING ticket_id AS "ticketId"`);
+    if (completed) await notifyChangeById(tx, completed.ticketId, { reviewOnly: true });
   }
 
   return {
@@ -115,7 +116,7 @@ export function createReviewMedia(
       await database.db.transaction((tx) => complete(proof, durationMs, tx));
     },
     async still(
-      changeID: string,
+      ticketID: string,
       userID: string,
       context: unknown,
       data: Uint8Array,
@@ -130,24 +131,25 @@ export function createReviewMedia(
       )
         throw new CommandError("conflict", "Use a JPEG frame up to 2 MiB");
       const id = z.uuid().parse(uploadID).toLowerCase();
-      await reviewChangeIn(database.db, changeID, userID, true);
-      let [commitSHA, attemptID]: [string | undefined, string | null] = [undefined, null];
+      await reviewChangeIn(database.db, ticketID, userID, true);
+      let [commitSHA, workspaceID]: [string | undefined, string | null] = [undefined, null];
       if (input.source === "preview") {
-        const [a] = await database.db.execute<{ commitSHA: string }>(
-          expression`SELECT revision AS "commitSHA" FROM kabiro.runtime_attempt WHERE id=${input.attemptId} AND change_id=${changeID}`,
+        const [ws] = await database.db.execute<{ commitSHA: string }>(
+          expression`SELECT revision AS "commitSHA" FROM kabiro.workspace WHERE id=${input.attemptId} AND ticket_id=${ticketID}`,
         );
-        [commitSHA, attemptID] = [a?.commitSHA, input.attemptId];
+        [commitSHA, workspaceID] = [ws?.commitSHA, input.attemptId];
       } else {
         const [rec] = await database.db.execute<{
           commitSHA: string;
-          attemptID: string | null;
+          workspaceID: string | null;
           duration: number;
         }>(expression`
-          SELECT commit_sha AS "commitSHA", runtime_attempt_id AS "attemptID", duration_ms AS duration
-          FROM kabiro.review_media WHERE id=${input.recordingId} AND change_id=${changeID} AND kind='recording' AND state IN ('complete','deleted')`);
+          SELECT commit_sha AS "commitSHA", workspace_id AS "workspaceID", duration_ms AS duration
+          FROM kabiro.review_media
+          WHERE id=${input.recordingId} AND ticket_id=${ticketID} AND kind='recording' AND state IN ('complete','deleted')`);
         if (rec && input.timestampMs > rec.duration + 100)
           throw new CommandError("conflict", "Frame timestamp exceeds the original recording");
-        [commitSHA, attemptID] = [rec?.commitSHA, rec?.attemptID ?? null];
+        [commitSHA, workspaceID] = [rec?.commitSHA, rec?.workspaceID ?? null];
       }
       if (!commitSHA)
         throw new CommandError("conflict", "Original review context is no longer available");
@@ -163,25 +165,25 @@ export function createReviewMedia(
       await objects.put(await key(id), data, mediaContentType("still"));
       await database.db.transaction(async (tx) => {
         const [inserted] = await tx.execute<{ id: string }>(expression`
-          INSERT INTO kabiro.review_media(id,change_id,created_by,kind,commit_sha,runtime_attempt_id,source_context,byte_length,state)
-          VALUES(${id},${changeID},${userID},'still',${commitSHA as string},${attemptID},${JSON.stringify(sourceContext)}::text::jsonb,${data.byteLength},'complete')
+          INSERT INTO kabiro.review_media(id,ticket_id,created_by,kind,commit_sha,workspace_id,source_context,byte_length,state)
+          VALUES(${id},${ticketID},${userID},'still',${commitSHA as string},${workspaceID},${JSON.stringify(sourceContext)}::text::jsonb,${data.byteLength},'complete')
           ON CONFLICT DO NOTHING RETURNING id`);
-        if (inserted) await notifyChangeById(tx, changeID, { reviewOnly: true });
+        if (inserted) await notifyChangeById(tx, ticketID, { reviewOnly: true });
       });
       return { id };
     },
     async read(
-      changeID: string,
+      ticketID: string,
       userID: string,
       id: string,
       range: string | null,
       ifNoneMatch?: string | null,
     ) {
       const mediaID = z.uuid().parse(id);
-      await reviewChangeIn(database.db, changeID, userID, false);
+      await reviewChangeIn(database.db, ticketID, userID, false);
       const [media] = await client<
         { kind: string; bytes: number }[]
-      >`SELECT kind, byte_length AS bytes FROM kabiro.review_media WHERE id=${mediaID} AND change_id=${changeID} AND state='complete'`;
+      >`SELECT kind, byte_length AS bytes FROM kabiro.review_media WHERE id=${mediaID} AND ticket_id=${ticketID} AND state='complete'`;
       if (!media) return new Response(null, { status: 404 });
       const etag = `"${mediaID}"`;
       const headers = new Headers({
@@ -233,25 +235,34 @@ export function createReviewMedia(
       return objects.read(await key(id));
     },
     async sweep() {
-      const affected = await client<{ changeId: string }[]>`
+      const activeTicketIDs = [
+        ...new Set(
+          activeRuns
+            .all()
+            .map((r) => r.changeId ?? r.ticketId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
+      const affected = await client<{ ticketId: string }[]>`
         WITH expired_rec AS (
           UPDATE kabiro.review_media m SET state='deleted', deleted_at=now()
           WHERE m.kind='recording' AND m.state='complete' AND (
-            EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.change_id=m.change_id AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (m.created_at, m.id))
-            OR EXISTS (SELECT 1 FROM kabiro.change c WHERE c.id=m.change_id AND c.state IN ('delivered','cancelled') AND COALESCE(c.cancelled_at, c.cancel_requested_at) < now() - interval '30 days')
-          ) RETURNING m.change_id
+            EXISTS (SELECT 1 FROM kabiro.review_media n WHERE n.ticket_id=m.ticket_id AND n.kind='recording' AND n.state='complete' AND (n.created_at, n.id) > (m.created_at, m.id))
+            OR EXISTS (SELECT 1 FROM kabiro.ticket t WHERE t.id=m.ticket_id AND (t.delivery_state='delivered' OR t.state='cancelled') AND COALESCE(t.delivered_at, t.updated_at) < now() - interval '30 days')
+          ) RETURNING m.ticket_id
         ), expired_still AS (
           UPDATE kabiro.review_media m SET state='deleted', deleted_at=now()
           WHERE m.kind='still' AND m.state IN ('intended','complete') AND m.created_at < now() - interval '1 day'
-            AND NOT EXISTS (SELECT 1 FROM kabiro.review_feedback f WHERE f.media_id=m.id) RETURNING m.change_id
+            AND NOT EXISTS (SELECT 1 FROM kabiro.review_feedback f WHERE f.media_id=m.id) RETURNING m.ticket_id
         ), interrupted AS (
           UPDATE kabiro.review_media m SET state='unavailable', reason='Recording interrupted. Review results are separate.', deleted_at=clock_timestamp()
           WHERE m.kind='recording' AND m.state IN ('intended','recording')
-            AND NOT EXISTS (SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=m.change_id AND t.state IN ('dispatching','running')) RETURNING m.change_id
+            AND NOT (m.ticket_id = ANY(${activeTicketIDs}::uuid[]))
+          RETURNING m.ticket_id
         )
-        SELECT DISTINCT change_id AS "changeId" FROM (SELECT change_id FROM expired_rec UNION ALL SELECT change_id FROM expired_still UNION ALL SELECT change_id FROM interrupted) u`;
-      for (const { changeId } of affected)
-        await notifyChangeById(database.db, changeId, { reviewOnly: true });
+        SELECT DISTINCT ticket_id AS "ticketId" FROM (SELECT ticket_id FROM expired_rec UNION ALL SELECT ticket_id FROM expired_still UNION ALL SELECT ticket_id FROM interrupted) u`;
+      for (const { ticketId } of affected)
+        await notifyChangeById(database.db, ticketId, { reviewOnly: true });
       const deleted = await client<
         { id: string; deletedAt: string | null }[]
       >`SELECT id, deleted_at::text AS "deletedAt" FROM kabiro.review_media WHERE state IN ('deleted','unavailable') AND object_deleted_at IS NULL LIMIT 64`;

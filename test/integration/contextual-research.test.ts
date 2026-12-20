@@ -101,12 +101,11 @@ test(
         { state: "archived" },
       );
       const admission = createChangeAdmission(db, buildModelID);
-      const { turn } = await admission.admit(o.changeID, o.userID, {
+      const { intent } = await admission.prepare(o.changeID, o.userID, {
         kind: "change-prompt",
         commandId: uid(),
         text: "Explain the starter preview",
       });
-      const intent = await admission.intent(turn.id);
       expect(intent.text).toContain("Declared web App details.");
       expect(intent.text).not.toContain("ARCHIVED_SECRET");
       expect(

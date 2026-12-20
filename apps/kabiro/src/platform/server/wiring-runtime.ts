@@ -3,7 +3,7 @@ import { z } from "zod";
 import { createKabiroAuth } from "#auth/server";
 import type { createDatabase } from "#db/client";
 import { notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
-import { runtimeAttempt } from "#db/schema";
+import { workspace } from "#db/schema";
 import { createForgejoClient } from "#forge/forge";
 import { createForgejoReleases } from "#forge/releases";
 import { createBuildBrowserController } from "../../agents/agent/browser-controller";
@@ -18,7 +18,6 @@ import { createModelSettingsController } from "../../agents/models/controller";
 import { createModelRelay } from "../../agents/models/relay";
 import { projectResearchTools } from "../../agents/orchestrator/research-service";
 import { createSkillController } from "../../agents/skills/controller";
-import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import { createEnvironmentController } from "../../coding/environments/controller";
 import { createOpenBaoEnvironmentSecrets } from "../../coding/environments/openbao";
 import { createRuntimeEnvironmentByActorEndpoint } from "../../coding/environments/runtime";
@@ -293,7 +292,7 @@ export async function wireRuntime({
       buildBrowserController,
       createCandidateReviewController(database, forgeClient),
       visualReview,
-      createAttachmentTools(database, createAgentTurnAuthority(database), attachmentStore),
+      createAttachmentTools(database, attachmentStore),
       createVerificationTools(database, forgeClient),
     ),
     runtimeAccess,
@@ -364,11 +363,11 @@ export async function wireRuntime({
     }),
     observeRecoveredRuntimes,
     async runtimeReady(attemptID: string) {
-      const [attempt] = await database.db
-        .select({ state: runtimeAttempt.state })
-        .from(runtimeAttempt)
-        .where(eq(runtimeAttempt.id, attemptID));
-      return attempt?.state === "ready";
+      const [ws] = await database.db
+        .select({ state: workspace.state })
+        .from(workspace)
+        .where(eq(workspace.id, attemptID));
+      return ws?.state === "ready";
     },
     demandRuntime: createRuntimeDemand(runtimeController, runtimeHub),
   };

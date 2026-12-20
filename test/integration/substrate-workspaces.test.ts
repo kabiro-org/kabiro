@@ -4,14 +4,13 @@ import { join } from "node:path";
 import {
   hashConnectorToken,
   runtimeConnectorTokens,
-  runtimeIdentity,
   runtimeProjectParentBootstrapToken,
 } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
-import { createDeliveryPromotion } from "../../apps/kabiro/src/coding/delivery/promotion";
 import { runtimeAttemptSchema } from "../../apps/kabiro/src/coding/runtime/contracts";
 import {
   authorizeRuntimeSourceIn,
+  ephemeralActors,
   substrateStagingOwner,
 } from "../../apps/kabiro/src/coding/runtime/substrate";
 import { createRuntimeBootstrapEndpoint } from "../../apps/kabiro/src/coding/runtime/substrate-bootstrap";
@@ -20,13 +19,11 @@ import { createWorkspaceSourceController } from "../../apps/kabiro/src/coding/wo
 import { appRuntimeOrigin } from "../../apps/kabiro/src/shared/runtime-origins";
 import { startLocalForgeGitServer } from "../fixtures/file-git";
 import {
-  deliveryPromotionJson,
   initGitRepo,
   seedApprovalAndMerge,
   seedDeveloper,
   seedUser,
   seedVerification,
-  sha,
   uid,
   withOwnedResource,
   withTempDir,
@@ -81,7 +78,7 @@ function withRepoSubstrate<T>(
           await forge.close();
           for (const a of await f.database.client<
             { id: string }[]
-          >`SELECT id FROM kabiro.runtime_attempt WHERE project_id=${f.projectID}`)
+          >`SELECT id FROM kabiro.workspace WHERE project_id=${f.projectID}`)
             f.hub.revoke(a.id);
         }
       },
@@ -127,7 +124,7 @@ test(
 
       const [row] = await f.database.client<
         { uid: string }[]
-      >`SELECT actor_uid AS uid FROM kabiro.runtime_attempt WHERE id=${started.id}`;
+      >`SELECT actor_uid AS uid FROM kabiro.workspace WHERE id=${started.id}`;
       const endpoint = createRuntimeBootstrapEndpoint(f.database, secret);
       const res = await endpoint(
         new Request("https://kabiro.test/internal/runtime-bootstrap", {
@@ -246,72 +243,45 @@ test(
         egressHosts: ["git.native.test"],
       };
       const runtime = makeSubstrateRuntime(f, config, store.call);
-      const attempt1 = runtimeIdentity(substrateStagingOwner(f.projectID), 1).attemptID;
+      const attempt1 = substrateStagingOwner(f.projectID);
       await expect(runtime.ensureStaging(f.projectID, uid())).rejects.toThrow();
       await expect(runtime.ensureStaging(f.projectID, f.userID)).rejects.toBe(resumeFailure);
       expect((await runtime.get(attempt1))?.state).toBe("failed");
       expect((await runtime.stop(attempt1))?.state).toBe("stopped");
       resumeFailure = undefined;
 
-      // Staging gen 2 succeeds, allows member resume, and promotes cleanly after merge.
+      // Staging restart succeeds, allows member resume, and supports replacement after merge.
       const original = await runtime.ensureStaging(f.projectID, f.userID);
-      if (!original) throw new Error("Staging gen 2 missing");
+      if (!original) throw new Error("Staging missing");
       expect(
         await f.database.db.transaction((tx) => authorizeRuntimeSourceIn(tx, original.id)),
       ).toBe(forge.repositoryURL);
       const outsider = await seedUser(sql, { name: "Outsider" });
       await expect(runtime.resumeForApp(original.id, outsider)).rejects.toThrow();
 
-      const [promotionID, reviewID] = [uid(), uid()];
+      const reviewID = uid();
       const verificationID = await seedVerification(sql, f.changeID, revision, f.userID);
-      await sql`UPDATE kabiro.verification SET review_id=${reviewID},review_base_sha=${sha("a")},review_created_by=${f.userID},review_state='passed',review_result='{"verdict":"passed"}'::jsonb,review_completed_at=now() WHERE id=${verificationID}`;
+      await sql`UPDATE kabiro.verification SET review_id=${reviewID},review_state='passed',review_result='{"verdict":"passed"}'::jsonb,updated_at=now() WHERE id=${verificationID}`;
       await seedApprovalAndMerge(sql, {
         changeID: f.changeID,
         verificationID,
         commitSha: revision,
-        baseSha: sha("a"),
         userID: f.userID,
         candidateReviewID: reviewID,
         mergeState: "succeeded",
-        changeState: "delivering",
-        stagingPromotion: deliveryPromotionJson({
-          id: promotionID,
-          changeID: f.changeID,
-          commitSha: revision,
-          userID: f.userID,
-          state: "pending",
-          previousRuntimeAttemptId: original.id,
-        }),
+        changeState: "delivered",
       });
-      const replacement = await runtime.startStagingReplacement(promotionID, f.userID);
+      const replacement = await runtime.startStagingReplacement(f.changeID, f.userID);
       if (!replacement) throw new Error("Replacement missing");
       markHubReady(f);
       await runtime.status(replacement.id, "ready");
-      let retired = 0;
-      await createDeliveryPromotion(
-        f.database,
-        runtime,
-        { deleteRunner: async () => {} },
-        async () => {
-          retired++;
-        },
-      )(
-        {
-          id: f.changeID,
-          projectID: f.projectID,
-          ticketID: f.ticketID,
-          userID: f.userID,
-          runtimeAttemptID: null,
-        },
-        { owner: "owned", name: "staging" },
-      );
       expect([
         (
-          await sql`SELECT staging_attempt_id AS id FROM kabiro.project WHERE id=${f.projectID}`
+          await sql`SELECT staging_workspace_id AS id FROM kabiro.project WHERE id=${f.projectID}`
         )[0]?.["id"],
-        (await runtime.get(original.id))?.state,
-        retired,
-      ]).toEqual([replacement.id, "stopped", 1]);
+        (await runtime.get(replacement.id))?.state,
+        (await runtime.stop(original.id))?.state,
+      ]).toEqual([original.id, "ready", "stopped"]);
 
       // Publication & Verification enforce TLS egress and never persist runner tokens in spec.
       const [pubID, verID] = [uid(), uid()];
@@ -329,19 +299,20 @@ test(
           process.env["KABIRO_FORGEJO_PUBLIC_URL"] = "https://git.native.test";
           const pubAttempt = await runtime.startPublication(pubID, f.userID);
           expect(pubAttempt?.runtimeKind).toBe("publication");
-          const [pubSpec] =
-            await sql`SELECT spec FROM kabiro.runtime_attempt WHERE id=${pubAttempt?.id ?? ""}`;
-          expect(JSON.stringify(pubSpec)).not.toContain("secret-pub-token");
+          expect(JSON.stringify(ephemeralActors.get(pubID)?.spec ?? {})).not.toContain(
+            "secret-pub-token",
+          );
           expect((await runtime.stop(pubAttempt?.id ?? ""))?.state).toBe("stopped");
 
-          await sql`UPDATE kabiro.change SET state='active',head_sha=${revision} WHERE id=${f.changeID}`;
-          await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
+          await sql`DELETE FROM kabiro.verification WHERE ticket_id=${f.changeID}`;
+          await sql`UPDATE kabiro.ticket SET delivery_state='verifying',head_sha=${revision} WHERE id=${f.changeID}`;
+          await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,runner_uuid,runner_token,runner_job_handle)
           VALUES(${verID},${f.changeID},${revision},1,1,${f.userID},${uid()},'secret-ver-token','ver-job')`;
           const verAttempt = await runtime.startVerification(verID, f.userID);
           expect(verAttempt?.state).toBe("starting");
-          const [verSpec] =
-            await sql`SELECT spec FROM kabiro.runtime_attempt WHERE id=${verAttempt?.id ?? ""}`;
-          expect(JSON.stringify(verSpec)).not.toContain("secret-ver-token");
+          expect(JSON.stringify(ephemeralActors.get(verID)?.spec ?? {})).not.toContain(
+            "secret-ver-token",
+          );
           expect((await runtime.stop(verAttempt?.id ?? ""))?.state).toBe("stopped");
         },
       );

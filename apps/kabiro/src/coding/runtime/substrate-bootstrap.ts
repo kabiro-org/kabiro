@@ -1,7 +1,7 @@
 import { sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
-import type { RuntimeAttemptSpec } from "#db/schema";
+import type { WorkspaceSpec } from "#db/schema";
 import type { ModelProvider } from "#domain/models";
 import {
   runtimeBuildBrowserToken,
@@ -15,14 +15,15 @@ import {
 import { systemContract } from "#domain/system-contract";
 import { runtimeAgentProcess, runtimeVerificationProcess } from "#runtime-kubernetes/agent-process";
 import { substrateProjectSource } from "#runtime-kubernetes/substrate-project-template";
+import { activeRuns, timingSafeEqualString } from "../../agents/active-runs";
 import {
   codingReasoningIn,
   modelEnvironment,
   resolveRoleModelConnection,
 } from "../../agents/models/api";
-import { timingSafeEqualString } from "../../agents/turn-authority/api";
 import { json } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
+import { ephemeralActors } from "./substrate";
 import {
   buildDeclaredAppAssignment,
   buildRuntimeSourceURL,
@@ -33,18 +34,15 @@ import {
 } from "./substrate-template";
 
 type Database = ReturnType<typeof createDatabase>;
-type AttemptRecord = {
+type ActorAssignmentRecord = {
   id: string;
   projectID: string;
-  workspaceID: string | null;
-  changeID: string | null;
-  verificationID: string | null;
-  isolatedKind: "staging" | "verification" | "publication" | null;
-  isolatedOwnerID: string | null;
-  generation: number;
+  kind: "personal" | "ticket" | "staging" | "verification" | "publication";
+  ticketID: string | null;
+  branch: string | null;
   revision: string;
   repository: string;
-  spec: RuntimeAttemptSpec;
+  spec: WorkspaceSpec;
 };
 type WorkloadResult = {
   channels: SubstrateAssignmentChannel[];
@@ -91,40 +89,40 @@ export function parseActorAuthHeaders(
   }
 }
 
-async function workspaceAgentConfigIn(tx: DbExecutor, row: AttemptRecord, secret: string) {
-  const [admitted] = row.changeID
-    ? await tx.execute<{
-        modelID: string | null;
-        provider: ModelProvider | null;
-        reasoningEffort: "medium" | "high" | "xhigh" | "max" | null;
-      }>(expression`
-        SELECT t.authority->>'modelId' AS "modelID", m.provider AS provider, t.authority->>'codingReasoning' AS "reasoningEffort"
-        FROM kabiro.agent_turn t LEFT JOIN kabiro.model_connection m ON m.id::text=t.authority->'modelConnection'->>'connectionID'
-          AND m.version::text=t.authority->'modelConnection'->>'version'
-        WHERE t.change_id=${row.changeID} ORDER BY t.created_at ASC, t.id ASC LIMIT 1`)
-    : [];
-  const personal = row.changeID
-    ? undefined
-    : await Promise.all([resolveRoleModelConnection(tx, "build"), codingReasoningIn(tx)]).then(
-        ([r, reasoningEffort]) => ({
-          modelID: r.defaultModelId ?? undefined,
-          provider: r.provider ?? ("openai" as ModelProvider),
-          reasoningEffort,
-        }),
-      );
+async function workspaceAgentConfigIn(tx: DbExecutor, row: ActorAssignmentRecord, secret: string) {
+  const activeRun = row.ticketID ? activeRuns.byTicket(row.ticketID) : undefined;
+  let admittedProvider: ModelProvider | null = null;
+  if (activeRun?.modelConnection) {
+    const [conn] = await tx.execute<{ provider: ModelProvider }>(expression`
+      SELECT provider FROM kabiro.model_connection
+      WHERE id = ${activeRun.modelConnection.connectionID}::uuid
+        AND version = ${activeRun.modelConnection.version}
+      LIMIT 1`);
+    admittedProvider = conn?.provider ?? null;
+  }
+  const fallback =
+    activeRun?.modelId && admittedProvider
+      ? undefined
+      : await Promise.all([resolveRoleModelConnection(tx, "build"), codingReasoningIn(tx)]).then(
+          ([r, reasoningEffort]) => ({
+            modelID: r.defaultModelId ?? undefined,
+            provider: r.provider ?? ("openai" as ModelProvider),
+            reasoningEffort,
+          }),
+        );
   const modelID =
-    admitted?.modelID ??
-    personal?.modelID ??
+    activeRun?.modelId ??
+    fallback?.modelID ??
     (process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model");
-  const reasoningEffort = admitted?.reasoningEffort ?? personal?.reasoningEffort;
+  const reasoningEffort = activeRun?.codingReasoning ?? fallback?.reasoningEffort;
   return runtimeAgentProcess({
     modelBaseURL: substrateKabiroURL(`/internal/model/${row.id}/v1`, row.spec),
-    modelToken: runtimeModelToken(secret, row.id, row.generation),
+    modelToken: runtimeModelToken(secret, row.id, 1),
     browserURL: substrateKabiroURL(`/internal/build-browser/${row.id}`, row.spec),
-    browserToken: runtimeBuildBrowserToken(secret, row.id, row.generation),
+    browserToken: runtimeBuildBrowserToken(secret, row.id, 1),
     modelID,
-    modelIDs: admitted || personal?.modelID ? [modelID] : modelEnvironment().models,
-    provider: admitted?.provider ?? personal?.provider ?? "openai",
+    modelIDs: activeRun?.modelId || fallback?.modelID ? [modelID] : modelEnvironment().models,
+    provider: admittedProvider ?? fallback?.provider ?? "openai",
     ...(reasoningEffort ? { reasoningEffort } : {}),
   });
 }
@@ -132,10 +130,10 @@ async function workspaceAgentConfigIn(tx: DbExecutor, row: AttemptRecord, secret
 async function buildWorkloadIn(
   tx: DbExecutor,
   secret: string,
-  row: AttemptRecord,
+  row: ActorAssignmentRecord,
 ): Promise<WorkloadResult> {
   const { spec } = row;
-  if (row.workspaceID) {
+  if (row.kind === "personal" || row.kind === "ticket") {
     const parsed = systemContract.safeParse(spec.systemContract);
     const appSpec = parsed.success ? buildDeclaredAppAssignment(parsed.data, spec, row.id) : null;
     return {
@@ -148,14 +146,14 @@ async function buildWorkloadIn(
         ...(appSpec?.processes ?? []),
         {
           ...(await workspaceAgentConfigIn(tx, row, secret)),
-          ...(!row.changeID ? { autoStart: false } : {}),
+          ...(row.kind === "personal" ? { autoStart: false } : {}),
         },
       ],
-      sourceWorkspaceID: row.workspaceID,
-      branch: spec.branch ?? undefined,
+      sourceWorkspaceID: row.id,
+      branch: spec.branch ?? row.branch ?? undefined,
     };
   }
-  if (row.isolatedKind === "staging" && row.isolatedOwnerID) {
+  if (row.kind === "staging") {
     const parsed = systemContract.safeParse(spec.systemContract);
     return {
       ...(parsed.success
@@ -166,10 +164,7 @@ async function buildWorkloadIn(
     };
   }
   const forgeURL = new URL(substrateRepositoryCloneURL(row.repository, spec)).origin;
-  const isVerification = row.isolatedKind === "verification" && row.verificationID;
-  const isPublication = row.isolatedKind === "publication" && row.isolatedOwnerID;
-  if (!isVerification && !isPublication)
-    throw new CommandError("forbidden", "Native runtime attempt owner is invalid");
+  const isVerification = row.kind === "verification";
   const [creds] = isVerification
     ? await tx.execute<{
         runnerUUID: string;
@@ -178,7 +173,7 @@ async function buildWorkloadIn(
         version?: string;
       }>(expression`
         SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", runner_job_handle AS "jobHandle"
-        FROM kabiro.verification WHERE id=${row.verificationID} AND state IN ('pending','runner-starting','running')`)
+        FROM kabiro.verification WHERE id = ${row.id} AND state IN ('pending', 'runner-starting', 'running')`)
     : await tx.execute<{
         runnerUUID: string;
         runnerToken: string;
@@ -186,7 +181,7 @@ async function buildWorkloadIn(
         version: string;
       }>(expression`
         SELECT runner_uuid AS "runnerUUID", runner_token AS "runnerToken", job_handle AS "jobHandle", version
-        FROM kabiro.project_release WHERE id=${row.isolatedOwnerID} AND state='running' AND ended_at IS NULL`);
+        FROM kabiro.project_release WHERE id = ${row.id} AND state = 'running' AND ended_at IS NULL`);
   if (!creds?.runnerUUID || !creds.runnerToken || !creds.jobHandle)
     throw new CommandError(
       "forbidden",
@@ -203,16 +198,13 @@ async function buildWorkloadIn(
         runnerToken: creds.runnerToken,
         runnerLabel: isVerification ? "kabiro-verification" : "kabiro-publication",
         handle: creds.jobHandle,
-        ...(isPublication && row.isolatedOwnerID && creds.version
+        ...(!isVerification && creds.version
           ? {
               publication: {
-                id: row.isolatedOwnerID,
+                id: row.id,
                 version: creds.version,
-                credentialURL: substrateKabiroURL(
-                  `/internal/releases/${row.isolatedOwnerID}/credentials`,
-                  spec,
-                ),
-                credentialToken: runtimePublicationToken(secret, row.isolatedOwnerID),
+                credentialURL: substrateKabiroURL(`/internal/releases/${row.id}/credentials`, spec),
+                credentialToken: runtimePublicationToken(secret, row.id),
                 registryURL: forgeURL,
               },
             }
@@ -224,19 +216,48 @@ async function buildWorkloadIn(
   };
 }
 
+async function resolveActorRecordIn(
+  tx: DbExecutor,
+  projectID: string,
+  actorUID: string,
+  requireEnv: boolean,
+): Promise<ActorAssignmentRecord | null> {
+  const [ws] = await tx.execute<ActorAssignmentRecord>(expression`
+    SELECT w.id, w.project_id AS "projectID", w.kind, w.ticket_id AS "ticketID",
+      w.branch, w.revision, p.repository_url AS repository, w.spec
+    FROM kabiro.workspace w JOIN kabiro.project p ON p.id = w.project_id
+    WHERE w.project_id = ${projectID}
+      AND w.actor_uid = ${actorUID}
+      AND w.state IN ('starting', 'ready')
+      AND w.spec IS NOT NULL
+      AND (${!requireEnv} OR NULLIF(w.spec->'environment', 'null'::jsonb) IS NOT NULL)
+    LIMIT 1`);
+  if (ws) return ws;
+  const ephemeral = ephemeralActors.findByActorUID(projectID, actorUID);
+  if (!ephemeral || (requireEnv && !ephemeral.spec.environment)) return null;
+  return {
+    id: ephemeral.id,
+    projectID: ephemeral.projectID,
+    kind: ephemeral.kind,
+    ticketID: null,
+    branch: null,
+    revision: ephemeral.revision,
+    repository: ephemeral.repository,
+    spec: ephemeral.spec,
+  };
+}
+
 async function buildActorAssignmentIn(
   tx: DbExecutor,
   secret: string,
   input: { projectID: string; actorUID: string; role: "parent" | "container"; container?: string },
 ) {
-  const [row] = await tx.execute<AttemptRecord>(expression`
-    SELECT a.id, a.project_id AS "projectID", a.workspace_id AS "workspaceID", a.change_id AS "changeID",
-      a.verification_id AS "verificationID", a.isolated_kind AS "isolatedKind", a.isolated_owner_id AS "isolatedOwnerID",
-      a.generation::int AS generation, a.revision, p.repository_url AS repository, a.spec
-    FROM kabiro.runtime_attempt a JOIN kabiro.project p ON p.id=a.project_id
-    WHERE a.project_id=${input.projectID} AND a.actor_uid=${input.actorUID} AND a.state IN ('starting','ready') AND a.spec IS NOT NULL
-      AND (${input.role !== "container"} OR NULLIF(a.spec->'environment', 'null'::jsonb) IS NOT NULL)
-      AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt n WHERE n.workspace_id=a.workspace_id AND n.generation>a.generation) LIMIT 1`);
+  const row = await resolveActorRecordIn(
+    tx,
+    input.projectID,
+    input.actorUID,
+    input.role === "container",
+  );
   if (!row?.spec || (input.role === "container" && !row.spec.environment))
     return { ok: false as const, status: 404 as const };
   if (!row.spec.connectorURL)
@@ -260,7 +281,7 @@ async function buildActorAssignmentIn(
   const baseAssignment = {
     version: 1 as const,
     runtimeAttemptId: row.id,
-    generation: row.generation,
+    generation: 1,
     controlUrl: row.spec.connectorURL,
     environmentVersion: Number(row.spec.environment?.version ?? 0),
   };
@@ -273,7 +294,7 @@ async function buildActorAssignmentIn(
     row,
     workload,
     repositoryURL,
-    tokens: runtimeConnectorTokens(secret, row.id, row.generation),
+    tokens: runtimeConnectorTokens(secret, row.id, 1),
     assignment: {
       ...baseAssignment,
       workspaceFolder:
@@ -325,8 +346,8 @@ export async function resolveActorEnvironmentEntryIn(
     ok: true as const,
     attemptID: row.id,
     projectID: row.projectID,
-    generation: row.generation,
-    verification: row.isolatedKind === "verification",
+    generation: 1,
+    verification: row.kind === "verification",
     environmentPayload: row.spec.environment,
     assignment: built.assignment,
     ...(built.tokens ? { childToken: built.tokens.child } : {}),
@@ -352,7 +373,7 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
         return json(
           {
             attemptId: row.id,
-            generation: row.generation,
+            generation: 1,
             parentToken: tokens.parent,
             assignment,
             source: {
@@ -362,9 +383,7 @@ export function createRuntimeBootstrapEndpoint(database: Database, secret: strin
               ...(workload.branch !== undefined ? { branch: workload.branch } : {}),
               repositoryUrl: repositoryURL,
               originUrl: repositoryURL,
-              ...(row.isolatedKind === "staging" || row.verificationID !== null
-                ? { shallow: true }
-                : {}),
+              ...(row.kind === "staging" || row.kind === "verification" ? { shallow: true } : {}),
             },
           },
           200,

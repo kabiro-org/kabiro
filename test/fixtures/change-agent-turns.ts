@@ -3,9 +3,10 @@ import type { createDatabase, DbExecutor } from "#db/client";
 import { libraryChoice } from "#db/schema";
 import { ticketWorkspaceIdentity } from "#domain/digests";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { runtimeIdentity } from "#domain/runtime";
 import { NIL_UUID } from "#domain/skills-and-mcp";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createAgentController } from "../../apps/kabiro/src/agents/agent/controller";
+import { changeOutcomeScope } from "../../apps/kabiro/src/agents/agent/turn-observation";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { RuntimeHub } from "../../apps/kabiro/src/coding/runtime/hub";
 import upstream from "../../upstream.json";
@@ -56,9 +57,10 @@ export async function fixture(
 ) {
   const ownedDb = externalDatabase ? undefined : await openOwnedDatabase();
   const database = externalDatabase ?? fixtureValue(ownedDb, "ownedDb").database;
-  const [userID, projectID, ticketID, revisionID, changeID] = [uid(), uid(), uid(), uid(), uid()];
-  const workspaceID = ticketWorkspaceIdentity(changeID).workspaceID;
-  const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
+  const [userID, projectID, ticketID, revisionID] = [uid(), uid(), uid(), uid()];
+  const changeID = ticketID;
+  const workspaceID = ticketWorkspaceIdentity(ticketID).workspaceID;
+  const attemptID = workspaceID;
   const suffix = projectID.replaceAll("-", "").slice(0, 12);
   const sessionID = `ses_owned_${suffix}`;
   const restoreEnvironment = applyEnv({
@@ -86,13 +88,14 @@ export async function fixture(
       });
       await approveTicketRequirement(sql, ticketID, userID, canonical, 1, revisionID);
       const branch = `kabiro/change-${suffix}`;
-      await sql`INSERT INTO kabiro.change(id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by) VALUES (${changeID}, ${projectID}, ${ticketID}, ${revisionID}, ${branch}, ${baseSHA}, 'active', ${userID})`;
-      await sql`INSERT INTO kabiro.development_workspace(id, project_id, kind, ticket_id, change_id, source_branch, source_revision, created_by) VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${changeID}, ${branch}, ${baseSHA}, ${userID})`;
-      await sql`INSERT INTO kabiro.runtime_attempt(id, project_id, change_id, workspace_id, generation, revision, state, created_by, atespace, actor_name, spec)
-        VALUES (${attemptID}, ${projectID}, ${changeID}, ${workspaceID}, 1, ${baseSHA}, 'starting', ${userID}, ${`proj-${projectID.replaceAll("-", "")}`}, ${`runtime-${attemptID.replaceAll("-", "")}`}, '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{}}'::jsonb)`;
+      await sql`UPDATE kabiro.ticket
+        SET branch_name=${branch}, base_sha=${baseSHA}, opencode_session_id=${sessionID},
+            delivery_state='ready', updated_at=now()
+        WHERE id=${ticketID}`;
+      await sql`INSERT INTO kabiro.workspace(id, project_id, kind, ticket_id, branch, revision, state, atespace, actor_name, spec, created_by)
+        VALUES (${workspaceID}, ${projectID}, 'ticket', ${ticketID}, ${branch}, ${baseSHA}, 'starting', ${`proj-${projectID.replaceAll("-", "")}`}, ${`runtime-${attemptID.replaceAll("-", "")}`}, '{"connectorURL":"wss://owned-build.kabiro.invalid/internal/runtime-connect","egressHosts":[],"workerSelector":{}}'::jsonb, ${userID})`;
       await recordRuntimeEnvironmentIntent(sql, attemptID);
-      await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${attemptID}`;
-      await sql`UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, opencode_session_id=${sessionID}, session_state='committed', session_updated_at=now() WHERE id=${changeID}`;
+      await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${attemptID}`;
     })
     .catch(async (cause: unknown) => {
       try {
@@ -277,10 +280,7 @@ export async function fixture(
     }
     if (action === "workspace-git")
       return { data: JSON.stringify({ head: "d".repeat(40), branch: "main", files: [] }) };
-    const [row] = await database.client<
-      Array<{ state: string }>
-    >`SELECT state FROM kabiro.agent_turn WHERE id = ${operationID}`;
-    expect(row?.state).toBe("completed");
+    expect(activeRuns.get(operationID)).toBeDefined();
     commitCalls.push(action);
     return { commitSHA: "d".repeat(40), remoteSHA: "d".repeat(40) };
   };
@@ -334,11 +334,17 @@ export async function fixture(
     requests: () => acceptedPrompts,
     interrupts: () => interruptRequests,
     async turn(commandID: string) {
-      return (
-        await database.client<
-          Array<{ id: string; state: string; input: unknown; summary: string | null }>
-        >`SELECT id, state, input, outcome_summary AS summary FROM kabiro.agent_turn WHERE command_id = ${commandID}`
-      )[0];
+      const live = activeRuns.byCommand(commandID);
+      if (live)
+        return {
+          id: live.id,
+          state: live.sessionId && live.promptId ? "running" : "dispatching",
+          summary: null as string | null,
+        };
+      const last = activeRuns.lastOutcome(changeOutcomeScope(changeID));
+      if (last && last.commandId === commandID)
+        return { id: last.id, state: last.state, summary: last.summary ?? null };
+      return undefined;
     },
     async dispose() {
       release.resolve();
@@ -348,6 +354,7 @@ export async function fixture(
           .catch(() => {});
         await shutdown();
       } finally {
+        activeRuns.clearProject(projectID);
         try {
           await (ownedDb ? ownedDb.dispose() : database.client.end());
         } finally {

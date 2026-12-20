@@ -92,7 +92,7 @@ test(
           child,
           JSON.stringify({ type: "hello", role: "child", channels: [], commandCount: 0 }),
         );
-        await sql`UPDATE kabiro.runtime_attempt SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
+        await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
 
         const commands = createWorkspaceCommands(f.database, f.hub, runtime);
         const sources = createWorkspaceSourceController(f.database, f.hub);
@@ -198,7 +198,7 @@ test(
             401,
           );
 
-          await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${f.attemptID}`;
+          await sql`UPDATE kabiro.workspace SET state='ready' WHERE id=${f.attemptID}`;
           await seedUser(sql, {
             id: emergencyAdministratorID,
             name: "Emergency",
@@ -206,6 +206,12 @@ test(
             admin: true,
           });
           await seedMember(sql, f.projectID, emergencyAdministratorID, { updatedBy: f.userID });
+          const emWorkspaceID = personalWorkspaceIdentity(
+            f.projectID,
+            emergencyAdministratorID,
+          ).workspaceID;
+          await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,actor_uid,ready_at,created_by)
+            VALUES(${emWorkspaceID},${f.projectID},'personal',${emergencyAdministratorID},'main',${sha("a")},'ready',${f.atespace},${`runtime-${emWorkspaceID.replaceAll("-", "")}`},${uid()},now(),${emergencyAdministratorID})`;
           await sql`INSERT INTO kabiro.user_ssh_key(id,user_id,title,key_type,fingerprint) VALUES (${uid()},${f.userID},'reg','ssh-ed25519','SHA256:reg'),(${uid()},${emergencyAdministratorID},'em','ssh-ed25519','SHA256:em')`;
           const policy = { companySignIn: true };
           const sshGateway = createWorkspaceSSHGateway({
@@ -223,13 +229,13 @@ test(
             policy: () => policy,
           });
           try {
-            const authSsh = (fingerprint: string) =>
+            const authSsh = (fingerprint: string, wsID = f.workspaceID) =>
               sshGateway.authorize(
                 new Request("http://127.0.0.1/internal/ssh-gateway/authorize", {
                   method: "POST",
                   headers: { "x-kabiro-ssh-gateway-secret": sshGateway.secret },
                   body: JSON.stringify({
-                    username: workspaceSSHUsername(f.workspaceID),
+                    username: workspaceSSHUsername(wsID),
                     fingerprint,
                   }),
                 }),
@@ -238,7 +244,7 @@ test(
             await sql`UPDATE auth.session SET login_method='sso', authenticated_at=now()-interval '1 hour' WHERE id=${sessionID}`;
             expect((await authSsh("SHA256:reg")).status).toBe(200);
             await sql`INSERT INTO auth.session(id,token,user_id,login_method,authenticated_at,expires_at) VALUES(${uid()},${uid()},${emergencyAdministratorID},'password',now(),now()+interval '1 hour')`;
-            expect((await authSsh("SHA256:em")).status).toBe(200);
+            expect((await authSsh("SHA256:em", emWorkspaceID)).status).toBe(200);
           } finally {
             await sshGateway.close();
           }
@@ -318,7 +324,7 @@ test(
         }
 
         const workspaceID = personalWorkspaceIdentity(f.projectID, f.userID).workspaceID;
-        await sql`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by) VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${baseSHA},${f.userID})`;
+        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,created_by) VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${baseSHA},'stopped',${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${f.userID})`;
         const attemptID = await recordUncreatedWorkspaceAttempt(f.database, {
           workspaceID,
           generation: 1,

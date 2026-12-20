@@ -219,7 +219,6 @@ export function createTicketService(options: {
             requirementRevisionId: ticketRevision.requirementRevisionId,
             sourceCommit: sql<string>`${ticketRevision.meta}->>'sourceCommit'`,
             citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
-            planningTurnID: ticketRevision.planningTurnId,
           })
           .from(ticketRevision)
           .where(
@@ -247,7 +246,6 @@ export function createTicketService(options: {
             sourceCommit: previous.sourceCommit,
             previousDesignId: input.expectedRevisionId,
             documentId: document?.id ?? null,
-            ...(previous.planningTurnID ? { requestId: previous.planningTurnID } : {}),
           },
         }),
       );

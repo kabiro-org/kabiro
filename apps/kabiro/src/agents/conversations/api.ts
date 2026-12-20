@@ -1,6 +1,5 @@
 export {
   appendConversationEntry,
-  broadcastWorkerGateForChangeIn,
   broadcastWorkerGateIn,
   type Citation,
   type ConversationEntry,

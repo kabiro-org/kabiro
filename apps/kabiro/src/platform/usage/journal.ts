@@ -1,9 +1,10 @@
 import type { SessionLogOutput } from "@opencode/client";
-import { and, asc, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, eq, sql as expression, isNotNull, isNull, lt } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation, SYSTEM_PROJECT_ID } from "#db/invalidation";
-import { agentTurn, modelConnection, usageOperation } from "#db/schema";
+import { modelConnection, usageOperation } from "#db/schema";
 import { type UsageCounters, type UsagePurpose, unknownCounters } from "#domain/usage";
+import { activeRuns } from "../../agents/active-runs";
 import type { createOpenCodeClient } from "../../agents/agent/api";
 import { runBounded } from "../../shared/run-bounded";
 
@@ -353,18 +354,27 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
   const journal = createUsageJournal(database);
   const cursors = new Map<string, { after: number; totals: UsageTotals; seen: Set<string> }>();
   const attemptOps = (attemptID: string) =>
-    db
-      .select({
-        id: usageOperation.id,
-        turnID: agentTurn.id,
-        sessionID: expression<string>`${agentTurn.codingSessionId}`,
-      })
-      .from(agentTurn)
-      .innerJoin(usageOperation, expression`${usageOperation.id}='turn:'||${agentTurn.id}`)
-      .where(
-        and(isNotNull(agentTurn.codingPromptId), eq(agentTurn.codingRuntimeAttemptId, attemptID)),
+    activeRuns
+      .all()
+      .filter((r): r is typeof r & { sessionId: string } =>
+        Boolean(r.attemptId === attemptID && r.promptId && r.sessionId),
       )
-      .orderBy(asc(usageOperation.createdAt));
+      .sort((a, b) => a.startedAt - b.startedAt)
+      .map((r) => ({ id: `turn:${r.id}`, turnID: r.id, sessionID: r.sessionId }));
+
+  const resolveProvider = async (
+    conn?: { connectionID: string; version: number },
+    fallback = "openai",
+  ) => {
+    if (!conn) return fallback;
+    const [row] = await db
+      .select({ provider: modelConnection.provider })
+      .from(modelConnection)
+      .where(
+        and(eq(modelConnection.id, conn.connectionID), eq(modelConnection.version, conn.version)),
+      );
+    return row?.provider || fallback;
+  };
 
   async function drainSessions(
     operationID: string,
@@ -419,27 +429,15 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
       for (const k of cursors.keys()) if (k.startsWith(`turn:${turnID}:`)) cursors.delete(k);
     },
     async prepare(turnID: string) {
-      const [turn] = await db
-        .select({
-          projectID: agentTurn.projectId,
-          createdBy: agentTurn.createdBy,
-          provider: modelConnection.provider,
-          model: expression<string>`${agentTurn.authority}->>'modelId'`,
-        })
-        .from(agentTurn)
-        .leftJoin(
-          modelConnection,
-          expression`${modelConnection.id}=(${agentTurn.authority}->'modelConnection'->>'connectionID')::uuid AND ${modelConnection.version}=(${agentTurn.authority}->'modelConnection'->>'version')::bigint`,
-        )
-        .where(eq(agentTurn.id, turnID));
-      if (!turn) throw new Error("Usage needs an admitted Build turn");
+      const run = activeRuns.get(turnID);
+      if (!run) throw new Error("Usage needs an admitted Build turn");
       await journal.upsert({
         id: `turn:${turnID}`,
-        projectID: turn.projectID,
-        userID: turn.createdBy,
+        projectID: run.projectId,
+        userID: run.userId,
         purpose: "coding",
-        provider: turn.provider ?? "openai",
-        model: turn.model,
+        provider: await resolveProvider(run.modelConnection),
+        model: run.modelId,
       });
     },
     async preparePersonal(input: {
@@ -450,23 +448,15 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
       modelID: string;
       modelConnection?: { connectionID: string; version: number } | undefined;
     }) {
-      const [conn] = input.modelConnection
-        ? await db
-            .select({ provider: modelConnection.provider })
-            .from(modelConnection)
-            .where(
-              and(
-                eq(modelConnection.id, input.modelConnection.connectionID),
-                eq(modelConnection.version, input.modelConnection.version),
-              ),
-            )
-        : [];
       await journal.upsert({
         id: input.operationID,
         projectID: input.projectID,
         userID: input.userID,
         purpose: input.purpose ?? "coding",
-        provider: conn?.provider || process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai",
+        provider: await resolveProvider(
+          input.modelConnection,
+          process.env["KABIRO_MODEL_PROVIDER"]?.trim() || "openai",
+        ),
         model: input.modelID,
       });
     },
@@ -480,11 +470,11 @@ export function createRecordedOpenCodeUsage(database: ReturnType<typeof createDa
       await journal.settle(operationID);
     },
     async drainAttempt(attemptID: string, client: OpenCodeClient) {
-      for (const op of await attemptOps(attemptID))
+      for (const op of attemptOps(attemptID))
         await drainSessions(`turn:${op.turnID}`, client, op.sessionID);
     },
     async markUnavailable(attemptID: string) {
-      for (const op of await attemptOps(attemptID)) await journal.settle(op.id);
+      for (const op of attemptOps(attemptID)) await journal.settle(op.id);
     },
   };
 }

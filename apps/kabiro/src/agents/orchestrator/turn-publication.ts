@@ -2,7 +2,6 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { conversationEntry, ticket } from "#db/schema";
-import type { AgentTurnRecord } from "#domain/agent-execution";
 import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import type { JsonObject } from "#domain/schema-primitives";
@@ -21,7 +20,7 @@ import {
 } from "../models/execution-policy";
 import { ProjectAgentOutputError } from "./adapter";
 import { ProjectContextLimitError } from "./context";
-import type { ProjectTurnExecutionDeps } from "./turn-admission";
+import type { ProjectTurn, ProjectTurnExecutionDeps } from "./turn-admission";
 
 export type PlanningKind = "interview" | "technical" | "general";
 export type TurnObservationState = { codeRead: boolean; observedSources: Set<string> };
@@ -55,7 +54,7 @@ async function resolveProposedTicket(
 
 export async function persistProjectOutput(
   db: DbExecutor,
-  turn: AgentTurnRecord,
+  turn: ProjectTurn,
   output: ProjectAgentOutput,
   developerOnly = false,
   technical?: { base: TechnicalPlanningBase },
@@ -63,8 +62,6 @@ export async function persistProjectOutput(
   planningKind: PlanningKind = technical ? "technical" : "general",
 ) {
   const { command, authority } = turn;
-  if (authority.mode === "build" || !command.conversationId)
-    throw new Error("Project turn required");
   const current = await lockConversation(db, command.conversationId);
   if (
     !current ||
@@ -80,12 +77,11 @@ export async function persistProjectOutput(
     kind: "agent-message" | "question" | "requirement",
     body: string,
     payload: JsonObject,
-    mode: "plan" | "build" = current.mode,
   ) =>
     appendConversationEntry(db, current.id, {
       kind,
       actor: "project-agent",
-      mode: mode as "plan",
+      mode: "plan",
       body,
       payload,
       citations: output.citations,
@@ -106,12 +102,10 @@ export async function persistProjectOutput(
       citations: output.citations,
       turnID: turn.id,
     });
-    await append(
-      "agent-message",
-      output.message,
-      { visibility: "developer", technicalDesignRevisionId: turn.id },
-      "plan",
-    );
+    await append("agent-message", output.message, {
+      visibility: "developer",
+      technicalDesignRevisionId: turn.id,
+    });
     return;
   }
 
@@ -323,8 +317,8 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
 }
 
 export async function publishProjectOutput(
-  deps: Pick<ProjectTurnExecutionDeps, "database" | "turns" | "knowledge">,
-  owner: AgentTurnRecord,
+  deps: Pick<ProjectTurnExecutionDeps, "database" | "knowledge" | "onOutcome">,
+  owner: ProjectTurn,
   output: ProjectAgentOutput,
   state: TurnObservationState,
   planningKind: PlanningKind,
@@ -352,22 +346,18 @@ export async function publishProjectOutput(
     output.message = stripUnsupportedCitationReferences(output.message, output.citations);
     if (!output.message.trim()) throw new ProjectAgentOutputError();
     step = "saving the response";
-    const settled = await deps.turns.settle(
-      owner.id,
-      "completed",
-      "Project Agent response saved.",
-      (tx) =>
-        persistProjectOutput(
-          tx,
-          owner,
-          output,
-          state.codeRead || Boolean(technicalPlanning),
-          technicalPlanning ? { base: technicalPlanning } : undefined,
-          fullPlanningSourceCommit,
-          planningKind,
-        ),
+    await deps.database.db.transaction((tx) =>
+      persistProjectOutput(
+        tx,
+        owner,
+        output,
+        state.codeRead || Boolean(technicalPlanning),
+        technicalPlanning ? { base: technicalPlanning } : undefined,
+        fullPlanningSourceCommit,
+        planningKind,
+      ),
     );
-    if (!settled) throw new CommandError("conflict", "The Agent turn no longer owns this response");
+    deps.onOutcome?.(owner.id, "completed", "Project Agent response saved.");
   } catch (cause) {
     const summary =
       cause instanceof ProjectAgentOutputError
@@ -375,7 +365,7 @@ export async function publishProjectOutput(
         : cause instanceof CommandError
           ? cause.message
           : `The Agent response could not be saved during ${step}. Your input is retained.`;
-    await deps.turns.settle(owner.id, "failed", summary);
+    deps.onOutcome?.(owner.id, "failed", summary);
     console.error("Project response publication failed", { turnID: owner.id, step });
     throw cause;
   }

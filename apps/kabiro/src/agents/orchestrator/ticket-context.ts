@@ -1,15 +1,14 @@
-import { and, desc, eq, exists, sql as expression, inArray, isNull, notInArray } from "drizzle-orm";
+import { and, desc, eq, sql as expression, inArray, isNull, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import {
-  agentTurn,
-  change,
   knowledgePage,
   project as projectModel,
   ticket,
   ticketRevision,
   verification,
 } from "#db/schema";
+import { activeRuns } from "../active-runs";
 import { shortTicketRef } from "../conversations/api";
 import { ticketRelationshipsIn } from "./research-service";
 
@@ -55,9 +54,7 @@ export async function admittedTicketContext(
       description: expression<string>`left(${ticket.description},10000)`,
       revisionId: revision.id,
       requirement: expression<string | null>`left(${content},12000)`,
-      implementationAdmitted: exists(
-        db.select({ id: change.id }).from(change).where(eq(change.ticketId, ticket.id)),
-      ),
+      implementationAdmitted: expression<boolean>`${ticket.branchName} IS NOT NULL OR ${ticket.deliveryState} IS NOT NULL`,
       truncated: expression<boolean>`length(${ticket.description})>10000 OR COALESCE(length(${content})>12000,false)`,
     })
     .from(ticket)
@@ -100,44 +97,39 @@ export async function admittedProjectContext(
     return { project, relationships, ...(wikiPages.length ? { wikiIndex: wikiPages } : {}) };
   }
 
-  const latestTurn = db
-    .select({ state: agentTurn.state, outcomeSummary: agentTurn.outcomeSummary })
-    .from(agentTurn)
-    .where(eq(agentTurn.changeId, change.id))
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1)
-    .as("latest_turn");
   const latestReview = db
     .select({ state: verification.reviewState })
     .from(verification)
-    .where(eq(verification.changeId, change.id))
+    .where(eq(verification.ticketId, ticket.id))
     .orderBy(desc(verification.createdAt), desc(verification.id))
     .limit(1)
     .as("latest_review");
-  const [activeChanges, openTickets] = await Promise.all([
+  const [activeTickets, openTickets] = await Promise.all([
     db
       .select({
-        changeId: change.id,
-        ticketId: change.ticketId,
+        ticketId: ticket.id,
         title: ticket.title,
-        changeState: change.state,
-        failure: change.failure,
-        turnState: latestTurn.state,
-        turnSummary: latestTurn.outcomeSummary,
+        deliveryState: ticket.deliveryState,
+        deliveryError: ticket.deliveryError,
         reviewState: latestReview.state,
       })
-      .from(change)
-      .innerJoin(ticket, eq(ticket.id, change.ticketId))
-      .leftJoinLateral(latestTurn, expression`true`)
+      .from(ticket)
       .leftJoinLateral(latestReview, expression`true`)
       .where(
         and(
-          eq(change.projectId, projectID),
+          eq(ticket.projectId, projectID),
           isNull(ticket.trashedAt),
-          inArray(change.state, ["starting", "active", "delivering", "failed"]),
+          inArray(ticket.deliveryState, [
+            "building",
+            "verifying",
+            "reviewing",
+            "ready",
+            "delivering",
+            "failed",
+          ]),
         ),
       )
-      .orderBy(desc(change.createdAt))
+      .orderBy(desc(ticket.updatedAt))
       .limit(12),
     db
       .select({ id: ticket.id, title: ticket.title, state: ticket.state })
@@ -154,31 +146,44 @@ export async function admittedProjectContext(
       .limit(14),
   ]);
 
+  const enriched = activeTickets.map((row) => {
+    const run = activeRuns.byTicket(row.ticketId);
+    const outcome = activeRuns.lastOutcome(row.ticketId);
+    return {
+      ...row,
+      turnState: run ? ("running" as const) : (outcome?.state ?? null),
+      turnSummary: outcome?.summary ?? null,
+    };
+  });
+
   return {
     project,
     relationships: [],
     projectPulse: {
-      runningWorkers: activeChanges
+      runningWorkers: enriched
         .filter(
           (row) =>
-            ["starting", "delivering"].includes(row.changeState) ||
-            (row.changeState === "active" &&
-              ["pending", "dispatching", "running"].includes(row.turnState ?? "")),
+            row.deliveryState === "building" ||
+            row.deliveryState === "verifying" ||
+            row.deliveryState === "reviewing" ||
+            row.deliveryState === "delivering" ||
+            row.turnState === "running",
         )
         .slice(0, 8)
         .map((row) => ({
           ticketId: row.ticketId,
           ref: shortTicketRef(row.ticketId),
           title: row.title.slice(0, 120),
-          changeId: row.changeId,
-          changeState: row.changeState,
-          turnState: row.turnState ?? null,
+          changeId: row.ticketId,
+          changeState: row.deliveryState,
+          turnState: row.turnState,
         })),
-      needsYou: activeChanges
+      needsYou: enriched
         .filter(
           (row) =>
             row.reviewState === "passed" ||
-            row.changeState === "failed" ||
+            row.deliveryState === "ready" ||
+            row.deliveryState === "failed" ||
             row.turnState === "failed",
         )
         .slice(0, 8)
@@ -186,8 +191,11 @@ export async function admittedProjectContext(
           ticketId: row.ticketId,
           ref: shortTicketRef(row.ticketId),
           title: row.title.slice(0, 120),
-          gate: row.reviewState === "passed" ? ("ready-for-review" as const) : ("blocked" as const),
-          summary: (row.failure ?? row.turnSummary)?.slice(0, 160) ?? null,
+          gate:
+            row.reviewState === "passed" || row.deliveryState === "ready"
+              ? ("ready-for-review" as const)
+              : ("blocked" as const),
+          summary: (row.deliveryError ?? row.turnSummary)?.slice(0, 160) ?? null,
         })),
       openTickets: openTickets.slice(0, 12).map((row) => ({
         id: row.id,

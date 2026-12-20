@@ -2,12 +2,12 @@ import {
   and,
   asc,
   eq,
-  inArray,
   isNotNull,
   isNull,
   ne,
   notExists,
   notInArray,
+  or,
   sql as query,
 } from "drizzle-orm";
 import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
@@ -20,17 +20,9 @@ import {
   notifyInvalidation,
   notifyUserInboxInvalidation,
 } from "#db/invalidation";
-import {
-  agentTurn,
-  authAccount,
-  authSession,
-  authUser,
-  change,
-  developmentWorkspace,
-  projectMembership,
-  runtimeAttempt,
-} from "#db/schema";
+import { authAccount, authSession, authUser, projectMembership, workspace } from "#db/schema";
 import type { ProjectRole } from "#domain/project";
+import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
 import { reportFailure } from "../server/failure-log";
@@ -88,39 +80,26 @@ async function stopRevokedWork(
   const devProjects = new Set(
     memberships.filter((m) => m.role === "developer").map((m) => m.projectId),
   );
-  const [humanWork, personalWork, changes] = await Promise.all([
-    db
-      .select({ attemptID: change.runtimeAttemptId, projectId: change.projectId })
-      .from(change)
-      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.runtimeAttemptId))
-      .where(and(eq(runtimeAttempt.createdBy, userID), isNotNull(change.runtimeAttemptId))),
-    db
-      .select({ attemptID: runtimeAttempt.id, projectId: developmentWorkspace.projectId })
-      .from(runtimeAttempt)
-      .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-      .where(
-        and(
-          eq(developmentWorkspace.kind, "personal"),
-          eq(developmentWorkspace.ownerUserId, userID),
-          notInArray(runtimeAttempt.state, ["stopped", "failed"]),
+  const workspaces = await db
+    .select({ id: workspace.id, projectId: workspace.projectId })
+    .from(workspace)
+    .where(
+      and(
+        notInArray(workspace.state, ["stopped", "failed"]),
+        or(
+          and(eq(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
+          and(eq(workspace.kind, "ticket"), eq(workspace.createdBy, userID)),
         ),
       ),
-    db
-      .selectDistinct({ id: change.id, projectId: change.projectId })
-      .from(agentTurn)
-      .innerJoin(change, eq(change.id, agentTurn.changeId))
-      .where(
-        and(
-          eq(agentTurn.createdBy, userID),
-          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
-        ),
-      ),
-  ]);
-  for (const w of [...humanWork, ...personalWork])
-    if (w.attemptID && (disabled || !devProjects.has(w.projectId)))
-      await stopRuntime?.(w.attemptID);
-  for (const item of changes)
-    if (disabled || !memberProjects.has(item.projectId)) await stopAgent?.(item.id);
+    );
+  for (const w of workspaces)
+    if (disabled || !devProjects.has(w.projectId)) await stopRuntime?.(w.id);
+  const activeChanges = new Map<string, string>();
+  for (const run of activeRuns.all()) {
+    if (run.userId === userID && run.changeId) activeChanges.set(run.changeId, run.projectId);
+  }
+  for (const [changeID, projectId] of activeChanges)
+    if (disabled || !memberProjects.has(projectId)) await stopAgent?.(changeID);
 }
 
 export function createAccessRevocation(options: {

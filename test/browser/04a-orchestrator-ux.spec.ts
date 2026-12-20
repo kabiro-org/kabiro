@@ -182,9 +182,6 @@ test("end-to-end Orchestrator UX: single composer, decoupled threads, DB state p
 
   await page.getByRole("button", { name: "Park in Ideas", exact: true }).click();
   await expect(page.getByRole("article", { name: "Ticket document", exact: true })).toBeVisible();
-  expect(
-    await session.database.client`SELECT id FROM kabiro.agent_turn WHERE project_id = ${projectID}`,
-  ).toHaveLength(0);
 
   // 8. Account Profile & Avatar upload in Settings -> Account persists to auth.user & Top Dock
   await openSettingsFromDock(page);

@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { type SkillContent, skillRevisionInput } from "#domain/skills-and-mcp";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
 import { createSkillController } from "../../apps/kabiro/src/agents/skills/controller";
 import { starterSkills } from "../../apps/kabiro/src/agents/skills/starters";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import {
   fixture as buildFixture,
   buildModelID,
@@ -167,33 +167,24 @@ test(
           const ctrl = cur.controller();
           await ctrl.prompt(cur.changeID, "Implement within scope", cur.userID, cmdID);
           await cur.requested;
-          const turns = createAgentTurnStore(cur.database);
-          const turn = await turns.getByCommand(cmdID);
-          expect([
-            turn?.authority.skillRevisionIds,
-            turn?.authority.requiredSkillRevisionIds,
-          ]).toEqual([[revID], [revID]]);
-          const firstIntent = await createChangeAdmission(cur.database, buildModelID).intent(
-            turn?.id ?? "missing",
-          );
-          const manifestBody = Buffer.from(
-            firstIntent.skillManifest?.files[0]?.body ?? "",
-            "base64",
-          ).toString();
-          expect(manifestBody).toContain(buildContent.instructions);
+          const run = activeRuns.byCommand(cmdID);
+          expect(run?.skillRevisionIds).toEqual([revID]);
           const native = createOpenCodeClient((req, path) =>
             cur.hub.request(cur.attemptID, "agent", req, path),
           );
-          expect(
-            await native.session.instructions.entry.list({ sessionID: cur.sessionID }),
-          ).toEqual([{ key: `kabiro-skill-kabiro-${revID}`, value: manifestBody }]);
+          const entries = await native.session.instructions.entry.list({
+            sessionID: cur.sessionID,
+          });
+          expect(entries).toHaveLength(1);
+          expect(entries[0]?.key).toBe(`kabiro-skill-kabiro-${revID}`);
+          expect(entries[0]?.value).toContain(buildContent.instructions);
           cur.finish();
           cur.release();
           await eventually(
             () => ctrl.get(cur.changeID),
             (v) => v.state === "committed" && v.turn?.state === "completed",
           );
-          const next = await createChangeAdmission(cur.database, buildModelID).admit(
+          const next = await createChangeAdmission(cur.database, buildModelID).prepare(
             cur.changeID,
             admin,
             {
@@ -202,11 +193,13 @@ test(
               text: "Continue",
             },
           );
-          expect(next.turn.authority.skillRevisionIds).toEqual([revID]);
-          await turns.failPending(
-            fixtureValue(await turns.getPending(next.turn.id), "next turn").id,
-            "Done",
-          );
+          expect(next.run.skillRevisionIds).toEqual([revID]);
+          const manifestBody = Buffer.from(
+            next.intent.skillManifest?.files[0]?.body ?? "",
+            "base64",
+          ).toString();
+          expect(manifestBody).toContain(buildContent.instructions);
+          expect(entries).toEqual([{ key: `kabiro-skill-kabiro-${revID}`, value: manifestBody }]);
         },
       );
 

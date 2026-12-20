@@ -1,8 +1,8 @@
 import { createTwoFilesPatch } from "diff";
-import { and, eq, isNull, sql as query } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import { verification } from "#db/schema";
+import { project, ticket, ticketRevision, verification } from "#db/schema";
 import type { BuildBrowserCall, BuildBrowserResult } from "#domain/agent-execution";
 import {
   type CandidateReviewResult,
@@ -13,13 +13,13 @@ import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
 import { runBounded } from "../../shared/run-bounded";
-import { createAgentTurnStore } from "../turn-authority/api";
+import { activeRuns } from "../active-runs";
 
 type ReviewForgeClient = ReturnType<typeof createForgejoClient>;
 type Inventory = Array<{ path: string; sha: string; size: number }>;
 type ReviewScope = {
   id: string;
-  changeID: string;
+  ticketID: string;
   commitSHA: string;
   baseSHA: string;
   repositoryURL: string;
@@ -84,7 +84,7 @@ function applyScenarioCall(
     ];
   }
   const idx = rows.findIndex((r) => r["id"] === call.arguments.id);
-  const cur = idx === -1 ? undefined : rows[idx];
+  const cur = rows[idx];
   if (!cur || cur["endedAt"] != null || cur["state"] !== "active")
     throw new CommandError("conflict", "Case is not currently active");
   return rows.map((r, i) =>
@@ -104,7 +104,6 @@ export function createCandidateReviewController(
   database: ReturnType<typeof createDatabase>,
   forgeOrOptions?: ReviewForgeClient | { forge?: ReviewForgeClient },
 ) {
-  const turns = createAgentTurnStore(database);
   const forge =
     forgeOrOptions && "listFiles" in forgeOrOptions ? forgeOrOptions : forgeOrOptions?.forge;
   const reqForge = () => {
@@ -144,13 +143,13 @@ export function createCandidateReviewController(
     return content;
   };
 
-  const matchFileLines = (
+  function matchLines(
     path: string,
     content: string,
     q: string,
     firstLine: number,
     out: Array<{ path: string; line: number; text: string }>,
-  ) => {
+  ) {
     const lines = content.split("\n");
     for (let ln = firstLine; ln < lines.length && out.length < 100; ln++) {
       const text = lines[ln];
@@ -159,7 +158,7 @@ export function createCandidateReviewController(
       const start = Math.max(0, pos - 200);
       out.push({ path, line: ln + 1, text: text.slice(start, start + 1_000) });
     }
-  };
+  }
 
   async function searchSource(
     scope: ReviewScope,
@@ -186,7 +185,7 @@ export function createCandidateReviewController(
       if (!f) break;
       const content = contents.get(f.path);
       if (!content || content.includes("\0")) skipped.push(f.path);
-      else matchFileLines(f.path, content, q, i === 0 ? startLine - 1 : 0, matches);
+      else matchLines(f.path, content, q, i === 0 ? startLine - 1 : 0, matches);
     }
     return {
       revision,
@@ -268,26 +267,74 @@ export function createCandidateReviewController(
     };
   }
 
-  const authorized = <T>(turnID: string, use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>) =>
-    database.db.transaction(async (tx) => {
-      const [row] = await tx.execute<ReviewScope>(query`
-        SELECT review.review_id AS id,review.change_id AS "changeID",review.commit_sha AS "commitSHA",
-          review.review_base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.review_result AS result,
-          turn.coding_runtime_attempt_id AS "attemptID", focus.commit_sha AS "previousSHA",
-          jsonb_array_length(revision.canonical_content::jsonb->'acceptanceCriteria') AS criteria
-        FROM kabiro.verification review
-        JOIN kabiro.change change ON change.id=review.change_id
-        LEFT JOIN kabiro.verification focus ON focus.id=review.review_focus_id AND focus.change_id=change.id
-        JOIN kabiro.project project ON project.id=change.project_id
-        JOIN kabiro.ticket ticket ON ticket.id=change.ticket_id
-        JOIN kabiro.ticket_revision revision ON revision.id=ticket.approved_requirement_revision_id AND revision.kind='requirement'
-        JOIN kabiro.agent_turn turn ON turn.id=review.review_turn_id
-        WHERE review.review_turn_id=${turnID} AND review.review_state IN ('pending','running')
-          AND turn.state IN ('dispatching','running')
-          AND change.session_active_turn_id=turn.id`);
+  const authorized = <T>(
+    turnID: string,
+    use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>,
+  ) => {
+    const run = activeRuns.get(turnID);
+    if (
+      run?.kind !== "review" ||
+      !run.ticketId ||
+      !run.reviewId ||
+      !run.attemptId ||
+      !run.commitSha ||
+      !run.baseSha ||
+      activeRuns.byChange(run.ticketId)?.id !== turnID
+    )
+      throw new CommandError("conflict", "Independent review authority changed");
+    const { ticketId, reviewId, attemptId, commitSha, baseSha } = run;
+    return database.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select({
+          verificationID: verification.id,
+          result: verification.reviewResult,
+          repositoryURL: project.repositoryUrl,
+          criteria: query<number>`jsonb_array_length(${ticketRevision.canonicalContent}::jsonb->'acceptanceCriteria')`,
+        })
+        .from(verification)
+        .innerJoin(ticket, eq(ticket.id, verification.ticketId))
+        .innerJoin(project, eq(project.id, ticket.projectId))
+        .innerJoin(
+          ticketRevision,
+          and(
+            eq(ticketRevision.id, ticket.approvedRequirementRevisionId),
+            eq(ticketRevision.kind, "requirement"),
+          ),
+        )
+        .where(
+          and(
+            eq(verification.reviewId, reviewId),
+            eq(verification.ticketId, ticketId),
+            inArray(verification.reviewState, ["pending", "running"]),
+          ),
+        )
+        .limit(1);
       if (!row) throw new CommandError("conflict", "Independent review authority changed");
-      return use(tx, row);
+      const [prev] = await tx
+        .select({ commitSha: verification.commitSha })
+        .from(verification)
+        .where(
+          and(
+            eq(verification.ticketId, ticketId),
+            ne(verification.id, row.verificationID),
+            inArray(verification.reviewState, ["passed", "changes-requested"]),
+          ),
+        )
+        .orderBy(desc(verification.createdAt))
+        .limit(1);
+      return use(tx, {
+        id: reviewId,
+        ticketID: ticketId,
+        commitSHA: commitSha,
+        baseSHA: baseSha,
+        repositoryURL: row.repositoryURL,
+        criteria: Number(row.criteria),
+        result: row.result,
+        previousSHA: prev?.commitSha ?? null,
+        attemptID: attemptId,
+      });
     });
+  };
 
   async function saveReport(turnID: string, scope: ReviewScope, result: CandidateReviewResult) {
     if (
@@ -308,22 +355,20 @@ export function createCandidateReviewController(
         .update(verification)
         .set({ reviewResult: result })
         .where(and(eq(verification.reviewId, current.id), isNull(verification.reviewResult)))
-        .returning({ changeId: verification.changeId });
-      if (saved) await notifyChangeById(db, saved.changeId);
+        .returning({ ticketId: verification.ticketId });
+      if (saved) await notifyChangeById(db, saved.ticketId);
     });
   }
 
   return {
     tools: async (turnID: string) =>
-      (await turns.get(turnID))?.command.kind === "change-review"
-        ? candidateReviewToolCatalogue
-        : [],
+      activeRuns.get(turnID)?.kind === "review" ? candidateReviewToolCatalogue : [],
 
     async observeBrowser(turnID: string, _call: BuildBrowserCall, result: BuildBrowserResult) {
-      const turn = await turns.get(turnID);
-      if (turn?.authority.mode !== "build" || !turn.authority.review || result.isError) return;
+      const run = activeRuns.get(turnID);
+      if (run?.kind !== "review" || !run.commitSha || result.isError) return;
       const ctx = result.structuredContent;
-      if (!ctx || ctx.headCommit !== turn.authority.review.commitSha || ctx.workingTreeModified)
+      if (!ctx || ctx.headCommit !== run.commitSha || ctx.workingTreeModified)
         throw new CommandError(
           "conflict",
           "App observation does not match the clean reviewed commit. This review remains unverified.",
@@ -384,7 +429,7 @@ export function createCandidateReviewController(
               ),
             })
             .where(eq(verification.reviewId, current.id));
-          await notifyChangeById(tx, current.changeID);
+          await notifyChangeById(tx, current.ticketID);
         });
         return formatText(
           "Case recorded. Continue with the actual observations; do not replay App actions.",

@@ -4,7 +4,7 @@ import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { resolveInboxItemsIn, upsertInboxItemsIn } from "#db/inbox";
 import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalidation";
-import { change, conversationEntry, ticket, ticketConversation } from "#db/schema";
+import { conversationEntry, ticket, ticketConversation } from "#db/schema";
 import type {
   ConversationMode,
   NonTicketConversationSpace,
@@ -128,9 +128,14 @@ export async function ensureConversationIn(
   space?: NonTicketConversationSpace,
 ): Promise<ConversationRow> {
   const resolvedSpace = resolveSpace(ticketID, space);
+  let hasImplementation = false;
   if (ticketID) {
     const [row] = await db
-      .select({ id: ticket.id })
+      .select({
+        id: ticket.id,
+        branchName: ticket.branchName,
+        deliveryState: ticket.deliveryState,
+      })
       .from(ticket)
       .where(
         and(
@@ -140,6 +145,7 @@ export async function ensureConversationIn(
         ),
       );
     if (!row) throw new CommandError("not-found", "Ticket not found");
+    hasImplementation = Boolean(row.branchName || row.deliveryState);
   }
   await projectAuthorityIn(db, userID, projectID);
   const selectOne = () =>
@@ -150,9 +156,6 @@ export async function ensureConversationIn(
       .limit(1);
   const [existing] = await selectOne();
   if (existing) return existing;
-  const [codingChange] = ticketID
-    ? await db.select({ id: change.id }).from(change).where(eq(change.ticketId, ticketID)).limit(1)
-    : [];
   const [created] = await db
     .insert(ticketConversation)
     .values({
@@ -161,7 +164,7 @@ export async function ensureConversationIn(
       ticketId: ticketID ?? null,
       space: resolvedSpace,
       createdBy: userID,
-      mode: codingChange ? "build" : "plan",
+      mode: hasImplementation ? "build" : "plan",
     })
     .onConflictDoNothing()
     .returning(conversationFields);
@@ -233,7 +236,6 @@ export async function appendConversationEntry(
         preview: entry.body,
         target: "conversation",
         targetId: conversationID,
-        contextId: null,
         needsAction: false,
       });
     if (entry.kind === "question")
@@ -248,7 +250,6 @@ export async function appendConversationEntry(
         preview: entry.body,
         target: "conversation",
         targetId: conversationID,
-        contextId: null,
         needsAction: true,
       });
     else if (entry.kind === "answer" && entry.inReplyToEntryId)
@@ -420,28 +421,4 @@ export async function broadcastWorkerGateIn(
       requirementRevisionId: null,
     });
   }
-}
-
-export async function broadcastWorkerGateForChangeIn(
-  db: DbExecutor,
-  input: {
-    changeId: string;
-    gate: WorkerGateKind;
-    gateKey: string;
-    summary?: string | undefined;
-  },
-): Promise<void> {
-  const [row] = await db
-    .select({ projectId: change.projectId, ticketId: change.ticketId })
-    .from(change)
-    .where(eq(change.id, input.changeId))
-    .limit(1);
-  if (row)
-    await broadcastWorkerGateIn(db, {
-      projectId: row.projectId,
-      ticketId: row.ticketId,
-      gate: input.gate,
-      gateKey: input.gateKey,
-      summary: input.summary,
-    });
 }

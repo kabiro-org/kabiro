@@ -28,20 +28,15 @@ export async function deleteKabiroProject(
       if (!scope || !/^owned_[a-f0-9]{32}$/.test(scope.name))
         throw Error("UI fixture deletion requires its explicitly owned disposable database");
       const [external] =
-        await tx`SELECT id FROM kabiro.runtime_attempt WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR spec IS NOT NULL) AND COALESCE(spec->>'connectorURL', '') <> 'wss://owned-kabiro.test/internal/runtime-connect' LIMIT 1`;
+        await tx`SELECT id FROM kabiro.workspace WHERE project_id = ${projectID} AND (actor_uid IS NOT NULL OR spec IS NOT NULL) AND COALESCE(spec->>'connectorURL', '') <> 'wss://owned-kabiro.test/internal/runtime-connect' LIMIT 1`;
       if (external) throw Error("UI fixture has native execution or retained Source");
       for (const table of ["review_feedback", "review_media"] as const)
-        await tx`DELETE FROM kabiro.${tx(table)} WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
-      await tx`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id = NULL WHERE project_id = ${projectID}`;
-      await tx`UPDATE kabiro.change SET runtime_attempt_id = NULL, session_active_turn_id = NULL WHERE project_id = ${projectID}`;
-      await tx`UPDATE kabiro.verification SET runtime_attempt_id = NULL WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
+        await tx`DELETE FROM kabiro.${tx(table)} WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
+      await tx`UPDATE kabiro.project SET staging_workspace_id = NULL WHERE id = ${projectID}`;
       await tx`UPDATE kabiro.conversation_entry SET in_reply_to_entry_id = NULL, requirement_revision_id = NULL WHERE conversation_id IN (SELECT id FROM kabiro.ticket_conversation WHERE project_id = ${projectID})`;
       await tx`UPDATE kabiro.ticket SET approved_requirement_revision_id = NULL, approved_technical_design_revision_id = NULL, requirement_approved_by = NULL, requirement_approved_at = NULL WHERE project_id = ${projectID}`;
-      await tx`DELETE FROM kabiro.runtime_attempt WHERE project_id = ${projectID}`;
-      await tx`DELETE FROM kabiro.verification WHERE change_id IN (SELECT id FROM kabiro.change WHERE project_id = ${projectID})`;
-      await tx`DELETE FROM kabiro.development_workspace WHERE project_id = ${projectID}`;
-      await tx`DELETE FROM kabiro.agent_turn WHERE project_id = ${projectID}`;
-      await tx`DELETE FROM kabiro.change WHERE project_id = ${projectID}`;
+      await tx`DELETE FROM kabiro.verification WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
+      await tx`DELETE FROM kabiro.workspace WHERE project_id = ${projectID}`;
       await tx`DELETE FROM kabiro.ticket_revision WHERE ticket_id IN (SELECT id FROM kabiro.ticket WHERE project_id = ${projectID})`;
       for (const table of [
         "monitoring_incident",

@@ -23,7 +23,7 @@ try {
 
   console.log("[local-reset] Cleaning up owned Substrate Actors before uninstall…");
   const sql =
-    "SELECT atespace || '|' || actor_name FROM kabiro.runtime_attempt WHERE state <> 'stopped';";
+    "SELECT atespace || '|' || actor_name FROM kabiro.workspace WHERE state <> 'stopped';";
   const q = await kubectlPsql(sql, soft);
   const actors = q.ok
     ? q.stdout

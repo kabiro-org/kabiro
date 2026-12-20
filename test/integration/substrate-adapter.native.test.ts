@@ -155,8 +155,12 @@ test("owned native Substrate adapter gRPC/Connector registration/Suspend/Resume/
               projectTemplateContent,
             });
             const templateSHA256 = substrateTemplateSHA256(template);
-            await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_name,template_name,spec)
-            VALUES(${f.attemptID},${f.projectID},${f.workspaceID},${f.kind === "ticket" ? f.changeID : null},1,${live.sourceRevision},'starting',${f.userID},${f.atespace},${`runtime-${f.attemptID.replaceAll("-", "")}`},'runtime',${JSON.stringify({ connectorURL, egressHosts: [], workerSelector: labels, branch: f.branch, environment: { environment: "development", version: 0, secretKey: null }, projectTemplate })}::text::jsonb)`;
+            await sql`UPDATE kabiro.workspace
+              SET revision=${live.sourceRevision}, state='starting',
+                  actor_name=${`runtime-${f.attemptID.replaceAll("-", "")}`},
+                  spec=${JSON.stringify({ connectorURL, egressHosts: [], workerSelector: labels, branch: f.branch, environment: { environment: "development", version: 0, secretKey: null }, projectTemplate })}::text::jsonb,
+                  updated_at=now()
+              WHERE id=${f.attemptID}`;
             const internal = createInternalProtocol({
               database: f.database,
               kabiroOrigin,

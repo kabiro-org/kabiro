@@ -5,6 +5,7 @@ import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import { ticket } from "#db/schema";
 import { appendTicketAuthoringIn } from "#db/ticket-authoring";
 import { attachmentIDs, attachmentMarkdown } from "#domain/conversation";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createVisualReviewController } from "../../apps/kabiro/src/coding/review/controller";
 import { createReviewMedia } from "../../apps/kabiro/src/coding/review/media";
@@ -215,7 +216,7 @@ test(
           ? { text: "", previews: [{ name: "Image", mediaType: "image/jpeg", data: jpeg }] }
           : decodeText(d),
       );
-      const tools = createAttachmentTools(f.database, f.turns, store);
+      const tools = createAttachmentTools(f.database, store);
       const up = async (
         name: string,
         b: Uint8Array,
@@ -239,13 +240,16 @@ test(
       const current = await up("current.txt", enc("Owned exact evidence"));
       await comment("comment", `Evidence for ${f.commit}.\n${attachmentMarkdown(current)}`);
       const active = await f.activeReview();
-      expect(
-        JSON.stringify(
-          await tools.call(active.id, { name: "attachment_read", arguments: { id: current.id } }),
-        ),
-      ).toContain("Owned exact evidence");
-      await f.turns.settle(active.id, "completed", "Checked");
-      await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
+      try {
+        expect(
+          JSON.stringify(
+            await tools.call(active.id, { name: "attachment_read", arguments: { id: current.id } }),
+          ),
+        ).toContain("Owned exact evidence");
+      } finally {
+        activeRuns.finish(active.id);
+      }
+      await sql`UPDATE kabiro.ticket SET delivery_state='ready' WHERE id=${f.ticketID}`;
 
       const img = await up("negative.jpg", jpeg, "image/jpeg");
       const thread = await comment("thread", `Do NOT copy.\n\n${attachmentMarkdown(img)}`);
@@ -263,22 +267,26 @@ test(
         f.changeID,
         f.userID,
         { commandId: uid(), feedback: fb },
-        async (tx, text, commandId) =>
-          (await adm.admitIn(tx, f.changeID, f.userID, { kind: "change-prompt", commandId, text }))
-            .turn.id,
-      );
-      const owner = await h.claimAndDispatchTurn(f.database, fixtureValue(corr.turnId, "turnId"), {
-        onPrep: async (id) => {
-          await sql`UPDATE kabiro.change SET session_active_turn_id=${id},session_state='starting' WHERE id=${f.changeID}`;
+        async (tx, text, commandId) => {
+          const prepared = await adm.prepareIn(tx, f.changeID, f.userID, {
+            kind: "change-prompt",
+            commandId,
+            text,
+          });
+          activeRuns.start(prepared.run);
+          return prepared.run.id;
         },
-      });
-      expect(
-        (
-          await tools.call(owner.id, { name: "attachment_read", arguments: { id: img.id } })
-        ).content.some((p) => p.type === "image" && p.data === ownedBrowserJPEG),
-      ).toBe(true);
-      await f.turns.settle(owner.id, "completed", "Done");
-      await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
+      );
+      const turnId = fixtureValue(corr.turnId, "turnId");
+      try {
+        expect(
+          (
+            await tools.call(turnId, { name: "attachment_read", arguments: { id: img.id } })
+          ).content.some((p) => p.type === "image" && p.data === ownedBrowserJPEG),
+        ).toBe(true);
+      } finally {
+        activeRuns.finish(turnId);
+      }
 
       const [f1, f2] = await Promise.all(
         ["a.txt", "b.txt"].map(async (n) => attachmentMarkdown(await up(n, enc("AB")))),
@@ -288,7 +296,7 @@ test(
       );
 
       const recID = uid();
-      await sql`INSERT INTO kabiro.review_media(id,change_id,review_id,kind,commit_sha,state) VALUES(${recID},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
+      await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state) VALUES(${recID},${f.ticketID},${f.reviewID},'recording',${f.commit},'intended')`;
       await createReviewMedia(f.database, orig).publish(recID, enc("Retained video bytes"), 500);
       const repl = memoryPrivateObjects();
       await expect(requireObjectStorage(f.database, repl)).rejects.toThrow("missing or changed");

@@ -51,8 +51,8 @@ export const substrateResourceReservation = (config: {
 }): ComputeSize =>
   config.resources ? { ...config.resources } : computeTierResources("small", "workspace");
 export const projectAtespaceName = (projectID: string) => `proj-${projectID.replaceAll("-", "")}`;
-export const actorNameForAttempt = (attemptID: string) =>
-  `runtime-${attemptID.replaceAll("-", "")}`;
+export const freshActorName = (id: string) =>
+  `ws-${id.slice(0, 8)}-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
 export const substrateStagingOwner = (projectID: string) =>
   runtimeIdentity(`staging:${projectID}`, 1).attemptID;
 export const substrateBrowserResources = { cpuMilli: 1500, memoryMiB: 1536 } as const;

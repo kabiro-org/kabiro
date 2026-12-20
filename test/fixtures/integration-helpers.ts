@@ -443,20 +443,6 @@ export async function withTestDb<T>(
   );
 }
 
-export async function claimAndDispatchTurn(
-  db: TestDb,
-  turnId: string,
-  opts: { onPrep?: ((id: string) => Promise<void>) | undefined } = {},
-) {
-  const { createAgentTurnStore } = await import("../../apps/kabiro/src/agents/turn-authority/api");
-  const turns = createAgentTurnStore(db);
-  const owner = await turns.getPending(turnId);
-  if (!owner) throw new Error("Owned turn missing");
-  if (opts.onPrep) await opts.onPrep(owner.id);
-  if (!(await turns.beginDispatch(owner.id))) throw new Error("Owned turn dispatch failed");
-  return { id: owner.id, turns, record: owner };
-}
-
 export async function admitTestTurn(
   db: TestDb,
   opts: {
@@ -470,18 +456,19 @@ export async function admitTestTurn(
     claimAndDispatch?: boolean;
   },
 ) {
-  const [{ createAgentTurnStore }, { appendConversationEntry, ensureConversationIn }] =
-    await Promise.all([
-      import("../../apps/kabiro/src/agents/turn-authority/api"),
-      import("../../apps/kabiro/src/agents/conversations/store"),
-    ]);
+  const [{ activeRuns }, { appendConversationEntry, ensureConversationIn }] = await Promise.all([
+    import("../../apps/kabiro/src/agents/active-runs"),
+    import("../../apps/kabiro/src/agents/conversations/store"),
+  ]);
   const ticketId = opts.ticketId ?? null;
   const conversation = await db.db.transaction((tx) =>
     ensureConversationIn(tx, opts.projectId, ticketId ?? undefined, opts.userId),
   );
+  const commandId = uid();
+  const turnId = uid();
   const command = {
     kind: "project-message" as const,
-    commandId: uid(),
+    commandId,
     projectId: opts.projectId,
     ticketId,
     conversationId: conversation.id,
@@ -489,36 +476,44 @@ export async function admitTestTurn(
     text: opts.text,
     ...(opts.intent && { intent: opts.intent }),
   };
-  const turns = createAgentTurnStore(db);
-  const admitted = await db.db.transaction((tx) =>
-    turns.admitIn(
-      tx,
-      command,
-      {
-        mode: "plan",
-        conversationVersion: conversation.version,
-        modelId: opts.modelId,
-        ...(opts.skillRevisionIds && { skillRevisionIds: opts.skillRevisionIds }),
-      },
-      async (sql, turn) => {
-        await appendConversationEntry(sql, conversation.id, {
-          kind: "user-message",
-          actor: "user",
-          mode: "plan",
-          body: command.text,
-          payload: { commandId: command.commandId, turnId: turn.id },
-          citations: [],
-          inReplyToEntryId: null,
-          requirementRevisionId: null,
-          createdBy: opts.userId,
-        });
-      },
-    ),
-  );
-  const owner = opts.claimAndDispatch
-    ? (await claimAndDispatchTurn(db, admitted.turn.id)).record
-    : undefined;
-  return { ...admitted, command, conversation, turns, owner };
+  await db.db.transaction(async (tx) => {
+    await appendConversationEntry(tx, conversation.id, {
+      kind: "user-message",
+      actor: "user",
+      mode: "plan",
+      body: command.text,
+      payload: { commandId, turnId },
+      citations: [],
+      inReplyToEntryId: null,
+      requirementRevisionId: null,
+      createdBy: opts.userId,
+    });
+  });
+  const run: import("../../apps/kabiro/src/agents/active-runs").ActiveRun = {
+    id: turnId,
+    commandId,
+    kind: "plan",
+    projectId: opts.projectId,
+    ticketId,
+    conversationId: conversation.id,
+    changeId: null,
+    userId: opts.userId,
+    modelId: opts.modelId,
+    skillRevisionIds: opts.skillRevisionIds ?? [],
+    admittedMcp: {},
+    abort: new AbortController(),
+    startedAt: Date.now(),
+  };
+  if (opts.claimAndDispatch && !activeRuns.start(run))
+    throw new Error("Another turn is already active for this conversation");
+  return {
+    turn: run,
+    replayed: false,
+    command,
+    conversation,
+    owner: opts.claimAndDispatch ? run : undefined,
+    finish: () => activeRuns.finish(run.id),
+  };
 }
 
 export async function seedProjectGraph(sql: SqlExecutor, opts: SeedProjectGraphOptions = {}) {
@@ -603,7 +598,7 @@ export async function seedKnowledgePage(
 
 export async function seedVerification(
   sql: SqlExecutor,
-  changeId: string,
+  ticketId: string,
   commitSha: string,
   createdBy: string,
   opts: {
@@ -618,40 +613,16 @@ export async function seedVerification(
   } = {},
 ): Promise<string> {
   const [id, state] = [opts.id ?? uid(), opts.state ?? "succeeded"];
-  await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,state,summary,created_by,completed_at,runner_uuid,runner_token,runner_job_handle)
-    VALUES(${id},${changeId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${state === "succeeded" || state === "failed" ? sql`now()` : null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null})`;
+  await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,state,summary,created_by,completed_at,runner_uuid,runner_token,runner_job_handle)
+    VALUES(${id},${ticketId},${commitSha},${opts.pullRequestNumber ?? 1},${opts.actionRunId ?? 1},${state},${opts.summary ?? null},${createdBy},${state === "succeeded" || state === "failed" ? sql`now()` : null},${opts.runnerUuid ?? null},${opts.runnerToken ?? null},${opts.runnerJobHandle ?? null})`;
   return id;
 }
-
-export const deliveryPromotionJson = (spec: {
-  id: string;
-  changeID: string;
-  commitSha: string;
-  userID: string | null;
-  state: "pending" | "succeeded" | "failed";
-  previousRuntimeAttemptId?: string | null;
-}): string => {
-  const now = new Date().toISOString();
-  return JSON.stringify({
-    id: spec.id,
-    ordinal: 1,
-    commitSha: spec.commitSha,
-    state: spec.state,
-    lastError: null,
-    createdBy: spec.userID,
-    previousRuntimeAttemptId: spec.previousRuntimeAttemptId ?? null,
-    replacementRuntimeAttemptId: null,
-    requestedAt: now,
-    updatedAt: now,
-    completedAt: spec.state === "pending" ? null : now,
-  });
-};
 
 export async function seedApprovalAndMerge(
   sql: SqlExecutor,
   opts: {
     changeID: string;
-    verificationID: string;
+    verificationID?: string;
     commitSha: string;
     baseSha?: string;
     userID: string;
@@ -662,15 +633,16 @@ export async function seedApprovalAndMerge(
   },
 ): Promise<string> {
   const approvalID = uid();
-  const approval = JSON.stringify({
-    id: approvalID,
-    verificationId: opts.verificationID,
-    commitSha: opts.commitSha,
-    approvedBy: opts.userID,
-    approvedAt: new Date().toISOString(),
-    candidateReviewId: opts.candidateReviewID ?? null,
-  });
-  await sql`UPDATE kabiro.change SET delivery_approval = ${approval}::text::jsonb, state = COALESCE(${opts.changeState ?? null}::text, state), staging_promotion = COALESCE(${opts.stagingPromotion ?? null}::text::jsonb, staging_promotion), pull_request_number = COALESCE(pull_request_number, 1), merge_id = ${uid()}::uuid, merge_state = ${opts.mergeState}::text, merge_sha = CASE WHEN ${opts.mergeState}='succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END WHERE id=${opts.changeID}`;
+  const deliveryState =
+    opts.changeState ?? (opts.mergeState === "succeeded" ? "delivered" : "delivering");
+  await sql`UPDATE kabiro.ticket
+    SET delivery_state = ${deliveryState},
+        pr_number = COALESCE(pr_number, 1),
+        merge_sha = CASE WHEN ${opts.mergeState} = 'succeeded' THEN ${opts.commitSha}::text ELSE NULL::text END,
+        delivered_at = CASE WHEN ${deliveryState} = 'delivered' THEN now() ELSE delivered_at END,
+        state = CASE WHEN ${deliveryState} = 'delivered' THEN 'done' ELSE state END,
+        updated_at = now()
+    WHERE id = ${opts.changeID}`;
   return approvalID;
 }
 

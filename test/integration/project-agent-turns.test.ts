@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { streamConversation } from "../../apps/kabiro/src/agents/conversations/client";
 import { createProjectAgentController } from "../../apps/kabiro/src/agents/orchestrator/controller";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import {
   chatCompletionResponse,
   createMockOpenAIServer,
@@ -12,12 +12,11 @@ import {
   withEnv,
   withTestDb,
 } from "../fixtures/integration-helpers";
-import { eventually } from "../fixtures/kabiro-process";
 
 const enc = new TextEncoder();
 
 test(
-  "Project Agent admits once per commandId, rejects concurrent turns, stops cleanly, quarantines expired turns, and streams answers",
+  "Project Agent admits once per commandId, rejects concurrent turns, stops cleanly, and streams answers",
   () =>
     withTestDb(async (db) => {
       let [release, requested, tail] = [
@@ -62,7 +61,7 @@ test(
           }),
         });
       });
-      const controller = createProjectAgentController(db);
+      let controller: ReturnType<typeof createProjectAgentController> | undefined;
       const reset = (nextMode: typeof mode) => {
         mode = nextMode;
         [release, requested, tail] = [
@@ -81,12 +80,14 @@ test(
             KABIRO_PROJECT_AGENT_MODEL: "kabiro-turn-regression",
           },
           async () => {
+            const activeController = createProjectAgentController(db);
+            controller = activeController;
             const { userId: u, projectId: pid } = await seedProjectGraph(db.client, {
               membership: { role: "developer", manageProject: false },
             });
             // Idempotent admission & concurrency conflict.
             const commandID = uid();
-            const first = controller.message({
+            const first = activeController.message({
               projectId: pid,
               text: "Clarify",
               userId: u,
@@ -94,7 +95,7 @@ test(
             });
             await requested.promise;
             await expect(
-              controller.message({
+              activeController.message({
                 projectId: pid,
                 text: "Concurrent",
                 userId: u,
@@ -105,7 +106,7 @@ test(
             expect((await first)?.turn?.state).toBe("completed");
             expect(
               (
-                await controller.message({
+                await activeController.message({
                   projectId: pid,
                   text: "Clarify",
                   userId: u,
@@ -119,7 +120,7 @@ test(
             reset("fail");
             release.resolve();
             await expect(
-              controller.message({
+              activeController.message({
                 projectId: pid,
                 text: "Will fail",
                 userId: u,
@@ -128,50 +129,23 @@ test(
             ).rejects.toThrow();
 
             reset("normal");
-            const pending = controller.message({
+            const pending = activeController.message({
               projectId: pid,
               text: "Long",
               userId: u,
               commandId: uid(),
             });
             await requested.promise;
-            const [active] = await db.client<
-              { id: string }[]
-            >`SELECT id FROM kabiro.agent_turn WHERE project_id=${pid} ORDER BY created_at DESC LIMIT 1`;
+            const active = activeRuns.all().find((r) => r.projectId === pid);
             if (!active) throw new Error("Active turn missing");
-            const stopped = await controller.stop({ projectId: pid, turnId: active.id, userId: u });
+            const stopped = await activeController.stop({
+              projectId: pid,
+              turnId: active.id,
+              userId: u,
+            });
             release.resolve();
             await pending.catch(() => {});
             expect(stopped?.turn?.state).toBe("stopped");
-
-            // Recover quarantines expired dispatching turns without repeating inference.
-            const beforeRecover = reqs;
-            const store = createAgentTurnStore(db);
-            const [conv] = await db.client<
-              { id: string }[]
-            >`SELECT id FROM kabiro.ticket_conversation WHERE project_id=${pid} LIMIT 1`;
-            if (!conv) throw new Error("Conv missing");
-            const { turn } = await store.admit(
-              {
-                kind: "project-message",
-                commandId: uid(),
-                projectId: pid,
-                ticketId: null,
-                conversationId: conv.id,
-                createdBy: u,
-                text: "Interrupted",
-              },
-              { mode: "plan", conversationVersion: 1, modelId: "kabiro-turn-regression" },
-            );
-            await store.getPending(turn.id);
-            await store.beginDispatch(turn.id);
-            await controller.recover();
-            await eventually(
-              async () => (await store.get(turn.id))?.state === "failed",
-              Boolean,
-              "quarantine",
-            );
-            expect(reqs).toBe(beforeRecover);
 
             // Incremental SSE answer streaming.
             reset("stream");
@@ -181,7 +155,7 @@ test(
               async () =>
                 new ReadableStream({
                   async start(c) {
-                    const res = await controller.message({
+                    const res = await activeController.message({
                       projectId: pid,
                       text: "Stream me",
                       userId: u,
@@ -210,7 +184,7 @@ test(
       } finally {
         release.resolve();
         tail.resolve();
-        await controller.shutdown();
+        await controller?.shutdown();
         await model.dispose();
       }
     }),

@@ -350,7 +350,6 @@ export function createPersonalCoding(
         rowID,
         workspaceID,
         title,
-        attemptID: target.attemptID,
         sessionID,
         promptID,
         modelId: resolvedModel.modelId,
@@ -481,7 +480,6 @@ export function createPersonalCoding(
         id,
         workspaceId: workspaceID,
         title: "",
-        runtimeAttemptId: target.attemptID ?? null,
         opencodeSessionId: newSessionID(),
         state: "idle",
       });

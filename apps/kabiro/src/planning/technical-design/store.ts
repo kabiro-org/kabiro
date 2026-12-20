@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, sql as expression, inArray, notExists } from "drizzle-orm";
+import { and, asc, desc, eq, sql as expression, inArray } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
-import { agentTurn, ticket, ticketRevision } from "#db/schema";
+import { ticket, ticketRevision } from "#db/schema";
 import type { sourceCitationInput } from "#domain/conversation";
 import {
   requirementContentInput,
@@ -13,6 +13,7 @@ import {
   technicalDesignContentInput,
   validateTechnicalDesignCoverage,
 } from "#domain/requirement";
+import { activeRuns } from "../../agents/active-runs";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 
@@ -46,43 +47,12 @@ export async function readPreviousTechnicalDesign(
 }
 
 export async function technicalPlanningOutstandingIn(
-  db: DbExecutor,
+  _db: DbExecutor,
   ticketID: string,
-  requirementRevisionID: string | null,
+  _requirementRevisionID: string | null,
 ) {
-  const req = db
-    .select({ id: agentTurn.id })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.ticketId, ticketID),
-        expression`${agentTurn.input}->>'intent'='technical-planning'`,
-      ),
-    )
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1)
-    .as("request");
-  const [outstanding] = await db
-    .select({ id: req.id })
-    .from(req)
-    .where(
-      notExists(
-        db
-          .select({ id: ticketRevision.id })
-          .from(ticketRevision)
-          .where(
-            and(
-              eq(ticketRevision.ticketId, ticketID),
-              eq(ticketRevision.kind, "technical_design"),
-              requirementRevisionID
-                ? eq(ticketRevision.requirementRevisionId, requirementRevisionID)
-                : expression`false`,
-              eq(ticketRevision.planningTurnId, req.id),
-            ),
-          ),
-      ),
-    );
-  return Boolean(outstanding);
+  const active = activeRuns.byTicket(ticketID);
+  return active?.kind === "plan";
 }
 
 export async function saveTechnicalDesignIn(
@@ -176,8 +146,6 @@ export async function saveTechnicalDesignIn(
     contentDigest: createHash("sha256").update(canonical).digest("hex"),
     createdBy: input.userID,
     authorKind: input.turnID ? "ai" : "human",
-    turnId: input.turnID ?? null,
-    planningTurnId: input.base.requestId ?? null,
     meta: { sourceCommit: input.base.sourceCommit, citations: input.citations },
   });
   await notifyInvalidation(

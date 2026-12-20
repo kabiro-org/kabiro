@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { kabiroSigningSecret } from "#auth/signing-secret";
 import { projectRelease } from "#db/schema";
 import { releaseContract, releasePackageOwner } from "#domain/project";
-import { runtimeIdentity, runtimePublicationToken } from "#domain/runtime";
+import { runtimePublicationToken } from "#domain/runtime";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
 import {
@@ -14,7 +14,6 @@ import { createReleaseController } from "../../apps/kabiro/src/coding/releases/c
 import {
   approveTicketRequirement,
   createMemorySecrets,
-  deliveryPromotionJson,
   seedMember,
   seedProjectGraph,
   seedTicket,
@@ -89,7 +88,8 @@ test(
                 runnerUuid: null,
                 runnerToken: null,
                 jobHandle: null,
-                runtimeAttemptId: null,
+                actorName: null,
+                actorState: null,
                 attemptCompletedAt: null,
                 ...over,
               })
@@ -143,7 +143,6 @@ test(
 
           // 2. Credential vending, Actor cleanup recovery, Staging parity gate, and history cap/isolation.
           const [pubID, signingKey] = [uid(), kabiroSigningSecret()];
-          const identity = runtimeIdentity(pubID, 1);
           let [revoked, cleanupReady] = [0, false];
           await sql`INSERT INTO kabiro.project_release(id,project_id,command_id,version,commit_sha,contract,notes,state,created_by)
           VALUES(${pubID},${projectID},${pubID},'1.2.4',${shaA},${JSON.stringify(releaseContract.parse({ schemaVersion: 1, images: ["web"] }))}::text::jsonb,'f','running',${userID})`;
@@ -155,7 +154,7 @@ test(
           });
           const execution = await nativeJobsFixture(database, projectID);
           try {
-            expect(await execution.startPublication(pubID, userID)).toBe(identity.attemptID);
+            expect(await execution.startPublication(pubID, userID)).toBe(pubID);
             const controlled = makeCtl({
               signingKey,
               runtime: {
@@ -215,17 +214,15 @@ test(
               files: [{ name: "c", filename: "c.txt" }],
             });
             const tkID = await seedTicket(sql, projectID, userID, { title: "Src" });
-            const revID = await approveTicketRequirement(
+            await approveTicketRequirement(
               sql,
               tkID,
               userID,
               JSON.stringify({ summary: "Delivered" }),
             );
-            const chID = uid();
-            await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
-            VALUES(${chID},${projectID},${tkID},${revID},${`kabiro/change-${chID.replaceAll("-", "").slice(0, 12)}`},${sha2},'active',${userID})`;
+            await sql`UPDATE kabiro.ticket SET branch_name=${`kabiro/change-${tkID.replaceAll("-", "").slice(0, 12)}`}, base_sha=${sha2}, delivery_state='ready' WHERE id=${tkID}`;
             const staging = await execution.startStaging(userID, undefined, sha2);
-            await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${staging}`;
+            await sql`UPDATE kabiro.workspace SET state='ready' WHERE id=${staging}`;
             const adm = makeCtl({
               forge: {
                 getDefaultBranch: async () => ({ headSha: sha2 }),
@@ -244,7 +241,7 @@ test(
               }),
             });
             await expect(adm.publish(userID, projectID, cmd)).rejects.toThrow("Staging");
-            await sql`UPDATE kabiro.change SET staging_promotion=${deliveryPromotionJson({ id: uid(), changeID: chID, commitSha: sha2, state: "succeeded", userID: null })}::text::jsonb WHERE id=${chID}`;
+            await sql`UPDATE kabiro.ticket SET merge_sha=${sha2}, delivery_state='delivered', delivered_by=${userID}, delivered_at=now(), state='done' WHERE id=${tkID}`;
             const accepted = await adm.publish(userID, projectID, cmd);
             expect(await adm.publish(userID, projectID, cmd)).toEqual(accepted);
             await expect(adm.publish(userID, otherProjectID, cmd)).rejects.toThrow("identity");

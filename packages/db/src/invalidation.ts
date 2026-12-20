@@ -1,9 +1,7 @@
 import { and, eq, isNotNull, sql } from "drizzle-orm";
-import { asRecord } from "#domain/schema-primitives";
 import type { DbExecutor } from "./client";
-import { change } from "./schema/delivery";
-import { runtimeAttempt } from "./schema/runtime";
-import { developmentWorkspace } from "./schema/workspace";
+import { ticket } from "./schema/tickets";
+import { workspace } from "./schema/workspace";
 
 export const INVALIDATION_CHANNEL = "kabiro_read_invalidation";
 export const SYSTEM_PROJECT_ID = "00000000-0000-0000-0000-000000000000";
@@ -112,49 +110,40 @@ export async function notifyUserInboxInvalidation(
   ]);
 }
 
-/** Notify `personal-coding` invalidation for a personal `development_workspace` (by workspaceId or attemptId). */
+/** Notify `personal-coding` invalidation for a personal workspace. */
 export async function notifyPersonalWorkspaceInvalidation(
   target: InvalidationTarget,
   selector: { readonly workspaceId: string } | { readonly attemptId: string },
 ): Promise<void> {
-  const fields = {
-    projectId: developmentWorkspace.projectId,
-    id: developmentWorkspace.id,
-    ownerUserId: developmentWorkspace.ownerUserId,
-  };
-  const personal = and(
-    eq(developmentWorkspace.kind, "personal"),
-    isNotNull(developmentWorkspace.ownerUserId),
-  );
   const id = "workspaceId" in selector ? selector.workspaceId : selector.attemptId;
   await notifyResolved(
     target,
     id,
     (db) =>
-      "workspaceId" in selector
-        ? db
-            .select(fields)
-            .from(developmentWorkspace)
-            .where(and(eq(developmentWorkspace.id, id), personal))
-            .limit(1)
-        : db
-            .select(fields)
-            .from(runtimeAttempt)
-            .innerJoin(
-              developmentWorkspace,
-              eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
-            )
-            .where(and(eq(runtimeAttempt.id, id), personal))
-            .limit(1),
+      db
+        .select({
+          projectId: workspace.projectId,
+          id: workspace.id,
+          ownerUserId: workspace.ownerUserId,
+        })
+        .from(workspace)
+        .where(
+          and(
+            eq(workspace.id, id),
+            eq(workspace.kind, "personal"),
+            isNotNull(workspace.ownerUserId),
+          ),
+        )
+        .limit(1),
     (row) =>
       row.ownerUserId ? [ev(row.projectId, "personal-coding", row.id, row.ownerUserId)] : [],
   );
 }
 
-/** Resolve `project_id` and `ticket_id` from `kabiro.change` and emit change lifecycle invalidations. */
+/** Resolve `project_id` from `kabiro.ticket` and emit ticket delivery invalidations. */
 export async function notifyChangeById(
   target: InvalidationTarget,
-  changeId: string,
+  ticketId: string,
   options?: {
     readonly releases?: boolean;
     readonly audience?: string;
@@ -163,67 +152,56 @@ export async function notifyChangeById(
 ): Promise<void> {
   await notifyResolved(
     target,
-    changeId,
+    ticketId,
     (db) =>
       db
-        .select({ projectId: change.projectId, ticketId: change.ticketId })
-        .from(change)
-        .where(eq(change.id, changeId))
+        .select({ projectId: ticket.projectId, ticketId: ticket.id })
+        .from(ticket)
+        .where(eq(ticket.id, ticketId))
         .limit(1),
     (row) =>
       options?.reviewOnly
-        ? [ev(row.projectId, "review", changeId, options.audience ?? "shared")]
+        ? [ev(row.projectId, "review", ticketId, options.audience ?? "shared")]
         : changeInvalidationEvents({
             projectId: row.projectId,
-            changeId,
+            changeId: ticketId,
             ticketId: row.ticketId,
             ...options,
           }),
   );
 }
 
-/** Resolve a `runtime_attempt` row and emit change/lifecycle/personal-coding invalidations. */
+/** Resolve a `workspace` row and emit lifecycle/personal-coding invalidations. */
 export async function notifyRuntimeAttemptById(
   target: InvalidationTarget,
-  attemptId: string,
+  workspaceId: string,
 ): Promise<void> {
   await notifyResolved(
     target,
-    attemptId,
+    workspaceId,
     (db) =>
       db
         .select({
-          projectId: runtimeAttempt.projectId,
-          changeId: runtimeAttempt.changeId,
-          changeProjectId: change.projectId,
-          ticketId: change.ticketId,
-          workspaceId: developmentWorkspace.id,
-          workspaceProjectId: developmentWorkspace.projectId,
-          workspaceOwnerId: developmentWorkspace.ownerUserId,
+          projectId: workspace.projectId,
+          ticketId: workspace.ticketId,
+          kind: workspace.kind,
+          ownerUserId: workspace.ownerUserId,
         })
-        .from(runtimeAttempt)
-        .leftJoin(change, eq(change.id, runtimeAttempt.changeId))
-        .leftJoin(
-          developmentWorkspace,
-          and(
-            eq(developmentWorkspace.id, runtimeAttempt.workspaceId),
-            eq(developmentWorkspace.kind, "personal"),
-            isNotNull(developmentWorkspace.ownerUserId),
-          ),
-        )
-        .where(eq(runtimeAttempt.id, attemptId))
+        .from(workspace)
+        .where(eq(workspace.id, workspaceId))
         .limit(1),
-    (row) => {
-      const projectId = row.changeProjectId ?? row.projectId;
-      return [
-        ...(row.changeId
-          ? changeInvalidationEvents({ projectId, changeId: row.changeId, ticketId: row.ticketId })
-          : [ev(projectId, "inbox"), ev(projectId, "lifecycle")]),
-        row.workspaceId && row.workspaceProjectId && row.workspaceOwnerId
-          ? ev(row.workspaceProjectId, "personal-coding", row.workspaceId, row.workspaceOwnerId)
-          : null,
-      ];
-    },
+    (row) => [
+      ...(row.ticketId
+        ? changeInvalidationEvents({
+            projectId: row.projectId,
+            changeId: row.ticketId,
+            ticketId: row.ticketId,
+          })
+        : [ev(row.projectId, "inbox"), ev(row.projectId, "lifecycle")]),
+      row.kind === "personal" && row.ownerUserId
+        ? ev(row.projectId, "personal-coding", workspaceId, row.ownerUserId)
+        : null,
+    ],
   );
 }
 
@@ -316,40 +294,4 @@ export function mcpSourceInvalidationEvents(input: {
     ev(SYSTEM_PROJECT_ID, "sources", SYSTEM_PROJECT_ID, input.ownerId),
     ...grants.flatMap((id) => [ev(id, "sources"), ev(id, "inputs")]),
   ];
-}
-
-function agentTurnAudience(input: {
-  readonly ticketId?: string | null;
-  readonly createdBy?: string | null;
-  readonly authority?: unknown;
-  readonly input?: unknown;
-}): string | null {
-  if (!input.ticketId) return input.createdBy ?? null;
-  const authority = asRecord(input.authority);
-  const intent = asRecord(input.input)?.["intent"];
-  return authority?.["visibility"] === "developer" ||
-    authority?.["mode"] === "build" ||
-    intent === "technical-planning" ||
-    intent === "full-planning"
-    ? "developer"
-    : "shared";
-}
-
-export function agentTurnInvalidationEvents(row: {
-  readonly projectId: string;
-  readonly ticketId?: string | null;
-  readonly changeId?: string | null;
-  readonly createdBy?: string | null;
-  readonly authority?: unknown;
-  readonly input?: unknown;
-}): InvalidationEvent[] {
-  const audience = agentTurnAudience(row);
-  if (!row.projectId || !audience) return [];
-  return conversationInvalidationEvents({
-    projectId: row.projectId,
-    ticketId: row.ticketId ?? null,
-    changeId: row.changeId ?? null,
-    audience,
-    lifecycle: Boolean(row.changeId),
-  });
 }

@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
-import { change, ticketRevision, ticket as ticketTable } from "#db/schema";
+import { ticketRevision, ticket as ticketTable } from "#db/schema";
 import { appendTicketAuthoringIn, insertInitialTicketIn } from "#db/ticket-authoring";
 import {
   canonicalRequirementContent,
@@ -193,19 +193,12 @@ export function createTicketDocumentController(
           throw new CommandError("conflict", "This follow-up command belongs to different work");
         const [[delivered], document, [revision]] = await Promise.all([
           tx
-            .select({ id: change.id })
-            .from(change)
-            .innerJoin(
-              ticketTable,
-              and(
-                eq(ticketTable.id, change.ticketId),
-                eq(ticketTable.approvedRequirementRevisionId, change.approvedRequirementRevisionId),
-              ),
-            )
+            .select({ id: ticketTable.id })
+            .from(ticketTable)
             .where(
               and(
-                eq(change.ticketId, ticketID),
-                eq(change.state, "delivered"),
+                eq(ticketTable.id, ticketID),
+                eq(ticketTable.deliveryState, "delivered"),
                 eq(ticketTable.approvedRequirementRevisionId, input.requirementRevisionId),
               ),
             ),

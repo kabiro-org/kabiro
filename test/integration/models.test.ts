@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ModelProbeResult } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import {
   createModelConnections,
@@ -8,11 +9,9 @@ import {
 } from "../../apps/kabiro/src/agents/models/connections";
 import { createModelSettingsController } from "../../apps/kabiro/src/agents/models/controller";
 import { createModelRelay } from "../../apps/kabiro/src/agents/models/relay";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { maximumHTTPRequestBytes } from "../../apps/kabiro/src/platform/server/http";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
 import {
-  claimAndDispatchTurn,
   createMemorySecrets,
   seedUser,
   uid,
@@ -132,21 +131,11 @@ test(
       const admission = createChangeAdmission(db, (sql, ctx) =>
         settings.resolve("build", sql, ctx),
       );
-      const turns = createAgentTurnStore(db);
-      const cmdId = uid();
-      const turn1 = await admission.admit(owned.changeID, owned.userID, {
+      const prepared = await admission.prepare(owned.changeID, owned.userID, {
         kind: "change-start",
-        commandId: cmdId,
+        commandId: uid(),
       });
-      expect(turn1.turn.authority.modelId).toBe("personal-model");
-      expect(
-        (
-          await admission.admit(owned.changeID, owned.userID, {
-            kind: "change-start",
-            commandId: cmdId,
-          })
-        ).turn.id,
-      ).toBe(turn1.turn.id);
+      expect(prepared.run.modelId).toBe("personal-model");
 
       // 3. Model relay enforces auth/size/stop bounds and streams >4MB media payloads.
       await withMockHttpServer(
@@ -157,54 +146,62 @@ test(
           });
         },
         async ({ url }) => {
-          const owner = await claimAndDispatchTurn(db, turn1.turn.id);
-          await db.client`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${owner.id}`;
-          await db.client`UPDATE kabiro.change SET session_active_turn_id=${owner.id}, session_state='working', opencode_session_id=(SELECT coding_session_id FROM kabiro.agent_turn WHERE id=${owner.id}) WHERE id=${owned.changeID}`;
-          const secret = "relay-secret";
-          const relay = createModelRelay(db, secret, { baseURL: `${url}/v1`, apiKey: "key" });
-          const req = (
-            body: BodyInit = JSON.stringify({
+          prepared.run.attemptId = owned.attemptID;
+          expect(activeRuns.start(prepared.run)).toBe(true);
+          try {
+            await expect(
+              admission.prepare(owned.changeID, owned.userID, {
+                kind: "change-start",
+                commandId: uid(),
+              }),
+            ).rejects.toThrow("already owns active Build work");
+            const secret = "relay-secret";
+            const relay = createModelRelay(db, secret, { baseURL: `${url}/v1`, apiKey: "key" });
+            const req = (
+              body: BodyInit = JSON.stringify({
+                model: buildModelID,
+                stream: true,
+                reasoning: { effort: "medium" },
+              }),
+              token?: string,
+            ) =>
+              new Request("http://kabiro.invalid/internal/model", {
+                method: "POST",
+                headers: {
+                  authorization: `Bearer ${token ?? runtimeModelToken(secret, owned.attemptID, 1)}`,
+                  "content-type": "application/json",
+                },
+                body,
+              });
+            expect(
+              (await relay(req(undefined, "invalid"), owned.attemptID, "responses")).status,
+            ).toBe(401);
+            const big = req();
+            big.headers.set("content-length", String(maximumHTTPRequestBytes + 1));
+            expect((await relay(big, owned.attemptID, "responses")).status).toBe(413);
+            const media = JSON.stringify({
               model: buildModelID,
               stream: true,
               reasoning: { effort: "medium" },
-            }),
-            token?: string,
-          ) =>
-            new Request("http://kabiro.invalid/internal/model", {
-              method: "POST",
-              headers: {
-                authorization: `Bearer ${token ?? runtimeModelToken(secret, owned.attemptID, 1)}`,
-                "content-type": "application/json",
-              },
-              body,
+              input: [
+                {
+                  role: "user",
+                  content: [
+                    {
+                      type: "input_image",
+                      image_url: `data:image/jpeg;base64,${Buffer.alloc(3_200_000, 0xab).toString("base64")}`,
+                    },
+                  ],
+                },
+              ],
             });
-          expect(
-            (await relay(req(undefined, "invalid"), owned.attemptID, "responses")).status,
-          ).toBe(401);
-          const big = req();
-          big.headers.set("content-length", String(maximumHTTPRequestBytes + 1));
-          expect((await relay(big, owned.attemptID, "responses")).status).toBe(413);
-          const media = JSON.stringify({
-            model: buildModelID,
-            stream: true,
-            reasoning: { effort: "medium" },
-            input: [
-              {
-                role: "user",
-                content: [
-                  {
-                    type: "input_image",
-                    image_url: `data:image/jpeg;base64,${Buffer.alloc(3_200_000, 0xab).toString("base64")}`,
-                  },
-                ],
-              },
-            ],
-          });
-          const ok = await relay(req(media), owned.attemptID, "responses");
-          expect([ok.status, ok.headers.get("x-secret-header")]).toEqual([200, null]);
-          await db.client`UPDATE kabiro.change SET session_state='stopped' WHERE id=${owned.changeID}`;
-          expect((await relay(req(), owned.attemptID, "responses")).status).toBe(403);
-          await turns.settle(owner.id, "stopped", "Done");
+            const ok = await relay(req(media), owned.attemptID, "responses");
+            expect([ok.status, ok.headers.get("x-secret-header")]).toEqual([200, null]);
+            activeRuns.finish(prepared.run.id);
+            expect((await relay(req(), owned.attemptID, "responses")).status).toBe(403);
+          } finally {
+            activeRuns.finish(prepared.run.id);
+          }
         },
       );
     }),

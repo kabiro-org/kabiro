@@ -2,7 +2,9 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { project as projectTable } from "#db/schema";
+import type { MCPRole } from "#domain/skills-and-mcp";
 import { VERIFICATION_WORKFLOW_PATH } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { createAgentController } from "../../agents/agent/controller";
@@ -15,10 +17,6 @@ import { readRoleConnectionReference } from "../../agents/models/api";
 import { clarifyProjectInput } from "../../agents/orchestrator/api";
 import { createProjectAgentController } from "../../agents/orchestrator/controller";
 import { createConversationService } from "../../agents/orchestrator/service";
-import {
-  configureDefaultTurnMcpBinding,
-  type TurnMcpBinding,
-} from "../../agents/turn-authority/api";
 import { createBootstrapService, createInitialPlanningReader } from "../../app/bootstrap/service";
 import { createChangeController } from "../../coding/change/controller";
 import { createTicketDocumentController } from "../../coding/change/document";
@@ -61,9 +59,16 @@ import { isInstallationInMaintenance } from "./http";
 import { createPageHint, createStaticAssets } from "./static-assets";
 import type { PlatformSubsystem, RuntimeSubsystem, WiringBase } from "./wiring-runtime";
 
-const turnMcpBinding: TurnMcpBinding = {
-  admitMcpIn: (database, tx, turnId, projectId, userId, role, personal) =>
-    createMCPLibrary(database).admitIn(tx, turnId, projectId, userId, role, personal),
+const turnMcpBinding = {
+  admitMcpIn: (
+    database: ReturnType<typeof createDatabase>,
+    tx: DbExecutor,
+    turnId: string,
+    projectId: string,
+    userId: string,
+    role: MCPRole,
+    personal?: boolean,
+  ) => createMCPLibrary(database).admitIn(tx, turnId, projectId, userId, role, personal),
   inputTicketAssignmentsIn,
 };
 
@@ -98,7 +103,6 @@ export async function wireProductAndServices({
     await forgeAccess.protectChange(changeID, writers);
   };
 
-  configureDefaultTurnMcpBinding(turnMcpBinding);
   const agentController = createAgentController(
     database,
     runtimeHub,

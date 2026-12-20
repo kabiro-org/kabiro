@@ -87,7 +87,7 @@ export const confirmEpicProposalInput = z.strictObject({
   proposal: epicProposalInput,
 });
 
-export const planningIntentInput = z.enum([
+const planningIntentInput = z.enum([
   "requirements-interview",
   "full-planning",
   "technical-planning",

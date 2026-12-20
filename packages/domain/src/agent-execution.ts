@@ -1,13 +1,5 @@
 import { z } from "zod";
-import {
-  type AgentTurnState,
-  interviewAnswerInput,
-  nonTicketConversationSpaceInput,
-  planningIntentInput,
-  responseLocaleInput,
-  studioFocusInput,
-} from "./conversation";
-import { codingReasoningInput, modelConnectionReference } from "./models";
+import { codingReasoningInput } from "./models";
 import {
   buildToolCatalogue,
   isoTimestamp,
@@ -20,7 +12,6 @@ import {
   toolCall,
   trimmed,
 } from "./schema-primitives";
-import { skillRevisionIDsInput } from "./skills-and-mcp";
 
 const changeAgentBase = { commandId: z.uuid(), contextId: z.uuid().optional() };
 export const changeAgentStartInput = z.strictObject({
@@ -29,97 +20,6 @@ export const changeAgentStartInput = z.strictObject({
 });
 export const changeAgentPromptInput = z.strictObject({ ...changeAgentBase, text: trimmed(8_000) });
 export const changeAgentRepairInput = z.strictObject({ ...changeAgentBase, text: trimmed(20_000) });
-
-const commandFields = { commandId: z.uuid(), projectId: z.uuid(), createdBy: z.uuid() };
-const projectFields = {
-  ...commandFields,
-  conversationId: z.uuid(),
-  ticketId: z.uuid().nullable(),
-  space: nonTicketConversationSpaceInput.optional(),
-  contextId: z.uuid().optional(),
-};
-const changeFields = {
-  ...commandFields,
-  conversationId: z.uuid().nullable(),
-  ticketId: z.uuid(),
-  changeId: z.uuid(),
-  contextId: z.uuid().optional(),
-};
-
-export const agentTurnCommandInput = z.discriminatedUnion("kind", [
-  z.strictObject({
-    ...projectFields,
-    kind: z.literal("project-message"),
-    text: trimmed(12_000),
-    intent: planningIntentInput.optional(),
-    studioFocus: studioFocusInput.optional(),
-    sourceCommit: sha1Hex.optional(),
-    locale: responseLocaleInput.optional(),
-  }),
-  z.strictObject({
-    ...projectFields,
-    kind: z.literal("project-answer"),
-    questionEntryId: z.uuid(),
-    answer: interviewAnswerInput,
-    locale: responseLocaleInput.optional(),
-  }),
-  z.strictObject({
-    ...changeFields,
-    kind: z.literal("change-start"),
-    codingReasoning: codingReasoningInput.optional(),
-  }),
-  z.strictObject({ ...changeFields, kind: z.literal("change-prompt"), text: trimmed(8_000) }),
-  z.strictObject({ ...changeFields, kind: z.literal("change-repair"), text: trimmed(20_000) }),
-  z.strictObject({ ...changeFields, kind: z.literal("change-review"), reviewId: z.uuid() }),
-]);
-export type AgentTurnCommand = z.infer<typeof agentTurnCommandInput>;
-
-const commonAuthorityFields = {
-  modelId: trimmed(200),
-  modelConnection: modelConnectionReference.optional(),
-  skillRevisionIds: skillRevisionIDsInput.default([]),
-  requiredSkillRevisionIds: skillRevisionIDsInput.default([]),
-};
-export const agentTurnAuthorityInput = z.discriminatedUnion("mode", [
-  z.strictObject({
-    conversationVersion: safePosInt,
-    ...commonAuthorityFields,
-    mode: z.literal("plan"),
-  }),
-  z.strictObject({
-    mode: z.literal("build"),
-    conversationVersion: safePosInt.nullable().default(null),
-    requirementRevisionId: z.uuid(),
-    ...commonAuthorityFields,
-    codingReasoning: codingReasoningInput.optional(),
-    review: z
-      .strictObject({
-        reviewId: z.uuid(),
-        verificationId: z.uuid(),
-        commitSha: sha1Hex,
-        baseSha: sha1Hex,
-      })
-      .optional(),
-  }),
-]);
-export type AgentTurnAuthority = z.infer<typeof agentTurnAuthorityInput>;
-
-export function assertAgentTurnAuthority(
-  command: AgentTurnCommand,
-  authority: z.input<typeof agentTurnAuthorityInput>,
-) {
-  const projectCommand = command.kind === "project-message" || command.kind === "project-answer";
-  if (projectCommand === (authority.mode === "build"))
-    throw new Error("Agent command and authority do not match");
-  if (command.kind === "project-answer" && authority.mode !== "plan")
-    throw new Error("Interview answers need Plan authority");
-  if (
-    authority.mode === "build" &&
-    ((command.kind === "change-review") !== Boolean(authority.review) ||
-      (command.kind === "change-review" && command.reviewId !== authority.review?.reviewId))
-  )
-    throw new Error("Review command and exact candidate authority do not match");
-}
 
 const uid = z.string().regex(/^@?e[0-9]{1,8}$/);
 const appName = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
@@ -316,12 +216,3 @@ export function verificationRepairInstructions(input: {
     "Inspect the current checkout, fix the demonstrated failure, run the relevant local checks, and finish without committing or pushing. Kabiro will create the next commit and run fresh Verification.",
   ].join("\n\n");
 }
-
-export type AgentTurnRecord = {
-  id: string;
-  commandId: string;
-  command: AgentTurnCommand;
-  authority: AgentTurnAuthority;
-  state: AgentTurnState;
-  outcomeSummary: string | null;
-};

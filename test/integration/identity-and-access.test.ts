@@ -6,7 +6,6 @@ import { createKabiroAuth } from "#auth/server";
 import { authUser, projectMembership } from "#db/schema";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import { searchResearch } from "../../apps/kabiro/src/agents/orchestrator/research-service";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createProjectAppPreviews } from "../../apps/kabiro/src/coding/runtime/previews";
 import { createPlanningService } from "../../apps/kabiro/src/planning/board/service";
 import { commitRegisteredProjectIn } from "../../apps/kabiro/src/planning/projects/creation";
@@ -35,7 +34,6 @@ import {
   withTestDb,
 } from "../fixtures/integration-helpers";
 import { eventually } from "../fixtures/kabiro-process";
-import { recordUncreatedWorkspaceAttempt } from "../fixtures/substrate";
 
 const extractCookies = (res: Response) =>
   res.headers
@@ -107,24 +105,7 @@ test(
       );
       expect(removed.filter((r) => r.status === "fulfilled")).toHaveLength(1);
 
-      // 2. Disablement fences admitted turns & triggers access revocation reconciliation.
-      const convID = uid();
-      await sql`INSERT INTO kabiro.ticket_conversation(id,project_id,created_by) VALUES(${convID},${projectID},${devID})`;
-      const store = createAgentTurnStore(database);
-      const { turn } = await store.admit(
-        {
-          kind: "project-message",
-          commandId: uid(),
-          projectId: projectID,
-          createdBy: devID,
-          conversationId: convID,
-          ticketId: null,
-          text: "Work",
-        },
-        { mode: "plan", conversationVersion: 1, modelId: "owned", skillRevisionIds: [] },
-      );
-      await store.getPending(turn.id);
-      expect(await store.beginDispatch(turn.id)).not.toBeNull();
+      // 2. Disablement revokes account access & triggers access revocation reconciliation.
       const revokedCalls: Array<{ id: string; disabled: boolean }> = [];
       const observer = createAccessRevocation({
         database,
@@ -150,7 +131,9 @@ test(
       });
       try {
         await accessService.setAccountAccess(adminID, devID, true);
-        expect(await store.validateExecution(turn.id)).toBe(false);
+        await expect(projectDevelopmentAuthorityIn(database.db, devID, projectID)).rejects.toThrow(
+          "Account access is disabled",
+        );
         await eventually(
           async () => revokedCalls.findLast((c) => c.id === devID)?.disabled,
           Boolean,
@@ -214,15 +197,16 @@ test(
 
         // Personal workspace previews stay private to their owner.
         const ws = personalWorkspaceIdentity(owned.projectID, owned.userID).workspaceID;
-        await sql`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by) VALUES(${ws},${owned.projectID},'personal',${owned.userID},'main',${"a".repeat(40)},${owned.userID})`;
-        const pAttempt = await recordUncreatedWorkspaceAttempt(database, {
-          workspaceID: ws,
-          generation: 1,
-          createdBy: owned.userID,
+        const spec = JSON.stringify({
           connectorURL: "wss://owned-preview.kabiro.invalid/internal/runtime-connect",
+          egressHosts: [],
+          workerSelector: {},
+          environment: { environment: "development", version: 0, secretKey: null },
         });
+        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,spec,created_by)
+          VALUES(${ws},${owned.projectID},'personal',${owned.userID},'main',${"a".repeat(40)},'ready',${`proj-${owned.projectID.replaceAll("-", "")}`},${`runtime-${ws.replaceAll("-", "")}`},${spec}::text::jsonb,${owned.userID})`;
         const collab = await seedDeveloper(sql, owned.projectID, owned.userID, { name: "Collab" });
-        await expect(requireRuntimeIn(database.db, collab, pAttempt, "app")).rejects.toThrow(
+        await expect(requireRuntimeIn(database.db, collab, ws, "app")).rejects.toThrow(
           "Workspace not found",
         );
         const noForge = {
@@ -235,7 +219,7 @@ test(
           getBranch: async () => null,
         };
         const previews = createProjectAppPreviews(database, noForge, (id) =>
-          id === pAttempt ? ["app"] : [],
+          id === ws ? ["app"] : [],
         );
         expect([
           await previews(owned.projectID, collab),

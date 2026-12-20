@@ -1,9 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import {
-  runtimeConnectorTokens,
-  runtimeIdentity,
-  runtimeProjectEntryTokenV2,
-} from "#domain/runtime";
+import { runtimeConnectorTokens, runtimeProjectEntryTokenV2 } from "#domain/runtime";
 import type { SubstrateBrowserRelay } from "#runtime-kubernetes/substrate-browser-client";
 import { createSubstrateControl } from "#runtime-kubernetes/substrate-control";
 import { createBuildBrowserController } from "../../apps/kabiro/src/agents/agent/browser-controller";
@@ -21,11 +17,7 @@ import {
 } from "../fixtures/integration-helpers";
 import { nativeProjectTemplate } from "../fixtures/native-project";
 import { ownedPostgresServer } from "../fixtures/postgres-server";
-import {
-  prepareSubstrateBrowserRuntime,
-  recordRuntimeEnvironmentIntent,
-  substrateFixture,
-} from "../fixtures/substrate";
+import { prepareSubstrateBrowserRuntime, substrateFixture } from "../fixtures/substrate";
 
 const secret = "owned-native-project-entry-secret";
 let restorePg: (() => void) | undefined;
@@ -73,19 +65,35 @@ test(
           variables,
         });
         reads = 0;
-        const [attemptID, actorUID] = [runtimeIdentity(f.workspaceID, 1).attemptID, uid()];
-        const spec = JSON.stringify({
-          connectorURL: "wss://kabiro.test/internal/runtime-connect",
-          egressHosts: [],
-          workerSelector: {},
-          projectTemplate: nativeProjectTemplate,
-        });
-        await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,atespace,actor_name,actor_uid,spec)
-        VALUES(${attemptID},${f.projectID},${f.workspaceID},1,${sha("a")},'starting',${f.userID},${`fa-${attemptID.replaceAll("-", "")}`},${`runtime-${attemptID.replaceAll("-", "")}`},${actorUID},${spec}::text::jsonb)`;
-        await recordRuntimeEnvironmentIntent(sql, attemptID);
+        const readEnvIntent = async () => {
+          const [proj] = await sql<
+            {
+              environments: Record<string, { version: number; secretKey?: string | null }> | null;
+            }[]
+          >`SELECT environments FROM kabiro.project WHERE id=${f.projectID}`;
+          const cur = proj?.environments?.["development"];
+          return {
+            environment: "development" as const,
+            version: cur ? Number(cur.version) : 0,
+            secretKey: cur?.secretKey ?? null,
+          };
+        };
+        const [workspaceID, actorUID] = [f.workspaceID, uid()];
+        const buildSpec = (environment: Awaited<ReturnType<typeof readEnvIntent>>) =>
+          JSON.stringify({
+            connectorURL: "wss://kabiro.test/internal/runtime-connect",
+            egressHosts: [],
+            workerSelector: {},
+            environment,
+            projectTemplate: nativeProjectTemplate,
+          });
+        const spec = buildSpec(await readEnvIntent());
+        await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,actor_uid,spec,created_by)
+        VALUES(${workspaceID},${f.projectID},'personal',${f.userID},'main',${sha("a")},'starting',${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${workspaceID.replaceAll("-", "")}`},${actorUID},${spec}::text::jsonb,${f.userID})
+        ON CONFLICT (id) DO UPDATE SET state='starting', actor_uid=EXCLUDED.actor_uid, spec=EXCLUDED.spec, updated_at=now()`;
 
         const endpoint = createRuntimeEnvironmentByActorEndpoint(f.database, secrets, secret, {
-          sourceConnected: (id) => id === attemptID && connected,
+          sourceConnected: (id) => id === workspaceID && connected,
         });
         const call = (overrides: Record<string, string | null> = {}, method = "GET") => {
           const headers = new Headers({
@@ -113,7 +121,7 @@ test(
         expect((await ok.json()).environment).toEqual(expected);
 
         const before = reads;
-        const tokens = runtimeConnectorTokens(secret, attemptID, 1);
+        const tokens = runtimeConnectorTokens(secret, workspaceID, 1);
         for (const over of [
           { authorization: null },
           { authorization: `Bearer ${tokens.parent}` },
@@ -154,15 +162,14 @@ test(
         secrets.read = origRead;
         connected = true;
 
-        await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${attemptID}`;
+        await sql`UPDATE kabiro.workspace SET state='stopped' WHERE id=${workspaceID}`;
         expect((await call()).status).toBe(404);
-        await sql`UPDATE kabiro.runtime_attempt SET state='starting', spec=spec - 'projectTemplate' WHERE id=${attemptID}`;
+        await sql`UPDATE kabiro.workspace SET state='starting', spec=spec - 'projectTemplate' WHERE id=${workspaceID}`;
         expect((await call()).status).toBe(403);
 
-        const [attempt2, actor2] = [runtimeIdentity(f.workspaceID, 2).attemptID, uid()];
-        await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,atespace,actor_name,actor_uid,spec)
-        VALUES(${attempt2},${f.projectID},${f.workspaceID},2,${sha("a")},'starting',${f.userID},${`fa-${attempt2.replaceAll("-", "")}`},${`runtime-${attempt2.replaceAll("-", "")}`},${actor2},${spec}::text::jsonb)`;
-        await recordRuntimeEnvironmentIntent(sql, attempt2);
+        const actor2 = uid();
+        const spec2 = buildSpec(await readEnvIntent());
+        await sql`UPDATE kabiro.workspace SET state='starting', actor_uid=${actor2}, spec=${spec2}::text::jsonb WHERE id=${workspaceID}`;
         const blocked = await call({ "X-Kabiro-Runtime-Actor-UID": actor2 });
         expect([blocked.status, (await blocked.text()).includes("never-admit")]).toEqual([
           403,

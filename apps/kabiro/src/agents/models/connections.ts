@@ -93,9 +93,10 @@ export async function readRoleConnectionReference(
   const [row] = await db
     .select({
       connectionID: modelPreference.connectionId,
-      version: modelPreference.connectionVersion,
+      version: modelConnection.version,
     })
     .from(modelPreference)
+    .leftJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
     .where(
       and(eq(modelPreference.scopeType, "role_connection"), eq(modelPreference.scopeKey, role)),
     )
@@ -109,13 +110,11 @@ export async function resolveRoleModelConnection(db: DbExecutor, role: "planning
   const rows = await readRoleAndDefaultPreferencesIn(db, role);
   const roleRow = rows.find((r) => r.scopeType === "role_connection");
   const defaultRow = rows.find((r) => r.scopeType === "default");
+  const conn = roleRow?.connectionID ? await readConnection(db, roleRow.connectionID) : undefined;
   const reference =
-    roleRow?.connectionID && roleRow.connectionVersion !== null
-      ? { connectionID: roleRow.connectionID, version: roleRow.connectionVersion }
+    roleRow?.connectionID && conn
+      ? { connectionID: roleRow.connectionID, version: conn.version }
       : null;
-  const conn = reference
-    ? await readConnection(db, reference.connectionID, reference.version)
-    : undefined;
   const roleModel =
     typeof roleRow?.settings["modelId"] === "string" ? roleRow.settings["modelId"].trim() : "";
   const defaultKey = role === "planning" ? "planningModelId" : "buildModelId";
@@ -187,11 +186,12 @@ export function createModelConnections(
           .select({
             role: modelPreference.scopeKey,
             connectionID: modelPreference.connectionId,
-            version: modelPreference.connectionVersion,
+            version: modelConnection.version,
             modelId: expression<string>`${modelPreference.settings}->>'modelId'`,
             settings: modelPreference.settings,
           })
           .from(modelPreference)
+          .leftJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
           .where(eq(modelPreference.scopeType, "role_connection"));
         const byRole = new Map(rows.map((row) => [row.role, row]));
         return (["planning", "build"] as const).map((role) => {
@@ -284,7 +284,6 @@ export function createModelConnections(
               scopeKey: input.role,
               version: 1,
               connectionId: input.connectionID,
-              connectionVersion,
               settings: roleSettings,
               updatedBy: userID,
             })
@@ -292,7 +291,6 @@ export function createModelConnections(
               target: [modelPreference.scopeType, modelPreference.scopeKey],
               set: {
                 connectionId: input.connectionID,
-                connectionVersion,
                 settings: roleSettings,
                 version: expression`${modelPreference.version} + 1`,
                 updatedBy: userID,
@@ -309,14 +307,14 @@ export function createModelConnections(
       const rows = await database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
         return tx
-          .selectDistinctOn([modelConnection.id], {
+          .select({
             connectionId: modelConnection.id,
             version: modelConnection.version,
             provider: modelConnection.provider,
             endpoint: modelConnection.endpoint,
           })
           .from(modelConnection)
-          .orderBy(asc(modelConnection.id), desc(modelConnection.version));
+          .orderBy(asc(modelConnection.id));
       });
       return rows.map((row) =>
         toConnectionView(row.connectionId, {
@@ -369,14 +367,38 @@ export function createModelConnections(
             "Model connection settings changed concurrently. Reload and try again.",
           );
         try {
-          await tx.insert(modelConnection).values({
-            id: input.connectionID,
-            version: nextVersion,
-            provider: input.provider,
-            endpoint,
-            secretKey,
-            updatedBy: userID,
-          });
+          if (active) {
+            const updated = await tx
+              .update(modelConnection)
+              .set({
+                version: nextVersion,
+                endpoint,
+                secretKey,
+                updatedBy: userID,
+                updatedAt: expression`now()`,
+              })
+              .where(
+                and(
+                  eq(modelConnection.id, input.connectionID),
+                  eq(modelConnection.version, input.version),
+                ),
+              )
+              .returning({ id: modelConnection.id });
+            if (!updated.length)
+              throw new CommandError(
+                "conflict",
+                "Model connection settings changed concurrently. Reload and try again.",
+              );
+          } else {
+            await tx.insert(modelConnection).values({
+              id: input.connectionID,
+              version: nextVersion,
+              provider: input.provider,
+              endpoint,
+              secretKey,
+              updatedBy: userID,
+            });
+          }
         } catch (cause) {
           if (isUniqueViolation(cause))
             throw new CommandError(

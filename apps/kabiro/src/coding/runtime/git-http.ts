@@ -4,7 +4,7 @@ import { kabiroSigningSecret } from "#auth/signing-secret";
 import { personalGitStatus } from "#domain/workspace";
 import { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
-import { timingSafeEqualString } from "../../agents/turn-authority/api";
+import { timingSafeEqualString } from "../../agents/active-runs";
 import type { RuntimeHub } from "./hub";
 
 export const NO_CHANGES_TO_COMMIT = "workspace has no changes to commit";

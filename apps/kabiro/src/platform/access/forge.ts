@@ -1,6 +1,6 @@
-import { and, eq, sql as typedSQL } from "drizzle-orm";
+import { and, eq, isNotNull, sql as typedSQL } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { change as changeTable, project as projectTable } from "#db/schema";
+import { project as projectTable, ticket as ticketTable } from "#db/schema";
 import { type createForgejoClient, VERIFICATION_WORKFLOW_PATH } from "#forge/forge";
 import { createKeyedQueue } from "../../shared/singleflight";
 
@@ -53,17 +53,17 @@ export function createForgeAccessReconciliation(options: {
         return unreadyImport ? undefined : VERIFICATION_WORKFLOW_PATH;
       }),
     async protectChange(changeID: string, writers: readonly string[]) {
-      const [change] = await database.db
+      const [row] = await database.db
         .select({
-          projectID: changeTable.projectId,
+          projectID: ticketTable.projectId,
           repository: projectTable.slug,
-          branch: changeTable.branchName,
+          branch: ticketTable.branchName,
         })
-        .from(changeTable)
-        .innerJoin(projectTable, eq(projectTable.id, changeTable.projectId))
-        .where(eq(changeTable.id, changeID));
-      if (!change) throw new Error("Forge Change branch is unavailable");
-      await protect(change.projectID, change.repository, change.branch, writers);
+        .from(ticketTable)
+        .innerJoin(projectTable, eq(projectTable.id, ticketTable.projectId))
+        .where(and(eq(ticketTable.id, changeID), isNotNull(ticketTable.branchName)));
+      if (!row?.branch) throw new Error("Forge Change branch is unavailable");
+      await protect(row.projectID, row.repository, row.branch, writers);
     },
   };
 }

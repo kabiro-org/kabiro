@@ -222,7 +222,6 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
               citations: [],
             }),
           );
-          await db.client`UPDATE kabiro.agent_turn SET state='completed' WHERE ticket_id=${tid2}`;
 
           await withEnv(
             {
@@ -249,29 +248,29 @@ test("technical revisions, full Planning confirmation, Implement freeze, and Int
               );
               const adm = createChangeAdmission(db, "owned-coding-model");
               const startCmd = uid();
+              let prepared: Awaited<ReturnType<typeof adm.prepareIn>> | undefined;
               const startIn = {
                 commandID: startCmd,
                 revisionID: must(confirmed.requirementRevisionId),
                 technicalDesignRevisionID: design2ID,
-                admitBuild: (sql: Parameters<typeof adm.admitIn>[0], changeID: string) =>
-                  adm.admitIn(sql, changeID, o.userID, {
+                admitBuild: async (sql: Parameters<typeof adm.prepareIn>[0], changeID: string) => {
+                  prepared = await adm.prepareIn(sql, changeID, o.userID, {
                     kind: "change-start",
                     commandId: startCmd,
-                  }),
+                  });
+                },
               };
               const { technicalDesignRevisionID: _d, ...withoutDesign } = startIn;
               await expect(changes.start(tid2, o.userID, withoutDesign)).rejects.toThrow(
                 "current technical design",
               );
               const change = await changes.start(tid2, o.userID, startIn);
-              const [scope] = await db.client<{ technicalID: string; prompt: string }[]>`
-                SELECT ticket.approved_technical_design_revision_id AS "technicalID",t.meta->>'codingPromptText' AS prompt FROM kabiro.ticket ticket
-                JOIN kabiro.change c ON c.ticket_id=ticket.id AND c.approved_requirement_revision_id=ticket.approved_requirement_revision_id
-                JOIN kabiro.agent_turn t ON t.change_id=c.id
-                WHERE c.id=${must(change).id} AND t.coding_prompt_id IS NOT NULL`;
+              const [scope] = await db.client<{ technicalID: string | null }[]>`
+                SELECT approved_technical_design_revision_id AS "technicalID" FROM kabiro.ticket
+                WHERE id=${must(change).id}`;
               expect([
                 scope?.technicalID,
-                scope?.prompt.includes("Approved technical design:"),
+                prepared?.intent.text.includes("Approved technical design:"),
               ]).toEqual([design2ID, true]);
 
               // 3. Interview rounds advance locally without extra inference & reject superseded answers.

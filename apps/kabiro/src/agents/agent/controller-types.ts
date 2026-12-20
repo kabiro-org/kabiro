@@ -1,10 +1,8 @@
-import { and, eq, sql as expression, inArray, isNotNull, isNull, ne, type SQL } from "drizzle-orm";
+import { and, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { notifyChangeById } from "#db/invalidation";
-import { change as changeTable, runtimeAttempt, ticket, verification } from "#db/schema";
-import type { AgentTurnRecord } from "#domain/agent-execution";
+import { type TicketDeliveryState, ticket, type WorkspaceState, workspace } from "#db/schema";
 import type { TurnObservation } from "#domain/conversation";
-import type { createRuntimeController, RuntimeHub } from "../../coding/runtime/api";
+import type { createRuntimeController } from "../../coding/runtime/api";
 import type { RuntimeAttemptView } from "../../coding/runtime/contracts";
 import type { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import {
@@ -13,9 +11,8 @@ import {
   plainFailureMessage,
   unreachableMessage,
 } from "../../shared/command-error";
-import type { createAgentTurnStore } from "../turn-authority/api";
+import type { ActiveRun } from "../active-runs";
 import type { createBuildBrowserController } from "./browser-controller";
-import type { createChangeAdmission } from "./change-admission";
 import {
   connectOpenCodeBrowser,
   connectOpenCodeSources,
@@ -23,7 +20,6 @@ import {
   syncOpenCodeInputGuidance,
 } from "./opencode-adapter";
 import type { createSessionArchives } from "./session-archive";
-import { type createChangeAgentStop, waitForBuildSandbox } from "./stop";
 
 export type Database = ReturnType<typeof createDatabase>;
 export type RuntimeController = {
@@ -31,36 +27,62 @@ export type RuntimeController = {
   get?(attemptID: string): Promise<RuntimeAttemptView | null>;
   processAction?: ReturnType<typeof createRuntimeController>["processAction"];
 };
-export type AgentRow = {
+export type TurnMcpBinding = {
+  admitMcpIn?: (
+    database: Database,
+    tx: DbExecutor,
+    turnId: string,
+    projectId: string,
+    userId: string,
+    role: "planning" | "build",
+    personal: boolean,
+  ) => Promise<unknown>;
+};
+export type BuildIntent = {
+  turnID: string;
+  changeID: string;
+  sessionID: string;
+  promptID: string;
+  bootstrap: boolean;
+  title: string;
+  criteria: number;
+  text: string;
+  userText: string | null;
+  skillManifest: { digest: string; files: Array<{ path: string; body: string }> };
+  skills: Array<{ id: string }>;
+  isReview: boolean;
+};
+export type PreparedRun = { run: ActiveRun; intent: BuildIntent };
+export type PromptRecord = {
+  commandID: string;
+  sessionID: string;
+  promptID: string;
+  bootstrap: boolean;
+  text: string | null;
+  at: number;
+};
+export type TicketWorkspaceRow = {
   changeID: string;
   projectID: string;
-  ticketID: string;
   ticketTitle: string;
-  branchName: string;
-  baseSHA: string;
+  branchName: string | null;
+  baseSHA: string | null;
   headSHA: string | null;
-  runtimeAttemptID: string;
-  runtimeState: string;
-  state: "starting" | "working" | "waiting" | "stopped" | "failed" | "committed";
+  deliveryState: TicketDeliveryState | null;
+  deliveryError: string | null;
+  trashedAt: Date | null;
+  workspaceID: string | null;
+  workspaceState: WorkspaceState | null;
+  declaredApps: string[];
   sessionID: string | null;
-  sessionConfirmed: boolean;
-  implementationSessionID: string | null;
-  implementationSessionConfirmed: boolean;
-  lastError: string | null;
-  activeTurnID: string | null;
 };
 export type AgentBrowser = ReturnType<typeof createBuildBrowserController>;
-export type AgentAdmission = ReturnType<typeof createChangeAdmission>;
-export type AgentIntent = Awaited<ReturnType<AgentAdmission["intent"]>>;
-export type CurrentChange = Awaited<ReturnType<typeof readCurrentChange>>;
-export type AgentTurnStore = ReturnType<typeof createAgentTurnStore>;
 export type AgentUsageJournal = ReturnType<typeof createRecordedOpenCodeUsage>;
 export type AgentSessionArchives = ReturnType<typeof createSessionArchives>;
 export type AgentCandidates = {
-  commitTurn(turnID: string): Promise<void>;
+  commitRun(run: ActiveRun, workspaceID: string): Promise<{ committed: boolean; summary?: string }>;
   onCommitted(listener: (changeID: string) => void): () => void;
 };
-export type AgentStop = ReturnType<typeof createChangeAgentStop>;
 export type AgentActivity = {
   isClosed(): boolean;
   signal: AbortSignal;
@@ -71,210 +93,41 @@ export type AgentActivity = {
   run(work: Promise<void>, changeID?: string): void;
   shutdown(): Promise<void>;
 };
-export type ObserveTurnOptions =
-  | { recover: true }
-  | { recover?: false; changeID: string; promptID?: string; signal?: AbortSignal };
-export type ObserveTurn = (turnID: string, options: ObserveTurnOptions) => Promise<void>;
-export type ExecuteTurn = (turnID: string) => Promise<void>;
-export type DispatchFlags = { dispatched: boolean; promptSubmitted: boolean };
 
-export const workingChangeSet = () => ({
-  sessionState: "working" as const,
-  sessionLastError: null,
-  sessionUpdatedAt: expression`now()`,
-});
-
-const implementationSessionExpr = expression<string | null>`CASE
-  WHEN ${changeTable.opencodeSessionId} LIKE 'ses_kabiro_review_%' THEN (
-    SELECT t.coding_session_id FROM kabiro.agent_turn t
-    WHERE t.change_id = ${changeTable.id}
-      AND t.coding_session_id IS NOT NULL
-      AND (t.authority->'review') IS NULL
-    ORDER BY t.created_at DESC, t.id DESC LIMIT 1
-  )
-  ELSE ${changeTable.opencodeSessionId}
-END`;
-
-const confirmedSessionExpr = (sessionExpr: SQL) => expression<boolean>`(
-  ${sessionExpr} IS NOT NULL AND (
-    (${changeTable.sessionState} IN ('working', 'waiting', 'committed') AND ${changeTable.opencodeSessionId} = ${sessionExpr})
-    OR EXISTS(
-      SELECT 1 FROM kabiro.agent_turn t
-      WHERE t.change_id = ${changeTable.id}
-        AND t.coding_session_id = ${sessionExpr}
-        AND t.state IN ('dispatching', 'running', 'completed', 'stopped')
-    )
-  )
-)`;
-
-export async function readAgentRow(
+export async function readTicketWorkspace(
   database: Database,
-  changeID: string,
+  ticketID: string,
   db: DbExecutor = database.db,
-): Promise<AgentRow | null> {
+): Promise<TicketWorkspaceRow | null> {
   const [row] = await db
     .select({
-      changeID: changeTable.id,
-      projectID: changeTable.projectId,
-      ticketID: changeTable.ticketId,
+      changeID: ticket.id,
+      projectID: ticket.projectId,
       ticketTitle: ticket.title,
-      branchName: changeTable.branchName,
-      baseSHA: changeTable.baseSha,
-      headSHA: changeTable.headSha,
-      runtimeAttemptID: changeTable.runtimeAttemptId,
-      runtimeState: runtimeAttempt.state,
-      state: changeTable.sessionState,
-      sessionID: changeTable.opencodeSessionId,
-      sessionConfirmed: confirmedSessionExpr(expression`${changeTable.opencodeSessionId}`),
-      implementationSessionID: implementationSessionExpr,
-      implementationSessionConfirmed: confirmedSessionExpr(implementationSessionExpr),
-      lastError: changeTable.sessionLastError,
-      activeTurnID: changeTable.sessionActiveTurnId,
+      branchName: ticket.branchName,
+      baseSHA: ticket.baseSha,
+      headSHA: ticket.headSha,
+      deliveryState: ticket.deliveryState,
+      deliveryError: ticket.deliveryError,
+      trashedAt: ticket.trashedAt,
+      workspaceID: workspace.id,
+      workspaceState: workspace.state,
+      declaredApps: expression<string[]>`COALESCE(${workspace.declaredApps},'[]'::jsonb)`,
+      sessionID: ticket.opencodeSessionId,
     })
-    .from(changeTable)
-    .innerJoin(ticket, eq(ticket.id, changeTable.ticketId))
-    .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-    .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.sessionState)));
-  if (!row?.runtimeAttemptID || !row.state) return null;
-  return { ...row, runtimeAttemptID: row.runtimeAttemptID, state: row.state };
+    .from(ticket)
+    .leftJoin(workspace, and(eq(workspace.ticketId, ticket.id), eq(workspace.kind, "ticket")))
+    .where(eq(ticket.id, ticketID))
+    .limit(1);
+  return row ?? null;
 }
 
-export async function readCurrentChange(database: Database, changeID: string) {
-  const [row] = await database.db
-    .select({
-      changeID: changeTable.id,
-      runtimeAttemptID: changeTable.runtimeAttemptId,
-      branchName: changeTable.branchName,
-      declaredApps: expression<string[]>`COALESCE(${runtimeAttempt.declaredApps},'[]'::jsonb)`,
-      runtimeState: runtimeAttempt.state,
-      changeState: changeTable.state,
-    })
-    .from(changeTable)
-    .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-    .where(eq(changeTable.id, changeID));
+export async function requireActiveTicketWorkspace(database: Database, ticketID: string) {
+  const row = await readTicketWorkspace(database, ticketID);
   if (!row) throw new CommandError("not-found", "Change not found");
-  if (!["active", "starting"].includes(row.changeState)) {
-    if (row.changeState === "failed" && ["failed", "stopped"].includes(row.runtimeState ?? ""))
-      throw new CommandError(
-        "unavailable",
-        "The Ticket Workspace failed to start. Source is retained. Retry the interrupted operation from this Ticket.",
-      );
+  if (row.trashedAt || row.deliveryState === "delivered" || row.deliveryState === "delivering")
     throw new CommandError("conflict", "Change is not active");
-  }
   return row;
-}
-
-export const awaitReadyChange = (
-  database: Database,
-  changeID: string,
-  turnID: string,
-  attemptID: string,
-  isClosed: () => boolean,
-  hub?: Pick<RuntimeHub, "waitForUpdate">,
-  signal?: AbortSignal,
-) =>
-  waitForBuildSandbox(
-    attemptID,
-    async () => {
-      const [session, change] = await Promise.all([
-        readAgentRow(database, changeID),
-        readCurrentChange(database, changeID),
-      ]);
-      return {
-        active: session?.state === "starting" && session.activeTurnID === turnID,
-        runtimeAttemptID: change.runtimeAttemptID,
-        runtimeState: change.runtimeState,
-      };
-    },
-    isClosed,
-    hub ? { hub, ...(signal ? { signal } : {}) } : undefined,
-  );
-
-export async function markSessionFailedIn(
-  db: DbExecutor,
-  changeID: string,
-  lastError: string,
-  where: SQL | undefined,
-  notifyAlways = false,
-) {
-  const updated = await db
-    .update(changeTable)
-    .set({
-      sessionState: "failed",
-      submittedCommitSha: expression`CASE WHEN EXISTS(
-        SELECT 1 FROM kabiro.agent_turn t
-        WHERE t.id = ${changeTable.sessionActiveTurnId} AND t.authority->'review' IS NOT NULL
-      ) THEN ${changeTable.submittedCommitSha} ELSE NULL END`,
-      sessionLastError: lastError,
-      sessionUpdatedAt: expression`now()`,
-    })
-    .where(where)
-    .returning({ id: changeTable.id });
-  if (notifyAlways || updated.length > 0) await notifyChangeById(db, changeID);
-}
-
-export async function failTurnSession(
-  deps: { database: Database; turns: AgentTurnStore; isClosed(): boolean },
-  turnID: string,
-  owned: AgentTurnRecord | null,
-  cause: unknown,
-  options?: { dispatchFlags?: DispatchFlags },
-) {
-  if (deps.isClosed() || !owned || !("changeId" in owned.command)) return;
-  const changeID = owned.command.changeId;
-  const summary = bounded(readableError(cause), 2_000);
-  const flags = options?.dispatchFlags;
-  const isReviewTurn = owned.authority.mode === "build" && Boolean(owned.authority.review);
-  const markFailedIn = async (sql: DbExecutor) => {
-    if (!isReviewTurn)
-      await sql
-        .update(changeTable)
-        .set({ submittedCommitSha: null })
-        .where(eq(changeTable.id, changeID));
-    await markSessionFailedIn(
-      sql,
-      changeID,
-      summary,
-      and(
-        eq(changeTable.id, changeID),
-        eq(changeTable.sessionActiveTurnId, turnID),
-        flags
-          ? inArray(changeTable.sessionState, ["starting", "working"])
-          : ne(changeTable.sessionState, "stopped"),
-      ),
-      !isReviewTurn,
-    );
-  };
-  const changed =
-    !flags || flags.dispatched
-      ? await deps.turns.settle(turnID, "failed", summary, undefined, markFailedIn)
-      : (await deps.turns.failPending(turnID, summary, markFailedIn)) ||
-        (await deps.turns.settle(turnID, "failed", summary, undefined, markFailedIn));
-  if (
-    !changed ||
-    !flags ||
-    flags.promptSubmitted ||
-    owned.authority.mode !== "build" ||
-    !owned.authority.review
-  )
-    return;
-  await deps.database.db
-    .update(verification)
-    .set({ reviewState: "incomplete", reviewCompletedAt: expression`now()` })
-    .from(changeTable)
-    .where(
-      and(
-        eq(verification.reviewId, owned.authority.review.reviewId),
-        eq(verification.reviewTurnId, turnID),
-        eq(verification.changeId, changeTable.id),
-        eq(changeTable.id, changeID),
-        inArray(verification.reviewState, ["pending", "running"]),
-        isNull(verification.reviewResult),
-        isNull(verification.reviewCompletedAt),
-        isNull(changeTable.cancelRequestedAt),
-        inArray(changeTable.state, ["starting", "active", "failed"]),
-      ),
-    );
 }
 
 export function classifyAgentTurn(
@@ -292,7 +145,6 @@ export function classifyAgentTurn(
   if (!activeMessageID || sessionRunning) return { state: "pending" as const };
   const userIndex = messages.findIndex((m) => m.type === "user" && m.id === activeMessageID);
   if (userIndex < 0) return { state: "pending" as const };
-  // The pinned API returns newest-first messages; only the interval after this exact input belongs to it.
   const interval = messages.slice(0, userIndex);
   if (interval.some((m) => m.type === "user")) return { state: "pending" as const };
   const assistant = interval.find((m) => m.type === "assistant");
@@ -307,7 +159,7 @@ export function classifyAgentTurn(
 
 export async function prepareOpenCodeTurnSession(params: {
   client: ReturnType<typeof createOpenCodeClient>;
-  intent: AgentIntent;
+  intent: BuildIntent;
   browser: AgentBrowser | undefined;
   turnID: string;
   isReview: boolean;
@@ -348,6 +200,7 @@ export const bounded = (value: string, limit: number) =>
   value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
 
 export function readableError(value: unknown, context?: "tool" | "browser") {
+  const fallback = "The agent stopped unexpectedly. Your work is safe. Retry to continue.";
   const raw =
     value instanceof Error
       ? value.message
@@ -360,10 +213,10 @@ export function readableError(value: unknown, context?: "tool" | "browser") {
               "message" in value.data &&
               typeof value.data.message === "string"
             ? value.data.message
-            : "The agent stopped unexpectedly. Your work is safe. Retry to continue."
+            : fallback
         : typeof value === "string"
           ? value
-          : "The agent stopped unexpectedly. Your work is safe. Retry to continue.";
+          : fallback;
   const failure = plainFailureMessage(raw);
   if (!context || raw.startsWith("Kabiro Coding allowance paused subsequent inference."))
     return failure;

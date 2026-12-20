@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { createDatabase } from "#db/client";
-import type { AgentTurnCommand } from "#domain/agent-execution";
 import type { RuntimeHub } from "../../coding/runtime/hub";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
-import { assertSameCommandScope, type CommandScopeExpectation } from "../turn-authority/api";
 import { buildGoalInstructions } from "./change-admission";
 import { agentTodoItemSchema } from "./contracts";
 import { classifyAgentTurn, projectFailureNotice, readableError } from "./controller-types";
@@ -161,27 +159,6 @@ describe("agent turn classification, projection, OpenCode adapter, follower & sh
         })),
       ).length,
     ).toBe(100);
-
-    const u = (h: string) =>
-      `${h.repeat(8)}-${h.repeat(4)}-4${h.repeat(3)}-8${h.repeat(3)}-${h.repeat(12)}`;
-    const cmd: AgentTurnCommand = {
-      kind: "project-message",
-      commandId: u("1"),
-      projectId: u("2"),
-      createdBy: u("4"),
-      conversationId: u("a"),
-      ticketId: null,
-      space: "project",
-      text: "Plan",
-    };
-    for (const [exp, allowed] of [
-      [{ projectId: u("2"), createdBy: u("4") }, true],
-      [{ projectId: u("3"), createdBy: u("4") }, false],
-      [{ projectId: u("2"), createdBy: u("5") }, false],
-    ] as Array<[CommandScopeExpectation, boolean]>) {
-      if (allowed) expect(() => assertSameCommandScope(cmd, exp)).not.toThrow();
-      else expect(() => assertSameCommandScope(cmd, exp)).toThrow("reused with different input");
-    }
   });
 
   test("OpenCode workspace, prompts, pagination, guidance sync, facades, events & shutdown", async () => {

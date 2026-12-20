@@ -1,30 +1,10 @@
 import { sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
-import type { StagingPromotionRecord } from "#db/schema";
+import { activeRuns } from "../../agents/active-runs";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
-import { readChangeScopeIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
-import { type AgentController, type Database, hasActiveAgentTurn } from "./state";
-
-export function buildPromotionRecord(fields: {
-  id: string;
-  ordinal: number;
-  commitSha: string;
-  previousRuntimeAttemptId: string | null;
-  createdBy: string;
-}): StagingPromotionRecord {
-  const now = new Date().toISOString();
-  return {
-    ...fields,
-    replacementRuntimeAttemptId: null,
-    state: "pending",
-    lastError: null,
-    requestedAt: now,
-    updatedAt: now,
-    completedAt: null,
-  };
-}
+import type { AgentController, Database, RuntimeController } from "./state";
 
 export type RetryDeliveryStep =
   | { kind: "bootstrap"; verificationID: string; runtimeAttemptID: string }
@@ -33,142 +13,108 @@ export type RetryDeliveryStep =
   | {
       kind: "promotion";
       promotionID: string;
-      defaultHead: (repositoryURL: string) => Promise<string>;
+      runtime: Pick<RuntimeController, "ensureStaging">;
     };
 
-async function retryBootstrapIn(tx: DbExecutor, changeID: string, verificationID: string) {
+async function readTicketScopeIn(tx: DbExecutor, ticketID: string) {
+  const [row] = await tx.execute<{ projectID: string; available: boolean }>(expression`
+    SELECT project_id AS "projectID",
+      (branch_name IS NOT NULL AND trashed_at IS NULL AND state <> 'cancelled'
+        AND delivery_state NOT IN ('delivering', 'delivered')) AS available
+    FROM kabiro.ticket WHERE id=${ticketID}`);
+  if (!row) throw new CommandError("not-found", "Change not found");
+  return row;
+}
+
+async function retryBootstrapIn(tx: DbExecutor, ticketID: string, verificationID: string) {
   const [reset] = await tx.execute<{ id: string }>(expression`
     UPDATE kabiro.verification
-    SET state='pending', runtime_attempt_id=NULL, summary=NULL, completed_at=NULL, updated_at=now(),
-        runner_uuid=NULL, runner_token=NULL, diagnosis=NULL
-    WHERE id=${verificationID} AND change_id=${changeID} AND state='failed' RETURNING id`);
+    SET state='pending', actor_name=NULL, actor_state=NULL, summary=NULL, completed_at=NULL,
+        updated_at=now(), runner_id=NULL, runner_uuid=NULL, runner_token=NULL, diagnosis=NULL
+    WHERE id=${verificationID} AND ticket_id=${ticketID} AND state='failed' RETURNING id`);
   if (!reset) throw new CommandError("conflict", "Verification is not in a retryable failed state");
-  await notifyChangeById(tx, changeID);
+  await tx.execute(expression`
+    UPDATE kabiro.ticket SET delivery_state='verifying', delivery_error=NULL, updated_at=now()
+    WHERE id=${ticketID} AND delivery_state NOT IN ('delivering','delivered')`);
+  await notifyChangeById(tx, ticketID);
   return true;
 }
 
-async function retryResumeChecksIn(tx: DbExecutor, changeID: string, available: boolean) {
+async function retryResumeChecksIn(tx: DbExecutor, ticketID: string, available: boolean) {
+  if (!available)
+    throw new CommandError("conflict", "Resume checks only for an active implementation");
   const [resumed] = await tx.execute<{ id: string }>(expression`
-    UPDATE kabiro.change
-    SET session_state='committed', session_updated_at=now(), session_last_error=NULL
-    WHERE id=${changeID} AND session_state='stopped' RETURNING id`);
-  if (!available || !resumed)
-    throw new CommandError("conflict", "Resume checks only after Stop is confirmed");
-  await notifyChangeById(tx, changeID);
+    UPDATE kabiro.ticket
+    SET delivery_state='verifying', delivery_error=NULL, updated_at=now()
+    WHERE id=${ticketID} AND head_sha IS NOT NULL AND trashed_at IS NULL
+      AND delivery_state NOT IN ('delivering','delivered')
+    RETURNING id`);
+  if (!resumed)
+    throw new CommandError("conflict", "Resume checks only after a candidate commit is present");
+  await notifyChangeById(tx, ticketID);
   return true;
 }
 
 async function retryReviewIn(
   tx: DbExecutor,
-  changeID: string,
-  userID: string,
+  ticketID: string,
   commandID: string,
   previousReviewID: string,
 ) {
-  const [existing] = await tx.execute<{ changeID: string }>(expression`
-    SELECT change_id AS "changeID" FROM kabiro.verification WHERE review_id=${commandID}::uuid LIMIT 1`);
+  const [existing] = await tx.execute<{ ticketID: string }>(expression`
+    SELECT ticket_id AS "ticketID" FROM kabiro.verification WHERE review_id=${commandID}::uuid LIMIT 1`);
   if (existing) {
-    if (existing.changeID !== changeID)
+    if (existing.ticketID !== ticketID)
       throw new CommandError("conflict", "Retry command ID belongs to another change");
     return false;
   }
-  if (await hasActiveAgentTurn(tx, changeID))
+  if (activeRuns.hasActiveChange(ticketID))
     throw new CommandError("conflict", "Wait for active work to finish before retrying review");
-  const [prev] = await tx.execute<{
-    verificationID: string;
-    sha: string | null;
-    base: string | null;
-  }>(expression`
-    SELECT v.id AS "verificationID", c.head_sha AS sha,
-      COALESCE(c.integration_base_sha, c.base_sha) AS base
-    FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id
-    WHERE v.review_id=${previousReviewID} AND v.change_id=${changeID} LIMIT 1`);
-  if (!prev?.sha || !prev.base)
-    throw new CommandError("conflict", "Previous review is not in a retryable state");
   const [updated] = await tx.execute<{ id: string }>(expression`
     UPDATE kabiro.verification
     SET review_id=${commandID}::uuid,
         review_state='pending',
-        review_base_sha=${prev.base},
-        review_created_by=${userID}::uuid,
-        review_turn_id=NULL,
         review_result=NULL,
         review_scenarios='[]'::jsonb,
-        review_repair_command_id=${crypto.randomUUID()}::uuid,
-        review_repair_prompted_at=NULL,
-        review_completed_at=NULL,
-        review_retry_count=review_retry_count + 1
-    WHERE id=${prev.verificationID}::uuid AND review_id=${previousReviewID}::uuid RETURNING id`);
+        updated_at=now()
+    WHERE ticket_id=${ticketID}::uuid AND review_id=${previousReviewID}::uuid
+    RETURNING id`);
   if (!updated) throw new CommandError("conflict", "A newer candidate review already exists");
-  await notifyChangeById(tx, changeID);
-  return true;
-}
-
-async function retryPromotionIn(
-  tx: DbExecutor,
-  changeID: string,
-  userID: string,
-  commandID: string,
-  promotionID: string,
-  headSHA: string | undefined,
-) {
-  const [row] = await tx.execute<{ promotion: StagingPromotionRecord | null }>(expression`
-    SELECT staging_promotion AS promotion FROM kabiro.change WHERE id=${changeID} AND state='delivering'`);
-  const prev = row?.promotion;
-  if (prev?.id === commandID) return false;
-  if (!prev || prev.id !== promotionID || prev.state !== "failed")
-    throw new CommandError("conflict", "Main Preview promotion is not in a retryable failed state");
-  if (headSHA !== prev.commitSha)
-    throw new CommandError("conflict", "The default branch changed after this merge.");
-  const record = buildPromotionRecord({
-    id: commandID,
-    ordinal: prev.ordinal + 1,
-    commitSha: prev.commitSha,
-    previousRuntimeAttemptId: prev.previousRuntimeAttemptId,
-    createdBy: userID,
-  });
-  const [updated] = await tx.execute<{ id: string }>(expression`
-    UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
-    WHERE id=${changeID} AND state='delivering' AND staging_promotion->>'id'=${promotionID} RETURNING id`);
-  if (!updated)
-    throw new CommandError("conflict", "Main Preview promotion changed elsewhere; reload to retry");
-  await notifyChangeById(tx, changeID, { releases: true });
+  await tx.execute(expression`
+    UPDATE kabiro.ticket SET delivery_state='reviewing', delivery_error=NULL, updated_at=now()
+    WHERE id=${ticketID} AND delivery_state NOT IN ('delivering','delivered')`);
+  await notifyChangeById(tx, ticketID);
   return true;
 }
 
 export async function retryDeliveryStep(
   database: Database,
-  changeID: string,
+  ticketID: string,
   userID: string,
   commandID: string,
   step: RetryDeliveryStep,
 ): Promise<boolean> {
   if (step.kind === "review" && !step.agent.review)
     throw new CommandError("unavailable", "Independent candidate review is not configured");
-  let headSHA: string | undefined;
   if (step.kind === "promotion") {
-    const [target] = await database.client<{ projectID: string; repositoryURL: string }[]>`
-      SELECT c.project_id AS "projectID", p.repository_url AS "repositoryURL"
-      FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id
-      JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL WHERE c.id=${changeID}`;
-    if (!target) throw new CommandError("not-found", "Change not found");
-    await projectDevelopmentAuthorityIn(database.db, userID, target.projectID);
-    headSHA = await step.defaultHead(target.repositoryURL);
+    const scope = await readTicketScopeIn(database.db, ticketID);
+    await projectDevelopmentAuthorityIn(database.db, userID, scope.projectID);
+    await step.runtime.ensureStaging?.(scope.projectID, userID);
+    await notifyChangeById(database.db, ticketID, { releases: true });
+    return true;
   }
   const admitted = await database.db.transaction(async (tx) => {
-    const locked = await readChangeScopeIn(tx, changeID);
+    const locked = await readTicketScopeIn(tx, ticketID);
     await (step.kind === "review" ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
       tx,
       userID,
       locked.projectID,
     );
-    if (step.kind === "bootstrap") return retryBootstrapIn(tx, changeID, step.verificationID);
-    if (step.kind === "resume-checks") return retryResumeChecksIn(tx, changeID, locked.available);
-    if (step.kind === "review")
-      return retryReviewIn(tx, changeID, userID, commandID, step.previousReviewID);
-    return retryPromotionIn(tx, changeID, userID, commandID, step.promotionID, headSHA);
+    if (step.kind === "bootstrap") return retryBootstrapIn(tx, ticketID, step.verificationID);
+    if (step.kind === "resume-checks") return retryResumeChecksIn(tx, ticketID, locked.available);
+    return retryReviewIn(tx, ticketID, commandID, step.previousReviewID);
   });
   if (admitted && step.kind === "review" && step.agent.review)
-    await step.agent.review(changeID, commandID, userID);
+    await step.agent.review(ticketID, commandID, userID);
   return admitted;
 }

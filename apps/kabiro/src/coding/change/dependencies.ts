@@ -1,12 +1,11 @@
-import { and, desc, eq, inArray, isNotNull, or, sql as query, type SQL } from "drizzle-orm";
-import type { PgColumn } from "drizzle-orm/pg-core";
+import { and, desc, eq, inArray, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
   changeInvalidationEvents,
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import { agentTurn, change, ticketRevision, verification } from "#db/schema";
+import { ticket, ticketRevision, verification } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 
 export const isoOpt = (v: Date | string | null | undefined): string | undefined =>
@@ -18,20 +17,8 @@ export const prNum = (v: number | string | null | undefined): number | undefined
   return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : undefined;
 };
 
-export const latestChangeLaterals = (db: DbExecutor) => ({
-  turn: db
-    .select({
-      id: agentTurn.id,
-      state: agentTurn.state,
-      input: agentTurn.input,
-      updatedAt: agentTurn.updatedAt,
-    })
-    .from(agentTurn)
-    .where(eq(agentTurn.changeId, change.id))
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1)
-    .as("latest_turn"),
-  verification: db
+export const latestVerificationLateral = (db: DbExecutor) =>
+  db
     .select({
       id: verification.id,
       commitSha: verification.commitSha,
@@ -40,58 +27,27 @@ export const latestChangeLaterals = (db: DbExecutor) => ({
       actionRunId: verification.actionRunId,
       actionRunUrl: verification.actionRunUrl,
       completedAt: verification.completedAt,
-      runtimeAttemptId: verification.runtimeAttemptId,
+      actorName: verification.actorName,
+      actorState: verification.actorState,
       createdBy: verification.createdBy,
       diagnosis: verification.diagnosis,
       reviewId: verification.reviewId,
       reviewState: verification.reviewState,
-      reviewTurnId: verification.reviewTurnId,
       reviewResult: verification.reviewResult,
     })
     .from(verification)
-    .where(and(eq(verification.changeId, change.id), eq(verification.commitSha, change.headSha)))
+    .where(and(eq(verification.ticketId, ticket.id), eq(verification.commitSha, ticket.headSha)))
     .orderBy(desc(verification.createdAt))
     .limit(1)
-    .as("latest_verification"),
-});
-
-export const deliveryApprovedAtSql = (
-  verifiedId: SQL.Aliased | PgColumn | SQL,
-  _verifiedCommitSha?: SQL.Aliased | PgColumn | SQL,
-) => query<Date | string | null>`CASE
-  WHEN ${change.deliveryApproval}->>'verificationId' = ${verifiedId}::text
-  THEN (${change.deliveryApproval}->>'approvedAt')::timestamptz ELSE NULL END`;
-
-export const failedVerificationRuntimeCondition = (
-  verState: PgColumn | SQL.Aliased | SQL,
-  rt: { state: PgColumn; failure: PgColumn },
-) =>
-  and(
-    inArray(verState as PgColumn, ["pending", "runner-starting", "running"]),
-    or(eq(rt.state, "failed"), and(eq(rt.state, "stopped"), isNotNull(rt.failure))),
-  );
-
-export const isFailedVerificationRuntime = (
-  verState: string | null | undefined,
-  rtId: string | null | undefined,
-  rtState: string | null | undefined,
-  rtFailure: string | null | undefined,
-): boolean =>
-  rtId != null &&
-  ["pending", "runner-starting", "running"].includes(verState ?? "") &&
-  (rtState === "failed" || (rtState === "stopped" && rtFailure != null));
+    .as("latest_verification");
 
 export async function stopChangeWork(tasks: Array<Promise<unknown>>): Promise<void> {
   const failed = (await Promise.allSettled(tasks)).find((item) => item.status === "rejected");
   if (failed) throw failed.reason;
 }
 
-export const notifyChangeIn = (
-  target: DbExecutor,
-  projectId: string,
-  changeId: string,
-  ticketId: string,
-) => notifyInvalidation(target, changeInvalidationEvents({ projectId, changeId, ticketId }));
+export const notifyChangeIn = (target: DbExecutor, projectId: string, ticketId: string) =>
+  notifyInvalidation(target, changeInvalidationEvents({ projectId, changeId: ticketId, ticketId }));
 
 export const notifyTicketIn = (target: DbExecutor, projectId: string, ticketId: string) =>
   notifyInvalidation(
@@ -136,9 +92,7 @@ export async function requireDeliveredPrerequisites(
     SELECT t.title FROM kabiro.ticket_dependency td
     JOIN kabiro.ticket t ON t.id = td.prerequisite_id AND t.project_id = td.project_id
     WHERE td.project_id = ${projectID} AND td.ticket_id = ${ticketID}
-      AND NOT (t.state = 'done' AND EXISTS (
-        SELECT 1 FROM kabiro.change c
-        WHERE c.ticket_id = t.id AND c.project_id = td.project_id AND c.state = 'delivered'))
+      AND NOT (t.state = 'done' AND t.delivery_state = 'delivered')
     ORDER BY t.title ASC, t.id ASC`);
   if (blockers.length)
     throw new CommandError(

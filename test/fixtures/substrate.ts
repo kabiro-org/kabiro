@@ -6,11 +6,7 @@ import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import type { ProjectEnvironment } from "#domain/project";
 import { canonicalRequirementContent } from "#domain/requirement";
-import {
-  runtimeIdentity,
-  runtimeProjectEntryTokenV2,
-  runtimeProjectParentBootstrapToken,
-} from "#domain/runtime";
+import { runtimeProjectEntryTokenV2, runtimeProjectParentBootstrapToken } from "#domain/runtime";
 import {
   createSubstrateControl,
   type NativeActor,
@@ -20,8 +16,8 @@ import {
   SubstrateRPCError,
 } from "#runtime-kubernetes/substrate-control";
 import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
+import { type ActiveRun, activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createCodingRuntimeShutdown } from "../../apps/kabiro/src/agents/agent/stop";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createRuntimeController } from "../../apps/kabiro/src/coding/runtime/controller";
 import { RuntimeHub, type RuntimeSocketData } from "../../apps/kabiro/src/coding/runtime/hub";
 import {
@@ -109,13 +105,16 @@ type FixtureConfig = {
 
 const buildInstallConfig = (
   cfg: FixtureConfig,
-  over: Partial<SubstrateInstallationConfiguration> & {
+  {
+    tokenFile,
+    ...over
+  }: Partial<SubstrateInstallationConfiguration> & {
     tokenFile: string;
     workerSelector: Record<string, string>;
   },
 ): SubstrateInstallationConfiguration => ({
   connection: cfg.connection,
-  provisioner: { ...cfg.connection, tokenFile: over.tokenFile },
+  provisioner: { ...cfg.connection, tokenFile },
   editorPrincipal: EDITOR_PRINCIPAL,
   connectorURL: cfg.connectorURL,
   workloadImage: `registry.test/native@sha256:${"a".repeat(64)}`,
@@ -164,15 +163,16 @@ export async function substrateFixture(
 ) {
   const ownedDb = await openOwnedDatabase(10, 1);
   const { database } = ownedDb;
-  const [userID, projectID, ticketID, changeID] = [uid(), uid(), uid(), uid()];
+  const [userID, projectID, ticketID] = [uid(), uid(), uid()];
+  const changeID = ticketID;
   const workspaceID = (
     kind === "personal"
       ? personalWorkspaceIdentity(projectID, userID)
-      : ticketWorkspaceIdentity(changeID)
+      : ticketWorkspaceIdentity(ticketID)
   ).workspaceID;
   const branch =
-    kind === "personal" ? "main" : `kabiro/change-${changeID.replaceAll("-", "").slice(0, 12)}`;
-  const attemptID = runtimeIdentity(workspaceID, 1).attemptID;
+    kind === "personal" ? "main" : `kabiro/change-${ticketID.replaceAll("-", "").slice(0, 12)}`;
+  const attemptID = workspaceID;
   const [atespace, name] = [
     `proj-${projectID.replaceAll("-", "")}`,
     `runtime-${attemptID.replaceAll("-", "")}`,
@@ -196,12 +196,13 @@ export async function substrateFixture(
         acceptanceCriteria: ["Stale Source writers are rejected"],
         nonGoals: [],
       });
-      const revID = await approveTicketRequirement(sql, ticketID, userID, reqContent);
-      await sql`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,state,created_by)
-        VALUES(${changeID},${projectID},${ticketID},${revID},${branch},${sourceRevision},'active',${userID})`;
+      await approveTicketRequirement(sql, ticketID, userID, reqContent);
+      await sql`UPDATE kabiro.ticket
+        SET branch_name=${branch}, base_sha=${sourceRevision}, delivery_state='building', updated_at=now()
+        WHERE id=${ticketID}`;
     }
-    await sql`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,ticket_id,change_id,source_branch,source_revision,created_by)
-      VALUES(${workspaceID},${projectID},${kind},${kind === "personal" ? userID : null},${kind === "ticket" ? ticketID : null},${kind === "ticket" ? changeID : null},${branch},${sourceRevision},${userID})`;
+    await sql`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,ticket_id,branch,revision,state,atespace,actor_name,created_by)
+      VALUES(${workspaceID},${projectID},${kind},${kind === "personal" ? userID : null},${kind === "ticket" ? ticketID : null},${branch},${sourceRevision},'stopped',${atespace},${name},${userID})`;
   });
 
   const space = { metadata: mkMeta(atespace, uid()) };
@@ -275,13 +276,13 @@ export async function substrateFixture(
       });
       return {
         start: async (uid_: string) => {
-          const existing = await lifecycle.findAttempt(database.db, attemptID);
-          return existing
-            ? lifecycle.ensureRunning(database.db, existing)
+          const existing = await lifecycle.findWorkspace(database.db, attemptID);
+          return existing && existing.state !== "stopped"
+            ? lifecycle.ensureRunning(database.db, existing, template)
             : provisioner.startWorkspace({
                 projectID,
                 userID: uid_,
-                changeID: kind === "ticket" ? changeID : undefined,
+                ticketID: kind === "ticket" ? ticketID : undefined,
               });
         },
         get: () => lifecycle.get(attemptID),
@@ -322,8 +323,10 @@ export async function substrateFixture(
           ],
         },
       };
-      await database.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,change_id,generation,revision,state,created_by,atespace,actor_name,template_name,spec)
-        VALUES(${attemptID},${projectID},${workspaceID},${kind === "ticket" ? changeID : null},1,${sourceRevision},'starting',${userID},${atespace},${name},'runtime',${JSON.stringify(spec)}::text::jsonb)`;
+      await database.client`UPDATE kabiro.workspace
+        SET revision=${sourceRevision}, state='starting', actor_name=${name},
+            spec=${JSON.stringify(spec)}::text::jsonb, updated_at=now()
+        WHERE id=${attemptID}`;
       const policy = {
         metadata: mkMeta("default", uid()),
         bindings: [{ role: "editor", members: [EDITOR_PRINCIPAL] }],
@@ -352,6 +355,7 @@ export async function substrateFixture(
       return controller;
     },
     async dispose() {
+      activeRuns.clearProject(projectID);
       hub.revoke(attemptID);
       restoreEnv();
       await ownedDb.dispose();
@@ -371,11 +375,15 @@ const seedStoreFixture = (
 };
 
 export async function startSubstrateFixtureWorkspace(f: SubstrateFixtureHandle) {
+  const actor = await f.createdActor();
   const store = createMockSubstrateStore(f.config.runtime, {
-    onCreateActor: () => f.createdActor(),
+    onCreateActor: () => actor,
   });
   seedStoreFixture(store, f);
+  store.bucket(f.atespace).set(`Actor:${actor.metadata.name}`, structuredClone(actor));
   const runtime = await f.controller(store.call);
+  await f.database
+    .client`UPDATE kabiro.workspace SET actor_uid=${actor.metadata.uid}::uuid WHERE id=${f.attemptID}`;
   await runtime.start(f.projectID, f.userID);
   return runtime;
 }
@@ -470,27 +478,24 @@ export async function recordRuntimeEnvironmentIntent(
       p: EnvIntent | null;
       projectID: string;
       state: string;
-      publication: boolean;
       env: ProjectEnvironment;
     }[]
   >`
-    SELECT NULLIF(spec->'environment','null'::jsonb) AS p, project_id AS "projectID", state, (isolated_kind='publication') AS publication,
-      (CASE WHEN isolated_kind='staging' THEN 'main-preview' ELSE 'development' END) AS env FROM kabiro.runtime_attempt WHERE id=${attemptID}`;
+    SELECT NULLIF(spec->'environment','null'::jsonb) AS p, project_id AS "projectID", state,
+      (CASE WHEN kind='staging' THEN 'main-preview' ELSE 'development' END) AS env FROM kabiro.workspace WHERE id=${attemptID}`;
   if (row?.p) return row.p;
   if (row?.state !== "starting")
     throw new Error("Runtime Environment selection requires active create intent");
-  const [proj] = row.publication
-    ? []
-    : await sql<
-        { environments: Record<string, { version: number; secretKey?: string | null }> | null }[]
-      >`SELECT environments FROM kabiro.project WHERE id=${row.projectID}`;
+  const [proj] = await sql<
+    { environments: Record<string, { version: number; secretKey?: string | null }> | null }[]
+  >`SELECT environments FROM kabiro.project WHERE id=${row.projectID}`;
   const cur = proj?.environments?.[row.env];
   const next: EnvIntent = {
     environment: row.env,
     version: cur ? Number(cur.version) : 0,
     secretKey: cur?.secretKey ?? null,
   };
-  await sql`UPDATE kabiro.runtime_attempt SET spec = COALESCE(spec, '{}'::jsonb) || jsonb_build_object('environment', ${JSON.stringify(next)}::text::jsonb), updated_at=now() WHERE id=${attemptID} AND NULLIF(spec->'environment','null'::jsonb) IS NULL`;
+  await sql`UPDATE kabiro.workspace SET spec = COALESCE(spec, '{}'::jsonb) || jsonb_build_object('environment', ${JSON.stringify(next)}::text::jsonb), updated_at=now() WHERE id=${attemptID} AND NULLIF(spec->'environment','null'::jsonb) IS NULL`;
   return next;
 }
 
@@ -506,23 +511,28 @@ export async function recordUncreatedWorkspaceAttempt(
   },
 ) {
   const state = value.state ?? "ready";
-  const attemptID = runtimeIdentity(value.workspaceID, value.generation).attemptID;
   await database.client.begin(async (sql) => {
-    const [scope] = await sql<{ projectID: string; changeID: string | null; revision: string }[]>`
-      SELECT project_id AS "projectID",change_id AS "changeID",source_revision AS revision FROM kabiro.development_workspace WHERE id=${value.workspaceID}`;
+    const [scope] = await sql<{ projectID: string; revision: string }[]>`
+      SELECT project_id AS "projectID", revision FROM kabiro.workspace WHERE id=${value.workspaceID}`;
     if (!scope) throw Error("Workspace missing");
     const spec = JSON.stringify({
       connectorURL: value.connectorURL,
       egressHosts: [],
       workerSelector: {},
     });
-    await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,change_id,workspace_id,generation,revision,state,created_by,atespace,actor_name,spec)
-      VALUES(${attemptID},${scope.projectID},${scope.changeID},${value.workspaceID},${value.generation},${value.revision ?? scope.revision},'starting',${value.createdBy},${`proj-${scope.projectID.replaceAll("-", "")}`},${`runtime-${attemptID.replaceAll("-", "")}`},${spec}::text::jsonb)`;
-    await recordRuntimeEnvironmentIntent(sql, attemptID);
+    await sql`UPDATE kabiro.workspace
+      SET revision=${value.revision ?? scope.revision}, state='starting',
+          spec=${spec}::text::jsonb, updated_at=now()
+      WHERE id=${value.workspaceID}`;
+    await recordRuntimeEnvironmentIntent(sql, value.workspaceID);
     if (state !== "starting")
-      await sql`UPDATE kabiro.runtime_attempt SET state=${state} WHERE id=${attemptID}`;
+      await sql`UPDATE kabiro.workspace
+        SET state=${state},
+            ready_at=CASE WHEN ${state}='ready' THEN COALESCE(ready_at, now()) ELSE ready_at END,
+            updated_at=now()
+        WHERE id=${value.workspaceID}`;
   });
-  return attemptID;
+  return value.workspaceID;
 }
 
 type MockStoreOptions = {
@@ -708,38 +718,33 @@ export async function prepareSubstrateBrowserRuntime(f: SubstrateFixtureHandle) 
       workerSelector: f.config.workerSelector ?? substrateActorSelector(SECRET, f.attemptID),
     }),
   );
-  const store = createAgentTurnStore(f.database);
-  const [approval] = await sql<{ revision: string }[]>`
-    SELECT t.approved_requirement_revision_id AS revision FROM kabiro.change c
-    JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.approved_requirement_revision_id=c.approved_requirement_revision_id WHERE c.id=${f.changeID}`;
-  if (!approval) throw new Error("Requirement approval missing");
-  const { turn } = await store.admit(
-    {
-      kind: "change-start",
-      commandId: uid(),
-      projectId: f.projectID,
-      ticketId: f.ticketID,
-      changeId: f.changeID,
-      createdBy: f.userID,
-      conversationId: null,
-    },
-    {
-      mode: "build",
-      modelId: "owned-browser-model",
-      skillRevisionIds: [],
-      requiredSkillRevisionIds: [],
-      conversationVersion: null,
-      requirementRevisionId: approval.revision,
-    },
-  );
-  const agentSessionID = `ses_owned_${turn.id.replaceAll("-", "")}`;
-  await sql`UPDATE kabiro.agent_turn SET coding_session_id=${agentSessionID},coding_prompt_id=${`msg_${turn.id.replaceAll("-", "")}`},coding_runtime_attempt_id=NULL,coding_intent_created_at=COALESCE(coding_intent_created_at,now()),meta=meta || '{"codingPromptText":"Inspect native App","codingBootstrap":true,"codingSessionTitle":"Owned browser"}'::jsonb WHERE id=${turn.id} AND change_id=${f.changeID}`;
-  if (!(await store.getPending(turn.id))) throw new Error("Turn claim missing");
+  const [approval] = await sql<{ revision: string | null }[]>`
+    SELECT approved_requirement_revision_id AS revision FROM kabiro.ticket WHERE id=${f.ticketID}`;
+  if (!approval?.revision) throw new Error("Requirement approval missing");
+  const turnID = uid();
+  const agentSessionID = `ses_owned_${turnID.replaceAll("-", "")}`;
+  const turn: ActiveRun = {
+    id: turnID,
+    commandId: uid(),
+    kind: "build",
+    projectId: f.projectID,
+    ticketId: f.ticketID,
+    conversationId: null,
+    changeId: f.changeID,
+    userId: f.userID,
+    modelId: "owned-browser-model",
+    skillRevisionIds: [],
+    attemptId: f.attemptID,
+    sessionId: agentSessionID,
+    promptId: `msg_${turnID.replaceAll("-", "")}`,
+    admittedMcp: {},
+    abort: new AbortController(),
+    startedAt: Date.now(),
+  };
+  if (!activeRuns.start(turn)) throw new Error("Active browser run conflict");
   await f.execution(rpc).start(f.userID);
-  await sql`UPDATE kabiro.runtime_attempt SET state='ready',ready_at=now() WHERE id=${f.attemptID}`;
-  await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${turn.id}`;
-  await sql`UPDATE kabiro.change SET runtime_attempt_id=${f.attemptID},opencode_session_id=${agentSessionID},session_state='starting',session_updated_at=now(),session_active_turn_id=${turn.id} WHERE id=${f.changeID}`;
-  if (!(await store.beginDispatch(turn.id))) throw new Error("Turn dispatch missing");
+  await sql`UPDATE kabiro.workspace SET state='ready', ready_at=now() WHERE id=${f.attemptID}`;
+  await sql`UPDATE kabiro.ticket SET opencode_session_id=${agentSessionID}, delivery_state='building', updated_at=now() WHERE id=${f.changeID}`;
   f.hub.hasAppChannel = (_attempt, name) => name === "app";
   f.hub.parentOperation = async (_attempt, op) => {
     const req = JSON.parse(String(op["data"]));

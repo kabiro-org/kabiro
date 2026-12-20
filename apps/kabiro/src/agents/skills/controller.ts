@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, exists, sql as expression, inArray, isNotNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   listVisibleLibraryChoicesIn,
@@ -7,8 +7,7 @@ import {
   saveLibraryChoiceIn,
   upsertSkillCurrentRevisionIn,
 } from "#db/library-item";
-import { agentTurn, authUser, change, libraryChoice, libraryItem } from "#db/schema";
-import { agentTurnAuthorityInput } from "#domain/agent-execution";
+import { authUser, libraryChoice, libraryItem, ticket } from "#db/schema";
 import { resolveScopedChoice } from "#domain/schema-primitives";
 import {
   canEditLibraryEntry,
@@ -30,6 +29,7 @@ import {
 } from "#domain/skills-and-mcp";
 import { libraryCapabilitiesIn, projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { activeRuns } from "../active-runs";
 import { libraryFail, saveAuthorizedLibraryCover } from "./library-shared";
 import { starterSkills } from "./starters";
 
@@ -285,6 +285,16 @@ export function createSkillController(database: ReturnType<typeof createDatabase
     inspect: (revisionId: string, userId: string, projectId?: string) =>
       database.db.transaction(async (db) => {
         await libraryCapabilitiesIn(db, userId, projectId);
+        const usedInActiveRun =
+          Boolean(projectId) &&
+          activeRuns
+            .all()
+            .some(
+              (r) =>
+                r.projectId === projectId &&
+                r.ticketId !== null &&
+                r.skillRevisionIds.includes(revisionId),
+            );
         const [row] = await db
           .select(skillRevisionColumns)
           .from(libraryItem)
@@ -292,23 +302,15 @@ export function createSkillController(database: ReturnType<typeof createDatabase
             and(
               eq(libraryItem.kind, "skill"),
               eq(libraryItem.currentRevisionId, revisionId),
-              or(
-                eq(libraryItem.scope, "system"),
-                eq(libraryItem.ownerId, userId),
-                eq(libraryItem.projectId, projectId ?? NIL_UUID),
-                exists(
-                  db
-                    .select({ id: agentTurn.id })
-                    .from(agentTurn)
-                    .where(
-                      and(
-                        eq(agentTurn.projectId, projectId ?? NIL_UUID),
-                        isNotNull(agentTurn.ticketId),
-                        expression`${agentTurn.authority}->'skillRevisionIds' ? (${libraryItem.currentRevisionId}::text)`,
-                      ),
+              ...(usedInActiveRun
+                ? []
+                : [
+                    or(
+                      eq(libraryItem.scope, "system"),
+                      eq(libraryItem.ownerId, userId),
+                      eq(libraryItem.projectId, projectId ?? NIL_UUID),
                     ),
-                ),
-              ),
+                  ]),
             ),
           );
         if (!row) throw new CommandError("not-found", "Skill version not found");
@@ -373,22 +375,12 @@ export function createSkillController(database: ReturnType<typeof createDatabase
           if (role !== "build")
             throw new CommandError("conflict", "A Change selects Coding guidance only");
           const [row] = await tx
-            .select({ id: change.id })
-            .from(change)
-            .where(and(eq(change.id, changeID), eq(change.projectId, projectID)));
+            .select({ id: ticket.id })
+            .from(ticket)
+            .where(and(eq(ticket.id, changeID), eq(ticket.projectId, projectID)));
           if (!row) throw new CommandError("not-found", "Change not found");
-          const [first] = await tx
-            .select({ authority: agentTurn.authority })
-            .from(agentTurn)
-            .where(
-              and(
-                eq(agentTurn.changeId, changeID),
-                expression`NOT (${agentTurn.authority} ? 'review')`,
-              ),
-            )
-            .orderBy(asc(agentTurn.createdAt), asc(agentTurn.id))
-            .limit(1);
-          if (first) ids = agentTurnAuthorityInput.parse(first.authority).skillRevisionIds;
+          const active = activeRuns.byChange(changeID) ?? activeRuns.byTicket(changeID);
+          if (active && active.kind !== "review") ids = active.skillRevisionIds;
         }
         ids ??= (await this.resolveAssignment(role, tx, { projectID, userID })).revisionIds;
         const revisions = await this.load(ids, tx);

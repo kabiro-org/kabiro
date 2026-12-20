@@ -161,15 +161,14 @@ test(
           (await planning.getKnowledgePage(user, project, pageId))?.currentRevision?.body,
         ]).toEqual([1, false, "Updated body"]);
 
-        const [workspaceId, attemptId] = [uid(), uid()];
-        await db.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by) VALUES(${workspaceId},${project},'personal',${user},'main',${sha("a")},${user})`;
+        const workspaceId = uid();
+        await db.client`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,created_by) VALUES(${workspaceId},${project},'personal',${user},'main',${sha("a")},'starting',${`proj-${project.replaceAll("-", "")}`},${`runtime-${workspaceId.replaceAll("-", "")}`},${user})`;
         await notifyPersonalWorkspaceInvalidation(db.db, { workspaceId });
         await expectScopes(userEvents, ["personal-coding"], {
           pid: project,
           resourceId: workspaceId,
         });
-        await db.client`INSERT INTO kabiro.runtime_attempt(id,project_id,workspace_id,generation,revision,state,created_by,atespace,actor_name) VALUES(${attemptId},${project},${workspaceId},1,${sha("a")},'starting',${user},${`proj-${project.replaceAll("-", "")}`},${`runtime-${attemptId.replaceAll("-", "")}`})`;
-        await notifyRuntimeAttemptById(db.db, attemptId);
+        await notifyRuntimeAttemptById(db.db, workspaceId);
         await expectScopes(userEvents, ["lifecycle"], { pid: project });
 
         // Revoked membership stops future SSE events.

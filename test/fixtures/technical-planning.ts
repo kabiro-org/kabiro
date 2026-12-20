@@ -1,8 +1,8 @@
-import type { AgentTurnRecord } from "#domain/agent-execution";
 import type { ProjectAgentOutput } from "#domain/conversation";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
 import { admittedTicketContext } from "../../apps/kabiro/src/agents/orchestrator/ticket-context";
+import type { ProjectTurn } from "../../apps/kabiro/src/agents/orchestrator/turn-admission";
 import { persistProjectOutput } from "../../apps/kabiro/src/agents/orchestrator/turn-publication";
 import { type TestDb, uid } from "./integration-helpers";
 
@@ -20,11 +20,8 @@ export async function seedStagedRequirementProposal(
 ) {
   const [convID, cmdID] = [uid(), uid()];
   await db.client`INSERT INTO kabiro.ticket_conversation(id,project_id,ticket_id,mode,created_by) VALUES(${convID},${opts.projectId},${opts.ticketId},'plan',${opts.userId})`;
-  const turn: AgentTurnRecord = {
+  const turn: ProjectTurn = {
     id: uid(),
-    commandId: cmdID,
-    state: "completed",
-    outcomeSummary: null,
     command: {
       kind: "project-message",
       commandId: cmdID,

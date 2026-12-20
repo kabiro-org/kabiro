@@ -12,12 +12,9 @@ import { createInboxService } from "../../apps/kabiro/src/planning/inbox/service
 import { fixture } from "../fixtures/change-agent-turns";
 import {
   approveTicketRequirement,
-  deliveryPromotionJson,
-  seedApprovalAndMerge,
   seedMember,
   seedTicket,
   seedUser,
-  seedVerification,
   sha,
   uid,
   withOwnedResource,
@@ -177,7 +174,7 @@ test(
           {
             stop: async (id) => {
               stopped.push(`rt:${id}`);
-              await db.client`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${id}`;
+              await db.client`UPDATE kabiro.workspace SET state='stopped' WHERE id=${id}`;
               return null;
             },
           },
@@ -190,14 +187,14 @@ test(
             (
               await db.client<
                 { state: string }[]
-              >`SELECT state FROM kabiro.runtime_attempt WHERE id=${owned.attemptID}`
+              >`SELECT state FROM kabiro.workspace WHERE id=${owned.workspaceID}`
             )[0],
           (r) => r?.state === "stopped",
         );
         expect(stopped.sort()).toEqual([
-          `ag:${owned.changeID}`,
-          `rt:${owned.attemptID}`,
-          `vr:${owned.changeID}`,
+          `ag:${owned.ticketID}`,
+          `rt:${owned.workspaceID}`,
+          `vr:${owned.ticketID}`,
         ]);
         const [trashed] = await db.client<
           { version: number }[]
@@ -236,24 +233,14 @@ test(
           owned.userID,
           canonicalRequirementContent({ summary: "S1", acceptanceCriteria: ["C1"], nonGoals: [] }),
         );
-        const { changeID: c1, branchName: b1 } = changeIdentity(t1, rev1);
-        await db.client`INSERT INTO kabiro.change(id,project_id,ticket_id,approved_requirement_revision_id,branch_name,base_sha,head_sha,state,created_by) VALUES(${c1},${owned.projectID},${t1},${rev1},${b1},${sha("a")},${sha("b")},'delivered',${owned.userID})`;
-        const v1 = await seedVerification(db.client, c1, sha("b"), owned.userID);
-        await seedApprovalAndMerge(db.client, {
-          changeID: c1,
-          verificationID: v1,
-          commitSha: sha("b"),
-          userID: owned.userID,
-          mergeState: "succeeded",
-          stagingPromotion: deliveryPromotionJson({
-            id: uid(),
-            changeID: c1,
-            commitSha: sha("b"),
-            state: "succeeded",
-            userID: owned.userID,
-          }),
-        });
-        await db.client`UPDATE kabiro.ticket SET state='done' WHERE id=${t1}`;
+        const { branchName: b1 } = changeIdentity(t1, rev1);
+        await db.client`UPDATE kabiro.ticket
+          SET branch_name=${b1}, base_sha=${sha("a")}, head_sha=${sha("b")}, pr_number=1,
+              merge_sha=${sha("b")}, delivery_state='delivered', delivered_by=${owned.userID},
+              delivered_at=now(), state='done'
+          WHERE id=${t1}`;
+        await db.client`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,state,created_by,completed_at)
+          VALUES(${uid()},${t1},${sha("b")},1,1,'succeeded',${owned.userID},now())`;
         await db.db.transaction((tx) => requireDeliveredPrerequisites(tx, owned.projectID, t2));
 
         const [rootId, childId] = [uid(), uid()];

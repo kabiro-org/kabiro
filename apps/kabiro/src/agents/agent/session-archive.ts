@@ -1,6 +1,6 @@
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, ticketConversation } from "#db/schema";
+import { ticket, ticketConversation } from "#db/schema";
 import { ensureConversationIn } from "../conversations/api";
 import { asRecord } from "../models/inference-contracts";
 import { agentMessageSchema } from "./contracts";
@@ -12,9 +12,10 @@ type Database = ReturnType<typeof createDatabase>;
 
 export type CurrentTranscript = {
   changeID: string;
-  turnID: string;
+  turnID?: string | undefined;
   runtimeAttemptID: string;
   sessionID: string;
+  promptInputs?: ReadonlyMap<string, string | null> | undefined;
 };
 
 const MAX_RETAINED_MESSAGES = 100;
@@ -30,30 +31,6 @@ export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
     const parsed = agentMessageSchema.safeParse(item);
     return parsed.success ? [parsed.data as AgentProjectedMessage] : [];
   });
-}
-
-async function readTurnPromptInputs(
-  database: Database,
-  params: { changeID: string; sessionID?: string },
-): Promise<Map<string, string | null>> {
-  const rows = await database.db
-    .select({
-      promptID: sql<string>`${agentTurn.codingPromptId}`,
-      text: sql<
-        string | null
-      >`CASE WHEN ${agentTurn.input}->>'kind'='change-start' THEN NULL ELSE ${agentTurn.input}->>'text' END`,
-    })
-    .from(agentTurn)
-    .where(
-      and(
-        eq(agentTurn.changeId, params.changeID),
-        isNotNull(agentTurn.codingPromptId),
-        params.sessionID !== undefined
-          ? eq(agentTurn.codingSessionId, params.sessionID)
-          : undefined,
-      ),
-    );
-  return new Map(rows.map((r) => [r.promptID, r.text]));
 }
 
 export async function listOpenCodeSessionMessages(
@@ -85,23 +62,14 @@ export function createSessionArchives(database: Database, client: (attemptID: st
     async retainedMessages(target: CurrentTranscript) {
       const [row] = await database.db
         .select({ transcript: ticketConversation.codingTranscript })
-        .from(change)
-        .innerJoin(ticketConversation, eq(ticketConversation.ticketId, change.ticketId))
-        .where(
-          and(
-            eq(change.id, target.changeID),
-            eq(change.sessionActiveTurnId, target.turnID),
-            eq(change.opencodeSessionId, target.sessionID),
-            eq(change.runtimeAttemptId, target.runtimeAttemptID),
-          ),
-        )
+        .from(ticketConversation)
+        .where(eq(ticketConversation.ticketId, target.changeID))
         .limit(1);
       const rec = asRecord(row?.transcript);
       if (
         !rec ||
         rec["sessionID"] !== target.sessionID ||
         rec["runtimeAttemptID"] !== target.runtimeAttemptID ||
-        rec["turnID"] !== target.turnID ||
         rec["messagesAvailable"] !== true
       )
         return undefined;
@@ -110,39 +78,31 @@ export function createSessionArchives(database: Database, client: (attemptID: st
 
     async snapshotTurn(target: CurrentTranscript) {
       try {
-        const inputs = await readTurnPromptInputs(database, {
-          changeID: target.changeID,
-          sessionID: target.sessionID,
-        });
         const { messages } = await listOpenCodeSessionMessages(
           client(target.runtimeAttemptID),
           target.sessionID,
-          inputs,
+          target.promptInputs ?? new Map(),
           { timeoutMS: 5_000 },
         );
         const transcript: Record<string, unknown> = {
           sessionID: target.sessionID,
           runtimeAttemptID: target.runtimeAttemptID,
-          turnID: target.turnID,
+          ...(target.turnID ? { turnID: target.turnID } : {}),
           messages: messages.slice(-MAX_RETAINED_MESSAGES),
           messagesAvailable: true,
         };
         await database.db.transaction(async (tx) => {
-          const [ch] = await tx
-            .select({
-              projectId: change.projectId,
-              ticketId: change.ticketId,
-              createdBy: change.createdBy,
-            })
-            .from(change)
-            .where(eq(change.id, target.changeID))
+          const [tk] = await tx
+            .select({ projectId: ticket.projectId, createdBy: ticket.createdBy })
+            .from(ticket)
+            .where(eq(ticket.id, target.changeID))
             .limit(1);
-          if (!ch) return;
+          if (!tk) return;
           const conversation = await ensureConversationIn(
             tx,
-            ch.projectId,
-            ch.ticketId,
-            ch.createdBy,
+            tk.projectId,
+            target.changeID,
+            tk.createdBy,
           );
           await tx
             .update(ticketConversation)

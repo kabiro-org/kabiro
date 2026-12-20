@@ -1,25 +1,21 @@
 import { and, asc, eq, or, sql as query } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
-import { agentTurn, attachment } from "#db/schema";
+import { attachment } from "#db/schema";
 import type { BuildBrowserResult } from "#domain/agent-execution";
 import {
   attachmentIDs,
   attachmentToolCallInput,
   attachmentToolCatalogue,
 } from "#domain/conversation";
+import { activeRuns } from "../../agents/active-runs";
 import { CommandError } from "../../shared/command-error";
 import { createAttachmentStore } from "./store";
 import { requireReadyProjectAttachmentIn } from "./store-context";
-
-export type AttachmentTurnAuthority = {
-  validateExecution: (id: string, forward?: (tx: DbExecutor) => Promise<void>) => Promise<boolean>;
-};
 
 const LOST_TASK_MSG = "Attachment access no longer owns this task.";
 
 export function createAttachmentTools(
   database: ReturnType<typeof createDatabase>,
-  turns: AttachmentTurnAuthority,
   store = createAttachmentStore(database),
 ) {
   async function withAuthorizedTurn<T>(
@@ -27,22 +23,11 @@ export function createAttachmentTools(
     invalidMessage: string,
     run: (tx: DbExecutor, scope: { createdBy: string; projectId: string }) => Promise<T>,
   ): Promise<T> {
-    let result: T | undefined;
-    const valid = await turns.validateExecution(turnID, async (tx) => {
-      const [turnRow] = await tx
-        .select({ input: agentTurn.input })
-        .from(agentTurn)
-        .where(eq(agentTurn.id, turnID));
-      const rec =
-        turnRow?.input && typeof turnRow.input === "object" && !Array.isArray(turnRow.input)
-          ? (turnRow.input as Record<string, unknown>)
-          : undefined;
-      if (typeof rec?.["createdBy"] !== "string" || typeof rec?.["projectId"] !== "string")
-        throw new CommandError("forbidden", LOST_TASK_MSG);
-      result = await run(tx, { createdBy: rec["createdBy"], projectId: rec["projectId"] });
-    });
-    if (!valid) throw new CommandError("forbidden", invalidMessage);
-    return result as T;
+    const active = activeRuns.get(turnID);
+    if (!active) throw new CommandError("forbidden", invalidMessage);
+    return database.db.transaction((tx) =>
+      run(tx, { createdBy: active.userId, projectId: active.projectId }),
+    );
   }
 
   return {

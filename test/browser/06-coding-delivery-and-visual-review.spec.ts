@@ -37,7 +37,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
 
   const ticketID = crypto.randomUUID();
   const reqRevID = crypto.randomUUID();
-  const changeID = crypto.randomUUID();
+  const changeID = ticketID;
   const verificationID = crypto.randomUUID();
   const reviewID = crypto.randomUUID();
   const baseSha = "1".repeat(40);
@@ -60,22 +60,21 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
     reqRevID,
   );
   await sql`
-    INSERT INTO kabiro.change (
-      id, project_id, ticket_id, state, branch_name, base_sha, head_sha, submitted_commit_sha,
-      session_state, session_updated_at, approved_requirement_revision_id, created_by,
-      pull_request_number, pull_request_url
-    ) VALUES (
-      ${changeID}, ${projectID}, ${ticketID}, 'active', ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${baseSha}, ${headSha}, ${headSha},
-      'committed', now(), ${reqRevID}, ${session.userID},
-      7, 'https://forge.invalid/owned/repo/pulls/7'
-    )`;
+    UPDATE kabiro.ticket SET
+      branch_name = ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`},
+      base_sha = ${baseSha},
+      head_sha = ${headSha},
+      delivery_state = 'ready',
+      pr_number = 7,
+      pr_url = 'https://forge.invalid/owned/repo/pulls/7'
+    WHERE id = ${ticketID}`;
   await sql`
     INSERT INTO kabiro.verification (
-      id, change_id, commit_sha, pull_request_number, state, summary, created_by, completed_at,
-      review_id, review_base_sha, review_state, review_result, review_created_by, review_completed_at
+      id, ticket_id, commit_sha, pr_number, state, summary, created_by, completed_at,
+      review_id, review_state, review_result
     ) VALUES (
-      ${verificationID}, ${changeID}, ${headSha}, 7, 'succeeded', 'All 18 checks passed.', ${session.userID}, now(),
-      ${reviewID}, ${baseSha}, 'passed',
+      ${verificationID}, ${ticketID}, ${headSha}, 7, 'succeeded', 'All 18 checks passed.', ${session.userID}, now(),
+      ${reviewID}, 'passed',
       ${JSON.stringify({
         verdict: "passed",
         summary: "Idempotency check verified across unit and UI checkout flows.",
@@ -97,8 +96,7 @@ test("Coding ticket opens Code Review diff with inline comments & Checks drawer,
             reproduction: "Send a 512-byte Idempotency-Key header.",
           },
         ],
-      })}::text::jsonb,
-      ${session.userID}, now()
+      })}::text::jsonb
     )`;
 
   const feedbackList: VisualReview["feedback"] = [];

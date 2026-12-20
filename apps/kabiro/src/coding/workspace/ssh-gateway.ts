@@ -4,7 +4,7 @@ import { emergencyAdministratorID } from "#auth/policy";
 import { hasActivePolicySession } from "#auth/session-access";
 import type { createDatabase } from "#db/client";
 import { DEFAULT_SSH_PORT, parseWorkspaceSSHUsername } from "#domain/workspace";
-import { timingSafeEqualString } from "../../agents/turn-authority/api";
+import { timingSafeEqualString } from "../../agents/active-runs";
 import type { RuntimeIdentityPolicyReader } from "../../platform/access/runtime";
 import { logFailure } from "../../platform/server/failure-log";
 import { json, readBoundedJSON } from "../../platform/server/http";

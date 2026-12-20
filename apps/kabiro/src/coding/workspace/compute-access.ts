@@ -1,6 +1,6 @@
-import { desc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { runtimeAttempt } from "#db/schema";
+import { workspace } from "#db/schema";
 import {
   type AuthorizedWorkspaceRow,
   resolveAuthorizedWorkspaceIn,
@@ -28,16 +28,11 @@ export function createEnsureWorkspaceReady(
   runtime: WorkspaceRuntime,
   closing: () => boolean = () => false,
 ) {
-  const latestAttempt = (workspaceID: string) =>
+  const loadWorkspace = (workspaceID: string) =>
     database.db
-      .select({
-        id: runtimeAttempt.id,
-        state: runtimeAttempt.state,
-        computeWait: runtimeAttempt.computeWaitReason,
-      })
-      .from(runtimeAttempt)
-      .where(eq(runtimeAttempt.workspaceId, workspaceID))
-      .orderBy(desc(runtimeAttempt.generation))
+      .select({ id: workspace.id, state: workspace.state })
+      .from(workspace)
+      .where(eq(workspace.id, workspaceID))
       .limit(1)
       .then(([row]) => row);
 
@@ -69,7 +64,7 @@ export function createEnsureWorkspaceReady(
       },
       observe: async () => {
         checkOpen();
-        const current = await latestAttempt(workspaceID);
+        const current = await loadWorkspace(workspaceID);
         if (current?.id !== attemptID)
           throw new CommandError("conflict", "Workspace compute changed during preparation");
         if (accessReady(attemptID, current.state, sourceOnly)) return "done";
@@ -112,7 +107,7 @@ export function createEnsureWorkspaceReady(
         )
       : await runtime.start(access.projectID, userID, workspaceID);
     signal?.throwIfAborted();
-    const id = started?.id ?? (await latestAttempt(workspaceID))?.id;
+    const id = started?.id ?? (await loadWorkspace(workspaceID))?.id;
     if (!id)
       throw new CommandError(
         "unavailable",
@@ -171,11 +166,7 @@ export function createEnsureWorkspaceReady(
         "Start this Workspace explicitly before accessing compute",
       );
     if (accessReady(attemptID, attemptState, sourceOnly)) return attemptID;
-    const needsWake =
-      attemptState === "paused" ||
-      (attemptState === "starting" &&
-        (await latestAttempt(workspaceID))?.computeWait === "compute-capacity");
-    if (needsWake)
+    if (attemptState === "paused")
       await wakeAttempt(access, workspaceID, userID, attemptID, sourceOnly, write, signal);
     signal?.throwIfAborted();
     await waitUntilReady(workspaceID, attemptID, sourceOnly, signal);

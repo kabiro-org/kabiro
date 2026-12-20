@@ -10,11 +10,10 @@ import {
   ticketInvalidationEvents,
 } from "#db/invalidation";
 import {
-  change,
-  developmentWorkspace,
   project as projectTable,
   ticket,
   ticketRevision,
+  workspace,
   workspaceCodingSession,
 } from "#db/schema";
 import { requirementDigest } from "#domain/digests";
@@ -325,7 +324,6 @@ export async function upsertCodingSession(
     rowID: string;
     workspaceID: string;
     title: string;
-    attemptID: string;
     sessionID: string;
     promptID: string;
     modelId: string;
@@ -334,7 +332,6 @@ export async function upsertCodingSession(
   },
 ) {
   const fields = {
-    runtimeAttemptId: p.attemptID,
     opencodeSessionId: p.sessionID,
     title: p.title,
     state: "working" as const,
@@ -370,6 +367,7 @@ export type ShippedWorkspaceRecord = Record<
   | "title"
   | "branch"
   | "baseSha"
+  | "commitSha"
   | "ticketId"
   | "revisionId"
   | "changeId"
@@ -387,13 +385,18 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       .limit(1);
     const now = new Date();
     const description = `Live Workspace change on branch \`${r.branch}\` (${proj?.slug ?? "project"}).`;
-    const baseRow = { projectId: r.projectID, createdBy: r.userID, createdAt: now };
     await tx.insert(ticket).values({
-      ...baseRow,
       id: r.ticketId,
+      projectId: r.projectID,
       title: r.title,
       description,
       state: "ready",
+      branchName: r.branch,
+      baseSha: r.baseSha,
+      headSha: r.commitSha,
+      deliveryState: "verifying",
+      createdBy: r.userID,
+      createdAt: now,
       updatedAt: now,
     });
     await bindAttachmentReferencesIn(tx, {
@@ -426,15 +429,6 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
         requirementApprovedAt: now,
       })
       .where(eq(ticket.id, r.ticketId));
-    await tx.insert(change).values({
-      ...baseRow,
-      id: r.changeId,
-      ticketId: r.ticketId,
-      approvedRequirementRevisionId: r.revisionId,
-      branchName: r.branch,
-      baseSha: r.baseSha,
-      state: "active",
-    });
     await notifyInvalidation(tx, [
       ...ticketInvalidationEvents({
         projectId: r.projectID,
@@ -444,7 +438,7 @@ async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRe
       }),
       ...changeInvalidationEvents({
         projectId: r.projectID,
-        changeId: r.changeId,
+        changeId: r.ticketId,
         ticketId: r.ticketId,
       }),
       { projectId: r.projectID, scope: "review", resourceId: r.ticketId },
@@ -463,25 +457,20 @@ async function readStoredShipBase(
   try {
     const [row] = await database.db
       .select({
-        sourceRevision: developmentWorkspace.sourceRevision,
+        revision: workspace.revision,
         repositoryUrl: projectTable.repositoryUrl,
         defaultBranch: projectTable.defaultBranch,
       })
-      .from(developmentWorkspace)
-      .innerJoin(projectTable, eq(projectTable.id, developmentWorkspace.projectId))
-      .where(
-        and(
-          eq(developmentWorkspace.id, workspaceID),
-          eq(developmentWorkspace.projectId, projectID),
-        ),
-      )
+      .from(workspace)
+      .innerJoin(projectTable, eq(projectTable.id, workspace.projectId))
+      .where(and(eq(workspace.id, workspaceID), eq(workspace.projectId, projectID)))
       .limit(1);
     if (!row) return null;
     const originHead = await resolveRepositoryRevision(row.repositoryUrl, row.defaultBranch).catch(
       () => null,
     );
     if (originHead && originHead !== commitSha) return originHead;
-    if (row.sourceRevision && row.sourceRevision !== commitSha) return row.sourceRevision;
+    if (row.revision && row.revision !== commitSha) return row.revision;
   } catch {}
   return null;
 }
@@ -581,18 +570,19 @@ export async function shipWorkspaceToReview(
     ],
     nonGoals: [],
   });
-  const [ticketId, changeId] = [crypto.randomUUID(), crypto.randomUUID()];
+  const ticketId = crypto.randomUUID();
   await persist({
     projectID: params.projectID,
     userID: params.userID,
     title,
     branch,
     baseSha,
+    commitSha,
     ticketId,
     revisionId: crypto.randomUUID(),
-    changeId,
+    changeId: ticketId,
     canonicalSpec,
     contentDigest: requirementDigest(canonicalSpec),
   });
-  return { ticketId, changeId, branch, commitSha };
+  return { ticketId, changeId: ticketId, branch, commitSha };
 }

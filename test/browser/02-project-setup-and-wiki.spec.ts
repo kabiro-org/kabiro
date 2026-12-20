@@ -252,9 +252,5 @@ test.describe("document lazy loading and live Wiki editing", () => {
     await expect(page.locator(".knowledge-article")).toContainText(
       "Verify failover drills every Friday.",
     );
-    expect(
-      await session.database
-        .client`SELECT id FROM kabiro.agent_turn WHERE project_id = ${projectId}`,
-    ).toHaveLength(0);
   });
 });

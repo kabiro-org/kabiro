@@ -15,7 +15,7 @@ configureServerErrors({
 
 export {
   compiledFunctionID,
-  kabiroFunctions,
   functionIDs,
+  kabiroFunctions,
 } from "./platform/server-functions/entry";
 export default createServerEntry({ fetch: createStartHandler(defaultStreamHandler) });

@@ -16,6 +16,7 @@ import {
 import { t } from "../../app/i18n/client";
 import { maximumHTTPRequestBytes } from "../../platform/server/http";
 import type { UsageEntry } from "../../platform/usage/journal";
+import { activeRuns } from "../active-runs";
 import * as cs from "./connection-state";
 import { installationPlanningConnection } from "./connections";
 import { modelEnvironment } from "./controller";
@@ -25,7 +26,12 @@ import { modelProbeFailure, probeModel, reportedModelLimits } from "./probe";
 import { createModelRelay } from "./relay";
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
+const activeRunIds: string[] = [];
 afterEach(async () => {
+  while (activeRunIds.length) {
+    const id = activeRunIds.pop();
+    if (id) activeRuns.finish(id);
+  }
   while (servers.length) await servers.pop()?.stop(true);
 });
 
@@ -131,18 +137,30 @@ const runAgent = (
   });
 
 function makeRelay(failVault = false) {
-  const [secret, attemptID] = ["s".repeat(40), uid()];
+  const [secret, attemptID, ticketId, runId] = ["s".repeat(40), uid(), uid(), uid()];
   const token = runtimeModelToken(secret, attemptID, 1);
-  const turn = {
-    id: "turn-1",
+  activeRuns.start({
+    id: runId,
+    commandId: uid(),
+    kind: "build",
+    projectId: uid(),
+    ticketId,
+    conversationId: null,
+    changeId: ticketId,
+    userId: uid(),
     modelId: "owned",
-    modelConnection: failVault ? { connectionID: uid(), version: 1 } : null,
+    ...(failVault ? { modelConnection: { connectionID: uid(), version: 1 } } : {}),
     codingReasoning: "medium",
-    sessionID: "sess-1",
-  };
+    skillRevisionIds: [],
+    attemptId: attemptID,
+    sessionId: "sess-1",
+    admittedMcp: {},
+    abort: new AbortController(),
+    startedAt: Date.now(),
+  });
+  activeRunIds.push(runId);
   const from = () => ({
-    where: async () => [{ generation: 1, changeId: "chg-1", workspaceId: null }],
-    innerJoin: () => ({ where: async () => [turn] }),
+    where: async () => [{ id: attemptID, kind: "ticket", ticketId }],
   });
   const relay = createModelRelay(
     { db: { select: () => ({ from }) } } as never,

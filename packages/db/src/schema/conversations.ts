@@ -1,4 +1,3 @@
-import type { JsonObject } from "#domain/schema-primitives";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -17,6 +16,7 @@ import type {
   NonTicketConversationSpace,
   SourceCitation,
 } from "#domain/conversation";
+import type { JsonObject } from "#domain/schema-primitives";
 import { authUser } from "./auth";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";

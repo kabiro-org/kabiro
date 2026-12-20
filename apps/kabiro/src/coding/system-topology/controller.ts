@@ -1,13 +1,6 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import {
-  developmentWorkspace,
-  monitoringHook,
-  monitoringIncident,
-  project,
-  projectRelease,
-  runtimeAttempt,
-} from "#db/schema";
+import { monitoringHook, monitoringIncident, project, projectRelease, workspace } from "#db/schema";
 import {
   declaredAppsFromContract,
   parseActorTemplateContainers,
@@ -89,28 +82,26 @@ export function createSystemTopologyController(dependencies: {
     }
   }
 
-  async function resolveStagingAttempt(projectID: string, attachedId: string | null | undefined) {
+  async function resolveStagingWorkspace(projectID: string, attachedId: string | null | undefined) {
     const cols = {
-      id: runtimeAttempt.id,
-      state: runtimeAttempt.state,
-      revision: runtimeAttempt.revision,
+      id: workspace.id,
+      state: workspace.state,
+      revision: workspace.revision,
     };
     if (attachedId) {
       const [attached] = await database.db
         .select(cols)
-        .from(runtimeAttempt)
-        .where(and(eq(runtimeAttempt.id, attachedId), eq(runtimeAttempt.projectId, projectID)))
+        .from(workspace)
+        .where(and(eq(workspace.id, attachedId), eq(workspace.projectId, projectID)))
         .limit(1);
       if (attached) return attached;
     }
     return (
       await database.db
         .select(cols)
-        .from(runtimeAttempt)
-        .where(
-          and(eq(runtimeAttempt.projectId, projectID), eq(runtimeAttempt.isolatedKind, "staging")),
-        )
-        .orderBy(desc(runtimeAttempt.updatedAt))
+        .from(workspace)
+        .where(and(eq(workspace.projectId, projectID), eq(workspace.kind, "staging")))
+        .orderBy(desc(workspace.updatedAt))
         .limit(1)
     )[0];
   }
@@ -157,7 +148,7 @@ export function createSystemTopologyController(dependencies: {
           actorTemplatePath: project.actorTemplatePath,
           otelTopology: project.otelTopology,
           environments: project.environments,
-          stagingAttemptId: project.stagingAttemptId,
+          stagingWorkspaceId: project.stagingWorkspaceId,
         })
         .from(project)
         .where(eq(project.id, projectID))
@@ -208,13 +199,16 @@ export function createSystemTopologyController(dependencies: {
                 isTopologyCandidate(p, actorTemplatePath),
               )
             : Promise.resolve(null),
-          resolveStagingAttempt(projectID, projRow?.stagingAttemptId),
+          resolveStagingWorkspace(projectID, projRow?.stagingWorkspaceId),
           database.db
-            .select({ id: developmentWorkspace.id })
-            .from(developmentWorkspace)
-            .innerJoin(runtimeAttempt, eq(runtimeAttempt.workspaceId, developmentWorkspace.id))
+            .select({ id: workspace.id })
+            .from(workspace)
             .where(
-              and(eq(developmentWorkspace.projectId, projectID), eq(runtimeAttempt.state, "ready")),
+              and(
+                eq(workspace.projectId, projectID),
+                inArray(workspace.kind, ["personal", "ticket"]),
+                eq(workspace.state, "ready"),
+              ),
             )
             .limit(20),
         ]);

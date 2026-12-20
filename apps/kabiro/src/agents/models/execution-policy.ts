@@ -231,10 +231,10 @@ async function streamStep(p: {
   return { stepText, toolCalls, usage, finishReason, assistantMessage, headers };
 }
 
-function recordAssistantMessage(
+function appendStepMessages(
   messages: ModelPrompt,
   step: Awaited<ReturnType<typeof streamStep>>,
-  toolParts: ToolResultPart[],
+  parts: ToolResultPart[],
 ) {
   if (step.assistantMessage) messages.push(step.assistantMessage);
   else if (step.stepText || step.toolCalls.length)
@@ -250,7 +250,7 @@ function recordAssistantMessage(
         })),
       ],
     });
-  if (toolParts.length) messages.push({ role: "tool", content: toolParts });
+  if (parts.length) messages.push({ role: "tool", content: parts });
 }
 
 export async function runModelLoop(options: {
@@ -318,7 +318,7 @@ export async function runModelLoop(options: {
       allowTools && step.toolCalls.length
         ? await runToolCalls(step.toolCalls, options.tools, options.abortSignal)
         : { parts: [], results: [] };
-    if (allowTools) recordAssistantMessage(messages, step, parts);
+    if (allowTools) appendStepMessages(messages, step, parts);
     const summary: ModelStepSummary = {
       usage: step.usage ?? {},
       finishReason: step.finishReason,

@@ -1,14 +1,7 @@
-import { and, desc, eq, sql as expression, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, sql as expression, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import {
-  authUser,
-  change,
-  developmentWorkspace,
-  project,
-  runtimeAttempt,
-  ticket,
-} from "#db/schema";
+import { authUser, project, ticket, workspace } from "#db/schema";
 import { parseSystemContract } from "#domain/system-contract";
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
@@ -44,7 +37,7 @@ export function createProjectAppPreviews(
       label: app.label,
       port: app.port,
     }));
-  const appsFromSpec = (spec: typeof runtimeAttempt.$inferSelect.spec) => {
+  const appsFromSpec = (spec: typeof workspace.$inferSelect.spec) => {
     const raw = spec?.systemContract;
     if (!raw || typeof raw !== "object") return undefined;
     try {
@@ -61,65 +54,56 @@ export function createProjectAppPreviews(
   return async (projectID: string, userID: string) => {
     const { develop: canDevelop } = await projectAccessIn(database.db, userID, projectID);
     const db = database.db;
-    const nonPersonal = and(
-      ne(developmentWorkspace.kind, "personal"),
-      eq(change.runtimeAttemptId, runtimeAttempt.id),
-      isNull(ticket.trashedAt),
-    );
+    const ticketPreview = and(eq(workspace.kind, "ticket"), isNull(ticket.trashedAt));
     const [[staging], attempts] = await Promise.all([
       db
         .select({
           repositoryURL: project.repositoryUrl,
           defaultBranch: project.defaultBranch,
-          revision: runtimeAttempt.revision,
-          attemptID: runtimeAttempt.id,
-          state: runtimeAttempt.state,
-          spec: runtimeAttempt.spec,
+          revision: workspace.revision,
+          attemptID: workspace.id,
+          state: workspace.state,
+          spec: workspace.spec,
         })
         .from(project)
-        .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, project.stagingAttemptId))
+        .leftJoin(workspace, eq(workspace.id, project.stagingWorkspaceId))
         .where(
           and(
             eq(project.id, projectID),
             or(
-              isNotNull(project.stagingAttemptId),
+              isNotNull(project.stagingWorkspaceId),
               expression<boolean>`${project.setupReadiness}->'configuration'->>'state' = 'ready'`,
             ),
           ),
         ),
       db
         .select({
-          id: runtimeAttempt.id,
+          id: workspace.id,
           owner: authUser.name,
           title: ticket.title,
-          apps: runtimeAttempt.declaredApps,
-          state: runtimeAttempt.state,
-          revision: runtimeAttempt.revision,
-          spec: runtimeAttempt.spec,
+          apps: workspace.declaredApps,
+          state: workspace.state,
+          revision: workspace.revision,
+          spec: workspace.spec,
           repositoryURL: project.repositoryUrl,
         })
-        .from(runtimeAttempt)
-        .innerJoin(project, eq(project.id, runtimeAttempt.projectId))
-        .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-        .leftJoin(authUser, eq(authUser.id, developmentWorkspace.ownerUserId))
-        .leftJoin(change, eq(change.id, developmentWorkspace.changeId))
-        .leftJoin(ticket, eq(ticket.id, change.ticketId))
+        .from(workspace)
+        .innerJoin(project, eq(project.id, workspace.projectId))
+        .leftJoin(authUser, eq(authUser.id, workspace.ownerUserId))
+        .leftJoin(ticket, eq(ticket.id, workspace.ticketId))
         .where(
           and(
-            eq(runtimeAttempt.projectId, projectID),
-            inArray(runtimeAttempt.state, ["starting", "ready", "paused"]),
+            eq(workspace.projectId, projectID),
+            inArray(workspace.state, ["starting", "ready", "paused"]),
             canDevelop
               ? or(
-                  and(
-                    eq(developmentWorkspace.kind, "personal"),
-                    eq(developmentWorkspace.ownerUserId, userID),
-                  ),
-                  nonPersonal,
+                  and(eq(workspace.kind, "personal"), eq(workspace.ownerUserId, userID)),
+                  ticketPreview,
                 )
-              : nonPersonal,
+              : ticketPreview,
           ),
         )
-        .orderBy(desc(runtimeAttempt.createdAt))
+        .orderBy(desc(workspace.createdAt))
         .limit(100),
     ]);
 

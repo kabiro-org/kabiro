@@ -1,6 +1,6 @@
-import { and, desc, eq, sql as expression, inArray } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, runtimeAttempt, workspaceCodingSession } from "#db/schema";
+import { workspace, workspaceCodingSession } from "#db/schema";
 import {
   type ModelConnectionReference,
   type ModelProvider,
@@ -8,7 +8,7 @@ import {
 } from "#domain/models";
 import { runtimeModelToken } from "#domain/runtime";
 import { json, maximumHTTPRequestBytes, readBoundedRequestBody } from "../../platform/server/http";
-import { DISPATCHED_TURN_STATES, timingSafeEqualString } from "../turn-authority/api";
+import { activeRuns, timingSafeEqualString } from "../active-runs";
 import { createDefaultModelConnections, type createModelConnections } from "./connections";
 import { readModelEnv } from "./controller";
 import { isRecord } from "./inference-contracts";
@@ -178,25 +178,25 @@ export function createModelRelay(
     )
       return new Response("Not found", { status: 404 });
 
-    const [runtime] = await database.db
+    const [ws] = await database.db
       .select({
-        generation: runtimeAttempt.generation,
-        changeId: runtimeAttempt.changeId,
-        workspaceId: runtimeAttempt.workspaceId,
+        id: workspace.id,
+        kind: workspace.kind,
+        ticketId: workspace.ticketId,
       })
-      .from(runtimeAttempt)
-      .where(and(eq(runtimeAttempt.id, attemptID), eq(runtimeAttempt.state, "ready")));
-    const token = runtime ? runtimeModelToken(secret, attemptID, Number(runtime.generation)) : "";
+      .from(workspace)
+      .where(and(eq(workspace.id, attemptID), eq(workspace.state, "ready")));
+    const token = ws ? runtimeModelToken(secret, attemptID, 1) : "";
     if (
-      !runtime ||
-      (runtime.changeId === null && runtime.workspaceId === null) ||
+      !ws ||
+      (ws.kind !== "personal" && ws.kind !== "ticket") ||
       (!timingSafeEqualString(request.headers.get("authorization"), `Bearer ${token}`) &&
         !timingSafeEqualString(request.headers.get("x-api-key"), token))
     )
       return new Response("Unauthorized", { status: 401 });
 
     const shared = { request, connections, fallbackConnection: connection, suffix };
-    if (runtime.changeId === null && runtime.workspaceId !== null) {
+    if (ws.kind === "personal") {
       const [personal] = await database.db
         .select({
           modelId: workspaceCodingSession.modelId,
@@ -205,8 +205,7 @@ export function createModelRelay(
         .from(workspaceCodingSession)
         .where(
           and(
-            eq(workspaceCodingSession.workspaceId, runtime.workspaceId),
-            eq(workspaceCodingSession.runtimeAttemptId, attemptID),
+            eq(workspaceCodingSession.workspaceId, ws.id),
             eq(workspaceCodingSession.state, "working"),
           ),
         )
@@ -221,26 +220,20 @@ export function createModelRelay(
       });
     }
 
-    const [active] = await database.db
-      .select({
-        id: agentTurn.id,
-        modelConnection: expression<ModelConnectionReference | null>`${agentTurn.authority}->'modelConnection'`,
-        sessionID: expression<string>`${change.opencodeSessionId}`,
-      })
-      .from(change)
-      .innerJoin(agentTurn, eq(agentTurn.id, change.sessionActiveTurnId))
-      .where(
-        and(
-          eq(change.runtimeAttemptId, attemptID),
-          inArray(change.sessionState, ["starting", "working"]),
-          inArray(agentTurn.state, DISPATCHED_TURN_STATES),
-        ),
-      );
+    const active =
+      activeRuns
+        .all()
+        .find(
+          (r) =>
+            r.kind !== "plan" &&
+            (r.attemptId === attemptID || (ws.ticketId !== null && r.ticketId === ws.ticketId)),
+        ) ?? null;
     if (!active) return json({ error: "No active Build authority for model inference" }, 403);
     return executeRelay({
       ...shared,
-      modelConnection: active.modelConnection,
-      drainUsage: () => drainUsage?.(active.id, attemptID, active.sessionID),
+      modelConnection: active.modelConnection ?? null,
+      drainUsage: () =>
+        active.sessionId ? drainUsage?.(active.id, attemptID, active.sessionId) : undefined,
     });
   };
 }

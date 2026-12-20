@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { sql as expression } from "drizzle-orm";
 import { z } from "zod";
 import { candidateReviewResultInput, type VisualReview } from "#domain/review";
-import { runtimeIdentity } from "#domain/runtime";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createCandidateReviewController } from "../../apps/kabiro/src/agents/agent/candidate-review";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createReviewAdmission } from "../../apps/kabiro/src/agents/agent/review-admission";
@@ -18,10 +18,8 @@ import type { KabiroServices } from "../../apps/kabiro/src/platform/server-funct
 import { candidateReviewFixture, createBuildBrowserFixture } from "../fixtures/candidate-review";
 import { buildModelID } from "../fixtures/change-agent-turns";
 import {
-  claimAndDispatchTurn,
   createNativeServerCaller,
   mockForge,
-  deliveryPromotionJson as promotionRow,
   seedVerification,
   sha,
   uid,
@@ -63,14 +61,15 @@ async function completeReview(
   reviewID = f.reviewID,
 ) {
   const turn = await f.activeReview(reviewID);
-  await f.turns.settle(turn.id, "completed", result.summary, async (tx) => {
+  await f.database.db.transaction(async (tx) => {
     await tx.execute(
-      expression`UPDATE kabiro.verification SET review_state=${result.verdict}, review_result=${JSON.stringify(result)}::text::jsonb, review_completed_at=now() WHERE review_id=${reviewID}`,
+      expression`UPDATE kabiro.verification SET review_state=${result.verdict}, review_result=${JSON.stringify(result)}::text::jsonb, updated_at=now() WHERE review_id=${reviewID}`,
     );
     await tx.execute(
-      expression`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`,
+      expression`UPDATE kabiro.ticket SET delivery_state=${result.verdict === "passed" ? "ready" : "verifying"}, updated_at=now() WHERE id=${f.changeID}`,
     );
   });
+  activeRuns.finish(turn.id);
 }
 
 describe("Candidate review, visual review, integration, delivery & verification tools", () => {
@@ -80,20 +79,18 @@ describe("Candidate review, visual review, integration, delivery & verification 
       withOwnedResource(candidateReviewFixture, async (f) => {
         const sql = f.database.client;
         const [reviews, corrections] = [[] as string[], [] as string[]];
-        let [merged, retired] = [false, false];
+        let [merged, retired, stagingRefreshed] = [false, false, false];
         const [main, integrated, replacementID] = [sha("e"), sha("f"), uid()];
         let currentCommit = f.commit;
-        await sql`UPDATE kabiro.change SET pull_request_number = 1, pull_request_url = 'https://forge.invalid/owned/review/pulls/1' WHERE id=${f.changeID}`;
+        await sql`UPDATE kabiro.ticket SET pr_number = 1, pr_url = 'https://forge.invalid/owned/review/pulls/1' WHERE id=${f.changeID}`;
         const ctl = createDeliveryController(
           f.database,
           {
             startVerification: async () => null,
             pause: async () => null,
             stop: async () => null,
-            startStagingReplacement: async (promoID) => {
-              await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,generation,revision,isolated_kind,isolated_owner_id,state,created_by,atespace,actor_name)
-                VALUES(${replacementID},${f.projectID},1,${integrated},'staging',${promoID},'ready',${f.userID},${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${replacementID.replaceAll("-", "")}`})`;
-              await sql`UPDATE kabiro.change SET staging_promotion=staging_promotion || jsonb_build_object('replacementRuntimeAttemptId',${replacementID}::text) WHERE id=${f.changeID} AND staging_promotion->>'id'=${promoID}`;
+            ensureStaging: async () => {
+              stagingRefreshed = true;
               return { id: replacementID, state: "ready" } as never;
             },
           },
@@ -122,7 +119,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           },
         );
         try {
-          await sql`UPDATE kabiro.change SET session_state='stopped' WHERE id=${f.changeID}`;
+          await sql`UPDATE kabiro.ticket SET delivery_state='failed' WHERE id=${f.changeID}`;
           await ctl.retryStepView(f.userID, f.changeID, uid(), { kind: "resume-checks" });
           await completeReview(f, reviewResult("incomplete"));
           const retryCmd = uid();
@@ -172,7 +169,11 @@ describe("Candidate review, visual review, integration, delivery & verification 
           expect(await integration.reconcile(f.changeID, main)).toBe(true);
           expect(actions).toEqual(["git-prepare-integration", "git-push"]);
           await expect(
-            createReviewAdmission(f.database)(f.changeID, retryCmd, f.userID),
+            createReviewAdmission(f.database, async () => ({ modelId: buildModelID }))(
+              f.changeID,
+              retryCmd,
+              f.userID,
+            ),
           ).rejects.toThrow("current verified candidate");
 
           const conflictPrompts: string[] = [];
@@ -191,7 +192,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
             ).reconcile(f.changeID, sha("9")),
           ).toBe(false);
           expect(conflictPrompts[0]).toContain("Git reported conflicts");
-          await sql`UPDATE kabiro.change SET failure=NULL WHERE id=${f.changeID}`;
+          await sql`UPDATE kabiro.ticket SET delivery_error=NULL WHERE id=${f.changeID}`;
 
           const [v2, r2] = [uid(), uid()];
           currentCommit = integrated;
@@ -199,7 +200,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
             id: v2,
             state: "succeeded",
           });
-          await sql`UPDATE kabiro.verification SET review_id=${r2},review_state='pending',review_base_sha=${main},review_created_by=${f.userID},review_repair_command_id=${uid()} WHERE id=${v2}`;
+          await sql`UPDATE kabiro.verification SET review_id=${r2},review_state='pending' WHERE id=${v2}`;
           await completeReview(f, reviewResult("passed"), r2);
 
           const human = createVisualReviewController(f.database);
@@ -221,8 +222,9 @@ describe("Candidate review, visual review, integration, delivery & verification 
           expect([
             merged,
             retired,
+            stagingRefreshed,
             deliveryViewSchema.parse(await ctl.get(f.changeID)).promotionState,
-          ]).toEqual([true, true, "succeeded"]);
+          ]).toEqual([true, true, true, "succeeded"]);
         } finally {
           await ctl.close();
         }
@@ -265,20 +267,19 @@ describe("Candidate review, visual review, integration, delivery & verification 
                 create: visual.create,
                 update: visual.update,
                 send: (userID, changeID, input) =>
-                  visual.dispatch(
-                    changeID,
-                    userID,
-                    input,
-                    async (tx, text, commandId) =>
-                      (
-                        await createChangeAdmission(f.database, buildModelID).admitIn(
-                          tx,
-                          changeID,
-                          userID,
-                          { kind: "change-prompt", commandId, text },
-                        )
-                      ).turn.id,
-                  ),
+                  visual.dispatch(changeID, userID, input, async (tx, text, commandId) => {
+                    const prepared = await createChangeAdmission(
+                      f.database,
+                      buildModelID,
+                    ).prepareIn(tx, changeID, userID, {
+                      kind: "change-prompt",
+                      commandId,
+                      text,
+                    });
+                    prepared.run.attemptId = f.attemptID;
+                    activeRuns.start(prepared.run);
+                    return prepared.run.id;
+                  }),
               },
             } as KabiroServices,
             session: async () => ({ user: { id: f.userID } }),
@@ -328,12 +329,6 @@ describe("Candidate review, visual review, integration, delivery & verification 
           ).turnId,
           "turnId",
         );
-        await claimAndDispatchTurn(f.database, revTurnId, {
-          onPrep: async (id) => {
-            await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${f.attemptID} WHERE id=${id}`;
-            await sql`UPDATE kabiro.change SET session_active_turn_id=${id},session_state='starting' WHERE id=${f.changeID}`;
-          },
-        });
         expect(await visual.tools(revTurnId)).toHaveLength(3);
         const readRes = await visual.call(revTurnId, {
           name: "feedback_read",
@@ -348,8 +343,7 @@ describe("Candidate review, visual review, integration, delivery & verification 
           input: { commandId: uid(), feedbackId, expectedVersion: 3, action: "resolve" },
         });
         expect((await visual.get(f.changeID, f.userID)).feedback[0]?.state).toBe("resolved");
-        await f.turns.settle(revTurnId, "completed", "Done");
-        await sql`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`;
+        activeRuns.finish(revTurnId);
 
         // 2. Review source reads, scenario timeline, recording range reads/stills/sweep, and browser recording capture.
         const turn = await f.activeReview();
@@ -374,9 +368,9 @@ describe("Candidate review, visual review, integration, delivery & verification 
             label: "Save",
           },
         ];
-        await sql`INSERT INTO kabiro.review_media(id,change_id,review_id,browser_session_id,kind,commit_sha,state,duration_ms) VALUES(${uid()},${f.changeID},${f.reviewID},${browserSessionID},'recording',${f.commit},'complete',8000)`;
+        await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,browser_session_id,kind,commit_sha,state,duration_ms) VALUES(${uid()},${f.changeID},${f.reviewID},${browserSessionID},'recording',${f.commit},'complete',8000)`;
         for (const mid of [recID, orphanID])
-          await sql`INSERT INTO kabiro.review_media(id,change_id,review_id,kind,commit_sha,state) VALUES(${mid},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
+          await sql`INSERT INTO kabiro.review_media(id,ticket_id,review_id,kind,commit_sha,state) VALUES(${mid},${f.changeID},${f.reviewID},'recording',${f.commit},'intended')`;
         const proof = await media.stage(recID, webmHeader);
         await f.database.db.transaction((tx) =>
           media.complete(proof, 1500, tx, "Unchanged frames shortened.", cues),
@@ -487,14 +481,9 @@ describe("Candidate review, visual review, integration, delivery & verification 
         );
 
         // 3. Repair turn binds verification_read strictly to exact failed job + bootstrap/promotion retries.
-        await f.turns.settle(turn.id, "completed", "Done", async (tx) => {
-          await tx.execute(
-            expression`UPDATE kabiro.verification SET review_state='incomplete', review_completed_at=now() WHERE review_id=${f.reviewID}`,
-          );
-          await tx.execute(
-            expression`UPDATE kabiro.change SET session_state='committed' WHERE id=${f.changeID}`,
-          );
-        });
+        await sql`UPDATE kabiro.verification SET review_state='incomplete', updated_at=now() WHERE review_id=${f.reviewID}`;
+        await sql`UPDATE kabiro.ticket SET delivery_state='verifying', updated_at=now() WHERE id=${f.changeID}`;
+        activeRuns.finish(turn.id);
         const failedVerID = uid();
         const diag = {
           kind: "check-failed",
@@ -503,40 +492,50 @@ describe("Candidate review, visual review, integration, delivery & verification 
             { id: 8, attempt: 2, name: "Validation", step: 1, stepName: "test", output: "Err" },
           ],
         };
-        await sql`INSERT INTO kabiro.verification(id,change_id,commit_sha,pull_request_number,action_run_id,created_by,state,summary,completed_at,diagnosis)
+        await sql`INSERT INTO kabiro.verification(id,ticket_id,commit_sha,pr_number,action_run_id,created_by,state,summary,completed_at,diagnosis)
         VALUES(${failedVerID},${f.changeID},${sha("e")},1,7,${f.userID},'failed',${diag.summary},now(),${JSON.stringify(diag)}::text::jsonb)`;
-        const repair = await createChangeAdmission(f.database, buildModelID).admit(
+        const repair = await createChangeAdmission(f.database, buildModelID).prepare(
           f.changeID,
           f.userID,
           { kind: "change-repair", commandId: failedVerID, text: "Fix." },
         );
-        const repairTurn = fixtureValue(await f.turns.getPending(repair.turn.id), "repair turn");
-        await sql`UPDATE kabiro.change SET session_active_turn_id=${repairTurn.id} WHERE id=${f.changeID}`;
-        expect(
-          JSON.stringify(
-            (
-              await vTools.call(repairTurn.id, {
-                name: "verification_read",
-                arguments: {
-                  verificationId: failedVerID,
-                  jobId: 8,
-                  attempt: 2,
-                  step: 1,
-                  offset: 0,
-                },
-              })
-            ).content,
-          ),
-        ).toContain("Expected 200, received 500");
-        await expect(
-          vTools.call(repairTurn.id, {
-            name: "verification_read",
-            arguments: { verificationId: failedVerID, jobId: 9, attempt: 2, step: 1, offset: 0 },
-          }),
-        ).rejects.toMatchObject({ code: "forbidden" });
+        activeRuns.start(repair.run);
+        try {
+          expect(
+            JSON.stringify(
+              (
+                await vTools.call(repair.run.id, {
+                  name: "verification_read",
+                  arguments: {
+                    verificationId: failedVerID,
+                    jobId: 8,
+                    attempt: 2,
+                    step: 1,
+                    offset: 0,
+                  },
+                })
+              ).content,
+            ),
+          ).toContain("Expected 200, received 500");
+          await expect(
+            vTools.call(repair.run.id, {
+              name: "verification_read",
+              arguments: {
+                verificationId: failedVerID,
+                jobId: 9,
+                attempt: 2,
+                step: 1,
+                offset: 0,
+              },
+            }),
+          ).rejects.toMatchObject({ code: "forbidden" });
+        } finally {
+          activeRuns.finish(repair.run.id);
+        }
 
         const nativeJobs = await nativeJobsFixture(f.database, f.projectID);
         try {
+          await sql`DELETE FROM kabiro.verification WHERE ticket_id=${f.changeID} AND commit_sha=${f.commit}`;
           const verID = await seedVerification(sql, f.changeID, f.commit, f.userID, {
             state: "pending",
             runnerUuid: uid(),
@@ -554,34 +553,22 @@ describe("Candidate review, visual review, integration, delivery & verification 
             }),
           ).toBe(true);
           await sql`UPDATE kabiro.verification SET runner_uuid=${uid()}, runner_token='tok-2' WHERE id=${verID}`;
-          expect(await nativeJobs.startVerification(verID, f.userID)).toBe(
-            runtimeIdentity(verID, 2).attemptID,
-          );
+          expect(await nativeJobs.startVerification(verID, f.userID)).toBe(verID);
 
-          const [promoID, failedReplID] = [uid(), uid()];
-          await sql`INSERT INTO kabiro.runtime_attempt(id,project_id,generation,revision,isolated_kind,isolated_owner_id,state,created_by,atespace,actor_name)
-          VALUES(${failedReplID},${f.projectID},1,${f.commit},'staging',${promoID},'stopped',${f.userID},${`proj-${f.projectID.replaceAll("-", "")}`},${`runtime-${failedReplID.replaceAll("-", "")}`})`;
-          const promoJson = JSON.stringify({
-            ...JSON.parse(
-              promotionRow({
-                id: promoID,
-                changeID: f.changeID,
-                commitSha: f.commit,
-                state: "failed",
-                userID: f.userID,
-              }),
-            ),
-            replacementRuntimeAttemptId: failedReplID,
-          });
-          await sql`UPDATE kabiro.change SET state='delivering',delivery_approval=${JSON.stringify({ id: uid(), verificationId: uid(), commitSha: f.commit, approvedBy: f.userID, approvedAt: new Date().toISOString(), candidateReviewId: null })}::jsonb,pull_request_number=1,merge_id=${uid()},merge_sha=${f.commit},merge_state='succeeded',staging_promotion=${promoJson}::text::jsonb WHERE id=${f.changeID}`;
-          const retryPromoCmd = uid();
-          const retryPromo = () =>
-            retryDeliveryStep(f.database, f.changeID, f.userID, retryPromoCmd, {
+          let stagingCalls = 0;
+          expect(
+            await retryDeliveryStep(f.database, f.changeID, f.userID, uid(), {
               kind: "promotion",
-              promotionID: promoID,
-              defaultHead: async () => f.commit,
-            });
-          expect([await retryPromo(), await retryPromo()]).toEqual([true, false]);
+              promotionID: uid(),
+              runtime: {
+                ensureStaging: async () => {
+                  stagingCalls++;
+                  return null;
+                },
+              },
+            }),
+          ).toBe(true);
+          expect(stagingCalls).toBe(1);
         } finally {
           await nativeJobs.close();
         }

@@ -79,7 +79,6 @@ export const readRoleAndDefaultPreferencesIn = (db: DbExecutor, role?: ModelRole
       scopeKey: modelPreference.scopeKey,
       version: modelPreference.version,
       connectionID: modelPreference.connectionId,
-      connectionVersion: modelPreference.connectionVersion,
       settings: modelPreference.settings,
     })
     .from(modelPreference)
@@ -197,13 +196,7 @@ export function createModelSettingsController(
           endpoint: modelConnection.endpoint,
         })
         .from(modelPreference)
-        .innerJoin(
-          modelConnection,
-          and(
-            eq(modelConnection.id, modelPreference.connectionId),
-            eq(modelConnection.version, modelPreference.connectionVersion),
-          ),
-        )
+        .innerJoin(modelConnection, eq(modelConnection.id, modelPreference.connectionId))
         .where(eq(modelPreference.scopeType, "role_connection")),
       providerCatalogue(),
       readScopeRow(db, "default", "default"),

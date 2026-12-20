@@ -111,8 +111,25 @@ export async function nativeJobsFixture(
     configuration,
     startVerification: (id: string, userID: string) =>
       track(provisioner.startVerification(projectID, id, userID)),
-    startStaging: (userID: string, promotionID?: string, revision?: string) =>
-      track(provisioner.startStaging(projectID, userID, promotionID, revision)),
+    startStaging: (
+      userID: string,
+      optionsOrPromo?: string | { revision?: string; replacement?: boolean },
+      revision?: string,
+    ) =>
+      track(
+        provisioner.startStaging(
+          projectID,
+          userID,
+          typeof optionsOrPromo === "object"
+            ? optionsOrPromo
+            : revision !== undefined || optionsOrPromo !== undefined
+              ? {
+                  ...(revision !== undefined && { revision }),
+                  ...(optionsOrPromo !== undefined && { replacement: true }),
+                }
+              : undefined,
+        ),
+      ),
     startPublication: (id: string, userID: string) =>
       track(provisioner.startPublication(projectID, id, userID)),
     stop: async (attemptID: string) => void (await lifecycle.stop(attemptID)),

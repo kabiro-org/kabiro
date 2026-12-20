@@ -1,4 +1,4 @@
-import { and, eq, or, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull, or, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
   type InvalidationEvent,
@@ -7,13 +7,11 @@ import {
 } from "#db/invalidation";
 import {
   authUser,
-  change,
-  developmentWorkspace,
   installationSetting,
   project,
   projectMembership,
-  runtimeAttempt,
   ticket,
+  workspace,
 } from "#db/schema";
 import { type ProjectRole, projectCapabilities } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
@@ -136,9 +134,14 @@ export const canDevelopIn = async (sql: AuthorityDb, userID: string, projectID: 
 
 export async function requireChangeAccessIn(sql: AuthorityDb, userID: string, changeID: string) {
   const [row] = await sql
-    .select({ projectID: change.projectId })
-    .from(change)
-    .where(eq(change.id, changeID));
+    .select({ projectID: ticket.projectId })
+    .from(ticket)
+    .where(
+      and(
+        eq(ticket.id, changeID),
+        or(isNotNull(ticket.branchName), isNotNull(ticket.deliveryState)),
+      ),
+    );
   if (!row) throw new CommandError("not-found", "Change not found");
   return { projectID: row.projectID, access: await projectAccessIn(sql, userID, row.projectID) };
 }
@@ -149,21 +152,19 @@ export const requireChangeIn = async (sql: AuthorityDb, userID: string, changeID
 export async function requireRuntimeIn(
   sql: AuthorityDb,
   userID: string,
-  attemptID: string,
+  workspaceID: string,
   channel?: "app" | "ide",
 ) {
   const [row] = await sql
     .select({
-      projectID: runtimeAttempt.projectId,
-      kind: developmentWorkspace.kind,
-      ownerID: developmentWorkspace.ownerUserId,
-      workspaceID: developmentWorkspace.id,
+      projectID: workspace.projectId,
+      kind: workspace.kind,
+      ownerID: workspace.ownerUserId,
     })
-    .from(runtimeAttempt)
-    .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
-    .where(eq(runtimeAttempt.id, attemptID));
+    .from(workspace)
+    .where(eq(workspace.id, workspaceID));
   if (!row) throw new CommandError("not-found", "Runtime not found");
-  const isPersonal = row.kind === "personal" && Boolean(row.workspaceID);
+  const isPersonal = row.kind === "personal";
   if (isPersonal || channel === "ide")
     await projectDevelopmentAuthorityIn(sql, userID, row.projectID);
   else await projectAuthorityIn(sql, userID, row.projectID);
@@ -186,20 +187,6 @@ export const assertUntrashedTicketIn = async (db: AuthorityDb, ticketId: string)
   assertNotTrashed(
     (
       await db.select({ trashedAt: ticket.trashedAt }).from(ticket).where(eq(ticket.id, ticketId))
-    )[0],
-  );
-
-export const assertUntrashedChangeTicketIn = async (
-  db: AuthorityDb,
-  changeId: string,
-): Promise<void> =>
-  assertNotTrashed(
-    (
-      await db
-        .select({ trashedAt: ticket.trashedAt })
-        .from(change)
-        .innerJoin(ticket, eq(ticket.id, change.ticketId))
-        .where(eq(change.id, changeId))
     )[0],
   );
 

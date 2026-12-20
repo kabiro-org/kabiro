@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { developmentWorkspace, runtimeAttempt } from "#db/schema";
+import { workspace } from "#db/schema";
 import { substrateKabiroURL } from "#domain/runtime";
 import { personalGitStatus } from "#domain/workspace";
 import {
@@ -79,15 +79,13 @@ export async function personalGitRepository(
   const active = activeRemoteCommands.get(commandID);
   if (!active || (workspaceID && active.workspaceID !== workspaceID)) return null;
   const [record] = await database.db
-    .select({ id: runtimeAttempt.id })
-    .from(runtimeAttempt)
-    .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+    .select({ id: workspace.id })
+    .from(workspace)
     .where(
       and(
-        eq(runtimeAttempt.id, active.attemptID),
-        eq(developmentWorkspace.id, active.workspaceID),
-        eq(developmentWorkspace.kind, "personal"),
-        eq(runtimeAttempt.state, "ready"),
+        eq(workspace.id, active.workspaceID),
+        eq(workspace.kind, "personal"),
+        eq(workspace.state, "ready"),
       ),
     );
   if (!record) return null;

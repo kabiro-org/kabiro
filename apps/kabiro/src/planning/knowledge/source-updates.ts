@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { project as projectTable } from "#db/schema";
 import type { createForgejoClient } from "#forge/forge";
-import { timingSafeEqualString } from "../../agents/turn-authority/api";
+import { timingSafeEqualString } from "../../agents/active-runs";
 import { reportFailure } from "../../platform/server/failure-log";
 import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";

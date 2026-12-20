@@ -1,6 +1,6 @@
-import { and, eq, isNotNull, sql as query } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, project, verification } from "#db/schema";
+import { project, ticket, verification } from "#db/schema";
 import {
   type BuildBrowserResult,
   verificationDiagnosisInput,
@@ -10,6 +10,7 @@ import {
 import type { createForgejoClient } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
+import { activeRuns } from "../active-runs";
 
 export function createVerificationTools(
   database: ReturnType<typeof createDatabase>,
@@ -17,36 +18,23 @@ export function createVerificationTools(
 ) {
   return {
     async tools(turnID: string) {
+      const run = activeRuns.get(turnID);
+      if (run?.kind !== "repair" || !run.ticketId) return [];
       const [bound] = await database.db
         .select({ id: verification.id })
-        .from(agentTurn)
-        .innerJoin(
-          verification,
-          and(
-            eq(verification.id, agentTurn.commandId),
-            eq(verification.changeId, agentTurn.changeId),
-          ),
-        )
-        .where(
-          and(
-            eq(agentTurn.id, turnID),
-            eq(query<string>`${agentTurn.input}->>'kind'`, "change-repair"),
-          ),
-        );
+        .from(verification)
+        .where(and(eq(verification.id, run.commandId), eq(verification.ticketId, run.ticketId)))
+        .limit(1);
       return bound ? verificationToolCatalogue : [];
     },
     async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const { arguments: args } = verificationToolCallInput.parse(raw);
-      const [active] = await database.db
-        .select({
-          commandId: agentTurn.commandId,
-          changeId: agentTurn.changeId,
-          kind: query<string>`${agentTurn.input}->>'kind'`,
-        })
-        .from(agentTurn)
-        .innerJoin(change, eq(change.id, agentTurn.changeId))
-        .where(and(eq(agentTurn.id, turnID), eq(change.sessionActiveTurnId, turnID)));
-      if (active?.kind !== "change-repair" || !active.changeId)
+      const run = activeRuns.get(turnID);
+      if (
+        run?.kind !== "repair" ||
+        !run.ticketId ||
+        activeRuns.byChange(run.ticketId)?.id !== turnID
+      )
         throw new CommandError(
           "forbidden",
           "Verification evidence no longer owns this correction.",
@@ -60,12 +48,12 @@ export function createVerificationTools(
           repository: project.repositoryUrl,
         })
         .from(verification)
-        .innerJoin(change, eq(change.id, verification.changeId))
-        .innerJoin(project, eq(project.id, change.projectId))
+        .innerJoin(ticket, eq(ticket.id, verification.ticketId))
+        .innerJoin(project, eq(project.id, ticket.projectId))
         .where(
           and(
-            eq(verification.id, active.commandId),
-            eq(verification.changeId, active.changeId),
+            eq(verification.id, run.commandId),
+            eq(verification.ticketId, run.ticketId),
             eq(verification.state, "failed"),
             isNotNull(verification.actionRunId),
           ),

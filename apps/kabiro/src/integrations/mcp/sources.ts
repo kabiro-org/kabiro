@@ -5,9 +5,9 @@ import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { projectRelease, verification } from "#db/schema";
 import { attachmentURL } from "#domain/conversation";
+import { activeRuns } from "../../agents/active-runs";
 import type { createBuildBrowserController } from "../../agents/agent/api";
 import type { projectResearchTools } from "../../agents/orchestrator/research-service";
-import { createAgentTurnAuthority } from "../../agents/turn-authority/api";
 import { createAttachmentTools } from "../../planning/attachments/api";
 import { json } from "../../platform/server/http";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
@@ -76,7 +76,7 @@ export function defineZodMcpTool<T extends z.ZodType>(
   };
 }
 
-export async function readLatestChangeChecks(db: MCPDb, changeID: string) {
+export async function readLatestChangeChecks(db: MCPDb, ticketID: string) {
   const [latest] = await db
     .select({
       verificationID: verification.id,
@@ -84,15 +84,19 @@ export async function readLatestChangeChecks(db: MCPDb, changeID: string) {
       state: verification.state,
       summary: verification.summary,
       completedAt: verification.completedAt,
+      updatedAt: verification.updatedAt,
       reviewID: verification.reviewId,
       reviewState: verification.reviewState,
       reviewResult: verification.reviewResult,
-      reviewCompletedAt: verification.reviewCompletedAt,
     })
     .from(verification)
-    .where(eq(verification.changeId, changeID))
+    .where(eq(verification.ticketId, ticketID))
     .orderBy(desc(verification.createdAt))
     .limit(1);
+  const reviewDone =
+    latest?.reviewState === "passed" ||
+    latest?.reviewState === "changes-requested" ||
+    latest?.reviewState === "incomplete";
   return {
     latestVerification: latest
       ? {
@@ -110,7 +114,7 @@ export async function readLatestChangeChecks(db: MCPDb, changeID: string) {
             commitSha: latest.commitSha,
             state: latest.reviewState,
             result: latest.reviewResult,
-            completedAt: latest.reviewCompletedAt,
+            completedAt: reviewDone ? latest.updatedAt : null,
           }
         : null,
   };
@@ -197,8 +201,7 @@ export function createMCPSourceEndpoint(
   browser: Pick<ReturnType<typeof createBuildBrowserController>, "authorizeRuntime">,
   researchTools: typeof projectResearchTools,
 ) {
-  const turns = createAgentTurnAuthority(database);
-  const attachments = createAttachmentTools(database, turns);
+  const attachments = createAttachmentTools(database);
   const handleMcp = createScopedMcpHandler<readonly MCPSourceTool[]>(
     (tools) => {
       const server = new McpServer({ name: "kabiro-sources", version: "1.0.0" });
@@ -227,14 +230,14 @@ export function createMCPSourceEndpoint(
       turnId,
       request.headers.get("authorization"),
     );
-    const turn = authorized ? await turns.get(turnId) : null;
-    if (!authorized || !turn || turn.authority.mode !== "build" || turn.authority.review)
+    const run = authorized ? activeRuns.get(turnId) : undefined;
+    if (!authorized || !run || (run.kind !== "build" && run.kind !== "repair"))
       return json({ error: "MCP execution authority is unavailable" }, 403);
     const authorize = async () => request.signal.throwIfAborted();
     const tools = [
       ...researchTools(database, {
-        projectID: turn.command.projectId,
-        userID: turn.command.createdBy,
+        projectID: run.projectId,
+        userID: run.userId,
         authorize,
         signal: request.signal,
         discoveredAttachments: async (ids) => {
@@ -244,8 +247,8 @@ export function createMCPSourceEndpoint(
       ...(await mcpSourceTools(
         connections,
         turnId,
-        turn.command.projectId,
-        turn.command.createdBy,
+        run.projectId,
+        run.userId,
         authorize,
         request.signal,
       )),

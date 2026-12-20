@@ -4,13 +4,13 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { emergencyAdministratorID } from "#auth/policy";
 import { personalWorkspaceIdentity } from "#domain/digests";
 import type { MCPAssignment } from "#domain/skills-and-mcp";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import {
   projectResearchTools,
   readResearch,
   searchResearch,
 } from "../../apps/kabiro/src/agents/orchestrator/research-service";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { createMCPConnections } from "../../apps/kabiro/src/integrations/mcp/connections";
 import {
   createKabiroTicketCommand,
@@ -22,7 +22,6 @@ import {
   createMCPSourceEndpoint,
   mcpSourceAlias,
 } from "../../apps/kabiro/src/integrations/mcp/sources";
-import { inputTicketAssignmentsIn } from "../../apps/kabiro/src/integrations/monitoring/authority";
 import { ownedMCPAuthorization } from "../fixtures/auth-providers";
 import { buildModelID, fixture as changeFixture } from "../fixtures/change-agent-turns";
 import {
@@ -70,7 +69,6 @@ test(
         });
 
       // 1. Orchestrator tools & ticket-scoped mode.
-      const store = createAgentTurnStore(database);
       const admit = async (ticketId: string | null = null, intent?: "requirements-interview") => {
         const { owner } = await admitTestTurn(database, {
           projectId: projectID,
@@ -89,7 +87,10 @@ test(
           turn,
           signal: AbortSignal.timeout(20_000),
           authorize: async () => {
-            if (!(await store.validateExecution(turn.id))) throw new Error("Revoked");
+            if (!activeRuns.get(turn.id)) throw new Error("Revoked");
+            const [member] =
+              await database.client`SELECT 1 FROM kabiro.project_membership WHERE project_id=${projectID} AND user_id=${author}`;
+            if (!member) throw new Error("Revoked");
           },
           search: ({ query, source }) => searchResearch(database, projectID, author, query, source),
           read: ({ source, id, offset, expectedVersion }) =>
@@ -128,7 +129,7 @@ test(
       expect(
         await runOk(mcp, "assignEpic", { key: "a1", ticketId: ticket.id, epicId: epic.id }),
       ).toMatchObject({ epicId: epic.id });
-      await store.settle(turn.id, "failed", "Ended");
+      activeRuns.finish(turn.id);
       await expect(
         mcp.find((t) => t.name === "createTicket")?.run({ key: "after", title: "No" }),
       ).rejects.toThrow("Revoked");
@@ -404,6 +405,7 @@ test(
           "Revoked",
         );
       } finally {
+        activeRuns.clearProject(projectID);
         await handler.close();
       }
     }),
@@ -427,7 +429,7 @@ test(
             membership: false,
           });
           const wsID = personalWorkspaceIdentity(project, owner).workspaceID;
-          await database.client`INSERT INTO kabiro.development_workspace(id,project_id,kind,owner_user_id,source_branch,source_revision,created_by) VALUES(${wsID},${project},'personal',${owner},'main',${sha("a")},${owner})`;
+          await database.client`INSERT INTO kabiro.workspace(id,project_id,kind,owner_user_id,branch,revision,state,atespace,actor_name,created_by) VALUES(${wsID},${project},'personal',${owner},'main',${sha("a")},'stopped',${`proj-${project.replaceAll("-", "")}`},${`runtime-${wsID.replaceAll("-", "")}`},${owner})`;
           const [workG, readG] = await Promise.all([
             ownedMCPAuthorization(proc.base, cookie),
             ownedMCPAuthorization(proc.base, cookie, false),
@@ -549,34 +551,29 @@ test(
         const admission = createChangeAdmission(f.database, buildModelID, undefined, {
           admitMcpIn: (db, tx, tid, pid, u, r, p) =>
             createMCPLibrary(db).admitIn(tx, tid, pid, u, r, p),
-          inputTicketAssignmentsIn,
         });
-        const turns = createAgentTurnStore(f.database);
-        const first = await admission.admit(f.changeID, f.userID, {
+        const first = await admission.prepare(f.changeID, f.userID, {
           kind: "change-start",
           commandId: uid(),
         });
-        const original = await lib.assignments(first.turn.id);
+        first.run.attemptId = f.attemptID;
+        activeRuns.start(first.run);
+        const original = await lib.assignments(first.run.id);
         expect(original.map((s) => s.connectionId)).toEqual([id]);
-        const owner = must(
-          (await turns.getPending(first.turn.id)) ?? undefined,
-          "Turn claim missing",
-        );
-        await turns.beginDispatch(first.turn.id);
         const facade = createMCPSourceEndpoint(
           f.database,
           conns,
           {
             authorizeRuntime: async (a, t, auth) =>
               a === f.attemptID &&
-              t === owner.id &&
+              t === first.run.id &&
               auth === "Bearer cap" &&
-              (await turns.validateExecution(owner.id))
+              activeRuns.get(first.run.id)
                 ? {
                     session: {
                       id: uid(),
                       ordinal: 1,
-                      turnID: owner.id,
+                      turnID: first.run.id,
                       changeID: f.changeID,
                       attemptID: f.attemptID,
                       generation: 1,
@@ -605,17 +602,20 @@ test(
             }),
           }),
           f.attemptID,
-          owner.id,
+          first.run.id,
         );
         expect([resp.status, (await resp.text()).includes("Owned read")]).toEqual([200, true]);
-        await turns.settle(first.turn.id, "completed", "Done");
+        // Disabling the source does not mutate the live run's frozen MCP assignments.
         await choice("disable", 1);
-        const correction = await admission.admit(f.changeID, f.userID, {
+        expect(await lib.assignments(first.run.id)).toEqual(original);
+        activeRuns.finish(first.run.id);
+        // Subsequent turns resolve the updated choices.
+        const correction = await admission.prepare(f.changeID, f.userID, {
           kind: "change-prompt",
           commandId: uid(),
           text: "Fix",
         });
-        expect(await lib.assignments(correction.turn.id)).toEqual(original);
+        expect(Object.keys(correction.run.admittedMcp)).toEqual([]);
       } finally {
         await handler.close();
       }

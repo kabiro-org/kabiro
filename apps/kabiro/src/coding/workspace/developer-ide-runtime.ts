@@ -1,10 +1,10 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
+import { activeRuns } from "../../agents/active-runs";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import type { createRuntimeAccess } from "../../platform/access/runtime";
 import {
   type AuthorizedWorkspaceRow,
-  hasActiveCodingTurnIn,
   resolveAuthorizedWorkspaceIn,
   workspaceWriteAuthorityIn,
 } from "../../platform/access/workspace";
@@ -120,9 +120,7 @@ export function createDeveloperIDERuntime(
       { write, attempt: "active-change" },
     );
     const active =
-      row.available && row.changeID
-        ? await hasActiveCodingTurnIn(database.db, row.changeID)
-        : false;
+      row.available && row.changeID ? Boolean(activeRuns.byTicket(row.changeID)) : false;
     return toContext(workspaceID, row, active);
   }
 

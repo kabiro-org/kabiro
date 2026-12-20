@@ -3,8 +3,6 @@ import { z } from "zod";
 import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/client";
 import { notifyInvalidation, ticketInvalidationEvents } from "#db/invalidation";
 import {
-  agentTurn,
-  change,
   conversationEntry,
   epic,
   ticket,
@@ -18,6 +16,7 @@ import { canonicalRequirementContent } from "#domain/requirement";
 import { dependencyWouldCycle } from "#domain/ticket";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { activeRuns } from "../active-runs";
 
 const baseInput = z
   .object({
@@ -49,13 +48,15 @@ async function validateOrigin(
   reused: readonly string[],
 ) {
   const base = baseInput.safeParse(payload["base"]);
-  const [[origin], revs, [admitted], [rel]] = await Promise.all([
+  const [[origin], revs, [rel]] = await Promise.all([
     db
       .select({
         version: ticket.version,
         epicID: ticket.epicId,
         converted: ticket.convertedToEpicId,
         state: ticket.state,
+        branchName: ticket.branchName,
+        deliveryState: ticket.deliveryState,
       })
       .from(ticket)
       .where(
@@ -76,7 +77,6 @@ async function validateOrigin(
         ),
       )
       .orderBy(ticketRevision.kind, desc(ticketRevision.ordinal)),
-    db.select({ id: change.id }).from(change).where(eq(change.ticketId, originID)).limit(1),
     db
       .select({ id: ticketDependency.ticketId })
       .from(ticketDependency)
@@ -101,7 +101,7 @@ async function validateOrigin(
     (rev?.id ?? null) !== base.data.revisionId
   )
     conflict("The originating Ticket changed. Clarify against its current text");
-  const convert = !admitted;
+  const convert = !(origin?.branchName || origin?.deliveryState);
   if (convert && reused.includes(originID))
     conflict("The original intent becomes the Epic, not a duplicate aggregate Ticket");
   if (!convert && !reused.includes(originID))
@@ -139,30 +139,19 @@ async function loadProposalEntry(
     conflict("This is not an Epic proposal");
   if (entry.payload["visibility"] === "developer")
     await projectDevelopmentAuthorityIn(tx, userID, projectID);
-  const [[active], [newer]] = await Promise.all([
-    tx
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.conversationId, entry.conversationID),
-          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
-        ),
-      )
-      .limit(1),
-    tx
-      .select({ id: conversationEntry.id })
-      .from(conversationEntry)
-      .where(
-        and(
-          eq(conversationEntry.conversationId, entry.conversationID),
-          eq(conversationEntry.kind, "requirement"),
-          gt(conversationEntry.ordinal, entry.ordinal),
-        ),
-      )
-      .limit(1),
-  ]);
-  if (active) conflict("Wait for the current clarification before confirming");
+  if (activeRuns.byConversation(entry.conversationID))
+    conflict("Wait for the current clarification before confirming");
+  const [newer] = await tx
+    .select({ id: conversationEntry.id })
+    .from(conversationEntry)
+    .where(
+      and(
+        eq(conversationEntry.conversationId, entry.conversationID),
+        eq(conversationEntry.kind, "requirement"),
+        gt(conversationEntry.ordinal, entry.ordinal),
+      ),
+    )
+    .limit(1);
   if (newer) conflict("Review the latest proposal before confirming");
   return entry;
 }
@@ -209,9 +198,14 @@ async function attachMembers(
   const [admittedRows, edgeRows] = reused.length
     ? await Promise.all([
         tx
-          .select({ ticketId: change.ticketId })
-          .from(change)
-          .where(inArray(change.ticketId, reused)),
+          .select({ ticketId: ticket.id })
+          .from(ticket)
+          .where(
+            and(
+              inArray(ticket.id, reused),
+              or(isNotNull(ticket.branchName), isNotNull(ticket.deliveryState)),
+            ),
+          ),
         tx
           .select({
             ticketId: ticketDependency.ticketId,
@@ -255,25 +249,17 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           projectId: epic.projectId,
           createdBy: epic.createdBy,
           cmd: epic.confirmationCommandId,
-          entry: epic.confirmationProposalEntryId,
-          conf: epic.confirmation,
         })
         .from(epic)
-        .where(
-          or(
-            eq(epic.confirmationCommandId, input.commandId),
-            eq(epic.confirmationProposalEntryId, entryID),
-          ),
-        );
-      if (!r?.conf) return null;
-      if (
-        r.cmd !== input.commandId ||
-        r.entry !== entryID ||
-        r.projectId !== projectID ||
-        r.createdBy !== userID
-      )
+        .where(eq(epic.confirmationCommandId, input.commandId));
+      if (!r) return null;
+      if (r.projectId !== projectID || r.createdBy !== userID)
         conflict("This proposal was already confirmed with another decision");
-      return { epicId: r.id, ticketIds: r.conf.members };
+      const memberRows = await tx
+        .select({ id: ticket.id })
+        .from(ticket)
+        .where(eq(ticket.epicId, r.id));
+      return { epicId: r.id, ticketIds: memberRows.map((m) => m.id) };
     };
 
     try {
@@ -292,7 +278,6 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
         const ids = new Map(
           input.proposal.members.map((m) => [m.key, m.existingTicketId ?? crypto.randomUUID()]),
         );
-        const members = [...ids.values()];
         await tx.insert(epic).values({
           id: epicID,
           projectId: projectID,
@@ -300,8 +285,6 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
           description: input.proposal.epic.description,
           createdBy: userID,
           confirmationCommandId: input.commandId,
-          confirmationProposalEntryId: entryID,
-          confirmation: { originTicketId: entry.ticketID, members },
         });
         await attachMembers(tx, projectID, epicID, userID, input.proposal.members, ids, reused);
         if (origin?.convert && entry.ticketID) {
@@ -315,7 +298,8 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
             .where(
               and(
                 activeTicketWhere(projectID, entry.ticketID, origin.version),
-                query`NOT EXISTS (SELECT 1 FROM kabiro.change WHERE ticket_id = ${entry.ticketID})`,
+                isNull(ticket.branchName),
+                isNull(ticket.deliveryState),
               ),
             )
             .returning({ id: ticket.id });
@@ -334,7 +318,7 @@ export function createEpicConfirmation(database: ReturnType<typeof createDatabas
             }),
           ),
         ]);
-        return { epicId: epicID, ticketIds: members };
+        return { epicId: epicID, ticketIds: [...ids.values()] };
       });
     } catch (cause) {
       if (isUniqueViolation(cause)) {

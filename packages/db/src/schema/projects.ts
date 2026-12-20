@@ -70,7 +70,7 @@ export const project = kabiroSchema.table(
       .default("seaport-at-sunrise")
       .notNull(),
     otelTopology: jsonb("otel_topology").$type<Record<string, unknown>>(),
-    stagingAttemptId: uuid("staging_attempt_id"),
+    stagingWorkspaceId: uuid("staging_workspace_id"),
     setupReadiness: jsonb("setup_readiness")
       .$type<Record<string, ProjectSetupReadinessEntry>>()
       .default({})

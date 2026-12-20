@@ -6,11 +6,10 @@ import type { createDatabase } from "#db/client";
 import {
   authSession,
   authUser,
-  developmentWorkspace,
   project,
   projectMembership,
-  runtimeAttempt,
   userSSHKey,
+  workspace,
 } from "#db/schema";
 import { CommandError } from "../../shared/command-error";
 
@@ -160,26 +159,25 @@ export function createRuntimeAccess(
     if (grant.authorizedProjectID) return grant.authorizedProjectID;
     const [row] = await database.db
       .select({
-        projectId: runtimeAttempt.projectId,
+        projectId: workspace.projectId,
         administratorSince: authUser.administratorSince,
         role: projectMembership.role,
-        workspaceKind: developmentWorkspace.kind,
-        workspaceOwnerId: developmentWorkspace.ownerUserId,
+        workspaceKind: workspace.kind,
+        workspaceOwnerId: workspace.ownerUserId,
       })
-      .from(runtimeAttempt)
-      .innerJoin(project, eq(project.id, runtimeAttempt.projectId))
+      .from(workspace)
+      .innerJoin(project, eq(project.id, workspace.projectId))
       .innerJoin(authUser, eq(authUser.id, grant.userID))
-      .leftJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
       .leftJoin(
         projectMembership,
         and(
-          eq(projectMembership.projectId, runtimeAttempt.projectId),
+          eq(projectMembership.projectId, workspace.projectId),
           eq(projectMembership.userId, authUser.id),
         ),
       )
       .where(
         and(
-          eq(runtimeAttempt.id, grant.attemptID),
+          eq(workspace.id, grant.attemptID),
           isNull(authUser.disabledAt),
           credentialExistsWhere(grant),
         ),

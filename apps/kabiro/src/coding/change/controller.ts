@@ -1,44 +1,25 @@
-import {
-  and,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  ne,
-  sql as query,
-  type SQL,
-} from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql as query, type SQL } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import {
   changeInvalidationEvents,
   notifyInvalidation,
   ticketInvalidationEvents,
 } from "#db/invalidation";
-import {
-  agentTurn,
-  change as changeTable,
-  project,
-  runtimeAttempt,
-  ticketConversation,
-  ticket as ticketTable,
-} from "#db/schema";
+import { project, ticketConversation, ticket as ticketTable, workspace } from "#db/schema";
 import { changeIdentity } from "#domain/change";
 import type { CodingReasoning } from "#domain/models";
 import { type createForgejoClient, ForgeConflictError, isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
+import { activeRuns } from "../../agents/active-runs";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import { createWorkWatch } from "../../shared/run-bounded";
 import type { RuntimeAttemptView } from "../runtime/contracts";
 import {
-  deliveryApprovedAtSql,
-  failedVerificationRuntimeCondition,
-  latestChangeLaterals,
+  isoOpt,
   latestTicketRevisionIn,
+  latestVerificationLateral,
   notifyChangeIn,
   notifyTicketIn,
   requireDeliveredPrerequisites,
@@ -78,61 +59,121 @@ export type ChangeView = {
   promotionState: string | null;
 };
 
-function changeViewQuery(db: Database["db"], filter?: SQL) {
-  const { turn, verification: verified } = latestChangeLaterals(db);
-  const superseded = and(
-    eq(changeTable.commitSource, "workspace"),
-    eq(changeTable.sessionState, "committed"),
-    isNull(changeTable.cancelRequestedAt),
-    ne(query<string>`${turn.input}->>'kind'`, "change-review"),
-    inArray(turn.state, ["completed", "failed", "stopped"]),
-    lt(turn.updatedAt, changeTable.committedAt),
-  );
-  const failedVerification = alias(runtimeAttempt, "failed_verification");
-  return db
+const ACTIVE_DELIVERY_STATES = new Set(["building", "verifying", "reviewing", "ready"]);
+const ACTIVE_VERIFICATION_STATES = new Set(["pending", "runner-starting", "running"]);
+
+function mapChangeState(deliveryState: string | null, ticketState: string): string {
+  if (deliveryState === "delivered") return "delivered";
+  if (deliveryState === "delivering") return "delivering";
+  if (deliveryState === "failed") return "failed";
+  if (ticketState === "cancelled" || deliveryState === null) return "cancelled";
+  return "active";
+}
+
+function resolveImplementationState(
+  run: ReturnType<typeof activeRuns.byChange>,
+  headSha: string | null,
+  deliveryState: string | null,
+): string | null {
+  if (run && run.kind !== "review") return "working";
+  if (headSha) return "committed";
+  if (deliveryState === "failed") return "failed";
+  return deliveryState === "building" ? "starting" : null;
+}
+
+function resolveMergeState(mergeSha: string | null, deliveryState: string | null): string | null {
+  if (mergeSha) return "succeeded";
+  return deliveryState === "delivering" ? "pending" : null;
+}
+
+function projectChangeView(row: {
+  id: string;
+  projectId: string;
+  ticketState: string;
+  approvedRequirementRevisionId: string | null;
+  branchName: string | null;
+  baseSha: string | null;
+  headSha: string | null;
+  mergeSha: string | null;
+  deliveryState: string | null;
+  deliveryError: string | null;
+  deliveredAt: Date | null;
+  version: number;
+  workspaceId: string | null;
+  workspaceState: string | null;
+  verificationState: string | null;
+  verificationActorState: string | null;
+}): ChangeView {
+  const run = activeRuns.byChange(row.id);
+  const verificationFailed =
+    row.verificationActorState === "failed" &&
+    ACTIVE_VERIFICATION_STATES.has(row.verificationState ?? "");
+  return {
+    id: row.id,
+    projectId: row.projectId,
+    ticketId: row.id,
+    approvedRequirementRevisionId: row.approvedRequirementRevisionId ?? "",
+    branchName: row.branchName ?? "",
+    baseSha: row.baseSha ?? "",
+    headSha: row.headSha,
+    state: mapChangeState(row.deliveryState, row.ticketState),
+    version: Number(row.version),
+    runtimeAttemptId: row.workspaceId ?? null,
+    failure: row.deliveryError ?? null,
+    runtimeState: row.workspaceState ?? null,
+    verificationState: verificationFailed ? "failed" : (row.verificationState ?? null),
+    buildTurnState: run ? "running" : null,
+    buildTurnPurpose: run ? (run.kind === "review" ? "review" : "implementation") : null,
+    implementationState: resolveImplementationState(run, row.headSha, row.deliveryState),
+    deliveryApprovedAt: isoOpt(row.deliveredAt) ?? null,
+    mergeState: resolveMergeState(row.mergeSha, row.deliveryState),
+    promotionState: row.deliveryState === "delivered" ? "succeeded" : null,
+  };
+}
+
+async function loadChangeViews(
+  db: Database["db"],
+  filter?: SQL,
+  listOrder = false,
+): Promise<ChangeView[]> {
+  const verified = latestVerificationLateral(db);
+  const where = filter
+    ? and(isNotNull(ticketTable.branchName), filter)
+    : isNotNull(ticketTable.branchName);
+  const baseQuery = db
     .select({
-      id: changeTable.id,
-      projectId: changeTable.projectId,
-      ticketId: changeTable.ticketId,
-      approvedRequirementRevisionId: changeTable.approvedRequirementRevisionId,
-      branchName: changeTable.branchName,
-      baseSha: changeTable.baseSha,
-      headSha: changeTable.headSha,
-      state: changeTable.state,
-      version: query<number>`${changeTable.version}`,
-      runtimeAttemptId: changeTable.runtimeAttemptId,
-      failure: changeTable.failure,
-      runtimeState: runtimeAttempt.state,
-      verificationState: query<
-        string | null
-      >`CASE WHEN ${isNotNull(failedVerification.id)} THEN 'failed' ELSE ${verified.state}::text END`,
-      buildTurnState: query<
-        string | null
-      >`CASE WHEN ${superseded} THEN NULL ELSE ${turn.state}::text END`,
-      buildTurnPurpose: query<
-        string | null
-      >`CASE WHEN ${superseded} THEN NULL WHEN ${turn.input}->>'kind' = 'change-review' THEN 'review' ELSE 'implementation' END`,
-      implementationState: changeTable.sessionState,
-      deliveryApprovedAt: query<
-        string | null
-      >`(${deliveryApprovedAtSql(verified.id, verified.commitSha)})::text`,
-      mergeState: query<
-        string | null
-      >`CASE WHEN ${changeTable.deliveryApproval}->>'commitSha' = ${verified.commitSha} THEN ${changeTable.mergeState} END`,
-      promotionState: query<string | null>`${changeTable.stagingPromotion}->>'state'`,
+      id: ticketTable.id,
+      projectId: ticketTable.projectId,
+      ticketState: ticketTable.state,
+      approvedRequirementRevisionId: ticketTable.approvedRequirementRevisionId,
+      branchName: ticketTable.branchName,
+      baseSha: ticketTable.baseSha,
+      headSha: ticketTable.headSha,
+      mergeSha: ticketTable.mergeSha,
+      deliveryState: ticketTable.deliveryState,
+      deliveryError: ticketTable.deliveryError,
+      deliveredAt: ticketTable.deliveredAt,
+      version: query<number>`${ticketTable.version}`,
+      workspaceId: workspace.id,
+      workspaceState: workspace.state,
+      verificationState: verified.state,
+      verificationActorState: verified.actorState,
     })
-    .from(changeTable)
-    .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-    .leftJoinLateral(turn, query`true`)
+    .from(ticketTable)
+    .leftJoin(workspace, and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")))
     .leftJoinLateral(verified, query`true`)
-    .leftJoin(
-      failedVerification,
-      and(
-        eq(failedVerification.id, verified.runtimeAttemptId),
-        failedVerificationRuntimeCondition(verified.state, failedVerification),
-      ),
-    )
-    .where(filter);
+    .where(where);
+
+  const rows = listOrder
+    ? await baseQuery
+        .orderBy(
+          query`CASE WHEN ${ticketTable.deliveryState} IN ('building', 'verifying', 'reviewing', 'ready', 'delivering') THEN 0 ELSE 1 END`,
+          desc(ticketTable.createdAt),
+        )
+        .limit(200)
+    : await baseQuery;
+
+  return rows.map(projectChangeView);
 }
 
 const ticketProjectRow = async (db: DbExecutor, ticketID: string) => {
@@ -140,6 +181,8 @@ const ticketProjectRow = async (db: DbExecutor, ticketID: string) => {
     .select({
       projectID: ticketTable.projectId,
       state: ticketTable.state,
+      branchName: ticketTable.branchName,
+      deliveryState: ticketTable.deliveryState,
       trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
       repositoryURL: project.repositoryUrl,
       defaultBranch: project.defaultBranch,
@@ -153,19 +196,8 @@ const ticketProjectRow = async (db: DbExecutor, ticketID: string) => {
   return meta;
 };
 
-const findActiveChange = async (db: DbExecutor, ticketID: string) =>
-  (
-    await db
-      .select({ id: changeTable.id })
-      .from(changeTable)
-      .where(
-        and(
-          eq(changeTable.ticketId, ticketID),
-          inArray(changeTable.state, ["starting", "active", "cancelling"]),
-        ),
-      )
-      .limit(1)
-  )[0];
+const isActiveImplementation = (row: { branchName: string | null; deliveryState: string | null }) =>
+  Boolean(row.branchName && row.deliveryState && ACTIVE_DELIVERY_STATES.has(row.deliveryState));
 
 async function ensureImplementationApprovalIn(
   tx: DbExecutor,
@@ -174,7 +206,7 @@ async function ensureImplementationApprovalIn(
   userID: string,
   impl: ImplementationAdmission,
 ) {
-  const [latest, doc, technical, [approval], [busy]] = await Promise.all([
+  const [latest, doc, technical, [approval]] = await Promise.all([
     latestTicketRevisionIn(tx, ticketID, "requirement"),
     latestTicketRevisionIn(tx, ticketID, "authoring"),
     latestTicketRevisionIn(tx, ticketID, "technical_design"),
@@ -185,16 +217,6 @@ async function ensureImplementationApprovalIn(
       })
       .from(ticketTable)
       .where(eq(ticketTable.id, ticketID)),
-    tx
-      .select({ id: agentTurn.id })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.ticketId, ticketID),
-          isNull(agentTurn.changeId),
-          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
-        ),
-      ),
   ]);
   if (latest?.id !== impl.revisionID)
     throw new CommandError(
@@ -229,7 +251,8 @@ async function ensureImplementationApprovalIn(
         requirementApprovedAt: query`now()`,
       })
       .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.approvedRequirementRevisionId)));
-  if (busy)
+  const activeRun = activeRuns.byTicket(ticketID);
+  if (activeRun && activeRun.changeId === null)
     throw new CommandError("conflict", "Wait for the Requirements response before implementing.");
   await tx
     .update(ticketConversation)
@@ -266,7 +289,7 @@ export function createChangeController(
     const meta = await ticketProjectRow(database.db, ticketID);
     await projectAuthorityIn(database.db, userID, meta.projectID);
     let defaultBranch: { name: string; headSha: string } | undefined;
-    if (!(await findActiveChange(database.db, ticketID))) {
+    if (!isActiveImplementation(meta)) {
       await requireDeliveredPrerequisites(database.db, meta.projectID, ticketID);
       const repo = forgeRepositoryFromURL(
         meta.repositoryURL,
@@ -285,10 +308,9 @@ export function createChangeController(
     return database.db.transaction(async (tx) => {
       const locked = await ticketProjectRow(tx, ticketID);
       await ensureImplementationApprovalIn(tx, ticketID, locked.projectID, userID, impl);
-      const existing = await findActiveChange(tx, ticketID);
-      if (existing) {
-        await impl.admitBuild(tx, existing.id);
-        return { changeID: existing.id, ...(defaultBranch ? { defaultBranch } : {}) };
+      if (isActiveImplementation(locked)) {
+        await impl.admitBuild(tx, ticketID);
+        return { changeID: ticketID, ...(defaultBranch ? { defaultBranch } : {}) };
       }
       if (
         !defaultBranch ||
@@ -299,34 +321,23 @@ export function createChangeController(
           "conflict",
           "Project repository changed during Change commissioning",
         );
-      const identity = changeIdentity(ticketID, impl.revisionID);
-      await tx.insert(changeTable).values({
-        id: identity.changeID,
-        projectId: locked.projectID,
-        ticketId: ticketID,
-        approvedRequirementRevisionId: impl.revisionID,
-        branchName: identity.branchName,
-        baseSha: defaultBranch.headSha,
-        state: "starting",
-        createdBy: userID,
-      });
+      const branchName = locked.branchName ?? changeIdentity(ticketID, impl.revisionID).branchName;
       await tx
         .update(ticketTable)
         .set({
-          state: "in-progress",
+          branchName,
+          baseSha: defaultBranch.headSha,
+          deliveryState: "building",
+          deliveryError: null,
+          state: query`CASE WHEN ${inArray(ticketTable.state, ["inbox", "backlog", "ready"])} THEN 'in-progress'::text ELSE ${ticketTable.state} END`,
           version: query`${ticketTable.version} + 1`,
           updatedAt: query`now()`,
         })
-        .where(
-          and(
-            eq(ticketTable.id, ticketID),
-            inArray(ticketTable.state, ["inbox", "backlog", "ready"]),
-          ),
-        );
+        .where(eq(ticketTable.id, ticketID));
       await notifyInvalidation(tx, [
         ...changeInvalidationEvents({
           projectId: locked.projectID,
-          changeId: identity.changeID,
+          changeId: ticketID,
           ticketId: ticketID,
         }),
         ...ticketInvalidationEvents({
@@ -336,15 +347,15 @@ export function createChangeController(
           conversation: true,
         }),
       ]);
-      await impl.admitBuild(tx, identity.changeID);
-      return { changeID: identity.changeID, defaultBranch };
+      await impl.admitBuild(tx, ticketID);
+      return { changeID: ticketID, defaultBranch };
     });
   }
 
   const activateWatch = createWorkWatch<string>(
-    (changeID) =>
-      void activateBranch(changeID)
-        .then((ok) => (ok ? onReady?.(changeID) : undefined))
+    (ticketID) =>
+      void activateBranch(ticketID)
+        .then((ok) => (ok ? onReady?.(ticketID) : undefined))
         .catch(reportFailure("Change branch retry")),
     { baseRetryMs: 10_000 },
   );
@@ -352,7 +363,7 @@ export function createChangeController(
   async function ensureChangeBranch(
     repository: ReturnType<typeof forgeRepositoryFromURL>,
     row: { branchName: string; baseSha: string },
-    changeID: string,
+    ticketID: string,
     defaultBranch?: { name: string; headSha: string },
   ) {
     const existing = defaultBranch ? null : await forge.getBranch(repository, row.branchName);
@@ -363,7 +374,7 @@ export function createChangeController(
         );
       return;
     }
-    await protectNewBranch?.(changeID);
+    await protectNewBranch?.(ticketID);
     const headSha = defaultBranch?.headSha ?? (await forge.getDefaultBranch(repository)).headSha;
     if (headSha !== row.baseSha && !(await forge.getBranch(repository, row.branchName)))
       throw new ForgeConflictError("Project default branch moved before Change branch creation");
@@ -371,137 +382,158 @@ export function createChangeController(
   }
 
   async function activateBranch(
-    changeID: string,
+    ticketID: string,
     defaultBranch?: { name: string; headSha: string },
   ): Promise<boolean> {
     if (closed) return false;
     const [row] = await database.db
       .select({
-        state: changeTable.state,
-        branchName: changeTable.branchName,
-        baseSha: changeTable.baseSha,
-        runtimeAttemptID: changeTable.runtimeAttemptId,
+        projectId: ticketTable.projectId,
+        deliveryState: ticketTable.deliveryState,
+        branchName: ticketTable.branchName,
+        baseSha: ticketTable.baseSha,
         repositoryURL: project.repositoryUrl,
+        workspaceId: workspace.id,
       })
-      .from(changeTable)
-      .innerJoin(project, eq(project.id, changeTable.projectId))
-      .where(eq(changeTable.id, changeID));
-    if (row?.state !== "starting" || row.runtimeAttemptID) return false;
+      .from(ticketTable)
+      .innerJoin(project, eq(project.id, ticketTable.projectId))
+      .leftJoin(
+        workspace,
+        and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")),
+      )
+      .where(eq(ticketTable.id, ticketID));
+    if (row?.deliveryState !== "building" || !row.branchName || !row.baseSha || row.workspaceId)
+      return false;
     try {
       await ensureChangeBranch(
         forgeRepositoryFromURL(row.repositoryURL),
-        row,
-        changeID,
+        { branchName: row.branchName, baseSha: row.baseSha },
+        ticketID,
         defaultBranch,
       );
-      const [activated] = await database.db
-        .update(changeTable)
-        .set({ state: "active", version: query`${changeTable.version} + 1` })
-        .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "starting")))
-        .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
-      if (activated) {
-        activateWatch.reset(changeID);
-        await notifyChangeIn(database.db, activated.projectId, changeID, activated.ticketId);
-      }
-      return Boolean(activated);
+      activateWatch.reset(ticketID);
+      await notifyChangeIn(database.db, row.projectId, ticketID);
+      return true;
     } catch (cause) {
       if (isTransientForgeError(cause)) {
-        activateWatch.retry(changeID);
+        activateWatch.retry(ticketID);
         return false;
       }
-      activateWatch.reset(changeID);
+      activateWatch.reset(ticketID);
       const message = cause instanceof Error ? cause.message : "branch creation failed";
       const [failed] = await database.db
-        .update(changeTable)
-        .set({ state: "failed", failure: message, version: query`${changeTable.version} + 1` })
-        .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "starting")))
-        .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
-      if (failed) await notifyChangeIn(database.db, failed.projectId, changeID, failed.ticketId);
+        .update(ticketTable)
+        .set({
+          deliveryState: "failed",
+          deliveryError: message,
+          version: query`${ticketTable.version} + 1`,
+          updatedAt: query`now()`,
+        })
+        .where(and(eq(ticketTable.id, ticketID), eq(ticketTable.deliveryState, "building")))
+        .returning({ projectId: ticketTable.projectId });
+      if (failed) await notifyChangeIn(database.db, failed.projectId, ticketID);
       return false;
     }
-  }
-
-  async function stopAndMarkCancelled(changeID: string, attemptID: string | null) {
-    let stopError: string | null = null;
-    if (attemptID) {
-      try {
-        await stopChangeWork([runtime.stop(attemptID)]);
-      } catch (cause) {
-        stopError = cause instanceof Error ? cause.message : "Runtime cleanup failed";
-      }
-    }
-    const [updated] = await database.db
-      .update(changeTable)
-      .set(
-        stopError
-          ? { state: "failed", failure: stopError, version: query`${changeTable.version} + 1` }
-          : {
-              state: "cancelled",
-              cancelledAt: query`now()`,
-              version: query`${changeTable.version} + 1`,
-            },
-      )
-      .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.cancelRequestedAt)))
-      .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
-    if (updated) await notifyChangeIn(database.db, updated.projectId, changeID, updated.ticketId);
   }
 
   return {
     async recover() {
       const pending = await database.db
-        .select({
-          id: changeTable.id,
-          state: changeTable.state,
-          runtimeAttemptID: changeTable.runtimeAttemptId,
-        })
-        .from(changeTable)
-        .where(inArray(changeTable.state, ["starting", "cancelling"]));
-      for (const c of pending) {
-        if (c.state === "starting" && !c.runtimeAttemptID)
-          void activateBranch(c.id)
-            .then((ok) => (ok && !closed ? onReady?.(c.id) : undefined))
-            .catch(reportFailure("Change branch recovery"));
-        else if (c.state === "cancelling")
-          void stopAndMarkCancelled(c.id, c.runtimeAttemptID).catch(
-            reportFailure("Cancelled change settlement"),
-          );
+        .select({ id: ticketTable.id })
+        .from(ticketTable)
+        .leftJoin(
+          workspace,
+          and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")),
+        )
+        .where(
+          and(
+            eq(ticketTable.deliveryState, "building"),
+            isNotNull(ticketTable.branchName),
+            isNull(workspace.id),
+          ),
+        );
+      for (const t of pending) {
+        void activateBranch(t.id)
+          .then((ok) => (ok && !closed ? onReady?.(t.id) : undefined))
+          .catch(reportFailure("Change branch recovery"));
       }
       return pending.length > 0;
     },
     async start(ticketID: string, userID: string, implementation: ImplementationAdmission) {
       const { changeID, defaultBranch } = await commissionChange(ticketID, userID, implementation);
       await activateBranch(changeID, defaultBranch);
-      const change = await this.get(changeID);
-      if (change?.state === "active") await onReady?.(changeID);
-      return change;
+      const view = await this.get(changeID);
+      if (view?.state === "active") await onReady?.(changeID);
+      return view;
     },
-    async cancel(changeID: string) {
-      activateWatch.reset(changeID);
-      const [cancelled] = await database.db
-        .update(changeTable)
-        .set({ cancelRequestedAt: query`now()`, version: query`${changeTable.version} + 1` })
-        .where(
-          and(
-            eq(changeTable.id, changeID),
-            inArray(changeTable.state, ["starting", "active", "failed", "cancelling"]),
-          ),
+    async cancel(ticketID: string) {
+      activateWatch.reset(ticketID);
+      const [row] = await database.db
+        .select({
+          projectId: ticketTable.projectId,
+          state: ticketTable.state,
+          deliveryState: ticketTable.deliveryState,
+          branchName: ticketTable.branchName,
+          workspaceId: workspace.id,
+          workspaceState: workspace.state,
+        })
+        .from(ticketTable)
+        .leftJoin(
+          workspace,
+          and(eq(workspace.ticketId, ticketTable.id), eq(workspace.kind, "ticket")),
         )
-        .returning({ attemptID: changeTable.runtimeAttemptId });
-      if (cancelled) await stopAndMarkCancelled(changeID, cancelled.attemptID);
-      return this.get(changeID);
+        .where(eq(ticketTable.id, ticketID));
+      if (!row?.branchName || row.deliveryState === "delivered") return this.get(ticketID);
+      let stopError: string | null = null;
+      if (row.workspaceId && row.workspaceState !== "stopped") {
+        try {
+          await stopChangeWork([runtime.stop(row.workspaceId)]);
+        } catch (cause) {
+          stopError = cause instanceof Error ? cause.message : "Runtime cleanup failed";
+        }
+      }
+      await database.db
+        .update(ticketTable)
+        .set(
+          stopError
+            ? {
+                deliveryState: "failed",
+                deliveryError: stopError,
+                version: query`${ticketTable.version} + 1`,
+                updatedAt: query`now()`,
+              }
+            : {
+                deliveryState: null,
+                deliveryError: null,
+                state: row.state === "done" ? "done" : "cancelled",
+                version: query`${ticketTable.version} + 1`,
+                updatedAt: query`now()`,
+              },
+        )
+        .where(eq(ticketTable.id, ticketID));
+      await notifyInvalidation(database.db, [
+        ...changeInvalidationEvents({
+          projectId: row.projectId,
+          changeId: ticketID,
+          ticketId: ticketID,
+        }),
+        ...ticketInvalidationEvents({
+          projectId: row.projectId,
+          ticketId: ticketID,
+          planning: true,
+          conversation: true,
+        }),
+      ]);
+      return this.get(ticketID);
     },
-    get: async (changeID: string): Promise<ChangeView | null> =>
-      (await changeViewQuery(database.db, eq(changeTable.id, changeID)))[0] ?? null,
+    get: async (ticketID: string): Promise<ChangeView | null> =>
+      (await loadChangeViews(database.db, eq(ticketTable.id, ticketID)))[0] ?? null,
     list: async (projectID: string | undefined, _userID: string): Promise<ChangeView[]> =>
-      changeViewQuery(
+      loadChangeViews(
         database.db,
-        projectID == null ? undefined : eq(changeTable.projectId, projectID),
-      )
-        .orderBy(
-          query`CASE WHEN ${changeTable.state} IN ('starting', 'active', 'cancelling', 'delivering') THEN 0 ELSE 1 END`,
-          desc(changeTable.createdAt),
-        )
-        .limit(200),
+        projectID == null ? undefined : eq(ticketTable.projectId, projectID),
+        true,
+      ),
     close() {
       closed = true;
       activateWatch.close();

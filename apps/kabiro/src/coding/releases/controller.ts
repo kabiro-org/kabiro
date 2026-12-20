@@ -1,7 +1,7 @@
 import { and, desc, eq, isNull, ne, notInArray, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation } from "#db/client";
-import { projectRelease, projectReleaseGrant, runtimeAttempt } from "#db/schema";
+import { projectRelease, projectReleaseGrant } from "#db/schema";
 import {
   publishRelease,
   type ReleaseArtifact,
@@ -13,7 +13,7 @@ import {
 } from "#domain/project";
 import { runtimePublicationToken } from "#domain/runtime";
 import type { ForgeRepository } from "#forge/contracts";
-import { timingSafeEqualString } from "../../agents/turn-authority/api";
+import { timingSafeEqualString } from "../../agents/active-runs";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
@@ -60,7 +60,8 @@ const projectReleaseColumns = {
   runnerUuid: projectRelease.runnerUuid,
   runnerToken: projectRelease.runnerToken,
   jobHandle: projectRelease.jobHandle,
-  runtimeAttemptId: projectRelease.runtimeAttemptId,
+  actorName: projectRelease.actorName,
+  actorState: projectRelease.actorState,
   attemptCompletedAt: projectRelease.attemptCompletedAt,
   failure: projectRelease.failure,
 } as const;
@@ -114,9 +115,8 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       await revoke(row.projectId, g.id);
     });
     await teardownEphemeralRunnerResources({
-      stopRuntime: row.runtimeAttemptId
-        ? () => runtime.stop(row.runtimeAttemptId as string)
-        : undefined,
+      stopRuntime:
+        row.actorName && row.actorState !== "stopped" ? () => runtime.stop(row.id) : undefined,
       revokeRunner: row.runnerId
         ? async () =>
             forge.deleteRunner((await project(row.projectId)).repository, row.runnerId as number)
@@ -146,20 +146,20 @@ export function createReleaseController(options: ReleaseControllerOptions) {
   const candidate = async (projectID: string) =>
     (
       await database.client<{ sha: string }[]>`
-      SELECT a.revision AS sha FROM kabiro.project p JOIN kabiro.runtime_attempt a ON a.id=p.staging_attempt_id AND a.state='ready'
-      WHERE p.id=${projectID} AND EXISTS(SELECT 1 FROM kabiro.change c WHERE c.project_id=${projectID}
-        AND c.staging_promotion->>'commitSha'=a.revision AND c.staging_promotion->>'state'='succeeded')`
+      SELECT w.revision AS sha
+      FROM kabiro.project p
+      JOIN kabiro.workspace w ON w.id = p.staging_workspace_id AND w.state = 'ready'
+      WHERE p.id = ${projectID}
+        AND EXISTS(
+          SELECT 1 FROM kabiro.ticket t
+          WHERE t.project_id = ${projectID}
+            AND t.merge_sha = w.revision
+            AND t.delivery_state = 'delivered'
+        )`
     )[0]?.sha ?? null;
 
   async function advanceRun(repository: ForgeRepository, row: ReleaseRow) {
-    const attemptState = row.runtimeAttemptId
-      ? (
-          await database.db
-            .select({ state: runtimeAttempt.state })
-            .from(runtimeAttempt)
-            .where(eq(runtimeAttempt.id, row.runtimeAttemptId))
-        )[0]?.state
-      : null;
+    const attemptState = row.actorState;
     if (!row.jobHandle && (!attemptState || !["failed", "stopped"].includes(attemptState))) {
       const jobs = await publication.jobs(repository, `kabiro-release-${row.id}`);
       if (!jobs.length) return patchRelease(row, {}, { state: "running" });
@@ -169,7 +169,7 @@ export function createReleaseController(options: ReleaseControllerOptions) {
       await patchRelease(row, { jobHandle: row.jobHandle });
     }
     await reconcileEphemeralJob({
-      hasRuntimeAttempt: Boolean(row.runtimeAttemptId),
+      hasRuntimeAttempt: Boolean(row.actorName),
       runtimeState: attemptState,
       onRuntimeEnded: async () => {
         await patchRelease(
@@ -573,15 +573,13 @@ export function createReleaseController(options: ReleaseControllerOptions) {
           !row.jobHandle ||
           row.state !== "running" ||
           row.endedAt !== null ||
-          !row.runtimeAttemptId ||
+          !row.actorName ||
           !row.contract
         )
           return new Response(null, { status: 409 });
         await authorize(db, row.createdBy, row.projectId);
-        const [rt] = await db.execute<{ id: string }>(
-          query`SELECT id FROM kabiro.runtime_attempt WHERE id=${row.runtimeAttemptId} AND state IN ('starting','ready') AND isolated_kind='publication'`,
-        );
-        if (!rt) return new Response(null, { status: 403 });
+        if (!row.actorState || !["starting", "ready"].includes(row.actorState))
+          return new Response(null, { status: 403 });
         const [{ repository }, [existing]] = await Promise.all([
           project(row.projectId),
           db

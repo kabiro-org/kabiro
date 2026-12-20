@@ -12,20 +12,17 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import type { TicketState } from "#domain/ticket";
 import { authUser } from "./auth";
-import { agentTurn } from "./coding";
 import { conversationEntry } from "./conversations";
 import { kabiroSchema } from "./namespaces";
 import { project } from "./projects";
 
-type EpicConfirmationRecord = {
-  originTicketId: string | null;
-  inputDigest?: string;
-  members: string[];
-};
+export type TicketDeliveryState =
+  "building" | "verifying" | "reviewing" | "ready" | "delivering" | "delivered" | "failed";
 
 export type TicketFollowUpSource = {
   documentId: string | null;
@@ -44,8 +41,6 @@ export const epic = kabiroSchema.table(
     description: text("description").default("").notNull(),
     version: bigint("version", { mode: "number" }).default(1).notNull(),
     confirmationCommandId: uuid("confirmation_command_id"),
-    confirmationProposalEntryId: uuid("confirmation_proposal_entry_id"),
-    confirmation: jsonb("confirmation").$type<EpicConfirmationRecord | null>(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => authUser.id),
@@ -57,7 +52,6 @@ export const epic = kabiroSchema.table(
     index("epic_research_idx").using("gin", sql`research_vector(title, description) tsvector_ops`),
     index("epic_title_trgm_idx").using("gin", sql`lower(title) gin_trgm_ops`),
     unique("epic_confirmation_command_id_key").on(t.confirmationCommandId),
-    unique("epic_confirmation_proposal_entry_id_key").on(t.confirmationProposalEntryId),
     foreignKey({
       columns: [t.parentId],
       foreignColumns: [epic.id],
@@ -89,8 +83,6 @@ export const ticketRevision = kabiroSchema.table(
     contentDigest: text("content_digest").notNull(),
     authorKind: text("author_kind").$type<"human" | "ai">().default("human").notNull(),
     proposalEntryId: uuid("proposal_entry_id"),
-    turnId: uuid("turn_id"),
-    planningTurnId: uuid("planning_turn_id"),
     meta: jsonb("meta").$type<TicketRevisionMeta>().default({}).notNull(),
     createdBy: uuid("created_by")
       .notNull()
@@ -121,19 +113,8 @@ export const ticketRevision = kabiroSchema.table(
       foreignColumns: [conversationEntry.id],
       name: "ticket_revision_proposal_entry_id_fkey",
     }),
-    foreignKey({
-      columns: [t.turnId],
-      foreignColumns: [agentTurn.id],
-      name: "ticket_revision_turn_id_fkey",
-    }),
-    foreignKey({
-      columns: [t.planningTurnId],
-      foreignColumns: [agentTurn.id],
-      name: "ticket_revision_planning_turn_id_fkey",
-    }),
     unique("ticket_revision_ticket_kind_ordinal_key").on(t.ticketId, t.kind, t.ordinal),
     unique("ticket_revision_proposal_entry_id_key").on(t.proposalEntryId),
-    unique("ticket_revision_turn_id_key").on(t.turnId),
     check(
       "ticket_revision_requirement_kind_check",
       sql`${t.kind} <> 'requirement'::text OR ${t.requirementRevisionId} IS NULL`,
@@ -171,6 +152,16 @@ export const ticket = kabiroSchema.table(
       .default({})
       .notNull(),
     followUpSource: jsonb("follow_up_source").$type<TicketFollowUpSource | null>(),
+    branchName: text("branch_name"),
+    baseSha: text("base_sha"),
+    headSha: text("head_sha"),
+    prNumber: bigint("pr_number", { mode: "number" }),
+    prUrl: text("pr_url"),
+    mergeSha: text("merge_sha"),
+    opencodeSessionId: text("opencode_session_id"),
+    deliveryState: text("delivery_state").$type<TicketDeliveryState>(),
+    deliveryError: text("delivery_error"),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
   },
   (t): PgTableExtraConfigValue[] => [
     index("ticket_epic_idx").on(t.projectId, t.epicId),
@@ -178,6 +169,9 @@ export const ticket = kabiroSchema.table(
       .on(t.sourceTicketId)
       .where(sql`${t.sourceTicketId} IS NOT NULL`),
     index("ticket_project_updated_idx").on(t.projectId, t.updatedAt, t.id),
+    uniqueIndex("ticket_project_branch_uidx")
+      .on(t.projectId, t.branchName)
+      .where(sql`${t.branchName} IS NOT NULL`),
     index("ticket_research_idx").using(
       "gin",
       sql`research_vector(title, description) tsvector_ops`,
@@ -248,7 +242,6 @@ export const inboxItem = kabiroSchema.table(
       .$type<"ticket" | "conversation" | "coding" | "review" | "inputs">()
       .notNull(),
     targetId: text("target_id"),
-    contextId: text("context_id"),
     needsAction: boolean("needs_action").default(false).notNull(),
     unread: boolean("unread").default(true).notNull(),
     archived: boolean("archived").default(false).notNull(),

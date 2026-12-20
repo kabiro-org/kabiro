@@ -16,11 +16,12 @@ test("Delivery shutdown joins admitted observation, refuses new work, and valida
   };
   const controller = createDeliveryController(
     {
+      db: { execute: query },
       client: Object.assign(query, { unsafe: () => ({ values: query }) }),
     } as unknown as ReturnType<typeof createDatabase>,
     {
       startVerification: async () => null,
-      startStagingReplacement: async () => null,
+      ensureStaging: async () => null,
       pause: async () => {
         throw new Error("Observation must not pause Workspace compute");
       },

@@ -51,7 +51,6 @@ const makeSessionRow = (ov: Record<string, unknown> = {}) => ({
   id: ROW_ID,
   workspaceId: WORKSPACE_ID,
   title: "Build agent",
-  runtimeAttemptId: ATTEMPT_ID,
   opencodeSessionId: OC_SESSION_ID,
   state: "working" as const,
   activePromptId: "msg_1",

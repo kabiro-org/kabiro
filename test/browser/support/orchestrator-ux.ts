@@ -12,15 +12,8 @@ import { seedBrowserProject } from "./browser-seed";
 type Database = ReturnType<typeof createDatabase>;
 
 export async function seedOrchestratorUxProject(database: Database, userID: string) {
-  const [
-    projectID,
-    questionTicketID,
-    buildTicketID,
-    questionConvID,
-    buildConvID,
-    questionEntryID,
-    changeID,
-  ] = [uid(), uid(), uid(), uid(), uid(), uid(), uid()];
+  const [projectID, questionTicketID, buildTicketID, questionConvID, buildConvID, questionEntryID] =
+    [uid(), uid(), uid(), uid(), uid(), uid()];
   const slug = `ux-orch-${projectID.slice(0, 8)}`;
 
   await seedBrowserProject(database, userID, {
@@ -76,7 +69,7 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
         'conversation', ${questionEntryID}, true, true
       )
     `;
-    const revID = await approveTicketRequirement(
+    await approveTicketRequirement(
       sql,
       buildTicketID,
       userID,
@@ -87,11 +80,11 @@ export async function seedOrchestratorUxProject(database: Database, userID: stri
       }),
     );
     await sql`
-      INSERT INTO kabiro.change(
-        id, project_id, ticket_id, approved_requirement_revision_id, branch_name, base_sha, state, created_by
-      ) VALUES (
-        ${changeID}, ${projectID}, ${buildTicketID}, ${revID}, ${`kabiro/change-${changeID.replace(/-/g, "").slice(0, 12)}`}, ${sha("a")}, 'active', ${userID}
-      )
+      UPDATE kabiro.ticket SET
+        branch_name = ${`kabiro/change-${buildTicketID.replace(/-/g, "").slice(0, 12)}`},
+        base_sha = ${sha("a")},
+        delivery_state = 'building'
+      WHERE id = ${buildTicketID}
     `;
   });
   await notifyInvalidation(database.db, [

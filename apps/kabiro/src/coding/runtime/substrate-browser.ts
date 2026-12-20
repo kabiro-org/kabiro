@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyRuntimeAttemptById } from "#db/invalidation";
-import type { RuntimeAttemptSpec } from "#db/schema";
+import type { WorkspaceSpec } from "#db/schema";
 import { buildBrowserResultInput } from "#domain/agent-execution";
 import { systemContract } from "#domain/system-contract";
 import { type ComputeSize, computeTierResources } from "#domain/usage";
@@ -123,18 +123,17 @@ export function createSubstrateBrowsers(
       throw new Error("Native Browser session cannot be reconnected after disconnect");
     const [a] = await tx.execute<{
       id: string;
-      workspaceId: string | null;
-      generation: number;
+      kind: string;
       atespace: string;
       projectID: string;
       uid: string | null;
-      spec: RuntimeAttemptSpec | null;
+      spec: WorkspaceSpec | null;
     }>(expression`
-      SELECT id, workspace_id AS "workspaceId", generation::int AS generation, atespace, project_id AS "projectID", actor_uid AS uid, spec
-      FROM kabiro.runtime_attempt WHERE id=${scope.attemptID} AND state='ready'`);
+      SELECT id, kind, atespace, project_id AS "projectID", actor_uid AS uid, spec
+      FROM kabiro.workspace WHERE id = ${scope.attemptID} AND state = 'ready'`);
     const parsed = a?.uid ? systemContract.safeParse(a.spec?.systemContract) : undefined;
     const apps = parsed?.success ? buildAppChannels(parsed.data) : undefined;
-    if (!a?.uid || !apps || a.generation !== scope.generation || !a.workspaceId)
+    if (!a?.uid || !apps || a.kind === "staging")
       throw new Error("Native Browser requires its confirmed Workspace Actor");
     if (!apps.every((app) => hub.hasAppChannel(scope.attemptID, app.name)))
       throw new Error("Native Browser requires the current declared App channels");

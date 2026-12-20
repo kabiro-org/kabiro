@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { canonicalRequirementContent } from "#domain/requirement";
+import { activeRuns } from "../../apps/kabiro/src/agents/active-runs";
 import { createChangeAdmission } from "../../apps/kabiro/src/agents/agent/change-admission";
 import { createOpenCodeClient } from "../../apps/kabiro/src/agents/agent/opencode-adapter";
 import { createSessionArchives } from "../../apps/kabiro/src/agents/agent/session-archive";
 import { createChangeAgentStop } from "../../apps/kabiro/src/agents/agent/stop";
-import { appendConversationEntry } from "../../apps/kabiro/src/agents/conversations/store";
-import { createAgentTurnStore } from "../../apps/kabiro/src/agents/turn-authority/api";
 import { RuntimeParentOperationError } from "../../apps/kabiro/src/coding/runtime/hub";
 import { createUsageJournal } from "../../apps/kabiro/src/platform/usage/journal";
 import { buildModelID, fixture } from "../fixtures/change-agent-turns";
@@ -28,12 +27,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
             );
           };
           const commandID = uid();
-          const accepted = await controller.prompt(
-            owned.changeID,
-            "Read only.",
-            owned.userID,
-            commandID,
-          );
+          await controller.prompt(owned.changeID, "Read only.", owned.userID, commandID);
           await owned.requested;
           owned.finish("No files changed.");
           owned.release();
@@ -47,10 +41,15 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           expect([view.state, view.lastError]).toEqual(["waiting", diagnostic]);
           expect(
             (
-              await owned.database
-                .client`SELECT committed_sha AS sha, empty_commit_summary AS error FROM kabiro.agent_turn WHERE id=${accepted.turn?.id ?? ""}`
+              await owned.database.client<
+                { sha: string | null; error: string | null }[]
+              >`SELECT head_sha AS sha, delivery_error AS error FROM kabiro.ticket WHERE id=${owned.changeID}`
             )[0],
           ).toEqual({ sha: null, error: diagnostic });
+          expect(
+            await owned.database
+              .client`SELECT id FROM kabiro.verification WHERE ticket_id=${owned.changeID}`,
+          ).toHaveLength(0);
         } finally {
           await controller.shutdown();
         }
@@ -58,7 +57,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
     30_000,
   );
 
-  test("admission, prompt/commit/stop/offline-stop, 503 fallback, turn store fencing, and transcript archives", () => {
+  test("admission, prompt/commit/stop/offline-stop, 503 fallback, and transcript archives", () => {
     const canonical = canonicalRequirementContent({
       summary: "Large spec",
       acceptanceCriteria: ["Preserve complete approved requirement criteria."],
@@ -69,28 +68,24 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
       async (owned) => {
         const sql = owned.database.client;
         const admission = createChangeAdmission(owned.database, buildModelID);
-        const store = createAgentTurnStore(owned.database);
         const until = (check: () => Promise<boolean>) =>
           eventually(check, Boolean, "Assertion did not become true", 5_000);
 
-        // 1. Idempotent bootstrap admission.
+        // 1. Bootstrap admission & live-run concurrency fence.
         const cmd = uid();
-        const first = await admission.admit(owned.changeID, owned.userID, {
+        const first = await admission.prepare(owned.changeID, owned.userID, {
           kind: "change-start",
           commandId: cmd,
         });
-        expect(
-          await admission.admit(owned.changeID, owned.userID, {
+        expect(first.intent.text).toContain("Preserve complete approved");
+        activeRuns.start(first.run);
+        await expect(
+          admission.prepare(owned.changeID, owned.userID, {
             kind: "change-start",
-            commandId: cmd,
+            commandId: uid(),
           }),
-        ).toEqual({ turn: first.turn, replayed: true });
-        expect((await admission.intent(first.turn.id)).text).toContain(
-          "Preserve complete approved",
-        );
-        await store.getPending(first.turn.id);
-        await store.beginDispatch(first.turn.id);
-        await store.settle(first.turn.id, "completed", "Done");
+        ).rejects.toMatchObject({ code: "conflict" });
+        activeRuns.finish(first.run.id);
 
         // 2. Prompt dispatches, commits, archives transcript, and Stop confirms interruption.
         const ctl = owned.controller();
@@ -109,7 +104,7 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           (
             await sql<
               { sha: string | null }[]
-            >`SELECT committed_sha AS sha FROM kabiro.agent_turn WHERE id=${committedTurnID}`
+            >`SELECT head_sha AS sha FROM kabiro.ticket WHERE id=${owned.changeID}`
           )[0]?.sha,
         ).toBe(sha("d"));
         const archives = createSessionArchives(owned.database, () =>
@@ -154,21 +149,22 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
         await until(async () => (await owned.turn(stopCmd))?.state === "stopped");
         await createChangeAgentStop(owned.database, owned.hub).confirm(owned.changeID);
 
-        // 3. Offline Stop settles retained turn & usage journal when runtime is stopped.
+        // 3. Offline Stop settles retained run & usage journal when runtime is stopped.
         const origConnected = owned.hub.connected;
         owned.hub.connected = () => false;
         try {
-          const offlineTurn = await admission.admit(owned.changeID, owned.userID, {
+          const offline = await admission.prepare(owned.changeID, owned.userID, {
             kind: "change-repair",
             commandId: uid(),
             text: "Offline repair",
           });
-          await sql`UPDATE kabiro.agent_turn SET coding_runtime_attempt_id=${owned.attemptID} WHERE id=${offlineTurn.turn.id}`;
-          await sql`UPDATE kabiro.change SET session_state='starting',session_active_turn_id=${offlineTurn.turn.id} WHERE id=${owned.changeID}`;
+          offline.run.attemptId = owned.attemptID;
+          activeRuns.start(offline.run);
+          await sql`UPDATE kabiro.ticket SET delivery_state='building', updated_at=now() WHERE id=${owned.changeID}`;
           const stop = createChangeAgentStop(owned.database, owned.hub);
-          await stop.persist(owned.changeID);
-          await sql`UPDATE kabiro.runtime_attempt SET state='stopped' WHERE id=${owned.attemptID}`;
-          const opID = `turn:${offlineTurn.turn.id}`;
+          const stoppedRun = await stop.persist(owned.changeID);
+          await sql`UPDATE kabiro.workspace SET state='stopped', updated_at=now() WHERE id=${owned.attemptID}`;
+          const opID = `turn:${offline.run.id}`;
           await createUsageJournal(owned.database).upsert({
             id: opID,
             projectID: owned.projectID,
@@ -177,37 +173,40 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
             provider: "openai",
             model: buildModelID,
           });
-          await stop.confirm(owned.changeID);
+          await stop.confirm(owned.changeID, stoppedRun);
           expect(
             (
               await sql`SELECT settled_at IS NOT NULL AS settled,steps FROM kabiro.usage_operation WHERE id=${opID}`
             )[0],
           ).toEqual({ settled: true, steps: 0 });
-          await sql`UPDATE kabiro.runtime_attempt SET state='ready' WHERE id=${owned.attemptID}`;
+          await sql`UPDATE kabiro.workspace SET state='ready', updated_at=now() WHERE id=${owned.attemptID}`;
         } finally {
           owned.hub.connected = origConnected;
         }
 
         // 4. 503 fallback retains admitted human messages; unapproved newer requirement blocks admission.
+        await sql`UPDATE kabiro.ticket_conversation SET coding_transcript = NULL WHERE ticket_id = ${owned.changeID}`;
         const origReq = owned.hub.request.bind(owned.hub);
         try {
-          const { turn: pTurn } = await admission.admit(owned.changeID, owned.userID, {
-            kind: "change-prompt",
-            commandId: uid(),
-            text: "Prüfe 界 exact human input",
-          });
+          await owned.nextInput();
           owned.hub.request = async (a, ch, req, path) =>
             new URL(req.url).pathname.endsWith("/message")
               ? Response.json({ error: "Unavailable" }, { status: 503 })
               : origReq(a, ch, req, path);
-          const fallback = await owned.controller().get(owned.changeID);
+          const fallback = await ctl.prompt(
+            owned.changeID,
+            "Prüfe 界 exact human input",
+            owned.userID,
+            uid(),
+          );
           expect([
             fallback.messagesAvailable,
             Boolean(
               fallback.admittedMessages?.some((m) => m.text === "Prüfe 界 exact human input"),
             ),
           ]).toEqual([false, true]);
-          await sql`UPDATE kabiro.agent_turn SET state='stopped' WHERE id=${pTurn.id}`;
+          await ctl.stop(owned.changeID);
+          owned.release();
         } finally {
           owned.hub.request = origReq;
         }
@@ -221,77 +220,12 @@ describe("Agent outcomes, stop fencing & transcript archives", () => {
           SELECT ${uid()}, ticket_id, 'requirement', ordinal + 1, ${newer}, ${sha256(newer)}, created_by
           FROM kabiro.ticket_revision WHERE id = ${owned.revisionID} AND kind = 'requirement'`;
         await expect(
-          admission.admit(owned.changeID, owned.userID, {
+          admission.prepare(owned.changeID, owned.userID, {
             kind: "change-prompt",
             commandId: uid(),
             text: "Blocked",
           }),
         ).rejects.toMatchObject({ code: "conflict" });
-
-        // 5. Turn store enforces atomic admission, single active owner, dispatch fencing, and quarantine.
-        const projConvID = uid();
-        await sql`INSERT INTO kabiro.ticket_conversation(id, project_id, created_by) VALUES (${projConvID}, ${owned.projectID}, ${owned.userID})`;
-        const pCmd = {
-          kind: "project-message" as const,
-          commandId: uid(),
-          projectId: owned.projectID,
-          createdBy: owned.userID,
-          conversationId: projConvID,
-          ticketId: null,
-          text: "Investigate",
-        };
-        const pAuth = {
-          mode: "plan" as const,
-          conversationVersion: 1,
-          modelId: "owned-model",
-          skillRevisionIds: [],
-          requiredSkillRevisionIds: [],
-        };
-        const addEntry = async (tx: Parameters<typeof appendConversationEntry>[0]) => {
-          await appendConversationEntry(tx, projConvID, {
-            kind: "user-message",
-            actor: "user",
-            mode: "plan",
-            body: pCmd.text,
-            payload: {},
-            citations: [],
-            inReplyToEntryId: null,
-            requirementRevisionId: null,
-            createdBy: owned.userID,
-          });
-        };
-        await expect(
-          store.admit(pCmd, pAuth, async (tx) => {
-            await addEntry(tx);
-            throw new Error("Injected failure");
-          }),
-        ).rejects.toThrow("Injected failure");
-        expect(await store.getByCommand(pCmd.commandId)).toBeNull();
-        const admissions = await Promise.all(
-          Array.from({ length: 4 }, () => store.admit(pCmd, pAuth, addEntry)),
-        );
-        expect([
-          new Set(admissions.map((r) => r.turn.id)).size,
-          admissions.filter((r) => !r.replayed).length,
-        ]).toEqual([1, 1]);
-        const turnId = admissions[0]?.turn.id ?? "";
-        expect(
-          (await Promise.all(Array.from({ length: 4 }, () => store.beginDispatch(turnId)))).filter(
-            Boolean,
-          ),
-        ).toHaveLength(1);
-        expect(await store.markRunning(turnId, async () => {})).toBe(true);
-        expect([
-          await store.settle(turnId, "completed", "Ok"),
-          await store.settle(turnId, "completed", "Dup"),
-        ]).toEqual([true, false]);
-        const next = await store.admit({ ...pCmd, commandId: uid() }, pAuth);
-        await store.getPending(next.turn.id);
-        await store.beginDispatch(next.turn.id);
-        expect([
-          await store.quarantineExpiredProject(next.turn.id),
-          await store.quarantineExpiredProject(next.turn.id),
-        ]).toEqual([true, false]);
       },
     );
   }, 45_000);
