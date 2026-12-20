@@ -1,8 +1,14 @@
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import { z } from "zod";
-import type { ConversationEntry, InterviewQuestion } from "#domain/conversation";
+import {
+  type ConversationEntry,
+  type InterviewQuestion,
+  interviewAnswerInput,
+  interviewQuestionInput,
+} from "#domain/conversation";
 import { requirementContentInput } from "#domain/requirement";
 import { formatPlural, t } from "../../app/i18n/client";
+import { Checkbox } from "../../app/ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
 import { markdownHTML } from "../../planning/editor/client";
@@ -12,20 +18,22 @@ import {
   activityGroupState,
   activityGroupSummary,
   activityStatus,
-} from "./conversation-activity";
+  interviewOptions,
+} from "./client";
 import {
   ASSISTANT_BUBBLE_BASE,
+  BUBBLE_TIME_CLASS,
   ChatMessageBubble,
   ConversationMessageBubble,
+  conversationCitationRefs,
+  delegateCitationClick,
   formatChatClock,
   InlineCodeText,
   MARKDOWN_BODY_CLASS,
   MessageCopy,
+  USER_BUBBLE_BASE,
+  USER_BUBBLE_SURFACE,
 } from "./conversation-message-parts";
-import { diffSpecProposals, type SpecProposalSnapshot } from "./conversation-proposal-diff";
-import { ConversationQuestionCard, conversationQuestion } from "./conversation-questions";
-
-export { conversationQuestion };
 
 type AgentActivity = NonNullable<AgentMessage["activity"]>;
 
@@ -35,11 +43,8 @@ const ACTIVITY_PRE_CLASS =
   "max-h-60 overflow-auto text-ink font-mono text-sm leading-[var(--leading-body)] whitespace-pre-wrap [overflow-wrap:anywhere]";
 const ACTIVITY_NAV_BUTTON_CLASS =
   "quiet-button p-1 border-transparent rounded-xs bg-transparent shadow-none text-xs translate-none hover:not-disabled:bg-accent max-[760px]:min-h-11 pointer-coarse:min-h-11";
-const DIFF_LINE_BASE_CLASS =
-  "spec-diff-line flex items-start gap-1.5 m-0 py-1 px-2 rounded-xs text-xs leading-[1.45]";
-const DIFF_REMOVED_CLASS =
-  "bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-ink-muted line-through";
-const DIFF_ADDED_CLASS = "bg-[color-mix(in_srgb,var(--color-success)_11%,transparent)] text-ink";
+const INTERVIEW_OPTIONS_CLASS =
+  "interview-options grid min-w-0 -mx-3 mt-1 mb-0 p-0 border-0 border-t border-line-subtle/80 divide-y divide-line-subtle/75 gap-0 [&>label]:grid [&>label]:grid-cols-[auto_minmax(0,1fr)] [&>label]:items-start [&>label]:gap-2 [&>label]:py-2 [&>label]:px-3 [&>label]:border-0 [&>label]:rounded-none [&>label]:bg-transparent [&>label]:cursor-pointer [&>label]:transition-colors [&>label]:duration-[var(--duration-fast)] [&>label:hover]:bg-river-soft/45 [&>label]:font-[inherit] [&>label]:tracking-normal [&>label]:normal-case max-[760px]:[&>label]:min-w-11 max-[760px]:[&>label]:min-h-11 pointer-coarse:[&>label]:min-w-11 pointer-coarse:[&>label]:min-h-11 [&_input]:size-[0.9rem] [&_input]:mt-0.5 [&_input]:mb-0 [&_input]:mx-0 [&_input]:p-0 [&_input]:accent-river-deep [&>label>span]:grid [&>label>span]:gap-0.5 [&>label>span]:text-sm [&_strong]:text-sm [&_strong]:font-medium [&_small]:text-ink-muted [&_small]:font-sans [&_small]:text-xs [&_small]:font-normal [&_small]:leading-[1.4] [&_small]:tracking-normal [&_small]:normal-case";
 const COLLAPSIBLE_ERROR_TOOLS = new Set(["glob", "grep", "read", "list", "search"]);
 
 const activityIndicatorClass = (status: string | undefined) =>
@@ -51,18 +56,23 @@ const activityIndicatorClass = (status: string | undefined) =>
         ? "bg-danger"
         : "bg-ink-faint";
 
-const activityStatusLabel = (status: string | undefined, activityState: AgentActivity["status"]) =>
+const activityStatusLabel = (status: string | undefined, state: AgentActivity["status"]) =>
   t(
     status === "interrupted"
       ? "common.chatActivityInterrupted"
-      : activityState === "completed"
+      : state === "completed"
         ? "common.done"
-        : activityState === "error"
+        : state === "error"
           ? "common.chatActivityFailed"
-          : activityState === "pending"
+          : state === "pending"
             ? "common.chatActivityQueued"
             : "common.chatActivityRunning",
   );
+
+export function conversationQuestion(entry: ConversationEntry): InterviewQuestion | undefined {
+  const parsed = interviewQuestionInput.safeParse(entry.payload["question"]);
+  return parsed.success ? parsed.data : undefined;
+}
 
 export function ChangeAgentMessage(props: {
   message: AgentMessage;
@@ -222,8 +232,8 @@ export function ChangeAgentActivityGroup(props: {
                 stopped={props.stopped ?? false}
                 onNavigate={props.onNavigate}
                 onActivityToggle={(open) =>
-                  setOpened((previous) => {
-                    const next = new Set(previous);
+                  setOpened((prev) => {
+                    const next = new Set(prev);
                     if (open) next.add(message().id);
                     else next.delete(message().id);
                     return next;
@@ -238,14 +248,435 @@ export function ChangeAgentActivityGroup(props: {
   );
 }
 
+function InterviewAnswerForm(props: {
+  question: InterviewQuestion;
+  pending: boolean;
+  storageKey: string;
+  onSubmit(event: SubmitEvent): void;
+  onQuickAnswer?:
+    | ((answer: { selectedOptionIds: string[]; customText: string }) => void)
+    | undefined;
+}) {
+  const choices = createMemo(() => interviewOptions(props.question));
+  const [selected, setSelected] = createSignal<string[]>(
+    untrack(() => {
+      try {
+        return interviewAnswerInput
+          .parse(JSON.parse(localStorage.getItem(props.storageKey) ?? "null"))
+          .selectedOptionIds.filter((id) => !choices().customOptionIds.includes(id));
+      } catch {
+        return [];
+      }
+    }),
+  );
+  const choose = (id: string, checked: boolean) => {
+    const ids =
+      props.question.type === "single-select"
+        ? [id]
+        : checked
+          ? [...selected(), id]
+          : selected().filter((v) => v !== id);
+    setSelected(ids);
+    try {
+      localStorage.setItem(
+        props.storageKey,
+        JSON.stringify({ selectedOptionIds: ids, customText: "" }),
+      );
+    } catch {}
+  };
+
+  return (
+    <Switch>
+      <Match when={props.question.type === "free-text"}>{null}</Match>
+      <Match when={props.question.type === "single-select" ? props.onQuickAnswer : undefined}>
+        {(quickAnswer) => (
+          <div class="interview-quick-choices -mx-3 -mb-2 mt-1 border-t border-line-subtle/80">
+            <fieldset
+              class="interview-choice-chips flex flex-col divide-y divide-line-subtle/75 m-0 p-0 border-0"
+              aria-label={t("common.chatAnswerOptionsAria")}
+            >
+              <For each={choices().options} keyed={(o) => o.id}>
+                {(option) => (
+                  <button
+                    type="button"
+                    class="interview-choice-chip flex items-center justify-between gap-2 w-full py-2 px-3 max-[760px]:min-h-11 pointer-coarse:min-h-11 border-0 rounded-none bg-transparent text-ink text-left cursor-pointer transition-colors duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-soft/55 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus last:rounded-b-[14px]"
+                    disabled={props.pending}
+                    onClick={() =>
+                      quickAnswer()({ selectedOptionIds: [option().id], customText: "" })
+                    }
+                  >
+                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <strong class="text-sm font-medium text-ink">
+                        <InlineCodeText text={option().label} />
+                      </strong>
+                      <Show when={option().description}>
+                        {(description) => (
+                          <small class="text-xs text-ink-muted font-normal normal-case tracking-normal leading-[1.4]">
+                            <InlineCodeText text={description()} />
+                          </small>
+                        )}
+                      </Show>
+                    </span>
+                    <span class="flex-none text-xs text-river-deep/70" aria-hidden="true">
+                      →
+                    </span>
+                  </button>
+                )}
+              </For>
+            </fieldset>
+          </div>
+        )}
+      </Match>
+      <Match when={props.question.type === "multi-select"}>
+        <form
+          class="interview-poll-form grid gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (selected().length > 0 && props.onQuickAnswer)
+              props.onQuickAnswer({ selectedOptionIds: selected(), customText: "" });
+            else props.onSubmit(event);
+          }}
+        >
+          <fieldset class={INTERVIEW_OPTIONS_CLASS} aria-label={t("common.chatAnswerOptionsAria")}>
+            <For each={choices().options} keyed={(o) => o.id}>
+              {(option) => (
+                <label>
+                  <Checkbox
+                    name="option"
+                    value={option().id}
+                    checked={selected().includes(option().id)}
+                    onCheckedChange={(checked) => choose(option().id, checked === true)}
+                  />
+                  <span>
+                    <strong>
+                      <InlineCodeText text={option().label} />
+                    </strong>
+                    <Show when={option().description}>
+                      {(description) => (
+                        <small>
+                          <InlineCodeText text={description()} />
+                        </small>
+                      )}
+                    </Show>
+                  </span>
+                </label>
+              )}
+            </For>
+          </fieldset>
+          <div class="interview-answer-actions flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              class="agent-control primary ms-auto inline-flex h-8 items-center justify-center gap-1.5 px-2 border border-transparent rounded-xs text-ink-inverse bg-river-deep text-sm max-[760px]:min-w-11 max-[760px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11"
+              disabled={props.pending || selected().length === 0}
+            >
+              {t("common.chatSendAnswer")}
+            </button>
+          </div>
+        </form>
+      </Match>
+    </Switch>
+  );
+}
+
+function ConversationQuestionCard(props: {
+  entry: ConversationEntry;
+  question: InterviewQuestion;
+  answered: boolean;
+  answerSummary: string | undefined;
+  selectedOptionIds?: readonly string[] | undefined;
+  canAnswer: boolean;
+  pending: boolean;
+  answerStorageKey: string;
+  onAnswer(event: SubmitEvent, question: InterviewQuestion): void;
+  onQuickAnswer?:
+    | ((
+        question: InterviewQuestion,
+        answer: { selectedOptionIds: string[]; customText: string },
+      ) => void)
+    | undefined;
+  onResume(): void;
+  onCitation(citation: ConversationEntry["citations"][number]): void;
+}) {
+  const choices = createMemo(() => interviewOptions(props.question));
+  const questionMessageHTML = createMemo(() => {
+    const msg = String(props.entry.payload["message"] ?? "").trim();
+    return msg ? markdownHTML(msg, false, conversationCitationRefs(props.entry.citations)) : "";
+  });
+  const copyText = () =>
+    [String(props.entry.payload["message"] ?? ""), props.entry.body].filter(Boolean).join("\n\n");
+  const clock = () => formatChatClock(props.entry.createdAt);
+  const selectedIds = createMemo(() => new Set(props.selectedOptionIds ?? []));
+
+  return (
+    <>
+      <article
+        class={[
+          "agent-message assistant conversation-question group/msg relative min-w-0 shrink-0 grid gap-1.5 box-border max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 rounded-[16px_16px_16px_4px] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none",
+          props.answered
+            ? "is-answered w-fit border border-[color-mix(in_srgb,var(--line-subtle)_85%,var(--glass-border))] bg-[color-mix(in_srgb,var(--material-card)_70%,transparent)] [&>p]:m-0 [&>p]:text-ink-muted [&>p]:text-sm [&>p]:leading-[var(--leading-body)] [&>strong]:text-sm [&>strong]:font-semibold [&>strong]:leading-[1.45]"
+            : "w-[90%] border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)]",
+        ]}
+        id={`conversation-entry-${props.entry.id}`}
+        tabindex="-1"
+        title={clock() || undefined}
+      >
+        <Show when={questionMessageHTML()}>
+          {(html) => (
+            /* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: The parsed native citation buttons provide keyboard activation; this container only delegates their click events. */
+            <div
+              class={[MARKDOWN_BODY_CLASS, "text-ink-muted"]}
+              innerHTML={html()}
+              onClick={(event) =>
+                delegateCitationClick(event, props.entry.citations, props.onCitation)
+              }
+            />
+          )}
+        </Show>
+        <strong>
+          <InlineCodeText text={props.entry.body} />
+        </strong>
+        <Show
+          when={props.answered}
+          fallback={
+            <Show
+              when={props.canAnswer}
+              fallback={
+                <button type="button" class="quiet-button" onClick={() => props.onResume()}>
+                  {t("common.chatContinueClarification")}
+                </button>
+              }
+            >
+              <InterviewAnswerForm
+                question={props.question}
+                pending={props.pending}
+                storageKey={props.answerStorageKey}
+                onSubmit={(event) => props.onAnswer(event, props.question)}
+                onQuickAnswer={
+                  props.onQuickAnswer
+                    ? (answer) => props.onQuickAnswer?.(props.question, answer)
+                    : undefined
+                }
+              />
+            </Show>
+          }
+        >
+          <Show when={choices().options.length > 0}>
+            <ul
+              class="interview-poll-frozen grid gap-1 mt-0.5 mb-0 mx-0 p-0 list-none"
+              aria-label={t("common.chatAnsweredOptionsAria")}
+            >
+              <For each={choices().options} keyed={(o) => o.id}>
+                {(option) => {
+                  const chosen = () => selectedIds().has(option().id);
+                  return (
+                    <li
+                      class={[
+                        "interview-poll-frozen-item flex items-baseline gap-1.5 text-xs",
+                        chosen() ? "is-chosen text-ink font-medium" : "text-ink-faint",
+                      ]}
+                    >
+                      <span
+                        class="interview-poll-check flex-none text-river-deep text-xs"
+                        aria-hidden="true"
+                      >
+                        {chosen() ? "✓" : "○"}
+                      </span>
+                      <span>
+                        <InlineCodeText text={option().label} />
+                      </span>
+                    </li>
+                  );
+                }}
+              </For>
+            </ul>
+          </Show>
+          <Show when={clock()}>{(time) => <time class={BUBBLE_TIME_CLASS}>{time()}</time>}</Show>
+        </Show>
+        <MessageCopy text={copyText()} scope={props.entry.id} />
+      </article>
+      <Show when={props.answered ? props.answerSummary : undefined}>
+        {(summary) => (
+          <article
+            class={[USER_BUBBLE_BASE, "is-poll-answer mt-1.5"]}
+            id={`conversation-entry-${props.entry.id}-answer`}
+            tabindex="-1"
+          >
+            <small class="sr-only">{t("common.chatYourAnswer")}</small>
+            <div class={USER_BUBBLE_SURFACE}>
+              <div class={MARKDOWN_BODY_CLASS} innerHTML={markdownHTML(summary())} />
+            </div>
+            <MessageCopy text={summary()} scope={`${props.entry.id}:answer`} user />
+          </article>
+        )}
+      </Show>
+    </>
+  );
+}
+
+const proposalTicketSchema = z.object({
+  title: z.string().trim().min(1),
+  description: z.string().optional(),
+});
+const proposalEpicSchema = z.object({
+  epic: z.object({ title: z.string().trim().min(1), description: z.string().default("") }),
+  members: z.array(z.object({ title: z.string().trim().min(1) })).default([]),
+});
+
+function parseProposalCardPreview(entry: ConversationEntry) {
+  const body = entry.body.trim();
+  const epicParsed = proposalEpicSchema.safeParse(entry.payload["epicProposal"]);
+  if (epicParsed.success) {
+    const summary = epicParsed.data.epic.description.trim();
+    return {
+      badge: t("common.chatEpicProposal"),
+      title: epicParsed.data.epic.title,
+      summary: summary || body,
+      memberCount: epicParsed.data.members.length,
+      showBodyNote: Boolean(body && summary && body !== summary),
+    };
+  }
+  const reqParsed = requirementContentInput.safeParse(entry.payload["requirement"]);
+  if (!reqParsed.success) return undefined;
+  const ticketParsed = proposalTicketSchema.safeParse(entry.payload["ticket"]);
+  const summary = reqParsed.data.summary.trim();
+  return {
+    badge: t("common.chatSpecProposal"),
+    title: ticketParsed.success ? ticketParsed.data.title : t("common.chatProposedSpecification"),
+    summary,
+    memberCount: undefined,
+    showBodyNote: Boolean(body && body !== summary),
+  };
+}
+
+function ConversationProposalCard(props: {
+  entry: ConversationEntry;
+  grouped?: boolean | undefined;
+  requirementApproved: boolean;
+  requirementCurrent: boolean;
+  pending: boolean;
+  requirementVisible: boolean;
+  createdTicketId?: string | undefined;
+  onReviewRequirements(): void;
+}) {
+  const entry = () => props.entry;
+  const preview = createMemo(() => parseProposalCardPreview(entry()));
+  const isEpic = () => Boolean(entry().payload["epicProposal"]);
+  const clock = () => formatChatClock(entry().createdAt);
+  const bodyHTML = createMemo(() => markdownHTML(entry().body));
+
+  return (
+    <>
+      <Show when={preview()?.showBodyNote}>
+        <article
+          class={[ASSISTANT_BUBBLE_BASE, props.grouped ? "is-grouped mt-0.5" : "mt-2.5"]}
+          tabindex="-1"
+          title={clock() || undefined}
+        >
+          <div class={["spec-proposal-commentary", MARKDOWN_BODY_CLASS]} innerHTML={bodyHTML()} />
+        </article>
+      </Show>
+      <article
+        class={[
+          "agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none",
+          { "is-epic": Boolean(isEpic()) },
+          props.grouped || preview()?.showBodyNote ? "is-grouped mt-1" : "mt-2.5",
+        ]}
+        id={`conversation-entry-${entry().id}`}
+        tabindex="-1"
+        title={clock() || undefined}
+      >
+        <MessageCopy text={entry().body} scope={entry().id} />
+        <header class="spec-proposal-top flex flex-wrap items-center gap-y-0.5 gap-x-2">
+          <span
+            class="spec-proposal-badge inline-flex items-center gap-1 text-river-deep font-sans text-[11px] font-medium leading-[1.2] whitespace-nowrap [&>svg]:size-3 [&>svg]:flex-none"
+            data-kind={isEpic() ? "epic" : "spec"}
+          >
+            <Icon name={isEpic() ? "epic" : "ticket"} />
+            <span>
+              {preview()?.badge ??
+                t(isEpic() ? "common.chatEpicProposal" : "common.chatSpecProposal")}
+            </span>
+          </span>
+          <Show when={preview()?.memberCount}>
+            {(count) => (
+              <span class="spec-proposal-count text-ink-faint font-sans text-[11px] font-medium leading-[1.3] whitespace-nowrap">
+                ·{" "}
+                {formatPlural(count(), {
+                  one: "common.ticketCountOne",
+                  other: "common.ticketCountOther",
+                })}
+              </span>
+            )}
+          </Show>
+          <Show when={preview()?.title}>
+            {(title) => (
+              <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-sm font-semibold leading-[1.35] [overflow-wrap:anywhere]">
+                {title()}
+              </h3>
+            )}
+          </Show>
+        </header>
+        <Show
+          when={preview()?.summary}
+          fallback={<div class={MARKDOWN_BODY_CLASS} innerHTML={bodyHTML()} />}
+        >
+          {(summary) => (
+            <p class="spec-proposal-summary m-0 text-ink-muted text-sm leading-[1.55] [overflow-wrap:anywhere] line-clamp-3">
+              <InlineCodeText text={summary()} />
+            </p>
+          )}
+        </Show>
+        <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-line-subtle/80">
+          <div class="spec-proposal-meta flex flex-wrap items-center gap-2">
+            <Show when={props.requirementApproved}>
+              <span class="approved justify-self-start inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-[11px] font-semibold leading-[1.3]">
+                {t("common.chatApproved")}
+              </span>
+            </Show>
+            <Show when={entry().requirementRevisionId && !props.requirementCurrent}>
+              <small class="spec-proposal-superseded text-ink-faint font-sans text-[11px] font-medium leading-[1.3] tracking-normal normal-case">
+                {t("common.chatSupersededRevision")}
+              </small>
+            </Show>
+            <Show when={clock()}>
+              {(time) => (
+                <time class="font-sans text-[10px] tabular-nums text-ink-faint/80">{time()}</time>
+              )}
+            </Show>
+          </div>
+          <Show when={isEpic() || !props.requirementVisible}>
+            <button
+              type="button"
+              class="spec-proposal-cta inline-flex items-center gap-1 py-1 px-2.5 border border-line-accent rounded-pill bg-accent text-river-deep font-sans text-xs font-semibold leading-[1.3] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse max-[760px]:min-h-10 pointer-coarse:min-h-10"
+              disabled={props.pending}
+              onClick={() => props.onReviewRequirements()}
+            >
+              <span>
+                {t(
+                  isEpic()
+                    ? "common.chatReviewEpic"
+                    : props.createdTicketId || entry().payload["ticketId"]
+                      ? "common.chatOpenSpec"
+                      : "common.chatReviewCreateTicket",
+                )}
+              </span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </Show>
+        </footer>
+      </article>
+    </>
+  );
+}
+
 export function ConversationEntryCard(props: {
   entry: ConversationEntry;
   grouped?: boolean | undefined;
   answered: boolean;
   answerSummary: string | undefined;
+  selectedOptionIds?: readonly string[] | undefined;
   requirementApproved: boolean;
   requirementCurrent: boolean;
-  previousRequirement?: SpecProposalSnapshot | undefined;
   canAnswer: boolean;
   pending: boolean;
   answerStorageKey: string;
@@ -282,6 +713,7 @@ export function ConversationEntryCard(props: {
             question={currentQuestion()}
             answered={props.answered}
             answerSummary={props.answerSummary}
+            selectedOptionIds={props.selectedOptionIds}
             canAnswer={props.canAnswer}
             pending={props.pending}
             answerStorageKey={props.answerStorageKey}
@@ -298,7 +730,6 @@ export function ConversationEntryCard(props: {
           grouped={props.grouped}
           requirementApproved={props.requirementApproved}
           requirementCurrent={props.requirementCurrent}
-          previousRequirement={props.previousRequirement}
           pending={props.pending}
           requirementVisible={props.requirementVisible}
           createdTicketId={props.createdTicketId}
@@ -306,293 +737,5 @@ export function ConversationEntryCard(props: {
         />
       </Match>
     </Switch>
-  );
-}
-
-const proposalTicketSchema = z.object({
-  title: z.string().trim().min(1),
-  description: z.string().optional(),
-});
-const proposalEpicSchema = z.object({
-  epic: z.object({ title: z.string().trim().min(1), description: z.string().default("") }),
-  members: z.array(z.object({ title: z.string().trim().min(1) })).default([]),
-});
-
-function parseProposalCardPreview(entry: ConversationEntry) {
-  const epicParsed = proposalEpicSchema.safeParse(entry.payload["epicProposal"]);
-  if (epicParsed.success) {
-    const { epic, members } = epicParsed.data;
-    const summary = epic.description.trim();
-    const body = entry.body.trim();
-    return {
-      kind: "epic" as const,
-      badge: t("common.chatEpicProposal"),
-      title: epic.title,
-      summary: summary || body,
-      checklistLabel: t("common.chatProposedTickets"),
-      checklistItems: members.map((member) => member.title),
-      memberCount: members.length,
-      showBodyNote: Boolean(body && summary && body !== summary),
-    };
-  }
-  const requirementParsed = requirementContentInput.safeParse(entry.payload["requirement"]);
-  if (requirementParsed.success) {
-    const ticketParsed = proposalTicketSchema.safeParse(entry.payload["ticket"]);
-    const summary = requirementParsed.data.summary.trim();
-    const body = entry.body.trim();
-    return {
-      kind: "spec" as const,
-      badge: t("common.chatSpecProposal"),
-      title: ticketParsed.success ? ticketParsed.data.title : t("common.chatProposedSpecification"),
-      summary,
-      checklistLabel: t("common.chatAcceptanceCriteria"),
-      checklistItems: requirementParsed.data.acceptanceCriteria,
-      memberCount: undefined,
-      showBodyNote: Boolean(body && body !== summary),
-    };
-  }
-  return undefined;
-}
-
-const DiffChangeBlock = (props: {
-  change: { readonly before: string; readonly after: string };
-}) => (
-  <div class="spec-diff-block grid gap-1 m-0 p-0 list-none">
-    <p class={[DIFF_LINE_BASE_CLASS, "is-removed", DIFF_REMOVED_CLASS]}>− {props.change.before}</p>
-    <p class={[DIFF_LINE_BASE_CLASS, "is-added", DIFF_ADDED_CLASS]}>+ {props.change.after}</p>
-  </div>
-);
-
-function ConversationProposalCard(props: {
-  entry: ConversationEntry;
-  grouped?: boolean | undefined;
-  requirementApproved: boolean;
-  requirementCurrent: boolean;
-  previousRequirement?: SpecProposalSnapshot | undefined;
-  pending: boolean;
-  requirementVisible: boolean;
-  createdTicketId?: string | undefined;
-  onReviewRequirements(): void;
-}) {
-  const entry = () => props.entry;
-  const preview = createMemo(() => parseProposalCardPreview(entry()));
-  const isEpic = () => Boolean(entry().payload["epicProposal"]);
-  const actionLabel = () =>
-    t(
-      isEpic()
-        ? "common.chatReviewEpic"
-        : props.createdTicketId || entry().payload["ticketId"]
-          ? "common.chatOpenSpec"
-          : "common.chatReviewCreateTicket",
-    );
-  const visibleCriteria = () => preview()?.checklistItems.slice(0, 2) ?? [];
-  const remainingCriteria = () =>
-    Math.max(0, (preview()?.checklistItems.length ?? 0) - visibleCriteria().length);
-  const [showDiff, setShowDiff] = createSignal(true);
-  const proposalDiff = createMemo(() => {
-    const current = preview();
-    if (!current || isEpic()) return undefined;
-    return diffSpecProposals(props.previousRequirement, {
-      title: current.title,
-      summary: current.summary,
-      acceptanceCriteria: current.checklistItems,
-    });
-  });
-
-  const clock = () => formatChatClock(entry().createdAt);
-  const bodyHTML = createMemo(() => markdownHTML(entry().body));
-
-  return (
-    <>
-      <Show when={preview()?.showBodyNote}>
-        <article
-          class={[ASSISTANT_BUBBLE_BASE, props.grouped ? "is-grouped mt-0.5" : "mt-2.5"]}
-          tabindex="-1"
-          title={clock() || undefined}
-        >
-          <div class={["spec-proposal-commentary", MARKDOWN_BODY_CLASS]} innerHTML={bodyHTML()} />
-        </article>
-      </Show>
-
-      <article
-        class={[
-          "agent-message assistant conversation-requirement spec-proposal-card group/msg relative min-w-0 shrink-0 grid gap-2 box-border w-[90%] max-w-[90%] self-start first:mt-0 py-2.5 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[14px_14px_14px_4px] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink transition-[border-color] duration-[var(--duration-fast)] ease-standard hover:border-line-default animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none",
-          { "is-epic": Boolean(isEpic()) },
-          props.grouped || preview()?.showBodyNote ? "is-grouped mt-1" : "mt-2.5",
-        ]}
-        id={`conversation-entry-${entry().id}`}
-        tabindex="-1"
-        title={clock() || undefined}
-      >
-        <MessageCopy text={entry().body} scope={entry().id} />
-
-        <header class="spec-proposal-top flex flex-wrap items-center gap-y-0.5 gap-x-2">
-          <span
-            class="spec-proposal-badge inline-flex items-center gap-1 text-river-deep font-sans text-[11px] font-medium leading-[1.2] whitespace-nowrap [&>svg]:size-3 [&>svg]:flex-none"
-            data-kind={isEpic() ? "epic" : "spec"}
-          >
-            <Icon name={isEpic() ? "epic" : "ticket"} />
-            <span>
-              {preview()?.badge ??
-                t(isEpic() ? "common.chatEpicProposal" : "common.chatSpecProposal")}
-            </span>
-          </span>
-          <Show when={proposalDiff()?.hasDiff ? proposalDiff() : undefined}>
-            {(diff) => (
-              <button
-                type="button"
-                class="spec-proposal-diff-toggle inline-flex items-center gap-1 ms-auto py-0.5 px-2 min-h-0 border border-line-subtle rounded-pill bg-chrome/60 text-ink-soft font-mono text-[10.5px] font-medium leading-[1.3] cursor-pointer aria-pressed:border-line-accent aria-pressed:bg-accent aria-pressed:text-river-deep"
-                aria-pressed={showDiff() ? "true" : "false"}
-                onClick={() => setShowDiff((open) => !open)}
-              >
-                {t(showDiff() ? "common.chatDiff" : "common.chatViewDiff")}
-                <Show when={diff().addedCount > 0}>
-                  <span class="is-added text-success">+{diff().addedCount}</span>
-                </Show>
-                <Show when={diff().removedCount > 0}>
-                  <span class="is-removed text-danger">-{diff().removedCount}</span>
-                </Show>
-              </button>
-            )}
-          </Show>
-          <Show when={preview()?.memberCount}>
-            {(count) => (
-              <span class="spec-proposal-count text-ink-faint font-sans text-[11px] font-medium leading-[1.3] whitespace-nowrap">
-                ·{" "}
-                {formatPlural(count(), {
-                  one: "common.ticketCountOne",
-                  other: "common.ticketCountOther",
-                })}
-              </span>
-            )}
-          </Show>
-          <Show when={preview()?.title}>
-            {(title) => (
-              <h3 class="spec-proposal-title flex-[1_1_100%] mt-0.5 mb-0 mx-0 text-ink font-sans text-sm font-semibold leading-[1.35] [overflow-wrap:anywhere]">
-                {title()}
-              </h3>
-            )}
-          </Show>
-        </header>
-
-        <Show
-          when={preview()}
-          fallback={<div class={MARKDOWN_BODY_CLASS} innerHTML={bodyHTML()} />}
-        >
-          {(card) => (
-            <Show
-              when={proposalDiff()?.hasDiff && showDiff() ? proposalDiff() : undefined}
-              fallback={
-                <>
-                  <Show when={card().summary}>
-                    {(summary) => (
-                      <p class="spec-proposal-summary m-0 text-ink-muted text-sm leading-[1.55] [overflow-wrap:anywhere] line-clamp-2">
-                        <InlineCodeText text={summary()} />
-                      </p>
-                    )}
-                  </Show>
-                  <Show when={visibleCriteria().length > 0}>
-                    <ul class="spec-proposal-checklist grid gap-1.5 m-0 p-0 list-none text-ink text-sm leading-[1.45]">
-                      <For each={visibleCriteria()}>
-                        {(criterion) => (
-                          <li class="spec-proposal-checklist-item grid grid-cols-[auto_minmax(0,1fr)] items-start gap-2">
-                            <span
-                              class="spec-proposal-checkbox size-[13px] mt-1 border-[1.5px] border-line-strong rounded-[3.5px] bg-input"
-                              aria-hidden="true"
-                            />
-                            <span class="spec-proposal-criterion-text line-clamp-1 text-xs text-ink-soft">
-                              <InlineCodeText text={criterion} />
-                            </span>
-                          </li>
-                        )}
-                      </For>
-                      <Show when={remainingCriteria() > 0}>
-                        <li class="spec-proposal-more pl-5 text-ink-faint font-mono text-xs font-medium leading-[1.3]">
-                          {remainingCriteria() === 1
-                            ? t("common.chatMoreCriteriaOne")
-                            : t("common.chatMoreCriteria", { count: remainingCriteria() })}
-                        </li>
-                      </Show>
-                    </ul>
-                  </Show>
-                </>
-              }
-            >
-              {(diff) => (
-                <section
-                  class="spec-proposal-diff grid gap-2"
-                  aria-label={t("common.chatSpecChangesAria")}
-                >
-                  <Show when={diff().titleChange}>
-                    {(change) => <DiffChangeBlock change={change()} />}
-                  </Show>
-                  <Show when={diff().summaryChange}>
-                    {(change) => <DiffChangeBlock change={change()} />}
-                  </Show>
-                  <Show when={diff().criteria.length > 0}>
-                    <ul class="spec-diff-criteria grid gap-1 m-0 p-0 list-none">
-                      <For each={diff().criteria}>
-                        {(line) => (
-                          <li
-                            class={`${DIFF_LINE_BASE_CLASS} is-${line.kind} ${
-                              line.kind === "added"
-                                ? DIFF_ADDED_CLASS
-                                : line.kind === "removed"
-                                  ? DIFF_REMOVED_CLASS
-                                  : "text-ink-muted"
-                            }`}
-                          >
-                            <span
-                              class="spec-diff-sign flex-none font-mono font-semibold"
-                              aria-hidden="true"
-                            >
-                              {line.kind === "added" ? "+" : line.kind === "removed" ? "−" : "·"}
-                            </span>
-                            <span>
-                              <InlineCodeText text={line.text} />
-                            </span>
-                          </li>
-                        )}
-                      </For>
-                    </ul>
-                  </Show>
-                </section>
-              )}
-            </Show>
-          )}
-        </Show>
-
-        <footer class="spec-proposal-footer flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-line-subtle/80">
-          <div class="spec-proposal-meta flex flex-wrap items-center gap-2">
-            <Show when={props.requirementApproved}>
-              <span class="approved justify-self-start inline-flex items-center py-0.5 px-2 rounded-pill text-success bg-success-soft font-sans text-[11px] font-semibold leading-[1.3]">
-                {t("common.chatApproved")}
-              </span>
-            </Show>
-            <Show when={entry().requirementRevisionId && !props.requirementCurrent}>
-              <small class="spec-proposal-superseded text-ink-faint font-sans text-[11px] font-medium leading-[1.3] tracking-normal normal-case">
-                {t("common.chatSupersededRevision")}
-              </small>
-            </Show>
-            <Show when={clock()}>
-              {(time) => (
-                <time class="font-sans text-[10px] tabular-nums text-ink-faint/80">{time()}</time>
-              )}
-            </Show>
-          </div>
-          <Show when={isEpic() || !props.requirementVisible}>
-            <button
-              type="button"
-              class="spec-proposal-cta inline-flex items-center gap-1 py-1 px-2.5 border border-line-accent rounded-pill bg-accent text-river-deep font-sans text-xs font-semibold leading-[1.3] cursor-pointer transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:text-ink-inverse max-[760px]:min-h-10 pointer-coarse:min-h-10"
-              disabled={props.pending}
-              onClick={() => props.onReviewRequirements()}
-            >
-              <span>{actionLabel()}</span>
-              <span aria-hidden="true">→</span>
-            </button>
-          </Show>
-        </footer>
-      </article>
-    </>
   );
 }

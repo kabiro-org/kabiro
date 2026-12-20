@@ -1,25 +1,23 @@
 /* Arbitrary user-HTML prose, TipTap/ProseMirror content, and highlight.js syntax tokens. */
 @layer components {
   .markdown-body {
-    font-size: 0.9375rem;
-    line-height: 1.65;
-    color: var(--color-ink);
+    @apply text-[0.9375rem] leading-[1.65] text-ink;
 
+    :is(h1, h2, h3) {
+      color: var(--color-ink);
+    }
     h1 {
       margin: var(--space-6) 0 var(--space-2);
-      color: var(--color-ink);
       font: 650 1.625rem / 1.25 var(--font-interface);
       letter-spacing: -0.025em;
     }
     h2 {
       margin: var(--space-5) 0 var(--space-2);
-      color: var(--color-ink);
       font: 600 1.25rem / 1.3 var(--font-interface);
       letter-spacing: -0.018em;
     }
     h3 {
       margin: var(--space-4) 0 var(--space-1-5);
-      color: var(--color-ink);
       font: 600 1.0625rem / 1.35 var(--font-interface);
       letter-spacing: -0.012em;
     }
@@ -77,81 +75,48 @@
       }
     }
     blockquote {
-      margin: 0.75em 0;
-      padding: var(--space-1) 0 var(--space-1) var(--space-3-5);
-      border-inline-start: 2.5px solid var(--line-strong);
-      color: var(--color-ink-muted);
+      @apply my-[0.75em] border-s-[2.5px] border-line-strong py-1 ps-3.5 text-ink-muted;
     }
     hr {
-      margin: var(--space-5) 0;
-      border: 0;
-      border-top: 1px solid var(--line-subtle);
+      @apply my-5 border-0 border-t border-line-subtle;
     }
     :is(code, pre) {
       font-family: var(--font-technical);
     }
     :not(pre) > code {
-      padding: 0.1em 0.35em;
-      border: 1px solid var(--line-subtle);
-      border-radius: 4px;
-      background: var(--material-code);
-      color: var(--color-ink);
-      font-size: 0.875em;
-      font-weight: 450;
+      @apply rounded-[4px] border border-line-subtle bg-code px-[0.35em] py-[0.1em] text-[0.875em] font-[450] text-ink;
     }
     pre {
-      margin: var(--space-3) 0;
-      overflow: auto;
-      padding: var(--space-3);
-      border: 1px solid var(--line-subtle);
-      border-radius: var(--radius-sm);
-      background: var(--material-code);
-      font-size: var(--text-sm);
-      line-height: 1.55;
+      @apply my-3 overflow-auto rounded-sm border border-line-subtle bg-code p-3 text-sm leading-[1.55];
       > code {
-        padding: 0;
-        border: 0;
-        background: transparent;
-        font-size: inherit;
+        @apply border-0 bg-transparent p-0 text-[inherit];
       }
       &:has(.reader-code-controls) {
-        position: relative;
-        padding-top: var(--space-8);
+        @apply relative pt-8;
       }
     }
     table {
-      display: block;
-      max-width: 100%;
-      margin: var(--space-3) 0;
-      overflow-x: auto;
-      border: 1px solid var(--line-subtle);
-      border-radius: var(--radius-sm);
-      font-size: var(--text-sm);
+      @apply my-3 block max-w-full overflow-x-auto rounded-sm border border-line-subtle text-sm;
     }
     :is(th, td) {
       vertical-align: top;
     }
     th {
-      background: var(--material-metadata);
-      color: var(--color-ink-soft);
-      font-weight: 600;
+      @apply bg-subpane font-semibold text-ink-soft;
     }
     tbody tr:hover > td {
-      background: var(--material-card-hover);
+      background: var(--material-row-hover);
     }
     a {
-      color: var(--color-river-deep);
-      text-underline-offset: var(--space-1);
+      @apply text-river-deep underline-offset-4;
     }
 
     .document-callout {
       --callout-tone: var(--color-river-deep);
       --callout-bg-tone: var(--color-river);
-      margin: var(--space-3) 0;
-      padding: var(--space-2-5) var(--space-3-5);
-      border: 1px solid color-mix(in srgb, var(--callout-tone) 26%, var(--line-subtle));
-      border-radius: var(--radius-sm);
-      background: color-mix(in srgb, var(--callout-bg-tone) 8%, var(--material-metadata));
+      @apply my-3 rounded-sm px-3.5 py-2.5;
+      border: 1px solid color-mix(in srgb, var(--callout-tone) 24%, var(--line-subtle));
+      background: color-mix(in srgb, var(--callout-bg-tone) 7%, var(--material-subpane));
       &[data-callout="tip"] {
         --callout-tone: var(--color-success);
         --callout-bg-tone: var(--color-success);
@@ -162,60 +127,18 @@
       }
     }
     :is(.document-callout-header, .document-callout-badge) {
-      display: inline-flex;
-      align-items: center;
-      margin: 0 0 var(--space-1);
-      padding: 0;
-      border: 0;
-      background: transparent;
+      @apply m-0 mb-1 inline-flex items-center border-0 bg-transparent p-0 font-sans text-xs font-semibold leading-[1.3] tracking-[0.04em] uppercase;
       color: var(--callout-tone);
-      font: var(--weight-semibold) var(--text-xs) / 1.3 var(--font-interface);
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
     }
     .document-callout-badge {
-      cursor: pointer;
-      border-radius: var(--radius-xs);
-      padding: 0.1rem 0.3rem;
-      margin-inline-start: -0.3rem;
-      transition: background-color var(--duration-fast) var(--ease-standard);
-      &:hover {
-        background: color-mix(in srgb, var(--color-ink) 7%, transparent);
-      }
+      @apply -ms-[0.3rem] cursor-pointer rounded-xs px-[0.3rem] py-[0.1rem] transition-colors duration-[var(--duration-fast)] ease-standard hover:bg-[color-mix(in_srgb,var(--color-ink)_7%,transparent)];
     }
 
     .document-toggle-trigger {
-      display: inline-grid;
-      place-items: center;
-      width: 1.5rem;
-      height: 1.5rem;
-      margin-top: 0.1rem;
-      padding: 0;
-      border: 0;
-      border-radius: var(--radius-xs);
-      background: transparent;
-      color: var(--color-ink-muted);
-      cursor: pointer;
-      transition:
-        background-color var(--duration-fast) var(--ease-standard),
-        color var(--duration-fast) var(--ease-standard),
-        transform var(--duration-fast) var(--ease-standard);
-      &:hover {
-        background: var(--material-chrome-hover);
-        color: var(--color-ink);
-      }
-      svg {
-        width: 0.875rem;
-        height: 0.875rem;
-        transition: transform var(--duration-fast) var(--ease-standard);
-      }
+      @apply mt-[0.1rem] inline-grid size-6 cursor-pointer place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-muted transition-[background-color,color,transform] duration-[var(--duration-fast)] ease-standard hover:bg-chrome-hover hover:text-ink [&_svg]:size-3.5 [&_svg]:transition-transform [&_svg]:duration-[var(--duration-fast)] [&_svg]:ease-standard;
     }
     div.document-toggle {
-      display: grid;
-      grid-template-columns: 1.5rem minmax(0, 1fr);
-      align-items: start;
-      gap: 0.15rem var(--space-1);
-      margin: var(--space-2-5) 0;
+      @apply my-2.5 grid grid-cols-[1.5rem_minmax(0,1fr)] items-start gap-x-1 gap-y-[0.15rem];
       &[data-open="true"] > .document-toggle-trigger svg {
         transform: rotate(90deg);
       }
@@ -224,24 +147,17 @@
       }
       .document-toggle-summary:empty::before {
         content: attr(data-placeholder);
-        color: var(--color-ink-faint);
-        pointer-events: none;
+        @apply pointer-events-none text-ink-faint;
       }
     }
     .document-toggle-inner {
       min-width: 0;
     }
     .document-toggle-summary {
-      font-weight: var(--weight-medium);
-      color: var(--color-ink);
-      list-style: none;
+      @apply list-none font-medium text-ink;
     }
     details.document-toggle {
-      margin: var(--space-2-5) 0;
-      padding: var(--space-1-5) var(--space-2-5);
-      border: 1px solid var(--line-subtle);
-      border-radius: var(--radius-sm);
-      background: color-mix(in srgb, var(--material-metadata) 60%, transparent);
+      @apply my-2.5 rounded-sm border border-line-subtle bg-subpane px-2.5 py-1.5;
       > summary.document-toggle-summary {
         cursor: pointer;
         list-style: disclosure-closed;
@@ -253,84 +169,34 @@
     }
 
     :is(.document-attachment, .kabiro-attachment-preview) {
-      gap: var(--space-1-5);
-      width: fit-content;
-      max-width: 100%;
+      @apply w-fit max-w-full gap-1.5;
     }
     .document-attachment {
-      display: grid;
-      margin: var(--space-3) 0;
+      @apply my-3 grid;
     }
     .kabiro-attachment-preview {
-      display: inline-grid;
-      margin: var(--space-2) 0;
-      color: var(--color-river-deep);
-      text-decoration: none;
+      @apply my-2 inline-grid text-river-deep no-underline;
     }
     :is(.document-attachment-image, .kabiro-attachment-image) {
-      display: block;
-      width: auto;
-      height: auto;
-      max-width: 100%;
-      max-height: 28rem;
-      border: 1px solid var(--line-subtle);
-      border-radius: var(--radius-sm);
-      object-fit: contain;
+      @apply block h-auto max-h-[28rem] w-auto max-w-full rounded-sm border border-line-subtle object-contain;
     }
     .attachment-image-action {
-      display: inline-flex;
-      align-items: center;
-      width: fit-content;
-      color: var(--color-river-deep);
-      font: var(--weight-medium) var(--text-xs) / var(--leading-label) var(--font-interface);
-      text-decoration: underline;
-      text-underline-offset: 0.16em;
+      @apply inline-flex w-fit items-center font-sans text-xs font-medium leading-[var(--leading-label)] text-river-deep underline underline-offset-[0.16em];
     }
     .kabiro-attachment-file {
-      display: inline-flex;
-      align-items: center;
-      gap: var(--space-1-5);
-      max-width: 100%;
-      padding: var(--space-1-5) var(--space-3);
-      border: 1px solid var(--line-default);
-      border-radius: var(--radius-control);
-      background: var(--material-input);
-      color: var(--color-river-deep);
-      font-size: var(--text-sm);
-      font-weight: var(--weight-medium);
-      text-decoration: none;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      vertical-align: middle;
-      &:hover {
-        border-color: var(--line-accent);
-        background: var(--material-accent);
-      }
+      @apply inline-flex max-w-full items-center gap-1.5 truncate rounded-control border border-line-default bg-input px-3 py-1.5 align-middle text-sm font-medium text-river-deep no-underline hover:border-line-accent hover:bg-accent;
     }
     .kabiro-mention {
-      display: inline-flex;
-      align-items: center;
-      padding: 0.02em 0.38em;
-      border-radius: var(--radius-xs);
-      background: var(--material-accent);
-      color: var(--color-river-deep);
-      font-weight: var(--weight-medium);
-      white-space: nowrap;
+      @apply inline-flex items-center whitespace-nowrap rounded-xs bg-accent px-[0.38em] py-[0.02em] font-medium text-river-deep;
     }
   }
 
   :is(.markdown-body, .tiptap) {
     table {
-      width: 100%;
-      border-collapse: separate;
-      border-spacing: 0;
+      @apply w-full border-separate border-spacing-0;
     }
     :is(th, td) {
-      padding: var(--space-2) var(--space-3);
-      border-right: 1px solid var(--line-subtle);
-      border-bottom: 1px solid var(--line-subtle);
-      text-align: left;
+      @apply border-r border-b border-line-subtle px-3 py-2 text-left;
     }
     tr > :is(td, th):last-child {
       border-right: 0;
@@ -339,48 +205,26 @@
       border-bottom: 0;
     }
     input[type="checkbox"] {
-      width: 15px;
-      height: 15px;
-      flex: none;
-      margin: 0;
-      padding: 0;
-      border-radius: 4px;
-      accent-color: var(--color-river-deep);
-      cursor: pointer;
+      @apply relative m-0 size-4 flex-none appearance-none cursor-pointer rounded-[5px] border-[1.5px] border-line-strong bg-transparent p-0 transition-[background-color,border-color,scale] duration-[var(--duration-fast)] ease-standard hover:border-river-deep active:scale-[0.92] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus checked:border-river-deep checked:bg-river-deep;
+      &:checked::after {
+        content: "";
+        @apply absolute inset-0 bg-ink-inverse;
+        mask:
+          url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 6.3 4.85 8.65 9.5 3.5' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+          center / 12px 12px no-repeat;
+      }
     }
   }
   .reader-code-controls {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline: 0;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--space-2);
-    padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-    border-bottom: 1px solid var(--line-subtle);
-    background: var(--material-metadata);
-    color: var(--color-ink-muted);
-    font: var(--text-xs) var(--font-interface);
+    @apply absolute inset-x-0 top-0 flex items-center justify-between gap-2 border-b border-line-subtle bg-subpane py-1 pr-2 pl-3 font-sans text-xs text-ink-muted;
     button {
-      min-height: 0;
-      border: 0;
-      border-radius: var(--radius-xs);
-      padding: var(--space-0-5) var(--space-2);
-      color: inherit;
-      background: transparent;
-      font: inherit;
-      &:hover {
-        color: var(--color-ink);
-        background: var(--material-accent);
-      }
+      @apply min-h-0 rounded-xs border-0 bg-transparent px-2 py-0.5 font-[inherit] text-inherit hover:bg-accent hover:text-ink;
     }
   }
 
   :is(.markdown-body, .code-viewer) {
     :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal) {
-      color: var(--color-river-deep);
-      font-weight: 500;
+      @apply font-medium text-river-deep;
     }
     :is(.hljs-string, .hljs-attr) {
       color: var(--color-success);
@@ -389,16 +233,14 @@
       color: var(--color-warning);
     }
     .hljs-comment {
-      color: var(--color-ink-muted);
-      font-style: italic;
+      @apply italic text-ink-muted;
     }
   }
   .markdown-body .hljs-title {
     color: var(--color-success);
   }
   .code-viewer :is(.hljs-title, .hljs-property) {
-    color: var(--color-ink);
-    font-weight: 600;
+    @apply font-semibold text-ink;
   }
   .code-viewer .hljs-type {
     color: var(--color-warning);
@@ -406,37 +248,16 @@
 
   .tiptap {
     table {
-      margin: 0;
-      border: 0;
-      border-radius: 0;
+      @apply m-0 rounded-none border-0;
     }
     :is(td, th) {
-      position: relative;
-      min-width: var(--space-12);
-      overflow-wrap: break-word;
+      @apply relative min-w-12 break-words;
     }
     .selectedCell::after {
-      position: absolute;
-      inset: 0;
-      z-index: 2;
-      background: var(--material-accent);
-      content: "";
-      pointer-events: none;
+      @apply pointer-events-none absolute inset-0 z-[2] bg-accent content-[""];
     }
     .column-resize-handle {
-      position: absolute;
-      top: 0;
-      right: -2px;
-      bottom: -1px;
-      width: 4px;
-      z-index: 4;
-      background: var(--color-river-deep);
-      opacity: 0;
-      cursor: col-resize;
-      transition: opacity var(--duration-fast) var(--ease-standard);
-      &:hover {
-        opacity: 0.7;
-      }
+      @apply absolute top-0 -right-[2px] -bottom-px z-[4] w-1 cursor-col-resize bg-river-deep opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard hover:opacity-70;
     }
     &.resize-cursor {
       cursor: col-resize;
@@ -445,45 +266,27 @@
       }
     }
     ul[data-type="taskList"] {
-      list-style: none;
-      padding-inline-start: 0;
-    }
-    ul[data-type="taskList"] > li {
-      display: flex;
-      align-items: flex-start;
-      gap: 0.55rem;
-      margin: 0.3em 0;
-      > label {
-        flex: none;
-        display: inline-flex;
-        align-items: center;
-        margin-top: 0.28em;
-        user-select: none;
-      }
-      > div {
-        min-width: 0;
-        flex: 1;
-        > p {
-          margin: 0;
+      @apply list-none ps-0;
+      > li {
+        @apply my-[0.3em] flex items-start gap-[0.55rem];
+        > label {
+          @apply mt-[0.28em] inline-flex flex-none select-none items-center;
         }
-      }
-      &[data-checked="true"] > div {
-        color: var(--color-ink-faint);
-        text-decoration: line-through;
+        > div {
+          @apply min-w-0 flex-1 [&_>_p]:m-0;
+        }
+        &[data-checked="true"] > div {
+          @apply text-ink-faint line-through;
+        }
       }
     }
   }
 
   .markdown-body li:has(> input[type="checkbox"], > p > input[type="checkbox"]) {
-    list-style: none;
-    margin-inline-start: -1.5rem;
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
+    @apply -ms-6 flex list-none items-baseline gap-2;
   }
   .markdown-body li:has(> input[type="checkbox"]:checked, > p > input[type="checkbox"]:checked) {
-    color: var(--color-ink-faint);
-    text-decoration: line-through;
+    @apply text-ink-faint line-through;
   }
 
   .rich-editor-host {
@@ -491,36 +294,21 @@
       white-space: pre-wrap;
     }
     .tableWrapper {
-      margin: var(--space-3) 0;
-      max-width: 100%;
-      overflow-x: auto;
-      border: 1px solid var(--line-subtle);
-      border-radius: var(--radius-sm);
+      @apply my-3 max-w-full overflow-x-auto rounded-sm border border-line-subtle;
     }
     .tiptap {
       pre {
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
+        @apply whitespace-pre-wrap [overflow-wrap:anywhere];
         &[data-code-controls="true"] {
           padding-top: 2.25rem;
         }
       }
       table {
-        display: table;
-        max-width: none;
-        overflow: visible;
+        @apply table max-w-none overflow-visible;
       }
-      p.is-empty-focused {
-        position: relative;
-        &::before {
-          position: absolute;
-          inset-inline-start: 0;
-          inset-block-start: 0;
-          color: var(--color-ink-faint);
-          content: attr(data-empty-hint);
-          pointer-events: none;
-          opacity: 0.72;
-        }
+      p.is-empty-focused,
+      p.is-empty-task {
+        @apply relative before:pointer-events-none before:absolute before:inset-s-0 before:top-0 before:text-ink-faint before:opacity-[0.68] before:content-[attr(data-empty-hint)];
       }
     }
   }
@@ -537,96 +325,41 @@
       }
     }
     .selection-toolbar-voice:has(.voice-input-control)::before {
-      content: "";
-      width: 1px;
-      height: 1rem;
-      flex: none;
-      margin-inline: var(--space-1);
-      background: var(--line-subtle);
+      @apply mx-1 h-4 w-px flex-none bg-line-subtle content-[""];
     }
     .voice-trigger-button {
-      width: var(--editor-format-control-height);
-      height: var(--editor-format-control-height);
-      min-width: var(--editor-format-control-height);
-      min-height: var(--editor-format-control-height);
-      border-radius: var(--radius-xs);
-      padding: 0;
-      color: var(--color-ink-muted);
-      &:hover:not(:disabled) {
-        background: var(--material-chrome-hover);
-        color: var(--color-ink);
-      }
+      @apply size-[var(--editor-format-control-height)] min-h-[var(--editor-format-control-height)] min-w-[var(--editor-format-control-height)] rounded-xs p-0 text-ink-muted hover:not-disabled:bg-chrome-hover hover:not-disabled:text-ink;
     }
     :is(.voice-recording-pill, .voice-transcribing-pill) {
       height: var(--editor-format-control-height);
     }
     .voice-pill-action {
-      width: 1.5rem;
-      height: 1.5rem;
-      min-width: 1.5rem;
-      min-height: 1.5rem;
-      border-radius: 9999px;
-      padding: 0;
+      @apply size-6 min-h-6 min-w-6 rounded-full p-0;
     }
     .voice-pill-cancel {
-      background: transparent;
-      color: var(--color-ink-muted);
-      &:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--color-ink) 9%, transparent);
-        color: var(--color-ink);
-      }
+      @apply bg-transparent text-ink-muted hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] hover:not-disabled:text-ink;
     }
     .voice-pill-done {
-      background: var(--color-river-deep);
-      color: var(--color-ink-inverse);
-      &:hover:not(:disabled) {
-        background: color-mix(in srgb, var(--color-river-deep) 88%, var(--color-ink));
-        color: var(--color-ink-inverse);
-      }
+      @apply bg-river-deep text-ink-inverse hover:not-disabled:bg-[color-mix(in_srgb,var(--color-river-deep)_88%,var(--color-ink))] hover:not-disabled:text-ink-inverse;
     }
   }
 
   .inline-editor-surface {
-    position: relative;
-    border-radius: var(--radius-xs);
-    outline: 0;
-    cursor: text;
-    transition:
-      background-color var(--duration-fast) var(--ease-standard),
-      box-shadow var(--duration-fast) var(--ease-standard);
-    &:focus {
-      outline: none;
-      background: transparent;
-      box-shadow: none;
-    }
-    &:hover:not(:focus) {
-      background: var(--material-card-hover);
-    }
+    @apply relative cursor-text rounded-xs outline-0 focus:bg-transparent focus:shadow-none focus:outline-none;
   }
   .tiptap.inline-editor-surface[data-empty="true"]::before {
-    position: absolute;
-    inset: 0;
-    padding: inherit;
-    content: attr(data-placeholder);
-    color: var(--color-ink-faint);
-    pointer-events: none;
+    @apply pointer-events-none absolute inset-0 p-[inherit] text-ink-faint content-[attr(data-placeholder)];
   }
 
   .ticket-citation-ref {
-    display: inline-block;
-    margin-inline-start: 0.15em;
-    padding: 0 0.25em;
-    border-radius: var(--radius-pill);
-    background: var(--material-metadata);
-    color: var(--color-ink-muted);
-    font: var(--weight-medium) 0.72em / 1.3 var(--font-technical);
-    vertical-align: super;
+    @apply ms-[0.15em] inline-block rounded-pill bg-subpane px-[0.25em] align-super font-mono text-[0.72em] font-medium leading-[1.3] text-ink-muted;
   }
   :is(.knowledge-document, .ticket-document) {
-    width: 100%;
-    max-width: var(--document-width);
-    margin: 0 auto;
+    @apply mx-auto w-full max-w-[var(--document-width)];
     padding: var(--document-padding-block) var(--document-padding-inline) var(--document-tail-space);
+    @media (min-width: 760px) {
+      padding-inline-start: max(var(--document-padding-inline), 3.75rem);
+    }
   }
   .ticket-document.has-review {
     max-width: 68rem;

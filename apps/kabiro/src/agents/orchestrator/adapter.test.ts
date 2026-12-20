@@ -2,12 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ProjectAgentOutput } from "#domain/conversation";
 import { chatCompletionResponse } from "../../../../../test/fixtures/integration-helpers";
 import { planningDesign, planningProduct } from "../../../../../test/fixtures/technical-planning";
-import { nativeInputSize } from "../models/execution-policy";
+import { type ModelPrompt, nativeInputSize } from "../models/execution-policy";
 import { starterSkills } from "../skills/starters";
-import { generateProjectResponse } from "./adapter";
-import { type compactResearchPrompt, prepareResearchPrompt } from "./research-service";
+import { generateProjectResponse, ProjectAgentOutputError } from "./adapter";
+import { prepareResearchPrompt } from "./research-service";
 import { createProjectStreamRuntime } from "./response-stream";
-import { ProjectAgentOutputError } from "./structured-output";
 
 const requirementsInterviewSkill = (() => {
   const skill = starterSkills[0]?.content;
@@ -74,21 +73,10 @@ const answerPayload = (message: string, citations: unknown[] = []) =>
   JSON.stringify({ output: { kind: "answer", message, citations } });
 
 describe("generateProjectResponse direct AI SDK loop", () => {
-  test("returns validated answer output and reports provider usage", async () => {
+  test("returns validated answer output", async () => {
     const srv = serve(() => chatJson("owned-model", answerPayload("Grounded answer.")));
-    let observed: unknown;
-    const out = await callAgent(srv.url, {
-      usageObserved: (u) => {
-        observed = u;
-      },
-    });
+    const out = await callAgent(srv.url);
     expect(out).toEqual({ kind: "answer", message: "Grounded answer.", citations: [] });
-    expect(observed).toMatchObject({
-      source: "native-provider",
-      coverage: "complete",
-      inputTokens: 10,
-      outputTokens: 5,
-    });
   });
 
   test("executes searchProject/readProject tool loop with deduplication and citations", async () => {
@@ -147,7 +135,6 @@ describe("generateProjectResponse direct AI SDK loop", () => {
   });
 
   test("supports requirements interview mode with auto-loaded interview skill and custom-answer guarantee", async () => {
-    const loaded: string[] = [];
     const revId = crypto.randomUUID();
     const srv = serve(async (req) => {
       const body = (await req.json()) as { messages: Array<{ role: string; content: string }> };
@@ -182,11 +169,7 @@ describe("generateProjectResponse direct AI SDK loop", () => {
           content: requirementsInterviewSkill,
         },
       ],
-      skillsLoaded: async (ids) => {
-        loaded.push(...ids);
-      },
     });
-    expect(loaded).toEqual([revId]);
     expect(out.kind).toBe("question");
     if (out.kind === "question" && out.question.type === "single-select") {
       expect(out.question.allowCustom).toBe(true);
@@ -295,7 +278,7 @@ describe("generateProjectResponse direct AI SDK loop", () => {
 });
 
 describe("research context compaction", () => {
-  type Prompt = Parameters<typeof compactResearchPrompt>[0];
+  type Prompt = ModelPrompt;
   const commitSha = "a".repeat(40);
   const sourceStep = (id: string, body: string): Prompt => [
     {

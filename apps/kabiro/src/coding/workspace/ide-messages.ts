@@ -53,70 +53,6 @@ export function developmentPreviewMessage(value: unknown): DevelopmentPreviewMes
   return c as DevelopmentPreviewMessage;
 }
 
-/** Coalesce Project browsing into one source admission and one latest selection. */
-export function selectedSourcePreparation(
-  ensure: (projectID: string) => Promise<void>,
-  delayMS = 750,
-) {
-  let selected: string | undefined;
-  let pending: string | undefined;
-  let inFlight: string | undefined;
-  let closed = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const prepared = new Set<string>();
-  const clearTimer = () => {
-    clearTimeout(timer);
-    timer = undefined;
-  };
-  const drain = async () => {
-    timer = undefined;
-    if (inFlight || closed || !pending) return;
-    const projectID = pending;
-    pending = undefined;
-    if (prepared.has(projectID)) return;
-    inFlight = projectID;
-    try {
-      await ensure(projectID);
-      prepared.add(projectID);
-    } catch {
-      /* Explicit IDE opening remains the retryable command path. */
-    } finally {
-      inFlight = undefined;
-      if (!closed && pending && pending === selected && !prepared.has(pending)) schedule();
-    }
-  };
-  const schedule = () => {
-    clearTimer();
-    timer = setTimeout(() => void drain(), delayMS);
-  };
-  return {
-    select(projectID: string | undefined) {
-      if (closed || projectID === selected) return;
-      selected = projectID;
-      clearTimer();
-      if (!projectID || prepared.has(projectID) || inFlight === projectID) {
-        pending = undefined;
-        return;
-      }
-      pending = projectID;
-      if (!inFlight) schedule();
-    },
-    markPrepared(projectID: string) {
-      if (closed) return;
-      prepared.add(projectID);
-      if (pending === projectID) {
-        pending = undefined;
-        clearTimer();
-      }
-    },
-    close() {
-      closed = true;
-      pending = undefined;
-      clearTimer();
-    },
-  };
-}
-
 export function editorFrameOverlayMessage(phase: EditorPhase): string {
   if (phase.kind === "loading-frame" && phase.reconnecting)
     return t("workspace.ideReconnectingShort");
@@ -146,65 +82,12 @@ export function sourceWaitDetailMessage(state: WorkspaceSourceState | undefined)
   return t("workspace.ideSourceWaitChecking");
 }
 
-export function sourceAccessMessage(message: string) {
-  const plain = plainErrorMessage(message);
-  return plain ===
-    "The current Source owner is frozen or unavailable. Compute was not started; keep your editor buffer."
-    ? "File access is not ready. The Workspace may still be starting or reconnecting. Keep your unsaved edits."
-    : plain;
-}
-
-type AbortSlot = "sourceRecovery" | "frameReload";
-
-export type DeveloperIDESession = {
-  start(slot: AbortSlot): AbortController;
-  abort(slot: AbortSlot): void;
-  clearIfCurrent(slot: AbortSlot, controller: AbortController): boolean;
-  abortAll(): void;
-  markNavigationSent(id: string): boolean;
-  resetNavigation(): void;
-};
-
-export function createDeveloperIDESession(): DeveloperIDESession {
-  const slots = new Map<AbortSlot, AbortController>();
-  let sentNavigation: string | undefined;
-  return {
-    start(slot) {
-      const controller = new AbortController();
-      slots.set(slot, controller);
-      return controller;
-    },
-    abort(slot) {
-      slots.get(slot)?.abort();
-      slots.delete(slot);
-    },
-    clearIfCurrent(slot, controller) {
-      if (slots.get(slot) !== controller) return false;
-      slots.delete(slot);
-      return true;
-    },
-    abortAll() {
-      for (const controller of slots.values()) controller.abort();
-      slots.clear();
-    },
-    markNavigationSent(id) {
-      if (sentNavigation === id) return false;
-      sentNavigation = id;
-      return true;
-    },
-    resetNavigation() {
-      sentNavigation = undefined;
-    },
-  };
-}
-
 export function handleEditorFrameMessage<Preview extends { workspaceID: string }>(
   message: unknown,
   options: {
     workspaceID: string | undefined;
     selectedWorkspaceID: string | undefined;
     navigation: { id: string; workspaceID: string } | undefined;
-    session: DeveloperIDESession;
     parsePreview: (raw: unknown) => Preview | null | undefined;
     onPreview: (preview: Preview) => void;
     onNavigationOutcome: ((id: string, error?: string) => void) | undefined;
@@ -225,8 +108,6 @@ export function handleEditorFrameMessage<Preview extends { workspaceID: string }
   const m = message as Record<string, unknown>;
   switch (m["type"]) {
     case "kabiro:ide-ready":
-      options.session.resetNavigation();
-      options.session.abort("frameReload");
       options.onReady();
       return;
     case "kabiro:workspace-selected":

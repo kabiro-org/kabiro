@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { upsertInboxItemsIn } from "#db/inbox";
@@ -19,16 +19,17 @@ import type {
   responsibilityInput,
 } from "./contracts";
 
-type InboxDatabase = ReturnType<typeof createDatabase>;
-
-const memberCapabilities = {
-  develop: sql<boolean>`${projectMembership.role}='developer' OR ${authUser.administratorSince} IS NOT NULL`,
-  manage: sql<boolean>`${projectMembership.manageProject} OR ${authUser.administratorSince} IS NOT NULL`,
-};
+const liveTicketWhere = (ticketID: string) =>
+  and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId));
 
 const peopleIn = (db: DbExecutor, projectID: string): Promise<AttentionPerson[]> =>
   db
-    .select({ id: authUser.id, name: authUser.name, ...memberCapabilities })
+    .select({
+      id: authUser.id,
+      name: authUser.name,
+      develop: sql<boolean>`${projectMembership.role}='developer' OR ${authUser.administratorSince} IS NOT NULL`,
+      manage: sql<boolean>`${projectMembership.manageProject} OR ${authUser.administratorSince} IS NOT NULL`,
+    })
     .from(projectMembership)
     .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
     .where(and(eq(projectMembership.projectId, projectID), isNull(authUser.disabledAt)))
@@ -46,24 +47,18 @@ async function readTicketAttentionIn(db: DbExecutor, userID: string, ticketID: s
       version: ticket.version,
     })
     .from(ticket)
-    .where(
-      and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)),
-    );
+    .where(liveTicketWhere(ticketID));
   if (!found) throw new CommandError("not-found", "Ticket not found");
   await projectAuthorityIn(db, userID, found.projectId);
   const people = await peopleIn(db, found.projectId);
   const override = found.followerOverrides[userID];
-  const following =
-    override !== undefined
-      ? override
-      : found.createdBy === userID || found.responsibleUserId === userID;
   return {
     projectID: found.projectId,
     title: found.title,
     view: {
       responsibleId: found.responsibleUserId,
       version: found.version,
-      following,
+      following: override ?? (found.createdBy === userID || found.responsibleUserId === userID),
       people,
     },
   };
@@ -75,86 +70,78 @@ const setTicketFollowIn = (db: DbExecutor, ticketID: string, userID: string, fol
     .set({
       followerOverrides: sql`jsonb_set(${ticket.followerOverrides}, ARRAY[${userID}::text], to_jsonb(${following}::boolean), true)`,
     })
-    .where(and(eq(ticket.id, ticketID), isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)))
+    .where(liveTicketWhere(ticketID))
     .returning({ id: ticket.id });
 
-async function listInbox(database: InboxDatabase, userID: string): Promise<InboxView> {
-  const db = database.db;
-  const { systemManager } = await requireActiveAccountIn(db, userID);
-  const allowedProjects = systemManager
-    ? await db.select({ id: project.id }).from(project)
-    : await db
-        .select({ id: projectMembership.projectId })
-        .from(projectMembership)
-        .where(eq(projectMembership.userId, userID));
-  const projectIDs = allowedProjects.map((p) => p.id);
-  if (!projectIDs.length) return { items: [], count: 0 };
-
-  const rows = await db
-    .select({
-      itemKey: inboxItem.itemKey,
-      kind: inboxItem.kind,
-      eventId: inboxItem.eventId,
-      projectId: inboxItem.projectId,
-      projectName: project.name,
-      ticketId: inboxItem.ticketId,
-      ticketTitle: ticket.title,
-      ticketState: ticket.state,
-      ticketTrashedAt: ticket.trashedAt,
-      ticketConvertedToEpicId: ticket.convertedToEpicId,
-      title: inboxItem.title,
-      preview: inboxItem.preview,
-      target: inboxItem.target,
-      targetId: inboxItem.targetId,
-      contextId: inboxItem.contextId,
-      needsAction: inboxItem.needsAction,
-      unread: inboxItem.unread,
-      archived: inboxItem.archived,
-      updates: inboxItem.updates,
-      updatedAt: inboxItem.updatedAt,
-    })
-    .from(inboxItem)
-    .innerJoin(project, eq(project.id, inboxItem.projectId))
-    .leftJoin(ticket, eq(ticket.id, inboxItem.ticketId))
-    .where(and(eq(inboxItem.userId, userID), inArray(inboxItem.projectId, projectIDs)))
-    .orderBy(desc(inboxItem.updatedAt), asc(inboxItem.itemKey))
-    .limit(200);
-
-  const items: InboxItem[] = [];
-  for (const row of rows) {
-    if (row.ticketId && (row.ticketTrashedAt || row.ticketConvertedToEpicId)) continue;
-    if (row.needsAction && (row.ticketState === "done" || row.ticketState === "cancelled")) {
-      continue;
-    }
-    items.push({
-      id: row.itemKey,
-      kind: row.kind as InboxItemKind,
-      eventId: row.eventId,
-      projectId: row.projectId,
-      projectName: row.projectName,
-      ticketId: row.ticketId,
-      ticketTitle: row.ticketTitle ?? (row.target === "inputs" ? "Project inputs" : "Project chat"),
-      title: row.title,
-      preview: row.preview,
-      createdAt: row.updatedAt.toISOString(),
-      needsAction: row.needsAction,
-      unread: row.unread,
-      archived: !row.needsAction && row.archived,
-      updates: row.updates,
-      target: row.target,
-      targetId: row.targetId,
-      contextId: row.contextId,
-    });
-  }
+export function createInboxService(database: ReturnType<typeof createDatabase>) {
   return {
-    items,
-    count: items.filter((item) => item.needsAction || (!item.archived && item.unread)).length,
-  };
-}
+    async list(userID: string): Promise<InboxView> {
+      const db = database.db;
+      const { systemManager } = await requireActiveAccountIn(db, userID);
+      const allowedProjects = systemManager
+        ? await db.select({ id: project.id }).from(project)
+        : await db
+            .select({ id: projectMembership.projectId })
+            .from(projectMembership)
+            .where(eq(projectMembership.userId, userID));
+      const projectIDs = allowedProjects.map((p) => p.id);
+      if (!projectIDs.length) return { items: [], count: 0 };
 
-export function createInboxService(database: InboxDatabase) {
-  return {
-    list: (userID: string) => listInbox(database, userID),
+      const rows = await db
+        .select({
+          itemKey: inboxItem.itemKey,
+          kind: inboxItem.kind,
+          eventId: inboxItem.eventId,
+          projectId: inboxItem.projectId,
+          projectName: project.name,
+          ticketId: inboxItem.ticketId,
+          ticketTitle: ticket.title,
+          title: inboxItem.title,
+          preview: inboxItem.preview,
+          target: inboxItem.target,
+          targetId: inboxItem.targetId,
+          contextId: inboxItem.contextId,
+          needsAction: inboxItem.needsAction,
+          unread: inboxItem.unread,
+          archived: inboxItem.archived,
+          updates: inboxItem.updates,
+          updatedAt: inboxItem.updatedAt,
+        })
+        .from(inboxItem)
+        .innerJoin(project, eq(project.id, inboxItem.projectId))
+        .leftJoin(ticket, eq(ticket.id, inboxItem.ticketId))
+        .where(
+          and(
+            eq(inboxItem.userId, userID),
+            inArray(inboxItem.projectId, projectIDs),
+            or(
+              isNull(inboxItem.ticketId),
+              and(isNull(ticket.trashedAt), isNull(ticket.convertedToEpicId)),
+            ),
+            or(
+              eq(inboxItem.needsAction, false),
+              isNull(ticket.state),
+              notInArray(ticket.state, ["done", "cancelled"]),
+            ),
+          ),
+        )
+        .orderBy(desc(inboxItem.updatedAt), asc(inboxItem.itemKey))
+        .limit(200);
+
+      const items: InboxItem[] = rows.map(({ itemKey, updatedAt, ...row }) => ({
+        ...row,
+        id: itemKey,
+        kind: row.kind as InboxItemKind,
+        ticketTitle:
+          row.ticketTitle ?? (row.target === "inputs" ? "Project inputs" : "Project chat"),
+        createdAt: updatedAt.toISOString(),
+        archived: !row.needsAction && row.archived,
+      }));
+      return {
+        items,
+        count: items.filter((item) => item.needsAction || (!item.archived && item.unread)).length,
+      };
+    },
     people: (userID: string, projectID: string) =>
       database.db.transaction(async (tx) => {
         await projectAuthorityIn(tx, userID, projectID);
@@ -180,16 +167,12 @@ export function createInboxService(database: InboxDatabase) {
             version: sql<number>`${ticket.version} + 1`,
             updatedAt: sql`now()`,
           })
-          .where(
-            and(
-              eq(ticket.id, ticketID),
-              isNull(ticket.trashedAt),
-              isNull(ticket.convertedToEpicId),
-            ),
-          )
-          .returning({ id: ticket.id });
+          .where(liveTicketWhere(ticketID))
+          .returning({ id: ticket.id, version: ticket.version });
         if (!updated) throw new CommandError("not-found", "Ticket not found");
-        if (input.responsibleId && input.responsibleId !== current.view.responsibleId) {
+        const assignedChanged =
+          Boolean(input.responsibleId) && input.responsibleId !== current.view.responsibleId;
+        if (assignedChanged && input.responsibleId) {
           await setTicketFollowIn(db, ticketID, input.responsibleId, true);
           if (input.responsibleId !== userID) {
             await upsertInboxItemsIn(db, {
@@ -217,7 +200,13 @@ export function createInboxService(database: InboxDatabase) {
             conversation: true,
           }),
         );
-        return (await readTicketAttentionIn(db, userID, ticketID)).view;
+        return {
+          ...current.view,
+          responsibleId: input.responsibleId,
+          version: updated.version,
+          following:
+            assignedChanged && input.responsibleId === userID ? true : current.view.following,
+        };
       }),
     follow: (userID: string, ticketID: string, following: boolean) =>
       database.db.transaction(async (tx) => {
@@ -238,12 +227,11 @@ export function createInboxService(database: InboxDatabase) {
           .from(inboxItem)
           .where(and(eq(inboxItem.userId, userID), eq(inboxItem.itemKey, input.itemId)));
         if (!row) return;
-        if (row.needsAction && input.action === "archive") {
+        if (row.needsAction && input.action === "archive")
           throw new CommandError(
             "conflict",
             "Resolve this request in its source. Reading does not complete it.",
           );
-        }
         await db
           .update(inboxItem)
           .set({

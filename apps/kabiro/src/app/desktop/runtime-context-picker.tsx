@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
-import { Icon } from "../ui/icon";
+import { IconBox } from "../ui/icon";
 import {
   HEADER_SWITCHER_TRIGGER_CLASS,
   HEADER_TRIGGER_CHEVRON_CLASS,
@@ -18,15 +18,6 @@ import {
   type RuntimePickerSection,
   resolvePickerSelection,
 } from "./desktop-space-state";
-
-export interface RuntimeContextPickerProps {
-  ariaLabel: string;
-  sections: readonly RuntimePickerSection[];
-  selectedID: string;
-  fallbackLabel?: string | undefined;
-  singleOptionNote?: string | undefined;
-  onSelect: (id: string) => void;
-}
 
 const STATUS_DOT: Record<RuntimeContextStatusTone, string> = {
   success: "bg-success",
@@ -59,7 +50,14 @@ const StatusDot = (props: { tone: RuntimeContextStatusTone | undefined; slot?: b
   </Show>
 );
 
-export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
+export function RuntimeContextPicker(props: {
+  ariaLabel: string;
+  sections: readonly RuntimePickerSection[];
+  selectedID: string;
+  fallbackLabel?: string | undefined;
+  singleOptionNote?: string | undefined;
+  onSelect: (id: string) => void;
+}) {
   const [open, setOpen] = createSignal(false);
   const resolved = createMemo(() =>
     resolvePickerSelection(props.sections, props.selectedID, Boolean(props.fallbackLabel)),
@@ -112,12 +110,10 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
               </>
             )}
           </Show>
-          <span
-            class={["runtime-context-trigger-chevron", HEADER_TRIGGER_CHEVRON_CLASS]}
-            aria-hidden="true"
-          >
-            <Icon name="chevron" />
-          </span>
+          <IconBox
+            name="chevron"
+            class={`runtime-context-trigger-chevron ${HEADER_TRIGGER_CHEVRON_CLASS}`}
+          />
         </MenuTrigger>
         <MenuContent
           class="runtime-context-popover min-w-[260px] max-w-[min(340px,calc(100vw-16px))]"
@@ -192,12 +188,10 @@ export function RuntimeContextPicker(props: RuntimeContextPickerProps) {
                               )}
                             </Show>
                             <Show when={selected()}>
-                              <span
-                                class="runtime-context-option-check inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
-                                aria-hidden="true"
-                              >
-                                <Icon name="check" />
-                              </span>
+                              <IconBox
+                                name="check"
+                                class="runtime-context-option-check size-3.5 text-river-deep [&_svg]:size-[13px]"
+                              />
                             </Show>
                           </span>
                         </MenuItem>

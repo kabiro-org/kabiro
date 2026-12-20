@@ -38,8 +38,9 @@ export function createScopedMcpHandler<T>(
         .find((line) => line.startsWith("data:"))
         ?.slice(5)
         .trim();
-      if (dataLine) return json(JSON.parse(dataLine), response.status);
-      return new Response(text, { status: response.status, headers: response.headers });
+      return dataLine
+        ? json(JSON.parse(dataLine), response.status)
+        : new Response(text, { status: response.status, headers: response.headers });
     }
     return new Response(response.body ? await response.arrayBuffer() : null, {
       status: response.status,

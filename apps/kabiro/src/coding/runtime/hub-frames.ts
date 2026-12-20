@@ -2,6 +2,7 @@ import {
   decodeBinarySocketFrame,
   decodeBinaryStreamFrame,
   encodeBinarySocketFrame,
+  encodeBinaryStreamFrame,
   validateLocalAppPath,
 } from "#runtime-kubernetes/frame-transport";
 import { kabiroRequestURL } from "../../platform/server/http";
@@ -17,8 +18,99 @@ export type RuntimeProcessSnapshot = {
   exitCode?: number;
 };
 
-type ProcessSub = { attemptID: string; accessToken: string; changed(): void; close(): void };
+type RuntimeProcessPatch = {
+  name: string;
+  label?: string | null;
+  state?: RuntimeProcessSnapshot["state"];
+  output?: string;
+  outputAppend?: string;
+  startedAt?: string | null;
+  exitCode?: number | null;
+};
+
+type RuntimeProcessDelta = {
+  removed?: string[];
+  updated?: RuntimeProcessPatch[];
+};
+
+const MAX_PROCESS_OUTPUT_CHARS = 32 << 10;
+
+export function trimProcessOutput(name: string, combined: string): string {
+  if (combined.length <= MAX_PROCESS_OUTPUT_CHARS) return combined;
+  const tail = combined.slice(-MAX_PROCESS_OUTPUT_CHARS);
+  return name === "setup" ? tail.replace(/^[^\n]*\n?/, "") : tail;
+}
+
+type ProcessSub = {
+  attemptID: string;
+  accessToken: string;
+  changed(): void;
+  appendOutput(name: string, chunk: string): void;
+  close(): void;
+};
 const enc = new TextEncoder();
+
+function diffProcessOutput(
+  proc: RuntimeProcessSnapshot,
+  prev: RuntimeProcessSnapshot,
+  appends: ReadonlyMap<string, string>,
+  overflowed: ReadonlySet<string>,
+): Pick<RuntimeProcessPatch, "output" | "outputAppend"> {
+  const pending = overflowed.has(proc.name) ? undefined : appends.get(proc.name);
+  if (pending && trimProcessOutput(proc.name, `${prev.output}${pending}`) === proc.output) {
+    return { outputAppend: pending };
+  }
+  if (proc.output.startsWith(prev.output)) {
+    return { outputAppend: proc.output.slice(prev.output.length) };
+  }
+  return { output: proc.output };
+}
+
+function diffSingleProcess(
+  prev: RuntimeProcessSnapshot | undefined,
+  proc: RuntimeProcessSnapshot,
+  appends: ReadonlyMap<string, string>,
+  overflowed: ReadonlySet<string>,
+): RuntimeProcessPatch | undefined {
+  if (!prev) {
+    return {
+      name: proc.name,
+      ...(proc.label !== undefined ? { label: proc.label } : {}),
+      state: proc.state,
+      output: proc.output,
+      ...(proc.startedAt !== undefined ? { startedAt: proc.startedAt } : {}),
+      ...(proc.exitCode !== undefined ? { exitCode: proc.exitCode } : {}),
+    };
+  }
+  const patch: RuntimeProcessPatch = {
+    name: proc.name,
+    ...(proc.label !== prev.label ? { label: proc.label ?? null } : {}),
+    ...(proc.state !== prev.state ? { state: proc.state } : {}),
+    ...(proc.startedAt !== prev.startedAt ? { startedAt: proc.startedAt ?? null } : {}),
+    ...(proc.exitCode !== prev.exitCode ? { exitCode: proc.exitCode ?? null } : {}),
+    ...(proc.output !== prev.output ? diffProcessOutput(proc, prev, appends, overflowed) : {}),
+  };
+  return Object.keys(patch).length > 1 ? patch : undefined;
+}
+
+function diffProcesses(
+  previous: ReadonlyMap<string, RuntimeProcessSnapshot>,
+  current: readonly RuntimeProcessSnapshot[],
+  appends: ReadonlyMap<string, string>,
+  overflowed: ReadonlySet<string>,
+): RuntimeProcessDelta | null {
+  const currentNames = new Set(current.map((p) => p.name));
+  const removed = [...previous.keys()].filter((name) => !currentNames.has(name));
+  const updated = current.flatMap((proc) => {
+    const patch = diffSingleProcess(previous.get(proc.name), proc, appends, overflowed);
+    return patch ? [patch] : [];
+  });
+  if (removed.length === 0 && updated.length === 0) return null;
+  return {
+    ...(removed.length > 0 ? { removed } : {}),
+    ...(updated.length > 0 ? { updated } : {}),
+  };
+}
 
 export class RuntimeProcessEvents {
   readonly #subs = new Set<ProcessSub>();
@@ -31,20 +123,37 @@ export class RuntimeProcessEvents {
     )
       throw new Error("Process event subscription limit reached");
     let sub: ProcessSub | undefined;
-    let dirty = true;
-    let ended = false;
+    let [dirty, ended, sentSnapshot] = [true, false, false];
     let timer: ReturnType<typeof setTimeout> | undefined;
     let keepalive: ReturnType<typeof setInterval> | undefined;
     let ctrl: ReadableStreamDefaultController<Uint8Array>;
+    let lastSent = new Map<string, RuntimeProcessSnapshot>();
+    const pendingAppends = new Map<string, string>();
+    const overflowed = new Set<string>();
+    const schedule = () => {
+      dirty = true;
+      if (!timer && !ended) timer = setTimeout(send, 50);
+    };
     const send = () => {
       timer = undefined;
       if (ended || !dirty || (ctrl.desiredSize ?? 0) <= 0) return;
       dirty = false;
-      ctrl.enqueue(
-        enc.encode(
-          `event: snapshot\ndata: ${JSON.stringify({ processes: this.read(attemptID).slice(0, 16) })}\n\n`,
-        ),
-      );
+      const current = this.read(attemptID).slice(0, 16);
+      if (!sentSnapshot) {
+        sentSnapshot = true;
+        lastSent = new Map(current.map((p) => [p.name, { ...p }]));
+        pendingAppends.clear();
+        overflowed.clear();
+        ctrl.enqueue(
+          enc.encode(`event: snapshot\ndata: ${JSON.stringify({ processes: current })}\n\n`),
+        );
+        return;
+      }
+      const delta = diffProcesses(lastSent, current, pendingAppends, overflowed);
+      lastSent = new Map(current.map((p) => [p.name, { ...p }]));
+      pendingAppends.clear();
+      overflowed.clear();
+      if (delta) ctrl.enqueue(enc.encode(`event: delta\ndata: ${JSON.stringify(delta)}\n\n`));
     };
     const cleanup = () => {
       ended = true;
@@ -65,9 +174,18 @@ export class RuntimeProcessEvents {
           attemptID,
           accessToken,
           close,
-          changed: () => {
-            dirty = true;
-            if (!timer && !ended) timer = setTimeout(send, 50);
+          changed: schedule,
+          appendOutput: (name, chunk) => {
+            if (!overflowed.has(name)) {
+              const next = `${pendingAppends.get(name) ?? ""}${chunk}`;
+              if (next.length > MAX_PROCESS_OUTPUT_CHARS) {
+                pendingAppends.delete(name);
+                overflowed.add(name);
+              } else {
+                pendingAppends.set(name, next);
+              }
+            }
+            schedule();
           },
         };
         this.#subs.add(sub);
@@ -93,12 +211,16 @@ export class RuntimeProcessEvents {
   changed = (id: string) => {
     for (const s of this.#subs) if (s.attemptID === id) s.changed();
   };
+  appendOutput = (id: string, name: string, chunk: string) => {
+    for (const s of this.#subs) if (s.attemptID === id) s.appendOutput(name, chunk);
+  };
   hasView = (id: string) => [...this.#subs].some((s) => s.attemptID === id);
   closeAttempt = (id: string) => {
     for (const s of this.#subs) if (s.attemptID === id) s.close();
   };
-  revokeAccess = (tok: string) => {
-    for (const s of this.#subs) if (s.accessToken === tok) s.close();
+  revokeAccess = (match: string | ((token: string) => boolean)) => {
+    const matches = typeof match === "function" ? match : (tok: string) => tok === match;
+    for (const s of this.#subs) if (matches(s.accessToken)) s.close();
   };
 }
 
@@ -108,6 +230,7 @@ export const MAX_BROWSER_SOCKET_QUEUE_BYTES = 1 << 20;
 
 export type BinaryConnectorFrame =
   | { readonly type: "stream-data"; readonly streamId: string; readonly payload: Uint8Array }
+  | { readonly type: "process-output"; readonly process: string; readonly payload: Uint8Array }
   | {
       readonly type: "websocket-message";
       readonly streamId: string;
@@ -121,9 +244,14 @@ export const encodeBinaryWebSocketMessage = (
   payload: Uint8Array,
 ) => encodeBinarySocketFrame(0x02, streamId, messageType, payload);
 
+export const encodeBinaryStreamChunk = (streamId: string, payload: Uint8Array) =>
+  encodeBinaryStreamFrame(0x01, streamId, payload);
+
 export function decodeBinaryFrame(raw: Uint8Array): BinaryConnectorFrame | null {
   const data = decodeBinaryStreamFrame(raw, 0x01);
   if (data) return { type: "stream-data", streamId: data.id, payload: data.payload };
+  const proc = decodeBinaryStreamFrame(raw, 0x04);
+  if (proc) return { type: "process-output", process: proc.id, payload: proc.payload };
   const ws = decodeBinarySocketFrame(raw, 0x02);
   return ws
     ? {
@@ -181,7 +309,6 @@ export type ConnectorMessage = {
 };
 
 export type ParentOperationResult = { commitSHA?: string; remoteSHA?: string; data?: string };
-export type BrowserAppIdentity = { actorUID: string; generation: number; target: string };
 export type BrowserAppFrame = { messageType: 1 | 2; data: Uint8Array };
 export type ConnectorAuthority = {
   parentHash: string;
@@ -192,7 +319,15 @@ export type ConnectorAuthority = {
 
 export function createControlledStream<T>(cancel: () => void, strategy: QueuingStrategy<T>) {
   let controller: ReadableStreamDefaultController<T> | undefined;
-  const stream = new ReadableStream<T>({ start: (v) => (controller = v), cancel }, strategy);
+  const stream = new ReadableStream<T>(
+    {
+      start(v) {
+        controller = v;
+      },
+      cancel,
+    },
+    strategy,
+  );
   if (!controller) throw new Error("ReadableStream controller was not initialized");
   return { stream, controller };
 }
@@ -202,24 +337,28 @@ const COOKIE_NAME = /^[A-Za-z0-9._~-]+$/;
 const WS_PROTO = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
 const SCOPED_APP_PATH =
   /^\/runtime\/([a-f0-9-]{36})\/(app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)$/;
-const PROTECTED_COOKIE =
-  /^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-]|theia-connection-token)/i;
+const PROTECTED_COOKIE = /^(?:__Host-|__Secure-)?(?:kabiro[._-]|better-auth[._-])/i;
 const STRIPPED_RUNTIME_HEADERS = new Set(
   "authorization cookie connection host origin proxy-authorization sec-websocket-key sec-websocket-version sec-websocket-protocol sec-websocket-extensions upgrade x-forwarded-host x-forwarded-proto x-forwarded-prefix forwarded".split(
     " ",
   ),
 );
-const withHeaders = (r: Response, headers: Headers) =>
-  new Response(r.body, { status: r.status, statusText: r.statusText, headers });
 
-export function browserAppRequestHeaders(input: Headers) {
+export function filterRuntimeHeaders(
+  input: Headers,
+  mode: "runtime" | "browser-app",
+): { headers: Record<string, string>; appAuthorization?: string } {
+  const headers: Record<string, string> = {};
+  if (mode === "runtime") {
+    for (const [k, v] of input) if (!STRIPPED_RUNTIME_HEADERS.has(k.toLowerCase())) headers[k] = v;
+    return { headers };
+  }
   const conn = new Set(
     input
       .get("connection")
       ?.split(",")
       .map((n) => n.trim().toLowerCase()),
   );
-  const headers: Record<string, string> = {};
   let appAuthorization: string | undefined;
   let [count, bytes] = [0, 0];
   for (const [name, value] of input) {
@@ -243,6 +382,9 @@ export function browserAppRequestHeaders(input: Headers) {
   return { headers, ...(appAuthorization ? { appAuthorization } : {}) };
 }
 
+export const safeRuntimeHeaders = (headers: Headers) =>
+  filterRuntimeHeaders(headers, "runtime").headers;
+
 export function runtimeResponseHeaders(message: ConnectorMessage) {
   const headers = new Headers(message.headers);
   if (message.cookies === undefined) return headers;
@@ -262,12 +404,6 @@ export function runtimeResponseHeaders(message: ConnectorMessage) {
 
 export const isAppProcessName = (value: string | undefined): value is string =>
   value === "app" || /^app-[a-z][a-z0-9-]{0,26}$/.test(value ?? "");
-
-export function safeRuntimeHeaders(headers: Headers) {
-  const result: Record<string, string> = {};
-  for (const [k, v] of headers) if (!STRIPPED_RUNTIME_HEADERS.has(k.toLowerCase())) result[k] = v;
-  return result;
-}
 
 function isSameAttemptAppOrigin(originHeader: string, targetURL: URL, attemptID: string) {
   if (originHeader === targetURL.origin) return targetURL.origin;
@@ -349,7 +485,11 @@ export function scopeAppCookies(response: Response, path: string, originScoped =
       ].join("; "),
     );
   }
-  return withHeaders(response, headers);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 export const validateBrowserAppSocketPath = (path: string) =>

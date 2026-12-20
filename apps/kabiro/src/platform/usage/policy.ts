@@ -20,16 +20,17 @@ import { projectAccessIn, requireActiveAccountIn } from "../access/authority";
 import { readUsageSettingsView } from "./policy-views";
 
 const EXECUTION_POLICY_KEY = "execution_policy";
+const STALE_POLICY = "Usage settings changed; reload before saving";
 
-type GlobalExecutionPolicyPayload = {
-  version: number;
-  policy: ExecutionPolicy;
-  timezone: string;
-  updatedBy: string;
-  updatedAt: string;
-};
-export type ComputeResources = { cpuMilli: number; memoryMiB: number };
-type ComputeAllocation = ComputeResources & { sandboxes: number };
+type GlobalExecutionPolicyPayload = ProjectExecutionPolicyRecord & { timezone: string };
+
+export class ComputeCapacityError extends CommandError {
+  constructor(
+    message = "Compute allowance is occupied. Existing work and source editing remain available.",
+  ) {
+    super("conflict", message);
+  }
+}
 
 async function authorizeUsageScopeIn(
   sql: DbExecutor,
@@ -50,14 +51,13 @@ async function authorizeUsageScopeIn(
 }
 
 export async function policyIn(sql: DbExecutor, projectID: string | null) {
-  const db = sql;
   const [[kabiroRow], [projectRow]] = await Promise.all([
-    db
+    sql
       .select({ payload: installationSetting.payload })
       .from(installationSetting)
       .where(eq(installationSetting.key, EXECUTION_POLICY_KEY)),
     projectID
-      ? db
+      ? sql
           .select({ executionPolicy: projectTable.executionPolicy })
           .from(projectTable)
           .where(eq(projectTable.id, projectID))
@@ -76,58 +76,33 @@ export async function policyIn(sql: DbExecutor, projectID: string | null) {
   };
 }
 
-export async function computeScopedAllocationsIn(
+export async function activeSandboxesIn(
   sql: DbExecutor,
   projectID: string | null,
-): Promise<{ kabiro: ComputeAllocation; project: ComputeAllocation }> {
-  const [row] = await sql.execute<{
-    kabiroSandboxes: number;
-    kabiroCpuMilli: number;
-    kabiroMemoryMiB: number;
-    projectSandboxes: number;
-    projectCpuMilli: number;
-    projectMemoryMiB: number;
-  }>(query`
-    WITH allocations AS (
-      SELECT attempt.project_id,
-        attempt.cpu_milli AS cpu,
-        attempt.memory_mib AS memory
-      FROM kabiro.runtime_attempt attempt
-      WHERE attempt.state NOT IN ('paused', 'stopped', 'failed')
-      UNION ALL
-      SELECT session.project_id,
-        coalesce(session.reserved_cpu_milli, session.cpu_milli) AS cpu,
-        coalesce(session.reserved_memory_mib, session.memory_mib) AS memory
-      FROM kabiro.browser_session session
-      WHERE session.actor_name IS NOT NULL AND session.cleaned_at IS NULL
-    )
-    SELECT
-      count(*)::int AS "kabiroSandboxes",
-      coalesce(sum(cpu),0)::int AS "kabiroCpuMilli",
-      coalesce(sum(memory),0)::int AS "kabiroMemoryMiB",
-      count(*) FILTER (WHERE project_id=${projectID}::uuid)::int AS "projectSandboxes",
-      coalesce(sum(cpu) FILTER (WHERE project_id=${projectID}::uuid),0)::int AS "projectCpuMilli",
-      coalesce(sum(memory) FILTER (WHERE project_id=${projectID}::uuid),0)::int AS "projectMemoryMiB"
-    FROM allocations`);
-  if (!row) throw new Error("Compute allocation is unavailable");
-  return {
-    kabiro: {
-      sandboxes: row.kabiroSandboxes,
-      cpuMilli: row.kabiroCpuMilli,
-      memoryMiB: row.kabiroMemoryMiB,
-    },
-    project: {
-      sandboxes: row.projectSandboxes,
-      cpuMilli: row.projectCpuMilli,
-      memoryMiB: row.projectMemoryMiB,
-    },
-  };
+): Promise<number> {
+  const scope = projectID ? query`project_id = ${projectID}::uuid AND ` : query``;
+  const [row] = await sql.execute<{ count: number }>(query`SELECT (
+    (SELECT count(*) FROM kabiro.runtime_attempt WHERE ${scope} state NOT IN ('paused', 'stopped', 'failed')) +
+    (SELECT count(*) FROM kabiro.browser_session WHERE ${scope} actor_name IS NOT NULL AND cleaned_at IS NULL)
+  )::int AS count`);
+  return row?.count ?? 0;
 }
 
-export const computeAllocationIn = async (sql: DbExecutor, projectID: string | null) => {
-  const allocations = await computeScopedAllocationsIn(sql, projectID);
-  return projectID ? allocations.project : allocations.kabiro;
-};
+export async function admitComputeIn(sql: DbExecutor, projectID: string | null): Promise<void> {
+  const policy = await policyIn(sql, projectID);
+  const kabiroLimit = policy.kabiro.sandboxes;
+  const projectLimit = projectID ? policy.effective.sandboxes : null;
+  if (kabiroLimit === null && projectLimit === null) return;
+  const [kabiroUsed, projectUsed] = await Promise.all([
+    kabiroLimit !== null ? activeSandboxesIn(sql, null) : 0,
+    projectLimit !== null && projectID ? activeSandboxesIn(sql, projectID) : 0,
+  ]);
+  if (
+    (kabiroLimit !== null && kabiroUsed + 1 > kabiroLimit) ||
+    (projectLimit !== null && projectUsed + 1 > projectLimit)
+  )
+    throw new ComputeCapacityError();
+}
 
 async function persistExecutionPolicyIn(
   db: DbExecutor,
@@ -139,65 +114,46 @@ async function persistExecutionPolicyIn(
     timezone: string;
   },
 ) {
-  const updatedAt = new Date().toISOString();
-  if (input.projectID) {
-    const record: ProjectExecutionPolicyRecord = {
-      version: input.expectedVersion + 1,
-      policy: input.policy,
-      updatedBy: input.actorID,
-      updatedAt,
-    };
-    const [updated] = await db
-      .update(projectTable)
-      .set({ executionPolicy: record, updatedAt: query`now()` })
-      .where(
-        and(
-          eq(projectTable.id, input.projectID),
-          query`COALESCE((${projectTable.executionPolicy}->>'version')::int, 0) = ${input.expectedVersion}`,
-        ),
-      )
-      .returning({ id: projectTable.id });
-    if (!updated)
-      throw new CommandError("conflict", "Usage settings changed; reload before saving");
-    return;
-  }
-  const payload: GlobalExecutionPolicyPayload = {
+  const record: ProjectExecutionPolicyRecord = {
     version: input.expectedVersion + 1,
     policy: input.policy,
-    timezone: input.timezone,
     updatedBy: input.actorID,
-    updatedAt,
+    updatedAt: new Date().toISOString(),
   };
-  const [updated] = await db
-    .insert(installationSetting)
-    .values({ key: EXECUTION_POLICY_KEY, state: "ready", payload, updatedBy: input.actorID })
-    .onConflictDoUpdate({
-      target: installationSetting.key,
-      set: { state: "ready", payload, updatedBy: input.actorID, updatedAt: query`now()` },
-      where: query`COALESCE((${installationSetting.payload}->>'version')::int, 0) = ${input.expectedVersion}`,
-    })
-    .returning({ key: installationSetting.key });
-  if (!updated) throw new CommandError("conflict", "Usage settings changed; reload before saving");
+  const [updated] = input.projectID
+    ? await db
+        .update(projectTable)
+        .set({ executionPolicy: record, updatedAt: query`now()` })
+        .where(
+          and(
+            eq(projectTable.id, input.projectID),
+            query`COALESCE((${projectTable.executionPolicy}->>'version')::int, 0) = ${input.expectedVersion}`,
+          ),
+        )
+        .returning({ key: projectTable.id })
+    : await db
+        .insert(installationSetting)
+        .values({
+          key: EXECUTION_POLICY_KEY,
+          state: "ready",
+          payload: { ...record, timezone: input.timezone } satisfies GlobalExecutionPolicyPayload,
+          updatedBy: input.actorID,
+        })
+        .onConflictDoUpdate({
+          target: installationSetting.key,
+          set: {
+            state: "ready",
+            payload: { ...record, timezone: input.timezone } satisfies GlobalExecutionPolicyPayload,
+            updatedBy: input.actorID,
+            updatedAt: query`now()`,
+          },
+          where: query`COALESCE((${installationSetting.payload}->>'version')::int, 0) = ${input.expectedVersion}`,
+        })
+        .returning({ key: installationSetting.key });
+  if (!updated) throw new CommandError("conflict", STALE_POLICY);
 }
 
 export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
-  const readView = async (
-    actorID: string,
-    projectID: string | null,
-    rights: { systemManager: boolean; manager: boolean },
-    policy: Awaited<ReturnType<typeof policyIn>>,
-    month?: string,
-  ): Promise<UsageSettingsView> =>
-    readUsageSettingsView({
-      db: database.db,
-      actorID,
-      projectID,
-      rights,
-      policy,
-      month,
-      allocation: await computeAllocationIn(database.db, projectID),
-    });
-
   return {
     async get(
       actorID: string,
@@ -208,15 +164,14 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         authorizeUsageScopeIn(database.db, actorID, projectID),
         policyIn(database.db, projectID),
       ]);
-      return readView(actorID, projectID, rights, policy, month);
+      return readUsageSettingsView({ db: database.db, actorID, projectID, rights, policy, month });
     },
     async set(actorID: string, projectID: string | null, raw: unknown): Promise<UsageSettingsView> {
       const input = executionPolicyCommand.parse(raw);
       const saved = await database.db.transaction(async (db) => {
         const rights = await authorizeUsageScopeIn(db, actorID, projectID, true);
         const current = await policyIn(db, projectID);
-        if (current.version !== input.version)
-          throw new CommandError("conflict", "Usage settings changed; reload before saving");
+        if (current.version !== input.version) throw new CommandError("conflict", STALE_POLICY);
         if (
           projectID &&
           (input.timezone !== undefined || !tighterExecutionPolicy(current.kabiro, input.policy))
@@ -238,7 +193,7 @@ export function createUsagePolicy(database: ReturnType<typeof createDatabase>) {
         ]);
         return { rights, policy: await policyIn(db, projectID) };
       });
-      return readView(actorID, projectID, saved.rights, saved.policy);
+      return readUsageSettingsView({ db: database.db, actorID, projectID, ...saved });
     },
   };
 }

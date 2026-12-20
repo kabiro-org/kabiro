@@ -12,20 +12,16 @@ export function readableSettingsError(cause: unknown, fallback: string): string 
 export function createSettingsAction(defaults?: { fallbackError?: string; scope?: () => unknown }) {
   const [busy, setBusy] = createOptimistic(false);
   const readScope = defaults?.scope;
-  const [error, setError] = readScope
-    ? createSignal((prev?: string) => {
-        readScope();
-        return untrack(busy) ? (prev ?? "") : "";
-      })
-    : createSignal("");
-  const [notice, setNotice] = readScope
-    ? createSignal((prev?: string) => {
-        readScope();
-        return untrack(busy) ? (prev ?? "") : "";
-      })
-    : createSignal("");
+  const scopedString = () =>
+    readScope
+      ? createSignal((prev?: string) => {
+          readScope();
+          return untrack(busy) ? (prev ?? "") : "";
+        })
+      : createSignal("");
+  const [error, setError] = scopedString();
+  const [notice, setNotice] = scopedString();
   let disposed = false;
-  // Solid 2.0 optimistic writes flush asynchronously; guard synchronous re-entry too.
   let active = false;
 
   onCleanup(() => {
@@ -33,11 +29,6 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
   });
 
   const isAlive = (isCurrent?: () => boolean) => !disposed && (isCurrent ? isCurrent() : true);
-
-  function reset() {
-    setError("");
-    setNotice("");
-  }
 
   type RunOptions<R> = {
     notice?: string | ((result: R) => string | undefined);
@@ -47,41 +38,20 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
     onFinally?: () => void;
   };
 
-  async function executeCore<R>(
-    operation: () => Promise<R>,
-    options: RunOptions<R>,
-    afterAwait?: () => void,
-  ): Promise<{ ok: true; value: R } | { ok: false }> {
-    if (active || busy() || disposed) return { ok: false };
-    active = true;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const value = await operation();
-      afterAwait?.();
-      if (isAlive(options.isCurrent)) {
-        const message =
-          typeof options.notice === "function" ? options.notice(value) : options.notice;
-        if (message) setNotice(message);
-      }
-      return { ok: true, value };
-    } catch (cause) {
-      afterAwait?.();
-      if (isAlive(options.isCurrent)) {
-        const message = readableSettingsError(
-          cause,
-          options.fallbackError ?? defaults?.fallbackError ?? "The action could not be completed.",
-        );
-        setError(message);
-        options.onError?.(cause, message);
-      }
-      return { ok: false };
-    } finally {
-      active = false;
-      if (isServer && !disposed) setBusy(false);
-      options.onFinally?.();
-    }
+  function handleResult<R>(value: R, options: RunOptions<R>) {
+    if (!isAlive(options.isCurrent)) return;
+    const message = typeof options.notice === "function" ? options.notice(value) : options.notice;
+    if (message) setNotice(message);
+  }
+
+  function handleError<R>(cause: unknown, options: RunOptions<R>) {
+    if (!isAlive(options.isCurrent)) return;
+    const message = readableSettingsError(
+      cause,
+      options.fallbackError ?? defaults?.fallbackError ?? "The action could not be completed.",
+    );
+    setError(message);
+    options.onError?.(cause, message);
   }
 
   const runBrowserAction = action(async function* <R>(
@@ -99,24 +69,11 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
         value = await operation();
       } catch (cause) {
         yield;
-        if (isAlive(options.isCurrent)) {
-          const message = readableSettingsError(
-            cause,
-            options.fallbackError ??
-              defaults?.fallbackError ??
-              "The action could not be completed.",
-          );
-          setError(message);
-          options.onError?.(cause, message);
-        }
+        handleError(cause, options);
         return { ok: false };
       }
       yield;
-      if (isAlive(options.isCurrent)) {
-        const message =
-          typeof options.notice === "function" ? options.notice(value) : options.notice;
-        if (message) setNotice(message);
-      }
+      handleResult(value, options);
       return { ok: true, value };
     } finally {
       active = false;
@@ -124,15 +81,32 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
     }
   });
 
-  function run<R = void>(
+  async function run<R = void>(
     operation: () => Promise<R>,
     options: RunOptions<R> = {},
   ): Promise<{ ok: true; value: R } | { ok: false }> {
-    return isServer
-      ? executeCore(operation, options)
-      : (runBrowserAction(operation, options) as unknown as Promise<
-          { ok: true; value: R } | { ok: false }
-        >);
+    if (!isServer) {
+      return runBrowserAction(operation, options) as unknown as Promise<
+        { ok: true; value: R } | { ok: false }
+      >;
+    }
+    if (active || busy() || disposed) return { ok: false };
+    active = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const value = await operation();
+      handleResult(value, options);
+      return { ok: true, value };
+    } catch (cause) {
+      handleError(cause, options);
+      return { ok: false };
+    } finally {
+      active = false;
+      if (!disposed) setBusy(false);
+      options.onFinally?.();
+    }
   }
 
   return {
@@ -140,7 +114,10 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
     error,
     notice,
     disposed: () => disposed,
-    reset,
+    reset() {
+      setError("");
+      setNotice("");
+    },
     clearError: () => {
       if (!disposed) setError("");
     },
@@ -159,5 +136,3 @@ export function createSettingsAction(defaults?: { fallbackError?: string; scope?
     run,
   };
 }
-
-export type SettingsAction = ReturnType<typeof createSettingsAction>;

@@ -11,7 +11,6 @@ import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { createLowlight } from "lowlight";
 import { Marked } from "marked";
-import { ACCEPTANCE_HEADING_PATTERN, NON_GOAL_HEADING_PATTERN } from "#domain/requirement";
 
 export const codeLanguages = [
   "plaintext",
@@ -48,22 +47,20 @@ codeHighlighter.registerAlias({
 });
 
 const MAX_HIGHLIGHT_CHARS = 80_000;
-const MAX_CACHE_ENTRIES = 256;
+const highlightCache = new Map<string, string>();
+const markdownCache = new Map<string, string>();
 
 function cachedString(cache: Map<string, string>, key: string, compute: () => string): string {
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
   const value = compute();
-  if (cache.size >= MAX_CACHE_ENTRIES) {
+  if (cache.size >= 256) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
   }
   cache.set(key, value);
   return value;
 }
-
-const highlightCache = new Map<string, string>();
-const markdownCache = new Map<string, string>();
 
 const plainCode = (text: string): ReturnType<typeof codeHighlighter.highlight> => ({
   type: "root",
@@ -81,12 +78,12 @@ export const codeBlockHighlighter = {
       : codeHighlighter.highlightAuto(...args),
 };
 
-export const highlightedCode = (text: string, language: string): string | undefined => {
-  if (text.length > MAX_HIGHLIGHT_CHARS || !codeHighlighter.registered(language)) return undefined;
-  return cachedString(highlightCache, `${language}\0${text}`, () =>
-    toHtml(codeHighlighter.highlight(language, text)),
-  );
-};
+export const highlightedCode = (text: string, language: string): string | undefined =>
+  text.length > MAX_HIGHLIGHT_CHARS || !codeHighlighter.registered(language)
+    ? undefined
+    : cachedString(highlightCache, `${language}\0${text}`, () =>
+        toHtml(codeHighlighter.highlight(language, text)),
+      );
 
 const escapeHTML = (value: string) =>
   value
@@ -96,8 +93,6 @@ const escapeHTML = (value: string) =>
     .replaceAll('"', "&quot;");
 
 export type CalloutKind = "note" | "tip" | "warning";
-export type SpecBlockKind = "acceptance" | "non-goal";
-
 export const normalizeCalloutKind = (value: unknown): CalloutKind => {
   const lower = typeof value === "string" ? value.toLowerCase() : "";
   return lower === "tip" || lower === "warning" ? lower : "note";
@@ -108,71 +103,11 @@ const CALLOUT_LABELS: Readonly<Record<CalloutKind, string>> = {
   tip: "Tip",
   warning: "Warning",
 };
-const SPEC_LABELS: Readonly<Record<SpecBlockKind, string>> = {
-  acceptance: "Acceptance criteria",
-  "non-goal": "Out of scope",
-};
 const ATTACHMENT_URL_RE = /^\/api\/attachments\/[a-f0-9-]{36}$/i;
-
 export const CALLOUT_START_RE = /^>[ \t]*\[!(?:NOTE|TIP|WARNING)\]/im;
 const CALLOUT_BLOCK_RE =
   /^(?:>[ \t]*\[!(NOTE|TIP|WARNING)\][ \t]*(?:\n|$))((?:>[ \t]?.*(?:\n|$))*)/i;
 export const TOGGLE_START_RE = /^<details(?:\s+open)?>/im;
-
-const SPEC_ACC_RE = new RegExp(
-  `^#{1,3}[ \\t]+(?:${ACCEPTANCE_HEADING_PATTERN})[ \\t]*#*[ \\t]*(?:\\r?\\n|$)`,
-  "i",
-);
-const SPEC_NON_GOAL_RE = new RegExp(
-  `^#{1,3}[ \\t]+(?:${NON_GOAL_HEADING_PATTERN})[ \\t]*#*[ \\t]*(?:\\r?\\n|$)`,
-  "i",
-);
-export const SPEC_BLOCK_START_RE = new RegExp(
-  `^#{1,3}[ \\t]+(?:${ACCEPTANCE_HEADING_PATTERN}|${NON_GOAL_HEADING_PATTERN})[ \\t]*#*[ \\t]*(?:\\r?\\n|$)`,
-  "im",
-);
-const SPEC_LIST_RE = /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)/;
-const SPEC_EMPTY_LIST_RE = /^[ \t]*(?:[-*+]\s+\[[ xX]\]|[-*+]|\d+[.)])[ \t]*$/;
-const SPEC_CONT_RE = /^(?:[ ]{2,}|\t)\S/;
-
-function matchSpecBlockMarkdown(
-  src: string,
-): { raw: string; kind: SpecBlockKind; body: string } | undefined {
-  const acc = SPEC_ACC_RE.exec(src);
-  const heading = acc ?? SPEC_NON_GOAL_RE.exec(src);
-  if (!heading) return undefined;
-  let cursor = heading[0].length;
-  let consumedEnd = cursor;
-  let inList = false;
-  const bodyLines: string[] = [];
-  const blanks: string[] = [];
-
-  while (cursor < src.length) {
-    const nl = src.indexOf("\n", cursor);
-    const nextCursor = nl === -1 ? src.length : nl + 1;
-    const rawLine = src.slice(cursor, nl === -1 ? src.length : nl);
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    if (!line.trim()) {
-      blanks.push("");
-      cursor = nextCursor;
-      continue;
-    }
-    const isList = SPEC_LIST_RE.test(line);
-    if (!isList && !(inList && !blanks.length && SPEC_CONT_RE.test(line))) break;
-    if (isList && inList && blanks.length) bodyLines.push(...blanks);
-    blanks.length = 0;
-    inList = true;
-    bodyLines.push(isList && /^[ \t]*[-*+]\s+\[[ xX]\]$/.test(line) ? `${line} ` : line);
-    cursor = consumedEnd = nextCursor;
-  }
-  const allEmpty =
-    bodyLines.length > 0 && bodyLines.every((l) => !l.trim() || SPEC_EMPTY_LIST_RE.test(l));
-  return {
-    raw: src.slice(0, consumedEnd),
-    kind: acc ? "acceptance" : "non-goal",
-    body: allEmpty ? "" : bodyLines.join("\n").replace(/\n+$/, ""),
-  };
-}
 
 function matchBalancedDetails(src: string) {
   const open = /^<details(\s+open)?>\s*<summary>([\s\S]*?)<\/summary>/i.exec(src);
@@ -203,16 +138,6 @@ function matchBalancedDetails(src: string) {
 
 type BlockLexer<T> = { blockTokens(src: string): T[]; inlineTokens(src: string): T[] };
 
-export function tokenizeSpecBlock<T>(
-  source: string,
-  lexer: Pick<BlockLexer<T>, "blockTokens">,
-  type: string,
-) {
-  const m = matchSpecBlockMarkdown(source);
-  return m
-    ? { type, raw: m.raw, kind: m.kind, tokens: m.body ? lexer.blockTokens(m.body) : [] }
-    : undefined;
-}
 export function tokenizeCalloutBlock<T>(
   source: string,
   lexer: Pick<BlockLexer<T>, "blockTokens">,
@@ -228,6 +153,7 @@ export function tokenizeCalloutBlock<T>(
     tokens: body ? lexer.blockTokens(body) : [],
   };
 }
+
 export function tokenizeToggleBlock<T>(source: string, lexer: BlockLexer<T>, type: string) {
   const m = matchBalancedDetails(source);
   return m
@@ -279,22 +205,6 @@ function createReader(
   });
   instance.use({
     extensions: [
-      {
-        name: "kabiroSpecBlock",
-        level: "block",
-        start: (s) => s.search(SPEC_BLOCK_START_RE),
-        tokenizer(s) {
-          return tokenizeSpecBlock(s, this.lexer, "kabiroSpecBlock");
-        },
-        renderer(tok) {
-          const kind: SpecBlockKind = tok["kind"] === "non-goal" ? "non-goal" : "acceptance";
-          const cls =
-            kind === "acceptance"
-              ? "font-sans text-xs font-semibold tracking-[0.01em] text-ink-soft"
-              : "font-sans text-xs font-medium tracking-[0.01em] text-ink-muted";
-          return `<section class="document-spec-block my-3 rounded-sm border border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_55%,transparent)] px-3.5 py-2.5" data-spec-block="${kind}"><div class="document-spec-block-header mb-2 flex items-center gap-1.5"><span class="${cls}">${SPEC_LABELS[kind]}</span></div><div class="document-spec-block-body [&>:first-child]:mt-0 [&>:last-child]:mb-0">${this.parser.parse(tok.tokens ?? [])}</div></section>\n`;
-        },
-      },
       {
         name: "kabiroCallout",
         level: "block",
@@ -364,8 +274,7 @@ function createReader(
   return instance;
 }
 
-const reader = createReader();
-const documentReader = createReader(true);
+const [reader, documentReader] = [createReader(), createReader(true)];
 
 export function markdownHTML(
   markdown: string,
@@ -373,126 +282,43 @@ export function markdownHTML(
   citations: readonly { reference: number; label: string }[] = [],
   wikiPages: readonly { slug: string; title: string }[] = [],
 ): string {
-  const citationKey = citations.length
-    ? citations.map((c) => `${c.reference}:${c.label}`).join("\x1f")
-    : "";
-  const wikiKey = wikiPages.length ? wikiPages.map((p) => `${p.slug}:${p.title}`).join("\x1f") : "";
-  const cacheKey = `${codeControls ? "1" : "0"}\0${citationKey}\0${wikiKey}\0${markdown}`;
+  const cacheKey = `${codeControls ? "1" : "0"}\0${citations.map((c) => `${c.reference}:${c.label}`).join("\x1f")}\0${wikiPages.map((p) => `${p.slug}:${p.title}`).join("\x1f")}\0${markdown}`;
   return cachedString(markdownCache, cacheKey, () => {
     if (!citations.length && !wikiPages.length)
       return (codeControls ? documentReader : reader).parse(markdown, { async: false });
     const refs = new Map<number, string | undefined>();
     for (const c of citations) refs.set(c.reference, refs.has(c.reference) ? undefined : c.label);
-    const pages = wikiPages.length ? new Map(wikiPages.map((p) => [p.slug, p.title])) : undefined;
-    return createReader(codeControls, refs, pages).parse(markdown, { async: false });
+    return createReader(
+      codeControls,
+      refs,
+      wikiPages.length ? new Map(wikiPages.map((p) => [p.slug, p.title])) : undefined,
+    ).parse(markdown, { async: false });
   });
 }
 
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const UNSAFE_SPLIT_CONTINUATION_RE = /^(?:[ \t]*(?:[-*+]|\d+[.)])[ \t]| {2,}|\t|\[[^\]]+\]:)/;
-const DETAILS_TAG_RE = /<(\/?)details(?:\s+open)?>/gi;
-
-function isClosingFence(line: string, char: string, minLen: number): boolean {
-  let i = 0;
-  while (i < line.length && i < 3 && line[i] === " ") i++;
-  let count = 0;
-  while (i < line.length && line[i] === char) {
-    count++;
-    i++;
-  }
-  if (count < minLen) return false;
-  while (i < line.length) {
-    if (line[i] !== " " && line[i] !== "\t") return false;
-    i++;
-  }
-  return true;
-}
-
-function matchOpenFence(line: string): { char: string; len: number; lang: string } | undefined {
-  const match = FENCE_OPEN_RE.exec(line);
-  const marker = match?.[1];
-  if (!marker) return undefined;
-  const info = match[2] ?? "";
-  if (marker[0] === "`" && info.includes("`")) return undefined;
-  return {
-    char: marker[0] ?? "`",
-    len: marker.length,
-    lang: info.trim().split(/\s+/)[0] || "plaintext",
-  };
-}
-
-function updateDetailsDepth(line: string, depth: number): number {
-  DETAILS_TAG_RE.lastIndex = 0;
-  let next = depth;
-  for (let tag = DETAILS_TAG_RE.exec(line); tag !== null; tag = DETAILS_TAG_RE.exec(line)) {
-    next = tag[1] ? Math.max(0, next - 1) : next + 1;
-  }
-  return next;
-}
-
-function findStreamingSplit(markdown: string) {
-  let openFence:
-    | { char: string; len: number; start: number; lang: string; bodyStart: number }
-    | undefined;
-  let detailsDepth = 0;
-  let lastSafeBreak = 0;
-  let pendingBlankBreak = -1;
-
-  for (let pos = 0; pos < markdown.length; ) {
-    const nl = markdown.indexOf("\n", pos);
-    const lineEnd = nl === -1 ? markdown.length : nl;
-    const nextPos = nl === -1 ? markdown.length : nl + 1;
-    const rawLine = markdown.slice(pos, lineEnd);
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-
-    if (openFence) {
-      if (isClosingFence(line, openFence.char, openFence.len)) openFence = undefined;
-      pos = nextPos;
-      continue;
-    }
-
-    if (!line.trim()) {
-      if (detailsDepth === 0 && pos > 0) pendingBlankBreak = nextPos;
-      pos = nextPos;
-      continue;
-    }
-
-    if (pendingBlankBreak !== -1) {
-      if (!UNSAFE_SPLIT_CONTINUATION_RE.test(line)) lastSafeBreak = pendingBlankBreak;
-      pendingBlankBreak = -1;
-    }
-
-    const fence = matchOpenFence(line);
-    if (fence) {
-      openFence = { ...fence, start: pos, bodyStart: nextPos };
-      pos = nextPos;
-      continue;
-    }
-
-    detailsDepth = updateDetailsDepth(line, detailsDepth);
-    pos = nextPos;
-  }
-
-  return { openFence, lastSafeBreak };
-}
+const STREAM_FENCE_RE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/gm;
 
 export function streamingMarkdownHTML(markdown: string): string {
   if (!markdown) return "";
-  const { openFence, lastSafeBreak } = findStreamingSplit(markdown);
-
-  if (openFence) {
-    const before = openFence.start > 0 ? markdown.slice(0, openFence.start) : "";
-    const prefixHtml = before ? markdownHTML(before) : "";
-    const codeBody =
-      openFence.bodyStart <= markdown.length ? markdown.slice(openFence.bodyStart) : "";
-    return `${prefixHtml}<pre tabindex="0"><code class="language-${escapeHTML(openFence.lang)}">${escapeHTML(codeBody)}</code></pre>\n`;
+  let open:
+    | { char: string; len: number; start: number; lang: string; bodyStart: number }
+    | undefined;
+  for (const m of markdown.matchAll(STREAM_FENCE_RE)) {
+    const [marker = "", info = ""] = [m[1], m[2]];
+    if (!open) {
+      if (marker[0] === "`" && info.includes("`")) continue;
+      const lineEnd = m.index + m[0].length;
+      open = {
+        char: marker[0] ?? "`",
+        len: marker.length,
+        start: m.index,
+        lang: info.trim().split(/\s+/)[0] || "plaintext",
+        bodyStart: lineEnd + (markdown[lineEnd] === "\n" ? 1 : 0),
+      };
+    } else if (marker[0] === open.char && marker.length >= open.len && !info.trim())
+      open = undefined;
   }
-
-  if (lastSafeBreak > 0 && lastSafeBreak < markdown.length) {
-    const prefixHtml = markdownHTML(markdown.slice(0, lastSafeBreak));
-    const tailHtml = reader.parse(markdown.slice(lastSafeBreak), { async: false });
-    return `${prefixHtml}${tailHtml}`;
-  }
-
-  return reader.parse(markdown, { async: false });
+  if (!open) return markdownHTML(markdown);
+  const prefix = open.start > 0 ? markdownHTML(markdown.slice(0, open.start)) : "";
+  return `${prefix}<pre tabindex="0"><code class="language-${escapeHTML(open.lang)}">${escapeHTML(markdown.slice(open.bodyStart))}</code></pre>\n`;
 }

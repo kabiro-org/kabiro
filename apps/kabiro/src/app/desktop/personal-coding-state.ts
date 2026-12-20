@@ -11,24 +11,18 @@ import {
   undoPersonalCoding,
 } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
+import { queryKeys } from "../realtime/query-keys";
 import { createLiveQuery } from "../realtime/reads";
-import { createKeyedPromptQueue, setTextareaValue } from "./chat-primitives";
-import type {
-  DesktopActionsContextValue,
-  DesktopProjectContextValue,
-  DesktopSessionContextValue,
-} from "./desktop-space-state";
+import type { DesktopShellContextValue } from "./desktop-space-state";
 import type { CodingComposerMode } from "./window-header";
 
-type QueuedCodingItem = {
-  readonly id: string;
+export type CodingPromptPayload = {
   readonly text: string;
   readonly mode: CodingComposerMode;
   readonly delivery?: "steer" | "queue" | undefined;
 };
 
 type BusyAction = "idle" | "sending" | "replying" | "undoing" | "discarding" | "shipping";
-
 type ScopeUi = {
   queueDrainPaused: boolean;
   actionError: string;
@@ -51,17 +45,12 @@ const errMsg = (cause: unknown) =>
   plainErrorMessage(cause instanceof Error ? cause.message : String(cause));
 
 export function createPersonalCodingController(
-  deps: {
-    session: DesktopSessionContextValue;
-    project: DesktopProjectContextValue;
-    actions: DesktopActionsContextValue;
-  },
+  shell: DesktopShellContextValue,
   active: () => boolean,
 ) {
-  const { permissions } = deps.session;
-  const { signals, studio } = deps.project;
-  const projectID = () => signals.selectedProjectID();
-  const wsID = () => deps.actions.derived.personalWorkspaceID();
+  const { permissions, store, studio, derived } = shell;
+  const projectID = () => store.selectedProjectID;
+  const wsID = () => derived.personalWorkspaceID();
   const scopeKey = createMemo(() => `${wsID() ?? ""}:${active() ? "1" : "0"}`);
 
   const [selectedSessionID, setSelectedSessionID] = createSignal<string | undefined>(() => {
@@ -77,25 +66,17 @@ export function createPersonalCodingController(
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
   const [busyAction, setBusyAction] = createSignal<BusyAction>("idle");
   const [freshKey, setFreshKey] = createSignal<string | null>(null);
-  const [textareaElement, setTextareaElement] = createSignal<HTMLTextAreaElement | undefined>();
 
   const projectDraftKey = () => (projectID() ? `project:${projectID()}` : "none");
   const draft = () => {
-    const map = drafts();
-    const ws = wsID();
-    if (ws && ws in map) return map[ws] ?? "";
-    return map[projectDraftKey()] ?? "";
+    const [map, ws] = [drafts(), wsID()];
+    return (ws && ws in map ? map[ws] : map[projectDraftKey()]) ?? "";
   };
   const setDraft = (v: string) =>
     setDrafts((prev) => {
-      const ws = wsID();
-      const pKey = projectDraftKey();
+      const [ws, pKey] = [wsID(), projectDraftKey()];
       return ws ? { ...prev, [ws]: v, [pKey]: v } : { ...prev, [pKey]: v };
     });
-  const isConfirmed = createMemo(() => {
-    const ws = wsID();
-    return Boolean(ws && active() && freshKey() === ws);
-  });
 
   let [wakeCount, lastWakeProj, lastWokenWs] = [
     0,
@@ -109,7 +90,7 @@ export function createPersonalCodingController(
         ? { workspaceID }
         : undefined;
     },
-    staleCacheKey: ({ workspaceID }) => `personal-coding:${workspaceID}`,
+    staleCacheKey: ({ workspaceID }) => queryKeys.personalCoding(workspaceID),
     readSource: ({ workspaceID }) => {
       const pid = projectID();
       return pid && workspaceID
@@ -171,68 +152,9 @@ export function createPersonalCodingController(
       if (opts?.busy) setBusyAction("idle");
     }
   }
-  const sendNow = (item: Omit<QueuedCodingItem, "id">, onFail?: () => void) =>
-    runTask(
-      async (ws) => {
-        patchUi({ shippedResult: null });
-        applyView(
-          ws,
-          await sendPersonalCodingPrompt({
-            data: {
-              id: ws,
-              input: {
-                text: item.text,
-                mode: item.mode,
-                ...sessionOpts(),
-                ...(item.delivery ? { delivery: item.delivery } : {}),
-              },
-            },
-          }),
-        );
-      },
-      { busy: "sending", ...(onFail ? { onFail } : {}) },
-    );
 
   const isWorking = () => view()?.state === "working" || busyAction() === "sending";
   const isAvailable = () => Boolean(view()?.available);
-  const canLive = (working: boolean) =>
-    isConfirmed() &&
-    isAvailable() &&
-    !view()?.pendingForm &&
-    busyAction() === "idle" &&
-    (working ? isWorking() : !viewQuery.loading() && !isWorking());
-  const queueKey = () => `${wsID() ?? "none"}:${selectedSessionID() ?? "default"}`;
-  const promptQueue = createKeyedPromptQueue<QueuedCodingItem>({
-    key: queueKey,
-    mode: "one",
-    canDrain: () => active() && canLive(false) && !ui.queueDrainPaused,
-    send: ([next]) => {
-      if (!next) return Promise.resolve(true);
-      setMode(next.mode);
-      return sendNow(next);
-    },
-    onSendFailure: () => patchUi({ queueDrainPaused: true }),
-  });
-
-  const requeue = (item: Omit<QueuedCodingItem, "id">) => {
-    patchUi({ queueDrainPaused: true });
-    promptQueue.enqueue({ ...item, id: crypto.randomUUID() }, true);
-  };
-  const dispatch = (item: Omit<QueuedCodingItem, "id">, restore = false, forceQueue = false) => {
-    patchUi({ queueDrainPaused: false });
-    if (!forceQueue && canLive(false) && !promptQueue.items().length)
-      return sendNow(item, () => {
-        if (restore && !untrack(draft).trim()) {
-          setDraft(item.text);
-          return setTextareaValue(textareaElement(), item.text);
-        }
-        requeue(item);
-      });
-    if (!forceQueue && canLive(true))
-      return sendNow({ ...item, delivery: "steer" }, () => requeue(item));
-    promptQueue.enqueue({ ...item, id: crypto.randomUUID() });
-    return Promise.resolve(true);
-  };
 
   return {
     view,
@@ -242,7 +164,9 @@ export function createPersonalCodingController(
       for (const msg of [...(view()?.messages ?? [])].reverse()) {
         if (msg.role !== "assistant" || !msg.tools.length) continue;
         const target =
-          [...msg.tools].reverse().find((t) => t.status === "running" || t.status === "pending") ??
+          [...msg.tools]
+            .reverse()
+            .find((tool) => tool.status === "running" || tool.status === "pending") ??
           msg.tools.at(-1);
         if (target) return target.title || target.name;
       }
@@ -252,16 +176,40 @@ export function createPersonalCodingController(
     composerError: () => (view()?.state === "failed" ? "" : error()),
     isWorking,
     isAvailable,
+    canSendLive: (working: boolean) =>
+      Boolean(wsID() && active() && freshKey() === wsID()) &&
+      isAvailable() &&
+      !view()?.pendingForm &&
+      busyAction() === "idle" &&
+      (working ? isWorking() : !viewQuery.loading() && !isWorking()),
+    sendPrompt: (item: CodingPromptPayload, onFail?: () => void) =>
+      runTask(
+        async (ws) => {
+          patchUi({ shippedResult: null });
+          applyView(
+            ws,
+            await sendPersonalCodingPrompt({
+              data: {
+                id: ws,
+                input: {
+                  text: item.text,
+                  mode: item.mode,
+                  ...sessionOpts(),
+                  ...(item.delivery ? { delivery: item.delivery } : {}),
+                },
+              },
+            }),
+          );
+        },
+        { busy: "sending", ...(onFail ? { onFail } : {}) },
+      ),
     workspaceReady: () => Boolean(wsID()),
-    queueKey,
-    promptQueue,
+    queueKey: () => `${wsID() ?? "none"}:${selectedSessionID() ?? "default"}`,
     mode,
     setMode,
     draft,
     setDraft,
     busyAction,
-    textareaElement,
-    setTextareaElement,
     selectSession(sessionId: string) {
       setSelectedSessionID(sessionId);
       patchUi({ actionError: "", queueDrainPaused: false });
@@ -339,14 +287,6 @@ export function createPersonalCodingController(
           ),
     submitForm: (run: (ws: string) => Promise<PersonalCodingView>) =>
       runTask(async (ws) => applyView(ws, await run(ws)), { busy: "replying" }),
-    async submit(event?: Event, forceQueue = false) {
-      event?.preventDefault();
-      const text = draft().trim();
-      if (!text) return;
-      setDraft("");
-      setTextareaValue(textareaElement(), "");
-      await dispatch({ text, mode: mode() }, true, forceQueue);
-    },
   };
 }
 

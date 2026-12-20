@@ -25,11 +25,9 @@ export function createAttachmentRoutes(store: ReturnType<typeof createAttachment
     const id = attachment?.[1];
     if (!attachment || !id) return undefined;
     if (request.method === "GET") {
-      return store.read(
-        userID,
-        id,
-        attachment[3] === undefined ? undefined : Number(attachment[3]),
-      );
+      const page = attachment[3] === undefined ? undefined : Number(attachment[3]);
+      const inm = request.headers.get("if-none-match");
+      return inm !== null ? store.read(userID, id, page, inm) : store.read(userID, id, page);
     }
     if (request.method === "PUT" && !attachment[2]) {
       const metadata = await store.metadata(userID, id);

@@ -1,5 +1,5 @@
 import { createRouter } from "@tanstack/solid-router";
-import type { KabiroRouteView } from "./app/navigation/location";
+import type { KabiroRouteView } from "./app/navigation/params";
 import { createLiveQueryCache } from "./app/realtime/cache";
 import { routeTree } from "./routeTree.gen";
 

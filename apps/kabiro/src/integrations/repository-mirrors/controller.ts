@@ -11,33 +11,12 @@ import {
   repositoryMirrorRemove,
 } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
-import type { createForgejoClient } from "#forge/forge";
-import { ForgeMirrorWriteError } from "#forge/mirrors";
-import { boundForgeRepositoryFromURL } from "#forge/repository";
-import { createAccessController } from "../../platform/access/api";
+import { type createForgejoClient, ForgeHttpError } from "#forge/forge";
+import { forgeRepositoryFromURL } from "#forge/repository";
+import { requireSystemManagerIn } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
-import { createKeyedQueue } from "../../shared/singleflight";
 
 type Database = ReturnType<typeof createDatabase>;
-type MirrorAction = "create" | "remove" | "sync";
-
-function assertMirrorActionAdmissible(
-  action: MirrorAction,
-  before: RepositoryMirrorView,
-  value: { targetURL?: string; remoteName?: string },
-) {
-  if (action === "create" && before.mirrors.some((item) => item.targetURL === value.targetURL))
-    throw new CommandError("conflict", "This repository already has a mirror for that target.");
-  if (
-    action === "remove" &&
-    !before.mirrors.some(
-      (item) => item.remoteName === value.remoteName && item.targetURL === value.targetURL,
-    )
-  )
-    throw new CommandError("conflict", "Mirror identity changed. Reload before removing it.");
-  if (action === "sync" && before.mirrors.length === 0)
-    throw new CommandError("conflict", "Configure a mirror before synchronizing.");
-}
 
 export function createRepositoryMirrorController(options: {
   database: Database;
@@ -46,11 +25,8 @@ export function createRepositoryMirrorController(options: {
   publicURL: string;
   owner: string;
   allowedOrigins: readonly string[];
-  access?: Pick<ReturnType<typeof createAccessController>, "requireSystemManager">;
 }) {
   const { database, forge } = options;
-  const access = options.access ?? createAccessController(database);
-  const projectQueue = createKeyedQueue();
 
   async function project(projectID: string): Promise<ForgeRepository> {
     const [row] = await database.db
@@ -58,9 +34,8 @@ export function createRepositoryMirrorController(options: {
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
     if (!row) throw new CommandError("not-found", "Project not found");
-    return boundForgeRepositoryFromURL(
+    return forgeRepositoryFromURL(
       row.url,
-      options,
       () => new CommandError("conflict", "Project does not identify this Kabiro's repository"),
     );
   }
@@ -78,43 +53,40 @@ export function createRepositoryMirrorController(options: {
     return { projectID, mirrors };
   }
 
-  async function get(actor: string, projectID: string): Promise<RepositoryMirrorView> {
-    await access.requireSystemManager(actor);
-    return listMirrors(projectID, await project(projectID));
-  }
-
   async function execute(
     actor: string,
     projectID: string,
-    action: MirrorAction,
-    value: { targetURL?: string; remoteName?: string },
     effect: (repo: ForgeRepository) => Promise<unknown>,
   ): Promise<RepositoryMirrorView> {
-    await access.requireSystemManager(actor);
+    await requireSystemManagerIn(database.db, actor);
     const repo = await project(projectID);
-    return projectQueue.run(projectID, async () => {
-      const before = await listMirrors(projectID, repo);
-      assertMirrorActionAdmissible(action, before, value);
-      try {
-        await effect(repo);
-      } catch (cause) {
-        if (cause instanceof CommandError) throw cause;
-        const uncertain = !(cause instanceof ForgeMirrorWriteError) || cause.unconfirmed;
-        throw new CommandError(
-          "unavailable",
-          uncertain
-            ? "Mirror operation is unconfirmed. Reload to observe it; it was not automatically repeated."
-            : "Forgejo refused the mirror operation. Check the target URL, allowed host and access token.",
-        );
-      }
-      return listMirrors(projectID, repo);
-    });
+    try {
+      await effect(repo);
+    } catch (cause) {
+      if (cause instanceof CommandError) throw cause;
+      const refused =
+        cause instanceof ForgeHttpError &&
+        cause.status >= 400 &&
+        cause.status < 500 &&
+        cause.status !== 408 &&
+        cause.status !== 429;
+      throw new CommandError(
+        refused ? "conflict" : "unavailable",
+        refused
+          ? "Forgejo refused the mirror operation. Check the target URL, allowed host and access token."
+          : "Mirror operation is unconfirmed. Reload to observe it; it was not automatically repeated.",
+      );
+    }
+    return listMirrors(projectID, repo);
   }
 
   return {
-    get,
+    async get(actor: string, projectID: string): Promise<RepositoryMirrorView> {
+      await requireSystemManagerIn(database.db, actor);
+      return listMirrors(projectID, await project(projectID));
+    },
     async projects(actor: string): Promise<RepositoryMirrorProject[]> {
-      await access.requireSystemManager(actor);
+      await requireSystemManagerIn(database.db, actor);
       return database.db
         .select({ id: projectTable.id, name: projectTable.name })
         .from(projectTable)
@@ -134,18 +106,16 @@ export function createRepositoryMirrorController(options: {
       } catch {
         throw new CommandError("conflict", "Use an approved HTTPS Git URL without credentials.");
       }
-      return execute(actor, projectID, "create", { targetURL }, (repo) =>
+      return execute(actor, projectID, (repo) =>
         forge.pushMirrors.create(repo, { ...input, targetURL }),
       );
     },
     remove(actor: string, projectID: string, value: z.output<typeof repositoryMirrorRemove>) {
       const input = repositoryMirrorRemove.parse(value);
-      return execute(actor, projectID, "remove", input, (repo) =>
-        forge.pushMirrors.remove(repo, input.remoteName),
-      );
+      return execute(actor, projectID, (repo) => forge.pushMirrors.remove(repo, input.remoteName));
     },
-    sync(actor: string, projectID: string, _commandID: string) {
-      return execute(actor, projectID, "sync", {}, (repo) => forge.pushMirrors.sync(repo));
+    sync(actor: string, projectID: string) {
+      return execute(actor, projectID, (repo) => forge.pushMirrors.sync(repo));
     },
   };
 }

@@ -40,12 +40,6 @@ const callItem = (args = okArgs, name = "kabiro_connection_probe") => ({
   name,
   arguments: args,
 });
-const msgItem = (text: string) => ({
-  type: "message" as const,
-  id: "m1",
-  role: "assistant" as const,
-  content: [{ type: "output_text" as const, annotations: [] as never[], text }],
-});
 const mkSink = (onBegin?: () => void | Promise<void>) => {
   const lc: string[] = [];
   const entries: UsageEntry[] = [];
@@ -417,27 +411,19 @@ test.each(["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"])(
   "Planning probe uses Responses for %s",
   async (modelId) => {
     const paths: string[] = [];
-    const s = serve(async (req, step) => {
+    const s = serve(async (req) => {
       const p = new URL(req.url).pathname;
       paths.push(p);
       if (p !== "/v1/responses")
         return Response.json({ error: { message: "Need Responses" } }, { status: 422 });
       const b = await req.json();
-      expect([b.model, b.store]).toEqual([modelId, false]);
+      expect([b.model, b.store, b.tool_choice.name]).toEqual([
+        modelId,
+        false,
+        "kabiro_connection_probe",
+      ]);
       if (modelId !== "gpt-6.1-sol-2026-09-29") expect(b.reasoning?.effort).not.toBe("none");
-      if (step === 2) expect(JSON.stringify(b.input)).toContain(okVal);
-      const item = step === 1 ? callItem("{}", "probe") : msgItem(okArgs);
-      if (b.stream) return fakeResponsesOutput(item);
-      return Response.json({
-        id: "r1",
-        created_at: 1,
-        status: "completed",
-        model: modelId,
-        output: [item],
-        error: null,
-        incomplete_details: null,
-        usage: { input_tokens: 3, output_tokens: 2 },
-      });
+      return fakeResponsesOutput(callItem());
     });
     const r = await runPlan(s.url, "openai", modelId);
     expect([r.status, r.modelId, r.toolCall, r.structuredOutput, s.hits(), paths]).toEqual([
@@ -445,8 +431,8 @@ test.each(["gpt-6-luna", "gpt-6.1-sol", "gpt-6.1-sol-2026-09-29"])(
       modelId,
       true,
       true,
-      2,
-      ["/v1/responses", "/v1/responses"],
+      1,
+      ["/v1/responses"],
     ]);
   },
 );
@@ -456,18 +442,16 @@ test("Planning probe Anthropic flow, HTTP errors, pre-aborted Stop, and probe ex
     "anthropic-ratelimit-tokens-limit": "20000",
     "anthropic-ratelimit-requests-remaining": "9",
   };
-  const s = serve(async (req, step) => {
+  const s = serve(async (req) => {
     expect(new URL(req.url).pathname).toBe("/v1/messages");
     const b = (await req.json()) as {
       model: string;
       tools: { name: string }[];
-      messages: unknown[];
     };
-    expect(b.tools.some((t) => t.name === "probe")).toBe(true);
-    if (step === 2) expect(JSON.stringify(b.messages)).toContain(okVal);
+    expect(b.tools.some((t) => t.name === "kabiro_connection_probe")).toBe(true);
     const events = anthSSE(b.model, {
-      id: `m${step}`,
-      ...(step === 1 ? { tool: { name: "probe", partialJson: "{}" } } : { text: okArgs }),
+      id: "m1",
+      tool: { name: "kabiro_connection_probe", partialJson: okArgs },
       usage: { input_tokens: 3, output_tokens: 0 },
       outputTokens: 5,
     });
@@ -485,7 +469,7 @@ test("Planning probe Anthropic flow, HTTP errors, pre-aborted Stop, and probe ex
     r.limits.remainingRequests,
     r.limits.requests,
     s.hits(),
-  ]).toEqual(["ready", true, true, 20000, 9, null, 2]);
+  ]).toEqual(["ready", true, true, 20000, 9, null, 1]);
   for (const [status, exp] of [
     [401, "invalid-credentials"],
     [403, "model-denied"],

@@ -32,38 +32,29 @@ export function WikiSearch(props: {
   const [status, setStatus] = createSignal<"idle" | "searching" | "failed">("idle");
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sequence = 0;
+  onCleanup(() => clearTimeout(timer));
+
   function search(query: string) {
     const current = ++sequence;
     const pending = props.onSearch(query);
-    if (!query.trim()) {
-      setStatus("idle");
-      return;
-    }
+    if (!query.trim()) return setStatus("idle");
     setStatus("searching");
     void pending.then(
-      (outcome) => {
-        if (current === sequence && outcome !== "superseded")
-          setStatus(outcome === "failed" ? "failed" : "idle");
-      },
-      () => {
-        if (current === sequence) setStatus("failed");
-      },
+      (outcome) =>
+        current === sequence &&
+        outcome !== "superseded" &&
+        setStatus(outcome === "failed" ? "failed" : "idle"),
+      () => current === sequence && setStatus("failed"),
     );
   }
-  onCleanup(() => clearTimeout(timer));
-  const results = () =>
-    props.results.filter((result) => props.canDevelop || result.kind === "page");
   const dispatchSearch = (query: string) => {
     lastDispatchedQuery = query;
     search(query);
   };
+  const results = () => props.results.filter((r) => props.canDevelop || r.kind === "page");
+
   return (
-    <Dialog
-      open={true}
-      onOpenChange={(next) => {
-        if (!next) props.onClose();
-      }}
-    >
+    <Dialog open={true} onOpenChange={(next) => !next && props.onClose()}>
       <DialogBackdrop class="wiki-search-backdrop bg-panel" />
       <DialogContent
         class="wiki-search-dialog glass-document-popover mx-auto mt-6 mb-auto flex max-h-[calc(100dvh-3rem)] w-[min(calc(100vw-1.5rem),36rem)] flex-col rounded-sm p-0 [&_svg]:size-5! [&_svg]:flex-none"
@@ -74,20 +65,13 @@ export function WikiSearch(props: {
             event.currentTarget.querySelectorAll<HTMLButtonElement>(".wiki-search-result"),
           );
           if (!items.length) return;
-          const active = document.activeElement;
-          const currentIdx = items.indexOf(active as HTMLButtonElement);
-          if (event.key === "ArrowDown") {
-            event.preventDefault();
+          const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+          event.preventDefault();
+          if (event.key === "ArrowDown")
             items[currentIdx < 0 ? 0 : Math.min(currentIdx + 1, items.length - 1)]?.focus();
-          } else if (event.key === "ArrowUp") {
-            if (currentIdx <= 0) {
-              event.preventDefault();
-              event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
-            } else {
-              event.preventDefault();
-              items[currentIdx - 1]?.focus();
-            }
-          }
+          else if (currentIdx <= 0)
+            event.currentTarget.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+          else items[currentIdx - 1]?.focus();
         }}
       >
         <DialogTitle class="sr-only">{t("knowledge.wikiSearch")}</DialogTitle>
@@ -104,9 +88,9 @@ export function WikiSearch(props: {
             type="search"
             class="h-8 min-w-0 flex-1 rounded-sm border-0 bg-transparent px-3 py-0 text-sm text-ink shadow-none"
             aria-label={t("knowledge.wikiSearch")}
-            placeholder={
-              props.canDevelop ? t("knowledge.wikiSearchAndCodeDocs") : t("knowledge.wikiSearch")
-            }
+            placeholder={t(
+              props.canDevelop ? "knowledge.wikiSearchAndCodeDocs" : "knowledge.wikiSearch",
+            )}
             value={text()}
             onValueChange={(query) => {
               setText(query);
@@ -161,12 +145,9 @@ export function WikiSearch(props: {
                   <span class="min-w-0">
                     <strong class="text-sm font-medium">{result().title}</strong>
                     <small class="mt-1 block text-xs text-ink-muted">
-                      {(() => {
-                        const r = result();
-                        return r.kind === "document"
-                          ? t("knowledge.wikiCodeDocsPath", { path: r.path })
-                          : t("common.wiki");
-                      })()}
+                      {result().kind === "document"
+                        ? t("knowledge.wikiCodeDocsPath", { path: result().path })
+                        : t("common.wiki")}
                     </small>
                     <p class="mt-1 mb-0 block text-xs text-ink-muted">{result().snippet}</p>
                   </span>

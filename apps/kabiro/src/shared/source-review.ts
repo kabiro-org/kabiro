@@ -19,11 +19,7 @@ export function sourceReviewURL(pullRequestURL: string | undefined) {
   }
 }
 
-/**
- * Wraps a Forgejo web URL in Kabiro OIDC sign-in trampoline so clicking a
- * Git/PR/CI link from Kabiro authenticates seamlessly without ever hitting a
- * private-repo 404.
- */
+/** Validates a Forgejo web URL for direct browser navigation (Reverse-Proxy authenticated). */
 export function forgejoSsoURL(rawURL: string | undefined): string | undefined {
   if (!rawURL) return undefined;
   try {
@@ -31,9 +27,7 @@ export function forgejoSsoURL(rawURL: string | undefined): string | undefined {
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       return undefined;
     }
-    if (url.pathname.startsWith("/user/oauth2/")) return url.href;
-    const targetPath = `${url.pathname}${url.search}${url.hash}` || "/";
-    return `${url.origin}/user/oauth2/Kabiro?redirect_to=${encodeURIComponent(targetPath)}`;
+    return url.href;
   } catch {
     return undefined;
   }

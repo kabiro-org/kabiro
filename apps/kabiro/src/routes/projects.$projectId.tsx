@@ -1,26 +1,27 @@
 import { createFileRoute, Outlet } from "@tanstack/solid-router";
-import { z } from "zod";
+import { isUuid } from "../app/navigation/params";
 import { prefetchIntoCache } from "../app/realtime/cache";
+import { queryKeys } from "../app/realtime/query-keys";
 import { getProjectLifecycle } from "../platform/server-functions/coding";
 import { getPlanningBoard } from "../platform/server-functions/planning";
 
-const uuidSchema = z.uuid();
-
 export const Route = createFileRoute("/projects/$projectId")({
   staticData: { view: "project" },
+  staleTime: 10_000,
+  head: () => ({ meta: [{ title: "Kabiro" }] }),
   loader: ({ context, params }) => {
     const userId = context.sessionUserId;
-    if (!userId || !uuidSchema.safeParse(params.projectId).success) return;
+    if (!userId || !isUuid(params.projectId)) return;
     void prefetchIntoCache(
       context.queryCache,
-      `planning:board:${userId}:${params.projectId}`,
+      queryKeys.planningBoard(userId, params.projectId),
       (signal) =>
         getPlanningBoard({
           signal,
           data: { projectId: params.projectId, activeLimit: 201, historyLimit: 51 },
         }),
     );
-    void prefetchIntoCache(context.queryCache, `lifecycle:${params.projectId}`, (signal) =>
+    void prefetchIntoCache(context.queryCache, queryKeys.lifecycle(params.projectId), (signal) =>
       getProjectLifecycle({ signal, data: params.projectId }),
     );
   },

@@ -47,7 +47,9 @@ const connSock = (
         if (!frame) throw new Error("Unexpected non-protocol binary frame");
         sink?.push({
           type: frame.type,
-          streamId: frame.streamId,
+          ...(frame.type === "process-output"
+            ? { process: frame.process }
+            : { streamId: frame.streamId }),
           ...(frame.type === "websocket-message" ? { messageType: frame.messageType } : {}),
           data: Buffer.from(frame.payload).toString("base64"),
         });
@@ -290,6 +292,29 @@ test("process snapshots, output truncation, SSE events, and onAppRunning work", 
   const first = dec((await reader?.read())?.value);
   expect(first).toContain("event: snapshot");
   expect(first).toContain('"name":"app"');
+
+  // Incremental output emits a small delta instead of resending the 32 KiB setup buffer.
+  f.out(f.child, "app", "listening on :3000\n");
+  const delta1 = dec((await reader?.read())?.value);
+  expect(delta1).toContain("event: delta");
+  expect(delta1).toContain('"outputAppend":"listening on :3000\\n"');
+  expect(delta1).not.toContain('"name":"setup"');
+
+  // Sliding-window output past 32 KiB still emits only the appended tail chunk.
+  f.out(f.parent, "setup", "tail-line\n");
+  const delta2 = dec((await reader?.read())?.value);
+  expect(delta2).toContain("event: delta");
+  expect(delta2).toContain('"outputAppend":"tail-line\\n"');
+  expect(delta2.length).toBeLessThan(256);
+
+  // State change without output change omits output entirely.
+  f.proc(f.child, "app", "stopped", { exitCode: 0 });
+  const delta3 = dec((await reader?.read())?.value);
+  expect(delta3).toContain("event: delta");
+  expect(delta3).toContain('"state":"stopped"');
+  expect(delta3).toContain('"exitCode":0');
+  expect(delta3).not.toContain("listening on :3000");
+
   f.hub.revokeAccess("tok-1");
   expect((await reader?.read())?.done).toBe(true);
   f.hub.revoke("attempt");
@@ -396,7 +421,6 @@ test("Browser App HTTP and WebSocket forward frames, enforce limits, and close o
     "app",
     R("https://app.test/ws", { headers: { "sec-websocket-protocol": "chat" } }),
     "/ws",
-    { actorUID: "actor-1", generation: 1, target: "http://127.0.0.1:3000" },
   );
   const sid = String(f.sent.child.at(-1)?.streamId);
   f.msg(f.child, { type: "websocket-ready", streamId: sid, protocol: "chat" });
@@ -410,9 +434,9 @@ test("Browser App HTTP and WebSocket forward frames, enforce limits, and close o
   const reader = sock.messages.getReader();
   expect(dec((await reader.read()).value?.data)).toBe("pong");
 
-  // Changing target closes active Browser App sockets
-  f.helloC([{ name: "app", kind: "app", target: "http://127.0.0.1:4000" }]);
-  await expect(reader.read()).rejects.toThrow("changed");
+  // Stopping attempt closes active Browser App sockets
+  f.hub.stop("attempt");
+  await expect(reader.read()).rejects.toThrow("ended");
   f.hub.revoke("attempt");
 });
 
@@ -436,20 +460,20 @@ test("parent and child operations coalesce identical IDs, reject conflicts, and 
   f.hub.revoke("attempt");
 });
 
-test("terminal activity, browser sockets, and idle candidacy / claim / release enforce bounds", () => {
+test("terminal activity, browser sockets, and idle check enforce bounds", () => {
   const f = createHub({ p: true, c: true, actor: "a1" });
   f.helloP();
   f.helloC([], { terminalCount: 0, terminalBusy: 0, terminalRevision: 1, commandCount: 0 });
-  expect(f.hub.isIdleCandidate("attempt", 10_000, 5_000)).toBe(false);
+  expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(false);
 
   f.setNow(6_000);
-  expect(f.hub.isIdleCandidate("attempt", 10_000, 5_000)).toBe(true);
+  expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(true);
 
   // Stale terminal observation (> 15s) blocks idle
   f.setNow(20_000);
-  expect(f.hub.isIdleCandidate("attempt", 10_000, 5_000)).toBe(false);
+  expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(false);
   f.term(0, 1, 0, 0);
-  expect(f.hub.isIdleCandidate("attempt", 10_000, 5_000)).toBe(true);
+  expect(f.hub.isIdle("attempt", 10_000, 5_000)).toBe(true);
 
   // Active browser terminal socket uses idleMS instead of quietMS and forwards frames
   const rx: string[] = [];
@@ -466,9 +490,6 @@ test("terminal activity, browser sockets, and idle candidacy / claim / release e
 
   f.setNow(30_000);
   f.term(0, 1, 0, 0);
-  expect(f.hub.claimIdle("attempt", 10_000, 5_000)).toBe(true);
-  expect(f.hub.use("attempt")).toBe(false);
-  f.hub.releaseIdle("attempt");
   expect(f.hub.use("attempt")).toBe(true);
   f.hub.revoke("attempt");
 });
@@ -506,6 +527,12 @@ test("header, cookie, and binary frame helpers preserve security boundaries", ()
     streamId: "s1",
     messageType: 2,
     payload: Uint8Array.from([1, 2, 3]),
+  });
+  const procFrame = Uint8Array.from([0x04, 3, 97, 112, 112, 104, 105]);
+  expect(decodeBinaryFrame(procFrame)).toEqual({
+    type: "process-output",
+    process: "app",
+    payload: Uint8Array.from([104, 105]),
   });
   expect(decodeBinaryFrame(new Uint8Array([0x01]))).toBeNull();
   expect(new RuntimeProcessEvents(() => [] as RuntimeProcessSnapshot[]).hasView("x")).toBe(false);

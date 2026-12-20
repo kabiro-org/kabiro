@@ -1,5 +1,4 @@
 export {
-  appendLoadedSkillRevisionIdsIn,
   assertSameCommandScope,
   type CommandScopeExpectation,
   configureDefaultTurnMcpBinding,

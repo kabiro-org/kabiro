@@ -2,12 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ServerWebSocket } from "bun";
 import {
   nativeProjectBootstrap,
   nativeProjectDefinition,
 } from "../../../../../test/fixtures/native-project";
-import { createDesktopVncHandler, type DesktopVncSocketData } from "./desktop-vnc";
 import {
   renderSubstrateBrowserTemplate,
   renderSubstrateTemplate,
@@ -123,66 +121,5 @@ describe("native Actor & Browser template rendering", () => {
         ],
       }),
     ).toThrow(/unique/);
-  });
-
-  test("desktop VNC handler streams preview sessions, cleans up idle viewers, and revokes access", async () => {
-    const [opened, sent, closed, cleaned] = [
-      [] as string[],
-      [] as Uint8Array[],
-      [] as string[],
-      [] as string[],
-    ];
-    const handler = createDesktopVncHandler(
-      {
-        async openVnc(sessionId, opts) {
-          opened.push(sessionId);
-          opts.onData(new Uint8Array([82, 70, 66]));
-          return { send: (c) => sent.push(c), close: () => closed.push(sessionId) };
-        },
-        findLiveSessionForAttempt: (id) => (id === "a1" ? "s1" : undefined),
-      },
-      {
-        idleTimeoutMs: 20,
-        onPreviewIdle: (id) => {
-          cleaned.push(id);
-        },
-      },
-    );
-    const makeSock = (data: DesktopVncSocketData) => {
-      const rx: Uint8Array[] = [];
-      let [state, closeReason] = [1, ""];
-      const socket = {
-        data,
-        get readyState() {
-          return state;
-        },
-        sendBinary: (c: Uint8Array) => {
-          rx.push(c);
-          return c.byteLength;
-        },
-        close: (_code?: number, reason?: string) => {
-          state = 3;
-          closeReason = reason ?? "";
-        },
-      } as unknown as ServerWebSocket<DesktopVncSocketData>;
-      return { socket, rx, reason: () => closeReason };
-    };
-
-    const s1 = makeSock({ kind: "desktop-vnc", userID: "u1", attemptID: "a1" });
-    handler.open(s1.socket);
-    await Bun.sleep(10);
-    expect([opened[0], s1.rx[0], handler.activePreviewViewers("a1")]).toEqual([
-      "s1",
-      new Uint8Array([82, 70, 66]),
-      1,
-    ]);
-    handler.message(s1.socket, Buffer.from([1, 2, 3]));
-    expect(sent[0]).toEqual(new Uint8Array([1, 2, 3]));
-    handler.revokeUser("u1", "User disabled");
-    expect(s1.reason()).toBe("User disabled");
-    handler.close(s1.socket);
-    expect([closed.includes("s1"), handler.activePreviewViewers("a1")]).toEqual([true, 0]);
-    await Bun.sleep(35);
-    expect(cleaned).toEqual(["a1"]);
   });
 });

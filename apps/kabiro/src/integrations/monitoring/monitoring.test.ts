@@ -11,7 +11,6 @@ import {
   MONITORING_RATE_LIMIT_WINDOW_MS,
 } from "./rate-limit";
 import { createMonitoringRoutes } from "./routes";
-import { createMonitoringDraft, monitoringSaveNotice } from "./settings-types";
 
 const otlpAttr = (
   key: string,
@@ -51,11 +50,10 @@ const firstSignal = (input: unknown) => fixtureValue(monitoringSignals(input)[0]
 describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
   test("redacts PII/secrets, extracts error signals, and aggregates observed service topology", () => {
     const cleaned = redactOtelText(
-      "User max@example.de with IBAN DE89370400440532013000 sent Bearer eyJhbGciOiJIUzI1NiJ9 and sk-live_1234567890abcdef to https://api.example.com/v1?api_key=secret123",
+      "User max@example.de sent Bearer eyJhbGciOiJIUzI1NiJ9 and sk-live_1234567890abcdef to https://api.example.com/v1?api_key=secret123",
     );
     for (const secret of [
       "max@example.de",
-      "DE89370400440532013000",
       "eyJhbGciOiJIUzI1NiJ9",
       "sk-live_1234567890abcdef",
       "secret123",
@@ -63,7 +61,6 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
       expect(cleaned).not.toContain(secret);
     for (const marker of [
       "[redacted-email]",
-      "[redacted-iban]",
       "Bearer [redacted-token]",
       "[redacted-key]",
       "?[redacted-query]",
@@ -163,80 +160,28 @@ describe("OpenTelemetry OTLP/HTTP JSON intake", () => {
 });
 
 describe("monitoringSignals payload parsing and redaction", () => {
-  test("coalesces Sentry/Prometheus/Azure/SNS/generic alerts and redacts/bounds payloads", () => {
-    const sentry = {
-      action: "created",
-      data: {
-        issue: {
-          id: "42",
-          title: "Null item",
-          web_url: "https://errors.example/issues/42?token=private",
-        },
-        event: {
-          event_id: "one",
-          exception: { values: [{ type: "TypeError", value: "item is null" }] },
-          request: { headers: { authorization: "secret" } },
-          user: { email: "private@example.test" },
-        },
-      },
-    };
-    const s1 = firstSignal(sentry);
-    const s2 = firstSignal({
-      ...sentry,
-      data: { ...sentry.data, event: { ...sentry.data.event, event_id: "two", timestamp: 200 } },
-    });
-    expect(s1.fingerprint).toBe(s2.fingerprint);
-    expect(s1.reference).toBe("https://errors.example/issues/42");
-    expect(s1.context).toContain("TypeError");
-    expect(s1.context).not.toContain("private");
-    expect(s1.context).not.toContain("secret");
-    expect(
-      firstSignal({
-        ...sentry,
-        data: { ...sentry.data, issue: { ...sentry.data.issue, id: "43" } },
-      }).fingerprint,
-    ).not.toBe(s1.fingerprint);
-
+  test("normalizes generic JSON & grouped alerts, coalesces fingerprints, and redacts/bounds payloads", () => {
     const grouped = monitoringSignals({
-      status: "firing",
       alerts: [
         {
           fingerprint: "a",
-          labels: { alertname: "Bad response", pod: "app-a" },
-          annotations: { summary: "Application error" },
+          summary: "Application error",
+          url: "https://errors.example/issues/42?token=private",
         },
         {
           fingerprint: "b",
-          labels: { alertname: "Bad response", pod: "app-b" },
+          title: "Bad response",
           status: "resolved",
         },
       ],
     });
     expect(grouped).toHaveLength(2);
     expect(grouped[0]?.title).toBe("Application error");
+    expect(grouped[0]?.reference).toBe("https://errors.example/issues/42");
     expect(grouped[1]?.ignored).toBe(true);
     expect(grouped[0]?.fingerprint).not.toBe(grouped[1]?.fingerprint);
     expect(() => monitoringSignals({ alerts: Array.from({ length: 21 }, () => ({})) })).toThrow(
       "20",
-    );
-
-    const azure = (id: string, target: string) => ({
-      data: {
-        essentials: {
-          alertId: id,
-          alertRule: "Application exceptions",
-          monitoringService: "Application Insights",
-          alertTargetIDs: [target],
-          monitorCondition: "Fired",
-          firedDateTime: id,
-        },
-      },
-    });
-    expect(firstSignal(azure("first", "resource")).fingerprint).toBe(
-      firstSignal(azure("second", "resource")).fingerprint,
-    );
-    expect(firstSignal(azure("first", "resource")).fingerprint).not.toBe(
-      firstSignal(azure("first", "other")).fingerprint,
     );
 
     const generic = firstSignal({
@@ -244,28 +189,13 @@ describe("monitoringSignals payload parsing and redaction", () => {
       context: { token: "secret", user: { name: "Private person" }, stack: "x".repeat(100_000) },
       callback: "https://internal.invalid",
       projectId: "must-not-route",
-      NewStateValue: "ALARM",
+      state: "firing",
     });
     expect(generic.context.length).toBeLessThanOrEqual(16_000);
     for (const leaked of ["secret", "Private person", "must-not-route", "internal"])
       expect(generic.context).not.toContain(leaked);
-    expect(
-      monitoringSignals({ Type: "SubscriptionConfirmation", SubscribeURL: "https://internal" }),
-    ).toEqual([]);
-    expect(
-      firstSignal({
-        Type: "Notification",
-        Message: JSON.stringify({
-          AlarmName: "Application alarm",
-          AlarmArn: "owned-alarm",
-          NewStateValue: "OK",
-        }),
-      }).ignored,
-    ).toBe(true);
+    expect(firstSignal({ title: "Recovered", status: "ok" }).ignored).toBe(true);
     expect(() => monitoringSignals([])).toThrow("JSON object");
-    expect(() => monitoringSignals({ Type: "Notification", Message: "not JSON" })).toThrow(
-      "JSON alert",
-    );
 
     const fb = { title: "Product feedback", body: { text: "Improve exports", token: "private" } };
     const fb1 = firstSignal(fb);
@@ -413,15 +343,14 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
         }),
       );
 
-    for (const kind of ["inputs", "monitoring"]) {
-      const res = await postJson(`/hooks/${kind}/${id}/${key}`, body);
-      expect([
-        res?.status,
-        res?.headers.get("cache-control"),
-        res?.headers.get("referrer-policy"),
-      ]).toEqual([202, "no-store", "no-referrer"]);
-    }
-    expect(received).toHaveLength(2);
+    const res = await postJson(`/hooks/inputs/${id}/${key}`, body);
+    expect([
+      res?.status,
+      res?.headers.get("cache-control"),
+      res?.headers.get("referrer-policy"),
+    ]).toEqual([202, "no-store", "no-referrer"]);
+    expect(await postJson(`/hooks/monitoring/${id}/${key}`, body)).toBeUndefined();
+    expect(received).toHaveLength(1);
     expect(received[0]?.slice(0, 2)).toEqual([id, key]);
     expect(received[0]?.[3]).toEqual(preview);
 
@@ -429,35 +358,22 @@ describe("monitoring sources, routes, candidate diff, and settings notice", () =
       (await postJson(`/hooks/inputs/${id}/${key}`, body, { origin: "https://kabiro.test" }))
         ?.status,
     ).toBe(404);
-    expect(received).toHaveLength(2);
+    expect(received).toHaveLength(1);
     expect(
       await routes.intake(new Request(`https://kabiro.test/api/projects/${id}/inputs`)),
     ).toBeUndefined();
 
     const otelBody = JSON.stringify({ resourceSpans: [] });
-    expect((await postJson(`/hooks/monitoring/${id}/${key}/v1/traces`, otelBody))?.status).toBe(
-      200,
-    );
+    expect((await postJson(`/hooks/inputs/${id}/${key}/v1/traces`, otelBody))?.status).toBe(200);
     expect(otelCalls).toHaveLength(1);
     expect(otelCalls[0]?.[3]).toEqual(preview);
     expect(
       (
-        await postJson(`/hooks/monitoring/${id}/v1/traces`, otelBody, {
+        await postJson(`/hooks/inputs/${id}/v1/traces`, otelBody, {
           authorization: "Bearer deploy-otel-token-1234567890abcdef",
         })
       )?.status,
     ).toBe(404);
-  });
-
-  test("monitoringSaveNotice formats disclaimers and createMonitoringDraft initializes defaults", () => {
-    expect(monitoringSaveNotice(0, false)).toBe("Input enabled for new requests.");
-    expect(monitoringSaveNotice(2, false)).toBe(
-      "Input enabled for new requests. Earlier work is not resumed.",
-    );
-    expect(monitoringSaveNotice(2, true)).toBe("Input enabled for new requests.");
-    const draft = createMonitoringDraft({ id: "proj-1", name: "Demo" }, undefined, "conn-1");
-    expect(draft.input.connectionIds).toEqual(["conn-1"]);
-    expect(draft.input.enabled).toBe(true);
   });
 
   test("in-memory webhook rate limiter enforces fixed window, isolates hooks, expires cleanly, and bounds entries", () => {

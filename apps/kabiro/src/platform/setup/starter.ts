@@ -6,15 +6,9 @@ import { parseSubstrateProjectTemplate } from "#runtime-kubernetes/substrate-pro
 
 const platform = z.enum(["linux/amd64", "linux/arm64"]);
 const pinned = z.string().regex(/^[a-zA-Z0-9._:/-]+@sha256:[a-f0-9]{64}$/);
-const starterImagesSchema = z.strictObject({
-  platform,
-  development: pinned,
-  postgres: pinned,
-});
+const starterImagesSchema = z.strictObject({ platform, development: pinned, postgres: pinned });
 export type StarterImages = z.output<typeof starterImagesSchema>;
 
-// These are published, prepared images, not upstream root images or Dockerfiles.
-// The caller selects the native worker platform, never the control-plane host.
 export function nativeStarterImages(selectedPlatform: string, input: unknown): StarterImages {
   const selected = platform.parse(selectedPlatform);
   if (!input)
@@ -38,19 +32,18 @@ async function configuredStarterImages() {
   return nativeStarterImages(`linux/${nativeRuntimeArchitecture(runtime)}`, JSON.parse(catalog));
 }
 
-function actorTemplate(images: StarterImages) {
-  return `${JSON.stringify(
+const WORK_BOOT_CMD =
+  'if [ -f /opt/kabiro-starter-deps/package-lock.sha256 ] && [ "$(sha256sum package-lock.json | awk \'{print $1}\')" = "$(cat /opt/kabiro-starter-deps/package-lock.sha256)" ]; then [ -e node_modules ] || ln -s /opt/kabiro-starter-deps/node_modules node_modules; else [ -L node_modules ] && rm -f node_modules; npm ci --no-audit --no-fund; fi && npm run db:wait && npm run db:migrate';
+
+const actorTemplate = (images: StarterImages) =>
+  `${JSON.stringify(
     parseSubstrateProjectTemplate(
       JSON.stringify({
         containers: [
           {
             name: "work",
             image: images.development,
-            command: [
-              "/bin/sh",
-              "-ec",
-              'if [ -f /opt/kabiro-starter-deps/package-lock.sha256 ] && [ "$(sha256sum package-lock.json | awk \'{print $1}\')" = "$(cat /opt/kabiro-starter-deps/package-lock.sha256)" ]; then [ -e node_modules ] || ln -s /opt/kabiro-starter-deps/node_modules node_modules; else [ -L node_modules ] && rm -f node_modules; npm ci --no-audit --no-fund; fi && npm run db:wait && npm run db:migrate',
-            ],
+            command: ["/bin/sh", "-ec", WORK_BOOT_CMD],
             volumeMounts: [{ name: "source", mountPath: "/workspace" }],
           },
           {
@@ -74,50 +67,40 @@ function actorTemplate(images: StarterImages) {
     null,
     2,
   )}\n`;
-}
 
 type StarterFile = { path: string; content: string };
-
+const SKIP_DIRS = new Set(["node_modules", "dist", ".output", ".tanstack", ".git"]);
 let baseTemplatePromise: Promise<readonly StarterFile[]> | undefined;
 const starterFilesCache = new Map<string, readonly StarterFile[]>();
 
 async function loadBaseTemplateFiles(): Promise<readonly StarterFile[]> {
-  if (!baseTemplatePromise) {
-    baseTemplatePromise = (async () => {
-      const root = resolve(import.meta.dir, "../../../../../templates/starter-app");
-      const files: StarterFile[] = [];
-      async function walk(directory: string, prefix = "") {
-        const entries = await readdir(directory, { withFileTypes: true });
-        await Promise.all(
-          entries.map(async (entry) => {
-            if (
-              ["node_modules", "dist", ".output", ".tanstack", ".git"].includes(entry.name) ||
-              entry.name.startsWith(".env")
-            )
-              return;
-            if (entry.isSymbolicLink()) throw new Error("Starter contains a symlink");
-            const path = prefix + entry.name;
-            if (entry.isDirectory()) await walk(resolve(directory, entry.name), `${path}/`);
-            else if (entry.isFile())
-              files.push({ path, content: await readFile(resolve(directory, entry.name), "utf8") });
-          }),
-        );
-      }
-      await walk(root);
-      files.sort((left, right) => left.path.localeCompare(right.path));
-      if (files.some((file) => file.path === ".kabiro/actor-template.json"))
-        throw new Error("Starter ActorTemplate must use the selected published image catalog");
-      return files;
-    })().catch((cause) => {
-      baseTemplatePromise = undefined;
-      throw cause;
-    });
-  }
+  baseTemplatePromise ??= (async () => {
+    const files: StarterFile[] = [];
+    const walk = async (directory: string, prefix = "") => {
+      const entries = await readdir(directory, { withFileTypes: true });
+      await Promise.all(
+        entries.map(async (entry) => {
+          if (SKIP_DIRS.has(entry.name) || entry.name.startsWith(".env")) return;
+          if (entry.isSymbolicLink()) throw new Error("Starter contains a symlink");
+          const path = prefix + entry.name;
+          if (entry.isDirectory()) await walk(resolve(directory, entry.name), `${path}/`);
+          else if (entry.isFile())
+            files.push({ path, content: await readFile(resolve(directory, entry.name), "utf8") });
+        }),
+      );
+    };
+    await walk(resolve(import.meta.dir, "../../../../../templates/starter-app"));
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    if (files.some((f) => f.path === ".kabiro/actor-template.json"))
+      throw new Error("Starter ActorTemplate must use the selected published image catalog");
+    return files;
+  })().catch((cause) => {
+    baseTemplatePromise = undefined;
+    throw cause;
+  });
   return baseTemplatePromise;
 }
 
-// Only the authored template. Installed packages, generated output and local
-// secrets can never become Project source through Starter creation.
 export async function starterFiles(input?: { platform?: string; images?: unknown }) {
   const images =
     input?.platform !== undefined
@@ -126,14 +109,16 @@ export async function starterFiles(input?: { platform?: string; images?: unknown
   const cacheKey = JSON.stringify(images);
   const cached = starterFilesCache.get(cacheKey);
   if (cached) return cached.map((file) => ({ ...file }));
-  const base = await loadBaseTemplateFiles();
-  const files = [...base, { path: ".kabiro/actor-template.json", content: actorTemplate(images) }];
+  const files = [
+    ...(await loadBaseTemplateFiles()),
+    { path: ".kabiro/actor-template.json", content: actorTemplate(images) },
+  ];
   if (
     files.length > 100 ||
     files.reduce((size, file) => size + Buffer.byteLength(file.content), 0) > 2_000_000
   )
     throw new Error("Starter exceeds the supported source bounds");
-  files.sort((left, right) => left.path.localeCompare(right.path));
+  files.sort((a, b) => a.path.localeCompare(b.path));
   starterFilesCache.set(cacheKey, files);
   return files.map((file) => ({ ...file }));
 }

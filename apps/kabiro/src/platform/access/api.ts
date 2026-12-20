@@ -1,3 +1,10 @@
-export { commitProjectRegistrationIn } from "./authority";
-export { createAccessController } from "./controller";
-export type { createProjectAppPreviews } from "./runtime";
+export {
+  canDevelopIn,
+  commitProjectRegistrationIn,
+  projectAuthorityIn,
+  projectDevelopmentAuthorityIn,
+  requireChangeAccessIn,
+  requireChangeIn,
+  requireRuntimeIn,
+  requireSystemManagerIn,
+} from "./authority";

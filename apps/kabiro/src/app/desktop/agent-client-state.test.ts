@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { TurnObservation } from "#domain/conversation";
-import { unavailableTurnUsage } from "#domain/usage";
 import type { ActivityEvent, AgentView } from "../../agents/agent/contracts";
 import { observeAgentStream } from "../../agents/agent/observe-stream";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
@@ -39,7 +38,6 @@ function makeTurn(overrides: Partial<TurnObservation> = {}): TurnObservation {
     engine: "opencode",
     mode: "build",
     modelId: "owned-model",
-    usage: unavailableTurnUsage(),
     skills: [],
     ...overrides,
   };

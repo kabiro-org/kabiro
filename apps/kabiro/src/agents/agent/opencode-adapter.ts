@@ -1,7 +1,6 @@
 import { posix } from "node:path";
 import { ClientError, OpenCode } from "@opencode/client";
 import { z } from "zod";
-import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { listOpenCodeSessionTree } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
@@ -11,14 +10,6 @@ import { runBounded } from "../../shared/run-bounded";
 type AgentTransport = (request: Request, path: string) => Promise<Response>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
 type OpenCodePermission = { action: string; resource: string; effect: "allow" | "deny" | "ask" };
-
-type RecordedInput = {
-  readonly sessionID: string;
-  readonly promptID: string;
-  readonly text: string;
-  readonly bootstrap: boolean;
-  readonly skills?: readonly { id: string }[];
-};
 
 export type OpenCodeAdmission = {
   readonly id: string;
@@ -37,16 +28,8 @@ const nativeDirectory = z
       !/[\0\r\n]/.test(v),
     "OpenCode workspace directory is invalid",
   );
-
 const timeout5s = () => ({ signal: AbortSignal.timeout(5_000) });
-
-const isMissingSession = (cause: unknown, sessionID: string) =>
-  typeof cause === "object" &&
-  cause !== null &&
-  "_tag" in cause &&
-  cause._tag === "SessionNotFoundError" &&
-  "sessionID" in cause &&
-  cause.sessionID === sessionID;
+const activeSessionsSchema = z.record(z.string(), z.object({ type: z.literal("running") }));
 
 export async function readOpenCodeWorkspace(
   client: OpenCodeClient,
@@ -55,9 +38,8 @@ export async function readOpenCodeWorkspace(
   const context = await client.location.get(undefined, { signal });
   const directory = nativeDirectory.parse(context.directory);
   const checkoutDirectory = nativeDirectory.parse(context.project.directory);
-  if (directory !== checkoutDirectory && !directory.startsWith(`${checkoutDirectory}/`)) {
+  if (directory !== checkoutDirectory && !directory.startsWith(`${checkoutDirectory}/`))
     throw new Error("OpenCode workspace is outside its native checkout");
-  }
   return { location: { directory }, checkoutDirectory };
 }
 
@@ -72,8 +54,7 @@ export async function readOpenCodeInputMessages(
   signal = AbortSignal.timeout(5_000),
 ) {
   const data: Awaited<ReturnType<typeof client.message.list>>["data"][number][] = [];
-  const seen = new Set<string>();
-  const cursors = new Set<string>();
+  const [seen, cursors] = [new Set<string>(), new Set<string>()];
   let cursor: string | undefined;
   for (;;) {
     signal.throwIfAborted();
@@ -115,31 +96,36 @@ export async function syncOpenCodeInputGuidance(
     timeout5s(),
   );
   const existing = new Map(entries.map((entry) => [entry.key, entry.value]));
-  const operations: Promise<unknown>[] = [];
-  for (const entry of entries) {
-    if (!entry.key.startsWith(prefix) || expected.has(entry.key)) continue;
-    operations.push(
-      client.session.instructions.entry.remove(
-        { sessionID: input.sessionID, key: entry.key },
-        timeout5s(),
+  const ops: Promise<unknown>[] = [
+    ...entries
+      .filter((e) => e.key.startsWith(prefix) && !expected.has(e.key))
+      .map((e) =>
+        client.session.instructions.entry.remove(
+          { sessionID: input.sessionID, key: e.key },
+          timeout5s(),
+        ),
       ),
-    );
-  }
-  for (const [key, value] of expected) {
-    if (existing.get(key) === value) continue;
-    operations.push(
-      client.session.instructions.entry.put(
-        { sessionID: input.sessionID, key, value },
-        timeout5s(),
+    ...[...expected]
+      .filter(([key, value]) => existing.get(key) !== value)
+      .map(([key, value]) =>
+        client.session.instructions.entry.put(
+          { sessionID: input.sessionID, key, value },
+          timeout5s(),
+        ),
       ),
-    );
-  }
-  if (operations.length) await Promise.all(operations);
+  ];
+  if (ops.length) await Promise.all(ops);
 }
 
 export async function promptRecordedOpenCodeInput(
   client: OpenCodeClient,
-  input: RecordedInput,
+  input: {
+    readonly sessionID: string;
+    readonly promptID: string;
+    readonly text: string;
+    readonly bootstrap: boolean;
+    readonly skills?: readonly { id: string }[];
+  },
   resume: boolean,
 ): Promise<OpenCodeAdmission> {
   const admitted = await client.session.prompt({
@@ -164,28 +150,26 @@ export async function promptRecordedOpenCodeInput(
     : { ...receipt, state: "promoted" };
 }
 
-const openCodeActiveSessionsSchema = z.record(z.string(), z.object({ type: z.literal("running") }));
-
 export async function observeOpenCodeWork(client: OpenCodeClient, root: string) {
   const session = await client.session.get({ sessionID: root }, timeout5s());
   const location = { directory: nativeDirectory.parse(session.location.directory) };
   const [tree, rawShells, rawActive] = await Promise.all([
-    listOpenCodeSessionTree(client, root, location.directory),
+    listOpenCodeSessionTree(client, root),
     client.shell.list({ location }, timeout5s()),
     client.session.active(timeout5s()),
   ]);
   const sessionIDs = new Set(tree);
   const shells = rawShells.data.filter((s) => s.status === "running");
-  const active = openCodeActiveSessionsSchema.parse(rawActive);
-  const shellSessionID = (shell: (typeof shells)[number]) => {
-    const sid = shell.metadata?.["sessionID"];
-    return typeof sid === "string" && sid.length > 0 ? sid : null;
-  };
+  const active = activeSessionsSchema.parse(rawActive);
+  const shellSid = (s: (typeof shells)[number]) =>
+    typeof s.metadata?.["sessionID"] === "string" && s.metadata["sessionID"].length > 0
+      ? s.metadata["sessionID"]
+      : null;
   const ownedShells = shells.filter((s) => {
-    const sid = shellSessionID(s);
+    const sid = shellSid(s);
     return sid !== null && sessionIDs.has(sid);
   });
-  const unknownShell = shells.some((s) => shellSessionID(s) === null);
+  const unknownShell = shells.some((s) => shellSid(s) === null);
   const sessionsRunning = [...sessionIDs].some((id) => Object.hasOwn(active, id));
   return {
     location,
@@ -197,15 +181,13 @@ export async function observeOpenCodeWork(client: OpenCodeClient, root: string) 
   };
 }
 
-const OPENCODE_CHILD_CONCURRENCY = 4;
-
 export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID: string) {
   try {
     const result = await client.session.interrupt({ sessionID }, timeout5s());
     const work = await observeOpenCodeWork(client, sessionID);
     const children = work.sessionIDs.toReversed().filter((child) => child !== sessionID);
     await Promise.all([
-      runBounded(children, OPENCODE_CHILD_CONCURRENCY, async (child) => {
+      runBounded(children, 4, async (child) => {
         await client.session.interrupt({ sessionID: child }, timeout5s());
         const inbox = await client.session.inbox.list({ sessionID: child }, timeout5s());
         await Promise.all(
@@ -214,18 +196,25 @@ export async function interruptOpenCodeSession(client: OpenCodeClient, sessionID
           ),
         );
       }),
-      runBounded(work.shells, OPENCODE_CHILD_CONCURRENCY, async (shell) => {
-        await client.shell.remove({ id: shell.id, location: work.location }, timeout5s());
-      }),
+      runBounded(work.shells, 4, (shell) =>
+        client.shell.remove({ id: shell.id, location: work.location }, timeout5s()),
+      ),
     ]);
-    if (work.shells.length || work.sessionIDs.length > 1) {
+    if (work.shells.length || work.sessionIDs.length > 1)
       await client.session.interrupt({ sessionID }, timeout5s());
-    }
     if (work.unknownShell) return "unconfirmed";
     if (result.interrupted) return "interrupted";
     return (await observeOpenCodeWork(client, sessionID)).running ? "unconfirmed" : "interrupted";
   } catch (cause) {
-    if (isMissingSession(cause, sessionID)) return "absent";
+    if (
+      typeof cause === "object" &&
+      cause !== null &&
+      "_tag" in cause &&
+      cause._tag === "SessionNotFoundError" &&
+      "sessionID" in cause &&
+      cause.sessionID === sessionID
+    )
+      return "absent";
     throw cause;
   }
 }
@@ -236,9 +225,8 @@ export async function cancelQueuedOpenCodeInput(
   promptID: string,
 ) {
   const inbox = await client.session.inbox.list({ sessionID });
-  if (inbox.some((item) => item.id === promptID)) {
+  if (inbox.some((item) => item.id === promptID))
     await client.session.inbox.cancel({ sessionID, inboxID: promptID });
-  }
 }
 
 export async function ensureOpenCodeSession(
@@ -275,17 +263,18 @@ export async function ensureOpenCodeSession(
 }
 
 export function createOpenCodeClient(transport: AgentTransport) {
-  const runtimeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = input instanceof Request && !init ? input : new Request(input, init);
-    const url = new URL(request.url);
-    return transport(request, `${url.pathname}${url.search}`);
-  }) as typeof fetch;
-  return OpenCode.make({ baseUrl: "http://opencode.runtime", fetch: runtimeFetch });
+  return OpenCode.make({
+    baseUrl: "http://opencode.runtime",
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request && !init ? input : new Request(input, init);
+      const url = new URL(request.url);
+      return transport(request, `${url.pathname}${url.search}`);
+    }) as typeof fetch,
+  });
 }
 
-export function createAttemptOpenCodeClient(hub: Pick<RuntimeHub, "request">, attemptID: string) {
-  return createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path));
-}
+export const createAttemptOpenCodeClient = (hub: Pick<RuntimeHub, "request">, attemptID: string) =>
+  createOpenCodeClient((request, path) => hub.request(attemptID, "agent", request, path));
 
 export async function awaitOpenCodeModel(
   client: OpenCodeClient,
@@ -306,27 +295,21 @@ export async function awaitOpenCodeModel(
   let delayMS = 100;
   while (Date.now() < deadline) {
     options.signal?.throwIfAborted();
-    if (options.authorized && !(await options.authorized())) {
+    if (options.authorized && !(await options.authorized()))
       throw new CommandError(
         "conflict",
         options.unauthorizedMessage ??
           "Implementation startup was stopped or its authority changed",
       );
-    }
     try {
       const probeSignal = options.signal
         ? AbortSignal.any([options.signal, AbortSignal.timeout(probeTimeoutMS)])
         : AbortSignal.timeout(probeTimeoutMS);
-      const [models, workspace] = options.checkServerInfo
-        ? await Promise.all([
-            client.model.list(undefined, { signal: probeSignal }),
-            readOpenCodeWorkspace(client, probeSignal),
-            client.server.info({ signal: probeSignal }),
-          ])
-        : await Promise.all([
-            client.model.list(undefined, { signal: probeSignal }),
-            readOpenCodeWorkspace(client, probeSignal),
-          ]);
+      const [models, workspace] = await Promise.all([
+        client.model.list(undefined, { signal: probeSignal }),
+        readOpenCodeWorkspace(client, probeSignal),
+        ...(options.checkServerInfo ? [client.server.info({ signal: probeSignal })] : []),
+      ]);
       if (
         models.data.some(
           (m) =>
@@ -334,9 +317,8 @@ export async function awaitOpenCodeModel(
             m.id === options.modelID,
         )
       ) {
-        if (options.authorized && !(await options.authorized())) {
+        if (options.authorized && !(await options.authorized()))
           throw new CommandError("conflict", "Build authority changed during startup");
-        }
         return workspace;
       }
     } catch (cause) {
@@ -364,52 +346,31 @@ const facades = {
   },
 };
 
-async function connectOpenCodeRemoteMcp(
-  client: OpenCodeClient,
-  options: {
-    server: string;
-    url: string;
-    bearer: string;
-    timeout: { startup: number; catalog: number; execution: number };
-  },
-): Promise<boolean> {
-  const addSignal = AbortSignal.timeout(30_000);
-  const listSignal = AbortSignal.timeout(5_000);
-  await client.experimental.mcp.add(
-    {
-      server: options.server,
-      config: {
-        type: "remote",
-        url: options.url,
-        headers: { Authorization: `Bearer ${options.bearer}` },
-        oauth: false,
-        codemode: false,
-        protocol: "legacy",
-        timeout: options.timeout,
-      },
-    },
-    { signal: addSignal },
-  );
-  const servers = await client.mcp.list(undefined, { signal: listSignal });
-  return servers.data.some(
-    (entry) => entry.name === options.server && entry.status.status === "connected",
-  );
-}
-
 async function registerOpenCodeFacade(
   client: OpenCodeClient,
   server: keyof typeof facades,
-  endpoint: string,
+  url: string,
   bearer: string,
 ) {
   const facade = facades[server];
-  const connected = await connectOpenCodeRemoteMcp(client, {
-    server,
-    url: endpoint,
-    bearer,
-    timeout: facade.timeout,
-  });
-  if (!connected) throw new Error(facade.failure);
+  await client.experimental.mcp.add(
+    {
+      server,
+      config: {
+        type: "remote",
+        url,
+        headers: { Authorization: `Bearer ${bearer}` },
+        oauth: false,
+        codemode: false,
+        protocol: "legacy",
+        timeout: facade.timeout,
+      },
+    },
+    { signal: AbortSignal.timeout(30_000) },
+  );
+  const servers = await client.mcp.list(undefined, timeout5s());
+  if (!servers.data.some((entry) => entry.name === server && entry.status.status === "connected"))
+    throw new Error(facade.failure);
 }
 
 export const connectOpenCodeBrowser = (client: OpenCodeClient, endpoint: string, bearer: string) =>
@@ -423,57 +384,6 @@ export const connectOpenCodeSources = (client: OpenCodeClient, endpoint: string,
     bearer,
   );
 
-const tokenCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const tokensInput = z.object({
-  input: tokenCount,
-  output: tokenCount,
-  reasoning: tokenCount,
-  cache: z.object({ read: tokenCount, write: tokenCount }),
-});
-
-export function observeOpenCodeUsage(
-  messages: readonly {
-    id: string;
-    type: string;
-    time: { created: number; completed?: number };
-    tokens?: unknown;
-  }[],
-  promptID: string,
-): TurnUsage {
-  const boundary = messages.findIndex((m) => m.id === promptID && m.type === "user");
-  if (boundary < 0) return unavailableTurnUsage();
-  const newerInput = messages.slice(0, boundary).findLastIndex((m) => m.type === "user");
-  const assistants = messages.slice(newerInput + 1, boundary).filter((m) => m.type === "assistant");
-  const counts = assistants.flatMap((message) => {
-    if (!message.time.completed) return [];
-    const parsed = tokensInput.safeParse(message.tokens);
-    if (
-      !parsed.success ||
-      !Object.values(parsed.data.cache)
-        .concat(parsed.data.input, parsed.data.output, parsed.data.reasoning)
-        .some((v) => v > 0)
-    ) {
-      return [];
-    }
-    return [parsed.data];
-  });
-  if (!counts.length) return unavailableTurnUsage();
-  const sum = (read: (t: z.infer<typeof tokensInput>) => number) => {
-    const total = counts.reduce((acc, t) => acc + read(t), 0);
-    return Number.isSafeInteger(total) ? total : null;
-  };
-  return {
-    source: "opencode-provider",
-    coverage: counts.length === assistants.length ? "complete" : "partial",
-    inputTokens: sum((t) => t.input),
-    outputTokens: sum((t) => t.output),
-    reasoningTokens: sum((t) => t.reasoning),
-    cacheReadTokens: sum((t) => t.cache.read),
-    cacheWriteTokens: sum((t) => t.cache.write),
-    observedAt: new Date().toISOString(),
-  };
-}
-
 type EventSource = {
   controller: AbortController;
   listeners: Set<(type: string) => void>;
@@ -482,8 +392,7 @@ type EventSource = {
 
 export function createOpenCodeEvents(client: (attemptID: string) => OpenCodeClient) {
   let closed = false;
-  const active = new Map<string, EventSource>();
-  const draining = new Set<EventSource>();
+  const [active, draining] = [new Map<string, EventSource>(), new Set<EventSource>()];
   const drain = (attemptID: string, source: EventSource) => {
     if (active.get(attemptID) !== source) return;
     active.delete(attemptID);

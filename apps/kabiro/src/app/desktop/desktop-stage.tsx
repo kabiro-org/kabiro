@@ -1,6 +1,9 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { Outlet, useRouter } from "@tanstack/solid-router";
+import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { readPersonalTicketDraft, type Ticket } from "../../coding/change/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { isSparseInterviewMode } from "../../planning/tickets/client";
+import type { WorkspaceView } from "../../shared/workspace-tabs";
 import { t } from "../i18n/client";
 import { definePanel, PaneBoundary } from "../ui/feedback";
 import type { IconName } from "../ui/icon";
@@ -15,24 +18,28 @@ import {
   planSplitDrop,
   resolvePaneLayout,
   type SplitPaneSlot,
-  useDesktopActions,
+  StudioWindowChromeContext,
   useDesktopAssistant,
-  useDesktopLayout,
-  useDesktopProject,
-  useDesktopSession,
+  useDesktopShell,
+  useStudioWindowChrome,
 } from "./desktop-space-state";
-import { DocumentWindowPanels } from "./document-window-panels";
 import { ProjectBoard } from "./project-board";
 import { readDockDragPayload, writeDockDragPayload } from "./top-dock";
 import { TiledDesktopSplit, WindowHeader } from "./window-header";
 
 const AssistantPanel = definePanel(async () => (await import("./assistant-panel")).AssistantPanel);
-const SettingsWorkspace = definePanel(
-  async () => (await import("./settings-workspace")).SettingsWorkspace,
+const EpicProposalPanel = definePanel(
+  async () =>
+    (await import("../../planning/tickets/epic-proposal-workspace")).EpicProposalWorkspace,
+);
+const TicketDraftPanel = definePanel(
+  async () => (await import("../../planning/tickets/ticket-draft-workspace")).TicketDraftWorkspace,
+);
+const TrashPanel = definePanel(
+  async () => (await import("../../planning/tickets/trash-workspace")).TrashWorkspace,
 );
 
-const SPLIT_HYSTERESIS_PX = 32;
-const DRAG_LEAVE_GRACE_MS = 90;
+const EPHEMERAL_VIEWS = new Set<WorkspaceView>(["epic-proposal", "ticket-draft", "trash"]);
 const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
   ticket: "ticket",
   system: "system",
@@ -44,22 +51,142 @@ const DOCUMENT_SPACE_ICONS: Partial<Record<DesktopSpaceKind, IconName>> = {
 function sideFromPointer(event: DragEvent, current: "left" | "right" | null): "left" | "right" {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
   const mid = rect.left + rect.width / 2;
-  if (current === "left") return event.clientX > mid + SPLIT_HYSTERESIS_PX ? "right" : "left";
-  if (current === "right") return event.clientX < mid - SPLIT_HYSTERESIS_PX ? "left" : "right";
+  if (current === "left") return event.clientX > mid + 32 ? "right" : "left";
+  if (current === "right") return event.clientX < mid - 32 ? "left" : "right";
   return event.clientX < mid ? "left" : "right";
 }
 
-export function DesktopStage() {
-  const { bootstrap, userProfile, onProfileSaved, refreshModelAvailability, permissions } =
-    useDesktopSession();
-  const { signals } = useDesktopProject();
-  const { windowState, workspaces } = useDesktopLayout();
-  const { conversationState, assistantPending, presentation } = useDesktopAssistant();
+function hasRouterContext(): boolean {
+  try {
+    return Boolean(useRouter({ warn: false }));
+  } catch {
+    return false;
+  }
+}
+
+function DocumentWindowPanels() {
   const {
+    bootstrap,
+    permissions,
+    store,
+    personalDrafts,
+    planning,
+    trashTickets,
+    workspaces,
+    windowState,
+    pending,
+    controllers: { workspaceActions },
+    commands: { projectCommands, ticketCommands, conversationCommands },
+  } = useDesktopShell();
+  const windowChrome = useStudioWindowChrome();
+
+  return (
+    <Switch>
+      <Match
+        when={
+          windowState.workspaceView() === "epic-proposal" &&
+          windowState.activeWorkspaceTab()?.proposalID
+        }
+      >
+        {(proposalID) => (
+          <Show when={proposalID()} keyed>
+            {(id) => (
+              <Show when={store.epicProposals[id]}>
+                {(proposal) => (
+                  <EpicProposalPanel
+                    windowChrome={windowChrome()}
+                    initial={proposal()}
+                    storageKey={`epic-proposal:${bootstrap.session.user.id}:${id}`}
+                    pending={pending()}
+                    onConfirm={(value) => ticketCommands.confirmEpicWork(id, value)}
+                  />
+                )}
+              </Show>
+            )}
+          </Show>
+        )}
+      </Match>
+      <Match when={windowState.workspaceView() === "ticket-draft"}>
+        <Show
+          when={(() => {
+            const pid = store.selectedProjectID;
+            if (!pid) return undefined;
+            const active = windowState.activeWorkspaceTab();
+            return active?.view === "ticket-draft" ? active.id : `ticket-draft:${pid}`;
+          })()}
+          keyed
+        >
+          {(tabID) => {
+            const projectID = store.selectedProjectID ?? "";
+            const storageKey = tabID.replace(
+              /^ticket-draft:/,
+              `ticket-draft:${bootstrap.session.user.id}:`,
+            );
+            return (
+              <TicketDraftPanel
+                windowChrome={windowChrome()}
+                storageKey={storageKey}
+                initial={personalDrafts.get(tabID) ?? readPersonalTicketDraft(storageKey)}
+                pending={pending()}
+                onCreate={async (draft, mode) => {
+                  const ok = await projectCommands.publishTicketDraft(
+                    draft,
+                    mode === "refine" ? "ready" : "inbox",
+                    projectID,
+                    tabID,
+                  );
+                  if (ok && mode === "refine") {
+                    void conversationCommands.beginRequirementsInterview(
+                      permissions.canDevelopProject() ? "full-planning" : "requirements-interview",
+                      draft.id,
+                    );
+                  }
+                  return ok;
+                }}
+                onChange={(draft) => {
+                  personalDrafts.set(tabID, draft);
+                  workspaces.update(
+                    {
+                      id: tabID,
+                      view: "ticket-draft",
+                      label: draft.title || t("common.newTicket"),
+                    },
+                    projectID,
+                  );
+                }}
+              />
+            );
+          }}
+        </Show>
+      </Match>
+      <Match when={windowState.workspaceView() === "trash"}>
+        <TrashPanel
+          tickets={
+            (trashTickets.data() as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ?? []
+          }
+          pending={pending()}
+          onOpen={workspaceActions.selectTicket}
+          onRestore={(id) => void ticketCommands.ticketTrashCommand(id, "restore")}
+          hasMore={(trashTickets.data()?.length ?? 0) > planning.trashLimit()}
+          onShowMore={() => planning.setTrashLimit((limit) => limit + 50)}
+        />
+      </Match>
+    </Switch>
+  );
+}
+
+export function DesktopStage() {
+  const {
+    permissions,
+    detail,
+    ticketDrafts,
+    windowState,
     controllers: { workspaceActions },
     commands: { runtimeNavigation, spaceActions, openWikiSpace },
     derived,
-  } = useDesktopActions();
+  } = useDesktopShell();
+  const { presentation } = useDesktopAssistant();
+  const routed = hasRouterContext();
   const headerMenu = createContextMenu();
   const [dropSide, setDropSide] = createSignal<"left" | "right" | null>(null);
   const [dockDragActive, setDockDragActive] = createSignal(false);
@@ -101,37 +228,18 @@ export function DesktopStage() {
 
   const space = () => windowState.desktopSpace();
   const ticketRef = () => {
-    const id = signals.detail()?.ticket.id ?? windowState.activeWorkspaceTab()?.ticketID;
+    const id = detail()?.ticket.id ?? windowState.activeWorkspaceTab()?.ticketID;
     return id ? ticketReference(id) : t("desktop.ticket");
   };
   const sparseInterviewMode = createMemo(() => {
-    const detail = signals.detail();
-    const layoutState = windowState.layoutState();
-    const chatVisible = layoutState.primary === "chat" || layoutState.secondary === "chat";
-    if (space() !== "ticket" || !detail || !chatVisible) return false;
-    const sameTicketChat = signals.assistantTicketID() === detail.ticket.id;
-    if (!sameTicketChat) return false;
-    const clarification = presentation.ticketClarificationAction();
-    const entries = conversationState.current()?.entries ?? [];
-    const hasInterviewTrace = entries.some(
-      (e) =>
-        e.kind === "question" ||
-        (e.kind === "user-message" &&
-          (e.payload?.["intent"] === "requirements-interview" ||
-            e.payload?.["intent"] === "full-planning")),
-    );
-    const interviewActive = Boolean(
-      clarification.question || (assistantPending() && hasInterviewTrace),
-    );
-    const activeProposal =
-      detail.proposal?.base.version === detail.ticket.version ? detail.proposal : undefined;
-    const retainedDraft = signals.ticketDrafts.get(detail.ticket.id);
+    const curDetail = detail();
+    if (space() !== "ticket" || !curDetail) return false;
     return isSparseInterviewMode({
       hasRevision: Boolean(presentation.latestRevision()),
-      hasProposal: Boolean(activeProposal),
+      hasProposal: curDetail.proposal?.base.version === curDetail.ticket.version,
       hasChange: Boolean(presentation.selectedChange()),
-      interviewActive,
-      body: retainedDraft?.description ?? detail.ticket.description,
+      interviewActive: presentation.isInterviewActive(curDetail.ticket.id),
+      body: ticketDrafts.get(curDetail.ticket.id)?.description ?? curDetail.ticket.description,
     });
   });
   const layout = createMemo(() =>
@@ -156,22 +264,20 @@ export function DesktopStage() {
       return spaceActions.openHome();
     }
     if (slot === "chat") return void spaceActions.openOrchestrator(false, { full: true });
-    if (slot === "ide") {
-      if (space() === "my-ide") return windowState.openSolo("ide");
-      if (space() === "ticket" && presentation.selectedChange() && permissions.canDevelopProject())
-        return void spaceActions.openTicketIDE(false);
-      return void spaceActions.openPersonalIDE(false, null);
-    }
-    if (slot === "preview") {
-      if (space() === "live-app") return windowState.openSolo("preview");
-      if (
-        space() === "ticket" &&
-        presentation.selectedChange() &&
-        runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
-      )
-        return void spaceActions.openTicketPreview(false, { solo: true });
-      return void spaceActions.openLiveApp(false, null);
-    }
+    if (slot === "ide")
+      return space() === "my-ide"
+        ? windowState.openSolo("ide")
+        : space() === "ticket" && presentation.selectedChange() && permissions.canDevelopProject()
+          ? void spaceActions.openTicketIDE(false)
+          : void spaceActions.openPersonalIDE(false, null);
+    if (slot === "preview")
+      return space() === "live-app"
+        ? windowState.openSolo("preview")
+        : space() === "ticket" &&
+            presentation.selectedChange() &&
+            runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id)
+          ? void spaceActions.openTicketPreview(false, { solo: true })
+          : void spaceActions.openLiveApp(false, null);
     windowState.openSolo("document");
   }
 
@@ -246,7 +352,7 @@ export function DesktopStage() {
     if (e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom)
       return;
     clearDragLeaveTimer();
-    dragLeaveTimer = setTimeout(resetDrag, DRAG_LEAVE_GRACE_MS);
+    dragLeaveTimer = setTimeout(resetDrag, 90);
   }
 
   function positionExistingPane(slot: SplitPaneSlot, side: "left" | "right"): boolean {
@@ -262,13 +368,11 @@ export function DesktopStage() {
   async function handleDrop(e: DragEvent) {
     if (!hasDockDragType(e) && !dockDragActive()) return resetDrag();
     e.preventDefault();
-    const side = sideFromPointer(e, dropSide());
-    const before = layout();
+    const [side, before] = [sideFromPointer(e, dropSide()), layout()];
     resetDrag();
     const payload = readDockDragPayload(e);
     if (!payload) return;
     if (payload.kind === "pane") return void positionExistingPane(payload.slot, side);
-
     const drop = async (
       slot: SplitPaneSlot,
       alreadyVisible: boolean,
@@ -279,7 +383,6 @@ export function DesktopStage() {
       await open(plan.companion, plan.desiredLeft);
       windowState.openBeside(plan.desiredLeft, plan.desiredRight);
     };
-
     switch (payload.kind) {
       case "orchestrator":
         return drop("chat", true, (c) => spaceActions.openOrchestrator(true, { companion: c }));
@@ -327,6 +430,17 @@ export function DesktopStage() {
     onClose: () => closePane("document"),
     closeLabel: t("desktop.closeWindow"),
   });
+  const headerHandlers = (slot: SplitPaneSlot) => ({
+    slot,
+    draggable: canSwapSplit(),
+    onSwap: canSwapSplit() ? windowState.swapPanes : undefined,
+    onClose: () => closePane(slot),
+    onContextMenu: (e: MouseEvent) => openHeaderContextMenu(e, slot),
+  });
+  const showingEphemeral = () => {
+    const view = windowState.workspaceView();
+    return Boolean(view && EPHEMERAL_VIEWS.has(view));
+  };
 
   return (
     /* biome-ignore lint/a11y/noStaticElementInteractions: Desktop stage acts as a drop target for drag-to-split tiles; keyboard users split via actions and shortcuts. */
@@ -353,7 +467,7 @@ export function DesktopStage() {
                   class="stage-drop-zone group/drop grid place-items-center rounded-window border-[1.5px] border-dashed border-glass-border-strong bg-[color-mix(in_srgb,var(--material-chrome)_52%,transparent)] [backdrop-filter:var(--backdrop-control)] transition-[background-color,border-color,box-shadow,transform] duration-150 ease-standard data-[active=true]:border-solid data-[active=true]:border-river-deep data-[active=true]:bg-[color-mix(in_srgb,var(--color-river-deep)_18%,var(--material-chrome))] data-[active=true]:shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--color-river-deep)_34%,transparent),var(--shadow-window)]"
                   data-active={side() === zone ? "true" : "false"}
                 >
-                  <span class="stage-drop-pill glass-popover rounded-pill border-glass-border-strong px-4 py-2 font-sans text-sm font-semibold leading-[1.2] text-ink group-data-[active=true]/drop:scale-[1.04] group-data-[active=true]/drop:border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] group-data-[active=true]/drop:bg-river-deep group-data-[active=true]/drop:[background-image:var(--material-primary-sheen)] group-data-[active=true]/drop:text-ink-inverse group-data-[active=true]/drop:shadow-primary">
+                  <span class="stage-drop-pill glass-popover glass-lift rounded-pill border-glass-border-strong px-4 py-2 font-sans text-sm font-semibold leading-[1.2] text-ink group-data-[active=true]/drop:scale-[1.04] group-data-[active=true]/drop:border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] group-data-[active=true]/drop:bg-river-deep group-data-[active=true]/drop:[background-image:var(--material-primary-sheen)] group-data-[active=true]/drop:text-ink-inverse group-data-[active=true]/drop:shadow-primary">
                     {t(zone === "left" ? "desktop.dropLeft" : "desktop.dropRight")}
                   </span>
                 </div>
@@ -385,15 +499,11 @@ export function DesktopStage() {
         >
           <Show when={!isBoardTransparent() && paneVisible("board")}>
             <WindowHeader
-              slot="board"
+              {...headerHandlers("board")}
               icon="home"
               title={t("desktop.home")}
               split={canSwapSplit()}
-              draggable={canSwapSplit()}
-              onSwap={canSwapSplit() ? windowState.swapPanes : undefined}
-              onClose={() => closePane("board")}
               closeLabel={t("desktop.closeHomePane")}
-              onContextMenu={(e) => openHeaderContextMenu(e, "board")}
             />
           </Show>
           <PaneBoundary>
@@ -414,62 +524,43 @@ export function DesktopStage() {
           <Show
             when={
               windowState.workspaceView() !== "system" &&
-              !(windowState.workspaceView() === "ticket" && signals.detail())
+              windowState.workspaceView() !== "knowledge" &&
+              windowState.workspaceView() !== "ticket-draft" &&
+              windowState.workspaceView() !== "epic-proposal" &&
+              !(windowState.workspaceView() === "ticket" && detail())
             }
           >
             <WindowHeader
-              slot="document"
+              {...headerHandlers("document")}
               icon={DOCUMENT_SPACE_ICONS[space()] ?? "ticket"}
               title={documentTitle()}
               split={layout().split && !windowState.narrowViewport()}
-              draggable={canSwapSplit()}
-              onSwap={canSwapSplit() ? windowState.swapPanes : undefined}
-              onClose={() => closePane("document")}
               closeLabel={t(space() === "ticket" ? "desktop.closeTicket" : "desktop.closeWindow")}
-              onContextMenu={(e) => openHeaderContextMenu(e, "document")}
             />
           </Show>
-          <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
-            <DocumentWindowPanels studioWindowChrome={studioWindowChrome()} />
-            <For
-              each={workspaces.tabs().filter((tab) => tab.view === "settings")}
-              keyed={(tab) => tab.id}
-            >
-              {(tab) => {
-                const isActive = () =>
-                  windowState.workspaceView() === "settings" &&
-                  windowState.activeWorkspaceTab()?.id === tab().id;
-                return (
-                  <div
-                    class="settings-tab-panel col-span-full h-full min-h-0 overflow-auto [&[hidden]]:hidden"
-                    hidden={!isActive()}
-                  >
-                    <PaneBoundary>
-                      <SettingsWorkspace
-                        active={isActive() && paneVisible("document")}
-                        userID={bootstrap.session.user.id}
-                        userProfile={userProfile()}
-                        onProfileSaved={onProfileSaved}
-                        initialSelection={tab().settingsSelection}
-                        project={tab().settingsProject}
-                        systemManager={bootstrap.session.systemManager}
-                        projectManager={permissions.canManageSettingsProject(
-                          tab().settingsProject?.id,
-                        )}
-                        onModelsChanged={refreshModelAvailability}
-                        onOpenTicket={(ticketID, projectID) => {
-                          if (signals.selectedProjectID() !== projectID)
-                            workspaceActions.selectProject(projectID);
-                          workspaceActions.selectTicket(ticketID);
-                        }}
-                        developer={permissions.canDevelopSettingsProject(tab().settingsProject?.id)}
-                      />
-                    </PaneBoundary>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
+          <StudioWindowChromeContext value={studioWindowChrome}>
+            <div class="workspace-view-body" id="workspace-view-panel" tabindex="-1">
+              <PaneBoundary
+                loadingOn={windowState.activeWorkspaceTab()?.id}
+                loading={
+                  <p class="muted" role="status">
+                    {t("desktop.openingWorkspace")}
+                  </p>
+                }
+              >
+                <Show
+                  when={showingEphemeral()}
+                  fallback={
+                    <Show when={routed}>
+                      <Outlet />
+                    </Show>
+                  }
+                >
+                  <DocumentWindowPanels />
+                </Show>
+              </PaneBoundary>
+            </div>
+          </StudioWindowChromeContext>
         </section>
 
         <DesktopRuntimePanes

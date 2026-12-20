@@ -3,6 +3,10 @@ import { z } from "zod";
 import { setupFile } from "#domain/project";
 import { parseSystemContract } from "#domain/system-contract";
 import {
+  detectRepoDeliveryArtifacts,
+  type SystemDeliveryArtifact,
+} from "#domain/system-topology-discovery";
+import {
   parseSubstrateProjectTemplate,
   SubstrateProjectTemplateError,
 } from "#runtime-kubernetes/substrate-project-template";
@@ -35,13 +39,13 @@ export async function validateRepositoryActorTemplate(
   configuration: string,
   read: (path: string) => Promise<string>,
 ): Promise<void> {
-  const unsafePath =
+  const unsafe =
     !configuration ||
     configuration.length > 500 ||
     /[$\\:%?#]/.test(configuration) ||
     [...configuration].some((c) => c.charCodeAt(0) <= 32 || c.charCodeAt(0) === 127) ||
     configuration.split("/").some((part) => !part || part === "." || part === "..");
-  if (unsafePath)
+  if (unsafe)
     throw new Error(
       "ActorTemplate validation needs a fixed repository-relative ActorTemplate path",
     );
@@ -50,21 +54,6 @@ export async function validateRepositoryActorTemplate(
     throw new Error("ActorTemplate configuration exceeds its size bound");
   validateActorTemplate(content);
 }
-
-const workflowStepSchema = z.union([
-  z.object({ run: z.string().min(1) }).loose(),
-  z.object({ uses: z.string().min(1) }).loose(),
-]);
-
-const workflowRunsOnSchema = z.union([
-  z.literal("kabiro-verification"),
-  z
-    .array(z.string().min(1))
-    .min(1)
-    .refine((labels) => labels.includes("kabiro-verification"), {
-      message: 'runs-on must include "kabiro-verification"',
-    }),
-]);
 
 const workflowSchema = z
   .object({
@@ -77,8 +66,23 @@ const workflowSchema = z
       z.string(),
       z
         .object({
-          "runs-on": workflowRunsOnSchema,
-          steps: z.array(workflowStepSchema).min(1),
+          "runs-on": z.union([
+            z.literal("kabiro-verification"),
+            z
+              .array(z.string().min(1))
+              .min(1)
+              .refine((l) => l.includes("kabiro-verification"), {
+                message: 'runs-on must include "kabiro-verification"',
+              }),
+          ]),
+          steps: z
+            .array(
+              z.union([
+                z.object({ run: z.string().min(1) }).loose(),
+                z.object({ uses: z.string().min(1) }).loose(),
+              ]),
+            )
+            .min(1),
         })
         .loose(),
     ),
@@ -101,20 +105,17 @@ function validateWorkflow(content: string) {
   const parsed = workflowSchema.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    const location = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
+    const loc = issue?.path.length ? ` at ${issue.path.join(".")}` : "";
     throw new SetupConfigurationError(
       "workflow",
-      `Verification workflow is invalid${location}: ${issue?.message ?? "schema validation failed"}`,
+      `Verification workflow is invalid${loc}: ${issue?.message ?? "schema validation failed"}`,
     );
   }
-  const value = parsed.data;
+  const { on, jobs } = parsed.data;
   const onPR =
-    typeof value.on === "string"
-      ? true
-      : Array.isArray(value.on)
-        ? value.on.includes("pull_request")
-        : "pull_request" in value.on;
-  if (!onPR || Object.keys(value.jobs).length !== 1)
+    typeof on === "string" ||
+    (Array.isArray(on) ? on.includes("pull_request") : "pull_request" in on);
+  if (!onPR || Object.keys(jobs).length !== 1)
     throw new SetupConfigurationError(
       "workflow",
       "Verification needs one assigned runner job on pull requests",
@@ -136,14 +137,7 @@ export type RepositoryAdoptionReport = {
   ready: boolean;
   factoryFiles: { present: string[]; missing: string[] };
   runtimes: string[];
-  ciFiles: string[];
-  iac: {
-    pulumi: string[];
-    terraform: string[];
-    kubernetes: string[];
-    compose: string[];
-    platformConfig: string[];
-  };
+  deliveryArtifacts: SystemDeliveryArtifact[];
   envTemplates: string[];
   recommendations: string[];
 };
@@ -155,73 +149,8 @@ const RUNTIME_RULES: ReadonlyArray<readonly [string, RegExp]> = [
   ["go", /^go\.mod$/],
   ["rust", /^cargo\.toml$/],
   ["java", /^(?:pom\.xml|build\.gradle(?:\.kts)?)$/],
-  ["docker", /^dockerfile(?:\.|$)/],
   ["mise", /^mise\.toml$/],
 ];
-
-const PLATFORM_CONFIGS = new Set([
-  "fly.toml",
-  "wrangler.toml",
-  "wrangler.jsonc",
-  "vercel.json",
-  "render.yaml",
-]);
-
-function adoptionRecommendations(input: {
-  missing: string[];
-  ciFiles: string[];
-  iac: RepositoryAdoptionReport["iac"];
-  envTemplates: string[];
-}): string[] {
-  const list: string[] = [];
-  if (input.missing.length)
-    list.push(
-      `Add missing Kabiro Factory files (${input.missing.join(", ")}) via Kabiro's Orchestrator and validate them with setup({ action: "validate" }).`,
-    );
-  if (
-    input.ciFiles.some((f) => f.startsWith(".github/workflows/")) &&
-    input.missing.includes(".forgejo/workflows/kabiro-verification.yml")
-  )
-    list.push(
-      "Translate existing CI test/lint checks into .forgejo/workflows/kabiro-verification.yml (runs-on: kabiro-verification).",
-    );
-  if (Object.values(input.iac).some((entries) => entries.length > 0))
-    list.push(
-      "Existing infrastructure/hosting config detected. Author production IaC and CI/CD delivery workflows through Kabiro's Orchestrator for GitOps handover from immutable Releases.",
-    );
-  if (input.envTemplates.length)
-    list.push(
-      `Environment template detected (${input.envTemplates.slice(0, 3).join(", ")}). Configure secrets in Kabiro Project Environments instead of committing credentials.`,
-    );
-  return list;
-}
-
-function classifyPath(
-  path: string,
-  acc: {
-    runtimes: Set<string>;
-    ciFiles: string[];
-    envTemplates: string[];
-    iac: RepositoryAdoptionReport["iac"];
-  },
-) {
-  const lower = path.toLowerCase();
-  const base = lower.split("/").pop() ?? lower;
-  for (const [name, pattern] of RUNTIME_RULES) if (pattern.test(base)) acc.runtimes.add(name);
-  if (
-    /^\.(?:github|forgejo)\/workflows\//.test(lower) ||
-    base === ".gitlab-ci.yml" ||
-    base === "makefile"
-  )
-    acc.ciFiles.push(path);
-  if (/^pulumi\.ya?ml$/.test(base)) acc.iac.pulumi.push(path);
-  else if (/\.tf(?:vars)?$/.test(lower)) acc.iac.terraform.push(path);
-  else if (base === "chart.yaml" || /^(?:k8s|kubernetes|manifests|deploy\/k8s)\//.test(lower))
-    acc.iac.kubernetes.push(path);
-  else if (/^(?:docker-)?compose\.ya?ml$/.test(base)) acc.iac.compose.push(path);
-  else if (PLATFORM_CONFIGS.has(base)) acc.iac.platformConfig.push(path);
-  if (/^\.env\.(?:example|sample|template)$/.test(base)) acc.envTemplates.push(path);
-}
 
 export function scanRepositoryAdoption(rawPaths: readonly string[]): RepositoryAdoptionReport {
   const paths = [
@@ -236,48 +165,53 @@ export function scanRepositoryAdoption(rawPaths: readonly string[]): RepositoryA
         .filter(Boolean),
     ),
   ];
-  const present = requiredConfiguration.filter((req) => paths.includes(req));
-  const missing = requiredConfiguration.filter((req) => !paths.includes(req));
-  const acc = {
-    runtimes: new Set<string>(),
-    ciFiles: [] as string[],
-    envTemplates: [] as string[],
-    iac: {
-      pulumi: [] as string[],
-      terraform: [] as string[],
-      kubernetes: [] as string[],
-      compose: [] as string[],
-      platformConfig: [] as string[],
-    },
-  };
-  for (const path of paths) classifyPath(path, acc);
-  const boundedIac = {
-    pulumi: acc.iac.pulumi.slice(0, 10),
-    terraform: acc.iac.terraform.slice(0, 20),
-    kubernetes: acc.iac.kubernetes.slice(0, 20),
-    compose: acc.iac.compose.slice(0, 10),
-    platformConfig: acc.iac.platformConfig.slice(0, 10),
-  };
+  const present = requiredConfiguration.filter((r) => paths.includes(r));
+  const missing = requiredConfiguration.filter((r) => !paths.includes(r));
+  const runtimes = new Set<string>();
+  const envTemplates: string[] = [];
+  for (const path of paths) {
+    const base = path.toLowerCase().split("/").pop() ?? path.toLowerCase();
+    for (const [name, pattern] of RUNTIME_RULES) if (pattern.test(base)) runtimes.add(name);
+    if (/^\.env\.(?:example|sample|template)$/.test(base)) envTemplates.push(path);
+  }
+  const deliveryArtifacts = detectRepoDeliveryArtifacts(paths);
+  const boundedEnv = envTemplates.slice(0, 10);
+  const recommendations = [
+    ...(missing.length
+      ? [
+          `Add missing Kabiro Factory files (${missing.join(", ")}) via Kabiro's Orchestrator and validate them with setup({ action: "validate" }).`,
+        ]
+      : []),
+    ...(deliveryArtifacts.some((a) => a.tool === "GitHub Actions") &&
+    missing.includes(".forgejo/workflows/kabiro-verification.yml")
+      ? [
+          "Translate existing CI test/lint checks into .forgejo/workflows/kabiro-verification.yml (runs-on: kabiro-verification).",
+        ]
+      : []),
+    ...(deliveryArtifacts.some(
+      (a) => a.kind === "iac" || a.kind === "hosting" || a.kind === "compose",
+    )
+      ? [
+          "Existing infrastructure/hosting config detected. Author production IaC and CI/CD delivery workflows through Kabiro's Orchestrator for GitOps handover from immutable Releases.",
+        ]
+      : []),
+    ...(boundedEnv.length
+      ? [
+          `Environment template detected (${boundedEnv.slice(0, 3).join(", ")}). Configure secrets in Kabiro Project Environments instead of committing credentials.`,
+        ]
+      : []),
+  ];
   return {
     ready: missing.length === 0,
     factoryFiles: { present, missing },
-    runtimes: [...acc.runtimes].sort(),
-    ciFiles: acc.ciFiles.slice(0, 20),
-    iac: boundedIac,
-    envTemplates: acc.envTemplates.slice(0, 10),
-    recommendations: adoptionRecommendations({
-      missing,
-      ciFiles: acc.ciFiles,
-      iac: boundedIac,
-      envTemplates: acc.envTemplates,
-    }),
+    runtimes: [...runtimes].sort(),
+    deliveryArtifacts,
+    envTemplates: boundedEnv,
+    recommendations,
   };
 }
 
-export function validateAdoptionFiles(files: readonly { path: string; content: string }[]): {
-  valid: boolean;
-  errors: Array<{ path: string; message: string }>;
-} {
+export function validateAdoptionFiles(files: readonly { path: string; content: string }[]) {
   const errors: Array<{ path: string; message: string }> = [];
   const seen = new Set<string>();
   for (const file of files) {

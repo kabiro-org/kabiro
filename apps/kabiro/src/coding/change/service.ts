@@ -1,14 +1,7 @@
-import { and, desc, eq, exists, gt, notExists, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import {
-  authUser,
-  conversationEntry,
-  ticket,
-  ticketConversation,
-  ticketRevision,
-} from "#db/schema";
+import { authUser, ticket, ticketRevision } from "#db/schema";
 import type { implementationInput } from "#domain/change";
 import { type SourceCitation, sourceCitationInput } from "#domain/conversation";
 import type {
@@ -23,18 +16,14 @@ import {
   saveTechnicalDesignIn,
   technicalPlanningOutstandingIn,
 } from "../../planning/technical-design/api";
-import type { createAccessController } from "../../platform/access/api";
-import { projectAccessIn } from "../../platform/access/authority";
+import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
 import { CommandError } from "../../shared/command-error";
 import type { RequirementProposal, TechnicalDesignRevision, TicketDetail } from "./contracts";
 import type { createChangeController } from "./controller";
-import { latestTicketRevisionIn } from "./dependencies";
+import { isoOpt, latestTicketRevisionIn } from "./dependencies";
 import type { createTicketDocumentController } from "./document";
 import type { createTicketTrashController } from "./trash";
-
-const isoOpt = (v: Date | string | null | undefined): string | undefined =>
-  v == null ? undefined : v instanceof Date ? v.toISOString() : v;
 
 const revisionRow = <
   T extends {
@@ -55,25 +44,22 @@ const revisionRow = <
 
 export function createTicketService(options: {
   database: ReturnType<typeof createDatabase>;
-  access: Pick<
-    ReturnType<typeof createAccessController>,
-    "requireTicket" | "requireDevelopment" | "canDevelop"
-  >;
   documents: Pick<ReturnType<typeof createTicketDocumentController>, "save" | "followUp">;
   trash: Pick<ReturnType<typeof createTicketTrashController>, "trash" | "restore">;
   changes: Pick<ReturnType<typeof createChangeController>, "start">;
   agent: Pick<ReturnType<typeof createAgentController>, "admitStartIn">;
   planning?: Pick<ReturnType<typeof createProjectAgentController>, "recover">;
 }) {
-  const { database, access } = options;
+  const { database } = options;
   const requireTicketDevelopment = async (userID: string, ticketID: string) => {
-    const [savedTicket] = await database.db
+    const [saved] = await database.db
       .select({ projectID: ticket.projectId })
       .from(ticket)
       .where(eq(ticket.id, ticketID));
-    if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
-    await access.requireDevelopment(userID, savedTicket.projectID);
+    if (!saved) throw new CommandError("not-found", "Ticket not found");
+    await projectDevelopmentAuthorityIn(database.db, userID, saved.projectID);
   };
+
   return {
     async detail(userID: string, ticketID: string): Promise<TicketDetail> {
       const db = database.db;
@@ -89,20 +75,19 @@ export function createTicketService(options: {
           state: ticket.state,
           version: ticket.version,
           trashedAt: ticket.trashedAt,
-          trashStopPending: ticket.trashStopPending,
-          trashError: ticket.trashError,
+          approvedRequirementRevisionId: ticket.approvedRequirementRevisionId,
         })
         .from(ticket)
         .where(eq(ticket.id, ticketID));
       if (!savedTicket) throw new CommandError("not-found", "Ticket not found");
 
       const developer = (await projectAccessIn(db, userID, savedTicket.projectId)).develop;
-      const newer = alias(conversationEntry, "newer");
-      const reqRev = alias(ticketRevision, "req_rev");
+      const reqRevIdExpr = sql<
+        string | null
+      >`CASE WHEN ${ticketRevision.kind} = 'requirement' THEN ${ticketRevision.id} ELSE ${ticketRevision.requirementRevisionId} END`;
 
       const [
-        { revisions, technicalPlanningPending },
-        documentRevisions,
+        { documentRevisions, technicalPlanningPending },
         [origin],
         followUps,
         [proposal],
@@ -111,35 +96,13 @@ export function createTicketService(options: {
         db
           .select({
             id: ticketRevision.id,
-            ordinal: ticketRevision.ordinal,
-            canonicalContent: ticketRevision.canonicalContent,
-            contentDigest: ticketRevision.contentDigest,
-            createdAt: ticketRevision.createdAt,
-            approvedAt: ticket.requirementApprovedAt,
-            author: authUser.name,
-          })
-          .from(ticketRevision)
-          .leftJoin(authUser, eq(authUser.id, ticketRevision.createdBy))
-          .leftJoin(ticket, eq(ticket.approvedRequirementRevisionId, ticketRevision.id))
-          .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "requirement")))
-          .orderBy(desc(ticketRevision.ordinal))
-          .then(async (rows) => ({
-            revisions: rows,
-            technicalPlanningPending: await technicalPlanningOutstandingIn(
-              db,
-              ticketID,
-              rows[0]?.id ?? null,
-            ),
-          })),
-        db
-          .select({
-            id: ticketRevision.id,
+            kind: ticketRevision.kind,
             ordinal: ticketRevision.ordinal,
             title: sql<string>`coalesce(${ticketRevision.meta}->>'title', '')`,
             description: sql<string>`coalesce(${ticketRevision.meta}->>'description', '')`,
             canonicalContent: ticketRevision.canonicalContent,
             contentDigest: ticketRevision.contentDigest,
-            requirementRevisionId: ticketRevision.requirementRevisionId,
+            requirementRevisionId: reqRevIdExpr,
             createdAt: ticketRevision.createdAt,
             author: authUser.name,
             authorKind: ticketRevision.authorKind,
@@ -150,24 +113,38 @@ export function createTicketService(options: {
           .leftJoin(authUser, eq(authUser.id, ticketRevision.createdBy))
           .leftJoin(
             ticket,
+            sql`${ticket.approvedRequirementRevisionId} = ${reqRevIdExpr}
+              AND EXISTS (SELECT 1 FROM kabiro.ticket_revision rr WHERE rr.id = ${reqRevIdExpr}
+                AND rr.kind = 'requirement' AND rr.canonical_content = ${ticketRevision.canonicalContent})`,
+          )
+          .where(
             and(
-              eq(ticket.approvedRequirementRevisionId, ticketRevision.requirementRevisionId),
-              exists(
-                db
-                  .select({ id: reqRev.id })
-                  .from(reqRev)
-                  .where(
-                    and(
-                      eq(reqRev.id, ticketRevision.requirementRevisionId),
-                      eq(reqRev.kind, "requirement"),
-                      eq(reqRev.canonicalContent, ticketRevision.canonicalContent),
-                    ),
-                  ),
-              ),
+              eq(ticketRevision.ticketId, ticketID),
+              inArray(ticketRevision.kind, ["requirement", "document"]),
+              sql`(
+                ${ticketRevision.id} IN (
+                  SELECT id FROM kabiro.ticket_revision
+                  WHERE ticket_id = ${ticketID} AND kind IN ('requirement', 'document')
+                  ORDER BY ordinal DESC LIMIT 20
+                )
+                OR ${ticketRevision.id} = (
+                  SELECT id FROM kabiro.ticket_revision
+                  WHERE ticket_id = ${ticketID} AND kind = 'requirement'
+                  ORDER BY ordinal DESC LIMIT 1
+                )
+                OR (${savedTicket.approvedRequirementRevisionId}::uuid IS NOT NULL AND ${ticketRevision.id} = ${savedTicket.approvedRequirementRevisionId}::uuid)
+              )`,
             ),
           )
-          .where(and(eq(ticketRevision.ticketId, ticketID), eq(ticketRevision.kind, "document")))
-          .orderBy(desc(ticketRevision.ordinal)),
+          .orderBy(desc(ticketRevision.ordinal))
+          .then(async (rows) => ({
+            documentRevisions: rows,
+            technicalPlanningPending: await technicalPlanningOutstandingIn(
+              db,
+              ticketID,
+              rows.find((r) => r.kind === "requirement")?.id ?? null,
+            ),
+          })),
         savedTicket.sourceTicketId
           ? db
               .select({ id: ticket.id, title: ticket.title })
@@ -178,44 +155,13 @@ export function createTicketService(options: {
           .select({ id: ticket.id, title: ticket.title })
           .from(ticket)
           .where(eq(ticket.sourceTicketId, ticketID)),
-        db
-          .select({ id: conversationEntry.id, payload: conversationEntry.payload })
-          .from(conversationEntry)
-          .innerJoin(
-            ticketConversation,
-            eq(ticketConversation.id, conversationEntry.conversationId),
-          )
-          .where(
-            and(
-              eq(ticketConversation.ticketId, ticketID),
-              eq(conversationEntry.kind, "requirement"),
-              notExists(
-                db
-                  .select({ id: ticketRevision.id })
-                  .from(ticketRevision)
-                  .where(
-                    and(
-                      eq(ticketRevision.kind, "document"),
-                      eq(ticketRevision.proposalEntryId, conversationEntry.id),
-                    ),
-                  ),
-              ),
-              notExists(
-                db
-                  .select({ id: newer.id })
-                  .from(newer)
-                  .where(
-                    and(
-                      eq(newer.conversationId, conversationEntry.conversationId),
-                      eq(newer.kind, "requirement"),
-                      gt(newer.ordinal, conversationEntry.ordinal),
-                    ),
-                  ),
-              ),
-            ),
-          )
-          .orderBy(desc(conversationEntry.ordinal))
-          .limit(1),
+        db.execute<{ id: string; payload: Record<string, unknown> }>(sql`
+          SELECT e.id, e.payload FROM kabiro.conversation_entry e
+          JOIN kabiro.ticket_conversation tc ON tc.id = e.conversation_id
+          WHERE tc.ticket_id = ${ticketID} AND e.kind = 'requirement'
+            AND NOT EXISTS (SELECT 1 FROM kabiro.ticket_revision tr WHERE tr.kind IN ('requirement','document') AND tr.proposal_entry_id = e.id)
+            AND NOT EXISTS (SELECT 1 FROM kabiro.conversation_entry n WHERE n.conversation_id = e.conversation_id AND n.kind = 'requirement' AND n.ordinal > e.ordinal)
+          ORDER BY e.ordinal DESC LIMIT 1`),
         developer
           ? db
               .select({
@@ -227,17 +173,7 @@ export function createTicketService(options: {
                 citations: sql<unknown>`coalesce(${ticketRevision.meta}->'citations', '[]'::jsonb)`,
                 authorKind: ticketRevision.authorKind,
                 createdAt: ticketRevision.createdAt,
-                approved: exists(
-                  db
-                    .select({ id: ticket.id })
-                    .from(ticket)
-                    .where(
-                      and(
-                        eq(ticket.id, ticketID),
-                        eq(ticket.approvedTechnicalDesignRevisionId, ticketRevision.id),
-                      ),
-                    ),
-                ),
+                approved: sql<boolean>`EXISTS (SELECT 1 FROM kabiro.ticket t WHERE t.id = ${ticketID} AND t.approved_technical_design_revision_id = ${ticketRevision.id})`,
               })
               .from(ticketRevision)
               .where(
@@ -247,6 +183,7 @@ export function createTicketService(options: {
                 ),
               )
               .orderBy(desc(ticketRevision.ordinal))
+              .limit(5)
               .then((rows) => ({
                 present: rows.length > 0,
                 designs: rows.map(
@@ -277,27 +214,23 @@ export function createTicketService(options: {
       ]);
 
       const visibleProposal = proposal?.payload["visibility"] !== "developer" || developer;
-      const mappedProposal =
-        visibleProposal && proposal?.payload["base"] && proposal.payload["requirement"]
-          ? ({ ...proposal.payload, id: proposal.id } as unknown as RequirementProposal)
-          : null;
+      const { sourceTicketId: _src, ...ticketFields } = savedTicket;
       return {
         ticket: {
-          id: savedTicket.id,
-          projectId: savedTicket.projectId,
+          ...ticketFields,
           epicId: savedTicket.epicId ?? null,
           convertedToEpicId: savedTicket.convertedToEpicId ?? null,
-          title: savedTicket.title,
-          description: savedTicket.description,
-          state: savedTicket.state,
           version: Number(savedTicket.version),
           trashedAt: isoOpt(savedTicket.trashedAt),
-          trashStopPending: savedTicket.trashStopPending,
-          trashError: savedTicket.trashError ?? undefined,
         },
-        revisions: revisions.map(revisionRow),
-        documentRevisions: documentRevisions.map(revisionRow),
-        proposal: mappedProposal,
+        documentRevisions: documentRevisions.map((r) => ({
+          ...revisionRow(r),
+          kind: r.kind === "requirement" ? ("requirement" as const) : ("document" as const),
+        })),
+        proposal:
+          visibleProposal && proposal?.payload["base"] && proposal.payload["requirement"]
+            ? ({ ...proposal.payload, id: proposal.id } as unknown as RequirementProposal)
+            : null,
         origin: origin ?? null,
         followUps,
         technicalDesignPresent: technicalResult.present,
@@ -328,7 +261,7 @@ export function createTicketService(options: {
             ),
           ),
         latestTicketRevisionIn(database.db, ticketID, "requirement"),
-        latestTicketRevisionIn(database.db, ticketID, "document"),
+        latestTicketRevisionIn(database.db, ticketID, "authoring"),
       ]);
       const requirementRevisionId = latestRequirement?.id ?? previous?.requirementRevisionId;
       if (!previous || !requirementRevisionId)

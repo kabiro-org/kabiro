@@ -15,15 +15,13 @@ import {
   activityGroupSummary,
   activityStatus,
   conversationTimeline,
-  groupConversationActivities,
-} from "./conversation-activity";
-import {
-  diffSpecProposals,
   epicProposalProblem,
+  groupConversationActivities,
   interviewOptions,
+  observeConversationStream,
+  streamConversation,
   technicalDesignProblem,
-} from "./conversation-proposal-diff";
-import { observeConversationStream, streamConversation } from "./conversation-stream";
+} from "./client";
 
 const conversation: ConversationView = {
   id: "owned",
@@ -249,8 +247,8 @@ describe("timeline, activity grouping & localization", () => {
   });
 });
 
-describe("proposal diagnostics, diffs, options & context archiving", () => {
-  test("epicProposalProblem, technicalDesignProblem, diffSpecProposals, and interviewOptions", () => {
+describe("proposal diagnostics & options", () => {
+  test("epicProposalProblem, technicalDesignProblem, and interviewOptions", () => {
     const m = (key: string, patch: Record<string, unknown> = {}) => ({
       key,
       existingTicketId: null,
@@ -280,16 +278,6 @@ describe("proposal diagnostics, diffs, options & context archiving", () => {
     });
     if (parsed.success || !parsed.error.issues[0]) throw new Error("Expected issue");
     expect(technicalDesignProblem(parsed.error.issues[0])).toBe("Current system cannot be empty.");
-
-    const diff = diffSpecProposals(
-      { title: "Avatar", summary: "Upload avatars.", acceptanceCriteria: ["PNG", "Max 5MB"] },
-      {
-        title: "Profile & Avatar",
-        summary: "Upload cropped avatars.",
-        acceptanceCriteria: ["PNG", "Crop 128px"],
-      },
-    );
-    expect(diff).toMatchObject({ hasDiff: true, addedCount: 1, removedCount: 1 });
 
     const merged = interviewOptions({
       type: "single-select",

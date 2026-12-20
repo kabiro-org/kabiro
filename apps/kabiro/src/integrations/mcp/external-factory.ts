@@ -1,22 +1,40 @@
-import { and, desc, eq, ilike, isNotNull, isNull, ne, or } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, ne, or, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import {
   change,
-  conversationEntry,
   developmentWorkspace,
-  knowledgePage,
+  reviewFeedback,
+  runtimeAttempt,
   ticket,
   ticketConversation,
   ticketRevision,
 } from "#db/schema";
 import { implementationInput } from "#domain/change";
 import { publishRelease } from "#domain/project";
+import {
+  DEFAULT_NATIVE_WORKSPACE_FOLDER,
+  workspaceLocalIDEURL,
+  workspaceSSHCommand,
+  workspaceSSHConfigBlock,
+  workspaceSSHHostAlias,
+  workspaceSSHUsername,
+} from "#domain/workspace";
+import { readConversationEntries } from "../../agents/conversations/api";
+import { searchResearch } from "../../agents/orchestrator/research-service";
+import {
+  type createWorkspaceLifecycle,
+  resolvePublicSSHConfig,
+  workspaceSubmissionInput,
+} from "../../coding/workspace/api";
 import { createPlanningService } from "../../planning/board/service";
 import { projectAccessIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
+import { workspaceAuthorityIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
+import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { ExternalToolContext } from "./external";
+import { readLatestChangeChecks } from "./sources";
 
-export const iso = (v: Date | string | number | null | undefined): string | null =>
+const iso = (v: Date | string | number | null | undefined): string | null =>
   v == null
     ? null
     : typeof v === "number"
@@ -25,30 +43,17 @@ export const iso = (v: Date | string | number | null | undefined): string | null
         ? v.toISOString()
         : v;
 
-export function requireArg<T>(value: T | null | undefined, message: string): T {
+function requireArg<T>(value: T | null | undefined, message: string): T {
   if (value == null || value === "") throw new CommandError("invalid", message);
   return value;
 }
 
-export function requireService<T>(service: T | undefined, name: string): T {
+function requireService<T>(service: T | undefined, name: string): T {
   if (!service) throw new CommandError("unavailable", `${name} service is unavailable`);
   return service;
 }
 
-function buildSnippet(body: string, rawQuery: string): string {
-  const norm = body.replace(/\s+/g, " ").trim();
-  if (!norm) return "";
-  const lower = norm.toLowerCase();
-  const idx = rawQuery
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((t) => t.length >= 2)
-    .reduce((found, term) => (found !== -1 ? found : lower.indexOf(term)), -1);
-  if (idx === -1) return norm.slice(0, 220);
-  const [start, end] = [Math.max(0, idx - 60), Math.min(norm.length, idx + 180)];
-  return `${start > 0 ? "…" : ""}${norm.slice(start, end)}${end < norm.length ? "…" : ""}`;
-}
-
+const shaRegex = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const ticketToolInput = z.strictObject({
   action: z.enum(["list", "get", "create", "saveRequirements", "implement"]),
   projectID: z.uuid().optional(),
@@ -67,9 +72,35 @@ const ticketToolInput = z.strictObject({
   commandId: z.uuid().optional(),
   limit: z.number().int().positive().max(100).default(50),
 });
+const workspaceToolInput = z.strictObject({
+  action: z.enum([
+    "list",
+    "open",
+    "start",
+    "pause",
+    "resume",
+    "ssh",
+    "exec",
+    "execRead",
+    "execCancel",
+  ]),
+  projectID: z.uuid().optional(),
+  changeID: z.uuid().optional(),
+  workspaceID: z.uuid().optional(),
+  requestID: z.uuid().optional(),
+  commandID: z.uuid().optional(),
+  command: z.string().min(1).max(8_000).optional(),
+  cwd: z.string().max(1_024).optional(),
+  stdoutOffset: z.number().int().nonnegative().optional(),
+  stderrOffset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().positive().max(100).default(50),
+});
 
-export function registerFactoryTools({ services, tool }: ExternalToolContext) {
-  const { database } = services;
+export function registerExternalTools(
+  { services, tool }: ExternalToolContext,
+  lifecycle: ReturnType<typeof createWorkspaceLifecycle>,
+) {
+  const { database, kabiroOrigin, runtimeHub } = services;
   const planning = services.planning ?? createPlanningService(database);
   const db = () => database.db;
   const requireMember = (userID: string, projectID: string) =>
@@ -92,12 +123,10 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       .toSorted((a, b) => Number(b.updatedAt) - Number(a.updatedAt))
       .slice(0, limit);
   };
-
   const listWikiOutline = async (userID: string, projectID: string, limit: number) =>
     (await planning.listKnowledgeOutline(userID, projectID)).pages
       .toSorted((a, b) => a.title.localeCompare(b.title))
       .slice(0, limit);
-
   const listIncidents = async (userID: string, projectID: string, limit: number) =>
     services.monitoring
       ? (await services.monitoring.view(projectID, userID)).incidents
@@ -105,7 +134,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           .map((i) => ({ ...i, lastSeenAt: iso(i.lastSeenAt) }))
       : [];
 
-  const getTicketDetail = async (userID: string, ticketID: string) => {
+  async function getTicketDetail(userID: string, ticketID: string) {
     const conn = db();
     const [row] = await conn
       .select({
@@ -123,22 +152,19 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
       .limit(1);
     if (!row) throw new CommandError("not-found", "Ticket not found");
     const { develop } = await requireMember(userID, row.projectId);
-    const readRev = (kind: "requirement" | "document" | "technical_design", limit: number) =>
+    const [allRevisions, changes] = await Promise.all([
       conn
         .select({
           id: ticketRevision.id,
+          kind: ticketRevision.kind,
           ordinal: ticketRevision.ordinal,
           canonicalContent: ticketRevision.canonicalContent,
           createdAt: ticketRevision.createdAt,
         })
         .from(ticketRevision)
-        .where(and(eq(ticketRevision.ticketId, row.id), eq(ticketRevision.kind, kind)))
+        .where(eq(ticketRevision.ticketId, row.id))
         .orderBy(desc(ticketRevision.ordinal))
-        .limit(limit);
-    const [revisions, docs, designs, changes] = await Promise.all([
-      readRev("requirement", 5),
-      readRev("document", 1),
-      develop ? readRev("technical_design", 1) : [],
+        .limit(20),
       develop
         ? conn
             .select({
@@ -155,6 +181,8 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
             .limit(5)
         : [],
     ]);
+    const latestDoc = allRevisions.find((r) => r.kind === "requirement" || r.kind === "document");
+    const latestDesign = develop ? allRevisions.find((r) => r.kind === "technical_design") : null;
     return {
       ticket: {
         ticketID: row.id,
@@ -163,15 +191,25 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         description: row.description,
         state: row.state,
         version: row.version,
-        latestDocumentID: docs[0]?.id ?? null,
+        latestDocumentID: latestDoc?.id ?? null,
         createdAt: iso(row.createdAt),
         updatedAt: iso(row.updatedAt),
       },
-      requirements: revisions.map((r) => ({ ...r, createdAt: iso(r.createdAt) })),
-      technicalDesign: designs[0] ? { ...designs[0], createdAt: iso(designs[0].createdAt) } : null,
+      requirements: allRevisions
+        .filter((r) => r.kind === "requirement")
+        .slice(0, 5)
+        .map(({ kind: _k, ...r }) => ({ ...r, createdAt: iso(r.createdAt) })),
+      technicalDesign: latestDesign
+        ? {
+            id: latestDesign.id,
+            ordinal: latestDesign.ordinal,
+            canonicalContent: latestDesign.canonicalContent,
+            createdAt: iso(latestDesign.createdAt),
+          }
+        : null,
       changes: changes.map((c) => ({ ...c, createdAt: iso(c.createdAt) })),
     };
-  };
+  }
 
   tool(
     "projects",
@@ -288,49 +326,38 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           },
         };
       }
-      await requireMember(call.userID, input.projectID);
-      const queryText = requireArg(input.query, "query is required for wiki search");
-      const pattern = `%${queryText.replace(/[\\%_]/g, "\\$&")}%`;
-      const rows = await db()
-        .select({
-          pageID: knowledgePage.id,
-          slug: knowledgePage.slug,
-          title: knowledgePage.title,
-          body: knowledgePage.currentBody,
-          updatedAt: knowledgePage.updatedAt,
-        })
-        .from(knowledgePage)
-        .where(
-          and(
-            eq(knowledgePage.projectId, input.projectID),
-            eq(knowledgePage.state, "active"),
-            or(
-              ilike(knowledgePage.title, pattern),
-              ilike(knowledgePage.slug, pattern),
-              ilike(knowledgePage.currentBody, pattern),
-            ),
-          ),
-        )
-        .orderBy(desc(knowledgePage.updatedAt))
-        .limit(Math.min(input.limit, 25));
+      const [hits, outline] = await Promise.all([
+        searchResearch(
+          database,
+          input.projectID,
+          call.userID,
+          requireArg(input.query, "query is required for wiki search"),
+          "knowledge",
+        ),
+        planning.listKnowledgeOutline(call.userID, input.projectID),
+      ]);
+      const byId = new Map(outline.pages.map((p) => [p.id, p]));
       return {
-        results: rows.map((r) => ({
-          pageID: r.pageID,
-          slug: r.slug,
-          title: r.title,
-          snippet: buildSnippet(r.body, queryText),
-          updatedAt: iso(r.updatedAt),
-        })),
+        results: hits.slice(0, Math.min(input.limit, 25)).map((hit) => {
+          const meta = byId.get(hit.id);
+          return {
+            pageID: hit.id,
+            slug: meta?.slug ?? "",
+            title: hit.label,
+            snippet: hit.excerpt,
+            updatedAt: iso(meta?.updatedAt),
+          };
+        }),
       };
     },
   );
 
-  const saveTicketReqs = async (
+  async function saveTicketRequirements(
+    input: z.output<typeof ticketToolInput>,
     userID: string,
     ticketID: string,
-    input: z.output<typeof ticketToolInput>,
-  ) => {
-    const ticketsSvc = requireService(services.tickets, "Ticket write");
+    ticketsSvc: NonNullable<typeof services.tickets>,
+  ) {
     const current = await getTicketDetail(userID, ticketID);
     const hasReq =
       input.summary !== undefined ||
@@ -357,7 +384,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           }
         : null,
     });
-  };
+  }
 
   tool(
     "ticket",
@@ -406,8 +433,10 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         };
       }
       const ticketID = requireArg(input.ticketID, "ticketID is required");
-      if (input.action === "saveRequirements") return saveTicketReqs(call.userID, ticketID, input);
-      return requireService(services.tickets, "Ticket write").implement(call.userID, ticketID, {
+      const ticketsSvc = requireService(services.tickets, "Ticket write");
+      if (input.action === "saveRequirements")
+        return saveTicketRequirements(input, call.userID, ticketID, ticketsSvc);
+      return ticketsSvc.implement(call.userID, ticketID, {
         commandId: input.commandId ?? crypto.randomUUID(),
         revisionId: requireArg(
           input.requirementRevisionId,
@@ -473,14 +502,13 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
     { readOnlyHint: true },
     async (input, call) => {
       const { develop } = await requireMember(call.userID, input.projectID);
-      const conn = db();
       const visibilityScope = and(
         eq(ticketConversation.projectId, input.projectID),
         or(isNotNull(ticketConversation.ticketId), eq(ticketConversation.createdBy, call.userID)),
         or(isNull(ticketConversation.ticketId), isNull(ticket.trashedAt)),
       );
       if (input.action === "list") {
-        const rows = await conn
+        const rows = await db()
           .select({
             conversationID: ticketConversation.id,
             ticketID: ticketConversation.ticketId,
@@ -495,11 +523,7 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           .limit(input.limit);
         return { conversations: rows.map((r) => ({ ...r, updatedAt: iso(r.updatedAt) })) };
       }
-      const conversationID = requireArg(
-        input.conversationID,
-        "conversationID is required to read messages",
-      );
-      const [conv] = await conn
+      const [conv] = await db()
         .select({
           conversationID: ticketConversation.id,
           ticketID: ticketConversation.ticketId,
@@ -508,32 +532,30 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
         })
         .from(ticketConversation)
         .leftJoin(ticket, eq(ticket.id, ticketConversation.ticketId))
-        .where(and(eq(ticketConversation.id, conversationID), visibilityScope))
-        .limit(1);
-      if (!conv) throw new CommandError("not-found", "Conversation not found");
-      const entries = await conn
-        .select({
-          id: conversationEntry.id,
-          ordinal: conversationEntry.ordinal,
-          actor: conversationEntry.actor,
-          kind: conversationEntry.kind,
-          body: conversationEntry.body,
-          visibility: conversationEntry.visibility,
-          createdAt: conversationEntry.createdAt,
-        })
-        .from(conversationEntry)
         .where(
           and(
-            eq(conversationEntry.conversationId, conv.conversationID),
-            develop ? undefined : eq(conversationEntry.visibility, "all"),
+            eq(
+              ticketConversation.id,
+              requireArg(input.conversationID, "conversationID is required to read messages"),
+            ),
+            visibilityScope,
           ),
         )
-        .orderBy(desc(conversationEntry.ordinal))
-        .limit(input.limit);
-      return {
-        conversation: conv,
-        entries: entries.reverse().map((e) => ({ ...e, createdAt: iso(e.createdAt) })),
-      };
+        .limit(1);
+      if (!conv) throw new CommandError("not-found", "Conversation not found");
+      const entries = (await readConversationEntries(database, conv.conversationID))
+        .filter((e) => develop || e.payload?.["visibility"] !== "developer")
+        .slice(-input.limit)
+        .map((e) => ({
+          id: e.id,
+          ordinal: e.ordinal,
+          actor: e.actor,
+          kind: e.kind,
+          body: e.body,
+          visibility: e.payload?.["visibility"] === "developer" ? "developer" : "all",
+          createdAt: e.createdAt,
+        }));
+      return { conversation: conv, entries };
     },
   );
 
@@ -570,6 +592,249 @@ export function registerFactoryTools({ services, tool }: ExternalToolContext) {
           ? await setup.listRepoPaths(call.userID, projectID)
           : [];
       return { projectID, scannedPathCount: paths.length, adoption: setup.scanAdoption(paths) };
+    },
+  );
+
+  async function openWorkspace(userID: string, input: z.output<typeof workspaceToolInput>) {
+    const sources = requireService(services.workspaceSources, "Workspace source");
+    const opened = input.workspaceID
+      ? await sources.ensure(input.workspaceID, userID)
+      : input.changeID
+        ? await sources.ensureChange(input.changeID, userID)
+        : input.projectID
+          ? await sources.ensurePersonal(input.projectID, userID)
+          : null;
+    if (!opened) throw new CommandError("invalid", "Provide workspaceID, changeID, or projectID");
+    const [attempt] = await db()
+      .select({ id: runtimeAttempt.id })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.workspaceId, opened.workspaceID))
+      .orderBy(desc(runtimeAttempt.generation))
+      .limit(1);
+    const previews =
+      attempt?.id && runtimeHub.ready(attempt.id)
+        ? runtimeHub
+            .appChannels(attempt.id)
+            .map((name) => ({ name, url: appRuntimeOrigin(kabiroOrigin, attempt.id, name) }))
+        : [];
+    return { ...opened, previews };
+  }
+
+  function runWorkspaceExec(userID: string, input: z.output<typeof workspaceToolInput>) {
+    const commands = requireService(services.workspaceCommands, "Workspace command execution");
+    if (input.action === "execRead")
+      return commands.read(userID, {
+        commandID: requireArg(input.commandID, "commandID is required for execRead"),
+        stdout: input.stdoutOffset ?? 0,
+        stderr: input.stderrOffset ?? 0,
+      });
+    if (input.action === "execCancel")
+      return commands.cancel(
+        userID,
+        requireArg(input.commandID, "commandID is required for execCancel"),
+      );
+    if (!input.workspaceID || !input.command)
+      throw new CommandError("invalid", "workspaceID and command are required for exec");
+    return commands.start(userID, {
+      requestID: input.requestID ?? crypto.randomUUID(),
+      workspaceID: input.workspaceID,
+      command: input.command,
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+      env: {},
+    });
+  }
+
+  tool(
+    "workspace",
+    "Manage Substrate Workspaces (list, open, start/resume, pause, get native OpenSSH coordinates, or run/read/cancel bounded headless commands).",
+    workspaceToolInput,
+    { readOnlyHint: false },
+    async (input, call) => {
+      if (input.action === "list") {
+        const projectID = requireArg(input.projectID, "projectID is required");
+        await requireDev(call.userID, projectID);
+        const rows = await db()
+          .select({
+            changeID: change.id,
+            ticketID: ticket.id,
+            title: ticket.title,
+            state: change.state,
+            workspaceID: developmentWorkspace.id,
+          })
+          .from(change)
+          .innerJoin(ticket, eq(ticket.id, change.ticketId))
+          .leftJoin(developmentWorkspace, eq(developmentWorkspace.changeId, change.id))
+          .where(
+            and(
+              eq(change.projectId, projectID),
+              isNull(change.cancelRequestedAt),
+              isNull(ticket.trashedAt),
+            ),
+          )
+          .orderBy(desc(change.createdAt))
+          .limit(input.limit);
+        return { workspaces: rows.map((r) => ({ ...r, prepared: Boolean(r.workspaceID) })) };
+      }
+      if (input.action === "open") return openWorkspace(call.userID, input);
+      if (input.action === "ssh") {
+        const workspaceID = requireArg(input.workspaceID, "workspaceID is required");
+        const access = await database.db.transaction((tx) =>
+          workspaceAuthorityIn(tx, workspaceID, call.userID),
+        );
+        const ssh = resolvePublicSSHConfig(kabiroOrigin);
+        const coords = {
+          host: ssh.host,
+          port: ssh.port,
+          workspaceID,
+          remoteFolder: DEFAULT_NATIVE_WORKSPACE_FOLDER,
+        };
+        return {
+          workspaceID,
+          kind: access.kind,
+          canConnect: true,
+          sshEnabled: ssh.enabled,
+          sshHost: ssh.host,
+          sshPort: ssh.port,
+          sshUser: workspaceSSHUsername(workspaceID),
+          workspaceFolder: DEFAULT_NATIVE_WORKSPACE_FOLDER,
+          sshHostAlias: workspaceSSHHostAlias(workspaceID),
+          sshCommand: workspaceSSHCommand(coords),
+          sshConfigSnippet: workspaceSSHConfigBlock(coords),
+          ideUrls: {
+            vscode: workspaceLocalIDEURL("vscode", coords),
+            cursor: workspaceLocalIDEURL("cursor", coords),
+            zed: workspaceLocalIDEURL("zed", coords),
+          },
+        };
+      }
+      call.requireWorkScope();
+      if (input.action.startsWith("exec")) return runWorkspaceExec(call.userID, input);
+      const requestID = input.requestID ?? crypto.randomUUID();
+      if (input.action === "pause")
+        return lifecycle.pause(call.userID, {
+          workspaceID: requireArg(input.workspaceID, "workspaceID is required"),
+          requestID,
+        });
+      if (Boolean(input.workspaceID) === Boolean(input.projectID))
+        throw new CommandError("invalid", "Provide exactly one of workspaceID or projectID");
+      return lifecycle.start(
+        call.userID,
+        input.workspaceID
+          ? { workspaceID: input.workspaceID, requestID }
+          : { projectID: input.projectID as string, requestID },
+      );
+    },
+  );
+
+  tool(
+    "delivery",
+    "Inspect exact-commit Verification, Review findings, and Delivery approvals for a Change, or submit a saved Workspace checkout.",
+    z.strictObject({
+      action: z.enum(["status", "submit"]),
+      changeID: z.uuid().optional(),
+      workspaceID: z.uuid().optional(),
+      requestID: z.uuid().optional(),
+      expectedHead: z.string().regex(shaRegex).optional(),
+      expectedRemoteHead: z.string().regex(shaRegex).optional(),
+      message: z.string().trim().min(1).max(240).optional(),
+    }),
+    { readOnlyHint: false },
+    async (input, call) => {
+      if (input.action === "submit") {
+        call.requireWorkScope();
+        const submission = requireService(services.workspaceSubmission, "Workspace submission");
+        return submission.submit(
+          call.userID,
+          workspaceSubmissionInput.parse({
+            workspaceID: requireArg(
+              input.workspaceID,
+              "workspaceID, expectedHead, expectedRemoteHead, and message are required for submit",
+            ),
+            requestID: input.requestID ?? crypto.randomUUID(),
+            expectedHead: requireArg(
+              input.expectedHead,
+              "workspaceID, expectedHead, expectedRemoteHead, and message are required for submit",
+            ),
+            expectedRemoteHead: requireArg(
+              input.expectedRemoteHead,
+              "workspaceID, expectedHead, expectedRemoteHead, and message are required for submit",
+            ),
+            message: requireArg(
+              input.message,
+              "workspaceID, expectedHead, expectedRemoteHead, and message are required for submit",
+            ),
+          }),
+        );
+      }
+      const conn = db();
+      const [row] = await conn
+        .select({
+          id: change.id,
+          projectId: change.projectId,
+          ticketId: change.ticketId,
+          state: change.state,
+          branchName: change.branchName,
+          baseSha: change.baseSha,
+          headSha: change.headSha,
+          integrationBaseSha: change.integrationBaseSha,
+          commitError: change.failure,
+          commitSource: query<string | null>`${change.meta}->>'commitSource'`,
+          createdAt: change.createdAt,
+          deliveryApproval: change.deliveryApproval,
+          pullRequest: query<{
+            number?: number | null;
+            url?: string | null;
+          } | null>`${change.meta}->'pullRequest'`,
+        })
+        .from(change)
+        .where(eq(change.id, requireArg(input.changeID, "changeID is required for status")))
+        .limit(1);
+      if (!row) throw new CommandError("not-found", "Change not found");
+      await requireMember(call.userID, row.projectId);
+      const [{ latestVerification, latestReview }, openThreads] = await Promise.all([
+        readLatestChangeChecks(conn, row.id),
+        conn
+          .select({
+            id: reviewFeedback.id,
+            annotation: reviewFeedback.annotation,
+            state: reviewFeedback.state,
+            createdAt: reviewFeedback.createdAt,
+          })
+          .from(reviewFeedback)
+          .where(and(eq(reviewFeedback.changeId, row.id), ne(reviewFeedback.state, "resolved")))
+          .orderBy(desc(reviewFeedback.createdAt))
+          .limit(20),
+      ]);
+      const { deliveryApproval, pullRequest, commitSource, ...changeRow } = row;
+      return {
+        change: { ...changeRow, createdAt: iso(changeRow.createdAt) },
+        latestCommit: row.headSha
+          ? {
+              id: row.id,
+              source: commitSource ?? "agent",
+              state: row.commitError ? "failed" : "succeeded",
+              commitSha: row.headSha,
+            }
+          : null,
+        verification: latestVerification
+          ? { ...latestVerification, completedAt: iso(latestVerification.completedAt) }
+          : null,
+        review: latestReview
+          ? { ...latestReview, completedAt: iso(latestReview.completedAt) }
+          : null,
+        openReviewThreads: openThreads.map((t) => ({ ...t, createdAt: iso(t.createdAt) })),
+        deliveryApproval: deliveryApproval
+          ? {
+              id: deliveryApproval.id,
+              commitSha: deliveryApproval.commitSha,
+              approvedAt: iso(deliveryApproval.approvedAt),
+            }
+          : null,
+        pullRequest:
+          pullRequest && (pullRequest.number != null || pullRequest.url != null)
+            ? { number: pullRequest.number ?? null, url: pullRequest.url ?? null }
+            : null,
+      };
     },
   );
 }

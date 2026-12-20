@@ -1,12 +1,11 @@
 import { createContext, createSignal, onCleanup, untrack } from "solid-js";
-import { createChangeEffect } from "../../shared/change-effect";
+import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { type TranslationKey, t } from "../i18n/client";
 
 export type MentionBinder = (
   element: HTMLTextAreaElement,
   options?: { sharedTicketOnly?: boolean },
 ) => () => void;
-
 export const MentionContext = createContext<MentionBinder | null>(null);
 
 export const FLOATING_SURFACE_CLASS =
@@ -16,33 +15,13 @@ export const FLOATING_MENU_ITEM_CLASS =
 
 export type FeedbackState = "idle" | "pending" | "success" | "error";
 export type SaveFeedbackState = "idle" | "dirty" | "saving" | "saved" | "error";
-
 export const feedbackAcknowledgementMs = 2_400;
-
-export function createSettledMount(active: () => boolean, exitMs = 140) {
-  const [mounted, setMounted] = createSignal(untrack(active));
-  createChangeEffect(
-    active,
-    (isActive) => {
-      if (isActive) return void setMounted(true);
-      const reduced =
-        typeof window !== "undefined" &&
-        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-      const timer = setTimeout(() => setMounted(false), reduced ? 1 : exitMs);
-      return () => clearTimeout(timer);
-    },
-    { defer: true },
-  );
-  return mounted;
-}
 
 export const hasOpenDialog = () =>
   typeof document !== "undefined" &&
   Boolean(document.querySelector('dialog[open], [role="dialog"]'));
-
 export const joinClass = (base: string, extra: unknown) =>
   typeof extra === "string" && extra.trim() ? `${base} ${extra}` : base;
-
 export const mergePartClass = <State>(
   base: string,
   extra: unknown,
@@ -55,9 +34,7 @@ export function createClipboardFeedback(
   scope: () => unknown,
   onState?: (next: FeedbackState) => void,
 ) {
-  let request = 0;
-  let busy = false;
-  let disposed = false;
+  let [request, busy, disposed] = [0, false, false];
   let busyScope: unknown = untrack(scope);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const [state, setState] = createSignal<FeedbackState>(() => {
@@ -111,7 +88,6 @@ const COPY_STATE_KEYS: Record<FeedbackState, TranslationKey> = {
   success: "common.copied",
   error: "common.copyFailed",
 };
-
 export function setCopyButtonState(button: HTMLButtonElement, state: FeedbackState) {
   button.dataset["feedback"] = state;
   button.setAttribute("aria-busy", String(state === "pending"));
@@ -163,17 +139,25 @@ export const COMPOSER_FORM_CLASS = [
   "[&>.attachment-composer]:contents [&_.attachment-insert]:contents [&>.agent-compose-toolbar]:contents [&_.attachment-files]:[grid-area:files] [&_.attachment-files]:mb-1.5 [&_.attachment-text-entry]:[grid-area:message] [&_.attachment-text-entry]:mb-1 [&>textarea]:[grid-area:message] [&>textarea]:mb-1 [&_.attachment-toolbar]:[grid-area:attachments] [&_.attachment-toolbar]:flex-nowrap [&_.attachment-count]:flex-1 [&_.attachment-count]:min-w-0",
   "[&_.attachment-file]:rounded-xs [&_.attachment-add_svg]:size-[14px] [&_.attachment-add:hover:not(:disabled)]:bg-accent [&_.attachment-insert>button]:col-span-full [&_.attachment-insert>button]:mt-2 [&_.attachment-insert>.inline-error]:col-span-full [&_.attachment-insert>.inline-error]:mt-2 [&_.attachment-insert>.attachment-transfer-list]:col-span-full [&_.attachment-insert>.attachment-transfer-list]:mt-2 [&_.attachment-strip_.attachment-pending-list]:p-0.5 [&_.attachment-insert-strip_.attachment-add]:size-8 [&_.attachment-insert-strip_.attachment-add]:min-w-8 [&_.attachment-insert-strip_.attachment-add]:min-h-8 [&_.attachment-insert-strip_.attachment-add]:p-0 [&_.attachment-insert-strip_.attachment-add]:rounded-xs [&_.attachment-insert-strip_.attachment-add]:border-transparent [&_.attachment-insert-strip_.attachment-add]:bg-transparent max-[760px]:[&_.attachment-insert-strip_.attachment-add]:min-w-11 max-[760px]:[&_.attachment-insert-strip_.attachment-add]:min-h-11 pointer-coarse:[&_.attachment-insert-strip_.attachment-add]:min-w-11 pointer-coarse:[&_.attachment-insert-strip_.attachment-add]:min-h-11",
 ].join(" ");
-
 export const COMPOSER_TEXTAREA_CLASS =
   "w-full min-h-[1.5rem] max-h-[var(--agent-composer-max-height)] py-0.5 px-0 overflow-y-auto resize-none border-0 rounded-none outline-0 text-ink bg-transparent shadow-none font-[inherit] leading-[var(--leading-body)] caret-focus placeholder:text-ink-muted placeholder:opacity-100 max-[760px]:min-h-11 max-[760px]:text-lg pointer-coarse:min-h-11 pointer-coarse:text-lg";
-
 export const COMPOSER_PRIMARY_BUTTON_CLASS =
   "agent-control primary inline-flex items-center justify-center gap-1.5 min-w-[var(--control-height)] h-[var(--control-height)] px-2 border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] rounded-pill text-ink-inverse bg-river-deep [background-image:var(--material-primary-sheen)] shadow-primary text-xs transition-[background,transform,opacity] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-river-deep hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] active:not-disabled:scale-[0.96] motion-reduce:active:not-disabled:transform-none disabled:opacity-45 [&>svg]:size-[var(--control-icon-size)] max-[760px]:min-w-11 max-[760px]:h-11 pointer-coarse:min-w-11 pointer-coarse:h-11";
-
 export const COMPOSER_INPUT_SHELL_BASE_CLASS =
   "agent-input-shell pointer-events-auto flex flex-col shrink-0 border border-glass-border-strong rounded-md bg-chrome [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)] transition-[border-color,background-color,box-shadow] duration-[var(--duration-fast)] ease-standard has-[textarea:focus-visible]:outline-2 has-[textarea:focus-visible]:outline-focus has-[textarea:focus-visible]:outline-offset-0 has-[textarea:focus-visible]:border-line-accent has-[textarea:focus-visible]:bg-chrome-hover has-[textarea:focus-visible]:[box-shadow:var(--shadow-float),var(--shadow-selection-ring)]";
 
 export function resizeComposer(element: HTMLTextAreaElement) {
   element.style.height = "auto";
   element.style.height = `${element.scrollHeight}px`;
+}
+
+export async function signOutSession(options?: { reloadOnError?: boolean }): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
+    window.location.reload();
+  } catch (cause) {
+    if (options?.reloadOnError) window.location.reload();
+    else throw cause;
+  }
 }

@@ -1,4 +1,4 @@
-import { type Accessor, createSignal } from "solid-js";
+import type { Accessor } from "solid-js";
 import {
   createLiveQuery,
   SYSTEM_SCOPE_PROJECT_ID,
@@ -7,6 +7,7 @@ import {
 import { getPlanningBoard, getPlanningProjects } from "../../platform/server-functions/planning";
 import { plainErrorFor } from "../../shared/command-error";
 import type { PlanningProjectBoardSnapshot, PlanningProjectsSnapshot } from "../board/contracts";
+import { scopedSignal } from "../local-draft";
 
 const optSignal = (signal?: AbortSignal) => (signal ? { signal } : {});
 
@@ -27,15 +28,10 @@ export function createProjectPlanning(
     formatError: plainErrorFor,
   });
 
-  const scopedSignal = <T>(initial: () => T) =>
-    createSignal(() => {
-      projectID();
-      return initial();
-    });
-  const [ticketLimit, setTicketLimit] = scopedSignal(() => 200);
-  const [historyLimit, setHistoryLimit] = scopedSignal(() => 50);
-  const [trashLimit, setTrashLimit] = scopedSignal(() => 50);
-  const [selectedEpicID, setSelectedEpicID] = scopedSignal(() => "");
+  const [ticketLimit, setTicketLimit] = scopedSignal(projectID, () => 200);
+  const [historyLimit, setHistoryLimit] = scopedSignal(projectID, () => 50);
+  const [trashLimit, setTrashLimit] = scopedSignal(projectID, () => 50);
+  const [selectedEpicID, setSelectedEpicID] = scopedSignal(projectID, () => "");
 
   const boardParams = () => {
     const projectId = projectID();

@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { createDatabase } from "#db/client";
-import { monitoringDigest } from "#domain/digests";
 import { monitoringDiagnosis } from "#domain/monitoring";
 import type { JsonValue } from "#domain/schema-primitives";
 import type { MCPAssignment, SkillRevision } from "#domain/skills-and-mcp";
@@ -10,24 +9,18 @@ import {
   mcpSourceAlias,
 } from "../../integrations/mcp/api";
 import type { createKnowledgeController } from "../../planning/knowledge/api";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import type { ModelUsageSink } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "../models/inference-contracts";
 import { generateProjectResponse } from "./adapter";
 import { readResearch, searchResearch } from "./research-service";
+import { filterObservedCitations } from "./turn-publication";
 
-const inputClarification = monitoringDiagnosis.extend({
+export const inputClarification = monitoringDiagnosis.extend({
   outcome: z.enum(["ticket", "fix", "insufficient-context", "not-application-defect"]),
   explanation: z.string().trim().min(1).max(16_000),
 });
 export type InputClarification = z.infer<typeof inputClarification>;
-const inputSkillAssignment = z.object({
-  revisionIds: z.array(z.uuid()),
-  requiredRevisionIds: z.array(z.uuid()),
-  projectContext: z.unknown(),
-  codeAccess: z.boolean(),
-});
 
 export async function clarifyProjectInput(input: {
   database: ReturnType<typeof createDatabase>;
@@ -41,25 +34,24 @@ export async function clarifyProjectInput(input: {
   modelId: string;
   connection: ResolvedModelConnection;
   skills: SkillRevision[];
-  skillAssignment: z.infer<typeof inputSkillAssignment>;
+  skillAssignment: {
+    revisionIds: string[];
+    requiredRevisionIds: string[];
+    projectContext: unknown;
+    codeAccess: boolean;
+  };
   mcp: Pick<ReturnType<typeof createMCPConnections>, "call">;
   code: Pick<ReturnType<typeof createKnowledgeController>, "codePaths" | "code">;
   signal: AbortSignal;
   authorize(): Promise<void>;
   usage: ModelUsageSink;
-  observe(value: {
-    kind: string;
-    digest: string;
-    path?: string;
-    commitSha?: string;
-  }): Promise<void>;
 }) {
   const consulted = new Set<string>();
   const observed = new Set<string>();
   await input.authorize();
   const library = createMCPLibrary(input.database);
-  const revisions = await input.database.db.transaction((tx) =>
-    Promise.all(input.assignments.map((s) => library.revisionIn(tx, s.revisionId))),
+  const revisions = await Promise.all(
+    input.assignments.map((s) => library.revisionIn(input.database.db, s.revisionId)),
   );
   const tools = input.assignments.flatMap((assignment) =>
     assignment.tools.map((tool) => ({
@@ -69,18 +61,12 @@ export async function clarifyProjectInput(input: {
       run: async (args: Record<string, unknown>) => {
         const result = await input.mcp.call(
           assignment,
-          input.projectId,
-          input.userId,
           tool.name,
           args,
           input.authorize,
           input.signal,
         );
         if (!result.isError && result.content.trim()) consulted.add(assignment.connectionId);
-        await input.observe({
-          kind: `mcp:${assignment.connectionId}:${tool.name}`,
-          digest: monitoringDigest(result.content),
-        });
         return result;
       },
     })),
@@ -119,10 +105,6 @@ export async function clarifyProjectInput(input: {
     mcpTools: tools,
     skills: input.skills,
     requiredSkillRevisionIds: input.skillAssignment.requiredRevisionIds,
-    skillsLoaded: async (ids) => {
-      await input.authorize();
-      await input.observe({ kind: "skills", digest: monitoringDigest(ids) });
-    },
     usageSink: input.usage,
     research: {
       authorize: input.authorize,
@@ -138,29 +120,17 @@ export async function clarifyProjectInput(input: {
           version,
         );
         observed.add(`${source}:${id}`);
-        await input.observe({ kind: `${source}:${id}`, digest: monitoringDigest(res.body) });
         return res;
       },
       ...(input.skillAssignment.codeAccess
         ? {
             code: {
               projectID: input.projectId,
-              authorize: async () => {
-                await input.authorize();
-                await input.database.db.transaction((tx) =>
-                  projectDevelopmentAuthorityIn(tx, input.userId, input.projectId),
-                );
-              },
+              authorize: input.authorize,
               paths: (q: string) => input.code.codePaths(input.projectId, q, input.userId),
               read: async (value: Parameters<typeof input.code.code>[1]) => {
                 const res = await input.code.code(input.projectId, value, input.userId);
                 observed.add(`code:${res.commitSha}:${res.path}`);
-                await input.observe({
-                  kind: "code",
-                  digest: monitoringDigest(res.body),
-                  path: res.path,
-                  commitSha: res.commitSha,
-                });
                 return res;
               },
             },
@@ -179,14 +149,12 @@ export async function clarifyProjectInput(input: {
       code: [],
     });
   }
-  if (
-    result.citations.some(
-      (c) =>
-        !observed.has(
-          c.source === "code" ? `code:${c.commitSha}:${c.path}` : `${c.source}:${c.id}`,
-        ),
-    )
-  ) {
+  const validated = filterObservedCitations(result.citations, {
+    projectID: input.projectId,
+    allowCode: input.skillAssignment.codeAccess,
+    observedSources: observed,
+  });
+  if (validated.length !== result.citations.length) {
     throw new CommandError("conflict", "Input clarification cited an unobserved Project source");
   }
   return inputClarification.parse({

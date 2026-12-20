@@ -1,7 +1,6 @@
 import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
-import { createSettledMount } from "../../app/ui/client";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import {
@@ -11,11 +10,11 @@ import {
 } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
 import { developerIDEOrigin } from "../../shared/runtime-origins";
+import { postIframeMessage, subscribeIframeMessages } from "../runtime/runtime-workspace-state";
 import type { WorkspaceSourceView } from "./contracts";
 import {
   type ActivityNavigationRequest,
   classifyWorkspaceSource,
-  createDeveloperIDESession,
   type DevelopmentPreviewMessage,
   developmentPreviewMessage,
   type EditorPhase,
@@ -23,8 +22,6 @@ import {
   handleEditorFrameMessage,
   type IDEThemePalette,
   SHARED_EDITOR_URL,
-  selectedSourcePreparation,
-  sourceAccessMessage,
   sourceWaitDetailMessage,
 } from "./ide-messages";
 
@@ -46,10 +43,11 @@ export function DeveloperIDEWorkspace(props: {
   onActiveFile?: ((workspaceID: string, path: string | undefined) => void) | undefined;
   onSubmitTicket?: ((workspaceID: string) => void) | undefined;
 }) {
-  const canAttach = createMemo(() => Boolean(props.projectID && props.allowed));
   const [editorPhase, setEditorPhase] = createSignal<EditorPhase>(
     (): EditorPhase =>
-      canAttach() ? { kind: "loading-frame", slow: false, reconnecting: false } : { kind: "idle" },
+      props.projectID && props.allowed
+        ? { kind: "loading-frame", slow: false, reconnecting: false }
+        : { kind: "idle" },
   );
   const sourceScope = createMemo(() => `${props.workspaceID ?? ""}:${Boolean(props.allowed)}`);
   const [sourceActionError, setSourceActionError] = createSignal(() => {
@@ -62,17 +60,17 @@ export function DeveloperIDEWorkspace(props: {
   });
   const [startingSelection, setStartingSelection] = createSignal(false);
   const [frameReloadCount, setFrameReloadCount] = createSignal(0);
-  const session = createDeveloperIDESession();
+
   let frame: HTMLIFrameElement | undefined;
   let container: HTMLDivElement | undefined;
   let frameReloadNonce = 0;
   let lastSentThemeKey: string | undefined;
   let lastFocusedLogID: string | undefined;
+  let lastNavID: string | undefined;
   let lastSourceRefreshKey: string | undefined;
-  let selectionTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const themeSyncKey = (theme: "light" | "dark", palette: IDEThemePalette) =>
-    `${theme}|${palette.accent ?? ""}|${palette.surfaceRGB ?? ""}`;
+  let recoveryAbort: AbortController | undefined;
+  let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+  const preparedProjects = new Set<string>();
 
   const sourceQuery = createLiveQuery<
     WorkspaceSourceView,
@@ -92,10 +90,7 @@ export function DeveloperIDEWorkspace(props: {
     }),
     staleCacheKey: ({ workspaceID }) => `workspace-source:${workspaceID}`,
     fetch: async ({ workspaceID }, signal) => {
-      const source = await getWorkspaceSource({
-        ...(signal ? { signal } : {}),
-        data: workspaceID,
-      });
+      const source = await getWorkspaceSource({ ...(signal ? { signal } : {}), data: workspaceID });
       if (source.workspaceID !== workspaceID)
         throw new Error("File access returned a different Workspace. Nothing was selected.");
       return source;
@@ -109,16 +104,18 @@ export function DeveloperIDEWorkspace(props: {
 
   const readSurfacePalette = (): IDEThemePalette => {
     if (typeof document === "undefined" || typeof getComputedStyle !== "function") return {};
-    const target = container?.closest<HTMLElement>("[data-background]") ?? document.documentElement;
-    const styles = getComputedStyle(target);
-    const accent = styles.getPropertyValue("--color-river-deep").trim();
-    const surfaceRGB = styles.getPropertyValue("--surface-rgb").trim();
+    const styles = getComputedStyle(
+      container?.closest<HTMLElement>("[data-background]") ?? document.documentElement,
+    );
+    const [accent, surfaceRGB] = [
+      styles.getPropertyValue("--color-river-deep").trim(),
+      styles.getPropertyValue("--surface-rgb").trim(),
+    ];
     return { ...(accent ? { accent } : {}), ...(surfaceRGB ? { surfaceRGB } : {}) };
   };
 
   const buildFrameURL = (reload?: number, workspaceID?: string, projectID?: string): string => {
-    const theme = untrack(resolvedTheme);
-    const params = new URLSearchParams({ theme });
+    const params = new URLSearchParams({ theme: untrack(resolvedTheme) });
     if (workspaceID) params.set("workspace", workspaceID);
     else if (projectID) params.set("project", projectID);
     const palette = readSurfacePalette();
@@ -140,20 +137,19 @@ export function DeveloperIDEWorkspace(props: {
   );
   const ready = () => editorPhase().kind === "ready";
   const selected = () => {
-    const phase = editorPhase();
-    return phase.kind === "ready" ? phase.selectedWorkspaceID : undefined;
+    const p = editorPhase();
+    return p.kind === "ready" ? p.selectedWorkspaceID : undefined;
   };
-  const currentSource = () => {
-    const data = sourceQuery.data();
-    return data && data.workspaceID === props.workspaceID ? data : undefined;
-  };
-  const sourceStatus = createMemo(() => classifyWorkspaceSource(currentSource()));
+  const sourceStatus = createMemo(() => {
+    const d = sourceQuery.data();
+    return classifyWorkspaceSource(d?.workspaceID === props.workspaceID ? d : undefined);
+  });
   const availableSource = () => (sourceStatus().available ? props.workspaceID : undefined);
   const sourceState = () => sourceStatus().state;
   const fileError = () =>
     availableSource() === props.workspaceID && props.workspaceID
       ? ""
-      : sourceAccessMessage(
+      : plainErrorMessage(
           sourceActionError() ||
             sourceStatus().error ||
             sourceQuery.error() ||
@@ -170,14 +166,12 @@ export function DeveloperIDEWorkspace(props: {
   );
   const editorOrigin = () =>
     attached() ? developerIDEOrigin(window.location.origin, props.userID) : undefined;
-
-  const postToFrame = (payload: Record<string, unknown>, origin = editorOrigin()) => {
-    if (origin) frame?.contentWindow?.postMessage(payload, origin);
-  };
+  const postToFrame = (payload: Record<string, unknown>, origin = editorOrigin()) =>
+    postIframeMessage(frame, origin, payload);
 
   const refreshRuntimeIfSourceChanged = (source: WorkspaceSourceView) => {
-    const status = classifyWorkspaceSource(source);
-    const key = `${source.workspaceID}:${status.state ?? ""}:${status.available}`;
+    const s = classifyWorkspaceSource(source);
+    const key = `${source.workspaceID}:${s.state ?? ""}:${s.available}`;
     if (key === lastSourceRefreshKey) return;
     const hadKey = lastSourceRefreshKey !== undefined;
     lastSourceRefreshKey = key;
@@ -186,24 +180,15 @@ export function DeveloperIDEWorkspace(props: {
   };
 
   const pushTheme = () => {
-    if (!untrack(() => props.allowed) || !untrack(ready)) return;
     const origin = untrack(editorOrigin);
-    if (!origin) return;
+    if (!untrack(() => props.allowed) || !untrack(ready) || !origin) return;
     const theme = untrack(resolvedTheme);
     queueMicrotask(() => {
       const palette = readSurfacePalette();
-      const key = themeSyncKey(theme, palette);
+      const key = `${theme}|${palette.accent ?? ""}|${palette.surfaceRGB ?? ""}`;
       if (key === lastSentThemeKey) return;
       lastSentThemeKey = key;
-      postToFrame(
-        {
-          type: "kabiro:set-theme",
-          theme,
-          ...(palette.accent ? { accent: palette.accent } : {}),
-          ...(palette.surfaceRGB ? { surfaceRGB: palette.surfaceRGB } : {}),
-        },
-        origin,
-      );
+      postToFrame({ type: "kabiro:set-theme", theme, ...palette }, origin);
     });
   };
 
@@ -218,13 +203,11 @@ export function DeveloperIDEWorkspace(props: {
     );
   };
 
-  const preparation = selectedSourcePreparation(async (projectID) => {
-    await ensurePersonalSource({ signal: AbortSignal.timeout(15_000), data: projectID });
-  });
-
   async function recoverWorkspaceSource(workspaceID: string) {
     if (!props.allowed || sourceRecovering()) return;
-    const cancel = session.start("sourceRecovery");
+    recoveryAbort?.abort();
+    const cancel = new AbortController();
+    recoveryAbort = cancel;
     const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(150_000)]);
     setSourceRecovering(true);
     setSourceActionError("");
@@ -239,16 +222,19 @@ export function DeveloperIDEWorkspace(props: {
       sourceQuery.mutate(source);
       refreshRuntimeIfSourceChanged(source);
     } catch (cause) {
-      if (cancel.signal.aborted) return;
-      setSourceActionError(
-        signal.aborted
-          ? "The file access check timed out. Keep your editor buffer; retry only checks the current Source."
-          : cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : "File access could not recover.",
-      );
+      if (!cancel.signal.aborted)
+        setSourceActionError(
+          signal.aborted
+            ? "The file access check timed out. Keep your editor buffer; retry only checks the current Source."
+            : cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : "File access could not recover.",
+        );
     } finally {
-      if (session.clearIfCurrent("sourceRecovery", cancel)) setSourceRecovering(false);
+      if (recoveryAbort === cancel) {
+        recoveryAbort = undefined;
+        setSourceRecovering(false);
+      }
     }
   }
 
@@ -273,75 +259,58 @@ export function DeveloperIDEWorkspace(props: {
     }
   }
 
-  const pendingSelection = createMemo(() => {
-    const workspaceID = props.workspaceID;
-    const origin = editorOrigin();
-    return props.allowed &&
-      ready() &&
-      workspaceID &&
-      availableSource() === workspaceID &&
-      selected() !== workspaceID &&
-      origin
-      ? `${workspaceID}|${origin}`
-      : "";
-  });
-  const [selectionStalled, setSelectionStalled] = createSignal(() => {
-    pendingSelection();
-    return false;
-  });
-  const pendingFocusLogs = createMemo(() =>
-    props.focusServiceLogs && props.allowed && props.active && ready() && editorOrigin()
-      ? props.focusServiceLogs
-      : undefined,
-  );
-  const pendingNavigation = createMemo(() => {
-    const target = props.navigation;
-    return target &&
-      props.allowed &&
-      props.active &&
-      ready() &&
-      target.workspaceID === props.workspaceID &&
-      selected() === props.workspaceID &&
-      editorOrigin()
-      ? target
-      : undefined;
-  });
-
-  // Dispatch workspace preparation, selection (+ single stall fallback), log focus, and navigation.
   createChangeEffect(
     () => ({
-      sourceScope: sourceScope(),
-      preparedProject: props.projectID && props.workspaceID ? props.projectID : undefined,
-      prepTarget:
+      scope: sourceScope(),
+      prepareProject:
         props.active && props.allowed && !props.preparingSelection && !props.workspaceID
           ? props.projectID
           : undefined,
-      selection: pendingSelection(),
-      focusLogs: pendingFocusLogs(),
-      navigation: pendingNavigation(),
+      selection:
+        props.allowed &&
+        ready() &&
+        props.workspaceID &&
+        availableSource() === props.workspaceID &&
+        selected() !== props.workspaceID &&
+        editorOrigin()
+          ? `${props.workspaceID}|${editorOrigin()}`
+          : "",
+      focusLogs:
+        props.focusServiceLogs && props.allowed && props.active && ready() && editorOrigin()
+          ? props.focusServiceLogs
+          : undefined,
+      nav:
+        props.navigation &&
+        props.allowed &&
+        props.active &&
+        ready() &&
+        props.navigation.workspaceID === props.workspaceID &&
+        selected() === props.workspaceID &&
+        editorOrigin()
+          ? props.navigation
+          : undefined,
     }),
     (next, prev) => {
-      if (prev && prev.sourceScope !== next.sourceScope) session.abort("sourceRecovery");
-      if (next.preparedProject) preparation.markPrepared(next.preparedProject);
-      preparation.select(next.prepTarget);
-      if (next.selection !== prev?.selection) {
-        clearTimeout(selectionTimer);
-        selectionTimer = undefined;
-        if (next.selection) {
-          const [workspaceID, origin] = next.selection.split("|");
-          if (workspaceID && origin) {
-            postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
-            selectionTimer = setTimeout(() => {
-              selectionTimer = undefined;
-              if (!selected() && frame && attached() && frameReloadNonce === 0) {
-                setEditorPhase({ kind: "loading-frame", slow: false, reconnecting: false });
-                reloadFrame(workspaceID);
-                return;
-              }
+      if (prev && next.scope !== prev.scope) {
+        recoveryAbort?.abort();
+        recoveryAbort = undefined;
+      }
+      if (next.prepareProject && !preparedProjects.has(next.prepareProject)) {
+        const pid = next.prepareProject;
+        preparedProjects.add(pid);
+        void ensurePersonalSource({ signal: AbortSignal.timeout(15_000), data: pid }).catch(() =>
+          preparedProjects.delete(pid),
+        );
+      }
+      let selectionRetry: ReturnType<typeof setTimeout> | undefined;
+      if (next.selection) {
+        const [workspaceID, origin] = next.selection.split("|");
+        if (workspaceID && origin) {
+          postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
+          selectionRetry = setTimeout(() => {
+            if (untrack(selected) !== workspaceID && untrack(ready))
               postToFrame({ type: "kabiro:select-workspace", workspaceID }, origin);
-              setSelectionStalled(true);
-            }, 6_000);
-          }
+          }, 1_200);
         }
       }
       if (next.focusLogs && lastFocusedLogID !== next.focusLogs.id) {
@@ -352,90 +321,76 @@ export function DeveloperIDEWorkspace(props: {
         });
         props.onFocusServiceLogsHandled?.(next.focusLogs.id);
       }
-      if (next.navigation && session.markNavigationSent(next.navigation.id))
-        postToFrame({ ...next.navigation, type: "kabiro:open-activity" });
+      if (next.nav && lastNavID !== next.nav.id) {
+        lastNavID = next.nav.id;
+        postToFrame({ ...next.nav, type: "kabiro:open-activity" });
+      }
+      return selectionRetry !== undefined ? () => clearTimeout(selectionRetry) : undefined;
     },
   );
 
   onSettled(() => {
-    const receive = (event: MessageEvent<unknown>) => {
-      if (event.source !== frame?.contentWindow || event.origin !== editorOrigin()) return;
-      handleEditorFrameMessage(event.data, {
-        workspaceID: props.workspaceID,
-        selectedWorkspaceID: selected(),
-        navigation: props.navigation,
-        session,
-        parsePreview: developmentPreviewMessage,
-        onPreview: (preview) => props.onDevelopmentPreview(preview),
-        onNavigationOutcome: (id, error) => props.onNavigationOutcome?.(id, error),
-        onActiveFile: (workspaceID, path) => props.onActiveFile?.(workspaceID, path),
-        onSubmitTicket: (workspaceID) => props.onSubmitTicket?.(workspaceID),
-        onReady: () => {
-          setEditorPhase((p) =>
-            p.kind === "idle"
-              ? p
-              : {
-                  kind: "ready",
-                  selectedWorkspaceID: p.kind === "ready" ? p.selectedWorkspaceID : undefined,
-                },
-          );
-          pushTheme();
-        },
-        onWorkspaceSelected: (id) => {
-          setEditorPhase((p) => (p.kind === "ready" ? { ...p, selectedWorkspaceID: id } : p));
-          if (id) {
-            const status = sourceStatus();
-            lastSourceRefreshKey = `${id}:${status.state ?? ""}:${status.available}`;
-            postToFrame({ type: "kabiro:refresh-runtime" });
-          }
-        },
-      });
-    };
-    window.addEventListener("message", receive);
+    const unsubscribe = subscribeIframeMessages(
+      () => frame,
+      () => editorOrigin(),
+      (data) =>
+        handleEditorFrameMessage(data, {
+          workspaceID: props.workspaceID,
+          selectedWorkspaceID: selected(),
+          navigation: props.navigation,
+          parsePreview: developmentPreviewMessage,
+          onPreview: (p) => props.onDevelopmentPreview(p),
+          onNavigationOutcome: (id, err) => props.onNavigationOutcome?.(id, err),
+          onActiveFile: (wsID, path) => props.onActiveFile?.(wsID, path),
+          onSubmitTicket: (wsID) => props.onSubmitTicket?.(wsID),
+          onReady: () => {
+            lastNavID = undefined;
+            clearTimeout(reloadTimer);
+            reloadTimer = undefined;
+            setEditorPhase((p) =>
+              p.kind === "idle"
+                ? p
+                : {
+                    kind: "ready",
+                    selectedWorkspaceID: p.kind === "ready" ? p.selectedWorkspaceID : undefined,
+                  },
+            );
+            pushTheme();
+          },
+          onWorkspaceSelected: (id) => {
+            setEditorPhase((p) => (p.kind === "ready" ? { ...p, selectedWorkspaceID: id } : p));
+            if (id) {
+              const s = sourceStatus();
+              lastSourceRefreshKey = `${id}:${s.state ?? ""}:${s.available}`;
+              postToFrame({ type: "kabiro:refresh-runtime" });
+            }
+          },
+        }),
+    );
     let observer: MutationObserver | undefined;
     if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
-      const bgHost =
-        container?.closest<HTMLElement>("[data-background]") ?? document.documentElement;
       observer = new MutationObserver(pushTheme);
-      observer.observe(bgHost, { attributes: true, attributeFilter: ["data-background"] });
+      observer.observe(
+        container?.closest<HTMLElement>("[data-background]") ?? document.documentElement,
+        { attributes: true, attributeFilter: ["data-background"] },
+      );
       observer.observe(document.documentElement, {
         attributes: true,
         attributeFilter: ["data-theme", "data-background"],
       });
     }
     return () => {
-      clearTimeout(selectionTimer);
+      clearTimeout(reloadTimer);
       observer?.disconnect();
-      window.removeEventListener("message", receive);
-      preparation.close();
-      session.abortAll();
+      unsubscribe();
+      recoveryAbort?.abort();
     };
   });
-
-  const scheduleErrorReload = () => {
-    session.abort("frameReload");
-    const cancel = session.start("frameReload");
-    setEditorPhase((p) => (p.kind === "loading-frame" ? { ...p, reconnecting: true } : p));
-    const timer = setTimeout(() => {
-      if (cancel.signal.aborted) return;
-      session.clearIfCurrent("frameReload", cancel);
-      setEditorPhase((p) => (p.kind === "loading-frame" ? { ...p, reconnecting: false } : p));
-      if (!ready()) reloadFrame();
-    }, 1_500);
-    cancel.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
-  };
 
   const effectivePhase = (): EditorPhase => {
     const p = editorPhase();
     return p.kind === "loading-frame" ? { ...p, slow: frameWaited() >= 30_000 } : p;
   };
-  const isEditorSlow = () => {
-    const p = effectivePhase();
-    return p.kind === "loading-frame" && p.slow;
-  };
-  const isSelectionStalled = () => ready() && selectionStalled();
-  const ideOverlayActive = () => !ready() || !props.workspaceID || selected() !== props.workspaceID;
-  const ideOverlayMounted = createSettledMount(ideOverlayActive);
 
   return (
     <div
@@ -466,28 +421,42 @@ export function DeveloperIDEWorkspace(props: {
                 ref={frame}
                 src={src()}
                 data-workspace-id={selected()}
-                onError={scheduleErrorReload}
+                onError={() => {
+                  clearTimeout(reloadTimer);
+                  setEditorPhase((p) =>
+                    p.kind === "loading-frame" ? { ...p, reconnecting: true } : p,
+                  );
+                  reloadTimer = setTimeout(() => {
+                    reloadTimer = undefined;
+                    setEditorPhase((p) =>
+                      p.kind === "loading-frame" ? { ...p, reconnecting: false } : p,
+                    );
+                    if (!ready()) reloadFrame();
+                  }, 1_500);
+                }}
               />
-              <Show when={ideOverlayMounted()}>
+              <Show when={!ready() || !props.workspaceID || selected() !== props.workspaceID}>
                 <div
                   class="runtime-frame-state empty-workspace absolute inset-0 bg-document-popover text-ink-muted p-6"
-                  data-settled={!ideOverlayActive() ? "true" : undefined}
-                  aria-hidden={!ideOverlayActive() ? "true" : undefined}
                   role="status"
                 >
                   <p>
                     {!ready()
                       ? editorFrameOverlayMessage(effectivePhase())
-                      : isSelectionStalled()
-                        ? t("workspace.ideEditorStillOpening")
-                        : t("workspace.ideOpeningYourWorkspace")}
+                      : t("workspace.ideOpeningYourWorkspace")}
                   </p>
-                  <Show when={isEditorSlow() || isSelectionStalled()}>
+                  <Show
+                    when={
+                      effectivePhase().kind === "loading-frame" &&
+                      (effectivePhase() as { slow: boolean }).slow
+                    }
+                  >
                     <button
                       type="button"
                       class="quiet-button"
                       onClick={() => {
-                        session.abort("frameReload");
+                        clearTimeout(reloadTimer);
+                        reloadTimer = undefined;
                         setEditorPhase((p) =>
                           p.kind === "idle"
                             ? p

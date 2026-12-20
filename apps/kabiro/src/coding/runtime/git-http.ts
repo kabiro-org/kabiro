@@ -1,34 +1,28 @@
 import { createHmac } from "node:crypto";
+import { z } from "zod";
 import { kabiroSigningSecret } from "#auth/signing-secret";
+import { personalGitStatus } from "#domain/workspace";
 import { createForgejoClient } from "#forge/forge";
-import { boundForgeRepositoryFromURL } from "#forge/repository";
+import { forgeRepositoryFromURL } from "#forge/repository";
 import { timingSafeEqualString } from "../../agents/turn-authority/api";
+import type { RuntimeHub } from "./hub";
+
+export const NO_CHANGES_TO_COMMIT = "workspace has no changes to commit";
+const commitShaSchema = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/);
 
 export const runtimeSourceCapability = (attemptID: string) =>
   createHmac("sha256", kabiroSigningSecret()).update(`runtime-source:${attemptID}`).digest("hex");
 export const validRuntimeSourceCapability = (attemptID: string, candidate: string) =>
   timingSafeEqualString(candidate, runtimeSourceCapability(attemptID));
 
-type RuntimeForgeConfig = {
-  apiURL: string;
-  token: string;
-  owner: string;
-  publicURL?: string;
-};
+type RuntimeForgeConfig = { apiURL: string; token: string; owner: string; publicURL?: string };
 
 function configuredRepository(repositoryURL: string, forgeConfig?: RuntimeForgeConfig) {
   const apiURL = forgeConfig?.apiURL ?? process.env["KABIRO_FORGEJO_API_URL"];
   const token = forgeConfig?.token ?? process.env["KABIRO_FORGEJO_TOKEN"];
-  const owner = forgeConfig?.owner ?? process.env["KABIRO_FORGEJO_OWNER"];
-  const publicURL = forgeConfig?.publicURL ?? process.env["KABIRO_FORGEJO_PUBLIC_URL"];
-  if (!apiURL || !token || !owner)
-    throw new Error("Project repository is outside the configured forge");
+  if (!apiURL || !token) throw new Error("Project repository is outside the configured forge");
   try {
-    return {
-      apiURL,
-      token,
-      ...boundForgeRepositoryFromURL(repositoryURL, { apiURL, owner, publicURL }),
-    };
+    return { apiURL, token, ...forgeRepositoryFromURL(repositoryURL) };
   } catch {
     throw new Error("Project repository is outside the configured forge");
   }
@@ -77,6 +71,7 @@ export async function serveRuntimeRepository(
     new URL(cfg.apiURL).origin,
   );
   const contentEncoding = request.headers.get("content-encoding");
+  const acceptEncoding = request.headers.get("accept-encoding");
   const gitProtocol = request.headers.get("git-protocol");
   const response = await fetch(target, {
     method: request.method,
@@ -85,6 +80,7 @@ export async function serveRuntimeRepository(
       "content-type":
         request.headers.get("content-type") ?? "application/x-git-upload-pack-request",
       ...(contentEncoding !== null ? { "content-encoding": contentEncoding } : {}),
+      ...(acceptEncoding !== null ? { "accept-encoding": acceptEncoding } : {}),
       ...(gitProtocol !== null ? { "git-protocol": gitProtocol } : {}),
     },
     ...(request.method === "POST" ? { body: request.body } : {}),
@@ -95,10 +91,94 @@ export async function serveRuntimeRepository(
     await response.body?.cancel();
     return new Response(null, { status: 503 });
   }
+  const upstreamEncoding = response.headers.get("content-encoding");
   return new Response(response.body, {
     headers: {
       "content-type": response.headers.get("content-type") ?? "application/octet-stream",
       "cache-control": "no-store",
+      ...(upstreamEncoding !== null ? { "content-encoding": upstreamEncoding } : {}),
     },
   });
+}
+
+export async function readWorkspaceGitStatus(
+  hub: Pick<RuntimeHub, "parentOperation">,
+  attemptID: string,
+  branch: string,
+) {
+  const status = await hub.parentOperation(attemptID, {
+    operationId: crypto.randomUUID(),
+    action: "workspace-git",
+    data: JSON.stringify({ action: "status", branch }),
+  });
+  return personalGitStatus.parse(JSON.parse(status.data ?? "null"));
+}
+
+export async function prepareAndPushChangeCommit(
+  transport: (
+    attemptID: string,
+    operation: Record<string, string> & {
+      operationId: string;
+      action: "git-prepare-commit" | "git-prepare-integration" | "git-push";
+      expectedSha: string;
+    },
+  ) => Promise<{ commitSHA?: string | undefined; remoteSHA?: string | undefined }>,
+  input: {
+    attemptID: string;
+    operationId: string;
+    prepareAction: "git-prepare-commit" | "git-prepare-integration";
+    expectedPrepareSha: string;
+    expectedPushSha?: string | undefined;
+    mergeParentSha?: string | undefined;
+    commitMessage: string;
+    authorName: string;
+    authorEmail: string;
+    branch: string;
+    repositoryURL: string;
+    username: string;
+    password: string;
+    missingCommitError?: string | undefined;
+    unconfirmedPushError?: string | undefined;
+    beforePush?: ((commitSHA: string) => Promise<"push" | "already-pushed">) | undefined;
+    confirmRemote?:
+      | ((commitSHA: string, remoteSHA: string | undefined) => Promise<boolean>)
+      | undefined;
+  },
+): Promise<string> {
+  const common = {
+    operationId: input.operationId,
+    commitMessage: input.commitMessage,
+    authorName: input.authorName,
+    authorEmail: input.authorEmail,
+    ...(input.mergeParentSha !== undefined ? { mergeParentSha: input.mergeParentSha } : {}),
+  };
+  const remote = {
+    repositoryURL: input.repositoryURL,
+    branch: input.branch,
+    username: input.username,
+    password: input.password,
+  };
+  const prepared = await transport(input.attemptID, {
+    ...common,
+    action: input.prepareAction,
+    expectedSha: input.expectedPrepareSha,
+    ...(input.prepareAction === "git-prepare-integration" ? { commitSha: "", ...remote } : {}),
+  });
+  if (!prepared.commitSHA)
+    throw new Error(input.missingCommitError ?? "Runtime returned no commit identity");
+  const commitSHA = commitShaSchema.parse(prepared.commitSHA);
+  if (input.beforePush && (await input.beforePush(commitSHA)) === "already-pushed")
+    return commitSHA;
+  const pushed = await transport(input.attemptID, {
+    ...common,
+    ...remote,
+    action: "git-push",
+    expectedSha: input.expectedPushSha ?? input.expectedPrepareSha,
+    commitSha: commitSHA,
+  });
+  const confirmed = input.confirmRemote
+    ? await input.confirmRemote(commitSHA, pushed.remoteSHA)
+    : pushed.remoteSHA === commitSHA;
+  if (!confirmed) throw new Error(input.unconfirmedPushError ?? "Remote commit was not confirmed");
+  return commitSHA;
 }

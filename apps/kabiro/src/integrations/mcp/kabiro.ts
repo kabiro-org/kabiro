@@ -14,9 +14,14 @@ import type {
   projectSearchInput as orchestratorSearchInput,
 } from "../../agents/orchestrator/api";
 import { createAgentTurnAuthority, deterministicUuidV5 } from "../../agents/turn-authority/api";
+import { createPlanningService } from "../../planning/board/service";
 import { CommandError } from "../../shared/command-error";
-import type { MCPSourceTool } from "./sources";
-import { defineZodMcpTool, readLatestChangeChecks, readProjectReleasesSummary } from "./tool-kit";
+import {
+  defineZodMcpTool,
+  type MCPSourceTool,
+  readLatestChangeChecks,
+  readProjectReleasesSummary,
+} from "./sources";
 
 const actionKey = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
 const titleSchema = z.string().trim().min(1).max(200);
@@ -24,7 +29,12 @@ const descSchema = z.string().max(10_000);
 const stageSchema = z.enum(["ideas", "requirements"]);
 
 type ActionCitation = { source: "ticket" | "epic"; id: string; label: string; reference: number };
-type DrizzleDB = DbExecutor;
+type TurnActionResult<Outcome> = {
+  outcome: Outcome;
+  kind: string;
+  body: string;
+  citations: ActionCitation[];
+};
 
 export type KabiroMCPInput = {
   database: ReturnType<typeof createDatabase>;
@@ -59,7 +69,7 @@ const cite = (source: "ticket" | "epic", id: string, label: string): ActionCitat
 ];
 
 async function loadProjectTicket(
-  db: DrizzleDB,
+  db: DbExecutor,
   projectId: string,
   ticketId: string,
   notFound = "Ticket not found in this Project.",
@@ -70,6 +80,7 @@ async function loadProjectTicket(
       title: ticket.title,
       description: ticket.description,
       state: ticket.state,
+      version: ticket.version,
       updatedAt: expression<string>`${ticket.updatedAt}::text`,
     })
     .from(ticket)
@@ -79,100 +90,56 @@ async function loadProjectTicket(
   return row;
 }
 
-async function loadProjectEpic(
-  db: DrizzleDB,
-  projectId: string,
-  epicId: string,
-  notFound = "Epic not found in this Project.",
-) {
+async function loadProjectEpic(db: DbExecutor, projectId: string, epicId: string) {
   const [row] = await db
     .select({ id: epic.id, title: epic.title })
     .from(epic)
     .where(and(eq(epic.id, epicId), eq(epic.projectId, projectId)))
     .limit(1);
-  if (!row) throw new CommandError("not-found", notFound);
+  if (!row) throw new CommandError("not-found", "Epic not found in this Project.");
   return row;
 }
 
-const appendActionNotice = (
-  db: DbExecutor,
-  turn: AgentTurnRecord,
-  conversationID: string,
-  entry: { kind: string; key: string; body: string; result: unknown; citations: ActionCitation[] },
-) =>
-  appendConversationEntry(db, conversationID, {
-    kind: "agent-message",
-    actor: "system",
-    mode: "plan",
-    body: entry.body,
-    payload: {
-      kabiroAction: {
-        kind: entry.kind,
-        turnId: turn.id,
-        key: entry.key,
-        result: entry.result as JsonValue,
-      },
-    },
-    citations: entry.citations,
-    inReplyToEntryId: null,
-    requirementRevisionId: null,
-    ...(turn.command.contextId ? { contextId: turn.command.contextId } : {}),
-  });
-
-function createChatAction<Input extends { key: string }, Outcome>(
+async function commitTurnNotice<Outcome>(
   database: ReturnType<typeof createDatabase>,
-  config: {
-    schema: z.ZodType<Input>;
-    kind: string;
-    forbidden: string;
-    execute(context: {
-      db: DbExecutor;
-      turn: AgentTurnRecord;
-      input: Input;
-    }): Promise<{ outcome: Outcome; body: string; citations: ActionCitation[] }>;
-  },
-) {
-  const turns = createAgentTurnAuthority(database);
-  return async (turnID: string, value: unknown, signal: AbortSignal) => {
-    const input = config.schema.parse(value);
+  turn: AgentTurnRecord,
+  key: string,
+  signal: AbortSignal,
+  execute: (db: DbExecutor) => Promise<TurnActionResult<Outcome>>,
+  forbidden = "Action requires an active personal Project chat.",
+): Promise<Outcome> {
+  if (!isPersonalPlanChat(turn) || !turn.command.conversationId)
+    throw new CommandError("forbidden", forbidden);
+  const conversationID = turn.command.conversationId;
+  let outcome: Outcome | undefined;
+  const allowed = await createAgentTurnAuthority(database).validateExecution(turn.id, async () => {
     signal.throwIfAborted();
-    const turn = await turns.get(turnID);
-    if (!turn || !isPersonalPlanChat(turn) || !turn.command.conversationId)
-      throw new CommandError("forbidden", config.forbidden);
-    const conversationID = turn.command.conversationId;
-    let outcome: Outcome | undefined;
-    const allowed = await turns.validateExecution(turnID, async (db) => {
-      signal.throwIfAborted();
-      const executed = await config.execute({ db, turn, input });
-      outcome = executed.outcome;
-      await appendActionNotice(db, turn, conversationID, {
-        kind: config.kind,
-        key: input.key,
-        body: executed.body,
-        result: executed.outcome,
-        citations: executed.citations,
+    await database.db.transaction(async (tx) => {
+      const entry = await execute(tx);
+      outcome = entry.outcome;
+      await appendConversationEntry(tx, conversationID, {
+        kind: "agent-message",
+        actor: "system",
+        mode: "plan",
+        body: entry.body,
+        payload: {
+          kabiroAction: {
+            kind: entry.kind,
+            turnId: turn.id,
+            key,
+            result: entry.outcome as JsonValue,
+          },
+        },
+        citations: entry.citations,
+        inReplyToEntryId: null,
+        requirementRevisionId: null,
+        ...(turn.command.contextId ? { contextId: turn.command.contextId } : {}),
       });
     });
-    if (!allowed || outcome === undefined)
-      throw new CommandError("forbidden", "Kabiro action no longer owns this conversation.");
-    return outcome;
-  };
-}
-
-async function updateTicketAndNotify(
-  db: DbExecutor,
-  projectId: string,
-  ticketId: string,
-  patch: Partial<typeof ticket.$inferInsert>,
-) {
-  await db
-    .update(ticket)
-    .set({ ...patch, version: expression`${ticket.version} + 1`, updatedAt: expression`now()` })
-    .where(and(eq(ticket.id, ticketId), eq(ticket.projectId, projectId)));
-  await notifyInvalidation(
-    db,
-    ticketInvalidationEvents({ projectId, ticketId, planning: true, conversation: true }),
-  );
+  });
+  if (!allowed || outcome === undefined)
+    throw new CommandError("forbidden", "Kabiro action no longer owns this conversation.");
+  return outcome;
 }
 
 const createTicketSchema = z.strictObject({
@@ -183,26 +150,68 @@ const createTicketSchema = z.strictObject({
 });
 
 export function createKabiroTicketCommand(database: ReturnType<typeof createDatabase>) {
-  return createChatAction(database, {
-    schema: createTicketSchema,
-    kind: "create-ticket",
-    forbidden: "Ticket creation requires an active personal Project chat.",
-    async execute({ db, turn, input }) {
-      const outcome = await createPlanningTicketIn(db, turn.command.createdBy, {
-        id: deterministicUuidV5(`kabiro-ticket:${turn.id}:${input.key}`),
-        projectId: turn.command.projectId,
-        title: input.title,
-        description: input.description,
-        state: input.stage === "ideas" ? "inbox" : "ready",
-      });
-      return {
-        outcome,
-        body: `Created **${escMd(input.title)}** in ${input.stage === "ideas" ? "Ideas" : "Requirements"}.[^1]`,
-        citations: cite("ticket", outcome.id, outcome.title),
-      };
-    },
-  });
+  const turns = createAgentTurnAuthority(database);
+  return async (turnID: string, value: unknown, signal: AbortSignal) => {
+    const input = createTicketSchema.parse(value);
+    signal.throwIfAborted();
+    const turn = await turns.get(turnID);
+    if (!turn)
+      throw new CommandError(
+        "forbidden",
+        "Ticket creation requires an active personal Project chat.",
+      );
+    return commitTurnNotice(
+      database,
+      turn,
+      input.key,
+      signal,
+      async (db) => {
+        const outcome = await createPlanningTicketIn(db, turn.command.createdBy, {
+          id: deterministicUuidV5(`kabiro-ticket:${turn.id}:${input.key}`),
+          projectId: turn.command.projectId,
+          title: input.title,
+          description: input.description,
+          state: input.stage === "ideas" ? "inbox" : "ready",
+        });
+        return {
+          kind: "create-ticket",
+          outcome,
+          body: `Created **${escMd(input.title)}** in ${input.stage === "ideas" ? "Ideas" : "Requirements"}.[^1]`,
+          citations: cite("ticket", outcome.id, outcome.title),
+        };
+      },
+      "Ticket creation requires an active personal Project chat.",
+    );
+  };
 }
+
+const findLatestTicketChange = async (
+  db: DbExecutor,
+  projectId: string,
+  ticketId: string,
+  activeOnly = false,
+) =>
+  (
+    await db
+      .select({
+        id: change.id,
+        state: change.state,
+        branchName: change.branchName,
+        baseSha: change.baseSha,
+        failure: change.failure,
+        createdAt: expression<string>`${change.createdAt}::text`,
+      })
+      .from(change)
+      .where(
+        and(
+          eq(change.ticketId, ticketId),
+          eq(change.projectId, projectId),
+          ...(activeOnly ? [inArray(change.state, ["starting", "active"])] : []),
+        ),
+      )
+      .orderBy(desc(change.createdAt))
+      .limit(1)
+  )[0] ?? null;
 
 async function loadWorkerStatus(input: KabiroMCPInput, ticketId: string) {
   const developer = (await input.canDevelop?.()) ?? false;
@@ -214,19 +223,7 @@ async function loadWorkerStatus(input: KabiroMCPInput, ticketId: string) {
   );
   const ticketRow = { id, title, state, updatedAt };
   input.observedTicket?.(id);
-  const [latestChange] = await input.database.db
-    .select({
-      id: change.id,
-      state: change.state,
-      branchName: change.branchName,
-      baseSha: change.baseSha,
-      failure: change.failure,
-      createdAt: expression<string>`${change.createdAt}::text`,
-    })
-    .from(change)
-    .where(and(eq(change.ticketId, id), eq(change.projectId, projectId)))
-    .orderBy(desc(change.createdAt))
-    .limit(1);
+  const latestChange = await findLatestTicketChange(input.database.db, projectId, id);
   if (!latestChange)
     return { ticket: ticketRow, worker: null, observedAt: new Date().toISOString() };
   const [[latestTurn], { latestVerification, latestReview }] = await Promise.all([
@@ -272,112 +269,105 @@ async function loadWorkerStatus(input: KabiroMCPInput, ticketId: string) {
 }
 
 function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
+  const { database, turn, signal, coordinator } = input;
+  const [pid, userId] = [turn.command.projectId, turn.command.createdBy];
+  const planning = createPlanningService(database);
   const tool = <T extends z.ZodType>(
     name: string,
     description: string,
     schema: T,
     execute: (args: z.output<T>) => Promise<unknown>,
   ) => defineZodMcpTool(input, { name, description, schema, execute });
-
-  const chatTool = <Input extends { key: string }, Outcome>(config: {
-    name: string;
-    description: string;
-    schema: z.ZodType<Input>;
-    kind: string;
-    forbidden: string;
-    execute(context: {
-      db: DbExecutor;
-      turn: AgentTurnRecord;
-      input: Input;
-    }): Promise<{ outcome: Outcome; body: string; citations: ActionCitation[] }>;
-    after?: (outcome: Outcome) => void;
-  }) => {
-    const run = createChatAction(input.database, config);
-    return tool(config.name, config.description, config.schema, async (args) => {
-      const outcome = await run(input.turn.id, args, input.signal);
-      config.after?.(outcome);
-      return outcome;
-    });
+  const commit = <Outcome>(
+    key: string,
+    execute: (db: DbExecutor) => Promise<TurnActionResult<Outcome>>,
+    forbidden?: string,
+  ) => commitTurnNotice(database, turn, key, signal, execute, forbidden);
+  const createTicket = createKabiroTicketCommand(database);
+  const requireDev = async (message: string) => {
+    if (!input.requireDevelopment) throw new CommandError("forbidden", message);
+    await input.requireDevelopment();
   };
 
-  const createTicket = createKabiroTicketCommand(input.database);
   const tools: MCPSourceTool[] = [
     tool(
       "createTicket",
       "Create a planning Ticket in this Project only when the human explicitly asks to create it. Default to Requirements, Ideas only when requested.",
       createTicketSchema,
       async (args) => {
-        const created = await createTicket(input.turn.id, args, input.signal);
+        const created = await createTicket(turn.id, args, signal);
         input.created?.(created.id);
         return created;
       },
     ),
-    chatTool({
-      name: "createEpic",
-      description:
-        "Create an Epic in this Project only when the human explicitly asks to create one.",
-      schema: z.strictObject({
+    tool(
+      "createEpic",
+      "Create an Epic in this Project only when the human explicitly asks to create one.",
+      z.strictObject({
         key: actionKey,
         title: titleSchema,
         description: descSchema.default(""),
         parentId: z.uuid().nullable().optional(),
       }),
-      kind: "create-epic",
-      forbidden: "Epic creation requires an active personal Project chat.",
-      async execute({ db, turn, input: args }) {
-        const parentId = args.parentId ?? null;
-        if (parentId)
-          await loadProjectEpic(
-            db,
-            turn.command.projectId,
-            parentId,
-            "Parent Epic not found in this Project.",
-          );
-        const id = deterministicUuidV5(`kabiro-epic:${turn.id}:${args.key}`);
-        await db.insert(epic).values({
-          id,
-          projectId: turn.command.projectId,
-          parentId,
+      async (args) => {
+        const created = await planning.createEpic(userId, {
+          id: deterministicUuidV5(`kabiro-epic:${turn.id}:${args.key}`),
+          projectId: pid,
+          parentId: args.parentId ?? null,
           title: args.title,
           description: args.description,
-          createdBy: turn.command.createdBy,
         });
-        await notifyInvalidation(db, { projectId: turn.command.projectId, scope: "planning" });
-        return {
-          outcome: { id, projectId: turn.command.projectId, title: args.title, parentId },
-          body: `Created Epic **${escMd(args.title)}**.[^1]`,
-          citations: cite("epic", id, args.title),
-        };
+        return commit(
+          args.key,
+          async () => ({
+            kind: "create-epic",
+            outcome: {
+              id: created.id,
+              projectId: created.projectId,
+              title: created.title,
+              parentId: created.parentId,
+            },
+            body: `Created Epic **${escMd(created.title)}**.[^1]`,
+            citations: cite("epic", created.id, created.title),
+          }),
+          "Epic creation requires an active personal Project chat.",
+        );
       },
-    }),
-    chatTool({
-      name: "assignEpic",
-      description:
-        "Assign or unassign a Ticket's Epic in this Project only when the human explicitly asks.",
-      schema: z.strictObject({ key: actionKey, ticketId: z.uuid(), epicId: z.uuid().nullable() }),
-      kind: "assign-epic",
-      forbidden: "Epic assignment requires an active personal Project chat.",
-      async execute({ db, turn, input: args }) {
-        const target = await loadProjectTicket(db, turn.command.projectId, args.ticketId);
+    ),
+    tool(
+      "assignEpic",
+      "Assign or unassign a Ticket's Epic in this Project only when the human explicitly asks.",
+      z.strictObject({ key: actionKey, ticketId: z.uuid(), epicId: z.uuid().nullable() }),
+      async (args) => {
+        const target = await loadProjectTicket(database.db, pid, args.ticketId);
         const epicTitle = args.epicId
-          ? (await loadProjectEpic(db, turn.command.projectId, args.epicId)).title
+          ? (await loadProjectEpic(database.db, pid, args.epicId)).title
           : null;
-        await updateTicketAndNotify(db, turn.command.projectId, target.id, { epicId: args.epicId });
-        return {
-          outcome: { ticketId: target.id, title: target.title, epicId: args.epicId, epicTitle },
-          body: epicTitle
-            ? `Assigned **${escMd(target.title)}** to Epic **${escMd(epicTitle)}**.[^1]`
-            : `Removed **${escMd(target.title)}** from its Epic.[^1]`,
-          citations: cite("ticket", target.id, target.title),
-        };
+        await planning.assignTicketEpic(userId, {
+          projectId: pid,
+          ticketId: target.id,
+          epicId: args.epicId,
+          expectedVersion: target.version,
+        });
+        input.observedTicket?.(target.id);
+        return commit(
+          args.key,
+          async () => ({
+            kind: "assign-epic",
+            outcome: { ticketId: target.id, title: target.title, epicId: args.epicId, epicTitle },
+            body: epicTitle
+              ? `Assigned **${escMd(target.title)}** to Epic **${escMd(epicTitle)}**.[^1]`
+              : `Removed **${escMd(target.title)}** from its Epic.[^1]`,
+            citations: cite("ticket", target.id, target.title),
+          }),
+          "Epic assignment requires an active personal Project chat.",
+        );
       },
-      after: (assigned) => input.observedTicket?.(assigned.ticketId),
-    }),
-    chatTool({
-      name: "updateTicket",
-      description:
-        "Update a planning Ticket's title, description, or stage (ideas/requirements) only when the human explicitly asks.",
-      schema: z
+    ),
+    tool(
+      "updateTicket",
+      "Update a planning Ticket's title, description, or stage (ideas/requirements) only when the human explicitly asks.",
+      z
         .strictObject({
           key: actionKey,
           ticketId: z.uuid(),
@@ -387,97 +377,93 @@ function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
         })
         .refine(
           (v) => v.title !== undefined || v.description !== undefined || v.stage !== undefined,
-          {
-            message: "Provide at least one field to update (title, description, or stage).",
-          },
+          { message: "Provide at least one field to update (title, description, or stage)." },
         ),
-      kind: "update-ticket",
-      forbidden: "Ticket updates require an active personal Project chat.",
-      async execute({ db, turn, input: args }) {
-        const target = await loadProjectTicket(db, turn.command.projectId, args.ticketId);
-        if (target.state !== "inbox" && target.state !== "ready")
-          throw new CommandError(
-            "conflict",
-            "Only planning Tickets in Ideas or Requirements can be updated directly.",
-          );
-        const nextTitle = args.title ?? target.title;
-        const nextState =
-          args.stage === "ideas" ? "inbox" : args.stage === "requirements" ? "ready" : target.state;
-        await updateTicketAndNotify(db, turn.command.projectId, target.id, {
-          title: nextTitle,
-          description: args.description ?? target.description,
-          state: nextState,
-        });
-        return {
-          outcome: {
-            id: target.id,
-            projectId: turn.command.projectId,
-            title: nextTitle,
-            state: nextState,
+      async (args) => {
+        const outcome = await commit(
+          args.key,
+          async (db) => {
+            const target = await loadProjectTicket(db, pid, args.ticketId);
+            if (target.state !== "inbox" && target.state !== "ready")
+              throw new CommandError(
+                "conflict",
+                "Only planning Tickets in Ideas or Requirements can be updated directly.",
+              );
+            const nextTitle = args.title ?? target.title;
+            const nextState =
+              args.stage === "ideas"
+                ? "inbox"
+                : args.stage === "requirements"
+                  ? "ready"
+                  : target.state;
+            await db
+              .update(ticket)
+              .set({
+                title: nextTitle,
+                description: args.description ?? target.description,
+                state: nextState,
+                version: expression`${ticket.version} + 1`,
+                updatedAt: expression`now()`,
+              })
+              .where(and(eq(ticket.id, target.id), eq(ticket.projectId, pid)));
+            await notifyInvalidation(
+              db,
+              ticketInvalidationEvents({
+                projectId: pid,
+                ticketId: target.id,
+                planning: true,
+                conversation: true,
+              }),
+            );
+            return {
+              kind: "update-ticket",
+              outcome: { id: target.id, projectId: pid, title: nextTitle, state: nextState },
+              body: `Updated planning Ticket **${escMd(nextTitle)}**.[^1]`,
+              citations: cite("ticket", target.id, nextTitle),
+            };
           },
-          body: `Updated planning Ticket **${escMd(nextTitle)}**.[^1]`,
-          citations: cite("ticket", target.id, nextTitle),
-        };
+          "Ticket updates require an active personal Project chat.",
+        );
+        input.observedTicket?.(outcome.id);
+        return outcome;
       },
-      after: (updated) => input.observedTicket?.(updated.id),
-    }),
-    chatTool({
-      name: "openView",
-      description:
-        "Open a Kabiro view in the human's browser (board, ticket, epic, wiki, ide, preview, settings; optional split).",
-      schema: z.strictObject({
+    ),
+    tool(
+      "openView",
+      "Open a Kabiro view in the human's browser (board, ticket, epic, wiki, ide, preview, settings; optional split).",
+      z.strictObject({
         key: actionKey,
         target: z.enum(["board", "ticket", "epic", "wiki", "ide", "preview", "settings"]),
         id: z.uuid().optional(),
         split: z.boolean().optional(),
       }),
-      kind: "open-view",
-      forbidden: "Opening views requires an active personal Project chat.",
-      async execute({ db, turn, input: args }) {
-        if (args.target === "ticket") {
-          if (!args.id) throw new CommandError("invalid", "Opening a Ticket requires its id.");
-          await loadProjectTicket(db, turn.command.projectId, args.id);
-        } else if (args.target === "epic") {
-          if (!args.id) throw new CommandError("invalid", "Opening an Epic requires its id.");
-          await loadProjectEpic(db, turn.command.projectId, args.id);
-        }
-        return {
-          outcome: {
-            target: args.target,
-            ...(args.id ? { id: args.id } : {}),
-            ...(args.split !== undefined ? { split: args.split } : {}),
+      (args) =>
+        commit(
+          args.key,
+          async (db) => {
+            if (args.target === "ticket") {
+              if (!args.id) throw new CommandError("invalid", "Opening a Ticket requires its id.");
+              await loadProjectTicket(db, pid, args.id);
+            } else if (args.target === "epic") {
+              if (!args.id) throw new CommandError("invalid", "Opening an Epic requires its id.");
+              await loadProjectEpic(db, pid, args.id);
+            }
+            return {
+              kind: "open-view",
+              outcome: {
+                target: args.target,
+                ...(args.id ? { id: args.id } : {}),
+                ...(args.split !== undefined ? { split: args.split } : {}),
+              },
+              body: `Opening ${args.target}.`,
+              citations: [],
+            };
           },
-          body: `Opening ${args.target}.`,
-          citations: [],
-        };
-      },
-    }),
+          "Opening views requires an active personal Project chat.",
+        ),
+    ),
   ];
-
-  const coordinator = input.coordinator;
   if (!coordinator) return tools;
-
-  const turns = createAgentTurnAuthority(input.database);
-  const pid = input.turn.command.projectId;
-  const requireDev = async (message: string) => {
-    if (!input.requireDevelopment) throw new CommandError("forbidden", message);
-    await input.requireDevelopment();
-  };
-  const commitWorkerNotice = async (
-    key: string,
-    entry: { kind: string; body: string; result: unknown; citations: ActionCitation[] },
-    before?: (db: DbExecutor) => Promise<void>,
-  ) => {
-    const conversationID = input.turn.command.conversationId;
-    if (!conversationID)
-      throw new CommandError("forbidden", "Action requires an active Project chat.");
-    const allowed = await turns.validateExecution(input.turn.id, async (db) => {
-      await before?.(db);
-      await appendActionNotice(db, input.turn, conversationID, { ...entry, key });
-    });
-    if (!allowed)
-      throw new CommandError("forbidden", "Kabiro action no longer owns this conversation.");
-  };
 
   return [
     ...tools,
@@ -491,81 +477,53 @@ function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
       }),
       async (parsed) => {
         const target = await loadProjectTicket(
-          input.database.db,
+          database.db,
           pid,
           parsed.ticketId,
           "Target Ticket not found in this Project.",
         );
         input.observedTicket?.(target.id);
-        const [activeChange] = await input.database.db
-          .select({ id: change.id })
-          .from(change)
-          .where(
-            and(
-              eq(change.ticketId, target.id),
-              eq(change.projectId, pid),
-              inArray(change.state, ["starting", "active"]),
-            ),
-          )
-          .orderBy(desc(change.createdAt))
-          .limit(1);
+        const activeChange = await findLatestTicketChange(database.db, pid, target.id, true);
         if (activeChange) {
           await requireDev("Developer access is required to steer a build Worker.");
-          const commandId = deterministicUuidV5(`kabiro-route:${input.turn.id}:${parsed.key}`);
-          await coordinator.promptWorker(
-            activeChange.id,
-            parsed.instruction,
-            input.turn.command.createdBy,
-            commandId,
-          );
-          const result = {
-            routedTo: "build-worker",
-            ticketId: target.id,
-            title: target.title,
-            changeId: activeChange.id,
-            commandId,
-          };
-          await commitWorkerNotice(parsed.key, {
+          const commandId = deterministicUuidV5(`kabiro-route:${turn.id}:${parsed.key}`);
+          await coordinator.promptWorker(activeChange.id, parsed.instruction, userId, commandId);
+          return commit(parsed.key, async () => ({
             kind: "route-to-worker",
+            outcome: {
+              routedTo: "build-worker",
+              ticketId: target.id,
+              title: target.title,
+              changeId: activeChange.id,
+              commandId,
+            },
             body: `Forwarded instruction to **${escMd(target.title)}** worker.[^1]`,
-            result,
             citations: cite("ticket", target.id, target.title),
-          });
-          return result;
+          }));
         }
-        const result = {
-          routedTo: "ticket-planning-thread",
-          ticketId: target.id,
-          title: target.title,
-        };
-        await commitWorkerNotice(
-          parsed.key,
-          {
+        return commit(parsed.key, async (db) => {
+          const conv = await ensureConversationIn(db, pid, target.id, userId);
+          await appendConversationEntry(db, conv.id, {
+            kind: "user-message",
+            actor: "user",
+            mode: conv.mode,
+            body: parsed.instruction,
+            payload: { routedFromOrchestrator: { turnId: turn.id, key: parsed.key } },
+            citations: [],
+            inReplyToEntryId: null,
+            requirementRevisionId: null,
+          });
+          return {
             kind: "route-to-ticket",
+            outcome: {
+              routedTo: "ticket-planning-thread",
+              ticketId: target.id,
+              title: target.title,
+            },
             body: `Added note to **${escMd(target.title)}** thread.[^1]`,
-            result,
             citations: cite("ticket", target.id, target.title),
-          },
-          async (sql) => {
-            const conv = await ensureConversationIn(
-              sql,
-              pid,
-              target.id,
-              input.turn.command.createdBy,
-            );
-            await appendConversationEntry(sql, conv.id, {
-              kind: "user-message",
-              actor: "user",
-              mode: conv.mode,
-              body: parsed.instruction,
-              payload: { routedFromOrchestrator: { turnId: input.turn.id, key: parsed.key } },
-              citations: [],
-              inReplyToEntryId: null,
-              requirementRevisionId: null,
-            });
-          },
-        );
-        return result;
+          };
+        });
       },
     ),
     tool(
@@ -578,32 +536,19 @@ function buildChatTools(input: KabiroMCPInput): MCPSourceTool[] {
       }),
       async (parsed) => {
         await requireDev("Developer access is required to stop a Worker.");
-        const [row] = await input.database.db
-          .select({ ticketId: ticket.id, title: ticket.title, changeId: change.id })
-          .from(change)
-          .innerJoin(ticket, eq(ticket.id, change.ticketId))
-          .where(
-            and(
-              eq(change.ticketId, parsed.ticketId),
-              eq(change.projectId, pid),
-              isNull(ticket.trashedAt),
-              inArray(change.state, ["starting", "active"]),
-            ),
-          )
-          .orderBy(desc(change.createdAt))
-          .limit(1);
-        if (!row)
+        const target = await loadProjectTicket(database.db, pid, parsed.ticketId);
+        const activeChange = await findLatestTicketChange(database.db, pid, target.id, true);
+        if (!activeChange)
           throw new CommandError("not-found", "No active Coding Worker found for that Ticket.");
+        const row = { ticketId: target.id, title: target.title, changeId: activeChange.id };
         input.observedTicket?.(row.ticketId);
         await coordinator.stopWorker(row.changeId);
-        const result = { stopped: true, ...row };
-        await commitWorkerNotice(parsed.key, {
+        return commit(parsed.key, async () => ({
           kind: "stop-worker",
+          outcome: { stopped: true, ...row },
           body: `Requested stop for **${escMd(row.title)}** worker.[^1]`,
-          result,
           citations: cite("ticket", row.ticketId, row.title),
-        });
-        return result;
+        }));
       },
     ),
   ];

@@ -1,30 +1,34 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Textarea } from "../../app/ui/input";
 import { VoiceInputButton, type VoiceInputHandle } from "../../integrations/voice/client";
+import { createChangeEffect } from "../../shared/change-effect";
+import { AttachmentPicker, type AttachmentPickerHandle } from "../attachments/ui";
+import { createDocumentEditor } from "./document-editor";
 import {
-  bindFloatingPopoverLifecycle,
+  bindEditorPopover,
   DocumentSelectionToolbar,
   DocumentSlashMenu,
+  EditorBlockGutter,
   handleSlashMenuKeyDown,
   isLinkShortcut,
+  TableActionsMenu,
 } from "./document-editor-popovers";
 import {
+  type BlockHandleInfo,
   type DocumentActiveMarks,
   type DocumentBlock,
   type DocumentEditor as DocumentEditorHandle,
   type DocumentFormat,
   type DocumentSlashItem,
   documentBlocks,
+  type EditorRectangle,
+  type EditorSelectionRange,
   filterDocumentBlocks,
-  findScrollContainer,
   localizedDocumentBlocks,
-  supportsDocumentMarkdown,
   voiceSlashCommand,
 } from "./document-model";
-import { RichDocumentSurface } from "./rich-document-surface";
 
 export type { DocumentSlashItem };
 
@@ -40,10 +44,8 @@ type DocumentEditorProps = {
   surfaceClass?: string | undefined;
   attachmentScopeKey?: string | undefined;
   attachmentDraftId?: string | undefined;
-  showInlineVoice?: boolean | undefined;
   slashEnabled?: boolean | undefined;
   extraSlashItems?: readonly DocumentSlashItem[] | undefined;
-  onExtraSlashSelect?: ((id: string) => void) | undefined;
   toolbarExtraActions?:
     | ((ctx: { selectedText: string; dismiss: () => void }) => JSX.Element)
     | undefined;
@@ -57,7 +59,7 @@ type DocumentEditorProps = {
 };
 
 const TITLE_EDIT_CLASS =
-  "m-0 block min-h-[var(--control-height)] w-full min-w-0 resize-none overflow-hidden rounded-xs border-0 bg-transparent px-0 py-0.5 font-sans text-[1.625rem] font-semibold leading-[1.25] tracking-[-0.02em] text-ink shadow-none transition-colors hover:bg-card-hover focus:bg-transparent focus:shadow-none focus:outline-none focus-visible:outline-none [field-sizing:content] [overflow-wrap:anywhere] max-[520px]:text-[1.375rem]";
+  "m-0 block min-h-[var(--control-height)] w-full min-w-0 resize-none overflow-hidden rounded-xs border-0 bg-transparent px-0 py-0.5 font-sans text-[1.625rem] font-semibold leading-[1.25] tracking-[-0.02em] text-ink shadow-none transition-colors focus:bg-transparent focus:shadow-none focus:outline-none focus-visible:outline-none [field-sizing:content] [overflow-wrap:anywhere] max-[520px]:text-[1.375rem]";
 const TITLE_STATIC_CLASS =
   "m-0 min-w-0 flex-1 p-0 font-sans text-[1.625rem] font-semibold leading-[1.25] tracking-[-0.02em] text-ink [overflow-wrap:anywhere] max-[520px]:text-[1.375rem]";
 const BUILTIN_BLOCK_IDS = new Set<string>(documentBlocks.map((b) => b.id));
@@ -112,25 +114,104 @@ export function DocumentTitle(props: {
   );
 }
 
+type PopoverMenuState = {
+  range: EditorSelectionRange;
+  rect: EditorRectangle;
+  text: string;
+  slash: boolean;
+  query: string;
+  length: number;
+};
+
 export function DocumentEditor(props: DocumentEditorProps) {
-  let editor: DocumentEditorHandle | undefined;
   let root: HTMLDivElement | undefined;
+  let host: HTMLDivElement | undefined;
+  let attachments: AttachmentPickerHandle | undefined;
   let voiceHandle: VoiceInputHandle | undefined;
-  const [menu, setMenu] = createSignal<{
-    range: Range;
-    slash: boolean;
-    query: string;
-    length: number;
-  }>();
+  let controlEl: HTMLDivElement | undefined;
+  let popoverBinding: { place: () => void; dispose: () => void } | undefined;
+  const [editor, setEditor] = createSignal<DocumentEditorHandle>();
+  const [inTable, setInTable] = createSignal(false);
+  const [menu, setMenu] = createSignal<PopoverMenuState>();
   const [activeMarks, setActiveMarks] = createSignal<DocumentActiveMarks>();
-  const [control, setControl] = createSignal<HTMLDivElement>();
   const [index, setIndex] = createSignal(0);
   const [linkEditing, setLinkEditing] = createSignal(false);
   const [toolbarVoiceActive, setToolbarVoiceActive] = createSignal(false);
   const [editorVoiceActive, setEditorVoiceActive] = createSignal(false);
+  const [gutterBlock, setGutterBlock] = createSignal<BlockHandleInfo>();
+  const [gutterMenuOpen, setGutterMenuOpen] = createSignal(false);
 
   const isEditable = () => props.editable !== false;
   const slashAllowed = () => props.slashEnabled !== false && isEditable();
+  const showGutter = () => props.variant !== "compact" && slashAllowed();
+  const field = () => props.field ?? "document";
+  const label = () => props.label ?? t("tickets.editorWikiBodyLabel");
+  const surfaceClass = () =>
+    (props.variant === "compact"
+      ? "visual-editor markdown-body min-h-6 w-full rounded-xs border-0 bg-transparent px-2.5 py-2 text-sm leading-[var(--leading-body)] text-ink outline-0 [&>:first-child]:mt-0 [&>:last-child]:mb-0"
+      : "visual-editor markdown-body min-h-12 w-full border-0 bg-transparent p-0 text-md leading-[var(--leading-body)] text-ink outline-0 in-[.knowledge-document]:box-border in-[.knowledge-document]:-mx-3 in-[.knowledge-document]:w-[calc(100%+2*var(--space-3))] in-[.knowledge-document]:px-3 in-[.knowledge-document]:py-2 [&>:first-child]:mt-0 [&>:last-child]:mb-0") +
+    (props.surfaceClass ? ` ${props.surfaceClass}` : "");
+
+  createChangeEffect(
+    () => [editor(), props.value, isEditable(), label(), field(), props.placeholder] as const,
+    ([instance, value, editable, curLabel, curField, placeholder], prev) => {
+      if (!instance) return;
+      if (!prev || prev[0] !== instance || prev[1] !== value) instance.value(value);
+      if (!prev || prev[0] !== instance || prev[2] !== editable) instance.editable(editable);
+      if (
+        !prev ||
+        prev[0] !== instance ||
+        prev[3] !== curLabel ||
+        prev[4] !== curField ||
+        prev[5] !== placeholder
+      ) {
+        instance.element.setAttribute("aria-label", curLabel);
+        instance.element.dataset["field"] = curField;
+        instance.element.dataset["placeholder"] = placeholder ?? "";
+      }
+    },
+  );
+
+  const initial = untrack(() => ({
+    value: props.value,
+    editable: isEditable(),
+    label: label(),
+    className: `${surfaceClass()}${isEditable() ? " inline-editor-surface" : ""}`,
+    field: field(),
+    ...(props.placeholder ? { placeholder: props.placeholder } : {}),
+  }));
+
+  let autoInsertedSlash = false;
+  const clearAutoSlash = () => {
+    if (!autoInsertedSlash) return;
+    autoInsertedSlash = false;
+    untrack(editor)?.removeSlash(untrack(menu)?.length);
+  };
+  const attachPopover = (el: HTMLDivElement) => {
+    controlEl = el;
+    popoverBinding?.dispose();
+    popoverBinding = root
+      ? bindEditorPopover({
+          element: el,
+          anchor: () => untrack(menu)?.rect,
+          root,
+          preferBelow: () => Boolean(untrack(menu)?.slash),
+          shouldKeepOpen: toolbarVoiceActive,
+          onDismiss: () => {
+            clearAutoSlash();
+            setMenu(undefined);
+            setLinkEditing(false);
+          },
+        })
+      : undefined;
+  };
+  const detachPopover = () => {
+    popoverBinding?.dispose();
+    popoverBinding = undefined;
+    controlEl = undefined;
+  };
+  onCleanup(detachPopover);
+
   const filteredBlocks = () => {
     const extras = props.extraSlashItems ?? [];
     const extraIds = new Set(extras.map((i) => i.id));
@@ -143,52 +224,65 @@ export function DocumentEditor(props: DocumentEditorProps) {
       menu()?.query ?? "",
     );
   };
-  const refreshActiveMarks = () => setActiveMarks(editor?.activeMarks());
-  const dismissMenu = () => {
+  const refreshActiveMarks = () => setActiveMarks(untrack(editor)?.activeMarks());
+  const dismissMenu = (keepSlash = false) => {
+    if (!keepSlash) clearAutoSlash();
+    else autoInsertedSlash = false;
     setMenu(undefined);
     setLinkEditing(false);
     setToolbarVoiceActive(false);
   };
 
-  function updateMenu(element: HTMLElement) {
+  function updateMenu() {
     if (toolbarVoiceActive() || !isEditable()) return;
-    const sel = window.getSelection();
-    if (!sel?.rangeCount || !element.contains(sel.anchorNode) || !element.contains(sel.focusNode))
-      return setMenu(undefined);
-    const range = sel.getRangeAt(0);
-    if (!sel.isCollapsed) {
+    const ed = untrack(editor);
+    const info = ed?.selectionInfo();
+    if (!info) return setMenu(undefined);
+    const range = { from: info.from, to: info.to };
+    if (!info.empty) {
       setLinkEditing(false);
       refreshActiveMarks();
-      setMenu({ range: range.cloneRange(), slash: false, query: "", length: 0 });
+      setMenu({ range, rect: info.rect, text: info.text, slash: false, query: "", length: 0 });
+      popoverBinding?.place();
       return setIndex(0);
     }
-    const token = slashAllowed() ? editor?.slash() : undefined;
+    const token = slashAllowed() ? ed?.slash() : undefined;
     if (!token) return setMenu(undefined);
     setLinkEditing(false);
-    setMenu({ range: range.cloneRange(), slash: true, query: token.query, length: token.length });
+    setMenu({
+      range,
+      rect: info.rect,
+      text: "",
+      slash: true,
+      query: token.query,
+      length: token.length,
+    });
+    popoverBinding?.place();
     setIndex(0);
   }
 
   function format(command: DocumentFormat) {
     const cur = menu();
+    const ed = untrack(editor);
     if (cur?.slash) {
-      editor?.removeSlash(cur.length);
-      dismissMenu();
-      return editor?.format(command);
+      autoInsertedSlash = false;
+      ed?.removeSlash(cur.length);
+      dismissMenu(true);
+      return ed?.format(command);
     }
     setLinkEditing(false);
     setToolbarVoiceActive(false);
-    editor?.format(command, cur?.range);
+    ed?.format(command, cur?.range);
     refreshActiveMarks();
   }
 
   function selectSlash(item: DocumentSlashItem) {
     if (isBuiltinBlock(item.id)) return format(item.id);
-    editor?.removeSlash(menu()?.length);
-    dismissMenu();
+    autoInsertedSlash = false;
+    untrack(editor)?.removeSlash(menu()?.length);
+    dismissMenu(true);
     if (item.id === "voice")
       return props.onTriggerVoice ? props.onTriggerVoice() : voiceHandle?.toggle();
-    props.onExtraSlashSelect?.(item.id);
   }
 
   function handleKeyDown(event: KeyboardEvent, element: HTMLElement) {
@@ -199,7 +293,7 @@ export function DocumentEditor(props: DocumentEditorProps) {
         activeIndex: index(),
         setActiveIndex: (next) => {
           setIndex(next);
-          control()
+          controlEl
             ?.querySelector<HTMLButtonElement>(`[data-slash-index="${next}"]`)
             ?.scrollIntoView({ block: "nearest" });
         },
@@ -208,17 +302,23 @@ export function DocumentEditor(props: DocumentEditorProps) {
       })
     )
       return;
+    const ed = untrack(editor);
     if (isLinkShortcut(event) && isEditable()) {
-      const sel = window.getSelection();
-      if (
-        sel?.rangeCount &&
-        element.contains(sel.anchorNode) &&
-        (!sel.isCollapsed || Boolean(editor?.activeMarks().linkHref))
-      ) {
+      const info = ed?.selectionInfo();
+      if (info && (!info.empty || Boolean(ed?.activeMarks().linkHref))) {
         event.preventDefault();
         refreshActiveMarks();
-        setMenu({ range: sel.getRangeAt(0).cloneRange(), slash: false, query: "", length: 0 });
-        return setLinkEditing(true);
+        setMenu({
+          range: { from: info.from, to: info.to },
+          rect: info.rect,
+          text: info.text,
+          slash: false,
+          query: "",
+          length: 0,
+        });
+        setLinkEditing(true);
+        popoverBinding?.place();
+        return;
       }
     }
     if (event.key === "Escape" && !toolbarVoiceActive() && !editorVoiceActive() && menu()) {
@@ -228,35 +328,35 @@ export function DocumentEditor(props: DocumentEditorProps) {
     props.onKeyDown?.(event, element);
   }
 
-  function closeFormatting() {
-    const range = menu()?.range;
-    dismissMenu();
-    root?.querySelector<HTMLElement>('[contenteditable="true"]')?.focus({ preventScroll: true });
-    if (range) {
-      const sel = window.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(range);
-    }
-  }
-
-  function openLink(href: string) {
-    if (!href) return;
-    dismissMenu();
-    if (!props.onNavigate?.(href) && /^https?:\/\//i.test(href))
-      window.open(href, "_blank", "noopener,noreferrer");
-  }
-
   onSettled(() => {
+    if (!host) return;
+    const instance = createDocumentEditor({
+      host,
+      ...initial,
+      emptyLineHint: slashAllowed() ? () => t("tickets.editorEmptyLineHint") : () => "",
+      onFocus: (el) => props.onFocus?.(el),
+      onInput: (v) => {
+        setInTable(instance.inTable());
+        props.onChange(v);
+        updateMenu();
+      },
+      onKeyDown: handleKeyDown,
+      onSelection: () => {
+        setInTable(instance.inTable());
+        updateMenu();
+      },
+      onChooseAttachment: (imagesOnly) => attachments?.choose(imagesOnly),
+    });
+    setEditor(instance);
+    props.onHandle?.(instance);
     const el = root;
-    if (!el) return;
     const onClick = (e: MouseEvent) => {
       const href =
         e.target instanceof HTMLElement
           ? e.target.closest<HTMLAnchorElement>("a[href]")?.getAttribute("href")
           : "";
       if (!href) return;
-      const explicit = e.metaKey || e.ctrlKey;
-      const plain = !e.shiftKey && !e.altKey;
+      const [explicit, plain] = [e.metaKey || e.ctrlKey, !e.shiftKey && !e.altKey];
       if (
         !explicit &&
         !(!isEditable() && plain) &&
@@ -269,168 +369,183 @@ export function DocumentEditor(props: DocumentEditorProps) {
         window.open(href, "_blank", "noopener,noreferrer");
       }
     };
-    el.addEventListener("click", onClick);
-    return () => el.removeEventListener("click", onClick);
+    const onMouseMove = (e: MouseEvent) => {
+      if (!showGutter() || untrack(gutterMenuOpen)) return;
+      if (e.target instanceof Element && e.target.closest(".editor-block-gutter")) return;
+      const hit = instance.hoveredBlock(e.target);
+      if (hit) setGutterBlock(hit);
+    };
+    const onMouseLeave = () => {
+      if (!untrack(gutterMenuOpen)) setGutterBlock(undefined);
+    };
+    el?.addEventListener("click", onClick);
+    el?.addEventListener("mousemove", onMouseMove, { passive: true });
+    el?.addEventListener("mouseleave", onMouseLeave, { passive: true });
+    return () => {
+      el?.removeEventListener("click", onClick);
+      el?.removeEventListener("mousemove", onMouseMove);
+      el?.removeEventListener("mouseleave", onMouseLeave);
+      instance.destroy();
+    };
   });
-
-  createChangeEffect(
-    () => ({ menu: menu(), element: control(), link: linkEditing(), voice: toolbarVoiceActive() }),
-    ({ menu: current, element }) => {
-      if (!current || !element || !root) return;
-      return bindFloatingPopoverLifecycle({
-        element,
-        anchor: current.range,
-        root,
-        viewport: findScrollContainer(root, "y"),
-        preferBelow: current.slash,
-        shouldKeepOpen: toolbarVoiceActive,
-        onDismiss: () => {
-          setMenu(undefined);
-          setLinkEditing(false);
-        },
-      });
-    },
-  );
-
-  const surfaceClass = () =>
-    props.variant === "compact"
-      ? "visual-editor markdown-body min-h-6 w-full rounded-xs border-0 bg-transparent px-2.5 py-2 text-sm leading-[var(--leading-body)] text-ink outline-0 [&>:first-child]:mt-0 [&>:last-child]:mb-0"
-      : "visual-editor markdown-body min-h-12 w-full border-0 bg-transparent p-0 text-md leading-[var(--leading-body)] text-ink outline-0 in-[.knowledge-document]:box-border in-[.knowledge-document]:-mx-3 in-[.knowledge-document]:w-[calc(100%+2*var(--space-3))] in-[.knowledge-document]:px-3 in-[.knowledge-document]:py-2 [&>:first-child]:mt-0 [&>:last-child]:mb-0";
 
   return (
     <div
       class={[
         "markdown-editor group/editor relative flex min-h-0 flex-1 flex-col",
-        {
-          "has-[.editor-voice-anchor_.voice-input-control]:[&_.visual-editor]:pe-12!": Boolean(
-            props.showInlineVoice,
-          ),
-        },
         props.class ? ` ${props.class}` : "",
       ]}
       ref={root}
       onScroll={() => !toolbarVoiceActive() && setMenu(undefined)}
     >
-      <Show
-        when={supportsDocumentMarkdown(props.value)}
-        fallback={
-          <div class="inline-source-field min-w-0">
-            <p class="inline-source-notice m-0 mb-2 text-xs text-ink-muted">
-              {t("tickets.editorAdvancedMarkdownNotice")}
-            </p>
-            <Textarea
-              class="source-editor min-h-32 w-full resize-y border-0 bg-transparent p-0 font-mono text-sm leading-[var(--leading-body)] text-ink shadow-none outline-0 [field-sizing:content]"
-              aria-label={props.label ?? t("tickets.editorMarkdownSourceAria")}
-              data-field={props.field ?? "document"}
-              readonly={!isEditable()}
-              value={props.value}
-              onFocus={(e) => isEditable() && props.onFocus?.(e.currentTarget)}
-              onKeyDown={(e) => props.onKeyDown?.(e, e.currentTarget)}
-              onValueChange={(next) => isEditable() && props.onChange(next)}
-            />
-          </div>
-        }
-      >
-        <Show
-          when={
-            (props.showInlineVoice && isEditable()) || (!props.onTriggerVoice && slashAllowed())
-          }
+      <Show when={!props.onTriggerVoice && slashAllowed()}>
+        <div
+          class={[
+            "editor-voice-anchor pointer-events-none absolute top-1.5 right-1.5 z-4 inline-flex items-center rounded-pill opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard motion-reduce:transition-none not-has-[.voice-input-control]:hidden group-hover/editor:pointer-events-auto group-hover/editor:opacity-100 group-focus-within/editor:pointer-events-auto group-focus-within/editor:opacity-100 [&_.voice-error-toast]:top-[calc(100%+var(--space-1-5))] [&_.voice-error-toast]:bottom-auto",
+            {
+              "is-active pointer-events-auto bg-document-popover opacity-100 shadow-control":
+                Boolean(editorVoiceActive()),
+            },
+          ]}
+          role="toolbar"
+          aria-label={t("voice.ariaInput")}
+          onMouseDown={(e) => e.preventDefault()}
         >
-          <div
-            class={[
-              "editor-voice-anchor pointer-events-none absolute top-1.5 right-1.5 z-4 inline-flex items-center rounded-pill opacity-0 transition-opacity duration-[var(--duration-fast)] ease-standard motion-reduce:transition-none not-has-[.voice-input-control]:hidden group-hover/editor:pointer-events-auto group-hover/editor:opacity-100 group-focus-within/editor:pointer-events-auto group-focus-within/editor:opacity-100 [&_.voice-error-toast]:top-[calc(100%+var(--space-1-5))] [&_.voice-error-toast]:bottom-auto",
-              {
-                "is-active pointer-events-auto bg-document-popover opacity-100 shadow-control":
-                  Boolean(editorVoiceActive()),
-              },
-            ]}
-            role="toolbar"
-            aria-label={t("voice.ariaInput")}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <VoiceInputButton
-              compact
-              hideTrigger={!(props.showInlineVoice && isEditable())}
-              onHandle={(h) => {
-                voiceHandle = h;
-              }}
-              onStateChange={setEditorVoiceActive}
-              onTranscript={(text) => editor?.insertText(text)}
-            />
-          </div>
-        </Show>
-        <RichDocumentSurface
-          attachmentDraftId={props.attachmentDraftId}
-          attachmentScopeKey={props.attachmentScopeKey}
-          value={props.value}
-          editable={isEditable()}
-          field={props.field ?? "document"}
-          label={props.label ?? t("tickets.editorWikiBodyLabel")}
-          placeholder={props.placeholder}
-          emptyLineHint={slashAllowed() ? () => t("tickets.editorEmptyLineHint") : () => ""}
-          class={`${surfaceClass()}${props.surfaceClass ? ` ${props.surfaceClass}` : ""}`}
-          onEditor={(_el, h) => {
-            editor = h;
-            props.onHandle?.(h);
-          }}
-          onFocus={(el) => props.onFocus?.(el)}
-          onInput={(v, el) => {
-            props.onChange(v);
-            updateMenu(el);
-          }}
-          onKeyDown={handleKeyDown}
-          onSelection={updateMenu}
-        />
+          <VoiceInputButton
+            compact
+            hideTrigger
+            onHandle={(h) => {
+              voiceHandle = h;
+            }}
+            onStateChange={setEditorVoiceActive}
+            onTranscript={(text) => untrack(editor)?.insertText(text)}
+          />
+        </div>
       </Show>
-      <Show when={menu()}>
-        {(current) => (
-          <Show
-            when={current().slash}
-            fallback={
-              <DocumentSelectionToolbar
-                ref={setControl}
-                ariaLabel={props.formattingAriaLabel ?? t("tickets.editorTextFormattingAria")}
-                linkEditing={linkEditing()}
-                linkInputLabel={t("tickets.editorLinkAddress")}
-                activeMarks={activeMarks()}
-                voiceActive={toolbarVoiceActive()}
-                voiceDisabled={!isEditable()}
-                onFormat={format}
-                onStartLink={() => {
-                  refreshActiveMarks();
-                  setLinkEditing(true);
-                }}
-                onApplyLink={(href) => {
-                  editor?.link(href, menu()?.range);
-                  dismissMenu();
-                }}
-                onOpenLink={openLink}
-                onUnlink={() => {
-                  editor?.unlink(menu()?.range);
-                  dismissMenu();
-                }}
-                onClose={closeFormatting}
-                onVoiceStateChange={setToolbarVoiceActive}
-                onVoiceTranscript={(text) => {
-                  dismissMenu();
-                  editor?.insertText(text, current().range);
-                }}
-                extraActions={props.toolbarExtraActions?.({
-                  selectedText: current().range.toString().trim(),
-                  dismiss: dismissMenu,
-                })}
-              />
-            }
-          >
-            <DocumentSlashMenu
-              ref={setControl}
-              ariaLabel={props.slashMenuAriaLabel ?? t("tickets.specBlocksAria")}
-              items={filteredBlocks()}
-              activeIndex={index()}
-              onSelect={selectSlash}
+      <div class="rich-editor-host relative">
+        <Show when={showGutter() ? gutterBlock() : undefined}>
+          {(block) => (
+            <EditorBlockGutter
+              block={block()}
+              menuOpen={gutterMenuOpen()}
+              onMenuOpenChange={(open) => {
+                setGutterMenuOpen(open);
+                if (!open) setGutterBlock(undefined);
+              }}
+              onAdd={() => {
+                const inserted = untrack(editor)?.prepareInsertAt(block().pos);
+                if (!inserted) return;
+                autoInsertedSlash = true;
+                setGutterBlock(undefined);
+                setLinkEditing(false);
+                setMenu({
+                  range: inserted.range,
+                  rect: inserted.rect,
+                  text: "",
+                  slash: true,
+                  query: "",
+                  length: 1,
+                });
+                popoverBinding?.place();
+                setIndex(0);
+              }}
+              onAction={(action) => {
+                untrack(editor)?.blockAction(block().pos, action);
+                setGutterMenuOpen(false);
+                setGutterBlock(undefined);
+              }}
             />
-          </Show>
-        )}
+          )}
+        </Show>
+        <div ref={host} />
+        <Show when={isEditable() && inTable()}>
+          <TableActionsMenu onCommand={(cmd) => editor()?.table(cmd)} />
+        </Show>
+        <Show when={isEditable()}>
+          <AttachmentPicker
+            compact
+            disabled={!isEditable()}
+            draftId={props.attachmentDraftId}
+            scopeKey={props.attachmentScopeKey}
+            fieldKey={label()}
+            content={props.value}
+            privacy={
+              props.attachmentDraftId ? "create" : field() === "knowledge" ? "autosave" : "save"
+            }
+            target={() => editor()?.element}
+            prepare={() => editor()?.prepareAttachment() ?? (() => {})}
+            ref={(handle) => {
+              attachments = handle;
+            }}
+          />
+        </Show>
+      </div>
+      <Show when={menu()}>
+        {(current) => {
+          onCleanup(detachPopover);
+          return (
+            <Show
+              when={current().slash}
+              fallback={
+                <DocumentSelectionToolbar
+                  ref={attachPopover}
+                  ariaLabel={props.formattingAriaLabel ?? t("tickets.editorTextFormattingAria")}
+                  linkEditing={linkEditing()}
+                  activeMarks={activeMarks()}
+                  voiceActive={toolbarVoiceActive()}
+                  voiceDisabled={!isEditable()}
+                  actions={{
+                    format,
+                    startLink: () => {
+                      refreshActiveMarks();
+                      setLinkEditing(true);
+                      popoverBinding?.place();
+                    },
+                    applyLink: (href) => {
+                      untrack(editor)?.link(href, menu()?.range);
+                      dismissMenu();
+                    },
+                    openLink: (href) => {
+                      if (!href) return;
+                      dismissMenu();
+                      if (!props.onNavigate?.(href) && /^https?:\/\//i.test(href))
+                        window.open(href, "_blank", "noopener,noreferrer");
+                    },
+                    unlink: () => {
+                      untrack(editor)?.unlink(menu()?.range);
+                      dismissMenu();
+                    },
+                    close: () => {
+                      const range = menu()?.range;
+                      dismissMenu();
+                      untrack(editor)?.focusSelection(range);
+                    },
+                    voiceState: (active) => {
+                      setToolbarVoiceActive(active);
+                      popoverBinding?.place();
+                    },
+                    voiceTranscript: (text) => {
+                      dismissMenu();
+                      untrack(editor)?.insertText(text, current().range);
+                    },
+                  }}
+                  extraActions={props.toolbarExtraActions?.({
+                    selectedText: current().text,
+                    dismiss: dismissMenu,
+                  })}
+                />
+              }
+            >
+              <DocumentSlashMenu
+                ref={attachPopover}
+                ariaLabel={props.slashMenuAriaLabel ?? t("tickets.specBlocksAria")}
+                items={filteredBlocks()}
+                activeIndex={index()}
+                onSelect={selectSlash}
+              />
+            </Show>
+          );
+        }}
       </Show>
     </div>
   );

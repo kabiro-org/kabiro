@@ -71,13 +71,6 @@ const MUTATION_ACTIONS = new Set([
   "stash-pop",
 ]);
 
-function registerRemoteCommand(commandID: string, entry: ActiveRemoteCommand): () => void {
-  if (activeRemoteCommands.has(commandID))
-    throw new CommandError("conflict", "Git command ID is already in use");
-  activeRemoteCommands.set(commandID, entry);
-  return () => void activeRemoteCommands.delete(commandID);
-}
-
 export async function personalGitRepository(
   database: Database,
   commandID: string,
@@ -104,12 +97,12 @@ export async function personalGitRepository(
   return { repository: active.repository, allowPush: active.allowPush };
 }
 
-function buildGitPayload(
+const buildGitPayload = (
   action: string,
   input: z.infer<typeof mutationSchema>,
   saved: Source,
   isRemote: boolean,
-): Record<string, unknown> {
+) => {
   const { commandID, paths, message, ...rest } = input;
   return {
     action,
@@ -127,7 +120,7 @@ function buildGitPayload(
         }
       : {}),
   };
-}
+};
 
 export function createPersonalGit(
   database: Database,
@@ -139,7 +132,7 @@ export function createPersonalGit(
     const row = await resolveAuthorizedWorkspaceIn(
       database.db,
       { workspaceID, userID },
-      { write, attempt: "ready" },
+      { write, attempt: "ready", includeBinding: true },
     );
     if (row.kind !== "personal" && row.kind !== "ticket")
       throw new CommandError("not-found", "Workspace not found");
@@ -202,17 +195,21 @@ export function createPersonalGit(
   }
 
   return {
-    async read(workspaceID: string, userID: string, path?: string) {
+    async read(
+      workspaceID: string,
+      userID: string,
+      path?: string,
+      options?: { readonly skipEnrich?: boolean },
+    ) {
       if (path !== undefined) return this.diff(workspaceID, userID, path);
       const { saved, data } = await readOp(
         workspaceID,
         userID,
-        { action: "status" },
+        { action: "status", ...(options?.skipEnrich ? { skipEnrich: true } : {}) },
         "Git is unavailable. Reopen your Workspace and refresh Git status",
       );
       return enrich(data, saved);
     },
-
     async diff(
       workspaceID: string,
       userID: string,
@@ -227,14 +224,16 @@ export function createPersonalGit(
       );
       return z.strictObject({ diff: z.string().max(256 * 1024) }).parse(data);
     },
-
     async show(workspaceID: string, userID: string, path: string, ref?: string) {
       const saved = await source(workspaceID, userID, false);
-      const resolvedRef = ref === "BASE" && saved.baseSha ? saved.baseSha : (ref ?? "HEAD");
       const { data } = await readOp(
         workspaceID,
         userID,
-        { action: "show", path, ref: resolvedRef },
+        {
+          action: "show",
+          path,
+          ref: ref === "BASE" && saved.baseSha ? saved.baseSha : (ref ?? "HEAD"),
+        },
         "Git file content is unavailable",
         saved,
       );
@@ -242,7 +241,6 @@ export function createPersonalGit(
         .strictObject({ content: z.string().max(256 * 1024), exists: z.boolean() })
         .parse(data);
     },
-
     async mutate(workspaceID: string, userID: string, action: string, raw: unknown) {
       if (!MUTATION_ACTIONS.has(action))
         throw new CommandError("invalid", "Unsupported Git action");
@@ -257,138 +255,96 @@ export function createPersonalGit(
             "Branch switching and remote sync are for personal Workspaces. Use Submit & Verify for tickets.",
           );
         const isRemote = REMOTE_ACTIONS.has(action);
-        const releaseRemote = isRemote
-          ? registerRemoteCommand(input.commandID, {
-              workspaceID,
-              attemptID: saved.attemptID,
-              userID,
-              repository: saved.repositoryURL,
-              allowPush: action === "push",
-            })
+        const release = isRemote
+          ? (() => {
+              if (activeRemoteCommands.has(input.commandID))
+                throw new CommandError("conflict", "Git command ID is already in use");
+              activeRemoteCommands.set(input.commandID, {
+                workspaceID,
+                attemptID: saved.attemptID,
+                userID,
+                repository: saved.repositoryURL,
+                allowPush: action === "push",
+              });
+              return () => void activeRemoteCommands.delete(input.commandID);
+            })()
           : undefined;
         try {
-          const res = await invoke(
+          const payload = buildGitPayload(action, input, saved, isRemote);
+          return enrich(
+            JSON.parse((await invoke(saved, input.commandID, payload)).data ?? "null"),
             saved,
-            input.commandID,
-            buildGitPayload(action, input, saved, isRemote),
           );
-          return enrich(JSON.parse(res.data ?? "null"), saved);
         } catch (cause) {
           if (cause instanceof CommandError) throw cause;
           if (cause instanceof RuntimeParentOperationError)
             throw new CommandError("conflict", cause.message);
           throw new CommandError("unavailable", "Git operation failed");
         } finally {
-          releaseRemote?.();
+          release?.();
         }
       });
     },
   };
 }
 
-async function findConnectedPersonalWorkspace(
-  database: Database,
-  hub: Pick<RuntimeHub, "connected">,
-  userID: string,
-  projectID: string,
-  options?: { write?: boolean; throwOnForbidden?: boolean },
-): Promise<{ workspaceID: string; attemptID: string } | null> {
-  try {
-    const row = await resolveAuthorizedWorkspaceIn(
-      database.db,
-      { projectID, userID, kind: "personal" },
-      { write: Boolean(options?.write), attempt: "ready" },
-    );
-    return row.attemptID && hub.connected(row.attemptID)
-      ? { workspaceID: row.workspaceID, attemptID: row.attemptID }
-      : null;
-  } catch (cause) {
-    if (
-      cause instanceof CommandError &&
-      (!options?.throwOnForbidden ||
-        (cause.code === "not-found" && cause.message === "Workspace not found"))
-    )
-      return null;
-    throw cause;
-  }
-}
-
-function callWorkspaceSource(
-  hub: Pick<RuntimeHub, "request">,
-  ws: { workspaceID: string; attemptID: string },
-  operation: "read" | "write" | "mkdir" | "delete",
-  payload: Record<string, unknown>,
-) {
-  const path = `/v1/workspaces/${ws.workspaceID}/${operation}`;
-  return hub.request(
-    ws.attemptID,
-    "source",
-    new Request(`http://kabiro.internal${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
-    path,
-  );
-}
-
-const RESERVED_OVERLAY_TOP = new Set([".git", ".forgejo"]);
-const SAFE_OVERLAY_SEGMENT = /^[a-zA-Z0-9._-]+$/;
-
-function isSafeWorkspaceRelPath(raw: string): boolean {
-  if (!raw || raw.length > 240 || raw.includes("\0") || raw.includes("\\") || raw.startsWith("/"))
-    return false;
-  const segments = raw.split("/");
-  if (segments.length > 16 || RESERVED_OVERLAY_TOP.has((segments[0] ?? "").toLowerCase()))
-    return false;
-  return segments.every((s) => Boolean(s) && !/^\.{1,}$/.test(s) && SAFE_OVERLAY_SEGMENT.test(s));
-}
-
-async function readWorkspaceFileBatch(
-  hub: Pick<RuntimeHub, "request">,
-  ws: { workspaceID: string; attemptID: string },
-  paths: readonly string[],
-): Promise<Array<{ path: string; content: string }>> {
-  const files: Array<{ path: string; content: string }> = [];
-  await runBounded(paths, 8, async (relPath) => {
-    if (!isSafeWorkspaceRelPath(relPath)) return;
-    try {
-      const res = await callWorkspaceSource(hub, ws, "read", { path: relPath });
-      if (!res.ok) return;
-      const parsed = (await res.json()) as { content?: string } | null;
-      if (typeof parsed?.content === "string")
-        files.push({
-          path: relPath,
-          content: Buffer.from(parsed.content, "base64").toString("utf8"),
-        });
-    } catch {
-      /* skip unreadable files */
-    }
-  });
-  return files;
-}
-
-/** Reads live uncommitted files from an already-connected Personal Workspace without waking compute. */
 export async function readPersonalWorkspaceOverlay(
   database: Database,
-  hub: Pick<RuntimeHub, "connected" | "parentOperation" | "request">,
+  hub: Pick<RuntimeHub, "connected" | "parentOperation" | "request" | "sourceConnected">,
   userID: string,
   projectID: string,
   shouldInclude: (path: string) => boolean,
 ) {
-  const ws = await findConnectedPersonalWorkspace(database, hub, userID, projectID);
+  let ws: { workspaceID: string; attemptID: string } | null = null;
+  try {
+    const row = await resolveAuthorizedWorkspaceIn(
+      database.db,
+      { projectID, userID, kind: "personal" },
+      { write: false, attempt: "ready" },
+    );
+    if (row.attemptID && hub.connected(row.attemptID) && hub.sourceConnected(row.attemptID))
+      ws = { workspaceID: row.workspaceID, attemptID: row.attemptID };
+  } catch (cause) {
+    if (!(cause instanceof CommandError)) throw cause;
+  }
   if (!ws) return null;
   try {
     const status = await createPersonalGit(database, hub).read(ws.workspaceID, userID);
     const statusFiles = "files" in status ? status.files : [];
-    const deletedPaths = statusFiles.filter((c) => c.status.includes("D")).map((c) => c.path);
-    const liveStatusPaths = statusFiles.filter((c) => !c.status.includes("D")).map((c) => c.path);
-    const firstPaths = [...new Set(liveStatusPaths.filter(shouldInclude))].slice(0, 40);
-    const files = await readWorkspaceFileBatch(hub, ws, firstPaths);
+    const candidatePaths = [
+      ...new Set(
+        statusFiles
+          .filter((c) => !c.status.includes("D"))
+          .map((c) => c.path)
+          .filter(shouldInclude),
+      ),
+    ].slice(0, 40);
+    const files: Array<{ path: string; content: string }> = [];
+    const readPath = `/v1/workspaces/${ws.workspaceID}/read`;
+    await runBounded(candidatePaths, 8, async (relPath) => {
+      try {
+        const res = await hub.request(
+          ws.attemptID,
+          "source",
+          new Request("http://source/read", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ path: relPath }),
+          }),
+          readPath,
+        );
+        const parsed = res.ok ? ((await res.json()) as { content?: string } | null) : null;
+        if (typeof parsed?.content === "string")
+          files.push({
+            path: relPath,
+            content: Buffer.from(parsed.content, "base64").toString("utf8"),
+          });
+      } catch {}
+    });
     return {
       workspaceID: ws.workspaceID,
       dirtyPaths: statusFiles.map((c) => c.path),
-      deletedPaths,
+      deletedPaths: statusFiles.filter((c) => c.status.includes("D")).map((c) => c.path),
       files,
     };
   } catch {

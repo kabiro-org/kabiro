@@ -1,33 +1,94 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
-import { VoiceInputButton } from "../../integrations/voice/client";
-import { TextareaAttachments } from "../../planning/attachments/ui";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
+import { getDelivery } from "../../platform/server-functions/coding";
+import { getTicketDetail } from "../../platform/server-functions/planning";
 import { t } from "../i18n/client";
+import { prefetchIntoCache } from "../realtime/cache";
+import { queryKeys } from "../realtime/query-keys";
+import { useLiveQueryCache } from "../realtime/reads";
 import { hasOpenDialog } from "../ui/client";
-import { Icon } from "../ui/icon";
-import { Textarea } from "../ui/input";
+import { Icon, type IconName } from "../ui/icon";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
 import { notify } from "../ui/toast";
 import { DesktopEmpty } from "../ui/workspace-chrome";
-import { composerKeyDown, dictateIntoTextarea, resizeComposer } from "./chat-primitives";
-import { useDesktopActions, useDesktopLayout, useDesktopProject } from "./desktop-space-state";
+import { searchTickets } from "./board-projection";
+import { dictateIntoTextarea, resizeComposer, UnifiedChatComposer } from "./chat-primitives";
+import { useDesktopShell } from "./desktop-space-state";
 import { RunningTasksFooter } from "./orchestrator-chrome";
 import { writeDockDragPayload } from "./top-dock";
 
+const menuAction = (
+  id: string,
+  label: string,
+  icon: IconName,
+  onSelect: () => void,
+  danger = false,
+): ContextMenuItem => ({
+  kind: "action",
+  id,
+  label,
+  icon,
+  onSelect,
+  ...(danger ? { danger: true } : {}),
+});
+
 export function ProjectBoard(props: { visible?: boolean }) {
-  const { signals, planning, board, projectSetup } = useDesktopProject();
-  const { windowState } = useDesktopLayout();
   const {
+    store,
+    setStore,
+    changes,
+    planning,
+    board,
+    projectSetup,
+    windowState,
     pending,
     controllers: { workspaceActions },
     commands: { projectCommands, ticketCommands, spaceActions },
     derived,
-  } = useDesktopActions();
+  } = useDesktopShell();
   const contextMenu = createContextMenu();
+  const queryCache = useLiveQueryCache();
   const [exitingTicketIDs, setExitingTicketIDs] = createSignal<ReadonlySet<string>>(new Set());
+  let ticketChunkWarmed = false;
+  let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const warmTicketWorkspaceChunk = () => {
+    if (ticketChunkWarmed) return;
+    ticketChunkWarmed = true;
+    void import("../../planning/tickets/ticket-workspace").catch(() => {
+      ticketChunkWarmed = false;
+    });
+  };
+
+  onSettled(() => {
+    const timer = setTimeout(warmTicketWorkspaceChunk, 1_200);
+    return () => {
+      clearTimeout(timer);
+      if (prefetchTimer) clearTimeout(prefetchTimer);
+    };
+  });
+
+  function prefetchTicket(ticketID: string) {
+    const projectID = store.selectedProjectID;
+    if (!projectID || !queryCache) return;
+    warmTicketWorkspaceChunk();
+    if (prefetchTimer) clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => {
+      prefetchTimer = undefined;
+      void prefetchIntoCache(queryCache, queryKeys.ticketDetail(projectID, ticketID), (signal) =>
+        getTicketDetail({ signal, data: ticketID }),
+      );
+      const changeID = changes().findLast((c) => c.ticketId === ticketID)?.id;
+      if (changeID) {
+        void prefetchIntoCache(queryCache, queryKeys.delivery(projectID, changeID), (signal) =>
+          getDelivery({ signal, data: changeID }),
+        );
+      }
+    }, 60);
+  }
 
   async function trashWithHitstop(ticket: Ticket) {
     if (exitingTicketIDs().has(ticket.id)) return;
@@ -78,106 +139,72 @@ export function ProjectBoard(props: { visible?: boolean }) {
     )
       return;
     contextMenu.open(event, t("desktop.homeActionsAria"), [
-      {
-        kind: "action",
-        id: "toggle-history",
-        label: t(
-          signals.boardHistoryOpen() ? "desktop.paletteShowActiveWork" : "desktop.showHistory",
-        ),
-        icon: "history",
-        onSelect: () => signals.setBoardHistoryOpen((o) => !o),
-      },
-      {
-        kind: "action",
-        id: "wallpaper",
-        label: t("desktop.paletteChangeWallpaper"),
-        icon: "preview",
-        onSelect: () => windowState.setActiveMenu("profile-menu"),
-      },
-      { kind: "separator", id: "sep-trash" },
-      {
-        kind: "action",
-        id: "trash",
-        label: t("desktop.paletteOpenTrash"),
-        icon: "trash",
-        onSelect: () =>
-          workspaceActions.openWorkspaceTab({
-            id: "trash",
-            view: "trash",
-            label: t("common.trash"),
+      menuAction(
+        "toggle-history",
+        t(store.boardHistoryOpen ? "desktop.paletteShowActiveWork" : "desktop.showHistory"),
+        "history",
+        () =>
+          setStore((s) => {
+            s.boardHistoryOpen = !s.boardHistoryOpen;
           }),
-      },
+      ),
+      menuAction("wallpaper", t("desktop.paletteChangeWallpaper"), "preview", () =>
+        windowState.setActiveMenu("profile-menu"),
+      ),
+      { kind: "separator", id: "sep-trash" },
+      menuAction("trash", t("desktop.paletteOpenTrash"), "trash", () =>
+        workspaceActions.openWorkspaceTab({ id: "trash", view: "trash", label: t("common.trash") }),
+      ),
     ]);
   }
 
   function openCardContextMenu(event: MouseEvent, ticket: Ticket) {
-    const ref = ticketReference(ticket.id);
-    const projectID = signals.selectedProjectID();
-    const items: ContextMenuItem[] = [
-      {
-        kind: "action",
-        id: "open-spec",
-        label: t("desktop.openTicket"),
-        icon: "ticket",
-        onSelect: () => workspaceActions.selectTicket(ticket.id, false, true, true),
-      },
-      {
-        kind: "action",
-        id: "open-beside",
-        label: t("desktop.openSideBySide"),
-        icon: "ticket",
-        onSelect: () => derived.openTicketBeside(ticket.id),
-      },
-      {
-        kind: "action",
-        id: "open-chat",
-        label: t("desktop.openTicketChat"),
-        icon: "agent",
-        onSelect: () => void spaceActions.openTicketThread(ticket.id),
-      },
+    const [ref, projectID] = [ticketReference(ticket.id), store.selectedProjectID];
+    contextMenu.open(event, t("desktop.ticketActionsAria", { ref }), [
+      menuAction("open-spec", t("desktop.openTicket"), "ticket", () =>
+        workspaceActions.selectTicket(ticket.id, false, true, true),
+      ),
+      menuAction("open-beside", t("desktop.openSideBySide"), "ticket", () =>
+        derived.openTicketBeside(ticket.id),
+      ),
+      menuAction(
+        "open-chat",
+        t("desktop.openTicketChat"),
+        "agent",
+        () => void spaceActions.openTicketThread(ticket.id),
+      ),
       { kind: "separator", id: "sep-copy" },
-      {
-        kind: "action",
-        id: "copy-ref",
-        label: t("desktop.copyRef", { ref }),
-        icon: "ticket",
-        onSelect: () => copyWithFeedback(ref, ref),
-      },
+      menuAction("copy-ref", t("desktop.copyRef", { ref }), "ticket", () =>
+        copyWithFeedback(ref, ref),
+      ),
       ...(projectID
         ? [
-            {
-              kind: "action" as const,
-              id: "copy-link",
-              label: t("desktop.copyLink"),
-              icon: "link" as const,
-              onSelect: () =>
-                copyWithFeedback(
-                  `${location.origin}/projects/${encodeURIComponent(projectID)}/tickets/${encodeURIComponent(ticket.id)}`,
-                  ref,
-                ),
-            },
+            menuAction("copy-link", t("desktop.copyLink"), "link", () =>
+              copyWithFeedback(
+                `${location.origin}/projects/${encodeURIComponent(projectID)}/tickets/${encodeURIComponent(ticket.id)}`,
+                ref,
+              ),
+            ),
           ]
         : []),
       ...(!ticket.trashedAt
         ? [
             { kind: "separator" as const, id: "sep-trash" },
-            {
-              kind: "action" as const,
-              id: "move-to-trash",
-              label: t("common.moveToTrash"),
-              icon: "trash" as const,
-              danger: true,
-              onSelect: () => void trashWithHitstop(ticket),
-            },
+            menuAction(
+              "move-to-trash",
+              t("common.moveToTrash"),
+              "trash",
+              () => void trashWithHitstop(ticket),
+              true,
+            ),
           ]
         : []),
-    ];
-    contextMenu.open(event, t("desktop.ticketActionsAria", { ref }), items);
+    ]);
   }
 
   return (
     <section
-      class="kanban-desktop relative flex min-h-0 min-w-0 flex-1 flex-col border-0 bg-transparent shadow-none transition-[opacity,filter] duration-[var(--duration-normal)] ease-standard focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus [&[hidden]]:hidden [&.obscured]:opacity-55 [&.obscured]:[filter:saturate(0.7)_blur(var(--blur-obscured))]"
+      class="kanban-desktop relative flex min-h-0 min-w-0 flex-1 flex-col border-0 bg-transparent shadow-none transition-[opacity,filter] duration-[var(--duration-normal)] ease-standard focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus [&[hidden]]:hidden [&.obscured]:opacity-55 [&.obscured]:[filter:saturate(0.7)_blur(1px)]"
       aria-label={t("desktop.ticketBoardAria")}
       tabindex="-1"
       hidden={!isVisible()}
@@ -203,7 +230,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
           )
         }
       >
-        <Show when={signals.boardHistoryOpen()}>
+        <Show when={store.boardHistoryOpen}>
           <div class="home-history-bar-wrap flex justify-center px-4 pt-2">
             <div
               class="home-history-bar glass-chrome inline-flex items-center gap-2 rounded-pill bg-window px-3 py-1 text-xs text-ink-muted"
@@ -217,7 +244,11 @@ export function ProjectBoard(props: { visible?: boolean }) {
               <button
                 type="button"
                 class="home-history-return cursor-pointer border-0 bg-transparent p-0 font-semibold text-river-deep shadow-none"
-                onClick={() => signals.setBoardHistoryOpen(false)}
+                onClick={() =>
+                  setStore((s) => {
+                    s.boardHistoryOpen = false;
+                  })
+                }
               >
                 {t("desktop.returnToActiveWork")}
               </button>
@@ -229,14 +260,15 @@ export function ProjectBoard(props: { visible?: boolean }) {
           tickets={board.scopedTickets()}
           epics={board.epicList()}
           archivedTickets={board.historyTickets()}
-          historyOpen={signals.boardHistoryOpen()}
+          historyOpen={store.boardHistoryOpen}
           pending={pending()}
-          selectedTicketID={signals.selectedTicketID()}
+          selectedTicketID={store.selectedTicketID}
           stage={board.lane}
           status={board.boardStatus}
           blockers={board.blockersFor}
           reference={ticketReference}
           onSelect={workspaceActions.selectTicket}
+          onPrefetchTicket={prefetchTicket}
           onCreateTicket={() => projectCommands.openTicketDraft()}
           needsYouItems={derived.needsYouItems()}
           onOpenInboxItem={(item, beside) => void derived.openInboxFromHome(item, beside)}
@@ -265,11 +297,11 @@ export function ProjectBoard(props: { visible?: boolean }) {
         <Show when={!windowState.agentOpen()}>
           <div class="home-bottom-composer-dock pointer-events-none fixed bottom-4 left-1/2 z-12 w-[min(600px,calc(100vw-var(--space-8)))] -translate-x-1/2 animate-[window-in_var(--duration-normal)_var(--ease-spring)] max-[720px]:bottom-3 max-[720px]:w-[calc(100vw-var(--space-4))]">
             <HomeBrainDump
-              projectID={signals.selectedProjectID()}
+              projectID={store.selectedProjectID}
               projectName={board.selectedProject()?.name}
               busy={pending()}
               tickets={board.scopedTickets()}
-              changes={signals.changes()}
+              changes={changes()}
               onOpenTicket={(id, beside) =>
                 beside ? derived.openTicketBeside(id) : workspaceActions.selectTicket(id)
               }
@@ -286,7 +318,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
               class="home-board-more-button quiet-button"
               disabled={board.boardPageLoading()}
               onClick={() =>
-                signals.boardHistoryOpen()
+                store.boardHistoryOpen
                   ? planning.setHistoryLimit((l) => l + 50)
                   : planning.setTicketLimit((l) => l + 200)
               }
@@ -300,14 +332,6 @@ export function ProjectBoard(props: { visible?: boolean }) {
     </section>
   );
 }
-
-const rankTicket = (ticket: Ticket, needle: string): number => {
-  const ref = ticketReference(ticket.id).toLowerCase();
-  if (ref === needle) return 0;
-  if (ref.includes(needle)) return 1;
-  const title = ticket.title.toLowerCase();
-  return title.startsWith(needle) ? 2 : title.includes(needle) ? 3 : -1;
-};
 
 function HomeBrainDump(props: {
   projectID: string | undefined;
@@ -334,13 +358,11 @@ function HomeBrainDump(props: {
       return void setMultiline(false);
     }
     resizeComposer(el);
-    const measured = el.scrollHeight;
-    const h = Math.min(200, Math.max(36, measured));
+    const h = Math.min(200, Math.max(36, el.scrollHeight));
     el.style.height = `${h}px`;
-    el.style.overflowY = measured > 200 ? "auto" : "hidden";
+    el.style.overflowY = el.scrollHeight > 200 ? "auto" : "hidden";
     setMultiline(h > 44 || el.value.includes("\n"));
   };
-
   const resetInput = () => {
     setText("");
     setInterim("");
@@ -354,16 +376,10 @@ function HomeBrainDump(props: {
 
   const isBusy = () => submitting() || props.busy || !props.projectID;
   const spotlightMatches = createMemo(() => {
-    const raw = text();
-    const q = raw.trim();
-    if (raw.includes("\n") || q.length < 2 || q.length > 80) return [];
-    const needle = q.toLowerCase();
-    return props.tickets
-      .map((ticket) => ({ ticket, score: rankTicket(ticket, needle) }))
-      .filter((e) => e.score >= 0)
-      .sort((a, b) => a.score - b.score)
-      .slice(0, 4)
-      .map((e) => e.ticket);
+    const [raw, q] = [text(), text().trim()];
+    return raw.includes("\n") || q.length < 2 || q.length > 80
+      ? []
+      : searchTickets(props.tickets, q, { limit: 4 });
   });
 
   return (
@@ -373,15 +389,15 @@ function HomeBrainDump(props: {
           class="home-dump-spotlight flex w-full items-center gap-2 overflow-x-auto rounded-md border border-glass-border bg-window px-2.5 py-1.5 shadow-float [backdrop-filter:var(--backdrop-window)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           aria-label={t("desktop.matchingTicketsAria")}
         >
-          <span class="home-dump-spotlight-label flex-none font-sans text-xs font-semibold leading-none tracking-[0.04em] text-ink-faint uppercase">
+          <span class="flex-none font-sans text-xs font-semibold leading-none tracking-[0.04em] text-ink-faint uppercase">
             {t("desktop.jumpTo")}
           </span>
-          <div class="home-dump-spotlight-list inline-flex min-w-0 items-center gap-1.5">
+          <div class="inline-flex min-w-0 items-center gap-1.5">
             <For each={spotlightMatches()} keyed={(tk) => tk.id}>
               {(ticket) => (
                 <button
                   type="button"
-                  class="home-dump-spotlight-chip inline-flex h-[26px] min-h-[26px] max-w-[240px] cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-glass-subtle px-2 text-xs text-ink shadow-none hover:border-line-accent hover:bg-river-soft"
+                  class="home-dump-spotlight-chip glass-lift inline-flex h-[26px] min-h-[26px] max-w-[240px] cursor-pointer items-center gap-1.5 rounded-pill border border-line-subtle bg-glass-subtle px-2 text-xs text-ink shadow-none hover:border-line-accent hover:bg-river-soft"
                   title={t("desktop.openTicketWithTitle", {
                     ref: ticketReference(ticket().id),
                     title: ticket().title,
@@ -391,10 +407,10 @@ function HomeBrainDump(props: {
                     props.onOpenTicket(ticket().id, e.altKey);
                   }}
                 >
-                  <span class="home-dump-spotlight-ref flex-none font-mono font-semibold text-river-deep">
+                  <span class="flex-none font-mono font-semibold text-river-deep">
                     {ticketReference(ticket().id)}
                   </span>
-                  <span class="home-dump-spotlight-title truncate">{ticket().title}</span>
+                  <span class="truncate">{ticket().title}</span>
                 </button>
               )}
             </For>
@@ -405,19 +421,59 @@ function HomeBrainDump(props: {
       <Show when={interim()}>
         {(live) => (
           <div
-            class="home-dump-interim-pill glass-chrome max-w-full rounded-pill px-3 py-1 text-xs text-ink-muted"
+            class="glass-chrome max-w-full rounded-pill px-3 py-1 text-xs text-ink-muted"
             aria-live="polite"
           >
-            <span class="home-dump-interim">{live()}</span>
+            <span>{live()}</span>
           </div>
         )}
       </Show>
 
-      <form
-        class="home-brain-dump group/dump flex min-h-12 w-full flex-col rounded-xl border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] px-2 py-1.5 text-ink shadow-window [backdrop-filter:var(--backdrop-popover)] transition-[border-color,box-shadow,background-color,border-radius] duration-150 ease-standard focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-window),var(--shadow-selection-ring)] data-[listening=true]:border-danger data-[multiline=true]:rounded-lg data-[multiline=true]:px-2.5 data-[multiline=true]:py-2 has-[.attachment-file]:rounded-lg has-[.attachment-file]:px-2.5 has-[.attachment-file]:py-2"
-        data-listening={listening() ? "true" : "false"}
-        data-multiline={multiline() ? "true" : "false"}
-        aria-label={t("desktop.askOrchestratorAria")}
+      <UnifiedChatComposer
+        layout="home"
+        formClass="home-brain-dump group/dump flex min-h-12 w-full flex-col rounded-xl border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] px-2 py-1.5 text-ink shadow-window [backdrop-filter:var(--backdrop-popover)] transition-[border-color,box-shadow,background-color,border-radius] duration-150 ease-standard focus-within:border-line-accent focus-within:bg-chrome-hover focus-within:shadow-[var(--shadow-window),var(--shadow-selection-ring)] data-[listening=true]:border-danger data-[multiline=true]:rounded-lg data-[multiline=true]:px-2.5 data-[multiline=true]:py-2 has-[.attachment-file]:rounded-lg has-[.attachment-file]:px-2.5 has-[.attachment-file]:py-2"
+        formAriaLabel={t("desktop.askOrchestratorAria")}
+        dataListening={listening()}
+        dataMultiline={multiline()}
+        textareaName="brain-dump"
+        ariaLabel={t("desktop.askOrchestratorAria")}
+        placeholder={
+          props.projectName
+            ? t("desktop.askProjectPlaceholder", { project: props.projectName })
+            : t("desktop.askOrchestratorPlaceholder")
+        }
+        disabled={isBusy()}
+        value={text()}
+        onValueChange={(next) => {
+          setText(next);
+          syncHeight();
+        }}
+        textareaRef={(el) => {
+          textareaRef = el;
+        }}
+        attachments={{ scopeKey: `home-dump:${props.projectID ?? "none"}`, privacy: "personal" }}
+        voiceContextHint={
+          props.projectName
+            ? t("voice.contextHintProject", { project: props.projectName })
+            : t("voice.contextHintDefault")
+        }
+        onTranscript={(tr) => {
+          setInterim("");
+          dictateIntoTextarea(textareaRef, tr, {
+            fallback: text(),
+            onValue: (next) => {
+              setText(next);
+              syncHeight();
+            },
+          });
+        }}
+        onInterim={setInterim}
+        onListeningChange={(active) => {
+          setListening(active);
+          if (typeof requestAnimationFrame === "function")
+            requestAnimationFrame(() => syncHeight());
+          else syncHeight();
+        }}
         onSubmit={async (e) => {
           e.preventDefault();
           const message = (textareaRef?.value ?? text()).trim();
@@ -430,75 +486,16 @@ function HomeBrainDump(props: {
             setSubmitting(false);
           }
         }}
-      >
-        <div class="home-brain-dump-main flex w-full min-w-0 items-center gap-1.5 group-data-[multiline=true]/dump:items-end group-has-[.attachment-file]/dump:items-end [&>.attachment-composer]:block [&>.attachment-composer]:min-w-0 [&>.attachment-composer]:flex-1">
-          <TextareaAttachments
-            disabled={isBusy()}
-            scopeKey={`home-dump:${props.projectID ?? "none"}`}
-          >
-            <Textarea
-              ref={(el) => {
-                textareaRef = el;
-              }}
-              rows={1}
-              name="brain-dump"
-              class="block h-9 max-h-[200px] min-h-9 w-full resize-none overflow-hidden border-0 bg-transparent px-0 py-2 font-sans text-md leading-[1.45] font-normal text-ink shadow-none outline-none placeholder:text-ink-faint focus-visible:outline-none"
-              aria-label={t("desktop.askOrchestratorAria")}
-              placeholder={
-                props.projectName
-                  ? t("desktop.askProjectPlaceholder", { project: props.projectName })
-                  : t("desktop.askOrchestratorPlaceholder")
-              }
-              disabled={isBusy()}
-              value={text()}
-              onValueChange={(next) => {
-                setText(next);
-                syncHeight();
-              }}
-              onKeyDown={composerKeyDown}
-            />
-          </TextareaAttachments>
+        submit={{
+          disabled: isBusy() || !text().trim(),
+          ariaLabel: t("desktop.sendToOrchestratorAria"),
+          title: t("desktop.sendEnterTitle"),
+          class:
+            "home-dump-send glass-lift inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4",
+        }}
+      />
 
-          <div class="home-brain-dump-actions inline-flex flex-none items-center gap-1">
-            <VoiceInputButton
-              compact
-              disabled={isBusy()}
-              contextHint={
-                props.projectName
-                  ? t("voice.contextHintProject", { project: props.projectName })
-                  : t("voice.contextHintDefault")
-              }
-              onTranscript={(tr) => {
-                setInterim("");
-                dictateIntoTextarea(textareaRef, tr, {
-                  fallback: text(),
-                  onValue: (next) => {
-                    setText(next);
-                    syncHeight();
-                  },
-                });
-              }}
-              onInterim={setInterim}
-              onStateChange={(active) => {
-                setListening(active);
-                if (typeof requestAnimationFrame === "function")
-                  requestAnimationFrame(() => syncHeight());
-                else syncHeight();
-              }}
-            />
-            <button
-              type="submit"
-              class="home-dump-send inline-grid size-[34px] min-h-[34px] min-w-[34px] flex-none cursor-pointer place-items-center rounded-full border border-[color-mix(in_srgb,var(--color-river-deep)_64%,white_36%)] bg-river-deep [background-image:var(--material-primary-sheen)] p-0 text-ink-inverse shadow-primary hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] disabled:cursor-default disabled:opacity-35 [&_svg]:size-4"
-              aria-label={t("desktop.sendToOrchestratorAria")}
-              title={t("desktop.sendEnterTitle")}
-              disabled={isBusy() || !text().trim()}
-            >
-              <Icon name="send" />
-            </button>
-          </div>
-        </div>
-      </form>
-      <Show when={props.changes && props.changes.length > 0}>
+      <Show when={props.changes?.length}>
         <RunningTasksFooter
           projectID={props.projectID}
           changes={props.changes ?? []}

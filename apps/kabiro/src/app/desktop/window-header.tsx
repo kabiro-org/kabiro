@@ -3,13 +3,13 @@ import { Resizable, ResizableHandle, ResizablePanel } from "@ui-sdk/solid/resiza
 import { createMemo, createSignal, Show } from "solid-js";
 import type { PersonalCodingSessionSummary } from "../../coding/workspace/contracts";
 import { t } from "../i18n/client";
-import { Icon, type IconName } from "../ui/icon";
+import { IconBox, type IconName } from "../ui/icon";
 import { Toggle, ToggleGroup } from "../ui/tabs";
 import { WindowChromeBar, WindowControlCluster } from "../ui/workspace-chrome";
-import { type ChatTarget, MIN_SPLIT_PANE_PX, type SplitPaneSlot } from "./desktop-space-state";
+import { MIN_SPLIT_PANE_PX, type SplitPaneSlot } from "./desktop-space-state";
 import { writeDockDragPayload } from "./top-dock";
 
-export interface WindowHeaderProps {
+export function WindowHeader(props: {
   slot: SplitPaneSlot;
   icon?: IconName | undefined;
   title: string;
@@ -22,9 +22,7 @@ export interface WindowHeaderProps {
   onClose?: (() => void) | undefined;
   closeLabel?: string | undefined;
   onContextMenu?: ((event: MouseEvent) => void) | undefined;
-}
-
-export function WindowHeader(props: WindowHeaderProps) {
+}) {
   return (
     <WindowChromeBar
       draggable={Boolean(props.split) && props.draggable !== false}
@@ -34,12 +32,10 @@ export function WindowHeader(props: WindowHeaderProps) {
         <>
           <Show when={props.icon}>
             {(icon) => (
-              <span
-                class="desktop-pane-icon inline-grid size-4 flex-none place-items-center text-ink-muted [&_svg]:size-[15px]"
-                aria-hidden="true"
-              >
-                <Icon name={icon()} />
-              </span>
+              <IconBox
+                name={icon()}
+                class="desktop-pane-icon size-4 text-ink-muted [&_svg]:size-[15px]"
+              />
             )}
           </Show>
           <div class="desktop-pane-title-group flex min-w-0 items-baseline gap-2">
@@ -71,7 +67,10 @@ export function WindowHeader(props: WindowHeaderProps) {
   );
 }
 
-export interface TiledDesktopSplitProps {
+const NARROW_TAB_CLASS =
+  "tiled-split-narrow-tab min-h-9 cursor-pointer truncate rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
+
+export function TiledDesktopSplit(props: {
   split: boolean;
   narrow: boolean;
   defaultRatio: number;
@@ -81,12 +80,7 @@ export interface TiledDesktopSplitProps {
   onNarrowPaneChange: (pane: "primary" | "secondary") => void;
   ratioKey?: string | undefined;
   children: JSX.Element;
-}
-
-const NARROW_TAB_CLASS =
-  "tiled-split-narrow-tab min-h-9 cursor-pointer truncate rounded-sm border-0 bg-transparent px-3 py-1 text-center text-sm font-medium text-ink-muted shadow-none aria-pressed:bg-accent-strong aria-pressed:font-semibold aria-pressed:text-river-deep aria-pressed:shadow-control-active pointer-coarse:min-h-[var(--touch-target)]";
-
-export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
+}) {
   const [ratios, setRatios] = createSignal<Record<string, number>>({});
   const key = () => props.ratioKey ?? "default";
   const desktopSplit = createMemo(() => Boolean(props.split && !props.narrow));
@@ -107,9 +101,9 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
           aria-label={t("desktop.splitPanesAria")}
           deselectable={false}
           value={[props.activeNarrowPane]}
-          onValueChange={(values) => {
-            const next = values[0] as "primary" | "secondary" | undefined;
-            if (next && next !== props.activeNarrowPane) props.onNarrowPaneChange(next);
+          onValueChange={([next]) => {
+            if (next && next !== props.activeNarrowPane)
+              props.onNarrowPaneChange(next as "primary" | "secondary");
           }}
         >
           <Toggle value="primary" class={NARROW_TAB_CLASS}>
@@ -129,9 +123,7 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
             step={5}
             largeStep={10}
             layout={[currentRatio(), 100 - currentRatio()]}
-            onLayoutChange={([primary]) => {
-              if (primary !== undefined) setRatio(primary);
-            }}
+            onLayoutChange={([primary]) => primary !== undefined && setRatio(primary)}
           >
             <ResizablePanel
               id="primary"
@@ -147,14 +139,14 @@ export function TiledDesktopSplit(props: TiledDesktopSplitProps) {
               data-tip={t("desktop.resizeDividerTip")}
               data-tip-anchor="pointer"
               data-tip-speed="quick"
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
                   setRatio(props.defaultRatio);
                 }
               }}
-              onDblClick={(event) => {
-                event.preventDefault();
+              onDblClick={(e) => {
+                e.preventDefault();
                 setRatio(props.defaultRatio);
               }}
             />
@@ -184,7 +176,6 @@ export interface CodingSwitcherSessions {
   readonly onSelectSession: (sessionId: string) => void;
   readonly onNewSession: () => void;
 }
-
 export interface FlatCodingThreadEntry {
   readonly id: string;
   readonly sessionId?: string | undefined;
@@ -195,15 +186,6 @@ export interface FlatCodingThreadEntry {
   readonly updatedAt: string;
 }
 
-export interface FlatCodingThreadsInput {
-  readonly label: string;
-  readonly keywords: string;
-  readonly sessions: readonly PersonalCodingSessionSummary[];
-  readonly active: boolean;
-  readonly activeSessionId: string | null | undefined;
-  readonly query: string;
-}
-
 export const matchesSwitcherText = (
   query: string,
   ...fields: readonly (string | undefined)[]
@@ -212,33 +194,45 @@ export const matchesSwitcherText = (
   return !needle || fields.some((f) => f?.toLowerCase().includes(needle));
 };
 
-export function resolveFlatCodingThreads(input: FlatCodingThreadsInput): FlatCodingThreadEntry[] {
+export function resolveFlatCodingThreads(input: {
+  readonly label: string;
+  readonly keywords: string;
+  readonly sessions: readonly PersonalCodingSessionSummary[];
+  readonly active: boolean;
+  readonly activeSessionId: string | null | undefined;
+  readonly query: string;
+}): FlatCodingThreadEntry[] {
   const needle = input.query.trim().toLowerCase();
-  const entries: FlatCodingThreadEntry[] = [];
-  if (input.sessions.length > 0) {
-    input.sessions.forEach((sess, i) => {
-      if (!matchesSwitcherText(needle, sess.title, input.label, input.keywords)) return;
-      entries.push({
-        id: `ide:${sess.id}`,
-        sessionId: sess.id,
-        title: sess.title,
-        spaceLabel: input.label,
-        state: sess.state,
-        active:
-          input.active && (input.activeSessionId ? sess.id === input.activeSessionId : i === 0),
-        updatedAt: sess.updatedAt,
-      });
-    });
-  } else if (input.active || (needle && matchesSwitcherText(needle, input.label, input.keywords))) {
-    entries.push({
-      id: "ide:default",
-      title: input.label,
-      spaceLabel: input.label,
-      state: "idle",
-      active: input.active,
-      updatedAt: "",
-    });
-  }
+  const entries: FlatCodingThreadEntry[] = input.sessions.length
+    ? input.sessions.flatMap((s, i) =>
+        matchesSwitcherText(needle, s.title, input.label, input.keywords)
+          ? [
+              {
+                id: `ide:${s.id}`,
+                sessionId: s.id,
+                title: s.title,
+                spaceLabel: input.label,
+                state: s.state,
+                active:
+                  input.active &&
+                  (input.activeSessionId ? s.id === input.activeSessionId : i === 0),
+                updatedAt: s.updatedAt,
+              },
+            ]
+          : [],
+      )
+    : input.active || (needle && matchesSwitcherText(needle, input.label, input.keywords))
+      ? [
+          {
+            id: "ide:default",
+            title: input.label,
+            spaceLabel: input.label,
+            state: "idle",
+            active: input.active,
+            updatedAt: "",
+          },
+        ]
+      : [];
   return entries.sort(
     (a, b) =>
       (a.state === "working" ? 0 : 1) - (b.state === "working" ? 0 : 1) ||
@@ -246,54 +240,4 @@ export function resolveFlatCodingThreads(input: FlatCodingThreadsInput): FlatCod
   );
 }
 
-export interface ChatHeaderIdentityInput {
-  readonly target: ChatTarget;
-  readonly companionVisible: boolean;
-  readonly sessionTitle?: string | null | undefined;
-  readonly branch?: string | null | undefined;
-  readonly ticketRef?: string | undefined;
-  readonly ticketTitle?: string | undefined;
-  readonly ticketImplementationSelected?: boolean | undefined;
-}
-export interface ChatHeaderIdentity {
-  readonly icon: IconName;
-  readonly ref?: string | undefined;
-  readonly title: string;
-  readonly subtitle?: string | undefined;
-  readonly subtitleMono?: boolean | undefined;
-}
-
-function resolveCodingHeaderIdentity(input: ChatHeaderIdentityInput): ChatHeaderIdentity {
-  const spaceLabel = t("desktop.ide");
-  const raw = input.sessionTitle?.trim();
-  const title = raw && raw.toLowerCase() !== spaceLabel.toLowerCase() ? raw : undefined;
-  const branch = input.branch?.trim() || undefined;
-  if (title) {
-    return {
-      icon: "agent",
-      title,
-      subtitle: input.companionVisible ? branch : branch ? `${spaceLabel} · ${branch}` : spaceLabel,
-      subtitleMono: input.companionVisible ? Boolean(branch) : false,
-    };
-  }
-  return {
-    icon: "agent",
-    title: input.companionVisible
-      ? t("desktop.workspaceNewSession")
-      : t("desktop.spaceChatTitle", { space: spaceLabel }),
-    subtitle: input.companionVisible ? branch : (branch ?? t("desktop.liveWorkspace")),
-    subtitleMono: Boolean(branch),
-  };
-}
-
-export function resolveChatHeaderIdentity(input: ChatHeaderIdentityInput): ChatHeaderIdentity {
-  if (input.target.kind === "orchestrator")
-    return { icon: "agent", title: t("desktop.orchestrator") };
-  if (input.target.kind === "coding") return resolveCodingHeaderIdentity(input);
-  const roleTitle = t(
-    input.ticketImplementationSelected ? "desktop.codingAgent" : "desktop.ticketChat",
-  );
-  return input.companionVisible
-    ? { icon: "agent", title: roleTitle }
-    : { icon: "agent", ref: input.ticketRef, title: input.ticketTitle?.trim() || roleTitle };
-}
+export { resolveChatHeaderIdentity } from "./assistant-presentation";

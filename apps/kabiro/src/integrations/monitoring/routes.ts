@@ -7,28 +7,45 @@ import { monitoringSignals } from "./payload";
 
 type MonitoringController = ReturnType<typeof createMonitoringController>;
 
-function response(value: unknown, status: number, headers?: HeadersInit) {
-  const result = json(value, status);
-  result.headers.set("cache-control", "no-store");
-  result.headers.set("referrer-policy", "no-referrer");
-  new Headers(headers).forEach((v, k) => {
-    result.headers.set(k, v);
+const response = (value: unknown, status: number, headers?: HeadersInit) =>
+  json(value, status, {
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    ...Object.fromEntries(new Headers(headers).entries()),
   });
-  return result;
-}
-
 const rateLimited = () =>
   response({ error: "Webhook rate limit reached" }, 429, { "retry-after": "60" });
+
+async function readPayloadBody(request: Request, maxBytes: number, gzip: boolean) {
+  const body = await readBoundedRequestBody(request, { maxBytes, timeoutMs: 10_000 });
+  if (!body.ok) {
+    if (body.reason === "too-large")
+      throw new CommandError("conflict", "Webhook body is too large");
+    if (body.reason === "timeout") throw new CommandError("conflict", "Webhook body timed out");
+    throw new SyntaxError("JSON body required");
+  }
+  let raw = Buffer.from(body.bytes);
+  if (gzip) {
+    try {
+      raw = gunzipSync(raw, { maxOutputLength: maxBytes });
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException)?.code === "ERR_BUFFER_TOO_LARGE")
+        throw new CommandError("conflict", "Webhook body is too large");
+      throw new SyntaxError("Invalid gzip body");
+    }
+  }
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as unknown;
+}
 
 async function dispatchPayload(
   controller: MonitoringController,
   hookId: string,
   credential: string,
-  isOtlp: boolean,
+  otlp: boolean,
   payload: unknown,
   auth: AuthenticatedHookPreview,
-): Promise<Response> {
-  if (isOtlp) {
+) {
+  if (otlp) {
     try {
       const res = await controller.receiveOtel(hookId, credential, payload, auth);
       return res.limited
@@ -61,89 +78,46 @@ async function dispatchPayload(
     : response({ accepted: res.accepted, duplicates: res.duplicates, ignored: res.ignored }, 202);
 }
 
-async function readPayloadBody(request: Request, maxBytes: number, gzip: boolean) {
-  const body = await readBoundedRequestBody(request, { maxBytes, timeoutMs: 10_000 });
-  if (!body.ok) {
-    if (body.reason === "too-large") {
-      throw new CommandError("conflict", "Webhook body is too large");
-    }
-    if (body.reason === "timeout") {
-      throw new CommandError("conflict", "Webhook body timed out");
-    }
-    throw new SyntaxError("JSON body required");
-  }
-  let raw = Buffer.from(body.bytes);
-  if (gzip) {
-    try {
-      raw = gunzipSync(raw, { maxOutputLength: maxBytes });
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException)?.code === "ERR_BUFFER_TOO_LARGE") {
-        throw new CommandError("conflict", "Webhook body is too large");
-      }
-      throw new SyntaxError("Invalid gzip body");
-    }
-  }
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw)) as unknown;
+function validateHeaders(request: Request) {
+  const ct = request.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
+  if (!/^application\/(?:[a-z0-9.-]+\+)?json$/i.test(ct))
+    return response({ error: "Send application/json" }, 415);
+  const enc = request.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
+  if (enc && enc !== "identity" && enc !== "gzip")
+    return response({ error: "Unsupported content-encoding; use identity or gzip" }, 415);
+  return enc === "gzip";
 }
 
 function mapIntakeError(cause: unknown): Response {
-  if (cause instanceof SyntaxError || cause instanceof TypeError) {
+  if (cause instanceof SyntaxError || cause instanceof TypeError)
     return response({ error: "Send a valid JSON payload" }, 400);
-  }
-  if (cause instanceof CommandError) {
+  if (cause instanceof CommandError)
     return response({ error: cause.message }, cause.code === "not-found" ? 404 : 409);
-  }
   throw cause;
-}
-
-function parseIntakeHeaders(
-  request: Request,
-): { ok: true; gzip: boolean } | { ok: false; response: Response } {
-  const contentType = request.headers.get("content-type")?.split(";")[0]?.trim() ?? "";
-  if (!/^application\/(?:[a-z0-9.-]+\+)?json$/i.test(contentType)) {
-    return {
-      ok: false,
-      response: response({ error: "Send application/json" }, 415),
-    };
-  }
-  const contentEncoding = request.headers.get("content-encoding")?.trim().toLowerCase() ?? "";
-  if (contentEncoding && contentEncoding !== "identity" && contentEncoding !== "gzip") {
-    return {
-      ok: false,
-      response: response({ error: "Unsupported content-encoding; use identity or gzip" }, 415),
-    };
-  }
-  return { ok: true, gzip: contentEncoding === "gzip" };
 }
 
 export function createMonitoringRoutes(controller: MonitoringController) {
   return {
     async intake(request: Request): Promise<Response | undefined> {
       const { pathname } = new URL(request.url);
-      if (!/^\/hooks\/(?:inputs|monitoring)\//.test(pathname)) return undefined;
-      const route = pathname.match(
-        /^\/hooks\/(?:inputs|monitoring)\/([0-9a-f-]{36})\/([A-Za-z0-9_-]{43})(\/v1\/traces)?$/,
-      );
-      const [, hookId, credential, otlp] = route ?? [];
+      if (!pathname.startsWith("/hooks/inputs/")) return undefined;
+      const [, hookId, credential, otlp] =
+        pathname.match(/^\/hooks\/inputs\/([0-9a-f-]{36})\/([A-Za-z0-9_-]{43})(\/v1\/traces)?$/) ??
+        [];
       if (
         !hookId ||
         !credential ||
         !z.uuid().safeParse(hookId).success ||
         request.headers.has("origin")
-      ) {
+      )
         return response({ error: "Webhook not found" }, 404);
-      }
       const auth = await controller.authenticate(hookId, credential);
       if (!auth) return response({ error: "Webhook not found" }, 404);
       if (request.method !== "POST") return response({ error: "Use POST" }, 405, { allow: "POST" });
-      const headers = parseIntakeHeaders(request);
-      if (!headers.ok) return headers.response;
+      const gzip = validateHeaders(request);
+      if (gzip instanceof Response) return gzip;
       try {
-        const payload = await readPayloadBody(
-          request,
-          otlp ? 512 * 1024 : 128 * 1024,
-          headers.gzip,
-        );
+        const payload = await readPayloadBody(request, otlp ? 512 * 1024 : 128 * 1024, gzip);
         return await dispatchPayload(controller, hookId, credential, Boolean(otlp), payload, auth);
       } catch (cause) {
         return mapIntakeError(cause);

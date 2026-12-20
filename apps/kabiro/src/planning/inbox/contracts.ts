@@ -74,27 +74,9 @@ export const inboxStateInput = z
 
 export type InboxSection = "action" | "activity" | "archive";
 
-export type InboxPosition = {
-  section: InboxSection;
-  project: string;
-  projectName: string;
-  selectedId: string | undefined;
-  index: number;
-  scrollTop: number;
-};
-
-export const initialInboxPosition = (): InboxPosition => ({
-  section: "action",
-  project: "",
-  projectName: "",
-  selectedId: undefined,
-  index: 0,
-  scrollTop: 0,
-});
-
 export function inboxSectionItems(
   items: readonly InboxItem[],
-  scope: Pick<InboxPosition, "section" | "project">,
+  scope: { readonly section: InboxSection; readonly project: string },
 ) {
   return items.filter(
     (item) =>

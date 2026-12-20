@@ -1,102 +1,30 @@
 import type { JSX } from "@solidjs/web";
-import { createContext, createSignal, For, Show, useContext } from "solid-js";
-import { type TranslationKey, t } from "../../app/i18n/client";
-import { Icon } from "../../app/ui/icon";
+import { createSignal, For, Show } from "solid-js";
+import { t } from "../../app/i18n/client";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
+import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import {
-  focusableMenuElements,
-  navigatePopoverList,
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "../../app/ui/popover";
+  Menu,
+  MenuContent,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuItemIcon,
+  MenuSeparator,
+  MenuTrigger,
+} from "../../app/ui/menu";
+import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import { localizeTicketActionLabel, type TicketHeaderAction } from "../../app/ui/ticket-action-bar";
 import { plainErrorMessage, plainFailureMessage } from "../../shared/command-error";
 import { forgejoSsoURL } from "../../shared/source-review";
 import type { Epic } from "../projects/contracts";
 import type { TicketDependencyPickerProps } from "./ticket-workspace-types";
 
-type ActionView = "actions" | "people" | "epic" | "dependency" | "diagnostics" | "request";
-type TicketSecondaryMenuHost = {
-  activeView: () => ActionView | undefined;
-  openPeople: () => void;
-  back: () => void;
-  close: () => void;
-};
-
-const TicketSecondaryMenuContext = createContext<TicketSecondaryMenuHost | null>(null);
-export const useTicketSecondaryMenu = (): TicketSecondaryMenuHost | null =>
-  useContext(TicketSecondaryMenuContext);
-
-const baseItem =
-  "flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent bg-none px-3 py-1.5 text-left font-[inherit] font-normal no-underline shadow-none backdrop-blur-none transition-[background-color,color] duration-150 ease-standard focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:min-h-[var(--touch-target)] [&>span:not([data-menu-chevron])]:min-w-0 [&>span:not([data-menu-chevron])]:flex-1 [&>span:not([data-menu-chevron])]:[overflow-wrap:anywhere]";
-const menuItemClass = `${baseItem} text-ink hover:not-disabled:bg-accent`;
-const dangerItemClass = `${baseItem} danger-link text-danger hover:not-disabled:bg-danger-surface hover:not-disabled:text-danger`;
-const pickerOptionClass = `${baseItem} text-ink hover:not-disabled:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-river-deep`;
-const groupLabelClass =
-  "ticket-menu-group-label select-none px-3 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-ink-faint";
-const separatorClass = "ticket-menu-separator mx-2 my-1 h-px border-0 bg-line-subtle";
-
-const ACTION_VIEW_KEYS: Record<ActionView, TranslationKey> = {
-  actions: "tickets.ticketActions",
-  people: "knowledge.inboxResponsible",
-  epic: "tickets.assignToEpic",
-  dependency: "tickets.addDependency",
-  request: "tickets.requestDetails",
-  diagnostics: "tickets.diagnostics",
-};
-
-const MenuGroup = (props: {
-  when?: unknown;
-  sep?: unknown;
-  label: TranslationKey;
-  children: JSX.Element;
-}) => (
-  <Show when={props.when ?? true}>
-    <Show when={props.sep}>
-      <hr class={separatorClass} />
-    </Show>
-    <div class={groupLabelClass} role="presentation">
-      {t(props.label)}
-    </div>
-    {props.children}
-  </Show>
-);
-
-const MenuBtn = (props: {
-  when?: unknown;
-  icon: Parameters<typeof Icon>[0]["name"];
-  label: string;
-  class?: string;
-  danger?: boolean;
-  disabled?: boolean;
-  expanded?: boolean;
-  chevron?: boolean;
-  onClick: () => void;
-}) => (
-  <Show when={props.when ?? true}>
-    <button
-      type="button"
-      role="menuitem"
-      class={[props.danger ? dangerItemClass : menuItemClass, props.class ? ` ${props.class}` : ""]}
-      aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
-      disabled={props.disabled}
-      onClick={() => props.onClick()}
-    >
-      <Icon name={props.icon} />
-      <span>{props.label}</span>
-      <Show when={props.chevron}>
-        <span
-          data-menu-chevron
-          class="inline-flex flex-none items-center -rotate-90 text-ink-muted"
-          aria-hidden="true"
-        >
-          <Icon name="chevron" />
-        </span>
-      </Show>
-    </button>
-  </Show>
-);
+const pickerOptionClass =
+  "flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-menu-item border-0 bg-transparent px-3 py-1.5 text-left font-[inherit] font-normal text-ink no-underline shadow-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-river-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:min-h-[var(--touch-target)]";
+const disclosureTriggerClass =
+  "flex min-h-[var(--control-height)] w-full min-w-0 items-center gap-2 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-sm font-medium text-ink hover:bg-accent [&_svg]:size-3.5 [&_svg]:flex-none";
 
 export const matchesSearchTerms = (text: string, query: string): boolean => {
   const lower = text.toLocaleLowerCase();
@@ -134,31 +62,6 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
   emptyMessage: string;
   footer?: JSX.Element | undefined;
 }) {
-  const optBtn = (o: {
-    label: string;
-    selected?: boolean | undefined;
-    pressed?: boolean | undefined;
-    disabled?: boolean | undefined;
-    ariaDisabled?: boolean | undefined;
-    ariaBusy?: boolean | undefined;
-    onClick: () => void;
-  }) => (
-    <button
-      type="button"
-      class={pickerOptionClass}
-      data-popover-option
-      aria-pressed={o.pressed === undefined ? undefined : o.pressed ? "true" : "false"}
-      aria-busy={o.ariaBusy ? "true" : undefined}
-      aria-disabled={o.ariaDisabled ? "true" : undefined}
-      disabled={o.disabled}
-      onClick={o.onClick}
-    >
-      <span class="min-w-0 flex-1 truncate">{o.label}</span>
-      <Show when={o.selected}>
-        <Icon name="check" />
-      </Show>
-    </button>
-  );
   return (
     <fieldset
       class="ticket-person-picker-body m-0 grid min-w-0 gap-1 border-0 p-0"
@@ -188,20 +91,43 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
       </Show>
       <div class="ticket-picker-options grid max-h-[min(18rem,40vh)] gap-0.5 overflow-y-auto overscroll-contain">
         <Show when={!props.query.trim() ? props.emptyOption : undefined}>
-          {(opt) => optBtn({ ...opt(), pressed: opt().selected, onClick: () => opt().onSelect() })}
+          {(opt) => (
+            <button
+              type="button"
+              class={pickerOptionClass}
+              data-popover-option
+              aria-pressed={opt().selected ? "true" : "false"}
+              aria-disabled={opt().ariaDisabled ? "true" : undefined}
+              disabled={opt().disabled}
+              onClick={() => opt().onSelect()}
+            >
+              <span class="min-w-0 flex-1 truncate">{opt().label}</span>
+              <Show when={opt().selected}>
+                <Icon name="check" />
+              </Show>
+            </button>
+          )}
         </Show>
         <For each={props.items} keyed={(item) => item.id}>
           {(item) => {
             const selected = () => props.isSelected?.(item()) ?? false;
-            return optBtn({
-              label: props.itemLabel(item()),
-              selected: selected(),
-              pressed: props.isSelected ? selected() : undefined,
-              disabled: props.isDisabled?.(item()),
-              ariaDisabled: props.ariaDisabled,
-              ariaBusy: props.ariaBusy,
-              onClick: () => props.onSelect(item()),
-            });
+            return (
+              <button
+                type="button"
+                class={pickerOptionClass}
+                data-popover-option
+                aria-pressed={props.isSelected ? (selected() ? "true" : "false") : undefined}
+                aria-busy={props.ariaBusy ? "true" : undefined}
+                aria-disabled={props.ariaDisabled ? "true" : undefined}
+                disabled={props.isDisabled?.(item())}
+                onClick={() => props.onSelect(item())}
+              >
+                <span class="min-w-0 flex-1 truncate">{props.itemLabel(item())}</span>
+                <Show when={selected()}>
+                  <Icon name="check" />
+                </Show>
+              </button>
+            );
           }}
         </For>
         <Show when={!props.items.length}>
@@ -214,6 +140,31 @@ export function SearchablePopoverPicker<T extends { readonly id: string }>(props
     </fieldset>
   );
 }
+
+const IconMenuItem = (props: {
+  value: string;
+  icon: IconName;
+  label: string;
+  class?: string;
+  danger?: boolean;
+  disabled?: boolean;
+  expanded?: boolean;
+  onSelect(): void;
+}) => (
+  <MenuItem
+    value={props.value}
+    class={props.class}
+    data-danger={props.danger ? "true" : undefined}
+    disabled={Boolean(props.disabled)}
+    aria-expanded={props.expanded !== undefined ? (props.expanded ? "true" : "false") : undefined}
+    onSelect={props.onSelect}
+  >
+    <MenuItemIcon>
+      <Icon name={props.icon} />
+    </MenuItemIcon>
+    {props.label}
+  </MenuItem>
+);
 
 export function TicketSecondaryActions(props: {
   epics: readonly Epic[];
@@ -240,34 +191,26 @@ export function TicketSecondaryActions(props: {
   onConnectLocalAgent?: (() => void) | undefined;
   compactActions?: readonly TicketHeaderAction[];
 }) {
-  const [view, setView] = createSignal<ActionView | undefined>();
-  const [query, setQuery] = createSignal(() => {
-    view();
-    return "";
-  });
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [picker, setPicker] = createSignal<"epic" | "dependency">();
+  const [query, setQuery] = createSignal("");
   const [addingDep, setAddingDep] = createSignal(false);
-  const [depError, setDepError] = createSignal(() => {
-    view();
-    query();
-    return "";
-  });
-  let contentEl: HTMLElement | undefined;
+  const [depError, setDepError] = createSignal("");
+  let pickerEl: HTMLElement | undefined;
 
-  const show = (next: ActionView) => {
+  const openPicker = (kind: "epic" | "dependency") => {
+    setMenuOpen(false);
     setQuery("");
-    setView(next);
+    setDepError("");
+    setPicker(kind);
   };
-  const isEpic = () => view() === "epic";
-  const close = () => setView(undefined);
-  const runAndClose = (fn?: () => void) => () => {
-    fn?.();
-    close();
-  };
+  const closePicker = () => setPicker(undefined);
+
+  const isEpic = () => picker() === "epic";
   const gitURL = () =>
     props.canDevelop && !props.converted
       ? forgejoSsoURL(props.reviewSourceURL ?? props.pullRequestUrl)
       : undefined;
-  const hasOrganize = () => Boolean(props.people || !props.converted);
   const showDiag = () => Boolean(!props.converted && (props.failure || props.cleanupError));
   const hasContext = () =>
     Boolean(
@@ -278,14 +221,13 @@ export function TicketSecondaryActions(props: {
     );
   const showAgent = () =>
     Boolean(props.canDevelop && props.onConnectLocalAgent && !props.trashed && !props.converted);
-  const hasDev = () => Boolean(showAgent() || gitURL());
 
   async function addDependency(id: string) {
     if (addingDep() || props.pending || props.trashed || props.dependencies.admitted) return;
     setAddingDep(true);
     setDepError("");
     try {
-      if (await props.dependencies.onAdd(id)) return close();
+      if (await props.dependencies.onAdd(id)) return closePicker();
       setDepError(t("knowledge.inboxChangeNotSaved"));
     } catch (cause) {
       setDepError(
@@ -298,262 +240,237 @@ export function TicketSecondaryActions(props: {
     }
   }
 
-  function onKeyDown(event: KeyboardEvent) {
-    const cur = view();
-    if (!cur) return;
-    if (event.key === "Escape" && !event.defaultPrevented && cur !== "actions") {
-      event.preventDefault();
-      event.stopPropagation();
-      show("actions");
-      queueMicrotask(() => {
-        if (contentEl?.isConnected)
-          focusableMenuElements(contentEl, '[role="menuitem"]')[0]?.focus({ preventScroll: true });
-      });
-      return;
-    }
-    if (cur === "actions") navigatePopoverList(contentEl, '[role="menuitem"]', event);
-    else if (cur === "epic" || cur === "dependency" || cur === "people")
-      navigatePopoverList(contentEl, "[data-popover-option]", event, { allowFromInput: true });
-  }
-
   return (
-    <div class="ticket-secondary-actions flex items-center gap-1">
-      <Popover open={Boolean(view())} onOpenChange={(next) => (next ? show("actions") : close())}>
-        <PopoverTrigger
+    <div class="ticket-secondary-actions relative flex items-center gap-1">
+      {props.people}
+      <Menu open={menuOpen()} onOpenChange={setMenuOpen}>
+        <MenuTrigger
           class="workspace-action workspace-menu-trigger"
           aria-label={t("tickets.ticketActions")}
           title={t("tickets.ticketActions")}
         >
           <Icon name="more" />
-        </PopoverTrigger>
-        <PopoverContent
-          ref={(el) => {
-            contentEl = el;
-          }}
-          class={`ticket-action-menu grid max-h-96 grid-cols-[minmax(0,1fr)] gap-0.5 rounded-menu p-1.5 font-sans text-sm font-normal leading-[var(--leading-body)] text-ink [&_svg]:size-4 [&_svg]:flex-none ${
-            view() === "actions"
-              ? "w-[min(17rem,calc(100vw-var(--space-12)))]"
-              : "w-[min(21rem,calc(100vw-var(--space-12)))]"
-          }`}
+        </MenuTrigger>
+        <MenuContent
+          class="ticket-action-menu w-[min(17rem,calc(100vw-var(--space-12)))]"
           align="end"
-          aria-label={t(ACTION_VIEW_KEYS[view() ?? "diagnostics"])}
-          onKeyDown={onKeyDown}
+          aria-label={t("tickets.ticketActions")}
         >
-          <TicketSecondaryMenuContext
-            value={{
-              activeView: view,
-              openPeople: () => show("people"),
-              back: () => show("actions"),
-              close,
-            }}
-          >
-            <Show when={view() !== "actions"}>
-              <header class="ticket-picker-header flex min-w-0 items-center gap-2 px-1.5 py-1 font-medium">
-                <button
-                  type="button"
-                  class="bare-icon border-0 bg-transparent text-ink-muted shadow-none hover:bg-accent hover:text-ink [&_svg]:rotate-90"
-                  aria-label={t("tickets.backToTicketActions")}
-                  onClick={() => show("actions")}
+          <Show when={(props.compactActions?.length ?? 0) > 0}>
+            <For each={props.compactActions ?? []} keyed={(a) => a.id}>
+              {(action) => (
+                <MenuItem
+                  value={`compact:${action().id}`}
+                  class="ticket-compact-action"
+                  disabled={Boolean(action().disabled)}
+                  title={action().title}
+                  onSelect={() => action().run()}
                 >
-                  <Icon name="chevron" />
-                </button>
-                <span class="min-w-0 truncate">{t(ACTION_VIEW_KEYS[view() ?? "diagnostics"])}</span>
-              </header>
+                  {localizeTicketActionLabel(action().label)}
+                </MenuItem>
+              )}
+            </For>
+            <Show when={!props.converted}>
+              <MenuSeparator />
             </Show>
-            <Show when={view() === "actions"}>
-              <For each={props.compactActions ?? []} keyed={(a) => a.id}>
-                {(action) => (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    class="ticket-compact-action hidden min-h-[var(--control-height)] w-full min-w-0 items-center gap-2 rounded-menu-item border-0 bg-transparent bg-none py-1.5 pe-3 ps-[calc(var(--space-3)+var(--space-4)+var(--space-2))] text-left font-[inherit] font-normal text-ink no-underline shadow-none backdrop-blur-none transition-[background-color,color] duration-150 ease-standard hover:not-disabled:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus disabled:cursor-not-allowed disabled:opacity-45 max-[760px]:flex pointer-coarse:min-h-[var(--touch-target)] [&>span]:min-w-0 [&>span]:flex-1 [&>span]:[overflow-wrap:anywhere]"
-                    disabled={action().disabled}
-                    title={action().title}
-                    onClick={runAndClose(() => action().run())}
-                  >
-                    <span>{localizeTicketActionLabel(action().label)}</span>
-                  </button>
-                )}
-              </For>
-              <Show when={hasOrganize()}>
-                <div class={groupLabelClass} role="presentation">
-                  {t("tickets.menuGroupOrganize")}
-                </div>
-              </Show>
-            </Show>
-            <div
-              hidden={view() !== "actions" && view() !== "people"}
-              class={
-                view() === "actions"
-                  ? "ticket-menu-people-row empty:hidden [&:not(:has(button,p))]:hidden"
-                  : "ticket-menu-people-panel min-w-0"
-              }
-            >
-              {props.people}
-            </div>
-            <Show when={view() === "actions"}>
-              <MenuBtn
-                when={!props.converted}
+          </Show>
+          <Show when={!props.converted}>
+            <MenuGroup>
+              <MenuGroupLabel>{t("tickets.menuGroupOrganize")}</MenuGroupLabel>
+              <IconMenuItem
+                value="epic"
                 icon="epic"
                 label={t("tickets.assignToEpicMenu")}
                 disabled={props.pending || props.trashed}
-                chevron
-                onClick={() => show("epic")}
+                onSelect={() => openPicker("epic")}
               />
-              <MenuBtn
+              <Show
                 when={
-                  !props.converted &&
                   !props.dependencies.admitted &&
                   !props.trashed &&
                   props.dependencies.candidates.length > 0
                 }
-                icon="link"
-                label={t("tickets.addDependencyMenu")}
-                disabled={props.pending}
-                chevron
-                onClick={() => show("dependency")}
-              />
-              <MenuGroup when={hasContext()} sep={hasOrganize()} label="tickets.menuGroupContext">
-                <MenuBtn
-                  when={props.technicalAvailable && props.onTechnicalNotes}
+              >
+                <IconMenuItem
+                  value="dependency"
+                  icon="link"
+                  label={t("tickets.addDependencyMenu")}
+                  disabled={props.pending}
+                  onSelect={() => openPicker("dependency")}
+                />
+              </Show>
+            </MenuGroup>
+          </Show>
+          <Show when={hasContext()}>
+            <Show when={!props.converted}>
+              <MenuSeparator />
+            </Show>
+            <MenuGroup>
+              <MenuGroupLabel>{t("tickets.menuGroupContext")}</MenuGroupLabel>
+              <Show when={props.technicalAvailable && props.onTechnicalNotes}>
+                <IconMenuItem
+                  value="technical"
                   icon="file"
                   label={t("tickets.chapterTechnicalDesign")}
                   expanded={Boolean(props.technicalOpen)}
-                  onClick={runAndClose(props.onTechnicalNotes)}
-                />
-                <MenuBtn
-                  when={props.historyAvailable}
-                  icon="history"
-                  label={t("common.history")}
-                  class="history-trigger cursor-pointer aria-expanded:bg-accent"
-                  expanded={props.historyOpen}
-                  onClick={runAndClose(props.onHistory)}
-                />
-                <MenuBtn
-                  when={props.requestDetails}
-                  icon="ticket"
-                  label={t("tickets.requestDetails")}
-                  chevron
-                  onClick={() => show("request")}
-                />
-                <MenuBtn
-                  when={showDiag()}
-                  icon="info"
-                  label={t("tickets.diagnostics")}
-                  chevron
-                  onClick={() => show("diagnostics")}
-                />
-              </MenuGroup>
-              <MenuGroup
-                when={hasDev()}
-                sep={hasOrganize() || hasContext()}
-                label="tickets.menuGroupDeveloper"
-              >
-                <MenuBtn
-                  when={showAgent()}
-                  icon="agent"
-                  label={t("workspace.localAgentTitle")}
-                  onClick={runAndClose(props.onConnectLocalAgent)}
-                />
-                <Show when={gitURL()}>
-                  {(href) => (
-                    <a
-                      role="menuitem"
-                      class={menuItemClass}
-                      href={href()}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <Icon name="external" />
-                      <span>{t("tickets.openInGit")}</span>
-                    </a>
-                  )}
-                </Show>
-              </MenuGroup>
-              <Show when={!props.converted && !props.trashed}>
-                <Show when={hasOrganize() || hasContext() || hasDev()}>
-                  <hr class={separatorClass} />
-                </Show>
-                <MenuBtn
-                  icon="trash"
-                  label={t("common.moveToTrash")}
-                  danger
-                  disabled={props.pending}
-                  onClick={runAndClose(props.onTrash)}
+                  onSelect={() => props.onTechnicalNotes?.()}
                 />
               </Show>
-            </Show>
-            <Show when={view() === "request"}>
-              <div class="ticket-request-details min-w-0 px-1 pb-1">{props.requestDetails}</div>
-            </Show>
-            <Show keyed when={isEpic() || view() === "dependency" ? view() : undefined}>
-              {(_pickerView) => (
-                <SearchablePopoverPicker
-                  query={query()}
-                  onQuery={setQuery}
-                  helperText={t(
-                    isEpic() ? "tickets.epicPickerHelper" : "tickets.dependencyPickerHelper",
-                  )}
-                  searchAriaLabel={t(
-                    isEpic() ? "tickets.searchEpicsAria" : "tickets.searchTicketsAria",
-                  )}
-                  searchPlaceholder={t(
-                    isEpic()
-                      ? "tickets.searchEpicsPlaceholder"
-                      : "tickets.searchTicketsPlaceholder",
-                  )}
-                  error={isEpic() ? undefined : depError()}
-                  emptyOption={
-                    isEpic()
-                      ? {
-                          label: t("tickets.noEpic"),
-                          selected: !props.epicID,
-                          disabled: props.pending || props.trashed,
-                          onSelect: runAndClose(() => props.epicID && props.onAssignEpic(null)),
-                        }
-                      : undefined
-                  }
-                  items={(isEpic() ? props.epics : props.dependencies.candidates).filter((c) =>
-                    matchesSearchTerms(c.title, query()),
-                  )}
-                  itemLabel={(c) => c.title}
-                  isSelected={isEpic() ? (c) => props.epicID === c.id : undefined}
-                  ariaBusy={isEpic() ? undefined : addingDep()}
-                  isDisabled={() =>
-                    props.pending ||
-                    props.trashed ||
-                    (!isEpic() && (addingDep() || props.dependencies.admitted))
-                  }
-                  onSelect={(c) => {
-                    if (isEpic()) {
-                      if (c.id !== props.epicID) props.onAssignEpic(c.id);
-                      close();
-                    } else void addDependency(c.id);
-                  }}
-                  emptyMessage={t(
-                    isEpic() ? "tickets.noMatchingEpics" : "tickets.noMatchingTickets",
-                  )}
-                  footer={
-                    isEpic() ? undefined : (
-                      <p class="ticket-picker-empty m-0 px-3 py-2 text-xs text-ink-muted">
-                        {t("tickets.depsAlreadyDependentHint")}
-                      </p>
-                    )
-                  }
+              <Show when={props.historyAvailable}>
+                <IconMenuItem
+                  value="history"
+                  icon="history"
+                  class="history-trigger"
+                  label={t("common.history")}
+                  expanded={props.historyOpen}
+                  onSelect={() => props.onHistory()}
                 />
+              </Show>
+              <Show when={props.requestDetails}>
+                <Collapsible class="min-w-0">
+                  <CollapsibleTrigger class={disclosureTriggerClass}>
+                    <Icon name="ticket" />
+                    <span>{t("tickets.requestDetails")}</span>
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    <div class="ticket-request-details min-w-0 px-1 pb-1">
+                      {props.requestDetails}
+                    </div>
+                  </CollapsiblePanel>
+                </Collapsible>
+              </Show>
+              <Show when={showDiag()}>
+                <Collapsible class="min-w-0">
+                  <CollapsibleTrigger class={disclosureTriggerClass}>
+                    <Icon name="info" />
+                    <span>{t("tickets.diagnostics")}</span>
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    <div class="ticket-diagnostics m-0 px-3 py-1.5 text-xs text-ink-muted [&_p]:m-0 [&_p]:[overflow-wrap:anywhere]">
+                      <Show when={props.failure}>
+                        <p>{plainFailureMessage(props.failure ?? "")}</p>
+                      </Show>
+                      <Show when={props.cleanupError}>
+                        <p>
+                          {t("tickets.diagnosticsResourceCleanup", { error: props.cleanupError })}
+                        </p>
+                      </Show>
+                    </div>
+                  </CollapsiblePanel>
+                </Collapsible>
+              </Show>
+            </MenuGroup>
+          </Show>
+          <Show when={showAgent() || gitURL()}>
+            <Show when={!props.converted || hasContext()}>
+              <MenuSeparator />
+            </Show>
+            <MenuGroup>
+              <MenuGroupLabel>{t("tickets.menuGroupDeveloper")}</MenuGroupLabel>
+              <Show when={showAgent()}>
+                <IconMenuItem
+                  value="local-agent"
+                  icon="agent"
+                  label={t("workspace.localAgentTitle")}
+                  onSelect={() => props.onConnectLocalAgent?.()}
+                />
+              </Show>
+              <Show when={gitURL()}>
+                {(href) => (
+                  <a
+                    role="menuitem"
+                    class="flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-menu-item px-2 py-1.5 text-sm font-medium text-ink no-underline hover:bg-accent [&_svg]:size-3.5"
+                    href={href()}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <Icon name="external" />
+                    <span>{t("tickets.openInGit")}</span>
+                  </a>
+                )}
+              </Show>
+            </MenuGroup>
+          </Show>
+          <Show when={!props.converted && !props.trashed}>
+            <MenuSeparator />
+            <IconMenuItem
+              value="trash"
+              icon="trash"
+              danger
+              label={t("common.moveToTrash")}
+              disabled={props.pending}
+              onSelect={() => props.onTrash()}
+            />
+          </Show>
+        </MenuContent>
+      </Menu>
+      <Popover open={Boolean(picker())} onOpenChange={(next) => !next && closePicker()}>
+        <PopoverTrigger class="sr-only" tabindex={-1} aria-hidden="true" />
+        <PopoverContent
+          ref={(el) => {
+            pickerEl = el;
+          }}
+          class="ticket-action-menu grid max-h-96 w-[min(21rem,calc(100vw-var(--space-12)))] grid-cols-[minmax(0,1fr)] gap-1 rounded-menu p-1.5 font-sans text-sm text-ink"
+          align="end"
+          aria-label={t(isEpic() ? "tickets.assignToEpic" : "tickets.addDependency")}
+          onKeyDown={(e) =>
+            navigatePopoverList(pickerEl, "[data-popover-option]", e, { allowFromInput: true })
+          }
+        >
+          <Show when={picker()}>
+            <SearchablePopoverPicker
+              query={query()}
+              onQuery={setQuery}
+              helperText={t(
+                isEpic() ? "tickets.epicPickerHelper" : "tickets.dependencyPickerHelper",
               )}
-            </Show>
-            <Show when={view() === "diagnostics"}>
-              <div class="ticket-diagnostics m-0 p-3 text-ink-muted [&_p]:m-0 [&_p]:[overflow-wrap:anywhere]">
-                <Show when={props.failure}>
-                  <p>{plainFailureMessage(props.failure ?? "")}</p>
-                </Show>
-                <Show when={props.cleanupError}>
-                  <p>{t("tickets.diagnosticsResourceCleanup", { error: props.cleanupError })}</p>
-                </Show>
-              </div>
-            </Show>
-          </TicketSecondaryMenuContext>
+              searchAriaLabel={t(
+                isEpic() ? "tickets.searchEpicsAria" : "tickets.searchTicketsAria",
+              )}
+              searchPlaceholder={t(
+                isEpic() ? "tickets.searchEpicsPlaceholder" : "tickets.searchTicketsPlaceholder",
+              )}
+              error={isEpic() ? undefined : depError()}
+              emptyOption={
+                isEpic()
+                  ? {
+                      label: t("tickets.noEpic"),
+                      selected: !props.epicID,
+                      disabled: props.pending || props.trashed,
+                      onSelect: () => {
+                        if (props.epicID) props.onAssignEpic(null);
+                        closePicker();
+                      },
+                    }
+                  : undefined
+              }
+              items={(isEpic() ? props.epics : props.dependencies.candidates).filter((c) =>
+                matchesSearchTerms(c.title, query()),
+              )}
+              itemLabel={(c) => c.title}
+              isSelected={isEpic() ? (c) => props.epicID === c.id : undefined}
+              ariaBusy={isEpic() ? undefined : addingDep()}
+              isDisabled={() =>
+                props.pending ||
+                props.trashed ||
+                (!isEpic() && (addingDep() || props.dependencies.admitted))
+              }
+              onSelect={(c) => {
+                if (isEpic()) {
+                  if (c.id !== props.epicID) props.onAssignEpic(c.id);
+                  closePicker();
+                } else void addDependency(c.id);
+              }}
+              emptyMessage={t(isEpic() ? "tickets.noMatchingEpics" : "tickets.noMatchingTickets")}
+              footer={
+                isEpic() ? undefined : (
+                  <p class="ticket-picker-empty m-0 px-3 py-2 text-xs text-ink-muted">
+                    {t("tickets.depsAlreadyDependentHint")}
+                  </p>
+                )
+              }
+            />
+          </Show>
         </PopoverContent>
       </Popover>
     </div>

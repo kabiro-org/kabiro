@@ -10,6 +10,7 @@ import {
 import type { RuntimeHub } from "../../coding/runtime/api";
 import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
+import { asRecord } from "../models/inference-contracts";
 import type { AgentTodoItem } from "./contracts";
 import {
   type AgentActivity,
@@ -25,36 +26,20 @@ import {
   type projectMessages,
   readOpenCodePageMessages,
 } from "./message-projection";
-import {
-  createAttemptOpenCodeClient,
-  observeOpenCodeUsage,
-  readOpenCodeWorkspace,
-} from "./opencode-adapter";
+import { createAttemptOpenCodeClient, readOpenCodeWorkspace } from "./opencode-adapter";
 import {
   listOpenCodeSessionMessages,
-  parseArchivedSessionFields,
+  parseRetainedMessages,
   readTurnPromptInputs,
 } from "./session-archive";
 import { readTurnObservation } from "./turn-observation";
 
-const ZOD_FAILURE_REPLACEMENT =
-  "Kabiro encountered an unexpected validation response from the runtime or cluster. Check the installation status before retrying.";
 const NO_SESSION_STATE: Record<string, "stopped" | "failed"> = {
   stopped: "stopped",
   failed: "failed",
 };
 
-export type AgentViewsDeps = {
-  database: Database;
-  hub: RuntimeHub;
-  archives: AgentSessionArchives;
-  activity: AgentActivity;
-  onBeforeSessionRead?: (() => Promise<void> | void) | undefined;
-};
-
-type TurnObservation = Awaited<ReturnType<typeof readTurnObservation>>;
 type SessionRow = NonNullable<Awaited<ReturnType<typeof readAgentRow>>>;
-type ComputeWaitReason = "compute-capacity" | null;
 type TurnIntentRow = {
   turnID: string;
   commandID: string;
@@ -65,32 +50,73 @@ type TurnIntentRow = {
   at: number;
 };
 
-function sanitizeFailureMessage(message: string | null | undefined): string | null {
-  if (!message) return message ?? null;
-  const trimmed = message.trim();
-  const start = trimmed.indexOf("[{");
-  if (start === -1 || !trimmed.endsWith("]")) return message;
-  try {
-    const parsed: unknown = JSON.parse(trimmed.slice(start));
-    if (
-      Array.isArray(parsed) &&
-      parsed.length > 0 &&
-      parsed.every(
-        (i) => i && typeof i === "object" && "code" in i && "path" in i && "message" in i,
-      )
-    ) {
-      const prefix = trimmed.slice(0, start).trim();
-      return prefix ? `${prefix} ${ZOD_FAILURE_REPLACEMENT}` : ZOD_FAILURE_REPLACEMENT;
-    }
-  } catch {
-    /* preserve non-JSON message */
-  }
-  return message;
-}
-
-export function createAgentViews(deps: AgentViewsDeps) {
+export function createAgentViews(deps: {
+  database: Database;
+  hub: RuntimeHub;
+  archives: AgentSessionArchives;
+  activity: AgentActivity;
+}) {
   const { database, hub, archives, activity } = deps;
   const inFlightViews = new Map<string, Promise<Awaited<ReturnType<typeof loadView>>>>();
+  const checkoutDirectories = new Map<string, string>();
+
+  async function resolveCheckoutDirectory(
+    attemptID: string,
+    client: ReturnType<typeof createAttemptOpenCodeClient>,
+  ) {
+    const cached = checkoutDirectories.get(attemptID);
+    if (cached !== undefined) return cached;
+    const dir = await readOpenCodeWorkspace(client)
+      .then((w) => w.checkoutDirectory)
+      .catch(() => undefined);
+    if (dir !== undefined) {
+      if (checkoutDirectories.size >= 128) {
+        const oldest = checkoutDirectories.keys().next().value;
+        if (oldest !== undefined) checkoutDirectories.delete(oldest);
+      }
+      checkoutDirectories.set(attemptID, dir);
+    }
+    return dir;
+  }
+
+  async function resolveWorkspaceAttempt(changeID: string, originalAttemptID?: string) {
+    if (!originalAttemptID)
+      return (
+        (
+          await database.db
+            .select({ id: runtimeAttempt.id, state: runtimeAttempt.state })
+            .from(changeTable)
+            .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
+            .where(and(eq(changeTable.id, changeID), eq(runtimeAttempt.state, "ready")))
+            .limit(1)
+        )[0] ?? null
+      );
+    const [current, original] = [
+      alias(runtimeAttempt, "current"),
+      alias(runtimeAttempt, "original"),
+    ];
+    return (
+      (
+        await database.db
+          .select({ id: current.id, state: current.state })
+          .from(changeTable)
+          .innerJoin(current, eq(current.id, changeTable.runtimeAttemptId))
+          .innerJoin(original, eq(original.id, originalAttemptID))
+          .where(
+            and(
+              eq(changeTable.id, changeID),
+              inArray(changeTable.state, ["starting", "active"]),
+              eq(current.changeId, changeTable.id),
+              eq(original.changeId, changeTable.id),
+              eq(current.workspaceId, original.workspaceId),
+              isNotNull(current.workspaceId),
+              gt(current.generation, original.generation),
+            ),
+          )
+          .limit(1)
+      )[0] ?? null
+    );
+  }
 
   async function retainedMessages(conversationID: string, contextID?: string) {
     const [match] = await database.db
@@ -99,13 +125,13 @@ export function createAgentViews(deps: AgentViewsDeps) {
         changeId: conversationContext.changeId,
         original: conversationContext.original,
         nativeSessionId: conversationContext.nativeSessionId,
-        archivedSession: conversationContext.archivedSession,
+        transcript: conversationContext.transcript,
       })
       .from(conversationContext)
       .where(
         and(
           eq(conversationContext.conversationId, conversationID),
-          isNotNull(conversationContext.archivedSession),
+          eq(conversationContext.kind, "coding"),
           contextID === undefined
             ? eq(conversationContext.original, true)
             : eq(conversationContext.id, contextID),
@@ -113,66 +139,28 @@ export function createAgentViews(deps: AgentViewsDeps) {
       )
       .limit(1);
     if (!match?.changeId) return;
-    const archived = parseArchivedSessionFields(
-      match.archivedSession &&
-        typeof match.archivedSession === "object" &&
-        !Array.isArray(match.archivedSession)
-        ? (match.archivedSession as Record<string, unknown>)
-        : null,
-    );
-    const original = alias(runtimeAttempt, "original");
-    const current = alias(runtimeAttempt, "current");
-    const [resolved] = await database.db
-      .select({ changeID: changeTable.id, attemptID: current.id })
-      .from(changeTable)
-      .leftJoin(
-        original,
-        archived.runtimeAttemptID
-          ? eq(original.id, archived.runtimeAttemptID)
-          : expression<boolean>`false`,
-      )
-      .leftJoin(
-        current,
-        and(
-          eq(current.id, changeTable.runtimeAttemptId),
-          eq(current.state, "ready"),
-          eq(current.workspaceId, original.workspaceId),
-          isNotNull(current.workspaceId),
-        ),
-      )
-      .where(eq(changeTable.id, match.changeId))
-      .limit(1);
-    if (!resolved) return;
-    if (!archived.confirmed) return { messages: [], messagesAvailable: true };
-    if (!resolved.attemptID || !hub.connected(resolved.attemptID)) {
-      return archives.retainedMessages(match.id).catch(() => undefined);
+    const saved = asRecord(match.transcript);
+    if (saved) {
+      const messages = parseRetainedMessages(saved);
+      if (messages.length > 0 || saved["messagesAvailable"] === true)
+        return { messages, messagesAvailable: true };
     }
-    const promptInputs = await readTurnPromptInputs(database, {
-      changeID: resolved.changeID,
-      contextID: match.original ? null : match.id,
-    });
+    if (!match.nativeSessionId) return;
+    const attempt = await resolveWorkspaceAttempt(match.changeId);
+    if (!attempt || !hub.connected(attempt.id)) return;
     try {
-      const client = createAttemptOpenCodeClient(hub, resolved.attemptID);
-      const sessionIDs = [
-        ...new Set(
-          [match.nativeSessionId, archived.opencodeSessionID].filter((id): id is string =>
-            Boolean(id),
-          ),
-        ),
-      ];
-      const all = (
-        await Promise.all(
-          sessionIDs.map((sid) =>
-            listOpenCodeSessionMessages(client, sid, promptInputs).then((r) => r.messages),
-          ),
-        )
-      ).flat();
-      return {
-        messages: [...new Map(all.map((m) => [m.id, m])).values()].sort((a, b) => a.at - b.at),
-        messagesAvailable: true,
-      };
+      const promptInputs = await readTurnPromptInputs(database, {
+        changeID: match.changeId,
+        contextID: match.original ? null : match.id,
+      });
+      const { messages } = await listOpenCodeSessionMessages(
+        createAttemptOpenCodeClient(hub, attempt.id),
+        match.nativeSessionId,
+        promptInputs,
+      );
+      return { messages, messagesAvailable: true };
     } catch {
-      return archives.retainedMessages(match.id).catch(() => undefined);
+      return;
     }
   }
 
@@ -180,7 +168,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
     attemptID: string,
     session: SessionRow & { sessionID: string },
     intents: TurnIntentRow[],
-    turn: TurnObservation,
     includeNavigation: boolean,
   ) {
     const promptInputsFor = (sid: string) =>
@@ -192,9 +179,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
     try {
       const client = createAttemptOpenCodeClient(hub, attemptID);
       const checkoutDirectoryPromise = includeNavigation
-        ? readOpenCodeWorkspace(client)
-            .then((w) => w.checkoutDirectory)
-            .catch(() => undefined)
+        ? resolveCheckoutDirectory(attemptID, client)
         : Promise.resolve(undefined);
       const checkoutOption = includeNavigation
         ? { checkoutDirectory: () => checkoutDirectoryPromise }
@@ -221,21 +206,17 @@ export function createAgentViews(deps: AgentViewsDeps) {
             ).catch(() => null)
           : Promise.resolve(null),
       ]);
-      const messages = impl
-        ? [...impl.messages, ...primary.messages].sort((a, b) => a.at - b.at)
-        : primary.messages;
-      const todos = extractOpenCodeTodos(
-        impl
-          ? [...readOpenCodePageMessages(impl.page), ...readOpenCodePageMessages(primary.page)]
-          : primary.page,
-      );
-      if (turn) {
-        const intent = intents.find(
-          (i) => i.sessionID === session.sessionID && i.turnID === turn.id,
-        );
-        if (intent) turn.usage = observeOpenCodeUsage(primary.page.data, intent.promptID);
-      }
-      return { messages, todos, messagesAvailable: true };
+      return {
+        messages: impl
+          ? [...impl.messages, ...primary.messages].sort((a, b) => a.at - b.at)
+          : primary.messages,
+        todos: extractOpenCodeTodos(
+          impl
+            ? [...readOpenCodePageMessages(impl.page), ...readOpenCodePageMessages(primary.page)]
+            : primary.page,
+        ),
+        messagesAvailable: true,
+      };
     } catch {
       return {
         messages: [] as ReturnType<typeof projectMessages>,
@@ -243,40 +224,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
         messagesAvailable: false,
       };
     }
-  }
-
-  async function resolveActivityRuntime(changeID: string, session: SessionRow) {
-    let activityAttemptID = session.runtimeAttemptID;
-    let activityRuntimeState = session.runtimeState;
-    let displayRuntimeState = session.runtimeState;
-    if (session.sessionID && ["failed", "stopped"].includes(session.runtimeState)) {
-      const current = alias(runtimeAttempt, "current");
-      const original = alias(runtimeAttempt, "original");
-      const [retained] = await database.db
-        .select({ id: current.id, state: current.state })
-        .from(changeTable)
-        .innerJoin(current, eq(current.id, changeTable.runtimeAttemptId))
-        .innerJoin(original, eq(original.id, session.runtimeAttemptID))
-        .where(
-          and(
-            eq(changeTable.id, changeID),
-            inArray(changeTable.state, ["starting", "active"]),
-            eq(current.changeId, changeTable.id),
-            eq(original.changeId, changeTable.id),
-            eq(current.workspaceId, original.workspaceId),
-            isNotNull(current.workspaceId),
-            gt(current.generation, original.generation),
-          ),
-        );
-      if (retained) {
-        displayRuntimeState = retained.state;
-        if (retained.state === "ready") {
-          activityAttemptID = retained.id;
-          activityRuntimeState = retained.state;
-        }
-      }
-    }
-    return { activityAttemptID, activityRuntimeState, displayRuntimeState };
   }
 
   async function resolveSessionMessages(
@@ -287,7 +234,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
     activityRuntimeState: string,
     session: SessionRow,
     intents: TurnIntentRow[],
-    turn: TurnObservation,
+    turn: Awaited<ReturnType<typeof readTurnObservation>>,
   ) {
     const empty = {
       messages: [] as ReturnType<typeof projectMessages>,
@@ -300,7 +247,6 @@ export function createAgentViews(deps: AgentViewsDeps) {
         activityAttemptID,
         { ...session, sessionID: session.sessionID },
         intents,
-        turn,
         includeNavigation,
       );
       if (live.messagesAvailable) return live;
@@ -319,127 +265,76 @@ export function createAgentViews(deps: AgentViewsDeps) {
     return empty;
   }
 
-  function resolveViewState(
-    session: SessionRow,
-    turn: TurnObservation,
-    preparingNewTurn: boolean,
-    failed: boolean,
-  ) {
-    if (preparingNewTurn) return "starting" as const;
-    if (session.state === "stopped") return "stopped" as const;
-    if (failed) return "failed" as const;
-    return turn?.state === "pending" || turn?.state === "dispatching"
-      ? ("starting" as const)
-      : session.state;
-  }
-
-  function buildSessionView(
-    session: SessionRow,
-    turn: TurnObservation,
-    displayRuntimeState: string,
-    runtimeConnected: boolean,
-    computeWait: ComputeWaitReason,
-    resolved: {
-      messages: ReturnType<typeof projectMessages>;
-      todos: AgentTodoItem[];
-      messagesAvailable: boolean;
-    },
-    admittedMessages: Array<{
-      id: string;
-      commandId: string;
-      role: "user";
-      text: string;
-      at: number;
-    }>,
-    includeNavigation: boolean,
-  ) {
-    const failed = turn?.state === "failed";
-    const preparingNewTurn = Boolean(
-      turn &&
-        turn.id !== session.activeTurnID &&
-        (turn.state === "pending" || turn.state === "dispatching"),
-    );
-    const rawError = failed
-      ? (turn?.summary ?? session.lastError)
-      : preparingNewTurn
-        ? null
-        : session.lastError;
-    return {
-      computeWait,
-      state: resolveViewState(session, turn, preparingNewTurn, failed),
-      turn,
-      runtimeState: displayRuntimeState,
-      lastError: sanitizeFailureMessage(rawError),
-      commitSHA: session.headSHA,
-      messages: navigationMessages(resolved.messages, includeNavigation),
-      ...(admittedMessages.length ? { admittedMessages } : {}),
-      ...(resolved.todos.length ? { todos: resolved.todos } : {}),
-      messagesAvailable: resolved.messagesAvailable,
-      sessionAvailable: Boolean(
-        session.implementationSessionID && session.implementationSessionConfirmed,
-      ),
-      runtimeConnected,
-    };
-  }
-
-  const runBeforeSessionRead = () => deps.onBeforeSessionRead?.();
-
-  async function loadView(
-    changeID: string,
-    turnID?: string,
-    history = true,
-    includeNavigation = true,
-  ) {
-    const [[waiting], turn, intents] = await Promise.all([
-      database.db
-        .select({
-          reason: runtimeAttempt.computeWaitReason,
-        })
-        .from(runtimeAttempt)
-        .innerJoin(changeTable, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-        .where(eq(changeTable.id, changeID)),
-      readTurnObservation(database, { changeID, ...(turnID ? { turnID } : {}) }),
-      history
-        ? database.db
+  const readTurnIntents = (changeID: string) =>
+    database.db
+      .select({
+        turnID: agentTurn.id,
+        commandID: agentTurn.commandId,
+        sessionID: expression<string>`${agentTurn.codingSessionId}`,
+        promptID: expression<string>`${agentTurn.codingPromptId}`,
+        bootstrap: expression<boolean>`${agentTurn.input}->>'kind'='change-start'`,
+        text: expression<string | null>`${agentTurn.input}->>'text'`,
+        at: expression<number>`EXTRACT(EPOCH FROM ${agentTurn.createdAt})::float8 * 1000`,
+      })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.changeId, changeID),
+          isNotNull(agentTurn.codingPromptId),
+          expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM (${database.db
             .select({
-              turnID: agentTurn.id,
-              commandID: agentTurn.commandId,
-              sessionID: expression<string>`${agentTurn.codingSessionId}`,
-              promptID: expression<string>`${agentTurn.codingPromptId}`,
-              bootstrap: expression<boolean>`${agentTurn.input}->>'kind'='change-start'`,
-              text: expression<string | null>`${agentTurn.input}->>'text'`,
-              at: expression<number>`EXTRACT(EPOCH FROM ${agentTurn.createdAt})::float8 * 1000`,
+              contextID: expression<
+                string | null
+              >`${ticketConversation.activeCodingContextId}::text`,
             })
-            .from(agentTurn)
-            .where(
-              and(
-                eq(agentTurn.changeId, changeID),
-                isNotNull(agentTurn.codingPromptId),
-                expression`${agentTurn.input}->>'contextId' IS NOT DISTINCT FROM (${database.db
-                  .select({
-                    contextID: expression<
-                      string | null
-                    >`${ticketConversation.activeCodingContextId}::text`,
-                  })
-                  .from(ticketConversation)
-                  .innerJoin(changeTable, eq(changeTable.ticketId, ticketConversation.ticketId))
-                  .where(eq(changeTable.id, changeID))})`,
-              ),
-            )
-            .orderBy(
-              desc(
-                expression<
-                  string | null
-                >`(${agentTurn.meta}->>'codingIntentCreatedAt')::timestamptz`,
-              ),
-              desc(agentTurn.id),
-            )
-            .limit(100)
-        : Promise.resolve<TurnIntentRow[]>([]),
-    ]);
-    const computeWait =
-      turn?.state === "pending" || turn?.state === "dispatching" ? (waiting?.reason ?? null) : null;
-    const admittedMessages = intents.toReversed().flatMap((i) =>
+            .from(ticketConversation)
+            .innerJoin(changeTable, eq(changeTable.ticketId, ticketConversation.ticketId))
+            .where(eq(changeTable.id, changeID))})`,
+        ),
+      )
+      .orderBy(
+        desc(expression<string | null>`(${agentTurn.meta}->>'codingIntentCreatedAt')::timestamptz`),
+        desc(agentTurn.id),
+      )
+      .limit(100);
+
+  async function resolveDisplayRuntime(changeID: string, session: SessionRow) {
+    let [activityAttemptID, activityRuntimeState, displayRuntimeState] = [
+      session.runtimeAttemptID,
+      session.runtimeState,
+      session.runtimeState,
+    ];
+    if (session.sessionID && ["failed", "stopped"].includes(session.runtimeState)) {
+      const retained = await resolveWorkspaceAttempt(changeID, session.runtimeAttemptID);
+      if (retained) {
+        displayRuntimeState = retained.state;
+        if (retained.state === "ready") {
+          activityAttemptID = retained.id;
+          activityRuntimeState = retained.state;
+        }
+      }
+    }
+    return { activityAttemptID, activityRuntimeState, displayRuntimeState };
+  }
+
+  const resolveState = (
+    session: SessionRow,
+    turn: Awaited<ReturnType<typeof readTurnObservation>>,
+    preparing: boolean,
+    failed: boolean,
+  ) =>
+    preparing
+      ? ("starting" as const)
+      : session.state === "stopped"
+        ? ("stopped" as const)
+        : failed
+          ? ("failed" as const)
+          : turn?.state === "pending" || turn?.state === "dispatching"
+            ? ("starting" as const)
+            : session.state;
+
+  const formatAdmitted = (intents: readonly TurnIntentRow[]) =>
+    intents.toReversed().flatMap((i) =>
       !i.bootstrap && i.text !== null
         ? [
             {
@@ -452,11 +347,54 @@ export function createAgentViews(deps: AgentViewsDeps) {
           ]
         : [],
     );
-    await runBeforeSessionRead();
-    const [session, [emptyCommit]] = await Promise.all([
-      readAgentRow(database, changeID),
-      turn?.state === "completed"
-        ? database.db
+
+  function buildSessionView(
+    session: SessionRow,
+    turn: Awaited<ReturnType<typeof readTurnObservation>>,
+    displayRuntimeState: string,
+    runtimeConnected: boolean,
+    computeWait: "compute-capacity" | null,
+    resolved: {
+      messages: ReturnType<typeof projectMessages>;
+      todos: AgentTodoItem[];
+      messagesAvailable: boolean;
+    },
+    admittedMessages: ReturnType<typeof formatAdmitted>,
+    includeNavigation: boolean,
+  ) {
+    const failed = turn?.state === "failed";
+    const preparing = Boolean(
+      turn &&
+        turn.id !== session.activeTurnID &&
+        (turn.state === "pending" || turn.state === "dispatching"),
+    );
+    return {
+      computeWait,
+      state: resolveState(session, turn, preparing, failed),
+      turn,
+      runtimeState: displayRuntimeState,
+      lastError:
+        (failed ? (turn?.summary ?? session.lastError) : preparing ? null : session.lastError) ??
+        null,
+      commitSHA: session.headSHA,
+      messages: navigationMessages(resolved.messages, includeNavigation),
+      ...(admittedMessages.length ? { admittedMessages } : {}),
+      ...(resolved.todos.length ? { todos: resolved.todos } : {}),
+      messagesAvailable: resolved.messagesAvailable,
+      sessionAvailable: Boolean(
+        session.implementationSessionID && session.implementationSessionConfirmed,
+      ),
+      runtimeConnected,
+    };
+  }
+
+  const readEmptyCommit = async (
+    changeID: string,
+    turn: Awaited<ReturnType<typeof readTurnObservation>>,
+  ) =>
+    turn?.state === "completed"
+      ? ((
+          await database.db
             .select({
               summary: expression<string | null>`${agentTurn.meta}->>'emptyCommitSummary'`,
             })
@@ -468,15 +406,38 @@ export function createAgentViews(deps: AgentViewsDeps) {
                 expression`(${agentTurn.meta}->>'emptyCommitSummary') IS NOT NULL`,
               ),
             )
-        : Promise.resolve([]),
+        )[0]?.summary ?? null)
+      : null;
+
+  async function loadView(
+    changeID: string,
+    turnID?: string,
+    history = true,
+    includeNavigation = true,
+  ) {
+    const [[waiting], turn, intents] = await Promise.all([
+      database.db
+        .select({ reason: runtimeAttempt.computeWaitReason })
+        .from(runtimeAttempt)
+        .innerJoin(changeTable, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
+        .where(eq(changeTable.id, changeID)),
+      readTurnObservation(database, { changeID, ...(turnID ? { turnID } : {}) }),
+      history ? readTurnIntents(changeID) : Promise.resolve<TurnIntentRow[]>([]),
     ]);
-    if (turn && emptyCommit?.summary) turn.summary = emptyCommit.summary;
+    const computeWait =
+      turn?.state === "pending" || turn?.state === "dispatching" ? (waiting?.reason ?? null) : null;
+    const admittedMessages = formatAdmitted(intents);
+    const [session, emptySummary] = await Promise.all([
+      readAgentRow(database, changeID),
+      readEmptyCommit(changeID, turn),
+    ]);
+    if (turn && emptySummary) turn.summary = emptySummary;
     if (!session) {
       activity.bindActivity(changeID);
       return {
         state: turn ? (NO_SESSION_STATE[turn.state] ?? ("starting" as const)) : ("idle" as const),
         turn,
-        lastError: sanitizeFailureMessage(turn?.summary),
+        lastError: turn?.summary ?? null,
         messages: [],
         ...(admittedMessages.length ? { admittedMessages } : {}),
         messagesAvailable: true,
@@ -486,7 +447,7 @@ export function createAgentViews(deps: AgentViewsDeps) {
       };
     }
     const { activityAttemptID, activityRuntimeState, displayRuntimeState } =
-      await resolveActivityRuntime(changeID, session);
+      await resolveDisplayRuntime(changeID, session);
     activity.bindActivity(
       changeID,
       session.sessionConfirmed && session.sessionID && activityRuntimeState === "ready"
@@ -517,14 +478,23 @@ export function createAgentViews(deps: AgentViewsDeps) {
 
   function get(changeID: string, turnID?: string, history = true, includeNavigation = true) {
     if (turnID !== undefined) return loadView(changeID, turnID, history, includeNavigation);
-    const key = `${changeID}:${history ? 1 : 0}:${includeNavigation ? 1 : 0}`;
+    const key = `${changeID}:${history ? 1 : 0}`;
     const existing = inFlightViews.get(key);
-    if (existing) return existing;
-    const pending = loadView(changeID, undefined, history, includeNavigation).finally(() => {
-      if (inFlightViews.get(key) === pending) inFlightViews.delete(key);
-    });
-    inFlightViews.set(key, pending);
-    return pending;
+    const shared =
+      existing ??
+      (() => {
+        const pending = loadView(changeID, undefined, history, true).finally(() => {
+          if (inFlightViews.get(key) === pending) inFlightViews.delete(key);
+        });
+        inFlightViews.set(key, pending);
+        return pending;
+      })();
+    return includeNavigation
+      ? shared
+      : shared.then((view) => ({
+          ...view,
+          messages: navigationMessages(view.messages, false),
+        }));
   }
 
   return {

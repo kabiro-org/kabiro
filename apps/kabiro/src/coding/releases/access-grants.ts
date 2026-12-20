@@ -4,10 +4,10 @@ import { type createDatabase, type DbExecutor, isUniqueViolation } from "#db/cli
 import { notifyInvalidation } from "#db/invalidation";
 import { projectReleaseGrant, project as projectTable } from "#db/schema";
 import { externalAccessInput, releasePackageOwner } from "#domain/project";
+import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import type { createForgejoReleases } from "#forge/releases";
-import { boundForgeRepositoryFromURL } from "#forge/repository";
-import { createAccessController } from "../../platform/access/api";
+import { forgeRepositoryFromURL } from "#forge/repository";
 import { projectAccessIn } from "../../platform/access/authority";
 import { createTypedOpenBaoStore, type OpenBaoOptions } from "../../platform/secrets/openbao";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -27,25 +27,24 @@ export type ReleaseSecrets = {
 export const createReleaseSecrets = (options?: OpenBaoOptions): ReleaseSecrets =>
   createTypedOpenBaoStore<ReleaseCredential>(undefined, options);
 export const publicationWorkflow = ".forgejo/workflows/kabiro-release.yml";
-
 export const notifyReleaseInvalidation = (db: DbExecutor, projectID: string) =>
   notifyInvalidation(db, [
     { projectId: projectID, scope: "system" },
     { projectId: projectID, scope: "releases" },
   ]);
 
-export const readProjectReleaseGrants = async (db: DbExecutor, projectID: string) => {
-  const rows = await db
-    .select()
-    .from(projectReleaseGrant)
-    .where(eq(projectReleaseGrant.projectId, projectID))
-    .orderBy(asc(projectReleaseGrant.createdAt), asc(projectReleaseGrant.id));
-  return rows.map((row) => ({
+export const readProjectReleaseGrants = async (db: DbExecutor, projectID: string) =>
+  (
+    await db
+      .select()
+      .from(projectReleaseGrant)
+      .where(eq(projectReleaseGrant.projectId, projectID))
+      .orderBy(asc(projectReleaseGrant.createdAt), asc(projectReleaseGrant.id))
+  ).map((row) => ({
     ...row,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }));
-};
 
 export type ReleaseControllerOptions = {
   database: ReturnType<typeof createDatabase>;
@@ -60,21 +59,15 @@ export type ReleaseControllerOptions = {
   apiURL: string;
   publicURL: string;
   owner: string;
-  access?: Pick<
-    ReturnType<typeof createAccessController>,
-    "requireProject" | "requireDevelopment" | "canDevelop"
-  >;
 };
 
 const releaseLocks = createKeyedQueue();
 
 export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   const { database, publication, secrets } = options;
-  const access = options.access ?? createAccessController(database);
-  const repository = (url: string) =>
-    boundForgeRepositoryFromURL(
+  const repoOf = (url: string) =>
+    forgeRepositoryFromURL(
       url,
-      options,
       () =>
         new CommandError("conflict", "Project does not identify the configured Forgejo repository"),
     );
@@ -85,7 +78,7 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
     if (!row) throw new CommandError("not-found", "Project not found");
-    return { ...row, repository: repository(row.repositoryURL) };
+    return { ...row, repository: repoOf(row.repositoryURL) };
   }
 
   async function authorize(db: DbExecutor, userID: string, projectID: string, manage = false) {
@@ -93,32 +86,6 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     if (manage && !caps.manage)
       throw new CommandError("forbidden", "Project Manager access required");
     if (!caps.develop) throw new CommandError("forbidden", "Developer access required");
-  }
-
-  async function provisionMachine(
-    projectID: string,
-    repositoryURL: string,
-    username: string,
-    secretKey: string,
-    scope: "git" | "packages" | "publish",
-  ) {
-    if (!secrets.configured)
-      throw new CommandError("unavailable", "Release credential store is unavailable");
-    const intended: ReleaseCredential = {
-      username,
-      password: crypto.randomUUID() + crypto.randomUUID(),
-    };
-    const cred = await secrets
-      .create(secretKey, intended)
-      .then(() => intended)
-      .catch(() => secrets.read(secretKey));
-    if (!cred) throw new CommandError("unavailable", "Machine credential outcome is unconfirmed");
-    await publication.ensureMachine(cred.username, cred.password);
-    const repo = repository(repositoryURL);
-    if (scope === "git") await publication.gitGrant(repo, username);
-    else
-      await publication.packageGrant(releasePackageOwner(projectID), username, scope === "publish");
-    return { ...cred, repository: repo };
   }
 
   async function saveActiveGrant(
@@ -133,30 +100,19 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       createdAt?: string;
     },
   ) {
+    const { createdAt, ...base } = fields;
     try {
       await database.db.transaction(async (tx) => {
         await tx
           .insert(projectReleaseGrant)
           .values({
-            id: fields.id,
+            ...base,
             projectId: projectID,
-            name: fields.name,
-            scope: fields.scope,
-            username: fields.username,
-            secretKey: fields.secretKey,
-            releaseId: fields.releaseId,
-            ...(fields.createdAt ? { createdAt: new Date(fields.createdAt) } : {}),
+            ...(createdAt ? { createdAt: new Date(createdAt) } : {}),
           })
           .onConflictDoUpdate({
             target: projectReleaseGrant.id,
-            set: {
-              name: fields.name,
-              scope: fields.scope,
-              username: fields.username,
-              secretKey: fields.secretKey,
-              releaseId: fields.releaseId,
-              updatedAt: query`now()`,
-            },
+            set: { ...base, updatedAt: query`now()` },
           });
         await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
       });
@@ -168,17 +124,13 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
   }
 
   async function revoke(projectID: string, id: string) {
-    const [ctx] = await database.db
-      .select({
-        repositoryURL: projectTable.repositoryUrl,
-        username: projectReleaseGrant.username,
-      })
-      .from(projectReleaseGrant)
-      .innerJoin(projectTable, eq(projectTable.id, projectReleaseGrant.projectId))
-      .where(and(eq(projectReleaseGrant.id, id), eq(projectReleaseGrant.projectId, projectID)));
+    const [ctx] = await database.client<{ repositoryURL: string; username: string }[]>`
+      SELECT p.repository_url AS "repositoryURL", g.username
+      FROM kabiro.project_release_grant g JOIN kabiro.project p ON p.id=g.project_id
+      WHERE g.id=${id} AND g.project_id=${projectID}`;
     if (!ctx) return false;
     await publication.revokeMachine(
-      repository(ctx.repositoryURL),
+      repoOf(ctx.repositoryURL),
       releasePackageOwner(projectID),
       ctx.username,
     );
@@ -189,6 +141,78 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       await notifyInvalidation(tx, { projectId: projectID, scope: "releases" });
     });
     return true;
+  }
+
+  async function resolveBaseCred(
+    secretKey: string,
+    username: string,
+    persistToken: boolean,
+    existing: ReleaseCredential | undefined,
+  ): Promise<ReleaseCredential> {
+    if (!secrets.configured)
+      throw new CommandError("unavailable", "Release credential store is unavailable");
+    const password = existing?.password ?? crypto.randomUUID() + crypto.randomUUID();
+    if (persistToken) return { username: existing?.username ?? username, password };
+    const intended: ReleaseCredential = { username, password };
+    const saved = await secrets
+      .create(secretKey, intended)
+      .then(() => intended)
+      .catch(() => secrets.read(secretKey));
+    if (!saved) throw new CommandError("unavailable", "Machine credential outcome is unconfirmed");
+    return saved;
+  }
+
+  async function provisionMachineGrant(p: {
+    projectID: string;
+    repo: ForgeRepository;
+    grantID: string;
+    name: string;
+    scope: "git" | "packages" | "publish";
+    username: string;
+    secretKey: string;
+    releaseId: string | null;
+    createdAt?: string | undefined;
+    persistToken?: boolean;
+    rollbackOnError?: boolean;
+  }): Promise<{ username: string; token: string }> {
+    const owner = releasePackageOwner(p.projectID);
+    const existing = p.persistToken ? await secrets.read(p.secretKey) : undefined;
+    try {
+      let username = existing?.username ?? p.username;
+      let token = existing?.token;
+      if (!token) {
+        const base = await resolveBaseCred(
+          p.secretKey,
+          p.username,
+          Boolean(p.persistToken),
+          existing,
+        );
+        username = base.username;
+        await publication.ensureMachine(base.username, base.password);
+        if (p.scope === "git") await publication.gitGrant(p.repo, base.username);
+        else await publication.packageGrant(owner, base.username, p.scope === "publish");
+        token = (
+          await publication.issueToken(p.repo, base.username, base.password, p.scope, p.grantID)
+        ).sha1;
+        if (p.persistToken) await secrets.create(p.secretKey, { ...base, token });
+      }
+      await saveActiveGrant(p.projectID, {
+        id: p.grantID,
+        name: p.name,
+        scope: p.scope,
+        username,
+        secretKey: p.secretKey,
+        releaseId: p.releaseId,
+        ...(p.createdAt ? { createdAt: p.createdAt } : {}),
+      });
+      return { username, token };
+    } catch (cause) {
+      if (p.rollbackOnError !== false)
+        await publication
+          .revokeMachine(p.repo, owner, p.username)
+          .catch(reportFailure("Release credential rollback failed"));
+      throw cause;
+    }
   }
 
   async function createAccessGrant(
@@ -212,34 +236,17 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
       if (replacesID) await revoke(projectID, replacesID);
       return { id: cmd.commandID, username: existing.username, token: null };
     }
-    const { repositoryURL, repository: repo } = await project(projectID);
-    const username = `fr-${cmd.commandID.replaceAll("-", "")}`;
-    const secretKey = `release-access/${projectID}/${cmd.commandID}`;
-    let created: { username: string; token: string };
-    try {
-      const cred = await provisionMachine(projectID, repositoryURL, username, secretKey, cmd.scope);
-      const token = await publication.issueToken(
-        repo,
-        cred.username,
-        cred.password,
-        cmd.scope,
-        cmd.commandID,
-      );
-      await saveActiveGrant(projectID, {
-        id: cmd.commandID,
-        name: cmd.name,
-        scope: cmd.scope,
-        username,
-        secretKey,
-        releaseId: null,
-      });
-      created = { username: cred.username, token: token.sha1 };
-    } catch (cause) {
-      await publication
-        .revokeMachine(repo, releasePackageOwner(projectID), username)
-        .catch(reportFailure("Release access revocation failed after grant error"));
-      throw cause;
-    }
+    const { repository: repo } = await project(projectID);
+    const created = await provisionMachineGrant({
+      projectID,
+      repo,
+      grantID: cmd.commandID,
+      name: cmd.name,
+      scope: cmd.scope,
+      username: `fr-${cmd.commandID.replaceAll("-", "")}`,
+      secretKey: `release-access/${projectID}/${cmd.commandID}`,
+      releaseId: null,
+    });
     if (replacesID) await revoke(projectID, replacesID);
     return { id: cmd.commandID, ...created };
   }
@@ -272,24 +279,22 @@ export function createReleaseAccessGrants(options: ReleaseControllerOptions) {
     });
 
   return {
-    access,
     project,
     lock: <T>(id: string, fn: (db: DbExecutor) => Promise<T>) =>
       releaseLocks.run(`release:${id}`, () => fn(database.db)),
     runProjectLock,
     authorize,
-    provisionMachine,
-    saveActiveGrant,
+    provisionMachineGrant,
     revoke,
     createAccess: (
       userID: string,
       projectID: string,
       input: z.input<typeof externalAccessInput>,
       replacesID?: string,
-    ) => {
-      const cmd = externalAccessInput.parse(input);
-      return withManageLock(userID, projectID, () => createAccessGrant(projectID, cmd, replacesID));
-    },
+    ) =>
+      withManageLock(userID, projectID, () =>
+        createAccessGrant(projectID, externalAccessInput.parse(input), replacesID),
+      ),
     rotateAccess: (userID: string, projectID: string, id: string, commandID: string) =>
       withManageLock(userID, projectID, async () => {
         const prev = await requireExternal(projectID, id);

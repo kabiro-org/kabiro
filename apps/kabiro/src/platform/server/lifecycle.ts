@@ -4,236 +4,87 @@ import { createUsageJournal } from "../usage/journal";
 import type { KabiroApplication } from "./application";
 import { logFailure } from "./failure-log";
 
-type LifecycleServices = Pick<
-  KabiroApplication,
-  | "database"
-  | "agentController"
-  | "attachmentStore"
-  | "buildBrowserController"
-  | "developerIDEEdge"
-  | "deliveryController"
-  | "environmentSecrets"
-  | "idleCompute"
-  | "knowledgeController"
-  | "monitoringWorker"
-  | "observeRecoveredRuntimes"
-  | "projectAgentController"
-  | "setupReadiness"
-  | "releaseController"
-  | "reviewMedia"
-  | "runtimeAccess"
-  | "wikiSourceUpdates"
-  | "accessRevocation"
-  | "workspaceCommands"
-  | "workspaceSubmission"
-> &
-  Partial<
-    Pick<
-      KabiroApplication,
-      | "changeController"
-      | "workspaceSources"
-      | "workspaceSSHGateway"
-      | "readInvalidationHub"
-      | "sweepDesktopVnc"
-    >
-  >;
-
-type LaneTask = readonly [failure: string, run: () => Promise<unknown>, everyMs?: number];
-type LaneSpec = readonly [delay: number, tasks: readonly LaneTask[], maxIdleDelayMs?: number];
-
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
-const MAX_IDLE_BACKOFF_MS = 60_000;
 
-function isActiveSweepOutcome(outcome: unknown): boolean {
-  if (outcome === true) return true;
-  if (typeof outcome === "number") return Number.isFinite(outcome) && outcome > 0;
-  if (Array.isArray(outcome)) return outcome.length > 0;
-  if (outcome && typeof outcome === "object") {
-    if ("active" in outcome && typeof outcome.active === "boolean") return outcome.active;
-    return Object.values(outcome).some((v) => typeof v === "number" && Number.isFinite(v) && v > 0);
-  }
-  return false;
-}
-
-// One process owns these observations; skipped ticks are never queued, and idle sweeps back off smoothly.
-function createLaneScheduler() {
-  const cancelTimers = new Set<() => void>();
-  const running = new Set<Promise<void>>();
-  let stopping = false;
-  let closing: Promise<void> | undefined;
-
-  function scheduleLane([delay, tasks, maxIdleDelayMs]: LaneSpec) {
-    const baseDelay = Math.max(1, delay);
-    const maxIdleDelay = Math.max(baseDelay, maxIdleDelayMs ?? MAX_IDLE_BACKOFF_MS);
-    const lastRunAt = new Map<number, number>();
-    let active = false;
-    let idleStreak = 0;
-    let currentDelay = baseDelay;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const clear = () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-    };
-    cancelTimers.add(clear);
-
-    const scheduleNext = (waitMs: number) => {
-      clear();
-      if (stopping) return;
-      timer = setTimeout(() => {
-        timer = undefined;
-        run();
-      }, waitMs);
-      timer.unref();
-    };
-
-    const runTasks = async () => {
-      let activeOrFailed = false;
-      const now = Date.now();
-      for (let i = 0; i < tasks.length; i++) {
-        if (stopping) return activeOrFailed;
-        const [failure, op, everyMs] = tasks[i] as LaneTask;
-        const prev = lastRunAt.get(i);
-        if (everyMs !== undefined) {
-          if (prev !== undefined && now - prev < everyMs) continue;
-          lastRunAt.set(i, now);
-        }
-        try {
-          if (isActiveSweepOutcome(await op())) activeOrFailed = true;
-        } catch (cause) {
-          activeOrFailed = true;
-          logFailure(failure, cause);
-        }
-      }
-      return activeOrFailed;
-    };
-
-    const run = () => {
-      if (stopping || active) return;
-      clear();
-      active = true;
-      let activeOrFailed = false;
-      const task = Promise.resolve()
-        .then(async () => {
-          activeOrFailed = await runTasks();
-        })
-        .catch((cause) => {
-          activeOrFailed = true;
-          logFailure("Background job lane failed", cause);
-        })
-        .finally(() => {
-          active = false;
-          running.delete(task);
-          if (stopping) return;
-          idleStreak = activeOrFailed ? 0 : idleStreak + 1;
-          currentDelay = activeOrFailed
-            ? baseDelay
-            : idleStreak > 1
-              ? Math.min(maxIdleDelay, currentDelay * 2)
-              : baseDelay;
-          scheduleNext(currentDelay);
-        });
-      running.add(task);
-    };
-
-    run();
-  }
-
-  return {
-    scheduleLane,
-    close() {
-      if (closing) return closing;
-      stopping = true;
-      for (const cancel of cancelTimers) cancel();
-      cancelTimers.clear();
-      closing = Promise.all([...running]).then(() => {});
-      return closing;
-    },
-  };
-}
-
-export function startKabiroLifecycle(app: LifecycleServices) {
+export function startKabiroLifecycle(app: KabiroApplication) {
   app.observeRecoveredRuntimes();
   if (!app.idleCompute.sweep) app.idleCompute.start();
-  const scheduler = createLaneScheduler();
 
-  // 4 non-overlapping lanes avoid spawning dozens of independent timers competing for PostgreSQL.
-  const lanes: readonly LaneSpec[] = [
+  let stopping = false;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const running = new Set<Promise<void>>();
+
+  const tasks: ReadonlyArray<readonly [string, () => Promise<unknown>, number]> = [
+    ["Delivery observation failed", () => app.deliveryController.sweep(), 5_000],
     [
+      "Retained Build admission failed",
+      async () => (await app.agentController?.dispatchPending()) ?? false,
       5_000,
-      [
-        ["Delivery observation failed", () => app.deliveryController.sweep()],
-        [
-          "Retained Build admission failed",
-          async () => (await app.agentController?.dispatchReadyPending()) ?? false,
-        ],
-      ],
-      30_000,
     ],
+    ["Input observation failed", () => app.monitoringWorker.sweep(), 10_000],
     [
+      "Browser cleanup observation is unavailable",
+      () => app.buildBrowserController.reconcileCleanup(),
       10_000,
-      [
-        ["Input observation failed", () => app.monitoringWorker.sweep()],
-        [
-          "Browser cleanup observation is unavailable",
-          () => app.buildBrowserController.reconcileCleanup(),
-        ],
-        ["Wiki event admission failed", () => app.wikiSourceUpdates.drain()],
-        [
-          "Change branch recovery failed",
-          async () => (await app.changeController?.recover()) ?? false,
-        ],
-        ["Release observation is unavailable", () => app.releaseController.recover(), 15_000],
-      ],
     ],
     [
+      "Change branch recovery failed",
+      async () => (await app.changeController?.recover()) ?? false,
+      10_000,
+    ],
+    ["Release observation is unavailable", () => app.releaseController.recover(), 15_000],
+    [
+      "Idle compute reconciliation failed",
+      async () => (await app.idleCompute.sweep?.()) ?? false,
       30_000,
-      [
-        [
-          "Idle compute reconciliation failed",
-          async () => (await app.idleCompute.sweep?.()) ?? false,
-        ],
-        ["Editor access refresh failed", () => app.developerIDEEdge.sweep()],
-        ["Runtime access refresh failed", () => app.runtimeAccess.sweep(), MINUTE],
-        [
-          "Desktop VNC access refresh failed",
-          async () => (await app.sweepDesktopVnc?.()) ?? false,
-          MINUTE,
-        ],
-        ["Review media retention is unavailable", () => app.reviewMedia.sweep(), MINUTE],
-        ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), MINUTE],
-      ],
     ],
+    ["Editor access refresh failed", () => app.developerIDEEdge.sweep(), 30_000],
+    ["Review media retention is unavailable", () => app.reviewMedia.sweep(), MINUTE],
+    ["Attachment cleanup is unavailable", () => app.attachmentStore.sweep(), MINUTE],
+    ["Wiki reconciliation failed", () => app.knowledgeController.reconcile(), 15 * MINUTE],
+    ["Wiki hook reconciliation failed", () => app.wikiSourceUpdates.repair(), 15 * MINUTE],
+    ["Environment secret store renewal failed", async () => app.environmentSecrets.renew?.(), HOUR],
     [
-      15 * MINUTE,
-      [
-        ["Wiki reconciliation failed", () => app.knowledgeController.reconcile()],
-        ["Wiki hook reconciliation failed", () => app.wikiSourceUpdates.repair()],
-        [
-          "Environment secret store renewal failed",
-          async () => app.environmentSecrets.renew?.(),
-          HOUR,
-        ],
-        [
-          "Usage journal retention cleanup failed",
-          () => (app.database ? createUsageJournal(app.database).prune() : Promise.resolve(false)),
-          6 * HOUR,
-        ],
-      ],
+      "Usage journal retention cleanup failed",
+      () => (app.database ? createUsageJournal(app.database).prune() : Promise.resolve(false)),
+      6 * HOUR,
     ],
   ];
-  for (const lane of lanes) scheduler.scheduleLane(lane);
+
+  for (const [failure, run, everyMs] of tasks) {
+    const tick = () => {
+      if (stopping) return;
+      const p: Promise<void> = Promise.resolve()
+        .then(run)
+        .then(
+          () => {},
+          (cause) => logFailure(failure, cause),
+        )
+        .finally(() => {
+          running.delete(p);
+          if (stopping) return;
+          const timer = setTimeout(() => {
+            timers.delete(timer);
+            tick();
+          }, everyMs);
+          timer.unref();
+          timers.add(timer);
+        });
+      running.add(p);
+    };
+    tick();
+  }
 
   let closing: Promise<void> | undefined;
   return () => {
     closing ??= (async () => {
-      // Stop admitting ticks synchronously, drain native pause/resume ops, then join owned work.
+      stopping = true;
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
       await Promise.all([
         drainNativeOperations(100_000),
-        scheduler.close(),
+        Promise.all([...running]),
         app.workspaceCommands.close(),
         app.workspaceSSHGateway?.close(),
         app.workspaceSubmission.close(),

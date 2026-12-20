@@ -14,13 +14,6 @@ import type { createRuntimeController, RuntimeHub, RuntimeSocketData } from "../
 import type { DeveloperIDEGrant } from "./developer-ide-edge";
 import { createPersonalGit } from "./personal-git";
 
-type LifecycleInput = { workspaceID: string; requestID?: string | undefined };
-type StartInput = {
-  workspaceID?: string | undefined;
-  projectID?: string | undefined;
-  requestID?: string | undefined;
-};
-
 export function createWorkspaceLifecycle(
   database: ReturnType<typeof createDatabase>,
   runtimes: Pick<
@@ -29,7 +22,10 @@ export function createWorkspaceLifecycle(
   >,
 ) {
   return {
-    async start(userID: string, input: StartInput): Promise<unknown> {
+    async start(
+      userID: string,
+      input: { workspaceID?: string; projectID?: string; requestID?: string },
+    ) {
       if (input.workspaceID) {
         const access = await workspaceWriteAuthorityIn(database.db, input.workspaceID, userID);
         return access.changeID
@@ -40,8 +36,7 @@ export function createWorkspaceLifecycle(
       await projectDevelopmentAuthorityIn(database.db, userID, projectID);
       return runtimes.start(projectID, userID);
     },
-
-    async pause(userID: string, input: LifecycleInput): Promise<unknown> {
+    async pause(userID: string, input: { workspaceID: string; requestID?: string }) {
       const target = await resolveAuthorizedWorkspaceIn(
         database.db,
         { workspaceID: input.workspaceID, userID },
@@ -55,7 +50,6 @@ export function createWorkspaceLifecycle(
 }
 
 type EditorAuthorization = { token: string; grant: DeveloperIDEGrant };
-
 const diffSchema = z.strictObject({
   path: z.string().min(1).max(4096),
   scope: z.enum(["working", "staged", "unstaged", "base"]).optional(),
@@ -82,43 +76,42 @@ export function createDeveloperIDERuntime(
   access: ReturnType<typeof createRuntimeAccess>,
 ) {
   const git = createPersonalGit(database, hub);
-  const terminalGrants = new Map<
-    string,
-    { editorToken: string; attemptID: string; token: string }
-  >();
+  const lifecycle = createWorkspaceLifecycle(database, runtimes);
+  const terminalGrants = new Map<string, string>();
+  const pruneGrants = () => {
+    for (const [key, token] of terminalGrants) if (!access.has(token)) terminalGrants.delete(key);
+  };
 
-  function toContext(
+  const toContext = (
     workspaceID: string,
     row: Pick<
       AuthorizedWorkspaceRow,
       "available" | "kind" | "attemptID" | "attemptState" | "attemptFailure"
     >,
     activeCodingTurn = false,
-  ) {
-    if (!row.available) {
-      return {
-        workspaceID,
-        kind: row.kind,
-        attemptID: null,
-        state: "unavailable",
-        failure: "This implementation is no longer active. Its retained files are not replaced.",
-        writerState: "unavailable" as const,
-        canWrite: false,
-      };
-    }
-    return {
-      workspaceID,
-      kind: row.kind,
-      attemptID: row.attemptID,
-      state:
-        row.attemptState === "ready" && row.attemptID && !hub.connected(row.attemptID)
-          ? "reconnecting"
-          : (row.attemptState ?? "stopped"),
-      failure: row.attemptFailure,
-      writerState: activeCodingTurn ? ("agent" as const) : ("human" as const),
-      canWrite: !activeCodingTurn,
-    };
-  }
+  ) =>
+    !row.available
+      ? {
+          workspaceID,
+          kind: row.kind,
+          attemptID: null,
+          state: "unavailable",
+          failure: "This implementation is no longer active. Its retained files are not replaced.",
+          writerState: "unavailable" as const,
+          canWrite: false,
+        }
+      : {
+          workspaceID,
+          kind: row.kind,
+          attemptID: row.attemptID,
+          state:
+            row.attemptState === "ready" && row.attemptID && !hub.connected(row.attemptID)
+              ? "reconnecting"
+              : (row.attemptState ?? "stopped"),
+          failure: row.attemptFailure,
+          writerState: activeCodingTurn ? ("agent" as const) : ("human" as const),
+          canWrite: !activeCodingTurn,
+        };
 
   async function context(workspaceID: string, userID: string, write = false) {
     const row = await resolveAuthorizedWorkspaceIn(
@@ -148,11 +141,11 @@ export function createDeveloperIDERuntime(
   }
 
   async function executionToken(authorized: EditorAuthorization, attemptID: string) {
-    for (const [k, s] of terminalGrants) if (!access.has(s.token)) terminalGrants.delete(k);
+    pruneGrants();
     const key = `${authorized.token}:${attemptID}`;
-    let scoped = terminalGrants.get(key);
-    if (!scoped) {
-      const token = await access.issue({
+    let token = terminalGrants.get(key);
+    if (!token) {
+      token = await access.issue({
         attemptID,
         channel: "ide",
         userID: authorized.grant.userID,
@@ -160,18 +153,17 @@ export function createDeveloperIDERuntime(
         expires: authorized.grant.expires,
         mode: "embedded",
       });
-      scoped = { editorToken: authorized.token, attemptID, token };
-      terminalGrants.set(key, scoped);
+      terminalGrants.set(key, token);
     }
-    return scoped.token;
+    return token;
   }
 
-  async function readBody(request: Request) {
+  const readBody = async (request: Request) => {
     const parsed = await readBoundedJSON(request, { maxBytes: 64 * 1024, timeoutMs: 15_000 });
     return parsed.ok
       ? { ok: true as const, value: parsed.value }
       : { ok: false as const, response: json({ error: parsed.error }, parsed.status) };
-  }
+  };
 
   async function handleGit(wsID: string, action: string, req: Request, userID: string) {
     if (req.method !== "POST") return new Response(null, { status: 405 });
@@ -189,20 +181,6 @@ export function createDeveloperIDERuntime(
     return json(await git.mutate(wsID, userID, action, body.value));
   }
 
-  async function handlePause(source: AuthorizedWorkspaceRow, req: Request) {
-    if (req.body !== null) {
-      const body = await readBody(req);
-      if (!body.ok) return body.response;
-      pauseBodySchema.parse(body.value);
-    }
-    if (!source.attemptID)
-      throw new CommandError("not-found", "No execution exists for this Workspace");
-    return json(
-      (await runtimes.pause(source.attemptID)) ?? (await runtimes.get(source.attemptID)),
-      202,
-    );
-  }
-
   async function handleSelection(
     wsID: string,
     sub: string | undefined,
@@ -214,32 +192,34 @@ export function createDeveloperIDERuntime(
         ? json(await context(wsID, userID))
         : new Response(null, { status: 405 });
     if (req.method !== "POST") return new Response(null, { status: 405 });
-    const source = await resolveAuthorizedWorkspaceIn(
-      database.db,
-      { workspaceID: wsID, userID },
-      { write: true, attempt: sub === "ensure" ? "none" : "active-change" },
-    );
-    if (!source.available)
-      throw new CommandError("conflict", "This implementation is no longer active");
-    if (sub === "pause") return handlePause(source, req);
+    if (sub === "pause") {
+      if (req.body !== null) {
+        const body = await readBody(req);
+        if (!body.ok) return body.response;
+        pauseBodySchema.parse(body.value);
+      }
+      return json(await lifecycle.pause(userID, { workspaceID: wsID }), 202);
+    }
     if (sub === "activity") {
-      const current = toContext(wsID, source);
+      const current = await context(wsID, userID, true);
       if (!current.attemptID || current.state !== "ready" || !hub.use(current.attemptID))
         throw new CommandError("conflict", "Workspace compute is not running");
       return new Response(null, { status: 204 });
     }
-    const started = source.changeID
-      ? await runtimes.startPersisted(source.changeID, userID)
-      : await runtimes.start(source.projectID, userID, wsID);
+    const started = await lifecycle.start(userID, { workspaceID: wsID });
+    if (!started) return json(await context(wsID, userID), 202);
+    const source = await resolveAuthorizedWorkspaceIn(
+      database.db,
+      { workspaceID: wsID, userID },
+      { write: false, attempt: "none" },
+    );
     return json(
-      started
-        ? toContext(wsID, {
-            ...source,
-            attemptID: started.id,
-            attemptState: started.state,
-            attemptFailure: started.failure,
-          })
-        : await context(wsID, userID),
+      toContext(wsID, {
+        ...source,
+        attemptID: started.id,
+        attemptState: started.state,
+        attemptFailure: started.failure,
+      }),
       202,
     );
   }
@@ -292,7 +272,6 @@ export function createDeveloperIDERuntime(
       );
       return opM?.[1] && opM[2] ? handleOperation(opM, req, authorized) : undefined;
     },
-
     async socketData(
       suffix: string,
       authorized: EditorAuthorization,
@@ -311,18 +290,14 @@ export function createDeveloperIDERuntime(
         accessToken: await executionToken(authorized, attemptID),
       };
     },
-
     revokeEditor(editorToken: string) {
-      for (const [k, s] of terminalGrants) {
-        if (s.editorToken === editorToken) {
-          access.revoke(s.token);
-          terminalGrants.delete(k);
+      const prefix = `${editorToken}:`;
+      for (const [key, token] of terminalGrants)
+        if (key.startsWith(prefix)) {
+          access.revoke(token);
+          terminalGrants.delete(key);
         }
-      }
     },
-
-    sweep() {
-      for (const [k, s] of terminalGrants) if (!access.has(s.token)) terminalGrants.delete(k);
-    },
+    sweep: pruneGrants,
   };
 }

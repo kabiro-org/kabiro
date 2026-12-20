@@ -4,17 +4,7 @@ import * as integrations from "./integrations";
 import * as planning from "./planning";
 import * as platform from "./platform";
 
-// Introspection for deployment identity checks and owned integration fixtures.
-// Start alone resolves and executes functions.
-const authoredFunctions = {
-  ...agents,
-  ...coding,
-  ...integrations,
-  ...planning,
-  ...platform,
-};
-// The Solid compiler also adds module-URL metadata to namespace exports.
-// Only authored callable exports have a compiled function identity.
+const authoredFunctions = { ...agents, ...coding, ...integrations, ...planning, ...platform };
 export const kabiroFunctions = Object.fromEntries(
   Object.entries(authoredFunctions).filter(([, value]) => typeof value === "function"),
 ) as typeof authoredFunctions;

@@ -37,7 +37,6 @@ export type TicketView = {
   epicId?: string | null | undefined;
   convertedToEpicId?: string | null | undefined;
   trashedAt?: string | number | null | undefined;
-  trashStopPending?: boolean | null | undefined;
 };
 
 export type RequirementRevisionView = Omit<RequirementRevision, "author"> & {
@@ -71,7 +70,6 @@ export type TicketWorkspaceProps = {
   feedbackID?: string | undefined;
   current: {
     ticket: TicketView;
-    revisions: RequirementRevisionView[];
     documentRevisions: TicketDocumentRevisionView[];
     origin: { id: string; title: string } | null;
     followUps: Array<{ id: string; title: string }>;

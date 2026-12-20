@@ -10,178 +10,39 @@ export type DocumentSlashItem = {
   readonly keywords?: readonly string[] | undefined;
 };
 
-type DocumentBlockDescriptor = {
-  readonly id: string;
-  readonly labelKey: TranslationKey;
-  readonly section: DocumentBlockSection;
-  readonly command?: string;
-  readonly keywords: readonly string[];
-};
+const BLOCKS = [
+  ["paragraph", "tickets.blockParagraph", "basic", undefined, ["text"]],
+  ["heading-1", "tickets.blockHeading1", "basic", "#", ["h1", "title"]],
+  ["heading-2", "tickets.blockHeading2", "basic", "##", ["h2", "section"]],
+  ["heading-3", "tickets.blockHeading3", "basic", "###", ["h3"]],
+  ["bullet-list", "tickets.blockBulletList", "basic", "-", ["list"]],
+  ["numbered-list", "tickets.blockNumberedList", "basic", "1.", ["ordered", "list"]],
+  ["checklist", "tickets.blockChecklist", "basic", "[]", ["todo", "tasks"]],
+  ["quote", "tickets.blockQuote", "basic", ">", ["blockquote"]],
+  ["callout", "tickets.blockCallout", "structure", "[!]", ["note", "tip", "warning"]],
+  ["toggle", "tickets.blockToggle", "structure", "▸", ["collapse", "details"]],
+  ["code-block", "tickets.blockCodeBlock", "structure", "```", ["snippet"]],
+  ["table", "tickets.blockTable", "structure", undefined, []],
+  ["divider", "tickets.blockDivider", "structure", "---", ["hr", "separator"]],
+  ["image", "common.attachmentTypeImage", "structure", undefined, ["photo", "picture"]],
+  ["file", "common.file", "structure", undefined, ["attachment"]],
+  [
+    "acceptance",
+    "common.chatAcceptanceCriteria",
+    "ticket",
+    "/acceptance",
+    ["criteria", "akzeptanz"],
+  ],
+  ["non-goal", "tickets.outOfScope", "ticket", "/out-of-scope", ["exclusion", "scope"]],
+] as const satisfies ReadonlyArray<
+  readonly [string, TranslationKey, DocumentBlockSection, string | undefined, readonly string[]]
+>;
 
-const DOCUMENT_BLOCK_DESCRIPTORS = [
-  {
-    id: "paragraph",
-    labelKey: "tickets.blockParagraph",
-    section: "basic",
-    keywords: ["text", "paragraph", "absatz"],
-  },
-  {
-    id: "heading-1",
-    labelKey: "tickets.blockHeading1",
-    section: "basic",
-    command: "#",
-    keywords: ["h1", "heading", "heading 1", "title", "überschrift", "überschrift 1", "titel"],
-  },
-  {
-    id: "heading-2",
-    labelKey: "tickets.blockHeading2",
-    section: "basic",
-    command: "##",
-    keywords: ["h2", "heading", "heading 2", "section", "überschrift", "überschrift 2"],
-  },
-  {
-    id: "heading-3",
-    labelKey: "tickets.blockHeading3",
-    section: "basic",
-    command: "###",
-    keywords: ["h3", "heading", "heading 3", "subheading", "überschrift", "überschrift 3"],
-  },
-  {
-    id: "bullet-list",
-    labelKey: "tickets.blockBulletList",
-    section: "basic",
-    command: "-",
-    keywords: ["bullet", "list", "aufzählung", "liste", "stichpunkte"],
-  },
-  {
-    id: "numbered-list",
-    labelKey: "tickets.blockNumberedList",
-    section: "basic",
-    command: "1.",
-    keywords: ["numbered", "ordered", "list", "nummeriert", "liste"],
-  },
-  {
-    id: "checklist",
-    labelKey: "tickets.blockChecklist",
-    section: "basic",
-    command: "[]",
-    keywords: ["checklist", "todo", "tasks", "checkliste", "aufgaben"],
-  },
-  {
-    id: "quote",
-    labelKey: "tickets.blockQuote",
-    section: "basic",
-    command: ">",
-    keywords: ["quote", "blockquote", "zitat"],
-  },
-  {
-    id: "callout",
-    labelKey: "tickets.blockCallout",
-    section: "structure",
-    command: "[!]",
-    keywords: [
-      "callout",
-      "note",
-      "tip",
-      "warning",
-      "alert",
-      "info",
-      "hinweis",
-      "hinweisbox",
-      "tipp",
-      "warnung",
-    ],
-  },
-  {
-    id: "toggle",
-    labelKey: "tickets.blockToggle",
-    section: "structure",
-    command: "▸",
-    keywords: [
-      "toggle",
-      "collapse",
-      "collapsible",
-      "details",
-      "accordion",
-      "klappbereich",
-      "aufklappen",
-      "ausklappbar",
-    ],
-  },
-  {
-    id: "code-block",
-    labelKey: "tickets.blockCodeBlock",
-    section: "structure",
-    command: "```",
-    keywords: ["code", "code block", "codeblock", "snippet"],
-  },
-  {
-    id: "table",
-    labelKey: "tickets.blockTable",
-    section: "structure",
-    keywords: ["table", "tabelle"],
-  },
-  {
-    id: "divider",
-    labelKey: "tickets.blockDivider",
-    section: "structure",
-    command: "---",
-    keywords: ["divider", "separator", "hr", "line", "trennlinie", "linie"],
-  },
-  {
-    id: "image",
-    labelKey: "common.attachmentTypeImage",
-    section: "structure",
-    keywords: ["image", "picture", "photo", "bild", "foto"],
-  },
-  {
-    id: "file",
-    labelKey: "common.file",
-    section: "structure",
-    keywords: ["file", "attachment", "datei", "anhang"],
-  },
-  {
-    id: "acceptance",
-    labelKey: "common.chatAcceptanceCriteria",
-    section: "ticket",
-    command: "/acceptance",
-    keywords: [
-      "acceptance",
-      "acceptance criteria",
-      "acceptance criterion",
-      "criteria",
-      "criterion",
-      "akzeptanz",
-      "akzeptanzkriterien",
-      "kriterien",
-      "kriterium",
-    ],
-  },
-  {
-    id: "non-goal",
-    labelKey: "tickets.outOfScope",
-    section: "ticket",
-    command: "/out-of-scope",
-    keywords: [
-      "out-of-scope",
-      "out of scope",
-      "non-goal",
-      "non goal",
-      "exclusion",
-      "scope",
-      "nicht im umfang",
-      "ausschluss",
-      "nicht-ziel",
-      "abgrenzung",
-    ],
-  },
-] as const satisfies readonly DocumentBlockDescriptor[];
-
-export type DocumentBlock = (typeof DOCUMENT_BLOCK_DESCRIPTORS)[number]["id"];
+export type DocumentBlock = (typeof BLOCKS)[number][0];
 export type DocumentFormat = DocumentBlock | "heading" | "bold" | "italic" | "strike" | "code";
 
 export const documentBlocks: readonly { readonly id: DocumentBlock; readonly label: string }[] =
-  DOCUMENT_BLOCK_DESCRIPTORS.map(({ id, labelKey }) => ({
+  BLOCKS.map(([id, labelKey]) => ({
     id,
     get label() {
       return t(labelKey);
@@ -200,9 +61,7 @@ export type DocumentActiveMarks = {
     | "quote"
     | "callout"
     | "toggle"
-    | "code-block"
-    | "acceptance"
-    | "non-goal";
+    | "code-block";
   bold: boolean;
   italic: boolean;
   strike: boolean;
@@ -210,35 +69,8 @@ export type DocumentActiveMarks = {
   linkHref: string | null;
 };
 
-// Unsupported authored constructs stay in source instead of being dropped on save.
-export function supportsDocumentMarkdown(value: string) {
-  return !/(!\[|^\s*\[[^\]]+\]:|<\/?[a-z][^>]*>|^---\s*\n[\s\S]+?\n---\s*$)/im.test(
-    value
-      .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?^[ \t]*\1[ \t]*$/gm, "")
-      .replace(/(`+)[^`\n]*?\1/g, "")
-      .replace(/<br\s*\/?>/gi, "")
-      .replace(/<\/?(?:details(?:\s+open)?|summary)\s*>/gi, "")
-      .replace(/!\[[^\]]*\]\(\/api\/attachments\/[a-f0-9-]{36}\)/gi, ""),
-  );
-}
-
-export type DocumentEditor = {
-  element: HTMLElement;
-  focused(): boolean;
-  value(value: string): void;
-  editable(value: boolean): void;
-  activeMarks(): DocumentActiveMarks;
-  format(command: DocumentFormat, selection?: Range): void;
-  link(url: string, selection?: Range): void;
-  unlink(selection?: Range): void;
-  insertText(text: string, selection?: Range): void;
-  removeSlash(fallbackLength?: number): void;
-  slash(): { query: string; length: number } | undefined;
-  prepareAttachment(): (markdown: string) => void;
-  table(command: TableCommand): void;
-  language(value: string): void;
-  destroy(): void;
-};
+export type EditorRectangle = { left: number; top: number; right: number; bottom: number };
+export type EditorSelectionRange = { from: number; to: number };
 export type TableCommand =
   | "addColumnBefore"
   | "addColumnAfter"
@@ -248,39 +80,53 @@ export type TableCommand =
   | "deleteRow"
   | "toggleHeaderRow"
   | "deleteTable";
-export type DocumentBlockState =
-  | { kind: "table"; element: HTMLElement }
-  | { kind: "code"; element: HTMLElement; text: string; language: string };
 
-export function localizedDocumentBlocks(section?: DocumentBlockSection) {
-  const entries = section
-    ? DOCUMENT_BLOCK_DESCRIPTORS.filter((block) => block.section === section)
-    : DOCUMENT_BLOCK_DESCRIPTORS;
-  return entries.map((block) => ({
-    id: block.id,
-    label: t(block.labelKey),
-    command: "command" in block ? block.command : undefined,
-    keywords: block.keywords,
-    section: block.section,
-  }));
-}
+export type BlockHandleInfo = {
+  readonly index: number;
+  readonly pos: number;
+  readonly top: number;
+  readonly count: number;
+  readonly canTurnInto?: boolean | undefined;
+  readonly rect: EditorRectangle;
+};
+export type BlockAction =
+  "duplicate" | "delete" | "move-up" | "move-down" | { readonly turnInto: DocumentBlock };
 
-export function findScrollContainer(
-  element: HTMLElement,
-  axis: "y" | "both" = "both",
-): HTMLElement | null {
-  let current = element.parentElement;
-  while (current && current !== document.documentElement) {
-    const style = getComputedStyle(current);
-    const overflow =
-      axis === "y"
-        ? style.overflowY || style.overflow
-        : `${style.overflowY} ${style.overflowX} ${style.overflow}`;
-    if (/(?:auto|scroll|overlay)/.test(overflow)) return current;
-    current = current.parentElement;
-  }
-  return null;
-}
+export type DocumentEditor = {
+  element: HTMLElement;
+  focused(): boolean;
+  value(value: string): void;
+  editable(value: boolean): void;
+  activeMarks(): DocumentActiveMarks;
+  selectionInfo():
+    | { empty: boolean; from: number; to: number; text: string; rect: EditorRectangle }
+    | undefined;
+  inTable(): boolean;
+  hoveredBlock(target: EventTarget | null): BlockHandleInfo | undefined;
+  prepareInsertAt(pos: number): { range: EditorSelectionRange; rect: EditorRectangle } | undefined;
+  blockAction(pos: number, action: BlockAction): void;
+  format(command: DocumentFormat, selection?: EditorSelectionRange): void;
+  link(url: string, selection?: EditorSelectionRange): void;
+  unlink(selection?: EditorSelectionRange): void;
+  insertText(text: string, selection?: EditorSelectionRange): void;
+  removeSlash(fallbackLength?: number): void;
+  slash(): { query: string; length: number } | undefined;
+  prepareAttachment(): (markdown: string) => void;
+  table(command: TableCommand): void;
+  focusSelection(selection?: EditorSelectionRange): void;
+  destroy(): void;
+};
+
+export const localizedDocumentBlocks = (section?: DocumentBlockSection) =>
+  (section ? BLOCKS.filter((b) => b[2] === section) : BLOCKS).map(
+    ([id, labelKey, sec, command, keywords]) => ({
+      id,
+      label: t(labelKey),
+      command,
+      keywords,
+      section: sec,
+    }),
+  );
 
 export const voiceSlashCommand = {
   id: "voice" as const,
@@ -289,19 +135,7 @@ export const voiceSlashCommand = {
   },
   command: "/voice" as const,
   section: "structure" as const,
-  keywords: [
-    "voice",
-    "dictate",
-    "mic",
-    "microphone",
-    "speak",
-    "speech",
-    "sprache",
-    "diktieren",
-    "mikrofon",
-    "sprechen",
-    "spracheingabe",
-  ] as const,
+  keywords: ["dictate", "mic"] as const,
 };
 
 /** Only a slash command at a word boundary, before the caret, opens the block menu. */
@@ -323,27 +157,14 @@ export function filterDocumentBlocks<
   const search = query.trim().toLocaleLowerCase();
   if (!search) return [...blocks];
   return blocks.filter(
-    (block) =>
-      block.label.toLocaleLowerCase().includes(search) ||
-      block.id.toLocaleLowerCase().includes(search) ||
-      (block.command?.startsWith("/")
-        ? block.command.slice(1).toLocaleLowerCase().includes(search)
-        : block.command?.toLocaleLowerCase().includes(search)) ||
-      block.keywords?.some((keyword) => keyword.toLocaleLowerCase().includes(search)),
+    (b) =>
+      b.label.toLocaleLowerCase().includes(search) ||
+      b.id.toLocaleLowerCase().includes(search) ||
+      (b.command?.startsWith("/") ? b.command.slice(1) : b.command)
+        ?.toLocaleLowerCase()
+        .includes(search) ||
+      b.keywords?.some((k) => k.toLocaleLowerCase().includes(search)),
   );
-}
-
-export type EditorRectangle = { left: number; top: number; right: number; bottom: number };
-
-export function editorCommandHeight(
-  anchor: EditorRectangle,
-  bounds: EditorRectangle,
-  gap: number,
-  minimum: number,
-) {
-  const below = Math.max(0, bounds.bottom - anchor.bottom - gap);
-  const above = Math.max(0, anchor.top - bounds.top - gap);
-  return below >= minimum ? below : Math.max(above, below);
 }
 
 export function editorPopoverPosition(input: {
@@ -357,20 +178,16 @@ export function editorPopoverPosition(input: {
 }) {
   const { anchor, bounds, height, gap } = input;
   const width = Math.min(input.width, bounds.right - bounds.left);
-  const center = (anchor.left + anchor.right) / 2;
+  const startAlign = (input.align ?? (input.preferBelow ? "start" : "center")) === "start";
   const left = Math.max(
     bounds.left,
     Math.min(
-      (input.align ?? (input.preferBelow ? "start" : "center")) === "start"
-        ? anchor.left
-        : center - width / 2,
+      startAlign ? anchor.left : (anchor.left + anchor.right) / 2 - width / 2,
       bounds.right - width,
     ),
   );
-  const above = anchor.top - gap - height;
-  const below = anchor.bottom + gap;
-  const fitsAbove = above >= bounds.top;
-  const fitsBelow = below + height <= bounds.bottom;
+  const [above, below] = [anchor.top - gap - height, anchor.bottom + gap];
+  const [fitsAbove, fitsBelow] = [above >= bounds.top, below + height <= bounds.bottom];
   const top =
     input.preferBelow && fitsBelow
       ? below

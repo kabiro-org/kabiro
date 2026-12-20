@@ -24,9 +24,6 @@ import { mergeObservedOtelTopology, type OtelServiceTopologyDelta, parseOtlpTrac
 import { type MonitoringSignal, monitoringDigest } from "./payload";
 import { createMonitoringRateLimiter, type MonitoringRateLimiter } from "./rate-limit";
 
-type MonitoringDatabase = ReturnType<typeof createDatabase>;
-type DrizzleTx = DbExecutor;
-
 export type MonitoringControllerOptions = { rateLimiter?: MonitoringRateLimiter };
 export type AuthenticatedHookPreview = {
   readonly projectId: string;
@@ -39,27 +36,16 @@ export type AuthenticatedHookPreview = {
 const ZERO_DIGEST = "0".repeat(64);
 const matchesDigest = (expectedHex: string, presented: string) =>
   timingSafeEqual(Buffer.from(expectedHex, "hex"), Buffer.from(monitoringDigest(presented), "hex"));
-
 const monitoringScopes = (projectId: string, scopes: readonly ("inbox" | "system" | "inputs")[]) =>
   scopes.map((scope) => ({ projectId, scope }));
 
-function deduplicateSignals(activeSignals: readonly MonitoringSignal[]) {
-  const byFingerprint = new Map<string, { signal: MonitoringSignal; occurrences: number }>();
-  for (const signal of activeSignals) {
-    const cur = byFingerprint.get(signal.fingerprint);
-    if (cur) cur.occurrences += 1;
-    else byFingerprint.set(signal.fingerprint, { signal, occurrences: 1 });
-  }
-  return byFingerprint;
-}
-
-async function admitNewIncidentCandidates(
-  db: DrizzleTx,
+async function admitCandidates(
+  db: DbExecutor,
   hookId: string,
   candidates: ReadonlyArray<{ signal: MonitoringSignal; occurrences: number }>,
   throwOnQueueFull: boolean,
 ) {
-  if (candidates.length === 0) return { admitted: [], extraDuplicates: 0 };
+  if (!candidates.length) return { admitted: [], extraDuplicates: 0 };
   const [q] = await db
     .select({ count: count() })
     .from(monitoringIncident)
@@ -74,12 +60,11 @@ async function admitNewIncidentCandidates(
   const admitted: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
   for (const candidate of candidates) {
     if (queuedCount >= 50) {
-      if (throwOnQueueFull) {
+      if (throwOnQueueFull)
         throw new CommandError(
           "conflict",
           "This Input has 50 unsettled requests. Resolve them before sending more",
         );
-      }
       break;
     }
     admitted.push(candidate);
@@ -90,7 +75,7 @@ async function admitNewIncidentCandidates(
 }
 
 async function ingestIncidentSignals(
-  db: DrizzleTx,
+  db: DbExecutor,
   hook: AuthenticatedHookPreview,
   hookId: string,
   signals: readonly MonitoringSignal[],
@@ -98,19 +83,27 @@ async function ingestIncidentSignals(
 ) {
   const activeSignals = signals.filter((s) => !s.ignored);
   const ignored = signals.length - activeSignals.length;
-  if (activeSignals.length === 0) return { accepted: 0, duplicates: 0, ignored };
+  if (!activeSignals.length) return { accepted: 0, duplicates: 0, ignored };
 
-  const grouped = deduplicateSignals(activeSignals);
-  const existingRows = await db
-    .select({ fingerprint: monitoringIncident.fingerprint })
-    .from(monitoringIncident)
-    .where(
-      and(
-        eq(monitoringIncident.hookId, hookId),
-        inArray(monitoringIncident.fingerprint, [...grouped.keys()]),
-      ),
-    );
-  const existingSet = new Set(existingRows.map((r) => r.fingerprint));
+  const grouped = new Map<string, { signal: MonitoringSignal; occurrences: number }>();
+  for (const signal of activeSignals) {
+    const cur = grouped.get(signal.fingerprint);
+    if (cur) cur.occurrences += 1;
+    else grouped.set(signal.fingerprint, { signal, occurrences: 1 });
+  }
+  const existingSet = new Set(
+    (
+      await db
+        .select({ fingerprint: monitoringIncident.fingerprint })
+        .from(monitoringIncident)
+        .where(
+          and(
+            eq(monitoringIncident.hookId, hookId),
+            inArray(monitoringIncident.fingerprint, [...grouped.keys()]),
+          ),
+        )
+    ).map((r) => r.fingerprint),
+  );
   let duplicates = 0;
   const toUpsert: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
   const newCandidates: Array<{ signal: MonitoringSignal; occurrences: number }> = [];
@@ -118,11 +111,9 @@ async function ingestIncidentSignals(
     if (existingSet.has(fp)) {
       duplicates += entry.occurrences;
       toUpsert.push(entry);
-    } else {
-      newCandidates.push(entry);
-    }
+    } else newCandidates.push(entry);
   }
-  const { admitted, extraDuplicates } = await admitNewIncidentCandidates(
+  const { admitted, extraDuplicates } = await admitCandidates(
     db,
     hookId,
     newCandidates,
@@ -132,7 +123,7 @@ async function ingestIncidentSignals(
   duplicates += extraDuplicates;
 
   let accepted = 0;
-  if (toUpsert.length > 0) {
+  if (toUpsert.length) {
     const rows = await db
       .insert(monitoringIncident)
       .values(
@@ -163,16 +154,14 @@ async function ingestIncidentSignals(
       else if (!existingSet.has(row.fingerprint)) duplicates++;
     }
   }
-
-  if (accepted > 0 || duplicates > 0) {
+  if (accepted > 0 || duplicates > 0)
     await notifyInvalidation(db, monitoringScopes(hook.projectId, ["inbox", "system", "inputs"]));
-  }
   return { accepted, duplicates, ignored };
 }
 
-async function upsertMonitoringHookIn(
-  db: DrizzleTx,
-  input: {
+async function upsertHookIn(
+  db: DbExecutor,
+  params: {
     id: string;
     projectId: string;
     expectedVersion: number;
@@ -187,15 +176,15 @@ async function upsertMonitoringHookIn(
     };
   },
 ) {
-  if (input.existing) {
+  if (params.existing) {
     const [updated] = await db
       .update(monitoringHook)
-      .set({ ...input.fields, version: query<number>`${monitoringHook.version}+1` })
+      .set({ ...params.fields, version: query<number>`${monitoringHook.version}+1` })
       .where(
         and(
-          eq(monitoringHook.id, input.id),
-          eq(monitoringHook.projectId, input.projectId),
-          eq(monitoringHook.version, input.expectedVersion),
+          eq(monitoringHook.id, params.id),
+          eq(monitoringHook.projectId, params.projectId),
+          eq(monitoringHook.version, params.expectedVersion),
         ),
       )
       .returning({ id: monitoringHook.id });
@@ -204,29 +193,45 @@ async function upsertMonitoringHookIn(
   }
   try {
     await db.insert(monitoringHook).values({
-      ...input.fields,
-      id: input.id,
-      projectId: input.projectId,
+      ...params.fields,
+      id: params.id,
+      projectId: params.projectId,
       version: 1,
-      secretDigest: input.secretDigest,
+      secretDigest: params.secretDigest,
     });
   } catch (cause) {
-    if (isUniqueViolation(cause)) {
+    if (isUniqueViolation(cause))
       throw new CommandError("conflict", "Webhook changed. Reload before saving");
-    }
     throw cause;
   }
 }
 
-const monitoringHookLocks = createKeyedQueue();
+const OTEL_STEADY_FLUSH_MS = 30_000;
+
+function otelStructureKey(topology: OtelServiceTopologyDelta | undefined): string {
+  if (!topology) return "";
+  const svcs = topology.services
+    .map((s) => `${s.name}|${s.version ?? ""}|${s.environment ?? ""}|${s.errors > 0 ? 1 : 0}`)
+    .sort()
+    .join(",");
+  const edges = topology.edges
+    .map(
+      (e) =>
+        `${e.fromService}>${e.toTarget}|${e.targetKind}|${e.kind}|${e.label ?? ""}|${e.errors > 0 ? 1 : 0}`,
+    )
+    .sort()
+    .join(",");
+  return `${svcs}#${edges}`;
+}
 
 export function createMonitoringController(
-  database: MonitoringDatabase,
+  database: ReturnType<typeof createDatabase>,
   signingKey: string,
   origin: string,
   wake: (projectId: string) => void,
   options?: MonitoringControllerOptions,
 ) {
+  const monitoringHookLocks = createKeyedQueue();
   const rateLimiter = options?.rateLimiter ?? createMonitoringRateLimiter();
   const authorityIn = (db: DbExecutor, incidentId: string) =>
     monitoringAuthorityIn(database, db, incidentId);
@@ -253,16 +258,25 @@ export function createMonitoringController(
       })
       .from(monitoringHook)
       .where(eq(monitoringHook.id, id));
-    return matchesDigest(hook?.digest ?? ZERO_DIGEST, presented) && hook?.enabled
-      ? {
-          projectId: hook.projectId,
-          version: hook.version,
-          delegatedBy: hook.delegatedBy,
-          instructions: hook.instructions,
-          sourceAssignments: hook.sourceAssignments,
-        }
-      : null;
+    if (!matchesDigest(hook?.digest ?? ZERO_DIGEST, presented) || !hook?.enabled) return null;
+    const { digest: _d, enabled: _e, ...preview } = hook;
+    return preview;
   }
+
+  async function requireHookAuth(
+    id: string,
+    presented: string,
+    preauthenticated?: AuthenticatedHookPreview,
+  ) {
+    const auth = preauthenticated ?? (await authenticate(id, presented));
+    if (!auth) throw new CommandError("not-found", "Webhook not found");
+    return auth;
+  }
+
+  const otelState = new Map<
+    string,
+    { structureKey: string; lastFlushAt: number; pending?: OtelServiceTopologyDelta }
+  >();
 
   return {
     authorityIn,
@@ -271,7 +285,7 @@ export function createMonitoringController(
     resetRateLimit: (hookId?: string) => rateLimiter.reset(hookId),
 
     async view(projectId: string, userId: string): Promise<MonitoringView> {
-      const manager = await projectAuthorityIn(database.db, userId, projectId);
+      const canManage = await projectAuthorityIn(database.db, userId, projectId);
       const [hooks, incidents] = await Promise.all([
         database.db
           .select({
@@ -304,19 +318,12 @@ export function createMonitoringController(
           .limit(50),
       ]);
       return {
-        canManage: manager,
-        canDisable: manager,
-        hooks: hooks.map(({ sourceAssignments, ...hook }) => {
-          const sourceIds = retainedInputAssignments({ sourceAssignments }).map(
-            (s) => s.connectionId,
-          );
-          return {
-            ...hook,
-            lastReceivedAt: rateLimiter.lastReceivedAt(hook.id),
-            sourceIds,
-            connectionIds: sourceIds,
-          };
-        }),
+        canManage,
+        hooks: hooks.map(({ sourceAssignments, ...hook }) => ({
+          ...hook,
+          lastReceivedAt: rateLimiter.lastReceivedAt(hook.id),
+          connectionIds: retainedInputAssignments({ sourceAssignments }).map((s) => s.connectionId),
+        })),
         incidents,
       };
     },
@@ -329,20 +336,11 @@ export function createMonitoringController(
           .select({ projectId: monitoringHook.projectId, version: monitoringHook.version })
           .from(monitoringHook)
           .where(eq(monitoringHook.id, input.id));
-        if (old && old.projectId !== projectId) {
+        if (old && old.projectId !== projectId)
           throw new CommandError("not-found", "Webhook not found");
-        }
-        if ((old?.version ?? 0) !== input.expectedVersion) {
+        if ((old?.version ?? 0) !== input.expectedVersion)
           throw new CommandError("conflict", "Webhook changed. Reload before saving");
-        }
-        const assignments = await inputAssignmentsIn(
-          database,
-          db,
-          input.connectionIds,
-          projectId,
-          userId,
-        );
-        await upsertMonitoringHookIn(db, {
+        await upsertHookIn(db, {
           id: input.id,
           projectId,
           expectedVersion: input.expectedVersion,
@@ -353,7 +351,13 @@ export function createMonitoringController(
             enabled: input.enabled,
             delegatedBy: userId,
             instructions: input.instructions,
-            sourceAssignments: assignments,
+            sourceAssignments: await inputAssignmentsIn(
+              database,
+              db,
+              input.connectionIds,
+              projectId,
+              userId,
+            ),
           },
         });
         await notifyInvalidation(db, monitoringScopes(projectId, ["inbox", "system", "inputs"]));
@@ -407,16 +411,15 @@ export function createMonitoringController(
       signals: MonitoringSignal[],
       preauthenticated?: AuthenticatedHookPreview,
     ) {
-      const auth = preauthenticated ?? (await authenticate(id, presented));
-      if (!auth) throw new CommandError("not-found", "Webhook not found");
-      if (!rateLimiter.consume(id)) {
+      const auth = await requireHookAuth(id, presented, preauthenticated);
+      if (!rateLimiter.consume(id))
         return { projectId: auth.projectId, limited: true, accepted: 0, duplicates: 0, ignored: 0 };
-      }
       const result = await monitoringHookLocks.run(id, () =>
-        database.db.transaction(async (db) => {
-          const counts = await ingestIncidentSignals(db, auth, id, signals, true);
-          return { projectId: auth.projectId, limited: false, ...counts };
-        }),
+        database.db.transaction(async (db) => ({
+          projectId: auth.projectId,
+          limited: false,
+          ...(await ingestIncidentSignals(db, auth, id, signals, true)),
+        })),
       );
       if (result.accepted) wake(result.projectId);
       return result;
@@ -428,50 +431,71 @@ export function createMonitoringController(
       rawPayload: unknown,
       preauthenticated?: AuthenticatedHookPreview,
     ) {
-      const preview = preauthenticated ?? (await authenticate(id, presented));
-      if (!preview) throw new CommandError("not-found", "Webhook not found");
-      if (!rateLimiter.consume(id)) {
+      const preview = await requireHookAuth(id, presented, preauthenticated);
+      if (!rateLimiter.consume(id))
         return {
           projectId: preview.projectId,
           limited: true,
           incidentsAccepted: 0,
           servicesObserved: 0,
         };
-      }
       const parsed = parseOtlpTraces(rawPayload);
-      const outcome = await database.db.transaction(async (db) => {
-        const incidentCounts = await ingestIncidentSignals(db, preview, id, parsed.signals, false);
-        if (
-          parsed.serviceTelemetry.services.length > 0 ||
-          parsed.serviceTelemetry.edges.length > 0
-        ) {
-          const [existing] = await db
-            .select({ otelTopology: project.otelTopology })
-            .from(project)
-            .where(eq(project.id, preview.projectId))
-            .limit(1);
-          const mergedTopology = mergeObservedOtelTopology(
-            (existing?.otelTopology ?? undefined) as OtelServiceTopologyDelta | undefined,
-            parsed.serviceTelemetry,
+      const outcome = await monitoringHookLocks.run(preview.projectId, () =>
+        database.db.transaction(async (db) => {
+          const incidentCounts = await ingestIncidentSignals(
+            db,
+            preview,
+            id,
+            parsed.signals,
+            false,
           );
-          if (!Bun.deepEquals(mergedTopology, existing?.otelTopology ?? null)) {
-            await db
-              .update(project)
-              .set({
-                otelTopology: mergedTopology,
-                updatedAt: new Date(),
-              })
-              .where(eq(project.id, preview.projectId));
-            await notifyInvalidation(db, monitoringScopes(preview.projectId, ["system", "inputs"]));
+          if (parsed.serviceTelemetry.services.length || parsed.serviceTelemetry.edges.length) {
+            const now = Date.now();
+            const tracked = otelState.get(preview.projectId);
+            const combinedDelta = tracked?.pending
+              ? mergeObservedOtelTopology(tracked.pending, parsed.serviceTelemetry)
+              : parsed.serviceTelemetry;
+            const deltaStructure = otelStructureKey(combinedDelta);
+            const steadyOnly =
+              tracked !== undefined &&
+              now - tracked.lastFlushAt < OTEL_STEADY_FLUSH_MS &&
+              deltaStructure === tracked.structureKey;
+            if (steadyOnly) {
+              tracked.pending = combinedDelta;
+            } else {
+              const [existing] = await db
+                .select({ otelTopology: project.otelTopology })
+                .from(project)
+                .where(eq(project.id, preview.projectId))
+                .limit(1);
+              const prevTopology = (existing?.otelTopology ?? undefined) as
+                | OtelServiceTopologyDelta
+                | undefined;
+              const merged = mergeObservedOtelTopology(prevTopology, combinedDelta);
+              if (!Bun.deepEquals(merged, existing?.otelTopology ?? null)) {
+                await db
+                  .update(project)
+                  .set({ otelTopology: merged, updatedAt: new Date() })
+                  .where(eq(project.id, preview.projectId));
+                await notifyInvalidation(
+                  db,
+                  monitoringScopes(preview.projectId, ["system", "inputs"]),
+                );
+              }
+              otelState.set(preview.projectId, {
+                structureKey: otelStructureKey(merged),
+                lastFlushAt: now,
+              });
+            }
           }
-        }
-        return {
-          projectId: preview.projectId,
-          limited: false,
-          incidentsAccepted: incidentCounts.accepted,
-          servicesObserved: parsed.serviceTelemetry.services.length,
-        };
-      });
+          return {
+            projectId: preview.projectId,
+            limited: false,
+            incidentsAccepted: incidentCounts.accepted,
+            servicesObserved: parsed.serviceTelemetry.services.length,
+          };
+        }),
+      );
       if (outcome.incidentsAccepted > 0) wake(outcome.projectId);
       return outcome;
     },

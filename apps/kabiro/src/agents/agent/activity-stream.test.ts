@@ -4,9 +4,14 @@ import { RuntimeParentOperationError } from "#domain/runtime";
 import { SubstrateRPCError } from "#runtime-kubernetes/substrate-control";
 import { ComputeCapacityError } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
-import { classifyBrowserFailure } from "./browser-controller-session";
+import { classifyBrowserFailure } from "./browser-controller";
 import { browserMcpResult, createBuildBrowserEndpoint } from "./browser-endpoint";
-import type { ActivityEvent, AgentView } from "./contracts";
+import {
+  type ActivityEvent,
+  type AgentView,
+  applyAgentViewPatch,
+  diffAgentView,
+} from "./contracts";
 import { observeAgentStream } from "./observe-stream";
 import { agentActivityStream, createAgentService } from "./service";
 
@@ -144,18 +149,34 @@ test.each([true, false])(
     const unused = async () => {
       throw new Error("unexpected mutation");
     };
-    const service = createAgentService({
-      access: {
-        async requireChange() {
-          counts.requireChange++;
-          return "project-1";
+    const fakeDb = {
+      db: {
+        select(fields: Record<string, unknown>) {
+          const isChange = "projectID" in fields;
+          if (isChange) counts.requireChange++;
+          else counts.canDevelop++;
+          const result = isChange
+            ? [{ projectID: "project-1" }]
+            : [
+                {
+                  disabledAt: null,
+                  administratorSince: null,
+                  projectId: "project-1",
+                  role: developer ? "developer" : "product-contributor",
+                  manageProject: false,
+                },
+              ];
+          const chain = {
+            from: () => chain,
+            leftJoin: () => chain,
+            where: async () => result,
+          };
+          return chain;
         },
-        async canDevelop() {
-          counts.canDevelop++;
-          return developer;
-        },
-        requireDevelopment: unused,
       },
+    };
+    const service = createAgentService({
+      database: fakeDb as never,
       controller: {
         get: async () => {
           counts.reads++;
@@ -367,6 +388,95 @@ test("observeAgentStream wakes immediately from reconnect backoff on window onli
   }
 });
 
+test("diffAgentView and observeAgentStream transfer incremental patches and reconstruct identical views", async () => {
+  const base: AgentView = {
+    state: "working",
+    runtimeState: "ready",
+    messagesAvailable: true,
+    sessionAvailable: true,
+    runtimeConnected: true,
+    messages: Array.from({ length: 20 }, (_, i) => ({
+      id: `m-${i}`,
+      role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      text: `Message body ${i} ${"x".repeat(200)}`,
+      at: i + 1,
+    })),
+  };
+
+  // 1. Streaming token append on the last message only sends the appended text slice.
+  const lastBase = base.messages[19];
+  if (!lastBase) throw new Error("Missing base message");
+  const streamed: AgentView = {
+    ...base,
+    messages: [
+      ...base.messages.slice(0, -1),
+      { ...lastBase, text: `${lastBase.text} more tokens` },
+    ],
+  };
+  const tokenPatch = diffAgentView(base, streamed);
+  if (!tokenPatch) throw new Error("Expected token patch");
+  expect(tokenPatch).toEqual({ lastMessageTextAppend: " more tokens" });
+  expect(JSON.stringify(tokenPatch).length).toBeLessThan(JSON.stringify(streamed).length * 0.05);
+  expect(applyAgentViewPatch(base, tokenPatch)).toEqual(streamed);
+
+  // 2. Appending a new message + changing state only sends the new tail message + state.
+  const appended: AgentView = {
+    ...streamed,
+    state: "waiting",
+    commitSHA: "a".repeat(40),
+    messages: [...streamed.messages, { id: "m-20", role: "assistant", text: "Done.", at: 21 }],
+  };
+  const appendPatch = diffAgentView(streamed, appended);
+  if (!appendPatch) throw new Error("Expected append patch");
+  expect(appendPatch).toEqual({
+    state: "waiting",
+    commitSHA: "a".repeat(40),
+    messagesPrefix: 20,
+    messagesTail: [{ id: "m-20", role: "assistant", text: "Done.", at: 21 }],
+  });
+  expect(applyAgentViewPatch(streamed, appendPatch)).toEqual(appended);
+
+  // 3. Clearing an optional field emits null and removes it cleanly.
+  const cleared: AgentView = { ...appended, commitSHA: undefined };
+  const clearPatch = diffAgentView(appended, cleared);
+  if (!clearPatch) throw new Error("Expected clear patch");
+  expect(clearPatch).toEqual({ commitSHA: null });
+  expect(applyAgentViewPatch(appended, clearPatch)).toEqual(cleared);
+  expect(diffAgentView(cleared, cleared)).toBeNull();
+
+  // 4. End-to-end observeAgentStream reconstructs snapshots from snapshot + patch frames.
+  const observed: AgentView[] = [];
+  const abort = new AbortController();
+  const done = Promise.withResolvers<void>();
+  const close = observeAgentStream(
+    {
+      signal: abort.signal,
+      snapshot(view) {
+        observed.push(view);
+        if (observed.length === 3) {
+          abort.abort();
+          done.resolve();
+        }
+      },
+      disconnected() {},
+    },
+    async () =>
+      new ReadableStream<ActivityEvent<AgentView>>({
+        start(controller) {
+          controller.enqueue({ type: "snapshot", view: base });
+          controller.enqueue({ type: "patch", patch: tokenPatch });
+          controller.enqueue({ type: "patch", patch: appendPatch });
+        },
+      }),
+  );
+  try {
+    await done.promise;
+    expect(observed).toEqual([base, streamed, appended]);
+  } finally {
+    close();
+  }
+});
+
 describe("build browser MCP endpoint & failure classification", () => {
   type Ep = ReturnType<typeof createBuildBrowserEndpoint>;
   const rpc = async (ep: Ep, method: string, params: unknown, bearer = "Bearer owned") =>
@@ -429,40 +539,6 @@ describe("build browser MCP endpoint & failure classification", () => {
     expect(calls[0]).toEqual([
       turnID,
       { name: "verification_read", arguments: { ...args, offset: 0 } },
-    ]);
-
-    const dispatched: unknown[] = [];
-    const deskEp = createBuildBrowserEndpoint(
-      {
-        authorizeRuntime,
-        callDesktop: async (_s: unknown, call: { name: string }) => {
-          dispatched.push(call);
-          return { content: [{ type: "text", text: `ok:${call.name}` }] };
-        },
-      } as unknown as Parameters<typeof createBuildBrowserEndpoint>[0],
-      {
-        tools: async () => [],
-        call: async () => ({ content: [] }),
-        observeBrowser: async () => {},
-      } as unknown as NonNullable<Parameters<typeof createBuildBrowserEndpoint>[1]>,
-    );
-    const dList = (await (await rpc(deskEp, "tools/list", {})).json()) as {
-      result: { tools: { name: string }[] };
-    };
-    const dNames = dList.result.tools.map((t) => t.name);
-    const dRes = (await (
-      await rpc(deskEp, "tools/call", {
-        name: "desktop_shell",
-        arguments: { command: "curl /health" },
-      })
-    ).json()) as { result: { content: { text: string }[] } };
-    expect([
-      dNames.includes("desktop_snapshot"),
-      dNames.includes("desktop_shell"),
-      dRes.result.content[0]?.text,
-    ]).toEqual([true, true, "ok:desktop_shell"]);
-    expect(dispatched).toEqual([
-      { name: "desktop_shell", arguments: { command: "curl /health", timeoutMs: 30_000 } },
     ]);
   });
 

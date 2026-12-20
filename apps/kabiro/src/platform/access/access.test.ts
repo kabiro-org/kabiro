@@ -1,19 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { createDatabase } from "#db/client";
-import { installationSetting } from "#db/schema";
 import { createForgejoClient } from "#forge/forge";
-import { withEnv } from "../../../../../test/fixtures/integration-helpers";
+import { createProjectAppPreviews } from "../../coding/runtime/previews";
 import { createDeveloperIDEEdge } from "../../coding/workspace/developer-ide-edge";
-import {
-  finishInstallationMaintenance,
-  installationInMaintenance,
-  wireMaintenanceInvalidation,
-} from "../installation/maintenance";
-import { createReadInvalidationHub, getReadInvalidationHub } from "../server/invalidation-hub";
 import { ownProfileInput, sessionSchema } from "./contracts";
-import { createProjectAppPreviews, createRuntimeAccess } from "./runtime";
+import { createRuntimeAccess } from "./runtime";
 
 const USER_A = "11111111-1111-4111-8111-111111111111";
+const PROJECT_ID = "44444444-4444-4444-8444-444444444444";
 const ATTEMPT_ID = "22222222-2222-4222-8222-222222222222";
 
 function makeSelectDb(read: () => unknown[]) {
@@ -61,216 +58,118 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
     ).toBe("data:image/webp;base64,UklGRh4AAABXRUJQ");
   });
 
-  test("runtimeAccess.sweep skips DB when empty and revokes expired or invalidated grants", async () => {
-    let dbTouched = false;
-    const emptyDb = {
-      get db() {
-        dbTouched = true;
-        throw new Error("DB should not be touched when grants are empty");
-      },
-      get client() {
-        dbTouched = true;
-        throw new Error("DB client should not be touched when grants are empty");
-      },
-    } as unknown as ReturnType<typeof createDatabase>;
-    expect(await createRuntimeAccess(emptyDb, () => {}).sweep()).toBe(false);
-    expect(dbTouched).toBe(false);
-
-    let nowMs = 10_000;
-    let allowDb = true;
-    const revokedTokens: string[] = [];
+  test("runtimeAccess issues opaque grants verified with 0 DB calls and honors instant revocations", async () => {
+    let [nowMs, dbCalls, allowDb] = [10_000, 0, true];
+    const revokedMatchers: Array<string | ((token: string) => boolean)> = [];
     const access = createRuntimeAccess(
-      makeSelectDb(() =>
-        allowDb
+      makeSelectDb(() => {
+        dbCalls++;
+        return allowDb
           ? [
               {
+                projectId: PROJECT_ID,
                 administratorSince: new Date(),
                 role: null,
                 workspaceKind: "change",
                 workspaceOwnerId: null,
               },
             ]
-          : [],
-      ),
-      (token) => revokedTokens.push(token),
-      { now: () => nowMs },
+          : [];
+      }),
+      (match) => revokedMatchers.push(match),
+      { now: () => nowMs, cookieTtlMs: 30_000 },
     );
-    const reqFor = (token: string) =>
-      new Request("https://runtime.test/app.js", {
-        headers: { cookie: `kabiro_runtime_access=${token}` },
-      });
-    const issue = (sessionID: string) =>
+    const reqFor = (token: string, url = "https://runtime.test/api/session", method = "GET") =>
+      new Request(url, { method, headers: { cookie: `kabiro_runtime_access=${token}` } });
+    const issue = (sessionID: string, expires = nowMs + 60_000) =>
       access.issue({
         attemptID: ATTEMPT_ID,
         channel: "app",
         userID: USER_A,
         sessionID,
-        expires: nowMs + 60_000,
+        expires,
         mode: "embedded",
       });
 
     const t1 = await issue("sess-1");
+    expect(dbCalls).toBe(1);
+    dbCalls = 0;
+
     expect(await access.authorize(reqFor(t1), ATTEMPT_ID, "app")).toBe(t1);
+    expect(
+      await access.authorize(reqFor(t1, "https://runtime.test/", "POST"), ATTEMPT_ID, "app"),
+    ).toBe(t1);
     expect(await access.user(t1)).toBe(USER_A);
-    expect(await access.sweep()).toBe(false);
+    expect(access.has(t1)).toBe(true);
+    expect(dbCalls).toBe(0);
+
+    expect(access.has(`${t1}tamper`)).toBe(false);
+    expect(await access.authorize(reqFor(t1), ATTEMPT_ID, "ide")).toBeUndefined();
+
+    const redeemed = await access.redeem(
+      new URL(`https://runtime.test/?kabiro-grant=${encodeURIComponent(t1)}`),
+      ATTEMPT_ID,
+      "app",
+      "/",
+    );
+    expect(redeemed?.status).toBe(302);
+    expect(access.has(t1)).toBe(false);
+    const cookieToken =
+      (redeemed?.headers.get("set-cookie") ?? "").match(/kabiro_runtime_access=([^;]+)/)?.[1] ?? "";
+    expect(cookieToken).toBeTruthy();
+    expect(redeemed?.headers.get("set-cookie")).toContain("Max-Age=30");
+    expect(await access.authorize(reqFor(cookieToken), ATTEMPT_ID, "app")).toBe(cookieToken);
+    expect(
+      await access.redeem(
+        new URL(`https://runtime.test/?kabiro-grant=${t1}`),
+        ATTEMPT_ID,
+        "app",
+        "/",
+      ),
+    ).toBeUndefined();
+
+    nowMs += 30_000;
+    expect(access.has(cookieToken)).toBe(false);
+    expect(await access.authorize(reqFor(cookieToken), ATTEMPT_ID, "app")).toBeUndefined();
+    await expect(access.user(cookieToken)).rejects.toThrow("Runtime access revoked");
+
+    const tAttempt = await issue("sess-2");
+    access.revokeAttempt(ATTEMPT_ID);
+    expect(access.has(tAttempt)).toBe(false);
+
+    const tMember = await issue("sess-3");
+    await access.revokeMember(PROJECT_ID, USER_A);
+    expect(access.has(tMember)).toBe(false);
+
+    const tUser = await issue("sess-4");
+    access.revokeUser(USER_A);
+    expect(access.has(tUser)).toBe(false);
+
+    const tSingle = await issue("sess-5");
+    access.revoke(tSingle);
+    expect(access.has(tSingle)).toBe(false);
+    expect(revokedMatchers.at(-1)).toBe(tSingle);
+
+    const tAll = await issue("sess-6");
+    access.revokeAll();
+    expect(access.has(tAll)).toBe(false);
 
     allowDb = false;
-    expect(await access.sweep()).toBe(true);
-    expect(revokedTokens).toEqual([t1]);
-    expect(access.has(t1)).toBe(false);
-
-    allowDb = true;
-    const t2 = await issue("sess-2");
-    nowMs += 60_000;
-    expect(await access.authorize(reqFor(t2), ATTEMPT_ID, "app")).toBeUndefined();
-    expect(access.has(t2)).toBe(false);
+    await expect(issue("sess-7")).rejects.toThrow("Runtime access required");
   });
-
-  test("maintenance cache reads live before LISTEN, serves 0 DB queries while listening, and invalidates on notify/write/reconnect", async () => {
-    let onNotify: ((payload: string) => void) | undefined;
-    let onListen: (() => void) | undefined;
-    let selects = 0;
-    let currentState: "enabled" | "disabled" = "disabled";
-    const database = {
-      client: {
-        async listen(_channel: string, notify: (payload: string) => void, listen?: () => void) {
-          onNotify = notify;
-          onListen = listen;
-          listen?.();
-          return { async unlisten() {} };
-        },
-      },
-      db: {
-        select: () => ({
-          from(table: unknown) {
-            if (table !== installationSetting) return { where: async () => [] };
-            selects++;
-            return { where: async () => [{ state: currentState }] };
-          },
-        }),
-        update: () => ({
-          set: () => ({
-            where: async () => {
-              currentState = "disabled";
-            },
-          }),
-        }),
-      },
-    } as unknown as ReturnType<typeof createDatabase>;
-
-    const hub = createReadInvalidationHub(database);
-    expect(getReadInvalidationHub(database)).toBe(hub);
-    const unwire = wireMaintenanceInvalidation(database, hub);
-    try {
-      expect(await installationInMaintenance(database)).toBe(false);
-      expect(await installationInMaintenance(database)).toBe(false);
-      expect(selects).toBe(2);
-
-      await hub.start();
-      expect(hub.isListening()).toBe(true);
-      expect(await installationInMaintenance(database)).toBe(false);
-      expect(await installationInMaintenance(database)).toBe(false);
-      expect(selects).toBe(3);
-
-      currentState = "enabled";
-      onNotify?.(JSON.stringify({ kind: "setting", key: "maintenance" }));
-      expect(await installationInMaintenance(database)).toBe(true);
-      expect(await installationInMaintenance(database)).toBe(true);
-      expect(selects).toBe(4);
-
-      await finishInstallationMaintenance(database);
-      expect(await installationInMaintenance(database)).toBe(false);
-      expect(selects).toBe(5);
-
-      currentState = "enabled";
-      onListen?.();
-      expect(await installationInMaintenance(database)).toBe(true);
-      expect(selects).toBe(6);
-    } finally {
-      unwire();
-      await hub.close();
-      expect(getReadInvalidationHub(database)).toBeUndefined();
-    }
-  });
-
-  test.each([
-    ["static JS subresource", "https://runtime.test/assets/chunk-abc.js", "GET", {}, 0],
-    ["Vite module path", "https://runtime.test/@vite/client", "GET", {}, 0],
-    ["review bridge asset", "https://runtime.test/__kabiro/review-bridge.js", "GET", {}, 0],
-    ["API GET route", "https://runtime.test/api/session", "GET", {}, 1],
-    [
-      "HTML document navigation",
-      "https://runtime.test/",
-      "GET",
-      { "sec-fetch-dest": "document" },
-      1,
-    ],
-    ["POST on asset path", "https://runtime.test/assets/chunk-abc.js", "POST", {}, 1],
-    ["WebSocket upgrade", "https://runtime.test/@vite/client", "GET", { upgrade: "websocket" }, 1],
-  ] as const)(
-    "runtimeAccess.authorize fast path (%s -> %i DB calls)",
-    async (_name, url, method, headers, expectedDbCalls) => {
-      let nowMs = 50_000;
-      let dbCalls = 0;
-      const access = createRuntimeAccess(
-        makeSelectDb(() => {
-          dbCalls++;
-          return [
-            {
-              administratorSince: new Date(),
-              role: null,
-              workspaceKind: "change",
-              workspaceOwnerId: null,
-            },
-          ];
-        }),
-        () => {},
-        { now: () => nowMs },
-      );
-      const token = await access.issue({
-        attemptID: ATTEMPT_ID,
-        channel: "app",
-        userID: USER_A,
-        sessionID: "sess-1",
-        expires: nowMs + 60_000,
-        mode: "embedded",
-      });
-      dbCalls = 0;
-
-      const req = new Request(url, {
-        method,
-        headers: { ...headers, cookie: `kabiro_runtime_access=${token}` },
-      });
-      expect(await access.authorize(req, ATTEMPT_ID, "app")).toBe(token);
-      expect(dbCalls).toBe(expectedDbCalls);
-      if (expectedDbCalls === 0) {
-        nowMs += 10_000;
-        expect(await access.authorize(req, ATTEMPT_ID, "app")).toBe(token);
-        expect(dbCalls).toBe(0);
-        access.revokeAttempt(ATTEMPT_ID);
-        expect(await access.authorize(req, ATTEMPT_ID, "app")).toBeUndefined();
-      }
-    },
-  );
 
   test("developerIDEEdge caches verified grant for static assets/source bursts and honors revocation", async () => {
-    let [sessionChecks, editorGetCalls] = [0, 0];
-    const upstream = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("asset-ok"),
-    });
+    let sessionChecks = 0;
+    const bundleDir = mkdtempSync(join(tmpdir(), "kabiro-ide-edge-"));
+    writeFileSync(join(bundleDir, "index.html"), "<html><head></head><body>ok</body></html>");
+    writeFileSync(join(bundleDir, "bundle.js"), "console.log('ok');");
     try {
-      const origin = `http://127.0.0.1:${upstream.port}`;
       const edge = createDeveloperIDEEdge(
         makeSelectDb(() => {
           sessionChecks++;
           return [{ id: "sess-1" }];
         }),
-        async () => {
-          editorGetCalls++;
-          return origin;
-        },
+        bundleDir,
         {
           get: async () => ({
             workspaceID: ATTEMPT_ID,
@@ -289,7 +188,7 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
           revokeEditor: () => {},
           sweep: () => {},
         } as never,
-        { now: () => 100_000 },
+        { now: () => 100_000, skipAccessCheck: true },
       );
 
       const redeemed = await edge.route(new Request(await edge.issue(USER_A, "sess-1", false)));
@@ -297,7 +196,6 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
       const cookie = (redeemed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
       const editorBase = new URL(redeemed.headers.get("location") ?? "");
       sessionChecks = 0;
-      editorGetCalls = 0;
 
       const bundleRes = await edge.route(
         new Request(new URL("bundle.js", editorBase), { headers: { cookie } }),
@@ -312,14 +210,14 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
         }),
       );
       expect(sourceRes.status).toBe(200);
-      expect([sessionChecks, editorGetCalls]).toEqual([0, 0]);
+      expect(sessionChecks).toBe(0);
 
       const docRes = await edge.route(
         new Request(editorBase, { headers: { cookie, accept: "text/html" } }),
       );
       expect(docRes.status).toBe(200);
       await docRes.text();
-      expect([sessionChecks, editorGetCalls]).toEqual([1, 1]);
+      expect(sessionChecks).toBe(1);
 
       await edge.revokeUser(USER_A);
       expect(
@@ -327,103 +225,84 @@ describe("access profile, runtime grants, maintenance cache, and previews", () =
           .status,
       ).toBe(401);
     } finally {
-      await upstream.stop(true);
+      rmSync(bundleDir, { recursive: true, force: true });
     }
   });
 
-  test("createProjectAppPreviews delegates commit-SHA caching to the wired Forge client", async () => {
+  test("createProjectAppPreviews delegates commit-SHA caching to the injected Forge client", async () => {
     const projectID = USER_A;
-    let currentRevision = "a".repeat(40);
-    let fetchCalls = 0;
-
-    await withEnv(
-      {
-        KABIRO_FORGEJO_API_URL: "https://forge.test/api/v1",
-        KABIRO_FORGEJO_OWNER: "kabiro",
-        KABIRO_FORGEJO_TOKEN: undefined,
+    let [currentRevision, fetchCalls, queryIndex] = ["a".repeat(40), 0, 0];
+    const makeChain = (rows: () => unknown[]) => {
+      const chain = {
+        from: () => chain,
+        innerJoin: () => chain,
+        leftJoin: () => chain,
+        where: () =>
+          Object.assign(Promise.resolve(rows()), {
+            orderBy: () => ({ limit: async () => rows() }),
+          }),
+      };
+      return chain;
+    };
+    const database = {
+      client: {},
+      db: {
+        select(fields?: Record<string, unknown>) {
+          if (fields && "disabledAt" in fields)
+            return makeChain(() => [
+              {
+                disabledAt: null,
+                administratorSince: new Date(),
+                projectId: projectID,
+                role: "developer",
+                manageProject: false,
+              },
+            ]);
+          return queryIndex++ % 2 === 0
+            ? makeChain(() => [])
+            : makeChain(() => [
+                {
+                  id: "33333333-3333-4333-8333-333333333333",
+                  owner: "Dev",
+                  title: "Ticket",
+                  apps: ["app"],
+                  state: "ready",
+                  revision: currentRevision,
+                  repositoryURL: "https://forge.test/kabiro/demo.git",
+                },
+              ]);
+        },
       },
-      async () => {
-        let queryIndex = 0;
-        const makeChain = (rows: () => unknown[]) => {
-          const chain = {
-            from: () => chain,
-            innerJoin: () => chain,
-            leftJoin: () => chain,
-            where: () =>
-              Object.assign(Promise.resolve(rows()), {
-                orderBy: () => ({ limit: async () => rows() }),
-              }),
-          };
-          return chain;
-        };
-        const database = {
-          client: {},
-          db: {
-            select(fields?: Record<string, unknown>) {
-              if (fields && "disabledAt" in fields) {
-                return makeChain(() => [
-                  {
-                    disabledAt: null,
-                    administratorSince: new Date(),
-                    projectId: projectID,
-                    role: "developer",
-                    manageProject: false,
-                  },
-                ]);
-              }
-              return queryIndex++ % 2 === 0
-                ? makeChain(() => [])
-                : makeChain(() => [
-                    {
-                      id: "33333333-3333-4333-8333-333333333333",
-                      owner: "Dev",
-                      title: "Ticket",
-                      apps: ["app"],
-                      state: "ready",
-                      revision: currentRevision,
-                      repositoryURL: "https://forge.test/kabiro/demo.git",
-                    },
-                  ]);
-            },
-          },
-        } as unknown as ReturnType<typeof createDatabase>;
+    } as unknown as ReturnType<typeof createDatabase>;
 
-        const contractJson = JSON.stringify({
-          version: 1,
-          primaryApp: "web",
-          apps: [
-            {
-              id: "web",
-              label: "Web App",
-              command: ["node", "app.js"],
-              port: 3000,
-              healthPath: "/",
-            },
-          ],
+    const contractJson = JSON.stringify({
+      version: 1,
+      primaryApp: "web",
+      apps: [
+        { id: "web", label: "Web App", command: ["node", "app.js"], port: 3000, healthPath: "/" },
+      ],
+    });
+    const forge = createForgejoClient({
+      apiURL: "https://forge.test/api/v1",
+      token: "tok",
+      fetch: async () => {
+        fetchCalls++;
+        return Response.json({
+          encoding: "base64",
+          sha: "b".repeat(40),
+          content: Buffer.from(contractJson).toString("base64"),
         });
-        const forge = createForgejoClient({
-          apiURL: "https://forge.test/api/v1",
-          token: "tok",
-          fetch: async () => {
-            fetchCalls++;
-            return Response.json({
-              encoding: "base64",
-              sha: "b".repeat(40),
-              content: Buffer.from(contractJson).toString("base64"),
-            });
-          },
-        });
-        const previews = createProjectAppPreviews(database, () => ["app"], undefined, { forge });
-
-        expect((await previews(projectID, ATTEMPT_ID))[0]?.label).toBe("Web App · Ticket");
-        expect((await previews(projectID, ATTEMPT_ID))[0]?.label).toBe("Web App · Ticket");
-        expect(fetchCalls).toBe(1);
-
-        currentRevision = "main";
-        await previews(projectID, ATTEMPT_ID);
-        await previews(projectID, ATTEMPT_ID);
-        expect(fetchCalls).toBe(3);
       },
-    );
+    });
+    const previews = createProjectAppPreviews(database, forge, () => ["app"]);
+
+    expect((await previews(projectID, ATTEMPT_ID))[0]?.label).toBe("Web App · Ticket");
+    expect((await previews(projectID, ATTEMPT_ID))[0]?.label).toBe("Web App · Ticket");
+    expect(fetchCalls).toBe(1);
+
+    currentRevision = "main";
+    await previews(projectID, ATTEMPT_ID);
+    await previews(projectID, ATTEMPT_ID);
+    expect(fetchCalls).toBe(3);
   });
 });

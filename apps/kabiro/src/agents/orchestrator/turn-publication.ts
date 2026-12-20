@@ -2,12 +2,12 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
 import { conversationEntry, ticket } from "#db/schema";
+import type { AgentTurnRecord } from "#domain/agent-execution";
 import { type ProjectAgentOutput, sourceCitationInput } from "#domain/conversation";
 import type { TechnicalPlanningBase, technicalPlanningBaseInput } from "#domain/requirement";
 import type { JsonObject } from "#domain/schema-primitives";
 import { saveTechnicalDesignIn } from "../../planning/technical-design/api";
 import { CommandError } from "../../shared/command-error";
-import type { AgentTurnRecord } from "#domain/agent-execution";
 import {
   appendConversationEntry,
   broadcastWorkerGateIn,
@@ -19,56 +19,12 @@ import {
   ModelExecutionBoundError,
   modelExecutionBound,
 } from "../models/execution-policy";
+import { ProjectAgentOutputError } from "./adapter";
 import { ProjectContextLimitError } from "./context";
-import { ProjectAgentOutputError } from "./structured-output";
-import type { ProjectKnowledgeTools, ProjectTurnExecutionDeps } from "./turn-admission";
-import type { TurnObservationState } from "./turn-tools";
+import type { ProjectTurnExecutionDeps } from "./turn-admission";
 
-function standardEntryFor(
-  output: Exclude<ProjectAgentOutput, { kind: "technical-design" | "epic" | "round" }>,
-  ticketId: string | null,
-  proposedTicket: Extract<ProjectAgentOutput, { kind: "requirement" }>["ticket"] | null,
-  inputPayload: JsonObject | undefined,
-  visibility: Record<string, string>,
-  fullPlanningSource?: string,
-) {
-  if (output.kind === "question") {
-    return {
-      kind: "question" as const,
-      body: output.question.prompt,
-      payload: { message: output.message, question: output.question, ...visibility },
-    };
-  }
-  if (output.kind === "requirement") {
-    return {
-      kind: "requirement" as const,
-      body: output.message,
-      payload: {
-        ticketId,
-        ticket: proposedTicket ?? output.ticket,
-        requirement: output.requirement,
-        base: inputPayload?.["ticketContext"] ?? null,
-        ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
-        ...visibility,
-      },
-    };
-  }
-  return { kind: "agent-message" as const, body: output.message, payload: visibility };
-}
-
-function nextCharAfterCitations(
-  source: string,
-  startIndex: number,
-  supported: ReadonlySet<number>,
-): string {
-  let rest = source.slice(startIndex);
-  for (;;) {
-    const next = /^\[\^(\d+)\]/.exec(rest);
-    if (!next || supported.has(Number(next[1]))) break;
-    rest = rest.slice(next[0].length);
-  }
-  return rest[0] ?? "";
-}
+export type PlanningKind = "interview" | "technical" | "general";
+export type TurnObservationState = { codeRead: boolean; observedSources: Set<string> };
 
 async function resolveProposedTicket(
   db: DbExecutor,
@@ -98,31 +54,63 @@ async function resolveProposedTicket(
     : output.ticket;
 }
 
+const buildStandardEntry = (
+  output: Exclude<ProjectAgentOutput, { kind: "technical-design" | "epic" | "round" }>,
+  ticketId: string | null,
+  proposedTicket: Extract<ProjectAgentOutput, { kind: "requirement" }>["ticket"] | null,
+  inputPayload: JsonObject | undefined,
+  visibility: Record<string, string>,
+  questionMeta: JsonObject,
+  fullPlanningSource?: string,
+) =>
+  output.kind === "question"
+    ? {
+        kind: "question" as const,
+        body: output.question.prompt,
+        payload: {
+          message: output.message,
+          question: output.question,
+          ...questionMeta,
+          ...visibility,
+        },
+      }
+    : output.kind === "requirement"
+      ? {
+          kind: "requirement" as const,
+          body: output.message,
+          payload: {
+            ticketId,
+            ticket: proposedTicket ?? output.ticket,
+            requirement: output.requirement,
+            base: inputPayload?.["ticketContext"] ?? null,
+            ...(fullPlanningSource ? { fullPlanning: true, sourceCommit: fullPlanningSource } : {}),
+            ...visibility,
+          },
+        }
+      : { kind: "agent-message" as const, body: output.message, payload: visibility };
+
 export async function persistProjectOutput(
   db: DbExecutor,
   turn: AgentTurnRecord,
   output: ProjectAgentOutput,
   developerOnly = false,
-  technical?: {
-    base: TechnicalPlanningBase;
-  },
+  technical?: { base: TechnicalPlanningBase },
   fullPlanningSource?: string,
+  planningKind: PlanningKind = technical ? "technical" : "general",
 ) {
   const { command, authority } = turn;
-  if (authority.mode === "build" || !command.conversationId) {
+  if (authority.mode === "build" || !command.conversationId)
     throw new Error("Project turn required");
-  }
   const current = await lockConversation(db, command.conversationId, command.contextId);
   if (
     !current ||
     current.mode !== authority.mode ||
     current.version !== authority.conversationVersion
-  ) {
+  )
     throw new CommandError(
       "conflict",
       "The conversation authority changed before the Agent response",
     );
-  }
 
   const appendAgentEntry = (
     kind: "agent-message" | "question" | "requirement",
@@ -143,9 +131,8 @@ export async function persistProjectOutput(
     });
 
   if (output.kind === "technical-design") {
-    if (!technical || !command.ticketId) {
+    if (!technical || !command.ticketId)
       throw new Error("Technical designs require an admitted Technical Planning task.");
-    }
     await saveTechnicalDesignIn(db, {
       id: turn.id,
       ticketID: command.ticketId,
@@ -176,7 +163,6 @@ export async function persistProjectOutput(
     .orderBy(desc(conversationEntry.ordinal))
     .limit(1);
   const visibility = developerOnly ? { visibility: "developer" } : {};
-
   if (output.kind === "epic") {
     await appendAgentEntry("requirement", output.message, {
       epicProposal: output.proposal,
@@ -196,12 +182,18 @@ export async function persistProjectOutput(
           summary: prompt,
         })
       : undefined;
+  const questionMeta: JsonObject = {
+    planningKind,
+    ...(technical ? { technicalBase: technical.base } : {}),
+    ...(fullPlanningSource ? { fullPlanningSource } : {}),
+  };
 
   if (output.kind === "round") {
     const question = output.questions[0];
     if (!question) throw new Error("An Interview Round needs a question");
     const created = await appendAgentEntry("question", question.prompt, {
       ...visibility,
+      ...questionMeta,
       message: output.message,
       question,
       roundId: command.commandId,
@@ -219,12 +211,13 @@ export async function persistProjectOutput(
     command.projectId,
     input?.payload,
   );
-  const entry = standardEntryFor(
+  const entry = buildStandardEntry(
     output,
     current.ticketId,
     proposedTicket,
     input?.payload,
     visibility,
+    questionMeta,
     fullPlanningSource,
   );
   const created = await appendAgentEntry(entry.kind, entry.body, entry.payload);
@@ -233,6 +226,16 @@ export async function persistProjectOutput(
 
 const markdownCodeOrCitation =
   /(?:^|\n)[ \t]*(?<fence>`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\k<fence>[ \t]*(?=\n|$)|$)|(?<!`)(?<ticks>`+)(?!`)[\s\S]*?(?<!`)\k<ticks>(?!`)|([ \t]*)\[\^(\d+)\]([ \t]*)/g;
+
+const nextCharAfter = (source: string, index: number, supported: ReadonlySet<number>) => {
+  let rest = source.slice(index);
+  for (;;) {
+    const next = /^\[\^(\d+)\]/.exec(rest);
+    if (!next || supported.has(Number(next[1]))) break;
+    rest = rest.slice(next[0].length);
+  }
+  return rest[0] ?? "";
+};
 
 export function stripUnsupportedCitationReferences(
   message: string,
@@ -255,38 +258,38 @@ export function stripUnsupportedCitationReferences(
     ) => {
       if (fence !== undefined || ticks !== undefined || ref === undefined) return match;
       if (supported.has(Number(ref))) return match;
-      const lead = before ?? "";
-      const trail = after ?? "";
+      const [lead, trail] = [before ?? "", after ?? ""];
       if (lead && trail) return " ";
       if (lead) {
-        const nextChar = nextCharAfterCitations(source, offset + match.length, supported);
-        return nextChar && !/[\n.,;:!?)\]}]/.test(nextChar) ? lead : "";
+        const ch = nextCharAfter(source, offset + match.length, supported);
+        return ch && !/[\n.,;:!?)\]}]/.test(ch) ? lead : "";
       }
       return trail && (offset === 0 || source[offset - 1] === "\n") ? "" : trail;
     },
   );
 }
 
-function validateCitations(
-  knowledge: ProjectKnowledgeTools | undefined,
-  input: {
-    projectID: string;
-    citations: Citation[];
-    readCodeSources: Set<string>;
-    projectSources: Set<string>;
-  },
-) {
-  const { projectID, citations, readCodeSources, projectSources } = input;
-  const parsed = citations.flatMap((v, idx) => {
-    const res = sourceCitationInput.safeParse(v);
-    return res.success ? [{ ...res.data, reference: res.data.reference ?? idx + 1 }] : [];
-  });
-  return parsed.filter((c) =>
-    c.source === "code"
-      ? c.id === projectID && Boolean(knowledge) && readCodeSources.has(`${c.commitSha}:${c.path}`)
-      : projectSources.has(`${c.source}:${c.id}`),
-  );
-}
+export const citationSourceKey = (citation: Citation) =>
+  citation.source === "code"
+    ? `code:${citation.commitSha}:${citation.path}`
+    : `${citation.source}:${citation.id}`;
+
+export const filterObservedCitations = (
+  citations: readonly Citation[],
+  options: { projectID: string; allowCode: boolean; observedSources: ReadonlySet<string> },
+): Citation[] =>
+  citations
+    .flatMap((v, idx) => {
+      const res = sourceCitationInput.safeParse(v);
+      return res.success ? [{ ...res.data, reference: res.data.reference ?? idx + 1 }] : [];
+    })
+    .filter((c) =>
+      c.source === "code"
+        ? c.id === options.projectID &&
+          options.allowCode &&
+          options.observedSources.has(citationSourceKey(c))
+        : options.observedSources.has(citationSourceKey(c)),
+    );
 
 function authorityFailure(cause: unknown) {
   let current = cause;
@@ -296,12 +299,11 @@ function authorityFailure(cause: unknown) {
     if (
       err["name"] === "CommandError" &&
       (code === "forbidden" || code === "not-found" || code === "conflict")
-    ) {
+    )
       return new CommandError(
         code,
         typeof err["message"] === "string" ? err["message"] : "Project authority changed",
       );
-    }
     current = err["cause"];
   }
   return undefined;
@@ -320,20 +322,17 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
     return { status: "stopped" as const, summary: error.message, errorToThrow: error };
   }
   const lostAuthority = authorityFailure(cause) ?? authorityFailure(abortReason);
-  if (lostAuthority) {
+  if (lostAuthority)
     return {
       status: "failed" as const,
       summary:
         "The Project Agent execution authority changed. Your input is saved; no response was published.",
       errorToThrow: lostAuthority,
     };
-  }
-  if (cause instanceof ProjectAgentOutputError) {
+  if (cause instanceof ProjectAgentOutputError)
     return { status: "failed" as const, summary: cause.retainedMessage, errorToThrow: cause };
-  }
-  if (cause instanceof ProjectContextLimitError) {
+  if (cause instanceof ProjectContextLimitError)
     return { status: "failed" as const, summary: cause.message, errorToThrow: cause };
-  }
   const bound = modelExecutionBound(cause);
   if (bound) {
     const summary = `The model ${bound === "input" ? "input limit" : "request allowance"} was reached before the next provider request. Your input is saved. No additional provider request was started.`;
@@ -343,14 +342,13 @@ export function classifyExecutionFailure(cause: unknown, abortReason: unknown) {
       errorToThrow: new CommandError("unavailable", summary),
     };
   }
-  if (cause instanceof ModelExecutionBoundError || knownModelRejection(cause)) {
+  if (cause instanceof ModelExecutionBoundError || knownModelRejection(cause))
     return {
       status: "failed" as const,
       summary:
         "The provider rejected this request or a configured bound was reached. Your input is saved.",
       errorToThrow: cause,
     };
-  }
   return {
     status: "failed" as const,
     summary:
@@ -364,18 +362,17 @@ export async function publishProjectOutput(
   owner: AgentTurnRecord,
   output: ProjectAgentOutput,
   state: TurnObservationState,
+  planningKind: PlanningKind,
   technicalPlanning?: z.infer<typeof technicalPlanningBaseInput>,
   fullPlanningSourceCommit?: string,
 ) {
   const { turns, knowledge } = deps;
-  const { command } = owner;
   let step = "source validation";
   try {
-    output.citations = validateCitations(knowledge, {
-      projectID: command.projectId,
-      citations: output.citations,
-      readCodeSources: state.readCodeSources,
-      projectSources: state.projectSources,
+    output.citations = filterObservedCitations(output.citations, {
+      projectID: owner.command.projectId,
+      allowCode: Boolean(knowledge),
+      observedSources: state.observedSources,
     });
     step = "technical source validation";
     if (
@@ -385,13 +382,8 @@ export async function publishProjectOutput(
         output.citations.some(
           (c) => c.source === "code" && c.commitSha !== technicalPlanning.sourceCommit,
         ))
-    ) {
+    )
       throw new ProjectAgentOutputError();
-    }
-    const technical =
-      output.kind === "technical-design" && technicalPlanning
-        ? { base: technicalPlanning }
-        : undefined;
     step = "citation reference validation";
     output.message = stripUnsupportedCitationReferences(output.message, output.citations);
     if (!output.message.trim()) throw new ProjectAgentOutputError();
@@ -400,16 +392,16 @@ export async function publishProjectOutput(
       owner.id,
       "completed",
       "Project Agent response saved.",
-      async (tx) => {
-        await persistProjectOutput(
+      (tx) =>
+        persistProjectOutput(
           tx,
           owner,
           output,
           state.codeRead || Boolean(technicalPlanning),
-          technical,
+          technicalPlanning ? { base: technicalPlanning } : undefined,
           fullPlanningSourceCommit,
-        );
-      },
+          planningKind,
+        ),
     );
     if (!settled) throw new CommandError("conflict", "The Agent turn no longer owns this response");
   } catch (cause) {

@@ -1,5 +1,16 @@
-import { and, asc, eq, isNotNull, isNull, ne, notExists, sql as query } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notExists,
+  notInArray,
+  sql as query,
+} from "drizzle-orm";
+import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import { emergencyAdministratorID, PasswordChangeError } from "#auth/policy";
 import type { KabiroAuth } from "#auth/server";
@@ -9,7 +20,16 @@ import {
   notifyInvalidation,
   notifyUserInboxInvalidation,
 } from "#db/invalidation";
-import { authAccount, authSession, authUser, projectMembership } from "#db/schema";
+import {
+  agentTurn,
+  authAccount,
+  authSession,
+  authUser,
+  change,
+  developmentWorkspace,
+  projectMembership,
+  runtimeAttempt,
+} from "#db/schema";
 import type { ProjectRole } from "#domain/project";
 import { CommandError } from "../../shared/command-error";
 import { createKeyedQueue } from "../../shared/singleflight";
@@ -26,6 +46,123 @@ type Database = ReturnType<typeof createDatabase>;
 type Membership = { userId: string; role: ProjectRole; manageProject: boolean };
 type MembershipSetting = { email: string; role: ProjectRole; manageProject: boolean };
 
+const membershipFields = {
+  userId: projectMembership.userId,
+  role: projectMembership.role,
+  manageProject: projectMembership.manageProject,
+};
+
+const activeOtherManagerWhere = (
+  tbl: { projectId: AnyPgColumn; userId: AnyPgColumn; manageProject: AnyPgColumn },
+  projectRef: string | AnyPgColumn,
+  excludeUserID: string,
+) =>
+  and(
+    eq(tbl.projectId, projectRef),
+    ne(tbl.userId, excludeUserID),
+    eq(tbl.manageProject, true),
+    isNull(authUser.disabledAt),
+  );
+
+async function stopRevokedWork(
+  db: DbExecutor,
+  userID: string,
+  disabled: boolean,
+  stopRuntime?: (attemptID: string) => Promise<unknown>,
+  stopAgent?: (changeID: string) => Promise<unknown>,
+) {
+  if (!disabled) {
+    const [admin] = await db
+      .select({ userID: authUser.id })
+      .from(authUser)
+      .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince)));
+    if (admin) return;
+  }
+  const memberships = disabled
+    ? []
+    : await db
+        .select({ projectId: projectMembership.projectId, role: projectMembership.role })
+        .from(projectMembership)
+        .where(eq(projectMembership.userId, userID));
+  const memberProjects = new Set(memberships.map((m) => m.projectId));
+  const devProjects = new Set(
+    memberships.filter((m) => m.role === "developer").map((m) => m.projectId),
+  );
+  const [humanWork, personalWork, changes] = await Promise.all([
+    db
+      .select({ attemptID: change.runtimeAttemptId, projectId: change.projectId })
+      .from(change)
+      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.runtimeAttemptId))
+      .where(and(eq(runtimeAttempt.createdBy, userID), isNotNull(change.runtimeAttemptId))),
+    db
+      .select({ attemptID: runtimeAttempt.id, projectId: developmentWorkspace.projectId })
+      .from(runtimeAttempt)
+      .innerJoin(developmentWorkspace, eq(developmentWorkspace.id, runtimeAttempt.workspaceId))
+      .where(
+        and(
+          eq(developmentWorkspace.kind, "personal"),
+          eq(developmentWorkspace.ownerUserId, userID),
+          notInArray(runtimeAttempt.state, ["stopped", "failed"]),
+        ),
+      ),
+    db
+      .selectDistinct({ id: change.id, projectId: change.projectId })
+      .from(agentTurn)
+      .innerJoin(change, eq(change.id, agentTurn.changeId))
+      .where(
+        and(
+          eq(agentTurn.createdBy, userID),
+          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
+        ),
+      ),
+  ]);
+  for (const work of [...humanWork, ...personalWork])
+    if (work.attemptID && (disabled || !devProjects.has(work.projectId)))
+      await stopRuntime?.(work.attemptID);
+  for (const item of changes)
+    if (disabled || !memberProjects.has(item.projectId)) await stopAgent?.(item.id);
+}
+
+export function createAccessRevocation(options: {
+  database: Database;
+  revokeRuntime?: (userID: string) => unknown;
+  reconcileEditor?: (userID: string) => Promise<unknown>;
+  reconcileSources?: (userID: string) => Promise<unknown>;
+  stopRuntime?: (attemptID: string) => Promise<unknown>;
+  stopAgent?: (changeID: string) => Promise<unknown>;
+  onRevoke?: (userID: string, disabled: boolean) => Promise<void>;
+}) {
+  let closed = false;
+  const { db } = options.database;
+
+  async function revokeAccount(userID: string, disabled: boolean): Promise<void> {
+    if (options.onRevoke) return options.onRevoke(userID, disabled);
+    await options.revokeRuntime?.(userID);
+    await options.reconcileEditor?.(userID);
+    await options.reconcileSources?.(userID);
+    await stopRevokedWork(db, userID, disabled, options.stopRuntime, options.stopAgent);
+  }
+
+  return {
+    revokeAccount,
+    async drainUser(userID: string): Promise<boolean> {
+      if (closed) return false;
+      const [row] = await db
+        .select({ disabledAt: authUser.disabledAt })
+        .from(authUser)
+        .where(eq(authUser.id, userID))
+        .limit(1);
+      if (!row) return false;
+      await revokeAccount(userID, Boolean(row.disabledAt));
+      return true;
+    },
+    close() {
+      closed = true;
+      return Promise.resolve();
+    },
+  };
+}
+
 async function requireExistingAccount(db: DbExecutor, userID: string) {
   const [account] = await db
     .select({ userId: authUser.id, disabledAt: authUser.disabledAt })
@@ -35,105 +172,26 @@ async function requireExistingAccount(db: DbExecutor, userID: string) {
   return account;
 }
 
-async function ensureOtherProjectManagerIn(
-  db: DbExecutor,
-  projectID: string,
-  excludeUserID: string,
-) {
-  const [other] = await db
-    .select({ userId: projectMembership.userId })
-    .from(projectMembership)
-    .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
-    .where(
-      and(
-        eq(projectMembership.projectId, projectID),
-        ne(projectMembership.userId, excludeUserID),
-        eq(projectMembership.manageProject, true),
-        isNull(authUser.disabledAt),
-      ),
-    )
-    .limit(1);
-  if (!other)
-    throw new CommandError(
-      "conflict",
-      "Assign another Project Manager before removing the last one",
-    );
-}
-
-async function writeMembershipIn(
-  db: DbExecutor,
-  projectID: string,
-  actorID: string,
-  targetID: string,
-  previous: Membership | undefined,
-  setting: MembershipSetting | null,
-): Promise<Membership | null> {
-  if (!setting) {
-    await db
-      .delete(projectMembership)
-      .where(
-        and(eq(projectMembership.projectId, projectID), eq(projectMembership.userId, targetID)),
-      );
-    if (previous) await notifyInvalidation(db, membershipInvalidationEvents(projectID, targetID));
-    return null;
-  }
-  const [saved] = await db
-    .insert(projectMembership)
-    .values({
-      projectId: projectID,
-      userId: targetID,
-      role: setting.role,
-      manageProject: setting.manageProject,
-      updatedBy: actorID,
-    })
-    .onConflictDoUpdate({
-      target: [projectMembership.projectId, projectMembership.userId],
-      set: {
-        role: setting.role,
-        manageProject: setting.manageProject,
-        updatedBy: actorID,
-        updatedAt: query`now()`,
-      },
-    })
-    .returning({
-      userId: projectMembership.userId,
-      role: projectMembership.role,
-      manageProject: projectMembership.manageProject,
-    });
-  if (!saved) throw new CommandError("conflict", "Project membership was not saved");
-  if (!previous || previous.role !== saved.role || previous.manageProject !== saved.manageProject)
-    await notifyInvalidation(db, membershipInvalidationEvents(projectID, targetID));
-  return saved;
-}
-
 async function changeMembershipIn(
   db: DbExecutor,
   input: { projectID: string; actorID: string; target: MembershipSetting | { userID: string } },
 ): Promise<Membership | null> {
   await projectAuthorityIn(db, input.actorID, input.projectID, true);
+  const setting = "email" in input.target ? input.target : null;
   const [target] = await db
     .select({ id: authUser.id })
     .from(authUser)
     .where(
-      "email" in input.target
-        ? eq(authUser.email, input.target.email.toLowerCase())
-        : eq(authUser.id, input.target.userID),
+      setting
+        ? eq(authUser.email, setting.email.toLowerCase())
+        : eq(authUser.id, (input.target as { userID: string }).userID),
     );
   if (!target) throw new CommandError("not-found", "Account not found");
-  const [previous] = await db
-    .select({
-      userId: projectMembership.userId,
-      role: projectMembership.role,
-      manageProject: projectMembership.manageProject,
-    })
-    .from(projectMembership)
-    .where(
-      and(
-        eq(projectMembership.projectId, input.projectID),
-        eq(projectMembership.userId, target.id),
-      ),
-    );
-  const setting = "email" in input.target ? input.target : null;
+  const memberWhere = and(
+    eq(projectMembership.projectId, input.projectID),
+    eq(projectMembership.userId, target.id),
+  );
+  const [previous] = await db.select(membershipFields).from(projectMembership).where(memberWhere);
   if (setting) {
     await requireActiveAccountIn(db, target.id);
     if (
@@ -143,9 +201,48 @@ async function changeMembershipIn(
     )
       throw new CommandError("forbidden", "Another Project Manager must grant Developer access");
   }
-  if (previous?.manageProject && !setting?.manageProject)
-    await ensureOtherProjectManagerIn(db, input.projectID, target.id);
-  return writeMembershipIn(db, input.projectID, input.actorID, target.id, previous, setting);
+  if (previous?.manageProject && !setting?.manageProject) {
+    const [other] = await db
+      .select({ userId: projectMembership.userId })
+      .from(projectMembership)
+      .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
+      .where(activeOtherManagerWhere(projectMembership, input.projectID, target.id))
+      .limit(1);
+    if (!other)
+      throw new CommandError(
+        "conflict",
+        "Assign another Project Manager before removing the last one",
+      );
+  }
+  if (!setting) {
+    await db.delete(projectMembership).where(memberWhere);
+    if (previous)
+      await notifyInvalidation(db, membershipInvalidationEvents(input.projectID, target.id));
+    return null;
+  }
+  const [saved] = await db
+    .insert(projectMembership)
+    .values({
+      projectId: input.projectID,
+      userId: target.id,
+      role: setting.role,
+      manageProject: setting.manageProject,
+      updatedBy: input.actorID,
+    })
+    .onConflictDoUpdate({
+      target: [projectMembership.projectId, projectMembership.userId],
+      set: {
+        role: setting.role,
+        manageProject: setting.manageProject,
+        updatedBy: input.actorID,
+        updatedAt: query`now()`,
+      },
+    })
+    .returning(membershipFields);
+  if (!saved) throw new CommandError("conflict", "Project membership was not saved");
+  if (!previous || previous.role !== saved.role || previous.manageProject !== saved.manageProject)
+    await notifyInvalidation(db, membershipInvalidationEvents(input.projectID, target.id));
+  return saved;
 }
 
 const membershipLocks = createKeyedQueue();
@@ -165,22 +262,35 @@ export function createMembershipCommands(database: Database) {
 
 export function createAccessService(options: {
   database: Database;
-  identity: Pick<KabiroAuth, "policy" | "createManagedUser" | "changePassword">;
+  identity: Pick<
+    KabiroAuth,
+    | "policy"
+    | "createManagedUser"
+    | "changePassword"
+    | "createPersonalAccessToken"
+    | "listPersonalAccessTokens"
+    | "revokePersonalAccessToken"
+  >;
   revokeMember(projectID: string, userID: string): Promise<void>;
   revokeAccount(userID: string, disabled: boolean): Promise<void>;
   onRevocationEnqueued?: (userID?: string) => unknown;
-  forgeOrigin: string | undefined;
-  mcpAuthorization?: Pick<KabiroAuth, "mcpConsentDetails">;
 }) {
   const { database, identity } = options;
+  const { db } = database;
   const memberships = createMembershipCommands(database);
 
+  const withActiveAccount = async <T>(userID: string, fn: () => Promise<T>) => {
+    await requireActiveAccountIn(db, userID);
+    return fn();
+  };
+
   const endSessions = async (actorID: string, userID: string, requireManager: boolean) => {
-    await database.db.transaction(async (db) => {
-      if (requireManager) await requireSystemManagerIn(db, actorID);
-      else await requireActiveAccountIn(db, actorID);
-      await requireExistingAccount(db, userID);
-      await db.delete(authSession).where(eq(authSession.userId, userID));
+    await db.transaction(async (tx) => {
+      await (requireManager
+        ? requireSystemManagerIn(tx, actorID)
+        : requireActiveAccountIn(tx, actorID));
+      await requireExistingAccount(tx, userID);
+      await tx.delete(authSession).where(eq(authSession.userId, userID));
     });
     await options.revokeAccount(userID, false);
   };
@@ -193,16 +303,27 @@ export function createAccessService(options: {
   };
 
   return {
-    async mcpAuthorization(request: Request, queryText: string) {
-      if (!options.mcpAuthorization)
-        throw new CommandError("unavailable", "MCP authorization is unavailable");
-      return options.mcpAuthorization.mcpConsentDetails(request, queryText);
-    },
-    async policy() {
-      return { ...identity.policy };
-    },
+    listAccessTokens: (userID: string) =>
+      withActiveAccount(userID, () => identity.listPersonalAccessTokens(userID)),
+    createAccessToken: (
+      userID: string,
+      input: {
+        name: string;
+        scopes?: readonly string[] | undefined;
+        expiresInDays?: number | undefined;
+      },
+    ) =>
+      withActiveAccount(userID, () =>
+        identity.createPersonalAccessToken({ userId: userID, ...input }),
+      ),
+    revokeAccessToken: (userID: string, tokenID: string) =>
+      withActiveAccount(userID, async () => {
+        if (!(await identity.revokePersonalAccessToken(userID, tokenID)))
+          throw new CommandError("not-found", "Access token not found");
+      }),
+    policy: async () => ({ ...identity.policy }),
     async passwordChange(userID: string) {
-      const [credential] = await database.db
+      const [credential] = await db
         .select({ id: authAccount.id })
         .from(authAccount)
         .where(
@@ -240,7 +361,7 @@ export function createAccessService(options: {
       await options.revokeAccount(userID, false);
     },
     async updateOwnProfile(userID: string, input: z.output<typeof ownProfileInput>) {
-      const [updated] = await database.db
+      const [updated] = await db
         .update(authUser)
         .set({
           name: input.name,
@@ -257,18 +378,11 @@ export function createAccessService(options: {
       if (!updated) throw new CommandError("not-found", "Account not found");
       return updated;
     },
-    async signOutDestination() {
-      return {
-        forgeLogoutURL: options.forgeOrigin
-          ? new URL("/assets/kabiro-sign-out.html", options.forgeOrigin).href
-          : null,
-      };
-    },
     endOwnSessions: (userID: string) => endSessions(userID, userID, false),
     endAccountSessions: (actorID: string, userID: string) => endSessions(actorID, userID, true),
     async users(userID: string) {
-      await requireSystemManagerIn(database.db, userID);
-      const rows = await database.db
+      await requireSystemManagerIn(db, userID);
+      const rows = await db
         .select({
           id: authUser.id,
           name: authUser.name,
@@ -281,7 +395,7 @@ export function createAccessService(options: {
       return { users: rows.map((u) => ({ ...u, emergency: u.id === emergencyAdministratorID })) };
     },
     async createUser(userID: string, input: z.output<typeof managedUserInput>) {
-      await requireSystemManagerIn(database.db, userID);
+      await requireSystemManagerIn(db, userID);
       if (identity.policy.companySignIn)
         throw new CommandError("forbidden", "Accounts are provisioned through company sign-in");
       try {
@@ -296,17 +410,17 @@ export function createAccessService(options: {
       }
     },
     async setAccountAccess(actorID: string, userID: string, disabled: boolean) {
-      const enqueued = await database.db.transaction(async (db) => {
-        await requireSystemManagerIn(db, actorID);
+      const enqueued = await db.transaction(async (tx) => {
+        await requireSystemManagerIn(tx, actorID);
         if (disabled && (actorID === userID || userID === emergencyAdministratorID))
           throw new CommandError(
             "conflict",
             "The emergency administrator and your own account must remain available",
           );
-        const previous = await requireExistingAccount(db, userID);
+        const previous = await requireExistingAccount(tx, userID);
         if (disabled) {
           const other = alias(projectMembership, "other");
-          const [stranded] = await db
+          const [stranded] = await tx
             .select({ projectId: projectMembership.projectId })
             .from(projectMembership)
             .where(
@@ -314,18 +428,11 @@ export function createAccessService(options: {
                 eq(projectMembership.userId, userID),
                 eq(projectMembership.manageProject, true),
                 notExists(
-                  db
+                  tx
                     .select({ userId: other.userId })
                     .from(other)
                     .innerJoin(authUser, eq(authUser.id, other.userId))
-                    .where(
-                      and(
-                        eq(other.projectId, projectMembership.projectId),
-                        ne(other.userId, userID),
-                        eq(other.manageProject, true),
-                        isNull(authUser.disabledAt),
-                      ),
-                    ),
+                    .where(activeOtherManagerWhere(other, projectMembership.projectId, userID)),
                 ),
               ),
             )
@@ -336,18 +443,18 @@ export function createAccessService(options: {
               "Assign another Project Manager before disabling this account",
             );
         }
-        await db
+        await tx
           .update(authUser)
           .set({
             disabledAt: disabled ? query`now()` : null,
-            disabledBy: actorID,
+            disabledBy: disabled ? actorID : null,
             updatedAt: query`now()`,
           })
           .where(eq(authUser.id, userID));
-        if (disabled) await db.delete(authSession).where(eq(authSession.userId, userID));
+        if (disabled) await tx.delete(authSession).where(eq(authSession.userId, userID));
         const changed = disabled || previous.disabledAt !== null;
         if (changed)
-          await notifyUserInboxInvalidation(db, userID, {
+          await notifyUserInboxInvalidation(tx, userID, {
             includeAuth: true,
             includeShared: true,
           });
@@ -358,15 +465,9 @@ export function createAccessService(options: {
       else await options.revokeAccount(userID, disabled);
     },
     async members(userID: string, projectID: string) {
-      await projectAuthorityIn(database.db, userID, projectID, true);
-      const members = await database.db
-        .select({
-          userId: projectMembership.userId,
-          role: projectMembership.role,
-          manageProject: projectMembership.manageProject,
-          name: authUser.name,
-          email: authUser.email,
-        })
+      await projectAuthorityIn(db, userID, projectID, true);
+      const members = await db
+        .select({ ...membershipFields, name: authUser.name, email: authUser.email })
         .from(projectMembership)
         .innerJoin(authUser, eq(authUser.id, projectMembership.userId))
         .where(eq(projectMembership.projectId, projectID))

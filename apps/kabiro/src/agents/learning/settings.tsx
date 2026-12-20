@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import { SettingsCard } from "../../app/ui/settings-controls";
+import { SETTINGS_BODY_CLASS, SettingsCard } from "../../app/ui/settings-controls";
 import { runRepositoryAudit } from "../../platform/server-functions/agents";
 import { createSettingsAction } from "../../shared/settings-action";
 
@@ -22,7 +22,10 @@ export function LearningSettings(props: {
   }
 
   return (
-    <section class="grid gap-4" aria-label={t("knowledge.learningRepoAuditTitle")}>
+    <section
+      class={`${SETTINGS_BODY_CLASS} grid gap-4`}
+      aria-label={t("knowledge.learningRepoAuditTitle")}
+    >
       <SettingsCard
         title={t("knowledge.learningRepoAuditTitle")}
         description={t("knowledge.learningRepoAuditDesc")}

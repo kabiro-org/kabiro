@@ -1,169 +1,100 @@
 import type { z } from "zod";
+import type { createDatabase } from "#db/client";
 import type {
   confirmEpicProposalInput,
   conversationMessageInput,
   interviewAnswerCommandInput,
   newConversationInput,
 } from "#domain/conversation";
-import type { createAccessController } from "../../platform/access/api";
+import { projectAuthorityIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import type {
   ConversationView,
   conversationObserveInput,
   conversationReadInput,
 } from "./contracts";
-import type { createProjectAgentController } from "./controller";
+import type { createProjectAgentController, ProjectResponseObserver } from "./controller";
 import { projectResponseStream } from "./response-stream";
 
 export function createConversationService(options: {
-  access: Pick<ReturnType<typeof createAccessController>, "requireProject">;
+  database?: ReturnType<typeof createDatabase>;
+  requireProject?: (userId: string, projectId: string) => Promise<unknown>;
   controller: Pick<
     ReturnType<typeof createProjectAgentController>,
     "get" | "newConversation" | "message" | "observe" | "stop" | "answer" | "confirmEpic"
   >;
 }) {
-  const { access, controller } = options;
-  const date = (value: unknown) => (value instanceof Date ? value.toISOString() : String(value));
-  function dto(value: Awaited<ReturnType<typeof controller.get>>): ConversationView | null {
-    if (!value) return null;
-    return {
-      ...value,
-      version: Number(value.version),
-      ticketId: value.ticketId ?? undefined,
-      contextId: value.contextId ?? null,
-      activeCodingContextId: value.activeCodingContextId ?? null,
-      isActiveCoding: value.isActiveCoding ?? true,
-      codingHistory: (value.codingHistory ?? null) as ConversationView["codingHistory"],
-      contexts: value.contexts.map((context) => ({
-        ...context,
-        ordinal: Number(context.ordinal),
-        createdAt: date(context["createdAt"]),
-      })),
-      entries: value.entries.map((entry) => ({
-        ...entry,
-        ordinal: Number(entry.ordinal),
-        inReplyToEntryId: entry.inReplyToEntryId ?? undefined,
-        requirementRevisionId: entry.requirementRevisionId ?? undefined,
-        createdAt: date(entry["createdAt"]),
-      })),
-    };
-  }
-  function required(value: Awaited<ReturnType<typeof controller.get>>) {
-    const result = dto(value);
-    if (!result)
+  const { database, controller } = options;
+  const required = (value: ConversationView | null): ConversationView => {
+    if (!value)
       throw new CommandError(
         "unavailable",
         "Conversation response is unconfirmed. Refresh its saved history before retrying.",
       );
-    return result;
-  }
-  const streamWithProject = async (
-    userID: string,
-    projectID: string,
+    return value;
+  };
+  const stream = async (
+    userId: string,
+    projectId: string,
     signal: AbortSignal,
-    run: (
-      observer: Parameters<typeof projectResponseStream>[0] extends (o: infer O) => unknown
-        ? O
-        : never,
-    ) => ReturnType<typeof controller.get>,
+    run: (observer: ProjectResponseObserver) => Promise<ConversationView | null>,
   ) => {
-    await access.requireProject(userID, projectID);
+    if (options.requireProject) await options.requireProject(userId, projectId);
+    else if (database) await projectAuthorityIn(database.db, userId, projectId);
+    else throw new Error("Conversation service requires a database");
     return projectResponseStream(async (observer) => required(await run(observer)), signal);
   };
+
   return {
-    get: async (userID: string, projectID: string, input: z.output<typeof conversationReadInput>) =>
-      dto(await controller.get(projectID, input.ticketId, userID, input.contextId, input.space)),
+    get: (userId: string, projectId: string, input: z.output<typeof conversationReadInput>) =>
+      controller.get(projectId, input.ticketId, userId, input.contextId, input.space),
     newConversation: async (
-      userID: string,
-      projectID: string,
+      userId: string,
+      projectId: string,
       input: z.output<typeof newConversationInput>,
     ) =>
       required(
         await controller.newConversation(
-          projectID,
+          projectId,
           input.ticketId,
-          userID,
+          userId,
           input.commandId,
           input.space,
         ),
       ),
     message: (
-      userID: string,
-      projectID: string,
+      userId: string,
+      projectId: string,
       input: z.output<typeof conversationMessageInput>,
       signal: AbortSignal,
     ) =>
-      streamWithProject(userID, projectID, signal, (observer) =>
-        controller.message(
-          projectID,
-          input.ticketId,
-          input.text,
-          userID,
-          input.commandId,
-          input.intent,
-          observer,
-          input.contextId,
-          input.space,
-          input.studioFocus,
-          input.locale,
-        ),
+      stream(userId, projectId, signal, (observer) =>
+        controller.message({ ...input, projectId, userId, observer }),
       ),
     observe: (
-      userID: string,
-      projectID: string,
+      userId: string,
+      projectId: string,
       input: z.output<typeof conversationObserveInput>,
       signal: AbortSignal,
     ) =>
-      streamWithProject(userID, projectID, signal, (observer) =>
-        controller.observe(
-          projectID,
-          input.turnId,
-          input.ticketId,
-          input.contextId,
-          userID,
-          observer,
-          signal,
-          input.space,
-        ),
+      stream(userId, projectId, signal, (observer) =>
+        controller.observe({ ...input, projectId, userId, observer, signal }),
       ),
     answer: async (
-      userID: string,
-      projectID: string,
+      userId: string,
+      projectId: string,
       input: z.output<typeof interviewAnswerCommandInput>,
-    ) =>
-      required(
-        await controller.answer(
-          projectID,
-          input.ticketId,
-          input.questionEntryId,
-          input.answer,
-          userID,
-          input.commandId,
-          input.contextId,
-          input.space,
-          input.locale,
-        ),
-      ),
+    ) => required(await controller.answer({ ...input, projectId, userId })),
     confirmEpic: (
-      userID: string,
-      projectID: string,
-      entryID: string,
+      userId: string,
+      projectId: string,
+      entryId: string,
       input: z.output<typeof confirmEpicProposalInput>,
-    ) => controller.confirmEpic(projectID, entryID, userID, input),
+    ) => controller.confirmEpic(projectId, entryId, userId, input),
     stop: async (
-      userID: string,
-      projectID: string,
+      userId: string,
+      projectId: string,
       input: z.output<typeof conversationObserveInput>,
-    ) =>
-      required(
-        await controller.stop(
-          projectID,
-          input.turnId,
-          input.ticketId,
-          input.contextId,
-          userID,
-          input.space,
-        ),
-      ),
+    ) => required(await controller.stop({ ...input, projectId, userId })),
   };
 }

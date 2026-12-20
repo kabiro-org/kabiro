@@ -4,13 +4,14 @@ import { usageOperation } from "#db/schema";
 import { type UsageSettingsView, type UsageSummaryRow, usageMonth } from "#domain/usage";
 import type { policyIn } from "./policy";
 
+const fmtMonth = (y: number, m: number) =>
+  `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
+
 export function monthLocalBounds(month: string): { startLocal: string; endLocal: string } {
   const [y, m] = month.split("-").map(Number) as [number, number];
-  const nextYear = m === 12 ? y + 1 : y;
-  const nextMonth = m === 12 ? 1 : m + 1;
   return {
     startLocal: `${month}-01 00:00:00`,
-    endLocal: `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(2, "0")}-01 00:00:00`,
+    endLocal: `${fmtMonth(m === 12 ? y + 1 : y, m === 12 ? 1 : m + 1)}-01 00:00:00`,
   };
 }
 
@@ -18,17 +19,11 @@ function buildAvailableMonths(currentMonth: string, selectedMonth: string, count
   let [year, month] = currentMonth.split("-").map(Number) as [number, number];
   const months: string[] = [];
   for (let i = 0; i < count; i++) {
-    months.push(`${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}`);
-    if (--month === 0) {
-      month = 12;
-      year -= 1;
-    }
+    months.push(fmtMonth(year, month));
+    if (--month === 0) [month, year] = [12, year - 1];
   }
-  if (!months.includes(selectedMonth)) {
-    months.push(selectedMonth);
-    months.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
-  }
-  return months;
+  if (!months.includes(selectedMonth)) months.push(selectedMonth);
+  return months.sort((a, b) => (a > b ? -1 : a < b ? 1 : 0));
 }
 
 export async function readUsageSettingsView(input: {
@@ -38,28 +33,18 @@ export async function readUsageSettingsView(input: {
   rights: { systemManager: boolean; manager: boolean };
   policy: Awaited<ReturnType<typeof policyIn>>;
   month?: string | undefined;
-  allocation: { sandboxes: number; cpuMilli: number; memoryMiB: number };
 }): Promise<UsageSettingsView> {
   const { db, actorID, projectID, rights, policy } = input;
   const requestedMonth = input.month ? usageMonth.parse(input.month) : null;
-  const [period] = await db.execute<{ currentMonth: string }>(query`
-    SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth"`);
+  const [period] = await db.execute<{ currentMonth: string }>(
+    query`SELECT to_char(now() AT TIME ZONE ${policy.timezone}, 'YYYY-MM') AS "currentMonth"`,
+  );
   const currentMonth = period?.currentMonth ?? new Date().toISOString().slice(0, 7);
   const selectedMonth = requestedMonth ?? currentMonth;
   const { startLocal, endLocal } = monthLocalBounds(selectedMonth);
   const [bounds] = await db.execute<{ starts: Date | string; ends: Date | string }>(query`
     SELECT (${startLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS starts,
            (${endLocal}::timestamp) AT TIME ZONE ${policy.timezone} AS ends`);
-  const starts = bounds?.starts ? new Date(bounds.starts) : new Date();
-  const ends = bounds?.ends ? new Date(bounds.ends) : new Date();
-
-  const conditions = [
-    gte(usageOperation.createdAt, starts),
-    lt(usageOperation.createdAt, ends),
-    ne(usageOperation.purpose, "probe"),
-    ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
-    ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
-  ];
   const summary: UsageSummaryRow[] = await db
     .select({
       provider: usageOperation.provider,
@@ -72,7 +57,15 @@ export async function readUsageSettingsView(input: {
       cacheWrite: query<string>`coalesce(sum(${usageOperation.cacheWriteTokens}), 0)::text`,
     })
     .from(usageOperation)
-    .where(and(...conditions))
+    .where(
+      and(
+        gte(usageOperation.createdAt, bounds?.starts ? new Date(bounds.starts) : new Date()),
+        lt(usageOperation.createdAt, bounds?.ends ? new Date(bounds.ends) : new Date()),
+        ne(usageOperation.purpose, "probe"),
+        ...(projectID ? [eq(usageOperation.projectId, projectID)] : []),
+        ...(!rights.manager ? [eq(usageOperation.userId, actorID)] : []),
+      ),
+    )
     .groupBy(usageOperation.provider, usageOperation.model, usageOperation.purpose)
     .orderBy(asc(usageOperation.purpose), asc(usageOperation.provider), asc(usageOperation.model));
 
@@ -105,6 +98,5 @@ export async function readUsageSettingsView(input: {
     canEdit: rights.manager,
     summary,
     detailScope: !projectID ? "kabiro" : rights.manager ? "project" : "own",
-    allocation: input.allocation,
   };
 }

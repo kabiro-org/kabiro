@@ -4,6 +4,5 @@ export {
   nativeInputSkills,
   nativeSkillId,
   nativeSkillManifest,
-  observedNativeSkillIds,
   skillAdvertisement,
 } from "./controller";

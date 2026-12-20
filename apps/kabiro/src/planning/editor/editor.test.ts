@@ -13,11 +13,9 @@ import {
 import {
   documentBlocks,
   documentSlash,
-  editorCommandHeight,
   editorPopoverPosition,
   filterDocumentBlocks,
   localizedDocumentBlocks,
-  supportsDocumentMarkdown,
   voiceSlashCommand,
 } from "./document-model";
 import { codeBlockHighlighter, highlightedCode, markdownHTML } from "./markdown";
@@ -115,27 +113,6 @@ describe("document editor, selection, and slash commands", () => {
       },
     );
 
-    for (const [md, supported] of [
-      ["![Diagram](https://example.com/diagram.png)", false],
-      ["[reference]: https://example.com", false],
-      ["<aside>Do not drop this.</aside>", false],
-      ["| Owner |\n| --- |\n| Developer |", true],
-      ["| Owner<br>Scope |\n| --- |\n| Developer |", true],
-      ['<br onmouseover="alert(1)">', false],
-      ["![Remote](https://example.invalid/pixel.png)", false],
-      ["<details>\n<summary>Details</summary>\n\nBody\n</details>", true],
-      ["<details open>\n<summary>Open</summary>\n\nBody\n</details>", true],
-      ['<details onclick="alert(1)"><summary>Bad</summary>Body</details>', false],
-      ['<details><summary onmouseover="x">Bad</summary>Body</details>', false],
-      ["> [!NOTE]\n> Keep this visible.", true],
-      [
-        "Use `postgres://app:<URL-encoded-password>@127.0.0.1:5432/app` and `/runtime/<UUID>/app`.",
-        true,
-      ],
-      ['```html\n<base href="/app/">\n<aside>inside fence</aside>\n```', true],
-    ] as const)
-      expect(supportsDocumentMarkdown(md)).toBe(supported);
-
     withEditor("| Owner | Scope |\n| --- | --- |\n| Developer | Editor |", (editor) => {
       editor.commands.setTextSelection(3);
       expect(editor.commands.toggleHeaderRow()).toBe(true);
@@ -147,7 +124,6 @@ describe("document editor, selection, and slash commands", () => {
 
     const attId = crypto.randomUUID();
     const attBody = `## Design\n\n![Visual reference](/api/attachments/${attId})\n\n[Brief.pdf](/api/attachments/${crypto.randomUUID()})`;
-    expect(supportsDocumentMarkdown(attBody)).toBe(true);
     withEditor(attBody, (editor) => {
       expect(editor.getJSON().content?.some((n) => n.type === "image")).toBe(true);
       const saved = editor.getMarkdown();
@@ -236,16 +212,7 @@ describe("document editor, selection, and slash commands", () => {
     const bounds = { left: 400, top: 120, right: 1100, bottom: 820 };
     const anchor = { left: 430, top: 250, right: 480, bottom: 274 };
     const input = { anchor, bounds, width: 240, height: 40, gap: 8, preferBelow: false };
-    const caret = { left: 640, right: 640, top: 499, bottom: 516 };
-    const h = editorCommandHeight(caret, bounds, 8, 96);
-    expect([h, editorCommandHeight({ ...caret, top: 790, bottom: 810 }, bounds, 8, 96)]).toEqual([
-      296, 662,
-    ]);
     for (const [override, expected] of [
-      [
-        { anchor: caret, height: h, preferBelow: true },
-        { left: 640, top: 524 },
-      ],
       [{}, { left: 400, top: 202 }],
       [{ anchor: { ...anchor, left: 1060, right: 1090 } }, { left: 860, top: 202 }],
       [{ anchor: { ...anchor, top: 124, bottom: 148 } }, { left: 400, top: 156 }],
@@ -283,8 +250,6 @@ describe("document editor, selection, and slash commands", () => {
     ["bullet list", "- First bullet", "bullet-list"],
     ["ordered list", "1. First step", "numbered-list"],
     ["task list", "- [ ] Open task", "checklist"],
-    ["acceptance spec block", "## Acceptance criteria\n\n- [ ] Works reliably", "acceptance"],
-    ["out-of-scope spec block", "## Out of scope\n\n- Legacy IE support", "non-goal"],
   ] as const)("readDocumentActiveMarks detects %s", (_label, md, expectedBlock) => {
     withEditor(md, (editor) => {
       editor.commands.setTextSelection(editor.state.doc.content.size - 1);
@@ -328,24 +293,9 @@ describe("document editor, selection, and slash commands", () => {
       { open: true },
       '<details class="document-toggle" open>',
     ],
-    [
-      "acceptance criteria spec block",
-      "## Acceptance criteria\n\n- [ ] Exports CSV cleanly\n- [x] Keeps headers",
-      "specBlock",
-      { kind: "acceptance" },
-      'data-spec-block="acceptance"',
-    ],
-    [
-      "out of scope spec block",
-      "## Out of scope\n\n- PDF layout redesign",
-      "specBlock",
-      { kind: "non-goal" },
-      'data-spec-block="non-goal"',
-    ],
   ] as const)(
     "round-trips %s in TipTap Markdown and renders safe HTML in markdownHTML",
     (_label, source, expectedType, expectedAttrs, expectedHtmlFragment) => {
-      expect(supportsDocumentMarkdown(source)).toBe(true);
       withEditor(source, (editor) => {
         const firstNode = editor.getJSON().content?.[0];
         expect(firstNode?.type).toBe(expectedType);
@@ -428,51 +378,6 @@ describe("document editor, selection, and slash commands", () => {
 
   test.each([
     [
-      "German acceptance criteria heading normalizes cleanly",
-      "## Akzeptanzkriterien\n\n- [ ] Schnelle Ladezeit",
-      ["specBlock"],
-      "## Acceptance criteria\n\n- [ ] Schnelle Ladezeit",
-    ],
-    [
-      "German out-of-scope heading normalizes cleanly",
-      "## Nicht im Umfang\n\n- Kein PDF-Export",
-      ["specBlock"],
-      "## Out of scope\n\n- Kein PDF-Export",
-    ],
-    [
-      "prose before and after a spec block stays outside the spec block",
-      "Intro prose.\n\n## Acceptance criteria\n\n- [ ] First check\n- [ ] Second check\n\nTrailing prose outside block.",
-      ["paragraph", "specBlock", "paragraph"],
-      "Intro prose.\n\n## Acceptance criteria\n\n- [ ] First check\n- [ ] Second check\n\nTrailing prose outside block.",
-    ],
-    [
-      "adjacent acceptance and out-of-scope blocks stay distinct",
-      "Summary.\n\n## Acceptance criteria\n\n- [ ] Fast\n\n## Out of scope\n\n- No redesign",
-      ["paragraph", "specBlock", "specBlock"],
-      "Summary.\n\n## Acceptance criteria\n\n- [ ] Fast\n\n## Out of scope\n\n- No redesign",
-    ],
-    [
-      "empty acceptance block creates a task list without literal brackets",
-      "## Acceptance criteria\n\n- [ ] ",
-      ["specBlock"],
-      "## Acceptance criteria\n\n- [ ] ",
-    ],
-  ] as const)(
-    "SpecBlockNode tokenizer handles %s",
-    (_label, source, expectedTypes, expectedMarkdown) => {
-      expect(supportsDocumentMarkdown(source)).toBe(true);
-      withEditor(source, (editor) => {
-        const nodes = editor.getJSON().content ?? [];
-        expect(nodes.map((node) => node.type)).toEqual([...expectedTypes]);
-        const md = editor.getMarkdown();
-        expect(md.trim()).toBe(expectedMarkdown.trim());
-        expect(editor.state.doc.textContent).not.toContain("[ ]");
-      });
-    },
-  );
-
-  test.each([
-    [
       "nested details blocks",
       "<details open>\n<summary>Outer</summary>\n\nOuter intro.\n\n<details>\n<summary>Inner</summary>\n\nInner body.\n</details>\n\nOuter outro.\n</details>",
       1,
@@ -502,21 +407,6 @@ describe("document editor, selection, and slash commands", () => {
       });
     },
   );
-
-  test("SpecBlockNode schema restricts children to round-trippable list and paragraph blocks", () => {
-    withEditor("## Acceptance criteria\n\n- [ ] Ready", (editor) => {
-      const specType = editor.schema.nodes["specBlock"];
-      expect(specType).toBeDefined();
-      for (const allowed of ["taskList", "bulletList", "orderedList", "paragraph"]) {
-        const childType = editor.schema.nodes[allowed];
-        expect(childType && specType?.contentMatch.matchType(childType)).toBeTruthy();
-      }
-      for (const disallowed of ["codeBlock", "callout", "toggle", "table", "specBlock"]) {
-        const childType = editor.schema.nodes[disallowed];
-        expect(childType && specType?.contentMatch.matchType(childType)).toBeNull();
-      }
-    });
-  });
 
   test.each([
     [
@@ -650,7 +540,7 @@ describe("document editor, selection, and slash commands", () => {
     expect(extensionNames).toContain("callout");
     expect(extensionNames).toContain("toggle");
     expect(extensionNames).toContain("toggleSummary");
-    expect(extensionNames).toContain("specBlock");
+    expect(extensionNames).toContain("codeBlock");
     expect(documentBlocks.map((b) => b.id)).toEqual(localizedDocumentBlocks().map((b) => b.id));
   });
 });

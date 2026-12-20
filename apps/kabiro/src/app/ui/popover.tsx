@@ -13,23 +13,22 @@ export const Popover = PrimitivePopover;
 export const PopoverTrigger = PrimitivePopoverTrigger;
 export const PopoverClose = PrimitivePopoverClose;
 
-const POPOVER_CONTENT_CLASS = `glass-popover max-h-[var(--available-height,calc(100dvh-16px))] max-w-[calc(100vw-16px)] ${FLOATING_SURFACE_CLASS}`;
-
-export function PopoverContent(props: ComponentProps<typeof PrimitivePopoverContent>) {
-  return (
-    <PrimitivePopoverContent
-      sideOffset={props.sideOffset ?? 4}
-      collisionPadding={props.collisionPadding ?? 8}
-      {...omit(props, "class", "sideOffset", "collisionPadding")}
-      class={mergePartClass(POPOVER_CONTENT_CLASS, props.class)}
-    />
-  );
-}
-
 const SURFACE_FOCUSABLE_SELECTOR = "button:not(:disabled), a[href]";
 const focusNoScroll = (el: HTMLElement | null | undefined) => el?.focus({ preventScroll: true });
 
-export const focusableMenuElements = (container: HTMLElement, selector: string): HTMLElement[] =>
+export const PopoverContent = (props: ComponentProps<typeof PrimitivePopoverContent>) => (
+  <PrimitivePopoverContent
+    sideOffset={props.sideOffset ?? 4}
+    collisionPadding={props.collisionPadding ?? 8}
+    {...omit(props, "class", "sideOffset", "collisionPadding")}
+    class={mergePartClass(
+      `glass-popover max-h-[var(--available-height,calc(100dvh-16px))] max-w-[calc(100vw-16px)] ${FLOATING_SURFACE_CLASS}`,
+      props.class,
+    )}
+  />
+);
+
+const focusableMenuElements = (container: HTMLElement, selector: string): HTMLElement[] =>
   Array.from(container.querySelectorAll<HTMLElement>(selector)).filter(
     (el) =>
       !el.hasAttribute("disabled") &&
@@ -58,16 +57,14 @@ export function navigatePopoverList(
 ): boolean {
   if (!container) return false;
   const fromInput = event.target instanceof HTMLInputElement;
+  const items = focusableMenuElements(container, selector);
+  if (!items.length) return false;
   if (fromInput && options?.selectFirstOnEnter && event.key === "Enter") {
-    const first = focusableMenuElements(container, selector)[0];
-    if (!first) return false;
     event.preventDefault();
-    first.click();
+    items[0]?.click();
     return true;
   }
   if (fromInput && event.target === options?.searchInput && event.key === "ArrowUp") return false;
-  const items = focusableMenuElements(container, selector);
-  if (!items.length) return false;
   if (
     !fromInput &&
     event.key === "ArrowUp" &&
@@ -104,53 +101,54 @@ export function bindSurfaceLayer(
 ) {
   let disposed = false;
   const unbindLayer = bindLayer(element, {
-    contains: (t) => Boolean(options.opener?.contains(t)),
+    contains: (target) => Boolean(options.opener?.contains(target)),
     onDismiss: (reason) => {
       options.onDismiss();
       if (reason === "escape-key") focusNoScroll(options.opener);
     },
   });
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.target instanceof HTMLInputElement) {
-      if (event.key !== "ArrowDown") return;
-      event.preventDefault();
-      focusNoScroll(
-        element.querySelector<HTMLElement>('[aria-current="true"], [aria-current="page"]') ??
-          focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0],
-      );
-      return;
-    }
-    navigatePopoverList(element, SURFACE_FOCUSABLE_SELECTOR, event, { allowFromInput: true });
-  };
-
-  const onFocusOut = () => {
-    if (options.closeOnFocusOut === false) return;
-    requestAnimationFrame(() => {
-      const active = document.activeElement;
-      if (!disposed && !element.contains(active) && active !== options.opener) options.onDismiss();
-    });
-  };
-
-  element.addEventListener("keydown", onKeyDown);
-  element.addEventListener("focusout", onFocusOut);
+  const ac = new AbortController();
+  element.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.target instanceof HTMLInputElement) {
+        if (event.key !== "ArrowDown") return;
+        event.preventDefault();
+        focusNoScroll(
+          element.querySelector<HTMLElement>('[aria-current="true"], [aria-current="page"]') ??
+            focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0],
+        );
+        return;
+      }
+      navigatePopoverList(element, SURFACE_FOCUSABLE_SELECTOR, event, { allowFromInput: true });
+    },
+    { signal: ac.signal },
+  );
+  element.addEventListener(
+    "focusout",
+    () => {
+      if (options.closeOnFocusOut === false) return;
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (!disposed && !element.contains(active) && active !== options.opener)
+          options.onDismiss();
+      });
+    },
+    { signal: ac.signal },
+  );
   if (options.autoFocus !== false) {
     queueMicrotask(() => {
       if (disposed || !element.isConnected || element.contains(document.activeElement)) return;
       focusNoScroll(
-        element.querySelector<HTMLElement>("input:not(:disabled)") ??
-          element.querySelector<HTMLElement>(
-            '[aria-current="true"], [aria-current="page"], [aria-pressed="true"]',
-          ) ??
-          focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0],
+        element.querySelector<HTMLElement>(
+          'input:not(:disabled), [aria-current="true"], [aria-current="page"], [aria-pressed="true"]',
+        ) ?? focusableMenuElements(element, SURFACE_FOCUSABLE_SELECTOR)[0],
       );
     });
   }
-
   return () => {
     disposed = true;
+    ac.abort();
     unbindLayer();
-    element.removeEventListener("keydown", onKeyDown);
-    element.removeEventListener("focusout", onFocusOut);
   };
 }

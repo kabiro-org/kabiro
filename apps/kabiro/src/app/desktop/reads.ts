@@ -6,7 +6,6 @@ import { observeConversationStream } from "../../agents/conversations/client";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { DeliveryView } from "../../coding/delivery/contracts";
 import type { createWorkspaceState } from "../../coding/workspace/state";
-import type { createKnowledgeState } from "../../planning/knowledge/state";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import {
   getAgentActivity,
@@ -19,7 +18,8 @@ import { getTicketDetail } from "../../platform/server-functions/planning";
 import { shallowEqual } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { type TranslationKey, t } from "../i18n/client";
-import { unavailableLink } from "../navigation/desktop";
+import { unavailableLink } from "../navigation/params";
+import { queryKeys } from "../realtime/query-keys";
 import {
   createChangeEffect,
   createLiveQuery,
@@ -79,7 +79,7 @@ export function createPrimaryDesktopQueries(input: {
     "desktop.errKabiroUpdatesUnavailable",
     {
       scope: () => input.selectedProjectID() || undefined,
-      staleCacheKey: (projectId) => `lifecycle:${projectId}`,
+      staleCacheKey: (projectId) => queryKeys.lifecycle(projectId),
       readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
       fetch: (projectId, signal) => getProjectLifecycle(withSignal(signal, projectId)),
       onSuccess: (data, projectId) => {
@@ -104,7 +104,7 @@ export function createPrimaryDesktopQueries(input: {
         const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
         return projectId && ticketId ? { projectId, ticketId } : undefined;
       },
-      staleCacheKey: ({ projectId, ticketId }) => `ticket-detail:${projectId}:${ticketId}`,
+      staleCacheKey: ({ projectId, ticketId }) => queryKeys.ticketDetail(projectId, ticketId),
       readSource: ({ projectId, ticketId }) => ({
         projectId,
         scope: "ticket",
@@ -137,7 +137,7 @@ export function createPrimaryDesktopQueries(input: {
         : undefined;
       return projectId && changeId ? { projectId, changeId } : undefined;
     },
-    staleCacheKey: ({ projectId, changeId }) => `delivery:${projectId}:${changeId}`,
+    staleCacheKey: ({ projectId, changeId }) => queryKeys.delivery(projectId, changeId),
     readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     fetch: ({ changeId }, signal) => getDelivery(withSignal(signal, changeId)),
   });
@@ -152,19 +152,16 @@ type ConversationScope = {
   selection: string | undefined;
 };
 
-const sameScope = (a: ConversationScope | undefined, b: ConversationScope | undefined) =>
-  Boolean(a && b && shallowEqual(a, b));
-
 export function createDesktopReads(dependencies: {
   core: DesktopCore;
   agentState: ReturnType<typeof createKabiroAgentState>;
   presentation: ReturnType<typeof createAssistantPresentation>;
-  refreshKnowledge: ReturnType<typeof createKnowledgeState>["refresh"];
 }) {
   const {
-    signals,
+    store,
+    setStore,
+    assistantTicketID,
     windowState,
-    permissions,
     conversationSelection,
     conversationState,
     lifecycle,
@@ -173,61 +170,51 @@ export function createDesktopReads(dependencies: {
     deliveryQuery,
   } = dependencies.core;
   const { agentState, presentation } = dependencies;
-  const liveQuery = <T, Scope = string>(
-    errorKey: TranslationKey,
-    options: Omit<LiveQueryOptions<T, Scope>, "fallbackError" | "onError">,
-  ) => createSyncedQuery(signals.setSyncError, errorKey, options);
+  const setSyncError = (msg: string) =>
+    setStore((s) => {
+      s.syncError = msg;
+    });
 
   const activeAgentChangeID = () =>
-    (signals.assistantTicketID() ? presentation.threadChange()?.id : undefined) ??
+    (assistantTicketID() ? presentation.threadChange()?.id : undefined) ??
     presentation.selectedChange()?.id;
   const conversationScope = (
-    projectId = signals.selectedProjectID(),
-    ticketId = signals.assistantTicketID(),
-  ): ConversationScope | undefined => {
-    const space: NonTicketConversationSpace = ticketId ? "project" : signals.assistantSpace();
-    if (!projectId || (!ticketId && space !== "project" && permissions.canDevelopProject()))
-      return undefined;
-    return { projectId, ticketId, space, selection: conversationSelection.selected() };
-  };
+    projectId = store.selectedProjectID,
+    ticketId = assistantTicketID(),
+  ): ConversationScope | undefined =>
+    projectId
+      ? { projectId, ticketId, space: "project", selection: conversationSelection.selected() }
+      : undefined;
 
-  const publishConversation = (value: ConversationView | undefined) =>
-    conversationState.publish(value);
-
-  async function refreshTicketDetail(
-    ticketID = signals.selectedTicketID(),
-    followInFlight = false,
-  ) {
-    const projectID = signals.selectedProjectID();
-    if (!projectID || !ticketID || signals.selectedTicketID() !== ticketID) return undefined;
+  async function refreshTicketDetail(ticketID = store.selectedTicketID, followInFlight = false) {
+    const projectID = store.selectedProjectID;
+    if (!projectID || !ticketID || store.selectedTicketID !== ticketID) return undefined;
     const fetched = await ticketDetailQuery.fetchLatest(
       { projectId: projectID, ticketId: ticketID },
       { followInFlight },
     );
-    const err = ticketDetailQuery.error();
-    if (err) throw new Error(err);
+    if (ticketDetailQuery.error()) throw new Error(ticketDetailQuery.error());
     const loaded = fetched ?? ticketDetailQuery.data();
     return loaded?.ticket.id === ticketID ? loaded : undefined;
   }
 
-  const agentSummaryQuery = liveQuery<
+  const agentSummaryQuery = createSyncedQuery<
     { view: AgentView; read: ReturnType<typeof agentState.agentReadFence.beginRead> },
     { projectId: string; agentId: string }
-  >("desktop.errSharedUpdatesCouldNotLoad", {
+  >(setSyncError, "desktop.errSharedUpdatesCouldNotLoad", {
     scope: () => {
-      const projectId = signals.selectedProjectID();
-      const agentId = !windowState.agentOpen() ? presentation.selectedChange()?.id : undefined;
+      const [projectId, agentId] = [
+        store.selectedProjectID,
+        !windowState.agentOpen() ? presentation.selectedChange()?.id : undefined,
+      ];
       return projectId && agentId ? { projectId, agentId } : undefined;
     },
     staleCacheKey: () => undefined,
     readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    fetch: async ({ agentId }, signal) => {
-      const read = agentState.agentReadFence.beginRead();
-      return {
-        view: await getAgentView(withSignal(signal, { changeId: agentId, history: false })),
-        read,
-      };
-    },
+    fetch: async ({ agentId }, signal) => ({
+      read: agentState.agentReadFence.beginRead(),
+      view: await getAgentView(withSignal(signal, { changeId: agentId, history: false })),
+    }),
     onSuccess: ({ view, read }, { agentId }) =>
       agentState.publishAgentView(agentId, view, read, false),
   });
@@ -244,7 +231,8 @@ export function createDesktopReads(dependencies: {
     return latest !== before ? latest : (value ?? undefined);
   };
 
-  const conversationQuery = liveQuery<ConversationView | undefined, ConversationScope>(
+  const conversationQuery = createSyncedQuery<ConversationView | undefined, ConversationScope>(
+    setSyncError,
     "desktop.errConversationUpdatesUnavailable",
     {
       scope: () => (windowState.agentOpen() ? conversationScope() : undefined),
@@ -255,39 +243,27 @@ export function createDesktopReads(dependencies: {
         resourceId: ticketId || projectId,
       }),
       fetch: loadConversation,
-      onSuccess: (v) => (!v || v !== untrack(conversationState.current)) && publishConversation(v),
+      onSuccess: (v) =>
+        (!v || v !== untrack(conversationState.current)) && conversationState.publish(v),
     },
   );
 
   async function refreshConversation(
-    projectID = signals.selectedProjectID(),
-    ticketID = signals.assistantTicketID(),
+    projectID = store.selectedProjectID,
+    ticketID = assistantTicketID(),
   ) {
     if (!projectID) return conversationState.replace(undefined);
     const [scope, active] = [conversationScope(projectID, ticketID), conversationScope()];
-    if (!scope || !active || !sameScope(active, scope)) return;
+    if (!scope || !active || !shallowEqual(active, scope)) return;
     if (windowState.agentOpen()) {
       await conversationQuery.reload(active);
-      const err = conversationQuery.error();
-      if (err) throw new Error(err);
+      if (conversationQuery.error()) throw new Error(conversationQuery.error());
       return;
     }
     const value = await loadConversation(scope);
-    if (!lifecycle.disposed && sameScope(conversationScope(), scope))
-      if (!value || value !== untrack(conversationState.current)) publishConversation(value);
+    if (!lifecycle.disposed && shallowEqual(conversationScope(), scope))
+      if (!value || value !== untrack(conversationState.current)) conversationState.publish(value);
   }
-
-  liveQuery("desktop.errWikiUpdatesUnavailable", {
-    scope: () => {
-      const pid = signals.selectedProjectID();
-      return pid && windowState.workspaceView() === "knowledge" && windowState.hasPane("document")
-        ? pid
-        : undefined;
-    },
-    staleCacheKey: () => undefined,
-    readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: projectId }),
-    fetch: (_pid, signal) => dependencies.refreshKnowledge(signal),
-  });
 
   createChangeEffect(
     () => {
@@ -322,8 +298,7 @@ export function createDesktopReads(dependencies: {
   createChangeEffect(
     () => {
       if (!windowState.agentOpen()) return undefined;
-      const projectID = signals.selectedProjectID();
-      const conv = conversationState.current();
+      const [projectID, conv] = [store.selectedProjectID, conversationState.current()];
       const turn = conv?.turn;
       if (
         !projectID ||
@@ -337,53 +312,54 @@ export function createDesktopReads(dependencies: {
       return {
         projectID,
         turnID: turn.id,
-        ticketID: signals.assistantTicketID(),
+        ticketID: assistantTicketID(),
         contextID: conversationSelection.selected(),
-        space: signals.assistantSpace(),
+        space: "project" as NonTicketConversationSpace,
       };
     },
     (target) => {
       if (!target || conversationState.isStreamingTurn(target.turnID)) return;
       const { projectID, turnID, ticketID, contextID, space } = target;
       const scopeKey = conversationSelection.key();
-      return observeVisibleStream((signal) => {
-        if (conversationState.isStreamingTurn(turnID)) return undefined;
-        return observeConversationStream(
-          {
-            signal,
-            onProgress: (id, p) =>
-              scopeKey && !signal.aborted && conversationState.publishProgress(scopeKey, id, p),
-            onAnswer: (id, text) =>
-              scopeKey &&
-              !signal.aborted &&
-              conversationState.publishProvisional(scopeKey, id, text),
-            onComplete: (view) => {
-              if (signal.aborted) return;
-              if (scopeKey) conversationState.clearProvisional(scopeKey, turnID);
-              if (
-                signals.selectedProjectID() !== projectID ||
-                signals.assistantTicketID() !== ticketID ||
-                conversationSelection.selected() !== contextID
-              )
-                return;
-              conversationQuery.mutate(view);
-              publishConversation(view);
-              if (view.ticketId && view.ticketId === signals.selectedTicketID())
-                void refreshTicketDetail(view.ticketId).catch(() => undefined);
-            },
-          },
-          (s) =>
-            observeConversationTurn(
-              withSignal(s, {
-                id: projectID,
-                input: {
-                  turnId: turnID,
-                  ...conversationScopePayload(ticketID, space, contextID),
+      return observeVisibleStream((signal) =>
+        conversationState.isStreamingTurn(turnID)
+          ? undefined
+          : observeConversationStream(
+              {
+                signal,
+                onProgress: (id, p) =>
+                  scopeKey && !signal.aborted && conversationState.publishProgress(scopeKey, id, p),
+                onAnswer: (id, text) =>
+                  scopeKey &&
+                  !signal.aborted &&
+                  conversationState.publishProvisional(scopeKey, id, text),
+                onComplete: (view) => {
+                  if (signal.aborted) return;
+                  if (scopeKey) conversationState.clearProvisional(scopeKey, turnID);
+                  if (
+                    store.selectedProjectID !== projectID ||
+                    assistantTicketID() !== ticketID ||
+                    conversationSelection.selected() !== contextID
+                  )
+                    return;
+                  conversationQuery.mutate(view);
+                  conversationState.publish(view);
+                  if (view.ticketId && view.ticketId === store.selectedTicketID)
+                    void refreshTicketDetail(view.ticketId).catch(() => undefined);
                 },
-              }),
+              },
+              (s) =>
+                observeConversationTurn(
+                  withSignal(s, {
+                    id: projectID,
+                    input: {
+                      turnId: turnID,
+                      ...conversationScopePayload(ticketID, space, contextID),
+                    },
+                  }),
+                ),
             ),
-        );
-      });
+      );
     },
   );
 

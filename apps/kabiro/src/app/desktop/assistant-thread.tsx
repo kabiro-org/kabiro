@@ -1,7 +1,5 @@
-import { createMemo, For, Show } from "solid-js";
-import { z } from "zod";
+import { createMemo, For, Match, Show, Switch } from "solid-js";
 import { requirementContentInput } from "#domain/requirement";
-import type { SpecProposalSnapshot } from "../../agents/conversations/client";
 import {
   ChangeAgentActivityGroup,
   ChangeAgentMessage,
@@ -17,16 +15,16 @@ import type { Ticket } from "../../coding/change/contracts";
 import { PersonalCodingFormCard } from "../../coding/workspace/personal-coding-form-card";
 import { repositoryLink } from "../../planning/knowledge/source-link";
 import { ticketReference } from "../../planning/projects/contracts";
+import { formatRequirementMarkdown } from "../../planning/tickets/ticket-workspace-draft";
 import {
   cancelPersonalCodingForm,
   replyPersonalCodingForm,
 } from "../../platform/server-functions/coding";
 import { type TranslationKey, t } from "../i18n/client";
-import { Icon } from "../ui/icon";
+import { IconBox } from "../ui/icon";
 import {
   buildPersonalThreadItems,
   nextReviewTicketID,
-  type PersonalThreadDisplayItem,
   resolveWorkerBroadcastState,
   type WorkerBroadcastGate,
 } from "./assistant-presentation";
@@ -40,35 +38,24 @@ import {
   STAGE_DOT_CLASS,
   TICKET_REF_CLASS,
 } from "./chat-primitives";
+import type { ChatSessionAdapter } from "./chat-session-adapter";
 import {
-  type DesktopActionsContextValue,
-  type DesktopLayoutContextValue,
-  type DesktopProjectContextValue,
-  type DesktopSessionContextValue,
+  type DesktopShellContextValue,
   isRunningProjectChange,
   resolveTimelineItemChapter,
   type TicketNarrativeStage,
-  useDesktopActions,
   useDesktopAssistant,
-  useDesktopLayout,
-  useDesktopProject,
-  useDesktopSession,
+  useDesktopShell,
 } from "./desktop-space-state";
 import { buildAgentActivityStopped, buildAgentEmptyMessage } from "./kabiro-agent-state";
+import { ProjectAssistantWelcome } from "./orchestrator-chrome";
 import type { PersonalCodingController } from "./personal-coding-state";
 import { writeDockDragPayload } from "./top-dock";
 
 const TICKET_REF_RE = /\bTCK-([A-Z0-9]{4,10})\b/gi;
-const ticketProposalSchema = z.object({
-  title: z.string().max(200),
-  description: z.string().max(10_000),
-});
 const STREAM_PILL =
-  "chat-stream-pill self-center my-2 py-0.5 px-2.5 rounded-pill bg-[color-mix(in_srgb,var(--material-chrome)_70%,transparent)] text-ink-faint font-sans text-[11px] font-medium leading-[1.25] select-none";
-const CHAPTER_KEYS: Record<
-  TicketNarrativeStage,
-  "common.planning" | "common.build" | "desktop.chapterReviewRevisions"
-> = {
+  "chat-stream-pill self-center my-2 py-0.5 px-2.5 rounded-pill border border-line-subtle bg-subpane text-ink-faint font-sans text-[11px] font-medium leading-[1.25] select-none";
+const CHAPTER_KEYS: Record<TicketNarrativeStage, TranslationKey> = {
   Planning: "common.planning",
   Implementation: "common.build",
   "Review & revisions": "desktop.chapterReviewRevisions",
@@ -91,7 +78,7 @@ function extractReferencedTickets(
 ): Ticket[] {
   if (entry.actor === "user" || (!index && !tickets.length)) return [];
   const resolved = index ?? buildTicketIndex(tickets);
-  if (resolved.byID.size === 0) return [];
+  if (!resolved.byID.size) return [];
   const [found, seen] = [[] as Ticket[], new Set<string>()];
   const push = (tk: Ticket | undefined) => {
     if (!tk || tk.trashedAt || seen.has(tk.id) || tk.id === excludeID) return;
@@ -101,13 +88,12 @@ function extractReferencedTickets(
   for (const c of entry.citations) if (c.source === "ticket") push(resolved.byID.get(c.id));
   for (const m of entry.body.matchAll(TICKET_REF_RE)) {
     const exact = resolved.byRef.get(m[0].toUpperCase());
-    if (exact) {
-      push(exact);
-      continue;
+    if (exact) push(exact);
+    else {
+      const code = m[1]?.toUpperCase();
+      const prefix = code ? resolved.normalized.filter((i) => i.id.startsWith(code)) : [];
+      if (prefix.length === 1) push(prefix[0]?.ticket);
     }
-    const code = m[1]?.toUpperCase();
-    const prefix = code ? resolved.normalized.filter((i) => i.id.startsWith(code)) : [];
-    if (prefix.length === 1) push(prefix[0]?.ticket);
   }
   return found;
 }
@@ -116,10 +102,7 @@ function autoMilestone(entry: Entry) {
   if (entry.kind !== "user-message" || entry.actor !== "user") return undefined;
   const text = entry.body.trim();
   if (text.startsWith("Plan this Ticket:")) return t("desktop.milestonePlanningStarted");
-  if (
-    text.startsWith("Prepare the technical design for the saved product specification") ||
-    text.startsWith("Prepare the technical design for the confirmed product specification")
-  )
+  if (/^Prepare the technical design for the (?:saved|confirmed) product specification/.test(text))
     return t("desktop.milestoneTechnicalDesignStarted");
   return text === "Start a requirements interview for this Ticket."
     ? t("desktop.milestoneClarificationStarted")
@@ -134,22 +117,12 @@ const proposalTicketID = (
     ? entry.payload["ticketId"]
     : ticketMap.get(entry.id)?.id;
 
-function reviewRequirements(
-  deps: {
-    project: DesktopProjectContextValue;
-    layout: DesktopLayoutContextValue;
-    actions: DesktopActionsContextValue;
-  },
-  entry: Entry,
-) {
-  const { signals, board } = deps.project;
-  const { windowState } = deps.layout;
-  const { setError } = deps.actions;
-  const { workspaceActions } = deps.actions.controllers;
-  const epic = signals.epicProposals()[entry.id];
+function reviewRequirements(shell: DesktopShellContextValue, entry: Entry) {
+  const { store, assistantTicketID, board, windowState, setError, controllers, commands } = shell;
+  const epic = store.epicProposals[entry.id];
   if (epic) {
-    const ticketID = signals.assistantTicketID();
-    workspaceActions.openWorkspaceTab({
+    const ticketID = assistantTicketID();
+    controllers.workspaceActions.openWorkspaceTab({
       id: `epic-proposal:${entry.id}`,
       view: "epic-proposal",
       label: epic.epic.title,
@@ -158,78 +131,60 @@ function reviewRequirements(
     });
     return void windowState.setAgentOpen(false);
   }
-  const existingID =
-    signals.assistantTicketID() ?? proposalTicketID(entry, board.ticketIndex().byID);
-  if (existingID) return workspaceActions.selectTicket(existingID);
-  const [ticket, req] = [
-    ticketProposalSchema.safeParse(entry.payload["ticket"]),
-    requirementContentInput.safeParse(entry.payload["requirement"]),
-  ];
-  if (!ticket.success || !req.success) return;
-  const bullets = (prefix: string, list: readonly string[]) =>
-    list
-      .map((item) =>
-        item
-          .trim()
-          .replace(/\r\n?/g, "\n")
-          .split("\n")
-          .map((line, i) => (i === 0 ? `${prefix}${line}` : `  ${line}`))
-          .join("\n"),
-      )
-      .filter(Boolean)
-      .join("\n");
-  const description = [
-    ...[ticket.data.description.trim(), req.data.summary.trim()].filter(
-      (v, i, all) => v.length > 0 && all.indexOf(v) === i,
-    ),
-    `## Acceptance criteria\n\n${bullets("- [ ] ", req.data.acceptanceCriteria)}`,
-    ...(req.data.nonGoals.length ? [`## Out of scope\n\n${bullets("- ", req.data.nonGoals)}`] : []),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-  if (description.length > 10_000) return setError(t("desktop.proposalTooLongError"));
-  deps.actions.commands.projectCommands.openTicketDraft({
-    id: entry.id,
-    title: ticket.data.title,
-    description,
+  const existingID = assistantTicketID() ?? proposalTicketID(entry, board.ticketIndex().byID);
+  if (existingID) return controllers.workspaceActions.selectTicket(existingID);
+  const rawTicket = entry.payload["ticket"] as
+    | { title?: unknown; description?: unknown }
+    | undefined;
+  const req = requirementContentInput.safeParse(entry.payload["requirement"]);
+  if (
+    !rawTicket ||
+    typeof rawTicket.title !== "string" ||
+    rawTicket.title.length > 200 ||
+    typeof rawTicket.description !== "string" ||
+    rawTicket.description.length > 10_000 ||
+    !req.success
+  )
+    return;
+  const trimmedDesc = rawTicket.description.trim();
+  const formattedReq = formatRequirementMarkdown({
+    ...req.data,
+    summary: req.data.summary.trim() === trimmedDesc ? "" : req.data.summary,
   });
+  const description = [trimmedDesc, formattedReq].filter(Boolean).join("\n\n");
+  if (description.length > 10_000) return setError(t("desktop.proposalTooLongError"));
+  commands.projectCommands.openTicketDraft({ id: entry.id, title: rawTicket.title, description });
 }
 
 function openCitation(
-  deps: {
-    session: DesktopSessionContextValue;
-    project: DesktopProjectContextValue;
-    actions: DesktopActionsContextValue;
-  },
-  citation: {
+  shell: DesktopShellContextValue,
+  c: {
     source: "ticket" | "epic" | "knowledge" | "code" | "attachment";
     id: string;
     commitSha?: string | undefined;
     path?: string | undefined;
   },
 ) {
-  const { workspaceActions, knowledge, urlSync } = deps.actions.controllers;
-  if (citation.source === "ticket") return workspaceActions.selectTicket(citation.id);
-  if (citation.source === "epic") {
+  const { workspaceActions, knowledge, urlSync } = shell.controllers;
+  if (c.source === "ticket") return workspaceActions.selectTicket(c.id);
+  if (c.source === "epic") {
     workspaceActions.openBoard();
-    return deps.project.planning.setSelectedEpicID(citation.id);
+    return shell.planning.setSelectedEpicID(c.id);
   }
-  if (citation.source === "attachment")
-    return window.open(
-      `/api/attachments/${encodeURIComponent(citation.id)}`,
+  if (c.source === "attachment")
+    return void window.open(
+      `/api/attachments/${encodeURIComponent(c.id)}`,
       "_blank",
       "noopener,noreferrer",
     );
-  if (citation.source === "code") {
-    const repo = deps.session.browserRepository();
+  if (c.source === "code") {
+    const repo = shell.browserRepository();
     const link =
-      repo && citation.commitSha && citation.path
-        ? repositoryLink(repo, citation.commitSha, citation.path)
-        : undefined;
+      repo && c.commitSha && c.path ? repositoryLink(repo, c.commitSha, c.path) : undefined;
     if (link) window.open(link, "_blank", "noopener,noreferrer");
     return;
   }
-  urlSync.selectKnowledgePage(citation.id);
+  urlSync.selectKnowledgePage(c.id);
   void knowledge.open(false);
 }
 
@@ -250,8 +205,7 @@ function WorkerBroadcastBubble(props: {
   entry: Entry;
   payload: { ticketId: string; gate: WorkerBroadcastGate; summary: string };
 }) {
-  const { board } = useDesktopProject();
-  const { derived, controllers, commands } = useDesktopActions();
+  const { board, derived, controllers, commands } = useDesktopShell();
   const clock = () => formatChatClock(props.entry.createdAt);
   const status = createMemo(() => {
     const ticket = board.ticketIndex().byID.get(props.payload.ticketId);
@@ -286,7 +240,7 @@ function WorkerBroadcastBubble(props: {
         "agent-message assistant orchestrator-broadcast-bubble",
         status().tone,
         { "is-resolved opacity-[0.74]": Boolean(status().resolved) },
-        "relative min-w-0 shrink-0 grid gap-1.5 box-border w-fit max-w-[90%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-[color-mix(in_srgb,var(--line-subtle)_90%,var(--glass-border))] rounded-[16px_16px_16px_4px] bg-[color-mix(in_srgb,var(--material-card)_82%,transparent)] text-ink text-left cursor-pointer transition-colors hover:border-line-accent hover:bg-chrome-hover/85 animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none",
+        "relative min-w-0 shrink-0 grid gap-1.5 box-border w-fit max-w-[92%] self-start mt-2.5 first:mt-0 py-2 px-3 border border-line-subtle rounded-md bg-subpane text-ink text-left cursor-pointer transition-colors hover:border-line-accent hover:bg-row-hover animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none",
       ]}
       title={clock() || undefined}
       onClick={() => status().onClick()}
@@ -297,9 +251,8 @@ function WorkerBroadcastBubble(props: {
           fallback={
             <span
               class={[
-                "chat-thread-dot",
+                "chat-thread-dot flex-none size-1.5 rounded-full",
                 status().dot,
-                "flex-none size-1.5 rounded-full",
                 status().dot === "is-amber"
                   ? "bg-warning"
                   : status().dot === "is-ready"
@@ -310,12 +263,7 @@ function WorkerBroadcastBubble(props: {
             />
           }
         >
-          <span
-            class="inline-grid flex-none place-items-center text-success [&_svg]:size-3"
-            aria-hidden="true"
-          >
-            <Icon name="check" />
-          </span>
+          <IconBox name="check" class="text-success [&_svg]:size-3" />
         </Show>
         <span class="orchestrator-broadcast-ref flex-none text-river-deep font-mono text-[11px] font-semibold leading-none">
           {ticketReference(props.payload.ticketId)}
@@ -350,12 +298,12 @@ function WorkerBroadcastBubble(props: {
   );
 }
 
-function PersonalCodingMessages(props: { c: PersonalCodingController }) {
-  const { controllers } = useDesktopActions();
+function PersonalCodingMessages(props: { c: PersonalCodingController; queuedCount: number }) {
+  const { controllers } = useDesktopShell();
   const messages = () => props.c.view()?.messages ?? [];
   const pendingForm = () => props.c.view()?.pendingForm ?? null;
   const displayItems = createMemo(() => buildPersonalThreadItems(messages()));
-  const wakingWithQueue = () => props.c.promptQueue.items().length > 0 && !props.c.isAvailable();
+  const wakingWithQueue = () => props.queuedCount > 0 && !props.c.isAvailable();
   const hasActiveTool = createMemo(() => {
     const last = messages().at(-1);
     return Boolean(
@@ -400,76 +348,66 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
       >
         <For each={displayItems()} keyed={(item) => item.id}>
           {(item) => (
-            <Show
-              when={(() => {
-                const cur = item();
-                return cur.kind === "message" ? cur : undefined;
-              })()}
-              fallback={
-                <div class="mt-1.5 w-full min-w-0">
-                  <ChangeAgentActivityGroup
-                    messages={
-                      (item() as Extract<PersonalThreadDisplayItem, { kind: "activity-group" }>)
-                        .messages
-                    }
-                    stopped={!props.c.isWorking()}
-                  />
-                </div>
-              }
-            >
-              {(entry) => (
-                <ChatMessageBubble
-                  sender={entry().message.role}
-                  text={entry().message.text}
-                  copyScope={entry().message.id}
-                  streaming={
-                    props.c.isWorking() &&
-                    entry().message.role === "assistant" &&
-                    displayItems().at(-1)?.id === entry().id
-                  }
-                  grouped={entry().grouped}
-                  groupedAssistantMargin="mt-1"
-                  timestamp={entry().message.createdAt}
-                />
-              )}
-            </Show>
+            <Switch>
+              <Match when={item().kind === "message" ? item() : undefined}>
+                {(entry) => {
+                  const cur = () =>
+                    entry() as Extract<ReturnType<typeof item>, { kind: "message" }>;
+                  return (
+                    <ChatMessageBubble
+                      sender={cur().message.role}
+                      text={cur().message.text}
+                      copyScope={cur().message.id}
+                      streaming={
+                        props.c.isWorking() &&
+                        cur().message.role === "assistant" &&
+                        displayItems().at(-1)?.id === cur().id
+                      }
+                      grouped={cur().grouped}
+                      groupedAssistantMargin="mt-1"
+                      timestamp={cur().message.createdAt}
+                    />
+                  );
+                }}
+              </Match>
+              <Match when={item().kind === "activity-group" ? item() : undefined}>
+                {(group) => (
+                  <div class="mt-1.5 w-full min-w-0">
+                    <ChangeAgentActivityGroup
+                      messages={
+                        (group() as Extract<ReturnType<typeof item>, { kind: "activity-group" }>)
+                          .messages
+                      }
+                      stopped={!props.c.isWorking()}
+                    />
+                  </div>
+                )}
+              </Match>
+            </Switch>
           )}
         </For>
         <Show when={pendingForm()}>
-          {(form) => (
-            <PersonalCodingFormCard
-              form={form()}
-              submitting={props.c.busyAction() === "replying"}
-              onReply={(answer) =>
-                void props.c.submitForm((ws) =>
-                  replyPersonalCodingForm({
-                    data: {
-                      id: ws,
-                      input: {
-                        sessionId: form().sessionId,
-                        formID: form().id,
-                        answer,
-                      },
-                    },
-                  }),
-                )
-              }
-              onCancel={(message) =>
-                void props.c.submitForm((ws) =>
-                  cancelPersonalCodingForm({
-                    data: {
-                      id: ws,
-                      input: {
-                        sessionId: form().sessionId,
-                        formID: form().id,
-                        ...(message ? { message } : {}),
-                      },
-                    },
-                  }),
-                )
-              }
-            />
-          )}
+          {(form) => {
+            const base = () => ({ sessionId: form().sessionId, formID: form().id });
+            return (
+              <PersonalCodingFormCard
+                form={form()}
+                submitting={props.c.busyAction() === "replying"}
+                onReply={(answer) =>
+                  void props.c.submitForm((id) =>
+                    replyPersonalCodingForm({ data: { id, input: { ...base(), answer } } }),
+                  )
+                }
+                onCancel={(message) =>
+                  void props.c.submitForm((id) =>
+                    cancelPersonalCodingForm({
+                      data: { id, input: { ...base(), ...(message ? { message } : {}) } },
+                    }),
+                  )
+                }
+              />
+            );
+          }}
         </Show>
         <Show when={statusKey()}>{(key) => <ChatWorkingBubble label={t(key())} />}</Show>
       </Show>
@@ -477,27 +415,76 @@ function PersonalCodingMessages(props: { c: PersonalCodingController }) {
   );
 }
 
-/** Unified thread viewport for Orchestrator/Ticket and Personal Coding sessions. */
-export function AssistantThread(props: {
-  codingController?: PersonalCodingController | undefined;
+function ReferencedTicketRow(props: {
+  tickets: readonly Ticket[];
+  reviewTicketID?: string | undefined;
 }) {
-  const session = useDesktopSession();
-  const project = useDesktopProject();
-  const layout = useDesktopLayout();
-  const assistant = useDesktopAssistant();
-  const actions = useDesktopActions();
-  const { bootstrap, permissions } = session;
-  const { signals, board } = project;
-  const { windowState } = layout;
+  const { store, controllers } = useDesktopShell();
+  return (
+    <Show when={props.tickets.length > 0}>
+      <section
+        class="orchestrator-ticket-row flex flex-wrap items-center gap-1 w-full max-w-[92%] self-start mt-1"
+        aria-label={t("desktop.referencedTicketsAria")}
+      >
+        <For each={props.tickets} keyed={(tk) => tk.id}>
+          {(ticket) => {
+            const stage = () => resolveOrchestratorTicketStage(ticket(), props.reviewTicketID);
+            const refCode = () => ticketReference(ticket().id);
+            return (
+              <button
+                type="button"
+                class={[
+                  "orchestrator-ticket-card orchestrator-ticket-chip is-compact relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-colors hover:border-line-accent hover:bg-row-hover focus-visible:border-line-accent focus-visible:bg-row-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2",
+                  store.selectedTicketID === ticket().id
+                    ? "is-selected border-line-accent bg-row-hover"
+                    : "border-line-subtle bg-subpane",
+                ]}
+                data-stage={stage().stage}
+                draggable="true"
+                title={t("desktop.ticketCardTitleTip", { ref: refCode(), title: ticket().title })}
+                onDragStart={(e) =>
+                  writeDockDragPayload(e, { kind: "ticket", ticketID: ticket().id })
+                }
+                onClick={() => controllers.workspaceActions.selectTicket(ticket().id)}
+              >
+                <span class={STAGE_DOT_CLASS} data-stage={stage().stage} aria-hidden="true" />
+                <span class={TICKET_REF_CLASS}>{refCode()}</span>
+                <span class="orchestrator-ticket-title flex-auto min-w-0 max-w-[180px] truncate text-ink font-sans text-xs font-medium leading-[1.3]">
+                  {ticket().title}
+                </span>
+                <span class="orchestrator-ticket-stage flex-none text-ink-faint font-sans text-[10.5px] font-medium leading-[1.2]">
+                  {stage().label}
+                </span>
+                <span
+                  class="orchestrator-ticket-arrow flex-none text-ink-faint text-[11px] leading-none"
+                  aria-hidden="true"
+                >
+                  ↗
+                </span>
+              </button>
+            );
+          }}
+        </For>
+      </section>
+    </Show>
+  );
+}
+
+/** Unified thread viewport for Orchestrator/Ticket and Personal Coding sessions. */
+export function AssistantThread(props: { session: ChatSessionAdapter }) {
+  const shell = useDesktopShell();
+  const { conversationState, agentState, presentation, assistantContextLoading, assistantPending } =
+    useDesktopAssistant();
   const {
-    conversationSelection,
-    conversationState,
-    agentState,
-    presentation,
-    assistantContextLoading,
-    assistantPending,
-  } = assistant;
-  const { controllers, commands } = actions;
+    bootstrap,
+    permissions,
+    assistantTicketID,
+    detail,
+    board,
+    windowState,
+    controllers,
+    commands,
+  } = shell;
 
   const navigateActivity = () =>
     permissions.canDevelopProject()
@@ -507,21 +494,10 @@ export function AssistantThread(props: {
         ) => void commands.runtimeNavigation.openChatActivity(message, kind)
       : undefined;
   const reviewTicketID = () => nextReviewTicketID(controllers.inboxState.nextInboxItem());
-  const isGroupedEntry = (
-    item: ReturnType<typeof presentation.visibleConversation>[number],
-    prev: ReturnType<typeof presentation.visibleConversation>[number] | undefined,
-    hasDivider: boolean,
-  ) =>
-    !hasDivider &&
-    item.kind === "conversation" &&
-    prev?.kind === "conversation" &&
-    prev.entry.actor === item.entry.actor &&
-    prev.entry.kind !== "question" &&
-    item.entry.kind !== "question";
 
   const chaptered = createMemo(() => {
     const items = presentation.visibleConversation();
-    const isTicket = Boolean(signals.assistantTicketID());
+    const isTicket = Boolean(assistantTicketID());
     let [lastChapter, seenImpl, seenPlan, shownRole] = [
       undefined as TicketNarrativeStage | undefined,
       false,
@@ -548,41 +524,21 @@ export function AssistantThread(props: {
         item.kind === "change-agent" &&
         item.message.role === "assistant";
       shownRole ||= showRole;
-      return {
-        item,
-        divider,
-        grouped: isGroupedEntry(item, items[idx - 1], Boolean(divider)),
-        showRole,
-      };
+      const prev = items[idx - 1];
+      const grouped =
+        !divider &&
+        item.kind === "conversation" &&
+        prev?.kind === "conversation" &&
+        prev.entry.actor === item.entry.actor &&
+        prev.entry.kind !== "question" &&
+        item.entry.kind !== "question";
+      return { item, divider, grouped, showRole };
     });
-  });
-
-  const previousReqByID = createMemo(() => {
-    const map = new Map<string, SpecProposalSnapshot>();
-    let prior: SpecProposalSnapshot | undefined;
-    for (const { item } of chaptered()) {
-      if (
-        item.kind !== "conversation" ||
-        item.entry.kind !== "requirement" ||
-        item.entry.payload["epicProposal"]
-      )
-        continue;
-      const parsed = requirementContentInput.safeParse(item.entry.payload["requirement"]);
-      if (!parsed.success) continue;
-      const tk = ticketProposalSchema.safeParse(item.entry.payload["ticket"]);
-      if (prior) map.set(item.entry.id, prior);
-      prior = {
-        title: tk.success ? tk.data.title : undefined,
-        summary: parsed.data.summary,
-        acceptanceCriteria: parsed.data.acceptanceCriteria,
-      };
-    }
-    return map;
   });
 
   const threadWorking = () => {
     if (assistantPending() && !conversationState.provisional()) return true;
-    const change = signals.assistantTicketID() ? presentation.threadChange() : undefined;
+    const change = assistantTicketID() ? presentation.threadChange() : undefined;
     return Boolean(change && isRunningProjectChange(change, change.projectId));
   };
   const workingLabel = () => {
@@ -600,32 +556,23 @@ export function AssistantThread(props: {
   };
   const emptyMessage = () => {
     if (assistantContextLoading()) return t("desktop.loadingConversation");
-    if (presentation.conversationMode() === "build") {
-      if (!presentation.agentViewLoaded()) return t("desktop.loadingImplementation");
-      return presentation.threadChange()
-        ? buildAgentEmptyMessage(agentState.agent())
-        : t("desktop.approveRequirementsToBuild");
-    }
-    return t(signals.assistantTicketID() ? "desktop.emptyTicketChat" : "desktop.emptyProjectChat");
+    if (presentation.conversationMode() === "build")
+      return !presentation.agentViewLoaded()
+        ? t("desktop.loadingImplementation")
+        : presentation.threadChange()
+          ? buildAgentEmptyMessage(agentState.agent())
+          : t("desktop.approveRequirementsToBuild");
+    return t(assistantTicketID() ? "desktop.emptyTicketChat" : "desktop.emptyProjectChat");
   };
 
   return (
-    <ChatScrollViewport
-      resetKey={
-        props.codingController ? props.codingController.queueKey() : conversationSelection.key()
-      }
-      itemCount={
-        props.codingController
-          ? (props.codingController.view()?.messages.length ?? 0)
-          : presentation.visibleConversation().length
-      }
-      ariaLive={props.codingController ? undefined : "polite"}
-      class={props.codingController ? undefined : "scroll-auto"}
-    >
+    <ChatScrollViewport {...props.session.viewport()}>
       <Show
-        when={!props.codingController}
+        when={!props.session.coding()}
         fallback={
-          <Show when={props.codingController}>{(c) => <PersonalCodingMessages c={c()} />}</Show>
+          <Show when={props.session.coding()}>
+            {(c) => <PersonalCodingMessages c={c()} queuedCount={props.session.queuedCount()} />}
+          </Show>
         }
       >
         <For each={chaptered()} keyed={(e) => e.item.id}>
@@ -653,185 +600,124 @@ export function AssistantThread(props: {
                     {t("desktop.codingAgent")}
                   </span>
                 </Show>
-                <Show
-                  when={convEntry()}
-                  fallback={
-                    <>
-                      <Show when={item().kind === "activity-group"}>
-                        <ChangeAgentActivityGroup
-                          messages={
-                            item().kind === "activity-group"
-                              ? (
-                                  item() as Extract<
-                                    ReturnType<typeof item>,
-                                    { kind: "activity-group" }
-                                  >
-                                ).messages
-                              : []
-                          }
-                          stopped={buildAgentActivityStopped(agentState.agent())}
-                          onNavigate={navigateActivity()}
-                        />
-                      </Show>
-                      <Show when={item().kind === "change-agent"}>
-                        <ChangeAgentMessage
-                          message={
-                            (item() as Extract<ReturnType<typeof item>, { kind: "change-agent" }>)
-                              .message
-                          }
-                          stopped={buildAgentActivityStopped(agentState.agent())}
-                          onNavigate={navigateActivity()}
-                        />
-                      </Show>
-                    </>
-                  }
-                >
-                  {(entry) => {
-                    const refs = createMemo(() =>
-                      extractReferencedTickets(
-                        entry(),
-                        board.ticketList(),
-                        signals.assistantTicketID(),
-                        board.ticketIndex(),
-                      ),
-                    );
-                    const broadcast = createMemo(() => parseBroadcast(entry()));
-                    return (
-                      <Show
-                        when={!milestone()}
-                        fallback={
-                          <div class={["chat-milestone-pill", STREAM_PILL]} role="note">
-                            {milestone()}
-                          </div>
+                <Switch>
+                  <Match when={item().kind === "activity-group" ? item() : undefined}>
+                    {(group) => (
+                      <ChangeAgentActivityGroup
+                        messages={
+                          (group() as Extract<ReturnType<typeof item>, { kind: "activity-group" }>)
+                            .messages
                         }
-                      >
+                        stopped={buildAgentActivityStopped(agentState.agent())}
+                        onNavigate={navigateActivity()}
+                      />
+                    )}
+                  </Match>
+                  <Match when={item().kind === "change-agent" ? item() : undefined}>
+                    {(agentMsg) => (
+                      <ChangeAgentMessage
+                        message={
+                          (agentMsg() as Extract<ReturnType<typeof item>, { kind: "change-agent" }>)
+                            .message
+                        }
+                        stopped={buildAgentActivityStopped(agentState.agent())}
+                        onNavigate={navigateActivity()}
+                      />
+                    )}
+                  </Match>
+                  <Match when={convEntry()}>
+                    {(entry) => {
+                      const refs = createMemo(() =>
+                        extractReferencedTickets(
+                          entry(),
+                          board.ticketList(),
+                          assistantTicketID(),
+                          board.ticketIndex(),
+                        ),
+                      );
+                      const broadcast = createMemo(() => parseBroadcast(entry()));
+                      return (
                         <Show
-                          when={broadcast()}
+                          when={!milestone()}
                           fallback={
-                            <>
-                              <ConversationEntryCard
-                                entry={entry()}
-                                grouped={entryItem().grouped}
-                                answered={
-                                  presentation.answeredQuestionIDs().has(entry().id) ||
-                                  Boolean(presentation.answerSummary(entry().id))
-                                }
-                                answerSummary={presentation.answerSummary(entry().id)}
-                                requirementCurrent={
-                                  presentation.latestRevision()?.id ===
-                                  entry().requirementRevisionId
-                                }
-                                previousRequirement={previousReqByID().get(entry().id)}
-                                requirementApproved={Boolean(
-                                  signals
-                                    .detail()
-                                    ?.revisions.find((r) => r.id === entry().requirementRevisionId)
-                                    ?.approvedAt,
-                                )}
-                                requirementVisible={
-                                  windowState.workspaceView() === "ticket" &&
-                                  Boolean(signals.assistantTicketID())
-                                }
-                                pending={assistantPending()}
-                                answerStorageKey={`interview-answer:${bootstrap.session.user.id}:${entry().id}`}
-                                canAnswer={
-                                  presentation.pendingInterview() &&
-                                  presentation.currentInterviewQuestion()?.id === entry().id
-                                }
-                                onResume={() => windowState.setAgentOpen(true)}
-                                onAnswer={(e, q) =>
-                                  void commands.conversationCommands.answerInterview(
-                                    e,
-                                    entry().id,
-                                    q,
-                                  )
-                                }
-                                onQuickAnswer={(q, a) =>
-                                  void commands.conversationCommands.submitInterviewAnswer(
-                                    entry().id,
-                                    q,
-                                    a,
-                                  )
-                                }
-                                createdTicketId={proposalTicketID(
-                                  entry(),
-                                  board.ticketIndex().byID,
-                                )}
-                                onReviewRequirements={() =>
-                                  reviewRequirements({ project, layout, actions }, entry())
-                                }
-                                onCitation={(c) => openCitation({ session, project, actions }, c)}
-                              />
-                              <Show when={refs().length > 0}>
-                                <section
-                                  class="orchestrator-ticket-row flex flex-wrap items-center gap-1 w-full max-w-[92%] self-start mt-1"
-                                  aria-label={t("desktop.referencedTicketsAria")}
-                                >
-                                  <For each={refs()} keyed={(tk) => tk.id}>
-                                    {(ticket) => {
-                                      const stage = () =>
-                                        resolveOrchestratorTicketStage(ticket(), reviewTicketID());
-                                      const refCode = () => ticketReference(ticket().id);
-                                      return (
-                                        <button
-                                          type="button"
-                                          class={[
-                                            "orchestrator-ticket-card orchestrator-ticket-chip is-compact relative inline-flex items-center gap-1.5 max-w-full min-w-0 py-1 px-2 border rounded-pill text-ink text-left cursor-pointer transition-colors hover:border-line-accent hover:bg-chrome-hover focus-visible:border-line-accent focus-visible:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-2",
-                                            signals.selectedTicketID() === ticket().id
-                                              ? "is-selected border-line-accent bg-chrome-hover"
-                                              : "border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_72%,transparent)]",
-                                          ]}
-                                          data-stage={stage().stage}
-                                          draggable="true"
-                                          title={t("desktop.ticketCardTitleTip", {
-                                            ref: refCode(),
-                                            title: ticket().title,
-                                          })}
-                                          onDragStart={(e) =>
-                                            writeDockDragPayload(e, {
-                                              kind: "ticket",
-                                              ticketID: ticket().id,
-                                            })
-                                          }
-                                          onClick={() =>
-                                            controllers.workspaceActions.selectTicket(ticket().id)
-                                          }
-                                        >
-                                          <span
-                                            class={STAGE_DOT_CLASS}
-                                            data-stage={stage().stage}
-                                            aria-hidden="true"
-                                          />
-                                          <span class={TICKET_REF_CLASS}>{refCode()}</span>
-                                          <span class="orchestrator-ticket-title flex-auto min-w-0 max-w-[180px] truncate text-ink font-sans text-xs font-medium leading-[1.3]">
-                                            {ticket().title}
-                                          </span>
-                                          <span class="orchestrator-ticket-stage flex-none text-ink-faint font-sans text-[10.5px] font-medium leading-[1.2]">
-                                            {stage().label}
-                                          </span>
-                                          <span
-                                            class="orchestrator-ticket-arrow flex-none text-ink-faint text-[11px] leading-none"
-                                            aria-hidden="true"
-                                          >
-                                            ↗
-                                          </span>
-                                        </button>
-                                      );
-                                    }}
-                                  </For>
-                                </section>
-                              </Show>
-                            </>
+                            <div class={["chat-milestone-pill", STREAM_PILL]} role="note">
+                              {milestone()}
+                            </div>
                           }
                         >
-                          {(payload) => (
-                            <WorkerBroadcastBubble entry={entry()} payload={payload()} />
-                          )}
+                          <Show
+                            when={broadcast()}
+                            fallback={
+                              <>
+                                <ConversationEntryCard
+                                  entry={entry()}
+                                  grouped={entryItem().grouped}
+                                  answered={
+                                    presentation.answeredQuestionIDs().has(entry().id) ||
+                                    Boolean(presentation.answerSummary(entry().id))
+                                  }
+                                  answerSummary={presentation.answerSummary(entry().id)}
+                                  selectedOptionIds={presentation.selectedOptionIds(entry().id)}
+                                  requirementCurrent={
+                                    presentation.latestRevision()?.id ===
+                                    entry().requirementRevisionId
+                                  }
+                                  requirementApproved={Boolean(
+                                    detail()?.documentRevisions.find(
+                                      (r) =>
+                                        (r.kind === "requirement" ||
+                                          r.id === r.requirementRevisionId) &&
+                                        r.id === entry().requirementRevisionId,
+                                    )?.approvedAt,
+                                  )}
+                                  requirementVisible={
+                                    windowState.workspaceView() === "ticket" &&
+                                    Boolean(assistantTicketID())
+                                  }
+                                  pending={assistantPending()}
+                                  answerStorageKey={`interview-answer:${bootstrap.session.user.id}:${entry().id}`}
+                                  canAnswer={
+                                    presentation.pendingInterview() &&
+                                    presentation.currentInterviewQuestion()?.id === entry().id
+                                  }
+                                  onResume={() => windowState.setAgentOpen(true)}
+                                  onAnswer={(e, q) =>
+                                    void commands.conversationCommands.answerInterview(
+                                      e,
+                                      entry().id,
+                                      q,
+                                    )
+                                  }
+                                  onQuickAnswer={(q, a) =>
+                                    void commands.conversationCommands.submitInterviewAnswer(
+                                      entry().id,
+                                      q,
+                                      a,
+                                    )
+                                  }
+                                  createdTicketId={proposalTicketID(
+                                    entry(),
+                                    board.ticketIndex().byID,
+                                  )}
+                                  onReviewRequirements={() => reviewRequirements(shell, entry())}
+                                  onCitation={(c) => openCitation(shell, c)}
+                                />
+                                <ReferencedTicketRow
+                                  tickets={refs()}
+                                  reviewTicketID={reviewTicketID()}
+                                />
+                              </>
+                            }
+                          >
+                            {(payload) => (
+                              <WorkerBroadcastBubble entry={entry()} payload={payload()} />
+                            )}
+                          </Show>
                         </Show>
-                      </Show>
-                    );
-                  }}
-                </Show>
+                      );
+                    }}
+                  </Match>
+                </Switch>
               </>
             );
           }}
@@ -882,8 +768,8 @@ export function AssistantThread(props: {
         </Show>
         <Show
           when={
-            presentation.visibleConversation().length === 0 &&
-            conversationState.provisionalUserMessages().length === 0 &&
+            !presentation.visibleConversation().length &&
+            !conversationState.provisionalUserMessages().length &&
             !assistantPending() &&
             !["failed", "stopped"].includes(conversationState.current()?.turn?.state ?? "")
           }
@@ -898,7 +784,12 @@ export function AssistantThread(props: {
               </div>
             }
           >
-            <ChatEmptyState icon="agent" body={emptyMessage()} />
+            <Show
+              when={!assistantTicketID() && !props.session.isBuild()}
+              fallback={<ChatEmptyState icon="ticket" body={emptyMessage()} />}
+            >
+              <ProjectAssistantWelcome />
+            </Show>
           </Show>
         </Show>
       </Show>

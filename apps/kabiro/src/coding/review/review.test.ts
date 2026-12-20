@@ -8,18 +8,20 @@ import {
   resolveInitialPlayheadSeconds,
   unprojectCameraPoint,
 } from "./camera";
-import { codeLanguageForPath, formatCodeCommentBody, parseUnifiedPatch } from "./diff-parser";
-import { jpegDimensions } from "./media";
 import { createReviewMediaRoutes } from "./media-routes";
 import {
   adjacentScenario,
   buildCriteriaMatrix,
   buildFeedbackAnnotation,
   buildPreviewPins,
+  chapterBadgeAt,
   classifyReviewPath,
+  codeLanguageForPath,
   createPreviewCapture,
   defaultReviewStageTab,
   filterReviewFindings,
+  formatCodeCommentBody,
+  parseUnifiedPatch,
   focusFeedbackEntry,
   isFeedbackSeekable,
   type PanelReviewCapture,
@@ -28,6 +30,7 @@ import {
   resolveReviewStagePresentation,
   reviewTime,
   scenarioAt,
+  shouldPreservePausedScenario,
   summarizeFindingsScope,
 } from "./panel-state";
 import { createBridgeSession, previewBridge } from "./preview-bridge";
@@ -119,6 +122,15 @@ describe("review panel state, preview bridge, and media routes", () => {
       "recording",
       { recording: mkRec({ state: "recording" }), scenarios: [], hasLivePreview: true },
     ],
+    [
+      "live-progress",
+      "recording",
+      {
+        recording: null,
+        scenarios: [mkScenario("running", "Running flow", 0, null, { status: null })],
+        hasLivePreview: true,
+      },
+    ],
     ["preview", "preview", { recording: null, scenarios: [], hasLivePreview: true }],
     [
       "collapsed",
@@ -185,6 +197,19 @@ describe("review panel state, preview bridge, and media routes", () => {
       adjacentScenario(chapters, 5, -1)?.id,
       adjacentScenario(chapters, 0, -1)?.id,
     ]).toEqual(["retry", "save", undefined]);
+    expect([
+      chapterBadgeAt(chapters, 0.4)?.scenario.id,
+      chapterBadgeAt(chapters, 0.4)?.index,
+      chapterBadgeAt(chapters, 0.4)?.total,
+      chapterBadgeAt(chapters, 3.5),
+      chapterBadgeAt(chapters, 5.2)?.scenario.id,
+      chapterBadgeAt(chapters, 5.2)?.index,
+    ]).toEqual(["save", 1, 3, undefined, "empty", 2]);
+    expect([
+      shouldPreservePausedScenario(chapters[3], 1),
+      shouldPreservePausedScenario(chapters[1], 5.02),
+      shouldPreservePausedScenario(chapters[1], 7),
+    ]).toEqual([true, true, false]);
     expect([
       reviewTime(Number.NaN),
       reviewTime(94),
@@ -499,8 +524,6 @@ describe("review panel state, preview bridge, and media routes", () => {
         actor,
       ),
     ).rejects.toMatchObject({ status: 409 });
-    expect(jpegDimensions(Buffer.from("<script>"))).toBeNull();
-    expect(jpegDimensions(new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0xff, 0xff]))).toBeNull();
   });
 });
 
@@ -570,7 +593,7 @@ describe("Focus Review Video camera director (1648fcb6)", () => {
     expect([Boolean(ev.focusRegion), Boolean(ev.ripple)]).toEqual([want.hasRegion, want.hasRipple]);
   });
 
-  test("camera unproject math, speed cycle, smart start playhead, and smooth continuity", () => {
+  test("camera unproject math, speed cycle, and smooth continuity", () => {
     const tZoom = { scale: 1.8, tx: -0.4, ty: -0.25 };
     const back = unprojectCameraPoint(
       0.5 * tZoom.scale + tZoom.tx,
@@ -579,16 +602,6 @@ describe("Focus Review Video camera director (1648fcb6)", () => {
     );
     expect([back.x, back.y]).toEqual([expect.closeTo(0.5, 5), expect.closeTo(0.4, 5)]);
     expect(([1, 1.5, 2, 0.75] as const).map(nextPlaybackSpeed)).toEqual([1.5, 2, 0.75, 1]);
-
-    const scenarios = [
-      mkScenario("s1", "Open", 2500, 5000),
-      mkScenario("s2", "Fail", 5000, 8000, { category: "error", status: "failed" }),
-    ];
-    expect([
-      resolveInitialPlayheadSeconds(scenarios, true),
-      resolveInitialPlayheadSeconds(scenarios.slice(0, 1), true),
-      resolveInitialPlayheadSeconds(scenarios, false),
-    ]).toEqual([5, 2.5, 0]);
 
     const cues: ReviewCue[] = [
       clickCue(1000, box(0.08, 0.12, 0.1, 0.05), "Save"),
@@ -636,6 +649,22 @@ describe("Focus Review Video camera director (1648fcb6)", () => {
     expect(scaleAt(1500)).toBeGreaterThan(1.5);
     expect(scaleAt(1660)).toBeLessThan(scaleAt(1500) - 0.1);
     expect(scaleAt(2200)).toBe(1);
+  });
+
+  test("resolveInitialPlayheadSeconds seeks to first failure or skips >1s lead-in in focus mode", () => {
+    const mk = (id: string, title: string, status: "passed" | "failed", startedMs: number) => ({
+      id,
+      title,
+      category: "normal" as const,
+      status,
+      startedMs,
+      endedMs: startedMs + 500,
+    });
+    const scenarios = [mk("s1", "Boot", "passed", 2500), mk("s2", "Checkout", "failed", 6200)];
+    expect(resolveInitialPlayheadSeconds(scenarios, false)).toBe(0);
+    expect(resolveInitialPlayheadSeconds(scenarios, true)).toBe(6.2);
+    expect(resolveInitialPlayheadSeconds([mk("s1", "Boot", "passed", 2500)], true)).toBe(2.5);
+    expect(resolveInitialPlayheadSeconds([mk("s1", "Boot", "passed", 400)], true)).toBe(0);
   });
 });
 

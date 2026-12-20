@@ -7,26 +7,25 @@ import { createSettingsAction } from "../../shared/settings-action";
 import { createSetupProject } from "../server-functions/platform";
 import { SetupConfigurationStatus, SetupReadiness } from "./settings";
 
-const slugifySetupName = (value: string) =>
-  value
+const slugify = (v: string) =>
+  v
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
-
 const emptyFields = (): ProjectSetupFields => ({
   name: "",
   slug: "",
   kind: "starter",
   sourceURL: "",
 });
+const INPUT_CLASS = "w-full p-3 border border-line-default rounded-sm bg-input text-ink";
+const LABEL_CLASS = "grid gap-2 text-sm font-sans tracking-normal normal-case";
+const NOTE_CLASS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
 
 export function createProjectSetupInteraction() {
   const [visible, setVisible] = createSignal(false);
   const [created, setCreated] = createSignal<ProjectSetupView | undefined>(undefined);
-  const mutation = createSettingsAction({
-    fallbackError: t("settingsCore.setupUnavailable"),
-  });
-
+  const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
   return {
     created,
     visible,
@@ -34,11 +33,11 @@ export function createProjectSetupInteraction() {
     error: mutation.error,
     setError: mutation.setError,
     show: setVisible,
-    open() {
+    open: () => {
       setVisible(true);
       if (!mutation.busy()) mutation.clearError();
     },
-    clear() {
+    clear: () => {
       setCreated(undefined);
       mutation.clearError();
     },
@@ -61,10 +60,6 @@ export function createProjectSetupInteraction() {
   };
 }
 
-const INPUT_CLASS = "w-full p-3 border border-line-default rounded-sm bg-input text-ink";
-const LABEL_CLASS = "grid gap-2 text-sm font-sans tracking-normal normal-case";
-const NOTE_CLASS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
-
 export function ProjectSetupPanel(props: {
   setup: ReturnType<typeof createProjectSetupInteraction>;
   onSettings(): void;
@@ -75,38 +70,36 @@ export function ProjectSetupPanel(props: {
   let tokenInput: HTMLInputElement | undefined;
   let submitCommandID: string | undefined;
 
-  function update(change: Partial<ProjectSetupFields>) {
+  const clearToken = (dropRef = false) => {
+    if (tokenInput) tokenInput.value = "";
+    if (dropRef) tokenInput = undefined;
+  };
+  const update = (change: Partial<ProjectSetupFields>) => {
     if (props.setup.pending()) return;
     submitCommandID = undefined;
     props.setup.setError("");
-    if (change.kind && change.kind !== "import" && tokenInput) {
-      tokenInput.value = "";
-      tokenInput = undefined;
-    }
+    if (change.kind && change.kind !== "import") clearToken(true);
     setFields((current) => ({ ...current, ...change }));
-  }
-
-  async function submit(event: SubmitEvent) {
-    event.preventDefault();
-    const commandID = submitCommandID ?? crypto.randomUUID();
-    submitCommandID = commandID;
-    const current = fields();
-    const token = current.kind === "import" ? tokenInput?.value || undefined : undefined;
-    const ok = await props.setup.create(current, token, commandID);
-    if (ok) {
-      submitCommandID = undefined;
-      if (tokenInput) tokenInput.value = "";
-    }
-  }
-
-  function handleStartAnother() {
-    if (tokenInput) {
-      tokenInput.value = "";
-      tokenInput = undefined;
-    }
+  };
+  const resetForm = () => {
+    clearToken(true);
     submitCommandID = undefined;
     setFields(emptyFields());
     props.setup.clear();
+  };
+  const leaveTo = (projectID: string, target?: (id: string) => void) => {
+    resetForm();
+    target?.(projectID);
+  };
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    submitCommandID ??= crypto.randomUUID();
+    const current = fields();
+    const token = current.kind === "import" ? tokenInput?.value || undefined : undefined;
+    if (await props.setup.create(current, token, submitCommandID)) {
+      submitCommandID = undefined;
+      clearToken();
+    }
   }
 
   return (
@@ -141,7 +134,7 @@ export function ProjectSetupPanel(props: {
                     detail: t("settingsCore.setupKindImportDetail"),
                   },
                 ]}
-                keyed={(choice) => choice.kind}
+                keyed={(c) => c.kind}
               >
                 {(choice) => (
                   <button
@@ -168,8 +161,8 @@ export function ProjectSetupPanel(props: {
                   const prior = fields();
                   update({
                     name,
-                    ...(!prior.slug || prior.slug === slugifySetupName(prior.name)
-                      ? { slug: slugifySetupName(name).slice(0, 63) }
+                    ...(!prior.slug || prior.slug === slugify(prior.name)
+                      ? { slug: slugify(name).slice(0, 63) }
                       : {}),
                   });
                 }}
@@ -186,7 +179,10 @@ export function ProjectSetupPanel(props: {
                 onValueChange={(slug) => update({ slug })}
               />
             </label>
-            <Show when={fields().kind === "import"}>
+            <Show
+              when={fields().kind === "import"}
+              fallback={<p class={NOTE_CLASS}>{t("settingsCore.setupStarterNote")}</p>}
+            >
               <label class={LABEL_CLASS}>
                 {t("settingsCore.setupGitUrlLabel")}
                 <Input
@@ -214,9 +210,6 @@ export function ProjectSetupPanel(props: {
               </label>
               <p class={NOTE_CLASS}>{t("settingsCore.setupImportNote")}</p>
             </Show>
-            <Show when={fields().kind === "starter"}>
-              <p class={NOTE_CLASS}>{t("settingsCore.setupStarterNote")}</p>
-            </Show>
             <div class="setup-submit flex justify-end items-center gap-2">
               <button class="primary-button" type="submit" disabled={props.setup.pending()}>
                 {fields().kind === "import"
@@ -228,7 +221,7 @@ export function ProjectSetupPanel(props: {
         }
       >
         {(created) => {
-          const renderProgressFooter = (setupReady: () => boolean) => (
+          const footer = (setupReady: () => boolean) => (
             <>
               <SetupReadiness projectID={created().projectID} />
               <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
@@ -236,18 +229,14 @@ export function ProjectSetupPanel(props: {
                   class="quiet-button"
                   type="button"
                   disabled={props.setup.pending()}
-                  onClick={handleStartAnother}
+                  onClick={() => resetForm()}
                 >
                   {t("settingsCore.setupStartAnotherButton")}
                 </button>
                 <button
                   class={setupReady() && !props.onOpenSystem ? "primary-button" : "quiet-button"}
                   type="button"
-                  onClick={() => {
-                    const projectID = created().projectID;
-                    handleStartAnother();
-                    props.onProject(projectID);
-                  }}
+                  onClick={() => leaveTo(created().projectID, props.onProject)}
                 >
                   {t("settingsCore.setupOpenProject")}
                 </button>
@@ -255,11 +244,7 @@ export function ProjectSetupPanel(props: {
                   <button
                     class="primary-button"
                     type="button"
-                    onClick={() => {
-                      const projectID = created().projectID;
-                      handleStartAnother();
-                      props.onOpenSystem?.(projectID);
-                    }}
+                    onClick={() => leaveTo(created().projectID, props.onOpenSystem)}
                   >
                     {t("settingsCore.setupOpenSystem")}
                   </button>
@@ -272,9 +257,9 @@ export function ProjectSetupPanel(props: {
               class="setup-progress grid gap-3 py-3 [&_p]:text-ink-muted [&_p]:text-sm [&_p]:leading-[var(--leading-body)]"
               aria-live="polite"
             >
-              <Show when={created().kind === "import"} fallback={renderProgressFooter(() => true)}>
+              <Show when={created().kind === "import"} fallback={footer(() => true)}>
                 <SetupConfigurationStatus projectID={created().projectID} expectInspection>
-                  {(configState) => renderProgressFooter(() => configState() === "ready")}
+                  {(configState) => footer(() => configState() === "ready")}
                 </SetupConfigurationStatus>
               </Show>
             </div>

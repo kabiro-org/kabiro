@@ -1,38 +1,12 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
-import { agentTurn, change, modelConnection, skill, ticketConversation } from "#db/schema";
+import { agentTurn, change, libraryItem, modelConnection, ticketConversation } from "#db/schema";
 import type { AgentTurnAuthority } from "#domain/agent-execution";
 import type { TurnObservation } from "#domain/conversation";
-import { type TurnUsage, unavailableTurnUsage } from "#domain/usage";
-
-export function createUsageObservations(now: () => number = Date.now) {
-  const observations = new Map<string, { usage: TurnUsage; expires: number }>();
-  const prune = () => {
-    for (const [id, v] of observations) if (v.expires <= now()) observations.delete(id);
-  };
-  return {
-    record(id: string, usage: TurnUsage) {
-      prune();
-      observations.delete(id);
-      observations.set(id, { usage, expires: now() + 30 * 60_000 });
-      if (observations.size > 128) {
-        const oldest = observations.keys().next().value;
-        if (oldest !== undefined) observations.delete(oldest);
-      }
-    },
-    get(id: string) {
-      prune();
-      return observations.get(id)?.usage ?? unavailableTurnUsage();
-    },
-  };
-}
-
-type Target =
-  { changeID: string; turnID?: string } | { conversationID: string; contextID?: string };
 
 export async function readTurnObservation(
   database: ReturnType<typeof createDatabase>,
-  target: Target,
+  target: { changeID: string; turnID?: string } | { conversationID: string; contextID?: string },
 ) {
   const db = database.db;
   const contextID = sql<string | null>`${agentTurn.input}->>'contextId'`;
@@ -91,15 +65,20 @@ export async function readTurnObservation(
     ? (
         await db
           .select({
-            id: skill.currentRevisionId,
-            name: sql<string>`${skill.currentContent}->>'name'`,
-            revision: skill.latestRevision,
-            digest: skill.currentContentDigest,
+            id: libraryItem.currentRevisionId,
+            name: sql<string>`${libraryItem.currentContent}->>'name'`,
+            revision: libraryItem.latestRevision,
+            digest: libraryItem.currentContentDigest,
           })
-          .from(skill)
-          .where(inArray(skill.currentRevisionId, authority.skillRevisionIds))
+          .from(libraryItem)
+          .where(
+            and(
+              eq(libraryItem.kind, "skill"),
+              inArray(libraryItem.currentRevisionId, authority.skillRevisionIds),
+            ),
+          )
           .orderBy(
-            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], ${skill.currentRevisionId})`,
+            sql`array_position(${sql.param(authority.skillRevisionIds)}::uuid[], ${libraryItem.currentRevisionId})`,
           )
       )
         .filter(
@@ -122,7 +101,6 @@ export async function readTurnObservation(
     (row.provider ?? process.env["KABIRO_MODEL_PROVIDER"] ?? "openai") === "openai"
       ? { codingReasoning: authority.codingReasoning }
       : {}),
-    usage: unavailableTurnUsage(),
     skills,
   } satisfies TurnObservation;
 }

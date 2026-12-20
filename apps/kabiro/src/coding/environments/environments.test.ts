@@ -4,17 +4,14 @@ import { runtimeProjectEntryTokenV2 } from "#domain/runtime";
 import { createOpenBaoEnvironmentSecrets } from "./openbao";
 import { createRuntimeEnvironmentByActorEndpoint } from "./runtime";
 import {
-  activeFilterCount,
-  defaultVariableFilters,
-  filterAndSortVariables,
+  filterVariables,
   isEnvironmentDirty,
   isVariableChanged,
   mergeImportedVariables,
-  previewEnvironmentImport,
 } from "./settings-state";
 
 describe("environments settings, OpenBao validation, and runtime selection", () => {
-  test("settings state machine, anchored sorting, dirty detection, and .env import preview", () => {
+  test("variable filtering keeps edited row visible, tracks dirty state, and merges imports", () => {
     const savedView: EnvironmentSettingsView = {
       environment: "development",
       version: 2,
@@ -27,15 +24,13 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
     };
 
     expect(
-      filterAndSortVariables(
+      filterVariables(
         [
           { name: "ZZZ_RENAMED", runtime: true, verification: false },
           { name: "BETA", runtime: false, verification: true },
         ],
-        savedView,
-        { ...defaultVariableFilters(), search: "beta" },
-        "name-asc",
-        { kind: "editing", index: 0 },
+        "beta",
+        0,
       ).map((e) => e.index),
     ).toEqual([1, 0]);
 
@@ -49,9 +44,6 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
       ),
     ).toBe(true);
     expect(isEnvironmentDirty(savedView.variables, savedView)).toBe(false);
-    expect(activeFilterCount({ ...defaultVariableFilters(), usage: "runtime" }, "name-desc")).toBe(
-      2,
-    );
     expect(
       mergeImportedVariables(
         [{ name: "ALPHA", runtime: false, verification: true }],
@@ -64,21 +56,6 @@ describe("environments settings, OpenBao validation, and runtime selection", () 
       { name: "ALPHA", value: "updated", runtime: false, verification: true },
       { name: "NEW_VAR", value: "hello", runtime: true, verification: false },
     ]);
-
-    const ok = previewEnvironmentImport({
-      kind: "open",
-      text: "FOO=bar\nBAZ=qux",
-      shown: false,
-      result: { kind: "idle" },
-    });
-    expect(ok.kind === "open" && ok.result.kind).toBe("preview");
-    const bad = previewEnvironmentImport({
-      kind: "open",
-      text: "NOT A VALID LINE",
-      shown: false,
-      result: { kind: "idle" },
-    });
-    expect(bad.kind === "open" && bad.result.kind).toBe("error");
   });
 
   test("OpenBao rejects non-HTTPS/credential/path URLs and fails closed when unconfigured", async () => {

@@ -16,7 +16,7 @@ import {
   syncOpenCodeInputGuidance,
 } from "./opencode-adapter";
 import { createCodingRuntimeShutdown, waitForBuildSandbox } from "./stop";
-import { buildGoalInstructions } from "./turn-lifecycle";
+import { buildGoalInstructions } from "./change-admission";
 
 const sid = "ses_owned";
 const pid = "msg_owned";

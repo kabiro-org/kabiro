@@ -1,7 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import type { ConversationMode, TurnObservation } from "#domain/conversation";
 import type { InheritedModelSettingsView } from "#domain/models";
-import { librarySkillsAvailable, type SkillLibraryView } from "#domain/skills-and-mcp";
+import { librarySkillAssignments, type SkillLibraryView } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
@@ -47,9 +47,12 @@ export function AgentBlockers(props: {
     scope: activeProjectID,
     readSource: () => null,
     fetch: (projectID, signal) =>
-      getSkillLibrary({ data: { projectId: projectID }, ...(signal ? { signal } : {}) }),
+      getSkillLibrary({
+        data: { projectId: projectID, summaryOnly: true },
+        ...(signal ? { signal } : {}),
+      }),
     fallbackError: t("workspace.agentConfigCheckError"),
-    staleCacheKey: (projectID) => `skills:library:${projectID}`,
+    staleCacheKey: (projectID) => `skills:summary:${projectID}`,
   });
 
   const error = () =>
@@ -60,9 +63,15 @@ export function AgentBlockers(props: {
     const models = modelsQuery.data();
     const skills = skillsQuery.data();
     if (!models || !skills) return undefined;
+    let skillsAvailable = true;
+    try {
+      librarySkillAssignments(skills.entries, skills.choices, role());
+    } catch {
+      skillsAvailable = false;
+    }
     return {
       model: models.effective[role()],
-      skillsAvailable: librarySkillsAvailable(skills.entries, skills.choices, role()),
+      skillsAvailable,
       providerConfigured: models.system.connection.configured,
     };
   };
@@ -88,7 +97,7 @@ export function AgentBlockers(props: {
     <>
       <Show when={blocked() || error()}>
         <div
-          class="agent-configuration-note flex w-full flex-col gap-2 rounded-[8px] border border-line-subtle bg-card/90 px-3.5 py-2.5 text-xs shadow-control"
+          class="agent-configuration-note flex w-full flex-col gap-2 rounded-[8px] border border-line-subtle bg-subpane px-3.5 py-2.5 text-xs shadow-control"
           role={blocked() ? "status" : "alert"}
         >
           <p
@@ -124,7 +133,7 @@ export function AgentBlockers(props: {
               "agent-configuration-note flex w-full items-start justify-between gap-2 rounded-[8px] border px-3.5 py-2 text-xs leading-[var(--leading-body)]",
               notice().tone === "danger"
                 ? "border-line-danger bg-danger-surface text-danger"
-                : "border-line-subtle bg-card/90 text-ink-muted",
+                : "border-line-subtle bg-subpane text-ink-muted",
             ]}
             role={notice().tone === "danger" ? "alert" : "status"}
           >

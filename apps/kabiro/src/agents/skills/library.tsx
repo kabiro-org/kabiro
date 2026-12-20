@@ -1,74 +1,70 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show } from "solid-js";
-import type {
-  LibraryCoverKey,
-  SkillContent,
-  SkillLibraryEntry,
-  SkillLibraryView,
-  SkillRole,
-  SkillScope,
+import { createMemo, createSignal, For, Repeat, Show, untrack } from "solid-js";
+import {
+  type LibraryChoice,
+  type LibraryCoverKey,
+  type SkillContent,
+  type SkillLibraryEntry,
+  type SkillLibraryView,
+  type SkillRole,
+  type SkillScope,
+  skillContentInput,
 } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
+import { Checkbox } from "../../app/ui/checkbox";
+import { Input, Textarea } from "../../app/ui/input";
 import {
-  createLibraryFilters,
   LIBRARY_SCREEN_CLASS,
   LibraryAvailabilitySelect,
   LibraryBrowserShell,
   LibraryCoverCard,
   LibraryDetailShell,
-  LibraryFilterSelect,
-  LibraryHeader,
+  LibraryRoleFieldset,
   LibraryStatusFooter,
   libraryAvailabilityHeading,
   libraryScopeOptions,
   localizedLibraryRole,
   localizedLibraryScope,
 } from "../../app/ui/library-chrome";
-import { LibraryCoverPicker } from "../../app/ui/library-cover-picker";
-import { SettingsDialog } from "../../app/ui/settings-dialog";
+import { WorkspaceActionBar } from "../../app/ui/workspace-actions";
 import { MarkdownReader } from "../../planning/editor/markdown-reader";
 import {
   getSkillLibrary,
-  previewSkillImport,
+  saveSkill,
   saveSkillChoice,
   saveSkillCover,
 } from "../../platform/server-functions/agents";
 import { createSettingsAction } from "../../shared/settings-action";
 import {
-  decodeUploadedFile,
   defaultNewSkillContent,
-  resolveManagementScope,
   resolveSkillScope,
   type SkillChoiceState,
   type SkillEditorDraft,
-  type SkillFilters,
   skillAvailability,
   skillCover,
-  skillSummary,
   visibleSkillEntries,
 } from "./library-state";
-import { SkillRevisionEditor } from "./revision-editor";
+import { createLibraryMutator, LibraryScopeField, libraryChoiceOptions } from "./library-ui";
 
-const SKILL_STATE_CLASS =
+const BADGE_CLASS =
   "skill-state inline-block text-xs leading-[var(--leading-body)] text-ink-muted data-[state=enabled]:rounded-xs data-[state=enabled]:bg-accent data-[state=enabled]:px-2 data-[state=enabled]:py-0.5 data-[state=enabled]:text-river-deep data-[state=required]:rounded-xs data-[state=required]:bg-accent data-[state=required]:px-2 data-[state=required]:py-0.5 data-[state=required]:text-river-deep";
+const ROLES = ["planning", "build"] as const;
+const slugify = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 64);
 
-function localizedAvailabilityLabel(state: ReturnType<typeof skillAvailability>) {
-  if (!state.compatible) return t("settingsOps.skillsAvailabilityIncompatible");
-  const source = state.effective?.scope;
-  if (state.required)
-    return t("settingsOps.skillsAvailabilityRequiredBy", {
-      scope: localizedLibraryScope(source ?? "system"),
-    });
-  if (state.enabled)
-    return source === "personal"
-      ? t("settingsOps.skillsAvailabilityOnPersonal")
-      : t("settingsOps.skillsAvailabilityOnDefault", {
-          scope: localizedLibraryScope(source ?? "system"),
-        });
-  return source === "personal"
-    ? t("settingsOps.skillsAvailabilityOffPersonal")
-    : t("settingsOps.skillsAvailabilityOff");
+function entryBadge(entry: SkillLibraryEntry, choices: LibraryChoice[], scope: SkillScope) {
+  const states = ROLES.filter((r) => entry.current.content.roles.includes(r)).map((r) =>
+    skillAvailability(entry, choices, scope, r),
+  );
+  if (states.some((s) => s.required))
+    return { state: "required", label: t("settingsOps.optionRequired") };
+  if (states.some((s) => s.enabled)) return { state: "enabled", label: t("common.enabled") };
+  return { state: "disabled", label: t("settingsOps.skillsAvailabilityOff") };
 }
 
 function SkillDetail(props: {
@@ -78,22 +74,13 @@ function SkillDetail(props: {
   projectId?: string | undefined;
   projectName?: string | undefined;
   busy: boolean;
-  hasDraft: boolean;
-  onChoose: (
-    entry: SkillLibraryEntry,
-    scope: SkillScope,
-    role: SkillRole,
-    state: SkillChoiceState,
-  ) => void;
+  onChoose: (e: SkillLibraryEntry, s: SkillScope, r: SkillRole, st: SkillChoiceState) => void;
   onClose: () => void;
   onEdit: (entry: SkillLibraryEntry) => void;
   onSaveCover: (entry: SkillLibraryEntry, key: LibraryCoverKey) => Promise<boolean>;
-  onHeading: (el: HTMLHeadingElement) => void;
 }) {
-  const [sourceOpen, setSourceOpen] = createSignal(false);
   const rev = () => props.entry.current;
-  const roles = () =>
-    (["planning", "build"] as const).filter((r) => rev().content.roles.includes(r));
+  const roles = () => ROLES.filter((r) => rev().content.roles.includes(r));
 
   return (
     <LibraryDetailShell
@@ -101,214 +88,272 @@ function SkillDetail(props: {
       ariaLabel={t("settingsOps.skillsDetailAria")}
       actionsLabel={t("settingsOps.skillsActionsAria")}
       coverSrc={skillCover(props.entry.id, props.entry.coverKey)}
+      coverKey={props.entry.coverKey}
+      busy={props.busy}
+      onSaveCover={(key) => props.onSaveCover(props.entry, key)}
       title={rev().content.name}
       description={rev().content.description}
-      origin={
-        props.entry.scope === "personal"
-          ? t("settingsOps.skillsPersonalLibrary")
-          : t("settingsOps.skillsScopeLibrary", { scope: localizedLibraryScope(props.entry.scope) })
-      }
+      origin={`${localizedLibraryScope(props.entry.scope)} · ${t("common.versionNumber", {
+        version: rev().revision,
+      })} · /${rev().content.key}`}
       onClose={props.onClose}
-      onHeading={props.onHeading}
       canEdit={props.entry.editable}
       editLabel={t("settingsOps.skillsEditSkill")}
-      editDisabled={props.busy || props.hasDraft}
-      editTitle={props.hasDraft ? t("settingsOps.skillsEditDraftBlockedTitle") : undefined}
+      editDisabled={props.busy}
       onEdit={() => props.onEdit(props.entry)}
-      headerExtra={
-        <>
-          <Show when={props.entry.editable && props.hasDraft}>
-            <p class="skill-detail-origin mt-4! text-xs! text-ink-muted" role="status">
-              {t("settingsOps.skillsEditDraftBlockedThis")}
-            </p>
-          </Show>
-          <For
-            each={roles().filter(
-              (r) => skillAvailability(props.entry, props.view.choices, props.scope, r).required,
-            )}
-          >
-            {(role) => (
-              <p class={["mt-3! text-xs!", SKILL_STATE_CLASS]} data-state="required">
-                {t("settingsOps.skillsRequiredRoleStatus", {
-                  role: localizedLibraryRole(role),
-                  status: localizedAvailabilityLabel(
-                    skillAvailability(props.entry, props.view.choices, props.scope, role),
-                  ),
-                })}
-              </p>
-            )}
-          </For>
-        </>
-      }
     >
-      <Show when={props.entry.editable}>
-        <LibraryCoverPicker
-          kind="skill"
-          coverKey={props.entry.coverKey}
-          busy={props.busy}
-          onSave={(key) => props.onSaveCover(props.entry, key)}
-        />
-      </Show>
-      <section class="skill-reading mx-auto w-full max-w-[65ch] [&>h4]:text-lg">
-        <h4>{t("common.instructions")}</h4>
-        <MarkdownReader
-          value={rev().content.instructions}
-          label={t("settingsOps.skillsInstructionsAria")}
-          class="skill-instructions mt-4 max-w-[65ch] leading-[1.8] [&>*+*]:mt-4 [&_:is(h1,h2,h3,h4)]:mt-5 [&_:is(h1,h2,h3,h4)]:text-md [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(ul,ol)]:pl-5"
-        />
-      </section>
-      <section
-        class="skill-availability mx-auto mt-5 w-full max-w-[65ch] border-y border-line-subtle py-4"
-        aria-label={t("settingsOps.skillsAvailabilityAria")}
-      >
-        <h4>{libraryAvailabilityHeading(props.scope, props.projectName)}</h4>
-        <Show when={props.scope !== "system" && !props.projectId}>
-          <p>{t("settingsOps.skillsSelectProjectHint")}</p>
+      <div class="mx-auto grid w-full max-w-[65ch] gap-5">
+        <section class="skill-reading [&>h4]:text-lg">
+          <h4>{t("common.instructions")}</h4>
+          <MarkdownReader
+            value={rev().content.instructions}
+            label={t("settingsOps.skillsInstructionsAria")}
+            class="skill-instructions mt-3 leading-[1.75] [&>*+*]:mt-3 [&_:is(h1,h2,h3,h4)]:mt-4 [&_:is(h1,h2,h3,h4)]:text-md [&_:is(h1,h2,h3,h4)]:font-semibold [&_:is(ul,ol)]:pl-5"
+          />
+        </section>
+
+        <Show when={rev().content.references.length > 0}>
+          <section class="grid gap-2 border-t border-line-subtle pt-4">
+            <For each={rev().content.references} keyed={(ref) => ref.path}>
+              {(ref) => (
+                <details class="rounded-sm border border-line-subtle px-3 py-2">
+                  <summary class="cursor-pointer font-mono text-xs">{ref().path}</summary>
+                  <pre class="mt-2 overflow-auto whitespace-pre-wrap text-xs">{ref().body}</pre>
+                </details>
+              )}
+            </For>
+          </section>
         </Show>
-        <For each={roles()}>
-          {(role) => {
-            const state = () =>
-              skillAvailability(props.entry, props.view.choices, props.scope, role);
-            return (
-              <Show when={state().compatible}>
+
+        <section
+          class="skill-availability border-t border-line-subtle pt-4"
+          aria-label={t("settingsOps.skillsAvailabilityAria")}
+        >
+          <h4>{libraryAvailabilityHeading(props.scope, props.projectName)}</h4>
+          <Show when={props.scope !== "system" && !props.projectId}>
+            <p class="mt-2 text-ink-muted">{t("settingsOps.skillsSelectProjectHint")}</p>
+          </Show>
+          <For each={roles()}>
+            {(role) => {
+              const st = () =>
+                skillAvailability(props.entry, props.view.choices, props.scope, role);
+              const inheritedOn = () =>
+                Boolean(st().inherited && st().inherited?.state !== "disable");
+              return (
                 <LibraryAvailabilitySelect
                   label={localizedLibraryRole(role)}
                   ariaLabel={t("settingsOps.skillsChoiceAria", {
                     name: rev().content.name,
                     role: localizedLibraryRole(role),
                   })}
-                  value={state().locked ? "inherit" : (state().own?.state ?? "inherit")}
+                  value={st().locked ? "inherit" : (st().own?.state ?? "inherit")}
                   disabled={
-                    props.busy || state().locked || (props.scope !== "system" && !props.projectId)
+                    props.busy || st().locked || (props.scope !== "system" && !props.projectId)
                   }
-                  options={[
-                    {
-                      value: "inherit",
-                      label:
-                        state().inherited && state().inherited?.state !== "disable"
-                          ? t("settingsOps.skillsFollowDefaultsOn")
-                          : t("settingsOps.skillsFollowDefaultsOff"),
-                    },
-                    { value: "enable", label: t("settingsOps.optionEnable") },
-                    { value: "disable", label: t("settingsOps.optionDisable") },
-                    ...(props.scope !== "personal"
-                      ? [{ value: "required", label: t("settingsOps.optionRequired") }]
-                      : []),
-                  ]}
-                  onChange={(value) =>
-                    props.onChoose(props.entry, props.scope, role, value as SkillChoiceState)
-                  }
-                  trailing={
-                    <span
-                      class={SKILL_STATE_CLASS}
-                      data-state={
-                        state().required ? "required" : state().enabled ? "enabled" : "disabled"
-                      }
-                    >
-                      {localizedAvailabilityLabel(state())}
-                    </span>
+                  options={libraryChoiceOptions(
+                    props.scope,
+                    t(
+                      inheritedOn()
+                        ? "settingsOps.skillsFollowDefaultsOn"
+                        : "settingsOps.skillsFollowDefaultsOff",
+                    ),
+                  )}
+                  onChange={(v) =>
+                    props.onChoose(props.entry, props.scope, role, v as SkillChoiceState)
                   }
                 />
-              </Show>
-            );
-          }}
-        </For>
-        <p class="skill-help mt-4 text-ink-muted">
-          {rev().content.manualOnly
-            ? t("settingsOps.skillsHelpManualOnly", { key: rev().content.key })
-            : t("settingsOps.skillsHelpAutomatic")}
-        </p>
-      </section>
-      <section class="settings-section skill-details skill-revision-source mx-auto mt-5 w-full max-w-[65ch] [&>:is(details,a,button)]:mt-3">
-        <div class="settings-rows">
-          <div class="settings-row">
-            <div class="settings-row-copy">
-              <strong>{t("settingsOps.skillsSourceFilesVersionTitle")}</strong>
-              <small>
-                {t("common.versionNumber", { version: rev().revision })} ·{" "}
-                <code>/{rev().content.key}</code>
-              </small>
-            </div>
-            <div class="settings-row-control">
-              <button type="button" class="quiet-button" onClick={() => setSourceOpen(true)}>
-                {t("settingsOps.skillsInspectSourceBtn")}
-              </button>
-            </div>
-          </div>
-        </div>
-        <SettingsDialog
-          open={sourceOpen()}
-          title={t("settingsOps.skillsSourceFilesVersionTitle")}
-          subtitle={t("settingsOps.skillsSourceFilesVersionSubtitle", {
-            version: rev().revision,
-            key: rev().content.key,
-          })}
-          wide
-          onClose={() => setSourceOpen(false)}
-          footer={
-            <button type="button" class="primary-button" onClick={() => setSourceOpen(false)}>
-              {t("common.done")}
-            </button>
-          }
-        >
-          <div class="skill-source-flat">
-            <For each={rev().content.references} keyed={(file) => file.path}>
-              {(file) => (
-                <section>
-                  <h4>{file().path}</h4>
-                  <pre>{file().body}</pre>
-                </section>
-              )}
-            </For>
-            <For each={rev().content.files} keyed={(file) => file.path}>
-              {(file) => (
-                <section>
-                  <h4>{file().path}</h4>
-                  <pre>
-                    {file().encoding === "utf8"
-                      ? file().body
-                      : t("settingsOps.skillsBinaryAssetChars", { count: file().body.length })}
-                  </pre>
-                </section>
-              )}
-            </For>
-            <Show when={rev().content.origin}>
-              {(origin) => (
-                <section>
-                  <h4>{t("settingsOps.skillsOriginHeading")}</h4>
-                  <a href={origin().repository} target="_blank" rel="noopener noreferrer">
-                    {origin().repository}
-                  </a>
-                  <p>
-                    {t("settingsOps.skillsOriginMeta", {
-                      commit: origin().commit,
-                      path: origin().path,
-                      licence: origin().licence,
-                    })}
-                  </p>
-                  <h4>{t("settingsOps.skillsLicenceHeading")}</h4>
-                  <pre>{origin().licenceText}</pre>
-                </section>
-              )}
-            </Show>
-            <Show when={rev().content.review}>
-              <p>{rev().content.review?.adaptations}</p>
-            </Show>
-            <Show when={rev().content.sourceSkill}>
-              <section>
-                <h4>{t("settingsOps.skillsOriginalSkillMd")}</h4>
-                <pre>{rev().content.sourceSkill}</pre>
-              </section>
-            </Show>
-          </div>
-        </SettingsDialog>
-      </section>
-      <Show when={props.entry.editable && props.hasDraft}>
-        <p class="skill-help mt-4 text-ink-muted">
-          {t("settingsOps.skillsEditDraftBlockedAnother")}
-        </p>
-      </Show>
+              );
+            }}
+          </For>
+          <p class="skill-help mt-3 text-ink-muted">
+            {rev().content.manualOnly
+              ? t("settingsOps.skillsHelpManualOnly", { key: rev().content.key })
+              : t("settingsOps.skillsHelpAutomatic")}
+          </p>
+        </section>
+      </div>
     </LibraryDetailShell>
+  );
+}
+
+function SkillEditor(props: {
+  draft: SkillEditorDraft;
+  scope: SkillScope;
+  projectId?: string | undefined;
+  canManageProject: boolean;
+  canManageSystem: boolean;
+  onSaved: (saved: { libraryId: string; revisionId: string; scope: SkillScope }) => void;
+  onCancel: () => void;
+}) {
+  const initial = untrack(() => ({
+    content: structuredClone(props.draft.content),
+    scope: props.draft.entry?.scope ?? props.scope,
+    libraryId: props.draft.entry?.id ?? crypto.randomUUID(),
+  }));
+  const [content, setContent] = createSignal(initial.content);
+  const [scope, setScope] = createSignal<SkillScope>(initial.scope);
+  const saveAction = createSettingsAction({ fallbackError: t("settingsOps.skillsErrSaveFailed") });
+  const update = (patch: Partial<SkillContent>) => setContent((cur) => ({ ...cur, ...patch }));
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (saveAction.busy()) return;
+    const cur = content();
+    const parsed = skillContentInput.safeParse({
+      ...cur,
+      key: props.draft.entry ? cur.key : slugify(cur.name) || "custom-skill",
+    });
+    if (!parsed.success)
+      return saveAction.setError(
+        parsed.error.issues[0]?.message ?? t("settingsOps.skillsErrCheckSkill"),
+      );
+    const targetScope = scope();
+    await saveAction.run(async () => {
+      const saved = await saveSkill({
+        data: {
+          libraryId: initial.libraryId,
+          revisionId: crypto.randomUUID(),
+          expectedRevision: props.draft.entry?.current.revision ?? 0,
+          scope: targetScope,
+          ...(props.projectId ? { projectId: props.projectId } : {}),
+          content: parsed.data,
+        },
+      });
+      props.onSaved({ ...saved, scope: targetScope });
+    });
+  }
+
+  return (
+    <form
+      class="skill-editor grid max-w-[800px] gap-3"
+      aria-label={t("settingsOps.skillsEditorAria")}
+      onSubmit={(e) => void save(e)}
+    >
+      <h3>{t(props.draft.entry ? "settingsOps.skillsEditSkill" : "settingsOps.skillsNewSkill")}</h3>
+      <label>
+        {t("common.name")}
+        <Input
+          name="skill-name"
+          required
+          maxlength={100}
+          value={content().name}
+          disabled={saveAction.busy()}
+          onValueChange={(name) => {
+            const key = slugify(name);
+            update({ name, ...(!props.draft.entry && key.length > 1 ? { key } : {}) });
+          }}
+        />
+      </label>
+      <label>
+        {t("settingsOps.fieldWhenToUse")}
+        <Textarea
+          required
+          rows={2}
+          maxlength={500}
+          value={content().description}
+          disabled={saveAction.busy()}
+          onValueChange={(description) => update({ description })}
+        />
+      </label>
+      <label>
+        {t("common.instructions")}
+        <Textarea
+          required
+          rows={10}
+          maxlength={24000}
+          value={content().instructions}
+          disabled={saveAction.busy()}
+          onValueChange={(instructions) => update({ instructions })}
+        />
+      </label>
+      <LibraryScopeField
+        label={t("common.availableTo")}
+        value={scope()}
+        disabled={saveAction.busy() || Boolean(props.draft.entry)}
+        canManageProject={props.canManageProject}
+        canManageSystem={props.canManageSystem}
+        hasProject={Boolean(props.projectId)}
+        personalLabel={t("settingsOps.scopeOnlyMe")}
+        projectLabel={t("settingsOps.scopeThisProject")}
+        systemLabel={t("settingsOps.skillsScopeEveryone")}
+        onChange={(next) => {
+          if (!props.draft.entry) setScope(next);
+        }}
+      />
+      <label>
+        {t("settingsOps.skillsInvocationName")}
+        <Input
+          value={content().key}
+          disabled={saveAction.busy()}
+          onValueChange={(key) => update({ key })}
+        />
+      </label>
+      <LibraryRoleFieldset
+        legend={t("settingsOps.skillsAvailableIn")}
+        roles={content().roles}
+        disabled={saveAction.busy()}
+        fieldsetClass="skill-roles m-0 grid min-w-0 gap-3 rounded-sm border border-line-subtle p-3"
+        labelClass="model-checkbox flex! items-center gap-2"
+        onChange={(roles) => update({ roles })}
+      />
+      <label class="model-checkbox flex! items-center gap-2">
+        <Checkbox
+          checked={content().manualOnly ?? false}
+          onCheckedChange={(checked) => update({ manualOnly: checked === true })}
+        />
+        {t("settingsOps.skillsManualOnlyCheckbox", { key: content().key })}
+      </label>
+      <Repeat count={content().references.length}>
+        {(i) => (
+          <label>
+            {content().references[i]?.path}
+            <Textarea
+              rows={4}
+              value={content().references[i]?.body ?? ""}
+              disabled={saveAction.busy()}
+              onValueChange={(body) =>
+                update({
+                  references: content().references.map((v, idx) =>
+                    idx === i ? { ...v, body } : v,
+                  ),
+                })
+              }
+            />
+          </label>
+        )}
+      </Repeat>
+      <button
+        type="button"
+        class="quiet-button justify-self-start"
+        disabled={saveAction.busy() || content().references.length >= 8}
+        onClick={() =>
+          update({
+            references: [
+              ...content().references,
+              { path: `references/note-${content().references.length + 1}.md`, body: "" },
+            ],
+          })
+        }
+      >
+        {t("settingsOps.skillsAddReference")}
+      </button>
+      <Show when={saveAction.error()}>
+        <p role="alert">{saveAction.error()}</p>
+      </Show>
+      <footer class="model-settings-actions flex-wrap">
+        <button
+          type="button"
+          class="quiet-button"
+          disabled={saveAction.busy()}
+          onClick={() => props.onCancel()}
+        >
+          {t("settingsOps.backToLibrary")}
+        </button>
+        <button type="submit" class="primary-button" disabled={saveAction.busy()}>
+          {t(saveAction.busy() ? "common.saving" : "settingsOps.skillsSaveBtn")}
+        </button>
+      </footer>
+    </form>
   );
 }
 
@@ -319,20 +364,14 @@ export function SkillLibrary(props: {
   active?: boolean | undefined;
   navigation?: JSX.Element;
 }) {
-  const filters = createLibraryFilters();
-  const [filtersOpen, setFiltersOpen] = createSignal(false);
-  const [managing, setManaging] = createSignal(false);
-  const [manageTarget, setManageTarget] = createSignal<"project" | "system">("project");
-  const [panel, setPanel] = createSignal<"browser" | "editor" | "import">("browser");
+  const [search, setSearch] = createSignal("");
+  const [selectedScope, setSelectedScope] = createSignal<SkillScope>("personal");
   const [selectedId, setSelectedId] = createSignal<string | undefined>();
-  const [draft, setDraft] = createSignal<SkillEditorDraft | undefined>();
+  const [editing, setEditing] = createSignal<SkillEditorDraft | undefined>();
   const mutation = createSettingsAction({ fallbackError: t("settingsOps.skillsLoadError") });
 
-  const activeScope = createMemo<string | null | undefined>(() =>
-    props.active === false ? undefined : (props.projectId ?? null),
-  );
   const query = createLiveQuery<SkillLibraryView, string | null>({
-    scope: activeScope,
+    scope: createMemo(() => (props.active === false ? undefined : (props.projectId ?? null))),
     readSource: () => null,
     fetch: (projectId, signal) =>
       getSkillLibrary({
@@ -342,22 +381,30 @@ export function SkillLibrary(props: {
     fallbackError: t("settingsOps.skillsLoadError"),
     staleCacheKey: (projectId) => `skills:library:${projectId ?? "system"}`,
     onSuccess: (next) => {
-      if (!next.canManageProject && !next.canManageSystem) setManaging(false);
+      if (!next.canManageProject && !next.canManageSystem) setSelectedScope("personal");
     },
   });
+
   const view = query.data;
-  const canManage = () => Boolean(view()?.canManageProject || view()?.canManageSystem);
-  const managementScope = () => resolveManagementScope(view(), props.projectId, manageTarget());
-  const scope = () => resolveSkillScope(view(), props.projectId, managing(), manageTarget());
-  const draftKey = () => {
-    const cur = draft();
-    return cur
-      ? `${cur.entry?.id ?? "new"}:${cur.content.key}:${cur.warnings?.length ?? 0}`
-      : undefined;
+  const scope = () =>
+    resolveSkillScope(
+      view(),
+      props.projectId,
+      selectedScope() !== "personal",
+      selectedScope() === "system" ? "system" : "project",
+    );
+  const selectedPair = () => {
+    const library = view();
+    const entry = library?.entries.find((e) => e.id === selectedId());
+    return entry && library ? { entry, library } : undefined;
   };
-  const error = () => mutation.error() || query.error();
-  const selectedEntry = () => view()?.entries.find((entry) => entry.id === selectedId());
-  const entries = () => visibleSkillEntries(view(), managing(), scope(), filters.state);
+  const entries = () =>
+    visibleSkillEntries(view(), scope() !== "personal", scope(), {
+      query: search(),
+      owner: "all",
+      role: "all",
+      availability: "all",
+    });
   const scopeOptions = createMemo(() =>
     libraryScopeOptions({
       canManageProject: Boolean(view()?.canManageProject),
@@ -370,44 +417,18 @@ export function SkillLibrary(props: {
       systemHint: t("settingsOps.skillsScopeSystemHint"),
     }),
   );
-
-  let detailHeading: HTMLHeadingElement | undefined;
-  let newButton: HTMLButtonElement | undefined;
-  let importButton: HTMLButtonElement | undefined;
-  let libraryRoot: HTMLDivElement | undefined;
-  let galleryScroll: HTMLDivElement | undefined;
-  let savedScroll = 0;
-
-  const focusHeading = (resolve: () => HTMLHeadingElement | null | undefined, container: string) =>
-    requestAnimationFrame(() => {
-      const heading = resolve();
-      heading?.closest(container)?.scrollTo(0, 0);
-      heading?.focus({ preventScroll: true });
-    });
-  const focusWorkflow = (selector: string) =>
-    focusHeading(
-      () => libraryRoot?.querySelector<HTMLHeadingElement>(selector),
-      ".skill-editor-screen",
-    );
-
-  async function mutate(run: () => Promise<unknown>, message: string) {
-    const outcome = await mutation.run(
-      async () => {
-        const result = await run();
-        await query.reload();
-        return typeof result === "string" ? result : message;
-      },
-      { notice: (text) => text },
-    );
-    if (outcome.ok && query.error()) mutation.setError(t("settingsOps.skillsRefreshError"));
-    return outcome.ok;
-  }
-
+  const mutate = createLibraryMutator(
+    mutation,
+    () => query.reload(),
+    () => {
+      if (query.error()) mutation.setError(t("settingsOps.skillsRefreshError"));
+    },
+  );
   const choose = (
     entry: SkillLibraryEntry,
     target: SkillScope,
     role: SkillRole,
-    nextState: SkillChoiceState,
+    state: SkillChoiceState,
   ) =>
     void mutate(
       () =>
@@ -417,268 +438,156 @@ export function SkillLibrary(props: {
             scope: target,
             ...(props.projectId ? { projectId: props.projectId } : {}),
             role,
-            state: nextState,
+            state,
           },
         }),
-      target === "personal"
-        ? "Choice saved for your new work in this Project"
-        : `Default saved for new ${target === "system" ? "Kabiro" : "Project"} work`,
+      t("settingsOps.skillsSavedNotice"),
     );
-
-  function openSkill(id: string) {
-    savedScroll = galleryScroll?.scrollTop ?? 0;
-    setFiltersOpen(false);
-    setSelectedId(id);
-    focusHeading(() => detailHeading, ".skill-gallery-detail");
-  }
-
-  function closeSkill() {
-    const id = selectedId();
-    setSelectedId(undefined);
-    requestAnimationFrame(() => {
-      if (galleryScroll) galleryScroll.scrollTop = savedScroll;
-      (
-        document.getElementById(`skill-open-${id}`) ??
-        document.querySelector<HTMLInputElement>(".skill-search input")
-      )?.focus({ preventScroll: true });
-    });
-  }
-
-  function edit(entry?: SkillLibraryEntry) {
+  const startEdit = (entry?: SkillLibraryEntry) => {
     mutation.reset();
-    setDraft(
-      (cur) =>
-        cur ?? {
-          ...(entry ? { entry } : {}),
-          content: entry?.current.content ?? defaultNewSkillContent(),
-        },
-    );
-    setPanel("editor");
-    focusWorkflow(".skill-editor h3");
-  }
-
-  const returnFromEditor = () =>
-    requestAnimationFrame(() =>
-      selectedEntry() ? detailHeading?.focus({ preventScroll: true }) : newButton?.focus(),
-    );
-
-  function handleSaved(saved: { libraryId: string; revisionId: string; scope: SkillScope }) {
-    setDraft(undefined);
-    setPanel("browser");
-    setSelectedId(saved.libraryId);
-    if (saved.scope === "personal") setManaging(false);
-    else if (managing()) setManageTarget(saved.scope);
-    void mutate(async () => saved, t("settingsOps.skillsSavedNotice")).then(() => {
-      if (selectedEntry()?.id === saved.libraryId)
-        focusHeading(() => detailHeading, ".skill-gallery-detail");
+    setEditing({
+      ...(entry ? { entry } : {}),
+      content: entry?.current.content ?? defaultNewSkillContent(),
     });
-  }
+  };
 
   return (
     <div
       class="skill-library @container/skill-library"
-      data-detail={selectedEntry() ? "true" : "false"}
-      ref={(el) => {
-        libraryRoot = el;
-      }}
+      data-detail={selectedPair() ? "true" : "false"}
     >
-      <LibraryHeader
-        title={t("common.skills")}
-        count={
-          view()
-            ? formatPlural(entries().length, {
+      <header
+        class="skill-library-heading workspace-heading relative mb-3 items-center [&[hidden]]:hidden!"
+        hidden={Boolean(selectedPair()) && !editing()}
+      >
+        <div class="skill-library-title workspace-heading-title flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2>{t("common.skills")}</h2>
+          <Show when={!editing() && view()}>
+            <span class="text-xs tabular-nums text-ink-muted" aria-live="polite">
+              {formatPlural(entries().length, {
                 one: "settingsOps.skillsCountOne",
                 other: "settingsOps.skillsCountOther",
-              })
-            : ""
-        }
-        showTools={panel() === "browser"}
-        hidden={Boolean(selectedEntry()) && panel() === "browser"}
-        actionsLabel={t("settingsOps.skillsLibraryActionsAria")}
-        navigation={props.navigation}
-        actions={
-          <>
-            <Show when={panel() === "browser"}>
-              <button
-                ref={(el) => {
-                  importButton = el;
-                }}
-                type="button"
-                class="workspace-action"
-                disabled={mutation.busy() || Boolean(draft())}
-                title={draft() ? t("settingsOps.skillsImportDraftBlockedTitle") : undefined}
-                onClick={() => {
-                  if (draft()) return;
-                  mutation.reset();
-                  setPanel("import");
-                  focusWorkflow(".skill-import-panel h3");
-                }}
-              >
-                {t("common.import")}
-              </button>
-            </Show>
+              })}
+            </span>
+          </Show>
+        </div>
+        <WorkspaceActionBar
+          label={t("settingsOps.skillsLibraryActionsAria")}
+          leading={props.navigation}
+        >
+          <Show when={!editing()}>
+            <Input
+              type="search"
+              class="h-[34px] min-h-[34px]! w-[clamp(150px,18vw,220px)] font-normal"
+              aria-label={t("settingsOps.skillsSearchAria")}
+              placeholder={t("settingsOps.skillsSearchPlaceholder")}
+              value={search()}
+              onValueChange={setSearch}
+            />
             <button
-              ref={(el) => {
-                newButton = el;
-              }}
               type="button"
               class="workspace-action"
               data-primary="true"
-              hidden={panel() === "editor"}
-              disabled={mutation.busy() || panel() === "import"}
-              onClick={() => edit()}
+              disabled={mutation.busy()}
+              onClick={() => startEdit()}
             >
-              {draft() ? t("settingsOps.resumeDraft") : t("settingsOps.skillsAddBtn")}
+              {t("settingsOps.skillsAddBtn")}
             </button>
-          </>
-        }
-        searchLabel={t("settingsOps.skillsSearchAria")}
-        searchPlaceholder={t("settingsOps.skillsSearchPlaceholder")}
-        query={filters.state.query}
-        onQuery={(query) => filters.patch({ query })}
-        filtersOpen={filtersOpen()}
-        onFiltersOpen={setFiltersOpen}
-        filterCount={filters.activeCount()}
-        owner={filters.state.owner}
-        onOwner={(owner) => filters.patch({ owner: owner as SkillFilters["owner"] })}
-        includePersonalOwner={!managing()}
-        workType={filters.state.role}
-        onWorkType={(role) => filters.patch({ role: role as SkillFilters["role"] })}
-        extraFilters={
-          <LibraryFilterSelect
-            label={t("settingsOps.skillsFilterAvailability")}
-            value={filters.state.availability}
-            options={[
-              { value: "all", label: t("settingsOps.skillsFilterAnyAvailability") },
-              { value: "enabled", label: t("common.enabled") },
-              { value: "disabled", label: t("settingsOps.skillsAvailabilityOff") },
-              { value: "required", label: t("settingsOps.optionRequired") },
-            ]}
-            onChange={(availability) =>
-              filters.patch({ availability: availability as SkillFilters["availability"] })
-            }
-          />
-        }
-      />
-      <div class={LIBRARY_SCREEN_CLASS} hidden={panel() !== "editor"}>
-        <Show keyed when={draftKey()}>
-          {(_key) => (
-            <Show when={draft()}>
-              {(editor) => (
-                <SkillRevisionEditor
-                  content={editor().content}
-                  entry={editor().entry}
-                  warnings={editor().warnings}
-                  scope={editor().entry?.scope ?? scope()}
-                  projectId={props.projectId}
-                  canManageProject={view()?.canManageProject ?? false}
-                  canManageSystem={view()?.canManageSystem ?? false}
-                  onCancel={() => {
-                    setPanel("browser");
-                    returnFromEditor();
-                  }}
-                  onDiscard={() => {
-                    setDraft(undefined);
-                    setPanel("browser");
-                    returnFromEditor();
-                  }}
-                  onSaved={handleSaved}
-                />
-              )}
-            </Show>
-          )}
-        </Show>
-      </div>
-      <div class={LIBRARY_SCREEN_CLASS} hidden={panel() !== "import"}>
-        <SkillImportPanel
-          onCancel={() => {
-            setPanel("browser");
-            requestAnimationFrame(() => importButton?.focus({ preventScroll: true }));
-          }}
-          onPreview={(preview) => {
-            mutation.reset();
-            setDraft(preview);
-            setPanel("editor");
-            focusWorkflow(".skill-editor h3");
-          }}
-        />
-      </div>
+          </Show>
+        </WorkspaceActionBar>
+      </header>
+
+      <Show when={editing()}>
+        {(editor) => (
+          <div class={LIBRARY_SCREEN_CLASS}>
+            <SkillEditor
+              draft={editor()}
+              scope={editor().entry?.scope ?? scope()}
+              projectId={props.projectId}
+              canManageProject={view()?.canManageProject ?? false}
+              canManageSystem={view()?.canManageSystem ?? false}
+              onCancel={() => setEditing(undefined)}
+              onSaved={(saved) => {
+                setEditing(undefined);
+                setSelectedId(saved.libraryId);
+                setSelectedScope(saved.scope);
+                void mutate(async () => saved, t("settingsOps.skillsSavedNotice"));
+              }}
+            />
+          </div>
+        )}
+      </Show>
+
       <LibraryBrowserShell
         variant="skills"
-        hidden={panel() !== "browser"}
-        detailOpen={Boolean(selectedEntry())}
-        scopeVisible={!selectedEntry() && canManage()}
-        scopeSkeleton={!selectedEntry() && !view() && Boolean(props.canManageHint)}
+        hidden={Boolean(editing())}
+        detailOpen={Boolean(selectedPair())}
+        scopeVisible={!selectedPair() && scopeOptions().length > 1}
+        scopeSkeleton={!selectedPair() && !view() && Boolean(props.canManageHint)}
         scopeLabel={t("settingsOps.skillsScopeAria")}
         scopeOptions={scopeOptions()}
-        scopeValue={managing() ? managementScope() : "personal"}
+        scopeValue={scope()}
         projectName={props.projectName}
         onScopeChange={(next) => {
           setSelectedId(undefined);
-          if (next === "personal") return setManaging(false);
-          const entering = !managing();
-          setManaging(true);
-          setManageTarget(next);
-          filters.patch({ owner: "all" });
-          if (entering) void query.reload();
+          setSelectedScope(next);
+          if (next !== "personal") void query.reload();
         }}
         loaded={Boolean(view())}
         galleryAriaLabel={t("settingsOps.skillsGalleryAria")}
         showEmpty={Boolean(view()) && !entries().length}
         emptyTitle={t("settingsOps.skillsEmptyTitle")}
         emptyBody={t("settingsOps.skillsEmptyBody")}
-        onClearFilters={filters.reset}
-        onScrollRef={(el) => {
-          galleryScroll = el;
-        }}
+        onClearFilters={() => setSearch("")}
         detail={
-          <Show when={selectedEntry()}>
-            {(entry) => (
-              <Show when={view()}>
-                {(library) => (
-                  <SkillDetail
-                    entry={entry()}
-                    view={library()}
-                    scope={scope()}
-                    projectId={props.projectId}
-                    projectName={props.projectName}
-                    busy={mutation.busy()}
-                    hasDraft={Boolean(draft())}
-                    onChoose={choose}
-                    onClose={closeSkill}
-                    onEdit={edit}
-                    onSaveCover={async (item, key) =>
-                      Boolean(
-                        await mutate(
-                          () => saveSkillCover({ data: { libraryId: item.id, key } }),
-                          "Cover updated.",
-                        ),
-                      )
-                    }
-                    onHeading={(el) => {
-                      detailHeading = el;
-                    }}
-                  />
-                )}
-              </Show>
+          <Show when={selectedPair()}>
+            {(pair) => (
+              <SkillDetail
+                entry={pair().entry}
+                view={pair().library}
+                scope={scope()}
+                projectId={props.projectId}
+                projectName={props.projectName}
+                busy={mutation.busy()}
+                onChoose={choose}
+                onClose={() => setSelectedId(undefined)}
+                onEdit={startEdit}
+                onSaveCover={(item, key) =>
+                  mutate(
+                    () => saveSkillCover({ data: { libraryId: item.id, key } }),
+                    "Cover updated.",
+                  )
+                }
+              />
             )}
           </Show>
         }
       >
         <For each={entries()} keyed={(entry) => entry.id}>
-          {(entry) => (
-            <LibraryCoverCard
-              variant="skill"
-              id={`skill-open-${entry().id}`}
-              src={skillCover(entry().id, entry().coverKey)}
-              title={entry().current.content.name}
-              description={skillSummary(entry().current.content)}
-              pressed={selectedId() === entry().id}
-              onClick={() => openSkill(entry().id)}
-            />
-          )}
+          {(entry) => {
+            const badge = () => entryBadge(entry(), view()?.choices ?? [], scope());
+            return (
+              <LibraryCoverCard
+                variant="skill"
+                src={skillCover(entry().id, entry().coverKey)}
+                title={entry().current.content.name}
+                description={entry().current.content.description}
+                pressed={selectedId() === entry().id}
+                onClick={() => setSelectedId(entry().id)}
+                footer={
+                  <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted">
+                    <span class={BADGE_CLASS} data-state={badge().state}>
+                      {badge().label}
+                    </span>
+                    <span>{localizedLibraryScope(entry().scope)}</span>
+                  </div>
+                }
+              />
+            );
+          }}
         </For>
       </LibraryBrowserShell>
+
       <LibraryStatusFooter
         statusText={
           mutation.busy()
@@ -687,7 +596,7 @@ export function SkillLibrary(props: {
               ? t("settingsOps.skillsLoading")
               : mutation.notice()
         }
-        errorText={error() || undefined}
+        errorText={mutation.error() || query.error() || undefined}
         retryLabel={t("settingsOps.skillsReloadLibrary")}
         retryDisabled={mutation.busy() || query.loading()}
         onRetry={() => {
@@ -696,104 +605,5 @@ export function SkillLibrary(props: {
         }}
       />
     </div>
-  );
-}
-
-function SkillImportPanel(props: {
-  onPreview: (preview: { content: SkillContent; warnings: string[] }) => void;
-  onCancel: () => void;
-}) {
-  const [source, setSource] = createSignal("file");
-  const importAction = createSettingsAction({
-    fallbackError: t("settingsOps.skillsImportPreviewError"),
-  });
-
-  const preview = (run: () => Promise<{ content: SkillContent; warnings: string[] }>) =>
-    importAction.run(async () => props.onPreview(await run()));
-
-  async function files(list: FileList | null) {
-    if (!list?.length) return;
-    await preview(async () => {
-      const selected = [...list];
-      const root = selected.find((file) => file.name === "SKILL.md");
-      if (!root) throw new Error(t("settingsOps.skillsImportMissingSkillMd"));
-      const prefix = root.webkitRelativePath
-        ? root.webkitRelativePath.slice(0, -"SKILL.md".length)
-        : "";
-      if (selected.length > 65 || selected.reduce((sum, file) => sum + file.size, 0) > 1_400_000)
-        throw new Error(t("settingsOps.skillsImportTooLarge"));
-      const encodedFiles = [];
-      for (const file of selected) {
-        const relative = file.webkitRelativePath || file.name;
-        if (prefix && !relative.startsWith(prefix))
-          throw new Error(t("settingsOps.skillsImportIncompleteDir"));
-        encodedFiles.push({
-          path: relative.slice(prefix.length),
-          ...(await decodeUploadedFile(file)),
-        });
-      }
-      return previewSkillImport({ data: { files: encodedFiles } });
-    });
-  }
-
-  return (
-    <section
-      class="skill-import-panel grid max-w-[800px] gap-3 [&_form]:grid [&_form]:gap-3"
-      aria-label={t("settingsOps.skillsImportTitle")}
-    >
-      <header>
-        <h3 tabindex="-1">{t("settingsOps.skillsImportTitle")}</h3>
-        <p>{t("settingsOps.skillsImportDesc")}</p>
-      </header>
-      <LibraryFilterSelect
-        label={t("settingsOps.skillsImportSource")}
-        value={source()}
-        disabled={importAction.busy()}
-        options={[
-          { value: "file", label: t("settingsOps.skillsImportSourceFile") },
-          { value: "directory", label: t("settingsOps.skillsImportSourceDirectory") },
-        ]}
-        onChange={(value) => {
-          setSource(value);
-          importAction.clearError();
-        }}
-      />
-      <Show when={source() === "file"}>
-        <label>
-          SKILL.md
-          <input
-            type="file"
-            accept=".md"
-            disabled={importAction.busy()}
-            onChange={(event) => void files(event.currentTarget.files)}
-          />
-        </label>
-      </Show>
-      <Show when={source() === "directory"}>
-        <p>{t("settingsOps.skillsImportDirHelp")}</p>
-        <label>
-          {t("settingsOps.skillsImportSourceDirectory")}
-          <input
-            type="file"
-            multiple
-            {...{ webkitdirectory: "" }}
-            disabled={importAction.busy()}
-            onChange={(event) => void files(event.currentTarget.files)}
-          />
-        </label>
-      </Show>
-      <Show when={importAction.error()}>
-        <p role="alert">{importAction.error()}</p>
-      </Show>
-      <p role="status">{importAction.busy() ? t("settingsOps.skillsImportPreparing") : ""}</p>
-      <button
-        type="button"
-        class="quiet-button"
-        disabled={importAction.busy()}
-        onClick={() => props.onCancel()}
-      >
-        {t("settingsOps.backToLibrary")}
-      </button>
-    </section>
   );
 }

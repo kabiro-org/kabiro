@@ -4,12 +4,11 @@ import { developerIDEOrigin } from "../../shared/runtime-origins";
 import { deriveWorkspaceID } from "./client";
 import {
   classifyWorkspaceSource,
-  createDeveloperIDESession,
   editorFrameOverlayMessage,
   sourceWaitDetailMessage,
 } from "./ide-messages";
 import { createPersonalCoding } from "./personal-coding";
-import { boundedSourceBody } from "./source-cache";
+import { boundedSourceBody } from "./source-controller";
 import { createWorkspaceSourceProtocol } from "./source-controller";
 
 describe("developer IDE state, session, origin, and workspace ID derivation", () => {
@@ -26,8 +25,6 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
 
     const paused = classifyWorkspaceSource({
       workspaceID: "ws-1",
-      serviceID: "src-1",
-      epoch: 1,
       state: "paused",
       failure: null,
     });
@@ -35,16 +32,12 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
     expect(sourceWaitDetailMessage("paused")).toContain("resume compute");
     const preparing = classifyWorkspaceSource({
       workspaceID: "ws-1",
-      serviceID: "src-1",
-      epoch: 1,
       state: "preparing",
       failure: null,
     });
     expect(preparing).toEqual({ available: false, state: "preparing", error: "" });
     const stopped = classifyWorkspaceSource({
       workspaceID: "ws-1",
-      serviceID: "src-1",
-      epoch: 1,
       state: "stopped",
       failure: null,
     });
@@ -57,19 +50,6 @@ describe("developer IDE state, session, origin, and workspace ID derivation", ()
       state: "stopped",
       hasError: true,
     });
-
-    const session = createDeveloperIDESession();
-    expect(session.markNavigationSent("nav-1")).toBe(true);
-    expect(session.markNavigationSent("nav-1")).toBe(false);
-    session.resetNavigation();
-    expect(session.markNavigationSent("nav-1")).toBe(true);
-    const f1 = session.start("frameReload");
-    const f2 = session.start("frameReload");
-    expect(session.clearIfCurrent("frameReload", f1)).toBe(false);
-    expect(session.clearIfCurrent("frameReload", f2)).toBe(true);
-    const active = session.start("sourceRecovery");
-    session.abortAll();
-    expect(active.signal.aborted).toBe(true);
 
     const owner = "01994a7d-0000-7000-8000-000000000001";
     expect(developerIDEOrigin("http://127.0.0.1:3000", owner, 1)).toBe(

@@ -10,7 +10,7 @@
   from {
     opacity: 0;
     translate: 0 -6px;
-    scale: var(--motion-menu-scale);
+    scale: 0.96;
   }
 }
 @keyframes glass-impact-ring {
@@ -41,11 +41,6 @@
     translate: 2px 0;
   }
 }
-@keyframes kabiro-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 
 [data-impact="success"] {
   --impact-color: var(--color-success);
@@ -59,103 +54,40 @@
   animation: glass-impact-danger calc(var(--duration-hitstop) * 2.5) var(--ease-standard);
 }
 [data-exiting="true"] {
-  opacity: 0;
-  scale: 0.96;
-  pointer-events: none;
-  transition:
-    opacity 110ms var(--ease-standard),
-    scale 110ms var(--ease-standard);
+  @apply pointer-events-none scale-[0.96] opacity-0 transition-[opacity,scale] duration-[110ms] ease-standard motion-reduce:scale-100 motion-reduce:duration-[1ms];
 }
 .runtime-frame-state {
-  opacity: 1;
-  transition: opacity 140ms var(--ease-standard);
-  &[data-settled="true"] {
-    opacity: 0;
-    pointer-events: none;
-  }
+  @apply opacity-100 motion-reduce:duration-[1ms];
 }
 
 @utility glass-chrome {
-  border: 1px solid var(--glass-border);
-  background-color: var(--material-chrome);
-  background-image: var(--glass-sheen);
-  box-shadow: var(--shadow-control);
-  backdrop-filter: var(--backdrop-chrome);
+  @apply border border-glass-border bg-chrome [background-image:var(--glass-sheen)] shadow-control [backdrop-filter:var(--backdrop-chrome)];
 }
 @utility glass-document-popover {
-  border: 1px solid var(--glass-border);
-  background-color: var(--material-document-popover);
-  background-image: var(--glass-sheen);
-  box-shadow: var(--shadow-float);
-  backdrop-filter: var(--backdrop-popover);
+  @apply border border-glass-border bg-document-popover [background-image:var(--glass-sheen)] shadow-float [backdrop-filter:var(--backdrop-popover)];
 }
 @utility glass-popover {
-  @apply glass-document-popover;
-  padding: var(--popover-padding);
-  border-radius: var(--popover-radius);
-  color: var(--color-ink);
-  background-color: var(--material-popover);
+  @apply glass-document-popover rounded-[var(--popover-radius)] bg-popover p-[var(--popover-padding)] text-ink;
   &:not([data-slot]) {
     animation: glass-materialize var(--duration-fast) var(--ease-enter);
   }
 }
 @utility glass-menu {
-  @apply glass-popover;
-  padding: var(--menu-padding);
-  border-radius: var(--menu-radius);
+  @apply glass-popover rounded-menu p-[var(--menu-padding)];
 }
 @utility glass-dialog {
-  @apply glass-document-popover;
-  border-color: var(--glass-border-strong);
-  border-radius: var(--popover-radius);
-  color: var(--color-ink);
-  background-color: var(--material-popover);
-  box-shadow: var(--shadow-window);
+  @apply glass-document-popover rounded-[var(--popover-radius)] border-glass-border-strong bg-popover text-ink shadow-window;
 }
 @utility glass-window {
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-window);
-  color: var(--color-ink);
-  background-color: var(--material-window);
-  box-shadow: var(--shadow-window);
-  backdrop-filter: var(--backdrop-window);
+  @apply rounded-window border border-glass-border bg-window text-ink shadow-window [backdrop-filter:var(--backdrop-window)];
 }
 @utility glass-card {
-  border: 1px solid var(--glass-border);
-  border-radius: var(--radius-md);
-  color: var(--color-ink);
-  background-color: var(--material-board-card);
-  background-image: var(--glass-sheen);
-  box-shadow: var(--shadow-card);
+  @apply rounded-md border border-glass-border bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] text-ink shadow-card;
 }
-
-@layer components {
-  :is(.editor-source-status, .runtime-app-notice, .editor-recovery) {
-    @apply glass-document-popover;
-  }
-  .tiled-split-pane:not(.is-solo-board) {
-    border-color: var(--glass-border);
-    box-shadow: var(--shadow-window);
-    backdrop-filter: var(--backdrop-window);
-  }
-}
-
-:is(
-  [data-glass-interactive="lift"],
-  .dock-icon-pill,
-  .dock-project-trigger,
-  .dock-avatar-trigger,
-  .dock-ticket-pill,
-  .home-dump-send,
-  .home-dump-spotlight-chip,
-  .lane-add-ticket,
-  .primary-button,
-  .quiet-button,
-  .danger-button,
-  .stage-drop-pill
-) {
+@utility glass-lift {
+  transform: perspective(520px) translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg);
   transition:
-    translate 200ms var(--ease-glass-spring),
+    transform 220ms var(--ease-glass-spring),
     scale 200ms var(--ease-glass-spring),
     background-color var(--duration-fast) var(--ease-standard),
     border-color var(--duration-fast) var(--ease-standard),
@@ -163,9 +95,24 @@
     box-shadow var(--duration-fast) var(--ease-standard),
     opacity var(--duration-fast) var(--ease-standard);
   @media (hover: hover) and (pointer: fine) {
-    &:hover:not(:disabled, [aria-disabled="true"], [role="menuitem"], .translate-none) {
-      translate: 0 -0.5px;
+    &:is(:hover, [data-glass-hover="true"]):not(
+      :disabled,
+      [aria-disabled="true"],
+      [role="menuitem"],
+      .translate-none
+    ) {
+      transform: perspective(520px)
+        translate3d(var(--glass-mx, 0px), calc(var(--glass-my, 0px) - 1px), 0)
+        rotateX(var(--glass-rx, 0deg)) rotateY(var(--glass-ry, 0deg));
       scale: var(--glass-lift-scale);
+      transition:
+        transform 85ms ease-out,
+        scale 190ms var(--ease-glass-spring),
+        background-color var(--duration-fast) var(--ease-standard),
+        border-color var(--duration-fast) var(--ease-standard),
+        color var(--duration-fast) var(--ease-standard),
+        box-shadow 140ms ease-out,
+        opacity var(--duration-fast) var(--ease-standard);
       &:not(
         .home-dump-send,
         .lane-add-ticket,
@@ -175,41 +122,82 @@
         [data-active="true"]
       ) {
         border-color: var(--glass-border-strong);
-        background-image: var(--glass-sheen-hover);
+        box-shadow: var(--shadow-control-hover);
+        background-image:
+          radial-gradient(
+            120px circle at var(--glass-px, 50%) var(--glass-py, 20%),
+            var(--glass-specular-glow-strong) 0%,
+            transparent 68%
+          ),
+          var(--glass-sheen-hover);
+      }
+      &:is(.primary-button, .home-dump-send) {
+        background-image:
+          radial-gradient(
+            120px circle at var(--glass-px, 50%) var(--glass-py, 20%),
+            rgb(255 255 255 / 24%) 0%,
+            transparent 68%
+          ),
+          var(--material-primary-sheen-hover);
       }
     }
-    &:is(.primary-button, .home-dump-send):hover:not(:disabled, [aria-disabled="true"]) {
-      background-image: var(--material-primary-sheen-hover);
-    }
   }
-  &:active:not(:disabled, [aria-disabled="true"], .stage-drop-pill) {
-    translate: 0 0;
+  &:active:not(:disabled, [aria-disabled="true"]) {
+    transform: perspective(520px)
+      translate3d(calc(var(--glass-mx, 0px) * 0.25), calc(var(--glass-my, 0px) * 0.25), 0)
+      rotateX(0deg) rotateY(0deg);
     scale: var(--glass-press-scale);
     transition-duration: 70ms;
   }
   @media (prefers-reduced-motion: reduce) {
-    &:is(:hover, :active) {
-      translate: none;
+    &:is(:hover, :active, [data-glass-hover="true"]) {
+      transform: none;
       scale: 1;
     }
   }
 }
 
-:is(.ticket-card, .epic-stack) {
-  transition:
-    translate 200ms var(--ease-glass-spring),
-    background-color var(--duration-fast) var(--ease-standard),
-    border-color var(--duration-fast) var(--ease-standard),
-    box-shadow 180ms var(--ease-standard),
-    opacity var(--duration-fast) var(--ease-standard);
-  @media (hover: hover) and (pointer: fine) {
-    &:hover:not([data-dragging="true"]) {
-      translate: 0 -1px;
+@layer components {
+  :is(.editor-source-status, .runtime-app-notice, .editor-recovery) {
+    @apply glass-document-popover;
+  }
+  :is([data-glass-interactive="lift"], .lane-add-ticket) {
+    @apply glass-lift;
+  }
+  :is(.ticket-card, .epic-stack) {
+    transition:
+      translate 200ms var(--ease-glass-spring),
+      background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard),
+      box-shadow 180ms var(--ease-standard),
+      opacity var(--duration-fast) var(--ease-standard);
+    @media (hover: hover) and (pointer: fine) {
+      &:hover:not([data-dragging="true"]) {
+        translate: 0 -1.5px;
+        box-shadow: var(--shadow-card-hover);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      &:is(:hover, :active) {
+        translate: none;
+      }
     }
   }
-  @media (prefers-reduced-motion: reduce) {
-    &:is(:hover, :active) {
-      translate: none;
+  @media (hover: hover) and (pointer: fine) {
+    :is(
+      [data-glass-interactive="sheen"],
+      .top-dock-pill,
+      .ticket-card,
+      .epic-stack,
+      .home-brain-dump
+    )[data-glass-hover="true"] {
+      background-image:
+        radial-gradient(
+          220px circle at var(--glass-px, 50%) var(--glass-py, 0%),
+          var(--glass-specular-glow) 0%,
+          transparent 70%
+        ),
+        var(--glass-sheen);
     }
   }
 }
@@ -219,221 +207,8 @@
     backdrop-filter: none;
   }
 }
-
-[data-slot="toast-region"].kabiro-toast-region {
-  z-index: var(--layer-toast);
-  width: min(376px, calc(100vw - 24px));
-  height: var(--toast-front-height, 0px);
-  margin: 0 14px 14px 0;
-  pointer-events: none;
-  &[data-expanded] {
-    height: calc(var(--toast-stack-height, 0px) + max(0, var(--toast-count, 1) - 1) * 10px);
-  }
-  [data-slot="toast-list"] {
-    position: relative;
-    width: 100%;
-    height: 100%;
-  }
-  @media (max-width: 640px) {
-    width: calc(100vw - 20px);
-    margin: 0 10px 10px;
-  }
-}
-
-[data-slot="toast"].kabiro-toast {
-  @apply glass-document-popover;
-  --y: calc(var(--toast-index, 0) * -10px);
-  position: absolute;
-  inset-inline: 0;
-  bottom: 0;
-  z-index: calc(100 - var(--toast-index, 0));
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 11px 12px;
-  border-color: var(--glass-border-strong);
-  border-radius: var(--radius-md);
-  color: var(--color-ink);
-  background-color: var(--material-popover);
-  overflow: hidden;
-  height: var(--toast-height);
-  pointer-events: auto;
-  user-select: none;
-  translate: var(--toast-swipe-x, 0px) calc(var(--y) + var(--toast-swipe-y, 0px));
-  scale: calc(1 - var(--toast-index, 0) * 0.045);
-  transform-origin: bottom center;
-  transition:
-    translate 280ms var(--ease-enter),
-    scale 280ms var(--ease-enter),
-    opacity 220ms var(--ease-standard),
-    height 280ms var(--ease-enter);
-  &[data-type="error"] {
-    border-color: var(--line-danger);
-  }
-  &[data-type="warning"] {
-    border-color: color-mix(in srgb, var(--color-warning) 36%, var(--glass-border));
-  }
-  &[data-type="success"] {
-    border-color: color-mix(in srgb, var(--color-success) 34%, var(--glass-border));
-  }
-  &:not([data-front], [data-expanded]) {
-    height: var(--toast-front-height);
-    opacity: calc(1 - var(--toast-index, 0) * 0.14);
-  }
-  &[data-expanded] {
-    --y: calc(-1 * (var(--toast-offset, 0px) + var(--toast-index, 0) * 10px));
-    scale: 1;
-    opacity: 1;
-  }
-  &:is([data-starting-style], [data-swiping]) {
-    transition: none;
-  }
-  &[data-starting-style][data-front] {
-    --y: 100%;
-    opacity: 0;
-  }
-  &:is([data-starting-style]:not([data-front]), [data-ending-style]) {
-    opacity: 0;
-  }
-}
-
-:is(.kabiro-toast-icon, .kabiro-toast-close) {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-pill);
-}
-.kabiro-toast-icon {
-  flex: none;
-  margin-top: 1px;
-  background: var(--color-river-soft);
-  color: var(--color-river-deep);
-  svg {
-    width: 14px;
-    height: 14px;
-  }
-  &[data-type="error"] {
-    background: var(--color-danger-soft);
-    color: var(--color-danger);
-  }
-  &[data-type="warning"] {
-    background: var(--color-warning-soft);
-    color: var(--color-warning);
-  }
-  &[data-type="success"] {
-    background: var(--color-success-soft);
-    color: var(--color-success);
-  }
-}
-.kabiro-toast-spinner {
-  display: block;
-  width: 12px;
-  height: 12px;
-  border: 1.75px solid color-mix(in srgb, var(--color-river-deep) 28%, transparent);
-  border-top-color: var(--color-river-deep);
-  border-radius: var(--radius-pill);
-  animation: kabiro-spin 800ms linear infinite;
-}
-.kabiro-toast-body {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  padding-top: 2px;
-}
-.kabiro-toast-heading {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.kabiro-toast-badge {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: var(--color-river-soft);
-  color: var(--color-river-deep);
-  font: var(--weight-semibold) 10.5px / 1.35 var(--font-technical);
-}
-.kabiro-toast-title {
-  min-width: 0;
-  font: var(--weight-medium) var(--text-sm) / 1.4 var(--font-interface);
-  color: var(--color-ink);
-  overflow-wrap: anywhere;
-}
-.kabiro-toast-description {
-  font-size: var(--text-xs);
-  line-height: 1.45;
-  color: var(--color-ink-muted);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-}
-.kabiro-toast-controls {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-  margin-left: 2px;
-}
-:is(.kabiro-toast-action, .kabiro-toast-close) {
-  border-radius: var(--radius-pill);
-  cursor: pointer;
-  transition:
-    background-color var(--duration-fast) var(--ease-standard),
-    border-color var(--duration-fast) var(--ease-standard),
-    color var(--duration-fast) var(--ease-standard);
-  &:focus-visible {
-    outline: 2px solid var(--color-focus);
-    outline-offset: 2px;
-  }
-}
-.kabiro-toast-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--line-default);
-  background: var(--material-chrome);
-  color: var(--color-ink);
-  font: var(--weight-medium) var(--text-xs) / 1 var(--font-interface);
-  white-space: nowrap;
-  &:hover:not(:disabled) {
-    border-color: var(--line-strong);
-    background: var(--material-chrome-hover);
-  }
-}
-.kabiro-toast-close {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-ink-faint);
-  svg {
-    width: 13px;
-    height: 13px;
-  }
-  &:hover {
-    background: color-mix(in srgb, var(--color-ink) 8%, transparent);
-    color: var(--color-ink);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  :is([data-impact], .kabiro-toast-spinner) {
+  [data-impact] {
     animation: none;
-  }
-  :is([data-exiting="true"], .runtime-frame-state) {
-    transition-duration: 1ms;
-  }
-  [data-exiting="true"] {
-    scale: 1;
-  }
-  [data-slot="toast"].kabiro-toast {
-    transition: opacity var(--duration-reduced) linear;
   }
 }

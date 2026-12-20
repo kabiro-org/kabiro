@@ -1,15 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onCleanup, Show } from "solid-js";
+import { formatShortcut } from "@ui-sdk/solid/shortcuts";
+import { createSignal, For, Show } from "solid-js";
 import type { DesktopBackgroundKey } from "#domain/interface";
 import { ticketReference } from "../../planning/projects/contracts";
-import { getSignOutDestination } from "../../platform/server-functions/platform";
-import { emptyResponseSchema, protocolRequest } from "../../shared/api-client";
 import { plainErrorMessage } from "../../shared/command-error";
 import { formatPlural, t } from "../i18n/client";
 import { Button } from "../ui/button";
-import { createClipboardFeedback, joinClass } from "../ui/client";
+import { createClipboardFeedback, joinClass, signOutSession } from "../ui/client";
 import { NotificationBadge } from "../ui/feedback";
-import { Icon, type IconName } from "../ui/icon";
+import { Icon, IconBox, type IconName } from "../ui/icon";
 import { Input } from "../ui/input";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Toggle, ToggleGroup } from "../ui/tabs";
@@ -19,10 +18,7 @@ import {
   DESKTOP_SPACES,
   DESKTOP_THEME_OPTIONS,
   type SplitPaneSlot,
-  useDesktopActions,
-  useDesktopLayout,
-  useDesktopProject,
-  useDesktopSession,
+  useDesktopShell,
 } from "./desktop-space-state";
 import type { KabiroDesktopProps } from "./kabiro-workspace-state";
 
@@ -60,43 +56,36 @@ export function readDockDragPayload(event: DragEvent): DockDragPayload | undefin
   }
 }
 
-const PROJECT_OPTION_SELECTOR = "button[data-popover-option]:not(:disabled)";
 const ACCOUNT_ITEM_CLASS =
   "dock-account-item flex min-h-[34px] w-full items-center gap-2 rounded-popover-item border-0 bg-transparent px-2 text-left text-sm font-medium text-ink shadow-none transition-[color,background-color] duration-150 ease-standard hover:bg-accent hover:text-river-deep [&_svg]:size-3.5 [&_svg]:flex-none [&_svg]:text-ink-muted";
-const ACCOUNT_KBD_CLASS =
-  "dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted";
 
 function userInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return "?";
-  return parts.length === 1
-    ? (parts[0] ?? "?").slice(0, 2).toUpperCase()
-    : `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
+  return !parts.length
+    ? "?"
+    : parts.length === 1
+      ? (parts[0] ?? "?").slice(0, 2).toUpperCase()
+      : `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
 }
 
-function userAvatarUrl(user: KabiroDesktopProps["session"]["user"]): string | undefined {
+const userAvatarUrl = (user: KabiroDesktopProps["session"]["user"]) => {
   const c = user as { image?: unknown; avatarUrl?: unknown };
   const raw =
-    typeof c.image === "string"
-      ? c.image
-      : typeof c.avatarUrl === "string"
-        ? c.avatarUrl
-        : undefined;
-  return raw?.trim() || undefined;
-}
+    typeof c.image === "string" ? c.image : typeof c.avatarUrl === "string" ? c.avatarUrl : "";
+  return raw.trim() || undefined;
+};
 
 const DockControlledPopover = (props: {
   menu: "project-menu" | "profile-menu";
   children: JSX.Element;
 }) => {
-  const { windowState } = useDesktopLayout();
+  const { windowState } = useDesktopShell();
   return (
     <Popover
       open={windowState.activeMenu() === props.menu}
       onOpenChange={(next) => {
-        if (next) {
-          if (windowState.activeMenu() !== props.menu) windowState.toggleMenu(props.menu);
-        } else if (windowState.activeMenu() === props.menu) windowState.closeMenus();
+        if (next && windowState.activeMenu() !== props.menu) windowState.toggleMenu(props.menu);
+        else if (!next && windowState.activeMenu() === props.menu) windowState.closeMenus();
       }}
     >
       {props.children}
@@ -117,7 +106,13 @@ const DockAccountLink = (props: {
     <Show
       when={(props.badge ?? 0) > 0}
       fallback={
-        <Show when={props.kbd}>{(kbd) => <kbd class={ACCOUNT_KBD_CLASS}>{kbd()}</kbd>}</Show>
+        <Show when={props.kbd}>
+          {(kbd) => (
+            <kbd class="dock-account-kbd rounded-xs border border-line-subtle px-1 py-0.5 font-mono text-[10px] font-medium leading-[1.2] text-ink-muted">
+              {kbd()}
+            </kbd>
+          )}
+        </Show>
       }
     >
       <span class="dock-attention-badge inline-grid h-[18px] min-w-[18px] place-items-center rounded-pill bg-river-deep px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse">
@@ -129,14 +124,18 @@ const DockAccountLink = (props: {
 
 function DockProjectMenu() {
   let projectSearchInput: HTMLInputElement | undefined;
-  const { bootstrap } = useDesktopSession();
-  const { signals, board, planning, projectSetup } = useDesktopProject();
-  const { windowState } = useDesktopLayout();
   const {
+    bootstrap,
+    store,
+    setStore,
+    board,
+    planning,
+    projectSetup,
+    windowState,
     derived,
     setError,
     controllers: { workspaceActions },
-  } = useDesktopActions();
+  } = useDesktopShell();
   const otherWaiting = () => derived.otherProjectsNeedsYouItems().length;
   const waitingFor = (id: string) =>
     derived.allNeedsYouItems().filter((i) => i.projectId === id).length;
@@ -145,7 +144,7 @@ function DockProjectMenu() {
     <div class="top-dock-project relative max-w-full min-w-0 max-[640px]:static">
       <DockControlledPopover menu="project-menu">
         <PopoverTrigger
-          class="dock-project-trigger group inline-flex h-9 min-h-0 max-w-[min(210px,100%)] items-center gap-1.5 rounded-pill border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-sm font-semibold text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] max-[1024px]:max-w-[164px] max-[820px]:max-w-[136px] max-[640px]:h-8 max-[640px]:max-w-[min(104px,28vw)] max-[640px]:gap-1 max-[640px]:px-2 max-[640px]:text-xs [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-muted [&_svg]:transition-transform [&_svg]:duration-150 [&_svg]:ease-spring aria-expanded:[&_svg]:rotate-180"
+          class="dock-project-trigger glass-lift group inline-flex h-9 min-h-0 max-w-[min(210px,100%)] items-center gap-1.5 rounded-pill border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-sm font-semibold text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] max-[1024px]:max-w-[164px] max-[820px]:max-w-[136px] max-[640px]:h-8 max-[640px]:max-w-[min(104px,28vw)] max-[640px]:gap-1 max-[640px]:px-2 max-[640px]:text-xs [&_svg]:size-3 [&_svg]:flex-none [&_svg]:text-ink-muted [&_svg]:transition-transform [&_svg]:duration-150 [&_svg]:ease-spring aria-expanded:[&_svg]:rotate-180"
           aria-label={t("desktop.openProjectMenu", {
             project: board.selectedProject()?.name ?? t("common.desktopEmptyChooseProject"),
           })}
@@ -174,10 +173,15 @@ function DockProjectMenu() {
             class="grid gap-2"
             aria-label={t("common.projects")}
             onKeyDown={(e) =>
-              navigatePopoverList(e.currentTarget, PROJECT_OPTION_SELECTOR, e, {
-                allowFromInput: true,
-                searchInput: projectSearchInput,
-              })
+              navigatePopoverList(
+                e.currentTarget,
+                "button[data-popover-option]:not(:disabled)",
+                e,
+                {
+                  allowFromInput: true,
+                  searchInput: projectSearchInput,
+                },
+              )
             }
           >
             <div class="menu-heading flex items-center justify-between gap-4 border-b border-line-subtle px-1 pt-0.5 pb-2.5">
@@ -206,8 +210,12 @@ function DockProjectMenu() {
                   data-popover-search
                   aria-label={t("desktop.searchProjects")}
                   placeholder={t("desktop.findProjectPlaceholder")}
-                  value={signals.projectSearchQuery()}
-                  onValueChange={signals.setProjectSearchQuery}
+                  value={store.projectSearchQuery}
+                  onValueChange={(next) =>
+                    setStore((s) => {
+                      s.projectSearchQuery = next;
+                    })
+                  }
                 />
               </div>
             </Show>
@@ -217,8 +225,8 @@ function DockProjectMenu() {
                   class="project-list-empty m-0 p-2 text-sm text-ink-muted [overflow-wrap:anywhere]"
                   role="status"
                 >
-                  {signals.projectSearchQuery().trim()
-                    ? t("desktop.noProjectMatches", { query: signals.projectSearchQuery().trim() })
+                  {store.projectSearchQuery.trim()
+                    ? t("desktop.noProjectMatches", { query: store.projectSearchQuery.trim() })
                     : t("desktop.noProjectsYet")}
                 </p>
               </Show>
@@ -226,7 +234,7 @@ function DockProjectMenu() {
                 {(project) => (
                   <article
                     class={
-                      signals.selectedProjectID() === project().id
+                      store.selectedProjectID === project().id
                         ? "project-row selected rounded-menu-item bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] px-2 py-1.5 text-river-deep transition-colors duration-150 ease-standard hover:bg-accent-strong"
                         : "project-row rounded-menu-item px-2 py-1.5 transition-colors duration-150 ease-standard hover:bg-accent"
                     }
@@ -235,12 +243,12 @@ function DockProjectMenu() {
                       type="button"
                       class="project-choice flex w-full items-center justify-between gap-2 bg-transparent text-left hover:bg-transparent"
                       data-popover-option
-                      aria-current={
-                        signals.selectedProjectID() === project().id ? "true" : undefined
-                      }
+                      aria-current={store.selectedProjectID === project().id ? "true" : undefined}
                       onClick={() => {
                         windowState.closeMenus();
-                        signals.setCrossProjectReturn(undefined);
+                        setStore((s) => {
+                          s.crossProjectReturn = undefined;
+                        });
                         workspaceActions.selectProject(project().id);
                       }}
                     >
@@ -252,13 +260,11 @@ function DockProjectMenu() {
                       </span>
                       <span class="inline-flex flex-none items-center gap-1.5">
                         <NotificationBadge count={waitingFor(project().id)} class="bg-warning/90" />
-                        <Show when={signals.selectedProjectID() === project().id}>
-                          <span
-                            class="inline-grid size-3.5 flex-none place-items-center text-river-deep [&_svg]:size-[13px]"
-                            aria-hidden="true"
-                          >
-                            <Icon name="check" />
-                          </span>
+                        <Show when={store.selectedProjectID === project().id}>
+                          <IconBox
+                            name="check"
+                            class="size-3.5 text-river-deep [&_svg]:size-[13px]"
+                          />
                         </Show>
                       </span>
                     </button>
@@ -274,15 +280,13 @@ function DockProjectMenu() {
 }
 
 function DockWallpaperSection() {
-  const { permissions } = useDesktopSession();
-  const { signals, board } = useDesktopProject();
-  const { windowState } = useDesktopLayout();
+  const { permissions, store, board, windowState } = useDesktopShell();
   const [hovered, setHovered] = createSignal<DesktopBackgroundKey>();
   const activeBg = () => {
     const key = hovered() ?? windowState.desktopBackgroundKey() ?? desktopBackgrounds[0]?.key;
     return desktopBackgrounds.find((item) => item.key === key) ?? desktopBackgrounds[0];
   };
-  const saving = () => Boolean(windowState.backgroundSaves()[signals.selectedProjectID() ?? ""]);
+  const saving = () => Boolean(windowState.backgroundSaves()[store.selectedProjectID ?? ""]);
 
   return (
     <Show when={board.selectedProject()}>
@@ -369,13 +373,15 @@ function DockWallpaperSection() {
 }
 
 function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) {
-  const { bootstrap, userProfile } = useDesktopSession();
-  const { windowState } = useDesktopLayout();
   const {
+    bootstrap,
+    permissions,
+    userProfile,
+    windowState,
     derived,
     setError,
     controllers: { workspaceActions },
-  } = useDesktopActions();
+  } = useDesktopShell();
   const [signingOut, setSigningOut] = createSignal(false);
   const mcpCopy = createClipboardFeedback(() => "dock-mcp-url");
   const currentUser = () => userProfile() ?? bootstrap.session.user;
@@ -386,16 +392,12 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
     rawAvatarSrc();
     return false;
   });
-  const avatarSrc = () => (avatarFailed() ? undefined : rawAvatarSrc());
 
   async function signOut() {
     if (signingOut()) return;
     setSigningOut(true);
     try {
-      const dest = await getSignOutDestination();
-      await protocolRequest(emptyResponseSchema, "/api/auth/sign-out", { method: "POST" });
-      if (dest.forgeLogoutURL) location.assign(dest.forgeLogoutURL);
-      else location.reload();
+      await signOutSession();
     } catch (cause) {
       setError(
         cause instanceof Error ? plainErrorMessage(cause.message) : t("desktop.signOutFailed"),
@@ -408,7 +410,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
     <div class="dock-profile-control relative inline-flex items-center">
       <DockControlledPopover menu="profile-menu">
         <PopoverTrigger
-          class="dock-avatar-trigger relative inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-sm font-medium text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]"
+          class="dock-avatar-trigger glass-lift relative inline-flex size-9 min-h-0 min-w-0 flex-none items-center justify-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-sm font-medium text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:border-glass-border-strong hover:bg-chrome-hover data-[active=true]:border-line-accent data-[active=true]:bg-chrome-hover data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)]"
           aria-label={
             derived.settingsAlertCount() > 0
               ? t("desktop.accountMenuForWithAlerts", {
@@ -428,7 +430,10 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
             class="dock-avatar-circle inline-grid size-[26px] place-items-center overflow-hidden rounded-full bg-accent-strong font-mono text-[10px] font-semibold leading-none text-river-deep max-[640px]:size-6"
             aria-hidden="true"
           >
-            <Show when={avatarSrc()} fallback={userInitials(currentUser().name)}>
+            <Show
+              when={!avatarFailed() ? rawAvatarSrc() : undefined}
+              fallback={userInitials(currentUser().name)}
+            >
               {(src) => (
                 <img
                   class="dock-avatar-image block size-full object-cover"
@@ -463,27 +468,32 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               {currentUser().email}
             </span>
           </div>
-          <div class="dock-mcp-section grid min-w-0 gap-1.5 border-t border-line-subtle pt-2.5">
-            <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
-              {t("workspace.localAgentMcpUrlLabel")}
-            </span>
-            <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-metadata/60 px-2 py-1">
-              <code class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink" title={mcpURL()}>
-                {mcpURL()}
-              </code>
-              <Button
-                class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-card px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-card-hover"
-                onClick={() => void mcpCopy.copy(mcpURL())}
-              >
-                {t(mcpCopy.state() === "success" ? "common.copied" : "common.copyUrl")}
-              </Button>
+          <Show when={permissions.canDevelopProject()}>
+            <div class="dock-mcp-section grid min-w-0 gap-1.5 border-t border-line-subtle pt-2.5">
+              <span class="p-0 text-xs font-semibold tracking-[0.04em] text-ink-faint uppercase">
+                {t("workspace.localAgentMcpUrlLabel")}
+              </span>
+              <div class="flex min-w-0 items-center gap-1.5 rounded-md border border-line-subtle bg-subpane px-2 py-1">
+                <code
+                  class="min-w-0 flex-1 truncate font-mono text-[11px] text-ink"
+                  title={mcpURL()}
+                >
+                  {mcpURL()}
+                </code>
+                <Button
+                  class="h-6 min-h-0 flex-none rounded-pill border border-line-default bg-subpane px-2 py-0 text-[11px] font-medium text-ink shadow-none transition-colors hover:bg-row-hover"
+                  onClick={() => void mcpCopy.copy(mcpURL())}
+                >
+                  {t(mcpCopy.state() === "success" ? "common.copied" : "common.copyUrl")}
+                </Button>
+              </div>
             </div>
-          </div>
+          </Show>
           <div class="dock-account-links grid gap-0.5 border-t border-line-subtle pt-2">
             <DockAccountLink
               icon="settings"
               label={t("common.settings")}
-              kbd="⌘,"
+              kbd={formatShortcut("mod+,")}
               badge={derived.settingsAlertCount()}
               onClick={() => {
                 windowState.closeMenus();
@@ -516,9 +526,8 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
               class="dock-appearance-segmented grid grid-cols-3 gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-1"
               aria-label={t("common.appearance")}
               value={[themePreference()]}
-              onValueChange={(values) => {
-                const next = values[0] as ThemePreference | undefined;
-                if (next && next !== themePreference()) setThemePreference(next);
+              onValueChange={([next]) => {
+                if (next && next !== themePreference()) setThemePreference(next as ThemePreference);
               }}
             >
               <For each={DESKTOP_THEME_OPTIONS}>
@@ -571,8 +580,8 @@ const ClosePillButton = (props: { pill: OpenTicketPill; class?: string; onClose:
   </Button>
 );
 
-function DockTicketPills(props: { onPointerEnter: () => void }) {
-  const { derived } = useDesktopActions();
+function DockTicketPills() {
+  const { derived } = useDesktopShell();
   const [overflowOpen, setOverflowOpen] = createSignal(false);
   const visible = () => {
     const all = derived.openTicketPills();
@@ -598,18 +607,14 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
       <span
         class="dock-divider relative z-10 mx-1 h-5 w-px flex-none bg-line-default"
         aria-hidden="true"
-        onPointerEnter={() => props.onPointerEnter()}
       />
-      <div
-        class="dock-ticket-pills relative z-10 inline-flex flex-none items-center gap-1"
-        onPointerEnter={() => props.onPointerEnter()}
-      >
+      <div class="dock-ticket-pills relative z-10 inline-flex flex-none items-center gap-1">
         <For each={visible()} keyed={(p) => p.id}>
           {(pill) => {
             const isDraft = () => pill().kind === "draft";
             return (
               <div
-                class="dock-ticket-pill group/pill inline-flex h-[30px] items-center rounded-pill border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] pr-1 pl-2 transition-[background-color,border-color] duration-150 ease-standard data-[draft=true]:border-dashed data-[draft=true]:border-[color-mix(in_srgb,var(--color-warning)_48%,transparent)] data-[draft=true]:bg-[color-mix(in_srgb,var(--color-warning)_9%,transparent)] data-[active=true]:border-solid data-[active=true]:border-line-accent data-[active=true]:bg-accent max-[640px]:h-7"
+                class="dock-ticket-pill glass-lift group/pill inline-flex h-[30px] items-center rounded-pill border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_5%,transparent)] pr-1 pl-2 transition-[background-color,border-color] duration-150 ease-standard data-[draft=true]:border-dashed data-[draft=true]:border-[color-mix(in_srgb,var(--color-warning)_48%,transparent)] data-[draft=true]:bg-[color-mix(in_srgb,var(--color-warning)_9%,transparent)] data-[active=true]:border-solid data-[active=true]:border-line-accent data-[active=true]:bg-accent max-[640px]:h-7"
                 data-active={pill().active ? "true" : "false"}
                 data-draft={isDraft() ? "true" : undefined}
               >
@@ -700,42 +705,21 @@ function DockTicketPills(props: { onPointerEnter: () => void }) {
   );
 }
 
-export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
-  const session = useDesktopSession();
-  const project = useDesktopProject();
-  const layout = useDesktopLayout();
-  const actions = useDesktopActions();
-  const spaceDeps = { session, project, layout, actions };
-  const { board } = project;
-  const { windowState } = layout;
-  const { derived, commands } = actions;
-  const [hoverLens, setHoverLens] = createSignal({ left: 0, width: 0, visible: false });
-  let lensTimer: ReturnType<typeof setTimeout> | undefined;
-  const clearLensTimer = () => {
-    clearTimeout(lensTimer);
-    lensTimer = undefined;
-  };
-  onCleanup(clearLensTimer);
-  const moveHoverLens = (btn: HTMLButtonElement) => {
-    clearLensTimer();
-    if (btn.disabled) setHoverLens((p) => (p.visible ? { ...p, visible: false } : p));
-    else setHoverLens({ left: btn.offsetLeft, width: btn.offsetWidth, visible: true });
-  };
-  const hideHoverLens = () => {
-    clearLensTimer();
-    lensTimer = setTimeout(() => {
-      lensTimer = undefined;
-      setHoverLens((p) => (p.visible ? { ...p, visible: false } : p));
-    }, 75);
-  };
+export function TopDock(props: {
+  onOpenShortcuts?: (() => void) | undefined;
+  onOpenCommandPalette?: (() => void) | undefined;
+}) {
+  const shell = useDesktopShell();
+  const { board, windowState, derived, commands } = shell;
   const needsYouCount = () => derived.allNeedsYouItems().length;
   const agentActive = () => windowState.agentOpen();
+  const visibleSpaces = () => DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false);
 
   return (
     <header class="top-dock-bar relative z-[var(--layer-topbar)] grid h-[var(--top-dock-height,44px)] min-h-[var(--top-dock-height,44px)] flex-none grid-cols-[minmax(196px,1fr)_minmax(0,auto)_minmax(196px,1fr)] items-center gap-2 px-0.5 has-[.floating-menu]:z-[calc(var(--layer-modal)+1)] max-[1024px]:grid-cols-[auto_minmax(0,1fr)_auto] max-[640px]:h-10 max-[640px]:min-h-10 max-[640px]:gap-1">
       <div class="top-dock-left relative flex min-w-0 items-center gap-1.5 max-[640px]:gap-1">
         <Button
-          class={`dock-icon-pill dock-orchestrator-button group relative inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover disabled:opacity-45 data-[active=true]:border-line-accent data-[active=true]:bg-[color-mix(in_srgb,var(--color-river-deep)_16%,var(--material-chrome-hover))] data-[active=true]:text-river-deep data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] data-[active=true]:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-river-deep)_22%,var(--material-chrome-hover))] [&_svg]:size-[15px] [&_svg]:flex-none${needsYouCount() > 0 ? " has-attention" : ""}`}
+          class={`dock-icon-pill dock-orchestrator-button glass-lift group relative inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover disabled:opacity-45 data-[active=true]:border-line-accent data-[active=true]:bg-[color-mix(in_srgb,var(--color-river-deep)_16%,var(--material-chrome-hover))] data-[active=true]:text-river-deep data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] data-[active=true]:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-river-deep)_22%,var(--material-chrome-hover))] [&_svg]:size-[15px] [&_svg]:flex-none${needsYouCount() > 0 ? " has-attention" : ""}`}
           aria-label={
             needsYouCount() > 0
               ? formatPlural(needsYouCount(), {
@@ -751,7 +735,7 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
               ? t("desktop.orchestratorWaiting", { count: needsYouCount() })
               : t(agentActive() ? "desktop.hideOrchestrator" : "desktop.openOrchestrator")
           }
-          data-tip-kbd="⌘J"
+          data-tip-kbd={formatShortcut("mod+j")}
           data-tip-speed={needsYouCount() > 0 ? "quick" : "normal"}
           disabled={!board.selectedProject()}
           draggable="false"
@@ -780,31 +764,35 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
             </span>
           </Show>
         </Button>
+        <Show when={props.onOpenCommandPalette}>
+          {(openPalette) => (
+            <Button
+              class="dock-command-button glass-lift relative inline-flex h-9 min-h-0 min-w-0 flex-none items-center gap-1.5 rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] px-2.5 text-xs font-medium text-ink-muted shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover hover:not-disabled:text-ink max-[1024px]:size-9 max-[1024px]:justify-center max-[1024px]:px-0 [&_svg]:size-[14px] [&_svg]:flex-none"
+              aria-label={t("desktop.commandPaletteAria")}
+              data-tip={t("desktop.commandPaletteAria")}
+              data-tip-kbd={formatShortcut("mod+k")}
+              onClick={() => openPalette()()}
+            >
+              <Icon name="search" />
+              <kbd class="font-mono text-[10.5px] font-medium tracking-normal text-ink-faint max-[1024px]:hidden">
+                {formatShortcut("mod+k")}
+              </kbd>
+            </Button>
+          )}
+        </Show>
       </div>
       <nav
         class="top-dock-center flex max-w-full min-w-0 justify-center"
         aria-label={t("desktop.workspaceDockAria")}
       >
-        <div
-          class="top-dock-pill relative inline-flex h-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-chrome)] [scrollbar-width:none] max-[640px]:h-10 max-[640px]:p-0.5 [&::-webkit-scrollbar]:hidden"
-          onPointerLeave={hideHoverLens}
-        >
-          <span
-            class="dock-hover-lens pointer-events-none absolute top-1 left-0 z-0 h-8 rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-chrome-hover))] opacity-0 shadow-[inset_0_1px_0_var(--glass-specular-top),inset_0_0_0_0.5px_var(--glass-border)] transition-[transform,width,opacity] duration-200 ease-glass-spring will-change-[transform,width,opacity] data-[visible=true]:opacity-72 motion-reduce:hidden pointer-coarse:hidden [@media(hover:none)]:hidden"
-            aria-hidden="true"
-            data-visible={hoverLens().visible ? "true" : "false"}
-            style={{
-              width: `${hoverLens().width}px`,
-              transform: `translate3d(${hoverLens().left}px, 0, 0)`,
-            }}
-          />
-          <For each={DESKTOP_SPACES}>
+        <div class="top-dock-pill relative inline-flex h-10 max-w-full items-center gap-0.5 overflow-x-auto rounded-pill border border-glass-border-strong bg-chrome [background-image:var(--glass-sheen)] p-1 shadow-float [backdrop-filter:var(--backdrop-chrome)] [scrollbar-width:none] max-[640px]:h-10 max-[640px]:p-0.5 [&::-webkit-scrollbar]:hidden">
+          <For each={visibleSpaces()}>
             {(app) => {
-              const active = () => app.isActive(spaceDeps);
-              const disabled = () => !app.isAvailable(spaceDeps);
+              const active = () => app.isActive(shell);
+              const disabled = () => !app.isAvailable(shell);
               return (
                 <Button
-                  class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,scale] duration-150 ease-standard hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 motion-reduce:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] [&_svg]:size-[15px] [&_svg]:flex-none"
+                  class="dock-app-item relative z-10 inline-flex h-8 min-h-0 flex-none items-center justify-center gap-1.5 whitespace-nowrap rounded-pill border-0 bg-transparent px-3 text-sm font-medium text-ink-muted shadow-none transition-[background-color,color,box-shadow,scale] duration-150 ease-standard hover:not-disabled:not-data-[active=true]:bg-[color-mix(in_srgb,var(--color-ink)_7%,var(--material-chrome-hover))] hover:not-disabled:not-data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-top),inset_0_0_0_0.5px_var(--glass-border)] hover:not-disabled:text-ink focus-visible:outline-offset-0 active:not-disabled:scale-[var(--glass-press-scale)] disabled:opacity-38 data-[active=true]:bg-accent-strong data-[active=true]:font-semibold data-[active=true]:text-river-deep data-[active=true]:shadow-[inset_0_1px_0_var(--glass-specular-inner)] max-[820px]:w-[34px] max-[820px]:px-0 max-[640px]:size-9 [&_svg]:size-[15px] [&_svg]:flex-none"
                   aria-label={t(app.label)}
                   aria-current={active() ? "page" : undefined}
                   data-active={active() ? "true" : "false"}
@@ -812,11 +800,8 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
                   data-tip={t(app.tooltip)}
                   data-tip-kbd={app.kbd}
                   draggable={app.drag && !disabled() ? "true" : "false"}
-                  onPointerEnter={(e) =>
-                    e.pointerType !== "touch" && moveHoverLens(e.currentTarget)
-                  }
                   onDragStart={(e) => app.drag && writeDockDragPayload(e, app.drag)}
-                  onClick={(e) => app.open(spaceDeps, e.altKey)}
+                  onClick={(e) => app.open(shell, e.altKey)}
                 >
                   <Icon name={app.icon} weight={active() ? "duotone" : "regular"} />
                   <span class="dock-app-label max-[820px]:hidden">{t(app.label)}</span>
@@ -824,7 +809,7 @@ export function TopDock(props: { onOpenShortcuts?: (() => void) | undefined }) {
               );
             }}
           </For>
-          <DockTicketPills onPointerEnter={hideHoverLens} />
+          <DockTicketPills />
         </div>
       </nav>
       <div class="top-dock-right relative flex min-w-0 items-center justify-self-end gap-1.5 max-[640px]:gap-1">

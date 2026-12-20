@@ -2,18 +2,15 @@ import { sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
   verificationChangeScope,
+  verificationChangeScopeFromFiles,
   verificationDiagnosisInput,
   verificationRepairInstructions,
 } from "#domain/agent-execution";
 import type { ForgeRepository } from "#forge/contracts";
+import type { createForgejoClient } from "#forge/forge";
 import { broadcastWorkerGateForChangeIn } from "../../agents/conversations/api";
 import { reportFailure } from "../../platform/server/failure-log";
 import { runBounded } from "../../shared/run-bounded";
-import {
-  reconcileEphemeralJob,
-  registerEphemeralForgeRunner,
-  teardownEphemeralRunnerResources,
-} from "./ephemeral-job";
 import {
   type AgentController,
   bounded,
@@ -22,6 +19,65 @@ import {
   notifyIf,
   type RuntimeController,
 } from "./state";
+
+type EphemeralRunnerRegistration = { id: number; uuid: string; token: string };
+
+export async function teardownEphemeralRunnerResources(o: {
+  stopRuntime?: (() => Promise<unknown>) | undefined;
+  revokeRunner?: (() => Promise<unknown>) | undefined;
+  swallowErrors?: boolean | undefined;
+  stopLabel?: string | undefined;
+}): Promise<void> {
+  const swallow = o.swallowErrors ?? false;
+  const tasks: Promise<unknown>[] = [
+    ...(o.stopRuntime
+      ? [
+          swallow
+            ? o.stopRuntime().catch(reportFailure(o.stopLabel ?? "Runtime stop"))
+            : o.stopRuntime(),
+        ]
+      : []),
+    ...(o.revokeRunner ? [swallow ? o.revokeRunner().catch(() => {}) : o.revokeRunner()] : []),
+  ];
+  if (!tasks.length) return;
+  const failed = (await Promise.allSettled(tasks)).find((i) => i.status === "rejected");
+  if (!swallow && failed) throw failed.reason;
+}
+
+export async function reconcileEphemeralJob(o: {
+  runtimeState: string | null | undefined;
+  hasRuntimeAttempt: boolean;
+  onRuntimeEnded: () => Promise<void>;
+  hasRunner: boolean;
+  runner: {
+    forge: Pick<ReturnType<typeof createForgejoClient>, "registerEphemeralRunner" | "deleteRunner">;
+    repository: ForgeRepository;
+    name: string;
+    previousRunnerID?: number | null | undefined;
+    persist: (registration: EphemeralRunnerRegistration) => Promise<boolean>;
+    onRegistered?: (registration: EphemeralRunnerRegistration) => Promise<void> | void;
+  };
+  startRuntime: () => Promise<void>;
+  onStarted?: (() => Promise<void>) | undefined;
+}): Promise<"ended" | "runner-aborted" | "started"> {
+  if (o.hasRuntimeAttempt && (o.runtimeState === "failed" || o.runtimeState === "stopped")) {
+    await o.onRuntimeEnded();
+    return "ended";
+  }
+  if (!o.hasRunner) {
+    const r = o.runner;
+    if (r.previousRunnerID) await r.forge.deleteRunner(r.repository, r.previousRunnerID);
+    const reg = await r.forge.registerEphemeralRunner(r.repository, r.name);
+    if (!(await r.persist(reg))) {
+      await r.forge.deleteRunner(r.repository, reg.id);
+      return "runner-aborted";
+    }
+    await r.onRegistered?.(reg);
+  }
+  await o.startRuntime();
+  await o.onStarted?.();
+  return "started";
+}
 
 export const verificationWorkflowPath = ".forgejo/workflows/kabiro-verification.yml";
 const WORKFLOW_ID = "kabiro-verification.yml";
@@ -68,20 +124,19 @@ export async function stopVerificationResources(
         )
       )[0]?.state)
     : undefined;
-  const runnerID = target.runnerID;
   return teardownEphemeralRunnerResources({
     stopRuntime:
       attemptID && rtState && rtState !== "stopped"
         ? () => deps.runtime.stop(attemptID)
         : undefined,
-    revokeRunner: runnerID
+    revokeRunner: target.runnerID
       ? async () => {
-          await deps.forge.deleteRunner(repository, Number(runnerID));
+          await deps.forge.deleteRunner(repository, Number(target.runnerID));
           await notifyIf(
             deps.db,
             await deps.db.execute<{ changeId: string }>(query`
               UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerId', NULL::bigint), updated_at=now()
-              WHERE id=${target.id} AND (meta->>'runnerId')::bigint=${runnerID}::bigint RETURNING change_id AS "changeId"`),
+              WHERE id=${target.id} AND (meta->>'runnerId')::bigint=${target.runnerID}::bigint RETURNING change_id AS "changeId"`),
           );
         }
       : undefined,
@@ -102,7 +157,8 @@ export function createDeliveryVerification(
     | "listFiles"
     | "registerEphemeralRunner"
     | "deleteRunner"
-  >,
+  > &
+    Partial<Pick<ForgeClient, "listPullRequestFiles">>,
   agent: Pick<AgentController, "prompt">,
   failedCorrections: (changeID: string) => Promise<number>,
 ) {
@@ -112,12 +168,11 @@ export function createDeliveryVerification(
     v: { id: string; runtimeAttemptID: string | null; runnerID: string | null },
   ) => stopVerificationResources({ db, runtime, forge }, repository, v, { swallowErrors: true });
 
-  const cleanupConfirmed = async (id: string): Promise<boolean> =>
+  const cleanupConfirmed = async (id: string) =>
     Boolean(
       (
         await database.client`
-          SELECT id FROM kabiro.verification v
-          WHERE v.id=${id} AND (v.meta->>'runnerId') IS NULL
+          SELECT id FROM kabiro.verification v WHERE v.id=${id} AND (v.meta->>'runnerId') IS NULL
             AND (v.runtime_attempt_id IS NULL OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt a WHERE a.id=v.runtime_attempt_id AND a.state='stopped'))`
       )[0],
     );
@@ -150,7 +205,7 @@ export function createDeliveryVerification(
   ) =>
     database.db
       .transaction((tx) => broadcastWorkerGateForChangeIn(tx, { changeId, gate, gateKey, summary }))
-      .catch((cause) => reportFailure(`delivery.broadcast-${gate}`, cause));
+      .catch(reportFailure(`delivery.broadcast-${gate}`));
 
   async function ensureRecord(
     change: VerificationCandidate,
@@ -223,44 +278,59 @@ export function createDeliveryVerification(
   async function observeReceipt(
     repo: ForgeRepository,
     runID: number,
-    change: VerificationCandidate,
+    baseSHA: string,
     sha: string,
+    pr?: { number: number; baseSha?: string | undefined; headSha: string },
   ) {
     const obs = await forge.observeVerification(repo, runID, sha);
     if (obs.status !== "success" && obs.status !== "unknown") return null;
     try {
-      const [before, after] = await Promise.all([
-        forge.listFiles(repo, change.baseSHA),
-        forge.listFiles(repo, sha),
-      ]);
-      obs.changes = verificationChangeScope(change.baseSHA, before, after);
+      const prPinned = pr && pr.headSha === sha && pr.baseSha === baseSHA;
+      const prFiles =
+        prPinned && typeof forge.listPullRequestFiles === "function"
+          ? await forge.listPullRequestFiles(repo, pr.number).catch(() => null)
+          : null;
+      if (prFiles && !prFiles.truncated) {
+        obs.changes = verificationChangeScopeFromFiles(
+          baseSHA,
+          prFiles.files.flatMap((f) => [
+            { path: f.filename, status: f.status },
+            ...(f.status === "renamed" && f.previousFilename
+              ? [{ path: f.previousFilename, status: "deleted" as const }]
+              : []),
+          ]),
+        );
+      } else {
+        const [before, after] = await Promise.all([
+          forge.listFiles(repo, baseSHA),
+          forge.listFiles(repo, sha),
+        ]);
+        obs.changes = verificationChangeScope(baseSHA, before, after);
+      }
     } catch {
       obs.changes = null;
     }
     return obs;
   }
 
-  async function persistOutcome(
+  const persistOutcome = (
     id: string,
     ok: boolean,
     summary: string,
-    diag: ReturnType<typeof verificationDiagnosisInput.parse> | null,
-    receipt: Awaited<ReturnType<typeof observeReceipt>>,
-  ) {
+    diag: unknown,
+    receipt: unknown,
+  ) => {
     const [diagJson, recJson] = [diag ? JSON.stringify(diag) : null, JSON.stringify({ receipt })];
-    return notifyIf(
-      db,
-      await database.client<{ changeId: string; diagnosis: unknown }[]>`
-        UPDATE kabiro.verification
-        SET state=${ok ? "succeeded" : "failed"}, summary=${summary}, completed_at=now(), updated_at=now(),
-            meta=meta || jsonb_build_object('diagnosis', CASE WHEN ${ok} THEN
-              CASE WHEN octet_length((COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
-                THEN COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb ELSE NULLIF(meta->'diagnosis','null'::jsonb) END
-              ELSE ${diagJson}::text::jsonb END)
-        WHERE id=${id} AND state NOT IN ('succeeded','cancelled') AND (NULLIF(meta->'diagnosis','null'::jsonb) IS NULL OR ${ok})
-        RETURNING change_id AS "changeId", NULLIF(meta->'diagnosis','null'::jsonb) AS diagnosis`,
-    );
-  }
+    return database.client<{ changeId: string; diagnosis: unknown }[]>`
+      UPDATE kabiro.verification
+      SET state=${ok ? "succeeded" : "failed"}, summary=${summary}, completed_at=now(), updated_at=now(),
+          meta=meta || jsonb_build_object('diagnosis', CASE WHEN ${ok} THEN
+            CASE WHEN octet_length((COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb)::text)<=24000
+              THEN COALESCE(NULLIF(meta->'diagnosis','null'::jsonb),'{}'::jsonb) || ${recJson}::text::jsonb ELSE NULLIF(meta->'diagnosis','null'::jsonb) END
+            ELSE ${diagJson}::text::jsonb END)
+      WHERE id=${id} AND state NOT IN ('succeeded','cancelled') AND (NULLIF(meta->'diagnosis','null'::jsonb) IS NULL OR ${ok})
+      RETURNING change_id AS "changeId", NULLIF(meta->'diagnosis','null'::jsonb) AS diagnosis`;
+  };
 
   async function settleCompletedRun(
     change: VerificationCandidate,
@@ -268,6 +338,7 @@ export function createDeliveryVerification(
     repo: ForgeRepository,
     v: VerificationRow,
     run: Awaited<ReturnType<ForgeClient["listActionRuns"]>>[number],
+    pr?: { number: number; baseSha?: string | undefined; headSha: string },
   ) {
     const ok = run.status === "success";
     const diag = ok
@@ -276,14 +347,14 @@ export function createDeliveryVerification(
           v.diagnosis ?? (await forge.diagnoseVerification(repo, run.id, sha)),
         );
     if (diag?.kind === "pending" || !(await isActive(v.id))) return;
-    const receipt = ok ? await observeReceipt(repo, run.id, change, sha) : null;
+    const receipt = ok ? await observeReceipt(repo, run.id, change.baseSHA, sha, pr) : null;
     if (ok && !receipt) return;
     const summary = bounded(
       diag
         ? diag.summary
         : `Forgejo Actions passed ${sha.slice(0, 12)}.${receipt?.complete ? "" : " Detailed check observations are incomplete."}`,
     );
-    const recorded = await persistOutcome(v.id, ok, summary, diag, receipt);
+    const recorded = await notifyIf(db, await persistOutcome(v.id, ok, summary, diag, receipt));
     if (ok && recorded)
       await broadcastGate(
         change.id,
@@ -339,19 +410,16 @@ export function createDeliveryVerification(
         await stopOne(repo, v);
       },
       hasRunner: Boolean(v.runnerID && v.runnerUUID && v.runnerToken),
-      registerRunner: async () => {
-        const reg = await registerEphemeralForgeRunner({
-          forge,
-          repository: repo,
-          name: `kabiro-${v.id.replaceAll("-", "").slice(0, 16)}`,
-          previousRunnerID: v.runnerID ? Number(v.runnerID) : null,
-          persist: async (r) =>
-            (
-              await database.client`UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerId', ${r.id}::bigint, 'runnerUuid', ${r.uuid}::text, 'runnerToken', ${r.token}::text), updated_at=now() WHERE id=${v.id} AND state IN ('pending','runner-starting','running')`
-            ).count === 1,
-        });
-        if (reg) await notifyIf(db, [{ id: change.id }], change.id);
-        return Boolean(reg);
+      runner: {
+        forge,
+        repository: repo,
+        name: `kabiro-${v.id.replaceAll("-", "").slice(0, 16)}`,
+        previousRunnerID: v.runnerID ? Number(v.runnerID) : null,
+        persist: async (r) =>
+          (
+            await database.client`UPDATE kabiro.verification SET meta=meta || jsonb_build_object('runnerId', ${r.id}::bigint, 'runnerUuid', ${r.uuid}::text, 'runnerToken', ${r.token}::text), updated_at=now() WHERE id=${v.id} AND state IN ('pending','runner-starting','running')`
+          ).count === 1,
+        onRegistered: async () => void (await notifyIf(db, [{ id: change.id }], change.id)),
       },
       startRuntime: async () => void (await runtime.startVerification(v.id, change.userID)),
       onStarted: async () => {
@@ -371,7 +439,7 @@ export function createDeliveryVerification(
     async ensure(
       change: VerificationCandidate,
       repo: ForgeRepository,
-      pr: { number: number; headSha: string; merged: boolean },
+      pr: { number: number; baseSha?: string | undefined; headSha: string; merged: boolean },
     ) {
       if (!change.commitSHA || pr.headSha !== change.commitSHA || pr.merged) return;
       const v = await ensureRecord(change, change.commitSHA, repo, pr.number);
@@ -394,7 +462,7 @@ export function createDeliveryVerification(
         v.actionRunID = String(run.id);
       }
       if (TERMINAL_STATUSES.has(run.status))
-        await settleCompletedRun(change, change.commitSHA, repo, v, run);
+        await settleCompletedRun(change, change.commitSHA, repo, v, run, pr);
       else await ensureActiveRuntime(change, repo, v, run.status);
     },
     async cancel(changeID: string, repo: ForgeRepository, keepCommitSHA: string | null = null) {

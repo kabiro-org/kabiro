@@ -3,10 +3,10 @@ import { and, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase } from "#db/client";
 import { notifyInvalidation } from "#db/invalidation";
 import { type ProjectSetupReadinessEntry, project, runtimeAttempt } from "#db/schema";
-import type { SetupTask } from "#domain/project";
+import type { SetupTask, SetupTaskView } from "#domain/project";
 import type { createEnvironmentController } from "../../coding/environments/api";
 import { plainErrorMessage } from "../../shared/command-error";
-import { createAccessController } from "../access/api";
+import { projectAuthorityIn } from "../access/api";
 import { logFailure } from "../server/failure-log";
 
 const TASK_ORDER: readonly SetupTask[] = [
@@ -22,55 +22,17 @@ const TASK_ORDER: readonly SetupTask[] = [
 type ReadinessMap = Record<string, ProjectSetupReadinessEntry>;
 type GenerationSummary = { id?: string; state?: string };
 
-const opIdOf = (entry: ProjectSetupReadinessEntry | undefined) =>
-  typeof entry?.result?.["operationId"] === "string" ? entry.result["operationId"] : null;
-
-const makeEntry = (
-  task: SetupTask,
-  userID: string,
-  state: ProjectSetupReadinessEntry["state"],
-  now = new Date().toISOString(),
-): ProjectSetupReadinessEntry => ({
-  id: crypto.randomUUID(),
-  state,
-  payload: { task, commandId: crypto.randomUUID() },
-  result: null,
-  error: null,
-  createdBy: userID,
-  createdAt: now,
-  updatedAt: now,
-  completedAt: state === "ready" || state === "failed" ? now : null,
-});
-
-const patchEntry = (
-  entry: ProjectSetupReadinessEntry,
-  state: ProjectSetupReadinessEntry["state"],
-  opts?: { operationId?: string | null; error?: string | null },
-): ProjectSetupReadinessEntry => {
-  const now = new Date().toISOString();
-  return {
-    ...entry,
-    state,
-    result:
-      opts?.operationId === undefined
-        ? entry.result
-        : opts.operationId
-          ? { operationId: opts.operationId }
-          : null,
-    error: opts?.error ?? null,
-    completedAt: state === "ready" || state === "failed" ? now : null,
-    updatedAt: now,
-  };
-};
-
 function observeEntry(
   task: SetupTask,
   entry: ProjectSetupReadinessEntry,
   generation: GenerationSummary | undefined,
   previewState: string | undefined,
-) {
-  let operationID = opIdOf(entry);
-  let { state, error: failure = null } = entry;
+): SetupTaskView {
+  let [operationID, state, failure] = [
+    entry.operationId ?? null,
+    entry.state,
+    entry.failure ?? null,
+  ];
   if (task === "wiki" && generation?.id) {
     operationID = generation.id;
     if (generation.state === "succeeded") [state, failure] = ["ready", null];
@@ -83,13 +45,7 @@ function observeEntry(
     else if (previewState === "failed" || previewState === "stopped")
       [state, failure] = ["failed", "Main-Preview startup needs retry."];
   }
-  return {
-    task,
-    state,
-    commandID: typeof entry.payload?.["commandId"] === "string" ? entry.payload["commandId"] : "",
-    operationID,
-    failure,
-  };
+  return { task, state, commandID: "", operationID, failure };
 }
 
 export function createSetupReadiness(input: {
@@ -101,10 +57,13 @@ export function createSetupReadiness(input: {
   wiki(projectID: string, userID: string, automatic: boolean): Promise<string>;
   preview(projectID: string, userID: string): Promise<string>;
   validateActorTemplate?(projectID: string): Promise<void>;
-  access?: Pick<ReturnType<typeof createAccessController>, "requireProject">;
+  requireProject?(userID: string, projectID: string, manage?: boolean): Promise<unknown>;
 }) {
   const { db } = input.database;
-  const access = input.access ?? createAccessController(input.database);
+  const requireProject = (userID: string, projectID: string, manage = false) =>
+    input.requireProject
+      ? input.requireProject(userID, projectID, manage)
+      : projectAuthorityIn(db, userID, projectID, manage);
   const active = new Map<string, Promise<void>>();
   let stopping = false;
 
@@ -119,44 +78,44 @@ export function createSetupReadiness(input: {
     return row ? { ...(row.setupReadiness ?? {}) } : undefined;
   };
 
-  async function mutateKey<T>(
+  const mutateKey = (
     projectID: string,
     name: SetupTask,
     transform: (
       existing: ProjectSetupReadinessEntry | undefined,
-    ) => { next: ProjectSetupReadinessEntry; result: T } | null,
-  ): Promise<T | undefined> {
-    return db.transaction(async (tx) => {
+    ) => ProjectSetupReadinessEntry | null,
+  ) =>
+    db.transaction(async (tx) => {
       const current = await readMap(projectID, tx);
-      if (!current) return undefined;
-      const existing = current[name];
-      const planned = transform(existing);
-      if (!planned) return undefined;
+      const existing = current?.[name];
+      const next = current ? transform(existing) : null;
+      if (!next) return false;
       const guard = existing
         ? expression`(${project.setupReadiness}->${name}->>'state') = ${existing.state}`
         : expression`NOT (COALESCE(${project.setupReadiness}, '{}'::jsonb) ? ${name})`;
       const [saved] = await tx
         .update(project)
         .set({
-          setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY[${name}::text], ${JSON.stringify(planned.next)}::text::jsonb, true)`,
+          setupReadiness: expression`jsonb_set(COALESCE(${project.setupReadiness}, '{}'::jsonb), ARRAY[${name}::text], ${JSON.stringify(next)}::text::jsonb, true)`,
         })
         .where(and(eq(project.id, projectID), guard))
         .returning({ id: project.id });
-      if (!saved) return undefined;
+      if (!saved) return false;
       await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
-      return planned.result;
+      return true;
     });
-  }
 
-  async function status(projectID: string, userID: string) {
-    await access.requireProject(userID, projectID);
+  async function status(projectID: string, userID: string): Promise<SetupTaskView[]> {
+    await requireProject(userID, projectID);
     const [row] = await db
       .select({ setupReadiness: project.setupReadiness, knowledgeState: project.knowledgeState })
       .from(project)
       .where(eq(project.id, projectID));
     const readiness = row?.setupReadiness ?? {};
     const previewOpID =
-      readiness["main-preview"]?.state === "running" ? opIdOf(readiness["main-preview"]) : null;
+      readiness["main-preview"]?.state === "running"
+        ? (readiness["main-preview"].operationId ?? null)
+        : null;
     const [attempt] = previewOpID
       ? await db
           .select({ state: runtimeAttempt.state })
@@ -173,37 +132,32 @@ export function createSetupReadiness(input: {
       rawGen && typeof rawGen === "object" && !Array.isArray(rawGen)
         ? (rawGen as GenerationSummary)
         : undefined;
-    return TASK_ORDER.flatMap((task) => {
-      const entry = readiness[task];
-      return entry ? [observeEntry(task, entry, generation, attempt?.state)] : [];
-    });
+    return TASK_ORDER.flatMap((task) =>
+      readiness[task] ? [observeEntry(task, readiness[task], generation, attempt?.state)] : [],
+    );
   }
 
   async function runStep(
     projectID: string,
     userID: string,
     name: SetupTask,
-    work: (commandID: string) => Promise<unknown>,
+    work: () => Promise<unknown>,
     failure = "This step needs attention. Other work stays available.",
   ) {
-    const commandID = await mutateKey(projectID, name, (existing) => {
-      if (existing?.state !== "pending") return null;
-      const claimed =
-        typeof existing.payload?.["commandId"] === "string"
-          ? existing.payload["commandId"]
-          : crypto.randomUUID();
-      return { result: claimed, next: patchEntry(existing, "running", { operationId: null }) };
-    });
-    if (!commandID) return;
+    if (
+      !(await mutateKey(projectID, name, (e) =>
+        e?.state === "pending" ? { state: "running" } : null,
+      ))
+    )
+      return;
     try {
-      const outcome = await work(commandID);
-      const opID = typeof outcome === "string" ? outcome : null;
-      await mutateKey(projectID, name, (entry) =>
-        entry?.state === "running"
-          ? {
-              result: true,
-              next: patchEntry(entry, opID ? "running" : "ready", { operationId: opID }),
-            }
+      const outcome = await work();
+      const opId = typeof outcome === "string" ? outcome : null;
+      await mutateKey(projectID, name, (e) =>
+        e?.state === "running"
+          ? opId
+            ? { state: "running", operationId: opId }
+            : { state: "ready" }
           : null,
       );
     } catch (cause) {
@@ -215,15 +169,13 @@ export function createSetupReadiness(input: {
       });
       const raw = cause instanceof Error ? plainErrorMessage(cause.message).trim() : "";
       const detail = raw && raw !== failure ? `${failure} (${raw.slice(0, 180)})` : failure;
-      await mutateKey(projectID, name, (entry) =>
-        entry?.state === "running"
-          ? { result: true, next: patchEntry(entry, "failed", { error: detail }) }
-          : null,
+      await mutateKey(projectID, name, (e) =>
+        e?.state === "running" ? { state: "failed", failure: detail } : null,
       );
     }
   }
 
-  async function provisionEnv(
+  function provisionEnv(
     projectID: string,
     userID: string,
     name: SetupTask,
@@ -231,40 +183,37 @@ export function createSetupReadiness(input: {
     starter: boolean,
     validateTemplate: () => Promise<void>,
   ) {
-    await runStep(
+    return runStep(
       projectID,
       userID,
       name,
-      async (commandID) => {
+      async () => {
         if (!starter) {
           await validateTemplate();
           await input.environments.get(projectID, userID, environment);
           return;
         }
         if ((await input.environments.get(projectID, userID, environment)).version > 0) return;
+        const commandID = crypto.randomUUID();
         const derive = (field: string) =>
           createHmac("sha256", input.signingKey)
             .update(`starter:${projectID}:${environment}:${commandID}:${field}`)
             .digest("hex");
-        const password = derive("postgres");
+        const pw = derive("postgres");
+        const vars: ReadonlyArray<readonly [string, string]> = [
+          ["POSTGRES_PASSWORD", pw],
+          ["DATABASE_URL", `postgresql://app:${pw}@127.0.0.1:5432/app`],
+          ["BETTER_AUTH_SECRET", derive("auth")],
+        ];
         await input.environments.save(projectID, userID, environment, {
           commandID,
           version: 0,
-          variables: [
-            { name: "POSTGRES_PASSWORD", value: password, runtime: true, verification: true },
-            {
-              name: "DATABASE_URL",
-              value: `postgresql://app:${password}@127.0.0.1:5432/app`,
-              runtime: true,
-              verification: true,
-            },
-            {
-              name: "BETTER_AUTH_SECRET",
-              value: derive("auth"),
-              runtime: true,
-              verification: true,
-            },
-          ],
+          variables: vars.map(([varName, value]) => ({
+            name: varName,
+            value,
+            runtime: true,
+            verification: true,
+          })),
         });
       },
       starter ? undefined : "Check required environment values in Settings, then retry this step.",
@@ -282,23 +231,21 @@ export function createSetupReadiness(input: {
     if (existing) return existing;
 
     const work = (async () => {
-      await access.requireProject(userID, projectID, true);
+      await requireProject(userID, projectID, true);
       const seeded = await db.transaction(async (tx) => {
         const current = await readMap(projectID, tx);
         if (!current) return {};
-        const now = new Date().toISOString();
         let changed = false;
-        for (const task of TASK_ORDER) {
+        for (const task of TASK_ORDER)
           if (!(task in current)) {
-            current[task] = makeEntry(task, userID, "pending", now);
+            current[task] = { state: "pending" };
             changed = true;
           }
-        }
         if (changed) {
           await tx
             .update(project)
             .set({
-              setupReadiness: expression`COALESCE(${project.setupReadiness}, '{}'::jsonb) || ${JSON.stringify(current)}::text::jsonb`,
+              setupReadiness: expression`${JSON.stringify(current)}::text::jsonb || COALESCE(${project.setupReadiness}, '{}'::jsonb)`,
             })
             .where(eq(project.id, projectID));
           await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
@@ -307,13 +254,12 @@ export function createSetupReadiness(input: {
       });
       if (starter && seeded["configuration"]?.state === "pending")
         await runStep(projectID, userID, "configuration", async () => {});
-
       const configured = (await readMap(projectID))?.["configuration"]?.state === "ready";
-      let templateValidation: Promise<void> | undefined;
+      let tplCheck: Promise<void> | undefined;
       const validateTemplate = () => {
         if (!input.validateActorTemplate) return Promise.resolve();
-        templateValidation ??= input.validateActorTemplate(projectID);
-        return templateValidation;
+        tplCheck ??= input.validateActorTemplate(projectID);
+        return tplCheck;
       };
 
       const tasks: Promise<void>[] = [
@@ -339,11 +285,10 @@ export function createSetupReadiness(input: {
             starter,
             validateTemplate,
           ).then(async () => {
-            if ((await readMap(projectID))?.["preview-secrets"]?.state === "ready") {
+            if ((await readMap(projectID))?.["preview-secrets"]?.state === "ready")
               await runStep(projectID, userID, "main-preview", () =>
                 input.preview(projectID, userID),
               );
-            }
           }),
         );
       }
@@ -360,18 +305,16 @@ export function createSetupReadiness(input: {
 
   async function retry(projectID: string, userID: string, name: SetupTask, starter: boolean) {
     if (stopping) throw new Error("Project preparation is shutting down");
-    await access.requireProject(userID, projectID, true);
+    await requireProject(userID, projectID, true);
     const observed = (await status(projectID, userID)).find((r) => r.task === name);
-    await mutateKey(projectID, name, (entry) => {
-      if (!entry) return null;
+    await mutateKey(projectID, name, (e) => {
+      if (!e) return null;
       const canReset =
-        entry.state === "failed" ||
+        e.state === "failed" ||
         (observed?.state === "failed" &&
-          entry.state === "running" &&
-          (name === "wiki" || opIdOf(entry) === observed.operationID));
-      return canReset
-        ? { result: true, next: patchEntry(entry, "pending", { operationId: null }) }
-        : null;
+          e.state === "running" &&
+          (name === "wiki" || (e.operationId ?? null) === observed.operationID));
+      return canReset ? { state: "pending" } : null;
     });
     await ensureProjectReady(projectID, userID, starter, name === "wiki");
   }
@@ -382,7 +325,7 @@ export function createSetupReadiness(input: {
     start: ensureProjectReady,
     retry,
     async retryTask(userID: string, projectID: string, task: SetupTask) {
-      await access.requireProject(userID, projectID);
+      await requireProject(userID, projectID);
       const [intent] = await db
         .select({
           kind: expression<string | null>`${project.setupState}->'repositoryIntent'->>'kind'`,
@@ -394,12 +337,9 @@ export function createSetupReadiness(input: {
       return status(projectID, userID);
     },
     async markConfigurationReady(projectID: string, userID: string) {
-      await mutateKey(projectID, "configuration", (existing) => ({
-        result: true,
-        next: existing
-          ? patchEntry(existing, "ready")
-          : makeEntry("configuration", userID, "ready"),
-      }));
+      await mutateKey(projectID, "configuration", () => ({ state: "ready" }));
+      const inFlight = active.get(projectID);
+      if (inFlight) await inFlight.catch(() => {});
       await ensureProjectReady(projectID, userID, false);
     },
     async close() {

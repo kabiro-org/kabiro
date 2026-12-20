@@ -1,8 +1,8 @@
 import { z } from "zod";
 import type { SourceCitation } from "#domain/conversation";
 import type { RequirementContent, TechnicalDesignContent } from "#domain/requirement";
-import type { PlanningTicket } from "../../planning/board/contracts";
 import { optionalString } from "#domain/schema-primitives";
+import type { PlanningTicket } from "../../planning/board/contracts";
 
 export type RequirementProposal = {
   id: string;
@@ -48,8 +48,6 @@ export type Ticket = Pick<
   "id" | "projectId" | "epicId" | "title" | "description" | "state" | "version"
 > & {
   trashedAt?: string | number | null | undefined;
-  trashStopPending?: boolean | null | undefined;
-  trashError?: string | null | undefined;
   convertedToEpicId?: string | null | undefined;
 };
 
@@ -65,6 +63,7 @@ export type RequirementRevision = {
 };
 
 export type TicketDocumentRevision = RequirementRevision & {
+  kind?: "requirement" | "document" | undefined;
   title: string;
   description: string;
   requirementRevisionId: string | null;
@@ -78,7 +77,7 @@ export type TicketDocumentSave = {
   requirementRevisionId: string | null;
 };
 
-export const changeSchema = z.object({
+const changeSchema = z.object({
   id: z.string(),
   projectId: z.string(),
   ticketId: z.string(),
@@ -125,10 +124,7 @@ export type TicketDetail = {
     state: "inbox" | "backlog" | "ready" | "in-progress" | "cancelled" | "done";
     version: number;
     trashedAt?: string | undefined;
-    trashStopPending?: boolean | undefined;
-    trashError?: string | undefined;
   };
-  revisions: RequirementRevision[];
   documentRevisions: TicketDocumentRevision[];
   proposal: RequirementProposal | null;
   origin: { id: string; title: string } | null;
@@ -137,5 +133,3 @@ export type TicketDetail = {
   technicalDesignPresent?: boolean | undefined;
   technicalPlanningPending?: boolean | undefined;
 };
-
-export const changesResponseSchema = z.object({ changes: z.array(changeSchema) });

@@ -1,5 +1,7 @@
-import type { LanguageModel } from "@opencode/ai";
 import { afterEach, expect, test } from "bun:test";
+import type { LanguageModel } from "@opencode/ai";
+import { anthropic } from "@opencode/ai/providers/anthropic";
+import { openai } from "@opencode/ai/providers/openai";
 import type { SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import ts from "typescript";
@@ -15,13 +17,16 @@ import {
 import { t } from "../../app/i18n/client";
 import { maximumHTTPRequestBytes } from "../../platform/server/http";
 import * as cs from "./connection-state";
-import { createModelConnections } from "./connections";
+import {
+  createModelConnections,
+  installationPlanningConnection,
+  type StoredModelConnection,
+} from "./connections";
 import { modelEnvironment } from "./controller";
 import * as ep from "./execution-policy";
 import * as nm from "./native";
 import { modelProbeFailure, reportedModelLimits } from "./probe";
 import { createModelRelay } from "./relay";
-import { installationPlanningConnection, type StoredModelConnection } from "./connections";
 
 const servers: ReturnType<typeof Bun.serve>[] = [];
 afterEach(async () => {
@@ -164,27 +169,37 @@ function makeRelay(failVault = false) {
 }
 
 test("catalogue, Responses/privacy policy, endpoints, limits, probe failures, and env defaults", async () => {
-  const cat = await nm.providerCatalogue();
+  const cat = nm.providerCatalogue();
   expect(cat.map((e) => e.provider)).toEqual(["openai", "anthropic", "deepseek", "google"]);
-  expect(cat.every((e) => e.models.length > 0)).toBe(true);
+  const byP = new Map(cat.map((e) => [e.provider, e.models]));
+  expect(byP.get("openai")?.length).toBeGreaterThanOrEqual(10);
+  expect(byP.get("anthropic")?.length).toBeGreaterThanOrEqual(5);
+  expect(byP.get("deepseek")?.length).toBeGreaterThanOrEqual(3);
+  expect(byP.get("google")?.length).toBeGreaterThanOrEqual(3);
+  // OpenAI and Anthropic lists derive directly from @opencode/ai SDK catalogs
+  const openaiSdk = new Set<string>(openai().models);
+  const anthropicSdk = new Set<string>(anthropic().models);
+  for (const id of byP.get("openai") ?? []) expect(openaiSdk.has(id)).toBe(true);
+  for (const id of byP.get("anthropic") ?? []) expect(anthropicSdk.has(id)).toBe(true);
   for (const [provider, id] of [
     ["anthropic", "claude-haiku-4-5"],
     ["google", "gemini-2.5-flash"],
+    ["openai", "custom-deployment-id"],
   ] as const) {
     const m = nm.createNativeModel({ provider, apiKey: "test" }, id);
     expect(String(m.id)).toBe(id);
   }
 
-  const byP = new Map(cat.map((e) => [e.provider, e.models]));
   expect(byP.get("google")).toContain("gemini-2.5-flash");
   expect(byP.get("openai")).toContain("gpt-4.1");
+  expect(byP.get("anthropic")).toContain("claude-sonnet-4-6");
   const excluded = [
     ["google", "gemini-embedding-001 gemini-2.5-flash-preview-tts"],
     [
       "openai",
-      "gpt-3.5-turbo gpt-4 gpt-4-turbo gpt-4o-2024-05-13 chatgpt-image-latest gpt-image-1 gpt-image-2 gpt-realtime-2.1 text-embedding-3-large text-embedding-3-small text-embedding-ada-002",
+      "gpt-3.5-turbo gpt-4 gpt-4-turbo gpt-4o-2024-05-13 gpt-4o-2024-08-06 gpt-audio gpt-audio-1.5 gpt-audio-mini gpt-5-search-api chatgpt-image-latest gpt-image-1 gpt-image-2 gpt-realtime-2.1 text-embedding-3-large text-embedding-3-small text-embedding-ada-002",
     ],
-    ["anthropic", "claude-haiku-4-5-20251001"],
+    ["anthropic", "claude-haiku-4-5-20251001 claude-opus-4-5-20251101"],
   ] as const;
   for (const [p, bad] of excluded)
     for (const id of bad.split(" ")) expect(byP.get(p)).not.toContain(id);
@@ -277,7 +292,7 @@ test("native OpenAI limits and DeepSeek tool loop via @opencode/ai", async () =>
   expect(dsBodies).toHaveLength(2);
 });
 
-test.each(["../../integrations/monitoring/worker-diagnose.ts"])(
+test.each(["../../integrations/monitoring/worker.ts"])(
   "%s background model resolution explicitly excludes personal configuration",
   async (path) => {
     const code = await Bun.file(new URL(path, import.meta.url)).text();
@@ -399,13 +414,16 @@ test.each([
 ] as const)("native step input counts provider prompt once (%i bytes)", async (len, ok) => {
   const srv = serve(() => chatOk("owned-input-bound", { content: "Known" }));
   const model = nm.createNativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-input-bound");
-  const guard = ep.nativeStepGuard({ signal: sig(), maxInputBytes: 8192 });
   const run = runAgent(model, {
     system: "Known.",
     prompt: "x".repeat(len),
     maxSteps: 1,
     prepareStep: async (step) => {
-      await guard(step);
+      const size = ep.nativeInputSize({
+        messages: step.messages,
+        systemMessages: step.systemMessages,
+      });
+      if (size.textBytes > 8192) throw new ep.ModelExecutionBoundError("input");
     },
   });
   if (ok) expect((await run).text).toBe("Known");
@@ -414,8 +432,11 @@ test.each([
 });
 
 test("multimodal bounds, policy tool-loop budget, and rejection classification", async () => {
-  const guard = ep.nativeStepGuard({ signal: sig(), maxInputBytes: 1024, maxMediaBytes: 2048 });
-  const chk = (messages: unknown[]) => guard({ messages, systemMessages: [] });
+  const checkBounds = (messages: unknown[], maxInputBytes = 1024, maxMediaBytes = 2048) => {
+    const size = ep.nativeInputSize({ messages, systemMessages: [], maxMediaBytes });
+    if (size.textBytes > maxInputBytes || size.mediaBytes > maxMediaBytes)
+      throw new ep.ModelExecutionBoundError("input");
+  };
   const img = (n: number) => ({
     type: "image-data",
     mediaType: "image/jpeg",
@@ -425,34 +446,34 @@ test("multimodal bounds, policy tool-loop budget, and rejection classification",
     { role: "user", content: [{ type: "file", mediaType: "image/png", data: Buffer.alloc(n, 1) }] },
   ];
   const [okImg, okPng] = [img(1200), png(1200)];
-  await chk([{ role: "tool", content: [okImg] }]);
+  checkBounds([{ role: "tool", content: [okImg] }]);
   expect(okImg.data.length).toBeGreaterThan(1024);
   const rawBuf = okPng[0]?.content[0]?.data;
   expect(
     ep.nativeInputSize({ messages: okPng, systemMessages: [], maxMediaBytes: 2048 }),
   ).toMatchObject({ mediaBytes: 1200 });
-  await chk(okPng);
+  checkBounds(okPng);
   expect(okPng[0]?.content[0]?.data).toBe(rawBuf);
   const over = [
     [{ role: "user", content: "x".repeat(1025) }],
     [{ role: "tool", content: [img(3000)] }],
     png(3000),
   ];
-  for (const m of over) await expect(chk(m)).rejects.toBeInstanceOf(ep.ModelExecutionBoundError);
+  for (const m of over) expect(() => checkBounds(m)).toThrow(ep.ModelExecutionBoundError);
 
   const tc = { id: "c1", type: "function", function: { name: "read", arguments: "{}" } };
   const srv = serve(() => chatOk("owned-policy", { tool_calls: [tc] }));
   const model = nm.createNativeModel({ baseURL: srv.url, apiKey: "k" }, "owned-policy");
   const requests = { remaining: 1 };
-  const prepareStep = ep.nativeStepGuard({ signal: sig(), requests, maxInputBytes: 8192 });
   const gen = runAgent(
     model,
     {
       system: "Read",
       prompt: "Read",
       maxSteps: 4,
-      prepareStep: async (step) => {
-        await prepareStep(step);
+      prepareStep: async () => {
+        if (requests.remaining <= 0) throw new ep.ModelExecutionBoundError("requests");
+        requests.remaining--;
       },
     },
     { read: mkTool("r", async () => "Known") },
@@ -475,10 +496,7 @@ test("multimodal bounds, policy tool-loop budget, and rejection classification",
     [new DOMException("Timeout", "TimeoutError"), false],
   ] as const)
     expect(ep.knownModelRejection(v)).toBe(exp);
-  const tiny = ep.nativeStepGuard({ signal: sig(), maxInputBytes: 10 });
-  await expect(tiny({ messages: ["large input"], systemMessages: [] })).rejects.toBeInstanceOf(
-    ep.ModelExecutionBoundError,
-  );
+  expect(() => checkBounds(["large input"], 10, 0)).toThrow(ep.ModelExecutionBoundError);
 });
 
 test("runModelLoop feeds malformed tool JSON back to the model and recovers", async () => {
@@ -511,10 +529,7 @@ test("runModelLoop feeds malformed tool JSON back to the model and recovers", as
 });
 
 test.each([
-  ['{"model":"owned","reasoning":{"effort":"medium"}}', 503, true],
-  ['{"model":"owned","reasoning":{"effort":"low"}}', 403, true],
-  ['{"model":"owned","reasoning":{"effort":null}}', 403, true],
-  ['{"model":"owned","reasoning":"medium"}', 403, true],
+  ['{"model":"owned"}', 503, true],
   [undefined, 400, false],
   ['{"model":"owned"} {}', 400, false],
   ['{"model":"owned"', 400, false],
@@ -522,7 +537,7 @@ test.each([
   ["[", 400, false],
   [new Uint8Array([0x7b, 0x22, 0xff, 0x22, 0x3a, 0x31, 0x7d]), 400, false],
 ] as const)(
-  "relay validates streamed controls and rejects bad JSON/UTF-8: %#",
+  "relay rejects bad JSON/UTF-8 and reports unconfigured relay: %#",
   async (body, status, streamed) => {
     let payload: BodyInit | undefined = body;
     if (streamed && typeof body === "string") {
@@ -571,7 +586,7 @@ test("relay HTTP byte overflow, content-length guard, cancellation, and 502 on c
   expect([res.status, await res.json()]).toEqual([502, { error: "Model provider is unavailable" }]);
 });
 
-test("connectionLabel, catalogue upsert, role access status, and save error formatting", () => {
+test("connectionLabel, role access status, and save error formatting", () => {
   const sample: ModelConnectionView = {
     connectionID: "abcdef123456",
     version: 3,
@@ -588,36 +603,37 @@ test("connectionLabel, catalogue upsert, role access status, and save error form
   const lims = { requests: null, tokens: null, remainingRequests: null, remainingTokens: null };
   const readyRole: cs.Catalogue["roles"][number] = {
     role: "planning",
-    active: { connectionID: sample.connectionID, version: 3, modelId: "gpt-6" },
+    active: { connectionID: sample.connectionID, version: 3, modelId: "gpt-5.4" },
     check: {
       commandID: "00000000-0000-4000-8000-000000000001",
       state: "finished",
       result: {
         status: "ready",
-        modelId: "gpt-6",
+        modelId: "gpt-5.4",
         toolCall: true,
         structuredOutput: true,
         limits: lims,
       },
     },
   };
-  for (const [checking, active, deploymentConfigured, exp] of [
-    [true, undefined, false, "Checking access…"],
-    [false, undefined, false, "Not configured"],
-    [false, undefined, true, "Access not checked"],
-    [false, readyRole, false, t("settingsCore.modelsStatusChecked")],
+  const uncheckedRole: cs.Catalogue["roles"][number] = {
+    role: "planning",
+    active: { connectionID: sample.connectionID, version: 3, modelId: "gpt-5.4" },
+    check: null,
+  };
+  for (const [checking, active, exp] of [
+    [true, undefined, "Checking access…"],
+    [false, undefined, "Not configured"],
+    [false, uncheckedRole, "Access not checked"],
+    [false, readyRole, t("settingsCore.modelsStatusChecked")],
   ] as const) {
     const got = cs.describeRoleAccessStatus({
       checking,
       active,
-      deploymentConfigured,
       endpoint: null,
     });
     expect(got).toBe(exp);
   }
-  const cat: cs.Catalogue = { providers: [], connections: [sample], roles: [], deployment: [] };
-  const up = cs.upsertCatalogueConnection(cat, { ...sample, version: 4 });
-  expect(up?.connections.map((c) => c.version)).toEqual([4]);
 
   const errCases = [
     [new Error("Model endpoint must use HTTPS"), "Model endpoint must use HTTPS"],
@@ -692,7 +708,9 @@ test("model connection resolve() isolates cache by version, rejects version mism
   const conns = createModelConnections(
     { db: fakeDb, client } as never,
     createMemorySecrets(stored, { onRead }),
-    "test-signing-key",
+    [],
+    undefined,
+    async () => ["gpt-5.4", "proxy-model-1"],
   );
   const keyOf = async (id: string, ver?: number) => (await conns.resolve(id, ver)).apiKey;
   const unavail = "The admitted model connection is unavailable";
@@ -720,7 +738,8 @@ test("model connection resolve() isolates cache by version, rejects version mism
     endpoint: null,
     apiKey: "secret-a-v3",
   };
-  expect((await conns.save(managerID, saveIn)).version).toBe(3);
+  const savedV3 = await conns.save(managerID, saveIn);
+  expect([savedV3.version, savedV3.discoveredModels]).toEqual([3, ["gpt-5.4", "proxy-model-1"]]);
 
   const [db0, sec0] = [dbReads, secretReads];
   expect([await keyOf(connB, 1), dbReads, secretReads]).toEqual(["secret-b-v1", db0, sec0]);
@@ -731,4 +750,157 @@ test("model connection resolve() isolates cache by version, rejects version mism
     db0 + 2,
     sec0 + 2,
   ]);
+});
+
+test.each([
+  [
+    "openai",
+    { authorization: "Bearer test-key" },
+    {
+      data: [
+        { id: "gpt-5.4" },
+        { id: "custom-proxy/llama-3.3" },
+        { id: "gpt-5.4" },
+        { id: "text-embedding-3-large" },
+        { id: "gpt-audio-1.5" },
+        { id: "gpt-image-1" },
+        { id: "invalid model id" },
+        { id: "https://bad.url" },
+      ],
+    },
+    ["custom-proxy/llama-3.3", "gpt-5.4"],
+  ],
+  [
+    "deepseek",
+    { authorization: "Bearer test-key" },
+    {
+      data: [{ id: "deepseek-reasoner" }, { id: "deepseek-chat" }, { id: "deepseek-embed" }],
+    },
+    ["deepseek-chat", "deepseek-reasoner"],
+  ],
+  [
+    "anthropic",
+    { "x-api-key": "test-key", "anthropic-version": "2023-06-01" },
+    {
+      data: [{ id: "claude-sonnet-4-6" }, { id: "claude-opus-4-6" }, { id: "claude-sonnet-4-6" }],
+    },
+    ["claude-opus-4-6", "claude-sonnet-4-6"],
+  ],
+  [
+    "google",
+    { "x-goog-api-key": "test-key" },
+    {
+      models: [
+        { name: "models/gemini-2.5-pro", supportedGenerationMethods: ["generateContent"] },
+        {
+          name: "models/gemini-2.5-flash",
+          supportedGenerationMethods: ["generateContent", "countTokens"],
+        },
+        { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] },
+        {
+          name: "models/gemini-2.5-flash-preview-tts",
+          supportedGenerationMethods: ["generateContent"],
+        },
+        { name: "models/gemini-2.5-pro" },
+      ],
+    },
+    ["gemini-2.5-flash", "gemini-2.5-pro"],
+  ],
+] as const)(
+  "discoverProviderModels parses %s /models with native auth, filtering, sorting, and graceful failure",
+  async (provider, expectedHeaders, payload, expected) => {
+    const srv = serve((req) => {
+      expect([req.method, pathOf(req)]).toEqual(["GET", "/v1/models"]);
+      for (const [k, v] of Object.entries(expectedHeaders)) expect(req.headers.get(k)).toBe(v);
+      return Response.json(payload);
+    });
+    const discovered = await nm.discoverProviderModels({
+      provider,
+      baseURL: srv.url,
+      apiKey: "test-key",
+    });
+    expect(discovered).toEqual([...expected]);
+
+    const errSrv = serve(() => new Response("nope", { status: 401 }));
+    expect(
+      await nm.discoverProviderModels({ provider, baseURL: errSrv.url, apiKey: "test-key" }),
+    ).toEqual([]);
+    const badJsonSrv = serve(() => new Response("not-json", { status: 200 }));
+    expect(
+      await nm.discoverProviderModels({ provider, baseURL: badJsonSrv.url, apiKey: "test-key" }),
+    ).toEqual([]);
+    expect(
+      await nm.discoverProviderModels(
+        { provider, baseURL: srv.url, apiKey: "test-key" },
+        AbortSignal.abort(),
+      ),
+    ).toEqual([]);
+  },
+);
+
+test("availableModelsForRole prioritizes discovered models over SDK fallback, deduped, and retains custom drafts", () => {
+  const connWithDiscovered: ModelConnectionView = {
+    connectionID: "conn-1",
+    version: 1,
+    provider: "openai",
+    endpoint: "https://proxy.example/v1",
+    configured: true,
+    discoveredModels: ["proxy-alpha", "gpt-5.4", "proxy-beta"],
+  };
+  const connWithoutDiscovered: ModelConnectionView = {
+    connectionID: "conn-2",
+    version: 1,
+    provider: "anthropic",
+    endpoint: null,
+    configured: true,
+  };
+  const data: cs.Catalogue = {
+    providers: [
+      { provider: "openai", label: "OpenAI", models: ["gpt-5.4", "gpt-4.1", "o3"] },
+      {
+        provider: "anthropic",
+        label: "Anthropic",
+        models: ["claude-sonnet-4-6", "claude-opus-4-6"],
+      },
+    ],
+    connections: [connWithDiscovered, connWithoutDiscovered],
+    roles: [
+      {
+        role: "planning",
+        active: { connectionID: "conn-1", version: 1, modelId: "active-custom" },
+        check: null,
+      },
+      { role: "build", active: null, check: null },
+    ],
+  };
+
+  expect(
+    cs.availableModelsForRole({
+      data,
+      role: "planning",
+      model: "",
+      provider: "openai",
+      connectionID: "conn-1",
+    }),
+  ).toEqual(["active-custom", "proxy-alpha", "gpt-5.4", "proxy-beta", "gpt-4.1", "o3"]);
+
+  expect(
+    cs.availableModelsForRole({
+      data,
+      role: "build",
+      model: "my-custom-deploy",
+      provider: "openai",
+      connectionID: "conn-1",
+    }),
+  ).toEqual(["my-custom-deploy", "proxy-alpha", "gpt-5.4", "proxy-beta", "gpt-4.1", "o3"]);
+
+  expect(
+    cs.availableModelsForRole({
+      data,
+      role: "build",
+      model: "",
+      provider: "anthropic",
+      connectionID: "conn-2",
+    }),
+  ).toEqual(["claude-sonnet-4-6", "claude-opus-4-6"]);
 });

@@ -4,12 +4,15 @@ import type { ServerWebSocket } from "bun";
 import { fixtureValue } from "../../../../../test/fixtures/value";
 import { appRuntimeOrigin } from "../../shared/runtime-origins";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { appRequestFailureResponse } from "./embedding";
 import type { RuntimeAttempt } from "./contracts";
 import { createRuntimeDemand, runtimeDocumentRequest } from "./demand";
-import { previewBridgeResponse, scopeRuntimeEmbedding } from "./embedding";
+import {
+  appRequestFailureResponse,
+  previewAttachmentFailure,
+  previewBridgeResponse,
+  scopeRuntimeEmbedding,
+} from "./embedding";
 import { RuntimeHub, type RuntimeSocketData } from "./hub";
-import { previewAttachmentFailure } from "./embedding";
 import {
   retryableMainPreview,
   runtimeReconnecting,
@@ -81,7 +84,7 @@ describe("runtime workspace state, demand, and origins", () => {
     ];
     const formsTab = { ...preview, appChannel: "app-forms" };
     const paused = { ...ready, state: "paused" };
-    const reconn = { ...ready, state: "starting", failure: "child connector reconnecting" };
+    const reconn = { ...ready, state: "starting", readyAt: "2026-01-01T00:00:00Z" };
     const stTab: WorkspaceTab = { ...ide, view: "preview", id: "preview:staging" };
     const stURL = "/api/runtime-access?embed=1&path=%2Fruntime%2Fattempt-1%2Fapp%2F";
 
@@ -122,8 +125,7 @@ describe("runtime workspace state, demand, and origins", () => {
     const pReconn = {
       ...ready,
       runtimeKind: "staging" as const,
-      state: "starting",
-      failure: "parent connector reconnecting",
+      state: "reconnecting",
     };
     expect(url(stTab, pid, [pReconn], stURL)).toBe(stURL);
 
@@ -556,30 +558,34 @@ describe("runtimeReconnecting", () => {
   };
 
   test.each([
-    [undefined, undefined, false],
-    ["starting", undefined, false],
-    ["starting", "parent connector reconnecting", true],
-    ["starting", "child connector reconnecting", true],
-    ["starting", "Waiting for runtime connectors", true],
-    ["ready", "Waiting for runtime connectors", true],
-    ["ready", "parent connector reconnecting", true],
-    ["ready", undefined, false],
-    ["starting", "Native execution crashed", false],
-    ["failed", "Waiting for runtime connectors", false],
-    ["stopped", "child connector reconnecting", false],
-    ["paused", "Waiting for runtime connectors", false],
-  ] as const)("state=%s failure=%s -> %s", (state, failure, expected) => {
-    const attempt = state ? { ...baseAttempt, state, ...(failure ? { failure } : {}) } : undefined;
+    [undefined, undefined, undefined, false],
+    ["starting", undefined, undefined, false],
+    ["starting", "2026-01-01T00:00:00Z", undefined, true],
+    ["reconnecting", undefined, undefined, true],
+    ["ready", "2026-01-01T00:00:00Z", undefined, false],
+    ["starting", "2026-01-01T00:00:00Z", "Native execution crashed", false],
+    ["failed", "2026-01-01T00:00:00Z", undefined, false],
+    ["stopped", "2026-01-01T00:00:00Z", undefined, false],
+    ["paused", "2026-01-01T00:00:00Z", undefined, false],
+  ] as const)("state=%s readyAt=%s failure=%s -> %s", (state, readyAt, failure, expected) => {
+    const attempt = state
+      ? {
+          ...baseAttempt,
+          state,
+          ...(readyAt ? { readyAt } : {}),
+          ...(failure ? { failure } : {}),
+        }
+      : undefined;
     expect(runtimeReconnecting(attempt)).toBe(expected);
   });
 
-  test("runtimeWorkspaceURL keeps attached tab URL while waiting for runtime connectors", () => {
+  test("runtimeWorkspaceURL keeps attached tab URL while reconnecting", () => {
     const attachedURL =
       "/api/runtime-access?embed=1&path=%2Fruntime%2Fattempt-1%2Fpreview%2Fweb%2F";
     const waiting = {
       ...baseAttempt,
       state: "starting",
-      failure: "Waiting for runtime connectors",
+      readyAt: "2026-01-01T00:00:00Z",
     };
     expect(runtimeWorkspaceURL(previewTab, baseAttempt.projectId, [waiting], attachedURL)).toBe(
       attachedURL,

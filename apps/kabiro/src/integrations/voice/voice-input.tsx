@@ -1,7 +1,7 @@
 import { onSettled, Repeat, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
-import { formatVoiceDuration, useVoiceDictation } from "./voice-recorder";
+import { useVoiceDictation } from "./voice-recorder";
 
 export function insertDictatedText(textarea: HTMLTextAreaElement, transcript: string): string {
   const clean = transcript.trim();
@@ -98,7 +98,7 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
 
         <Show when={voice.phase() === "recording"}>
           <fieldset
-            class="voice-recording-pill m-0 inline-flex h-[var(--control-height)] items-center gap-1.5 rounded-pill border border-line-danger bg-danger-surface py-0 pr-1 pl-2 font-mono text-xs font-medium leading-none text-danger"
+            class="voice-recording-pill m-0 inline-flex h-[var(--control-height)] items-center gap-1.5 rounded-pill border border-line-danger bg-danger-surface py-0 pr-1 pl-2 font-sans text-xs font-medium leading-none text-danger"
             aria-label={t("voice.ariaRecordingControls")}
           >
             <span
@@ -109,9 +109,6 @@ export function VoiceInputButton(props: VoiceInputButtonProps) {
               <Repeat count={4}>
                 {(i) => <span style={{ "--bar-level": String(voice.levels()[i]) }} />}
               </Repeat>
-            </span>
-            <span class="voice-timer min-w-7 tabular-nums text-ink" aria-live="off">
-              {formatVoiceDuration(voice.elapsed())}
             </span>
             <button
               type="button"

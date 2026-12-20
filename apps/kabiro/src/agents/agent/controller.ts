@@ -1,45 +1,226 @@
+import { and, eq, exists, inArray, isNotNull, sql as query } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
+import { notifyChangeById } from "#db/invalidation";
+import { agentTurn, change, project, runtimeAttempt, ticket } from "#db/schema";
 import type { CodingReasoning } from "#domain/models";
-import type { RuntimeHub } from "../../coding/runtime/api";
+import { RuntimeParentOperationError, substrateRepositoryCloneURL } from "#domain/runtime";
+import {
+  NO_CHANGES_TO_COMMIT,
+  prepareAndPushChangeCommit,
+  type RuntimeHub,
+} from "../../coding/runtime/api";
 import { reportFailure } from "../../platform/server/failure-log";
-import { createRecordedOpenCodeUsage } from "../../platform/usage/record-opencode";
+import { createRecordedOpenCodeUsage } from "../../platform/usage/api";
 import {
   createDefaultModelConnections,
   type createModelConnections,
   createModelSettingsController,
 } from "../models/api";
 import { createAgentTurnStore, type TurnMcpBinding } from "../turn-authority/api";
-import { createAgentCandidates } from "./candidate-agent";
-import { createChangeAdmission, createReviewAdmission } from "./change-admission";
+import { earlierSubmissionUnchanged, noChangesToSubmit } from "./candidate";
+import { createChangeAdmission } from "./change-admission";
 import { createAgentDispatcher } from "./controller-dispatch";
 import { createAgentMonitor } from "./controller-monitor";
-import type { AgentActivity, AgentBrowser, Database, RuntimeController } from "./controller-types";
+import {
+  type AgentActivity,
+  type AgentBrowser,
+  type AgentCandidates,
+  bounded,
+  type Database,
+  type RuntimeController,
+  readableError,
+} from "./controller-types";
 import { createAgentViews } from "./controller-views";
 import { createAttemptOpenCodeClient, createOpenCodeEvents } from "./opencode-adapter";
+import { createReviewAdmission } from "./review-admission";
 import { createSessionArchives } from "./session-archive";
 import { createChangeAgentStop } from "./stop";
 
 type ActivityListener = { notify(): void; attemptID?: string; detach?: () => void };
 
-function createAgentActivity(
+function createAgentCandidates(
+  database: Database,
   hub: RuntimeHub,
-  browser: AgentBrowser | undefined,
-): AgentActivity & { run(work: Promise<void>, changeID?: string): void } {
+  isClosed: () => boolean,
+): AgentCandidates {
+  const committing = new Map<string, Promise<void>>();
+  const turns = createAgentTurnStore(database);
+  const waitingSession = (
+    db: DbExecutor,
+    target: { id: string; changeID: string; attemptID: string },
+    requireCurrent = false,
+  ) =>
+    and(
+      eq(change.id, target.changeID),
+      eq(change.sessionState, "waiting"),
+      eq(change.sessionActiveTurnId, target.id),
+      eq(change.sessionRuntimeAttemptId, target.attemptID),
+      requireCurrent ? eq(change.runtimeAttemptId, target.attemptID) : undefined,
+      exists(
+        db
+          .select({ id: agentTurn.id })
+          .from(agentTurn)
+          .where(
+            and(
+              eq(agentTurn.id, target.id),
+              isNotNull(agentTurn.codingPromptId),
+              eq(agentTurn.codingRuntimeAttemptId, target.attemptID),
+              eq(agentTurn.codingSessionId, change.opencodeSessionId),
+            ),
+          ),
+      ),
+    );
+
+  async function performCommit(turnID: string) {
+    if (isClosed()) return;
+    const [row] = await database.db
+      .select({
+        id: agentTurn.id,
+        changeID: change.id,
+        attemptID: runtimeAttempt.id,
+        branchName: change.branchName,
+        baseSHA: change.baseSha,
+        headSHA: change.headSha,
+        mergeParentSHA: query<string | null>`${change.meta}->>'integrationConflictBaseSha'`,
+        ticketTitle: ticket.title,
+        repositoryURL: project.repositoryUrl,
+        nativeIntent: runtimeAttempt.spec,
+      })
+      .from(agentTurn)
+      .innerJoin(change, eq(change.id, agentTurn.changeId))
+      .innerJoin(ticket, eq(ticket.id, change.ticketId))
+      .innerJoin(project, eq(project.id, change.projectId))
+      .innerJoin(runtimeAttempt, eq(runtimeAttempt.id, change.runtimeAttemptId))
+      .where(
+        and(
+          eq(agentTurn.id, turnID),
+          eq(agentTurn.state, "completed"),
+          eq(change.sessionActiveTurnId, turnID),
+          eq(change.sessionState, "waiting"),
+        ),
+      );
+    if (!row) return;
+    const expectedParentSHA = row.headSHA ?? row.baseSHA;
+    const mergeParentSha = row.mergeParentSHA ?? "";
+    const target = { id: row.id, changeID: row.changeID, attemptID: row.attemptID };
+    try {
+      const commitSHA = await prepareAndPushChangeCommit(
+        (attemptID, op) => hub.parentOperation(attemptID, op),
+        {
+          attemptID: row.attemptID,
+          operationId: row.id,
+          prepareAction: "git-prepare-commit",
+          expectedPrepareSha: expectedParentSHA,
+          mergeParentSha,
+          commitMessage: row.ticketTitle,
+          authorName: "Kabiro",
+          authorEmail: "kabiro@localhost",
+          branch: row.branchName,
+          repositoryURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent),
+          username: process.env["KABIRO_FORGEJO_OWNER"] ?? "kabiro",
+          password: process.env["KABIRO_FORGEJO_TOKEN"] ?? "",
+        },
+      );
+      await turns.observeCommit(row.id, async (tx) => {
+        await tx
+          .update(agentTurn)
+          .set({
+            meta: query`${agentTurn.meta} || jsonb_build_object('committedSha', ${commitSHA}::text, 'committedAt', now()::text)`,
+          })
+          .where(eq(agentTurn.id, row.id));
+        const [committed] = await tx
+          .update(change)
+          .set({
+            headSha: commitSHA,
+            submittedCommitSha: commitSHA,
+            failure: null,
+            ...(mergeParentSha ? { integrationBaseSha: mergeParentSha } : {}),
+            sessionState: "committed",
+            meta: query`${change.meta} || jsonb_build_object('committedAt', now()::text, 'commitSource', 'agent', 'integrationConflictBaseSha', NULL::text, 'sessionLastError', NULL::text)`,
+            sessionUpdatedAt: query`now()`,
+          })
+          .where(
+            and(
+              waitingSession(tx, target, true),
+              inArray(change.state, ["starting", "active"]),
+              query`COALESCE(${change.headSha}, ${change.baseSha}) = ${expectedParentSHA}`,
+            ),
+          )
+          .returning({ id: change.id });
+        if (committed) await notifyChangeById(tx, row.changeID);
+      });
+    } catch (cause) {
+      if (
+        cause instanceof RuntimeParentOperationError &&
+        cause.action === "git-prepare-commit" &&
+        cause.message === NO_CHANGES_TO_COMMIT
+      ) {
+        const diagnostic = noChangesToSubmit + (row.headSHA ? earlierSubmissionUnchanged : "");
+        await turns.observeCommit(row.id, async (tx) => {
+          await tx
+            .update(agentTurn)
+            .set({
+              meta: query`${agentTurn.meta} || jsonb_build_object('emptyCommitSummary', ${diagnostic}::text)`,
+            })
+            .where(eq(agentTurn.id, row.id));
+          const [waited] = await tx
+            .update(change)
+            .set({
+              sessionState: "waiting",
+              meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${diagnostic}::text)`,
+              sessionUpdatedAt: query`now()`,
+            })
+            .where(waitingSession(tx, target))
+            .returning({ id: change.id });
+          if (waited) await notifyChangeById(tx, row.changeID);
+        });
+        return;
+      }
+      const detail = bounded(readableError(cause), 2_000);
+      await turns.observeCommit(row.id, async (tx) => {
+        const [failed] = await tx
+          .update(change)
+          .set({
+            failure: detail,
+            sessionState: "failed",
+            submittedCommitSha: null,
+            meta: query`${change.meta} || jsonb_build_object('sessionLastError', ${detail}::text)`,
+            sessionUpdatedAt: query`now()`,
+          })
+          .where(waitingSession(tx, target, true))
+          .returning({ id: change.id });
+        if (failed) await notifyChangeById(tx, row.changeID);
+      });
+    }
+  }
+
+  return {
+    async commitTurn(turnID: string) {
+      if (isClosed()) return;
+      const existing = committing.get(turnID);
+      if (existing) return existing;
+      const work = performCommit(turnID).finally(() => {
+        if (committing.get(turnID) === work) committing.delete(turnID);
+      });
+      committing.set(turnID, work);
+      await work;
+    },
+  };
+}
+
+function createAgentActivity(hub: RuntimeHub, browser: AgentBrowser | undefined): AgentActivity {
   const observationController = new AbortController();
-  const nativeEvents = createOpenCodeEvents((attemptID) =>
-    createAttemptOpenCodeClient(hub, attemptID),
-  );
+  const nativeEvents = createOpenCodeEvents((id) => createAttemptOpenCodeClient(hub, id));
   const activityListeners = new Map<string, Set<ActivityListener>>();
   const background = new Set<Promise<void>>();
   let closed = false;
 
   const notifyActivity = (changeID?: string) => {
     if (changeID) {
-      for (const listener of activityListeners.get(changeID) ?? []) listener.notify();
+      for (const l of activityListeners.get(changeID) ?? []) l.notify();
       return;
     }
-    for (const listeners of activityListeners.values())
-      for (const listener of listeners) listener.notify();
+    for (const listeners of activityListeners.values()) for (const l of listeners) l.notify();
   };
 
   return {
@@ -50,7 +231,34 @@ function createAgentActivity(
       if (closed) return;
       for (const listener of activityListeners.get(changeID) ?? []) {
         if (listener.attemptID === attemptID) continue;
-        const detach = attemptID ? nativeEvents.subscribe(attemptID, listener.notify) : undefined;
+        let deltaTimer: ReturnType<typeof setTimeout> | undefined;
+        const onEvent = (type: string) => {
+          if (type.endsWith(".delta") || type === "session.tool.progress") {
+            if (!deltaTimer) {
+              deltaTimer = setTimeout(() => {
+                deltaTimer = undefined;
+                listener.notify();
+              }, 350);
+              deltaTimer.unref?.();
+            }
+            return;
+          }
+          if (deltaTimer) {
+            clearTimeout(deltaTimer);
+            deltaTimer = undefined;
+          }
+          listener.notify();
+        };
+        const rawDetach = attemptID ? nativeEvents.subscribe(attemptID, onEvent) : undefined;
+        const detach = rawDetach
+          ? () => {
+              if (deltaTimer) {
+                clearTimeout(deltaTimer);
+                deltaTimer = undefined;
+              }
+              rawDetach();
+            }
+          : undefined;
         listener.detach?.();
         if (attemptID) listener.attemptID = attemptID;
         else delete listener.attemptID;
@@ -78,8 +286,6 @@ function createAgentActivity(
         if (changeID) notifyActivity(changeID);
       });
     },
-    // Stop observing and join owned work before its database/transport is
-    // disposed. Durable intent remains recoverable; this does not issue Stop.
     async shutdown() {
       closed = true;
       observationController.abort();
@@ -101,14 +307,11 @@ export function createAgentController(
     allowedOrigins?: readonly string[];
   },
   mcpBinding?: TurnMcpBinding,
-  hooks?: { onBeforeSessionRead?: () => Promise<void> | void },
 ) {
   const activity = createAgentActivity(hub, browser);
   const turns = createAgentTurnStore(database, mcpBinding);
   const usageJournal = createRecordedOpenCodeUsage(database);
-  const archives = createSessionArchives(database, (attemptID) =>
-    createAttemptOpenCodeClient(hub, attemptID),
-  );
+  const archives = createSessionArchives(database, (id) => createAttemptOpenCodeClient(hub, id));
   const modelSettings = models?.settings ?? createModelSettingsController(database);
   const modelConnections =
     models?.connections ??
@@ -128,35 +331,16 @@ export function createAgentController(
     return { modelId, ...(modelConnection ? { modelConnection } : {}) };
   });
   const candidates = createAgentCandidates(database, hub, activity.isClosed);
-  const shared = {
-    database,
-    hub,
-    browser,
-    turns,
-    admission,
-    usageJournal,
-    activity,
-  };
-  const monitoring = createAgentMonitor({
-    ...shared,
-    archives,
-    candidates,
-    stop,
-  });
+  const shared = { database, hub, browser, turns, admission, usageJournal, activity };
+  const monitoring = createAgentMonitor({ ...shared, archives, candidates, stop });
   const dispatcher = createAgentDispatcher({
     ...shared,
     runtime,
     candidates,
-    monitor: monitoring.monitor,
+    observeTurn: monitoring.observeTurn,
     isMonitoring: monitoring.isMonitoring,
   });
-  const views = createAgentViews({
-    database,
-    hub,
-    archives,
-    activity,
-    onBeforeSessionRead: hooks?.onBeforeSessionRead,
-  });
+  const views = createAgentViews({ database, hub, archives, activity });
 
   async function admitAndDispatch(
     changeID: string,
@@ -172,11 +356,8 @@ export function createAgentController(
     shutdown: activity.shutdown,
     subscribeActivity: activity.subscribeActivity,
     runtimeActivityChanged: (changeID?: string) => activity.notifyActivity(changeID),
-    recover: dispatcher.recover,
+    recover: async () => void (await dispatcher.dispatchPending({ recover: true })),
     dispatchPending: dispatcher.dispatchPending,
-    dispatchRuntimePending: dispatcher.dispatchRuntimePending,
-    dispatchReadyPending: dispatcher.dispatchReadyPending,
-
     start: (
       changeID: string,
       userID: string,
@@ -192,7 +373,6 @@ export function createAgentController(
           ...(contextID ? { contextId: contextID } : {}),
         }),
       ),
-
     admitStartIn: (
       tx: DbExecutor,
       changeID: string,
@@ -205,7 +385,6 @@ export function createAgentController(
         commandId,
         ...(codingReasoning ? { codingReasoning } : {}),
       }),
-
     prompt: (
       changeID: string,
       text: string,
@@ -222,7 +401,6 @@ export function createAgentController(
           ...(contextID ? { contextId: contextID } : {}),
         }),
       ),
-
     async admitPromptIn(
       tx: DbExecutor,
       changeID: string,
@@ -231,17 +409,12 @@ export function createAgentController(
       commandId: string,
     ) {
       if (activity.isClosed()) throw new Error("Agent controller is closed");
-      const accepted = await admission.admitIn(tx, changeID, userID, {
-        kind: "change-prompt",
-        commandId,
-        text,
-      });
-      return accepted.turn.id;
+      return (
+        await admission.admitIn(tx, changeID, userID, { kind: "change-prompt", commandId, text })
+      ).turn.id;
     },
-
     review: (changeID: string, reviewID: string, userID: string) =>
       admitAndDispatch(changeID, () => admitReview(changeID, reviewID, userID)),
-
     async stop(changeID: string) {
       await stop.persist(changeID);
       activity.notifyActivity(changeID);
@@ -249,7 +422,6 @@ export function createAgentController(
       await stop.confirm(changeID).catch(() => {});
       return views.get(changeID);
     },
-
     retainedMessages: views.retainedMessages,
     newConversation: views.newConversation,
     get: views.get,

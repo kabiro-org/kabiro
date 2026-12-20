@@ -1,5 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql as query } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { and, eq, inArray, isNull, sql as query } from "drizzle-orm";
 import { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
@@ -30,30 +29,6 @@ export const workspaceSubmissionInput = z.strictObject({
   message: z.string().trim().min(1).max(240),
 });
 
-type Saved = {
-  workspaceID: string;
-  changeID: string;
-  attemptID: string;
-  repositoryURL: string;
-  nativeIntent: unknown;
-  branch: string;
-  authorName: string;
-  authorEmail: string;
-};
-
-type RecordedSubmission = {
-  id: string;
-  workspaceID: string;
-  changeID: string;
-  attemptID: string;
-  actorID: string;
-  expectedHead: string;
-  remoteHead: string;
-  message: string;
-  state: string;
-  commitSHA: string | null;
-};
-
 const KNOWN_REJECTIONS = new Set([
   NO_CHANGES_TO_COMMIT,
   "workspace HEAD no longer matches the commit intent",
@@ -65,18 +40,37 @@ export function createWorkspaceSubmission(
   hub: Pick<RuntimeHub, "parentOperation" | "connected">,
   forge: Pick<ReturnType<typeof createForgejoClient>, "getBranch">,
   credentials: { username: string; password: string },
-  writing: {
-    protect(changeID: string, writers: readonly string[]): Promise<void>;
-  },
+  writing: { protect(changeID: string, writers: readonly string[]): Promise<void> },
 ) {
   const pending = new Set<Promise<unknown>>();
   const queue = createKeyedQueue();
-  const inFlightChanges = new Map<string, number>();
   let closing = false;
 
-  async function scope(userID: string, workspaceID: string): Promise<Saved> {
-    await database.db.transaction((tx) => workspaceAuthorityIn(tx, workspaceID, userID));
-    const [row] = await database.db
+  const findSubmission = async (id: string) =>
+    (
+      await database.db
+        .select({
+          requestID: query<string>`${change.meta}->'submission'->>'id'`,
+          workspaceID: query<string>`${change.meta}->'submission'->>'workspaceId'`,
+          changeID: change.id,
+          attemptID: query<string>`coalesce(${change.meta}->'submission'->>'attemptId', ${change.runtimeAttemptId}::text)`,
+          submittedBy: query<string>`${change.meta}->'submission'->>'actorId'`,
+          state: query<string>`coalesce(${change.meta}->'submission'->>'state', 'failed')`,
+          commitSHA: query<string | null>`${change.meta}->'submission'->>'commitSha'`,
+        })
+        .from(change)
+        .where(query`${change.meta}->'submission'->>'id' = ${id}::text`)
+        .limit(1)
+    )[0] ?? null;
+
+  async function loadAuthorizedScopeIn(
+    tx: DbExecutor,
+    userID: string,
+    workspaceID: string,
+    write: boolean,
+  ) {
+    await (write ? workspaceWriteAuthorityIn : workspaceAuthorityIn)(tx, workspaceID, userID);
+    const [row] = await tx
       .select({
         workspaceID: developmentWorkspace.id,
         changeID: change.id,
@@ -112,266 +106,16 @@ export function createWorkspaceSubmission(
         "conflict",
         "Start the selected Ticket Workspace before submitting saved source",
       );
-    substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent);
-    return row;
-  }
-
-  async function findSubmission(id: string): Promise<RecordedSubmission | null> {
-    const [row] = await database.db
-      .select({
-        id: query<string>`${change.meta}->'submission'->>'id'`,
-        workspaceID: query<string>`${change.meta}->'submission'->>'workspaceId'`,
-        changeID: change.id,
-        attemptID: query<string>`coalesce(${change.meta}->'submission'->>'attemptId', ${change.runtimeAttemptId}::text)`,
-        actorID: query<string>`${change.meta}->'submission'->>'actorId'`,
-        expectedHead: query<string>`coalesce(${change.meta}->'submission'->>'expectedHead', '')`,
-        remoteHead: query<string>`coalesce(${change.meta}->'submission'->>'remoteHead', '')`,
-        message: query<string>`coalesce(${change.meta}->'submission'->>'message', '')`,
-        state: query<string>`coalesce(${change.meta}->'submission'->>'state', 'failed')`,
-        commitSHA: query<string | null>`${change.meta}->'submission'->>'commitSha'`,
-      })
-      .from(change)
-      .where(query`${change.meta}->'submission'->>'id' = ${id}::text`)
-      .limit(1);
-    return row ?? null;
-  }
-
-  const view = (record: RecordedSubmission) => ({
-    requestID: record.id,
-    workspaceID: record.workspaceID,
-    changeID: record.changeID,
-    attemptID: record.attemptID,
-    state: record.state,
-    commitSHA: record.commitSHA,
-    submittedBy: record.actorID,
-  });
-
-  function sameInput(
-    record: RecordedSubmission,
-    userID: string,
-    input: z.infer<typeof workspaceSubmissionInput>,
-  ) {
-    if (
-      record.workspaceID !== input.workspaceID ||
-      record.actorID !== userID ||
-      record.expectedHead !== input.expectedHead ||
-      record.remoteHead !== input.expectedRemoteHead ||
-      record.message !== input.message
-    )
-      throw new CommandError("conflict", "Submission identity already records different input");
-  }
-
-  async function authorize(tx: DbExecutor, saved: Saved, userID: string) {
-    const locked = await readChangeScopeIn(tx, saved.changeID);
-    await workspaceWriteAuthorityIn(tx, saved.workspaceID, userID);
-    if (!locked.available)
+    if (write && !(await readChangeScopeIn(tx, row.changeID)).available)
       throw new CommandError("conflict", "Shared submission authority changed");
-    const attempt = alias(runtimeAttempt, "attempt");
-    const [active] = await tx
-      .select({ id: change.id })
-      .from(change)
-      .innerJoin(attempt, eq(attempt.id, change.runtimeAttemptId))
-      .where(
-        and(
-          eq(change.id, saved.changeID),
-          eq(attempt.id, saved.attemptID),
-          eq(attempt.state, "ready"),
-          isNotNull(attempt.atespace),
-        ),
-      );
-    if (!active)
-      throw new CommandError("conflict", "Submission dispatch no longer matches its saved intent");
-  }
-
-  async function prepareAndPushSubmission(
-    saved: Saved,
-    input: z.infer<typeof workspaceSubmissionInput>,
-    cloneURL: string,
-  ) {
-    const repository = forgeRepositoryFromURL(cloneURL);
-    return prepareAndPushChangeCommit((attemptID, op) => hub.parentOperation(attemptID, op), {
-      attemptID: saved.attemptID,
-      operationId: input.requestID,
-      prepareAction: "git-prepare-commit",
-      expectedPrepareSha: input.expectedHead,
-      expectedPushSha: input.expectedRemoteHead,
-      commitMessage: input.message,
-      authorName: saved.authorName,
-      authorEmail: saved.authorEmail,
-      branch: saved.branch,
-      repositoryURL: cloneURL,
-      username: credentials.username,
-      password: credentials.password,
-      beforePush: async (commitSHA) => {
-        const remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
-        if (remoteHead === commitSHA) return "already-pushed";
-        if (remoteHead !== input.expectedRemoteHead)
-          throw new CommandError(
-            "conflict",
-            "Ticket branch changed outside this submission. Nothing was force-pushed.",
-          );
-        await writing.protect(saved.changeID, [credentials.username]);
-        return "push";
-      },
-      confirmRemote: async (commitSHA, remoteSHA) => {
-        const remoteHead =
-          remoteSHA === commitSHA
-            ? remoteSHA
-            : (await forge.getBranch(repository, saved.branch))?.headSha;
-        if (remoteHead !== commitSHA)
-          throw new CommandError(
-            "unavailable",
-            "Exact submitted commit is not confirmed on the Ticket branch",
-          );
-        return true;
-      },
-    });
-  }
-
-  async function recordSubmissionSuccess(
-    saved: Saved,
-    userID: string,
-    input: z.infer<typeof workspaceSubmissionInput>,
-    cloneURL: string,
-    commitSHA: string,
-  ) {
-    await database.db.transaction(async (tx) => {
-      const locked = await readChangeScopeIn(tx, saved.changeID);
-      await tx
-        .update(change)
-        .set({
-          headSha: commitSHA,
-          submittedCommitSha: commitSHA,
-          failure: null,
-          meta: query`${change.meta} || jsonb_build_object(
-            'committedAt', now()::text,
-            'commitSource', 'workspace',
-            'integrationConflictBaseSha', NULL::text,
-            'submission', ${JSON.stringify({
-              id: input.requestID,
-              workspaceId: input.workspaceID,
-              actorId: userID,
-              attemptId: saved.attemptID,
-              expectedHead: input.expectedHead,
-              remoteHead: input.expectedRemoteHead,
-              message: input.message,
-              repositoryUrl: cloneURL,
-              state: "succeeded",
-              commitSha: commitSHA,
-              error: null,
-            })}::text::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
-          )`,
-        })
-        .where(eq(change.id, saved.changeID));
-      if (locked.available)
-        await tx
-          .update(change)
-          .set({ state: "active", failure: null, version: query`${change.version}+1` })
-          .where(
-            and(
-              eq(change.id, saved.changeID),
-              eq(change.runtimeAttemptId, saved.attemptID),
-              inArray(change.state, ["starting", "failed"]),
-            ),
-          );
-      await notifyChangeById(tx, saved.changeID);
-    });
-  }
-
-  async function recordSubmissionRejection(
-    saved: Saved,
-    userID: string,
-    input: z.infer<typeof workspaceSubmissionInput>,
-    cloneURL: string,
-    message: string,
-  ) {
-    const outcome = await database.db.transaction(async (tx) => {
-      await readChangeScopeIn(tx, saved.changeID);
-      const [current] = await tx
-        .select({
-          headSha: change.headSha,
-          baseSha: change.baseSha,
-          submissionState: query<string | null>`${change.meta}->'submission'->>'state'`,
-        })
-        .from(change)
-        .where(eq(change.id, saved.changeID));
-      if (!current) return "head-changed" as const;
-      if (current.headSha !== null || current.submissionState === "succeeded") {
-        return "preserve" as const;
-      }
-      const rows = await tx
-        .update(change)
-        .set({
-          failure: message,
-          meta: query`${change.meta} || jsonb_build_object(
-            'submission', ${JSON.stringify({
-              id: input.requestID,
-              workspaceId: input.workspaceID,
-              actorId: userID,
-              attemptId: saved.attemptID,
-              expectedHead: input.expectedHead,
-              remoteHead: input.expectedRemoteHead,
-              message: input.message,
-              repositoryUrl: cloneURL,
-              state: "failed",
-              commitSha: null,
-              error: message,
-            })}::text::jsonb || jsonb_build_object('createdAt', now()::text, 'updatedAt', now()::text, 'completedAt', now()::text)
-          )`,
-        })
-        .where(
-          and(
-            eq(change.id, saved.changeID),
-            isNull(change.headSha),
-            eq(change.baseSha, input.expectedHead),
-          ),
-        )
-        .returning({ id: change.id });
-      if (rows.length === 1) await notifyChangeById(tx, saved.changeID);
-      return rows.length === 1 ? ("recorded" as const) : ("head-changed" as const);
-    });
-    if (outcome === "preserve") throw new CommandError("conflict", message);
-    if (outcome !== "recorded") throw new CommandError("conflict", "Workspace head changed");
-  }
-
-  async function executeSubmission(
-    saved: Saved,
-    userID: string,
-    input: z.infer<typeof workspaceSubmissionInput>,
-    cloneURL: string,
-    existing: RecordedSubmission | null,
-    waited: boolean,
-  ) {
-    const replayed = existing ?? (waited ? await findSubmission(input.requestID) : null);
-    if (replayed) {
-      sameInput(replayed, userID, input);
-      if (replayed.state === "succeeded" || replayed.state === "failed") return view(replayed);
-    }
-    try {
-      await database.db.transaction((tx) => authorize(tx, saved, userID));
-      const commitSHA = await prepareAndPushSubmission(saved, input, cloneURL);
-      await recordSubmissionSuccess(saved, userID, input, cloneURL, commitSHA);
-      return {
-        requestID: input.requestID,
-        workspaceID: input.workspaceID,
-        changeID: saved.changeID,
-        attemptID: saved.attemptID,
-        state: "succeeded",
-        commitSHA,
-        submittedBy: userID,
-      };
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "";
-      if (KNOWN_REJECTIONS.has(message)) {
-        await recordSubmissionRejection(saved, userID, input, cloneURL, message);
-      }
-      throw cause;
-    }
+    return { ...row, cloneURL: substrateRepositoryCloneURL(row.repositoryURL, row.nativeIntent) };
   }
 
   return {
     async inspect(userID: string, workspaceID: string) {
-      const saved = await scope(userID, z.uuid().parse(workspaceID));
+      const saved = await database.db.transaction((tx) =>
+        loadAuthorizedScopeIn(tx, userID, z.uuid().parse(workspaceID), false),
+      );
       const local = await readWorkspaceGitStatus(hub, saved.attemptID, saved.branch);
       if (local.branch !== saved.branch)
         throw new CommandError("conflict", "Checkout branch differs from the Ticket branch");
@@ -392,28 +136,116 @@ export function createWorkspaceSubmission(
       if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
       const task = (async () => {
         const input = workspaceSubmissionInput.parse(raw);
-        const existing = await findSubmission(input.requestID);
-        if (existing) {
-          await database.db.transaction((tx) =>
-            workspaceAuthorityIn(tx, input.workspaceID, userID),
+        return queue.run(input.workspaceID, async () => {
+          const existing = await findSubmission(input.requestID);
+          if (existing) {
+            if (existing.workspaceID !== input.workspaceID || existing.submittedBy !== userID)
+              throw new CommandError(
+                "conflict",
+                "Submission request ID belongs to a different workspace or user",
+              );
+            await database.db.transaction((tx) =>
+              workspaceAuthorityIn(tx, existing.workspaceID, userID),
+            );
+            return existing;
+          }
+          const saved = await database.db.transaction((tx) =>
+            loadAuthorizedScopeIn(tx, userID, input.workspaceID, true),
           );
-          sameInput(existing, userID, input);
-          if (existing.state === "succeeded" || existing.state === "failed") return view(existing);
-        }
-        const saved = await scope(userID, input.workspaceID);
-        const cloneURL = substrateRepositoryCloneURL(saved.repositoryURL, saved.nativeIntent);
-        const count = inFlightChanges.get(saved.changeID) ?? 0;
-        const waited = count > 0;
-        inFlightChanges.set(saved.changeID, count + 1);
-        try {
-          return await queue.run(saved.changeID, () =>
-            executeSubmission(saved, userID, input, cloneURL, existing, waited),
-          );
-        } finally {
-          const next = (inFlightChanges.get(saved.changeID) ?? 1) - 1;
-          if (next <= 0) inFlightChanges.delete(saved.changeID);
-          else inFlightChanges.set(saved.changeID, next);
-        }
+          const repository = forgeRepositoryFromURL(saved.cloneURL);
+          let commitSHA: string;
+          try {
+            commitSHA = await prepareAndPushChangeCommit(
+              (attemptID, op) => hub.parentOperation(attemptID, op),
+              {
+                attemptID: saved.attemptID,
+                operationId: input.requestID,
+                prepareAction: "git-prepare-commit",
+                expectedPrepareSha: input.expectedHead,
+                expectedPushSha: input.expectedRemoteHead,
+                commitMessage: input.message,
+                authorName: saved.authorName,
+                authorEmail: saved.authorEmail,
+                branch: saved.branch,
+                repositoryURL: saved.cloneURL,
+                username: credentials.username,
+                password: credentials.password,
+                beforePush: async (shaValue) => {
+                  const remoteHead = (await forge.getBranch(repository, saved.branch))?.headSha;
+                  if (remoteHead === shaValue) return "already-pushed";
+                  if (remoteHead !== input.expectedRemoteHead)
+                    throw new CommandError(
+                      "conflict",
+                      "Ticket branch changed outside this submission. Nothing was force-pushed.",
+                    );
+                  await writing.protect(saved.changeID, [credentials.username]);
+                  return "push";
+                },
+                confirmRemote: async (shaValue, remoteSHA) => {
+                  const remoteHead =
+                    remoteSHA === shaValue
+                      ? remoteSHA
+                      : (await forge.getBranch(repository, saved.branch))?.headSha;
+                  if (remoteHead !== shaValue)
+                    throw new CommandError(
+                      "unavailable",
+                      "Exact submitted commit is not confirmed on the Ticket branch",
+                    );
+                  return true;
+                },
+              },
+            );
+          } catch (cause) {
+            const msg = cause instanceof Error ? cause.message : "";
+            if (KNOWN_REJECTIONS.has(msg)) throw new CommandError("conflict", msg);
+            throw cause;
+          }
+          await database.db.transaction(async (tx) => {
+            const locked = await readChangeScopeIn(tx, saved.changeID);
+            await tx
+              .update(change)
+              .set({
+                headSha: commitSHA,
+                submittedCommitSha: commitSHA,
+                failure: null,
+                sessionState: query`CASE WHEN ${change.sessionState} IS NULL THEN NULL ELSE 'committed' END`,
+                sessionUpdatedAt: query`CASE WHEN ${change.sessionState} IS NULL THEN ${change.sessionUpdatedAt} ELSE now() END`,
+                meta: query`${change.meta} || jsonb_build_object(
+                  'committedAt', now()::text, 'commitSource', 'workspace',
+                  'integrationConflictBaseSha', NULL::text,
+                  'submission', jsonb_build_object('createdAt', now()::text) || ${JSON.stringify({
+                    id: input.requestID,
+                    workspaceId: input.workspaceID,
+                    actorId: userID,
+                    attemptId: saved.attemptID,
+                    state: "succeeded",
+                    commitSha: commitSHA,
+                  })}::text::jsonb)`,
+              })
+              .where(eq(change.id, saved.changeID));
+            if (locked.available)
+              await tx
+                .update(change)
+                .set({ state: "active", failure: null, version: query`${change.version}+1` })
+                .where(
+                  and(
+                    eq(change.id, saved.changeID),
+                    eq(change.runtimeAttemptId, saved.attemptID),
+                    inArray(change.state, ["starting", "failed"]),
+                  ),
+                );
+            await notifyChangeById(tx, saved.changeID);
+          });
+          return {
+            requestID: input.requestID,
+            workspaceID: input.workspaceID,
+            changeID: saved.changeID,
+            attemptID: saved.attemptID,
+            state: "succeeded",
+            commitSHA,
+            submittedBy: userID,
+          };
+        });
       })();
       pending.add(task);
       try {
@@ -426,7 +258,7 @@ export function createWorkspaceSubmission(
       const record = await findSubmission(z.uuid().parse(id));
       if (!record) throw new CommandError("not-found", "Workspace submission not found");
       await database.db.transaction((tx) => workspaceAuthorityIn(tx, record.workspaceID, userID));
-      return view(record);
+      return record;
     },
     async close() {
       closing = true;

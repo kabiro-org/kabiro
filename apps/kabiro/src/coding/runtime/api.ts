@@ -1,16 +1,10 @@
+export { type createRuntimeController, createRuntimeService } from "./controller";
+export { ensureAttemptReady, waitForRuntimeCondition } from "./demand";
+export { scopeRuntimeEmbedding } from "./embedding";
 export {
   NO_CHANGES_TO_COMMIT,
   prepareAndPushChangeCommit,
   readWorkspaceGitStatus,
-} from "./change-git";
-export { type createRuntimeController, createRuntimeService } from "./controller";
-export { ensureAttemptReady, waitForRuntimeCondition } from "./demand";
-export {
-  createDesktopVncHandler,
-  type DesktopVncSocketData,
-} from "./desktop-vnc";
-export { scopeRuntimeEmbedding } from "./embedding";
-export {
   resolveRepositoryRevision,
   runtimeSourceCapability,
 } from "./git-http";
@@ -19,6 +13,7 @@ export {
   RuntimeParentOperationError,
   type RuntimeSocketData,
 } from "./hub";
+export { createProjectAppPreviews } from "./previews";
 export { authorizeRuntimeSourceIn } from "./substrate";
 export {
   createRuntimeBootstrapEndpoint,
@@ -26,3 +21,4 @@ export {
   resolveActorEnvironmentEntryIn,
 } from "./substrate-bootstrap";
 export { createSubstrateBrowsers } from "./substrate-browser";
+export { ensureWorkspaceRecord } from "./substrate-provision";

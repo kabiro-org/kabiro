@@ -25,15 +25,15 @@ export const HEADER_TRIGGER_CHEVRON_CLASS =
 export const MENU_ACTIVE_ITEM_CLASS =
   "data-[selected=true]:bg-[color-mix(in_srgb,var(--material-accent)_72%,transparent)] data-[selected=true]:text-river-deep data-[selected=true]:data-[highlighted]:bg-accent-strong";
 
-const MENU_CONTENT_CLASS = `glass-menu grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] max-w-[calc(100vw-16px)] gap-0.5 ${FLOATING_SURFACE_CLASS}`;
-const MENU_ITEM_CLASS = `${FLOATING_MENU_ITEM_CLASS} px-2 font-medium focus-visible:bg-accent focus-visible:text-river-deep data-[danger=true]:text-danger data-[danger=true]:data-[highlighted]:bg-danger-surface data-[danger=true]:data-[highlighted]:text-danger data-[danger=true]:focus-visible:bg-danger-surface data-[danger=true]:focus-visible:text-danger pointer-coarse:min-h-11 [&_svg]:size-3.5 [&_svg]:flex-none`;
-
 export const MenuContent = (props: ComponentProps<typeof PrimitiveMenuContent>) => (
   <PrimitiveMenuContent
     sideOffset={props.sideOffset ?? 6}
     collisionPadding={props.collisionPadding ?? 8}
     {...omit(props, "class", "sideOffset", "collisionPadding")}
-    class={mergePartClass(MENU_CONTENT_CLASS, props.class)}
+    class={mergePartClass(
+      `glass-menu grid max-h-[var(--available-height,calc(100dvh-16px))] min-w-[11rem] max-w-[calc(100vw-16px)] gap-0.5 ${FLOATING_SURFACE_CLASS}`,
+      props.class,
+    )}
   />
 );
 
@@ -50,7 +50,10 @@ export const MenuGroupLabel = (props: ComponentProps<typeof PrimitiveMenuGroupLa
 export const MenuItem = (props: ComponentProps<typeof PrimitiveMenuItem>) => (
   <PrimitiveMenuItem
     {...omit(props, "class")}
-    class={mergePartClass(MENU_ITEM_CLASS, props.class)}
+    class={mergePartClass(
+      `${FLOATING_MENU_ITEM_CLASS} px-2 font-medium focus-visible:bg-accent focus-visible:text-river-deep data-[danger=true]:text-danger data-[danger=true]:data-[highlighted]:bg-danger-surface data-[danger=true]:data-[highlighted]:text-danger data-[danger=true]:focus-visible:bg-danger-surface data-[danger=true]:focus-visible:text-danger pointer-coarse:min-h-11 [&_svg]:size-3.5 [&_svg]:flex-none`,
+      props.class,
+    )}
   />
 );
 
@@ -95,68 +98,67 @@ export function createContextMenu() {
   };
 }
 
-export function ContextMenuPopover(props: {
+export const ContextMenuPopover = (props: {
   state: () => ContextMenuState | null;
   onClose: () => void;
-}) {
-  return (
-    <Show when={props.state()} keyed>
-      {(current) => (
-        <Menu open onOpenChange={(next) => !next && props.onClose()}>
-          <MenuContent
-            class="kabiro-context-menu min-w-[196px] max-w-[min(260px,calc(100vw-16px))] border-glass-border-strong"
-            anchor={{ x: current.x, y: current.y }}
-            side="bottom"
-            align="start"
-            sideOffset={0}
-            aria-label={current.label}
-          >
-            <For each={current.items} keyed={(item) => item.id}>
-              {(item) => (
-                <Show
-                  when={(() => {
-                    const cur = item();
-                    return cur.kind === "action" ? cur : undefined;
-                  })()}
-                  fallback={<MenuSeparator class="kabiro-context-separator" />}
-                >
-                  {(action) => (
-                    <MenuItem
-                      value={action().id}
-                      class="kabiro-context-item px-2 pointer-coarse:min-h-9"
-                      data-danger={action().danger ? "true" : undefined}
-                      destructive={Boolean(action().danger)}
-                      disabled={Boolean(action().disabled)}
-                      onSelect={() => {
-                        props.onClose();
-                        action().onSelect();
-                      }}
-                    >
-                      <Show when={action().icon}>
-                        {(icon) => (
-                          <MenuItemIcon class="kabiro-context-icon inline-grid size-3.5 flex-none place-items-center text-ink-muted group-data-[highlighted]:text-inherit group-focus-visible:text-inherit [&_svg]:size-3.5">
-                            <Icon name={icon()} />
-                          </MenuItemIcon>
-                        )}
-                      </Show>
-                      <span class="kabiro-context-label min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
-                        {action().label}
-                      </span>
-                      <Show when={action().shortcut}>
-                        {(shortcut) => (
-                          <kbd class="kabiro-context-shortcut flex-none font-mono text-[11px] font-medium leading-none text-ink-faint">
-                            {shortcut()}
-                          </kbd>
-                        )}
-                      </Show>
-                    </MenuItem>
-                  )}
-                </Show>
-              )}
-            </For>
-          </MenuContent>
-        </Menu>
-      )}
-    </Show>
-  );
-}
+}) => (
+  <Show when={props.state()} keyed>
+    {(current) => (
+      <Menu open onOpenChange={(next) => !next && props.onClose()}>
+        <MenuContent
+          class="kabiro-context-menu min-w-[196px] max-w-[min(260px,calc(100vw-16px))] border-glass-border-strong"
+          anchor={{ x: current.x, y: current.y }}
+          side="bottom"
+          align="start"
+          sideOffset={0}
+          aria-label={current.label}
+        >
+          <For each={current.items} keyed={(item) => item.id}>
+            {(item) => (
+              <Show
+                when={
+                  item().kind === "action"
+                    ? (item() as Extract<ContextMenuItem, { kind: "action" }>)
+                    : undefined
+                }
+                fallback={<MenuSeparator class="kabiro-context-separator" />}
+              >
+                {(action) => (
+                  <MenuItem
+                    value={action().id}
+                    class="kabiro-context-item px-2 pointer-coarse:min-h-9"
+                    data-danger={action().danger ? "true" : undefined}
+                    destructive={Boolean(action().danger)}
+                    disabled={Boolean(action().disabled)}
+                    onSelect={() => {
+                      props.onClose();
+                      action().onSelect();
+                    }}
+                  >
+                    <Show when={action().icon}>
+                      {(icon) => (
+                        <MenuItemIcon class="kabiro-context-icon inline-grid size-3.5 flex-none place-items-center text-ink-muted group-data-[highlighted]:text-inherit group-focus-visible:text-inherit [&_svg]:size-3.5">
+                          <Icon name={icon()} />
+                        </MenuItemIcon>
+                      )}
+                    </Show>
+                    <span class="kabiro-context-label min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+                      {action().label}
+                    </span>
+                    <Show when={action().shortcut}>
+                      {(shortcut) => (
+                        <kbd class="kabiro-context-shortcut flex-none font-mono text-[11px] font-medium leading-none text-ink-faint">
+                          {shortcut()}
+                        </kbd>
+                      )}
+                    </Show>
+                  </MenuItem>
+                )}
+              </Show>
+            )}
+          </For>
+        </MenuContent>
+      </Menu>
+    )}
+  </Show>
+);

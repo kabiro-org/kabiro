@@ -7,7 +7,6 @@ export function TrashWorkspace(props: {
   pending: boolean;
   onOpen(id: string): void;
   onRestore(id: string): void;
-  onRetry(id: string): void;
   hasMore?: boolean;
   onShowMore?(): void;
 }) {
@@ -41,25 +40,10 @@ export function TrashWorkspace(props: {
                 >
                   {ticket().title}
                 </button>
-                <Show when={ticket().trashStopPending}>
-                  <small role="status" class="text-xs text-ink-muted">
-                    {t("common.trashStoppingWork")}
-                  </small>
-                </Show>
-                <Show when={ticket().trashError}>
-                  <button
-                    type="button"
-                    class="quiet-button"
-                    disabled={props.pending}
-                    onClick={() => props.onRetry(ticket().id)}
-                  >
-                    {t("common.trashRetryStop")}
-                  </button>
-                </Show>
                 <button
                   type="button"
                   class="quiet-button"
-                  disabled={props.pending || Boolean(ticket().trashStopPending)}
+                  disabled={props.pending}
                   onClick={() => props.onRestore(ticket().id)}
                 >
                   {t("common.restore")}

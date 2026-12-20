@@ -11,24 +11,10 @@ export {
 } from "../access/authority";
 
 const INSTALLATION_MAINTENANCE_KEY = "maintenance";
-
 const runtimeQueue = createKeyedQueue();
 
 export function withRuntimeSingleflight<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return runtimeQueue.run(key, fn);
-}
-
-export async function withTryRuntimeSingleflight<T>(
-  key: string,
-  fn: () => Promise<T>,
-): Promise<{ acquired: true; value: T } | { acquired: false }> {
-  const release = runtimeQueue.tryAcquire(key);
-  if (!release) return { acquired: false };
-  try {
-    return { acquired: true, value: await fn() };
-  } finally {
-    release();
-  }
 }
 
 type Database = ReturnType<typeof createDatabase>;
@@ -37,8 +23,6 @@ export async function quarantineExpiredProjectTurn(
   database: Database,
   id: string,
 ): Promise<boolean> {
-  // On startup recovery, settle any leftover in-flight project turn as failed
-  // so the user can retry explicitly without auto-replay.
   const rows = await database.db
     .update(agentTurn)
     .set({
@@ -59,56 +43,13 @@ export async function quarantineExpiredProjectTurn(
   return rows.length === 1;
 }
 
-type MaintenanceCache = {
-  isListening: () => boolean;
-  value: boolean | undefined;
-};
-
-const maintenanceCaches = new WeakMap<Database, MaintenanceCache>();
-
-function invalidateMaintenanceCache(database: Database): void {
-  const entry = maintenanceCaches.get(database);
-  if (entry) entry.value = undefined;
-}
-
-export function wireMaintenanceInvalidation(
-  database: Database,
-  hub: {
-    isListening(): boolean;
-    onSettingChange(key: string, listener: () => void): () => void;
-    onListenReconnect(listener: () => void): () => void;
-  },
-): () => void {
-  const entry: MaintenanceCache = { isListening: () => hub.isListening(), value: undefined };
-  maintenanceCaches.set(database, entry);
-  const clear = () => {
-    entry.value = undefined;
-  };
-  const offSetting = hub.onSettingChange(INSTALLATION_MAINTENANCE_KEY, clear);
-  const offReconnect = hub.onListenReconnect(clear);
-  return () => {
-    offSetting();
-    offReconnect();
-    if (maintenanceCaches.get(database) === entry) maintenanceCaches.delete(database);
-  };
-}
-
-async function readMaintenanceState(database: Database): Promise<boolean> {
+export async function installationInMaintenance(database: Database): Promise<boolean> {
   const [state] = await database.db
     .select({ state: installationSetting.state })
     .from(installationSetting)
     .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
   if (!state) throw new Error("Installation maintenance state is unavailable");
   return state.state === "enabled";
-}
-
-export async function installationInMaintenance(database: Database) {
-  const entry = maintenanceCaches.get(database);
-  if (!entry?.isListening()) return readMaintenanceState(database);
-  if (entry.value !== undefined) return entry.value;
-  const value = await readMaintenanceState(database);
-  if (entry.isListening()) entry.value = value;
-  return value;
 }
 
 export async function beginInstallationMaintenance(database: Database) {
@@ -130,18 +71,12 @@ export async function beginInstallationMaintenance(database: Database) {
           SELECT 1 FROM kabiro.project p
           WHERE p.knowledge_state->'generation'->>'state' IN ('pending','running')
         )
-        OR EXISTS(
-          SELECT 1 FROM kabiro.project p
-          WHERE p.setup_state->'inspection'->>'state' IN ('inspecting','confirming')
-        )
         AS active`);
     if (work?.active)
       throw new Error(
         "Finish or explicitly stop active and unresolved work before upgrading. The running installation was not changed.",
       );
-    await notifyInvalidation(tx, { kind: "setting", key: "maintenance" });
   });
-  invalidateMaintenanceCache(database);
 }
 
 export async function finishInstallationMaintenance(database: Database) {
@@ -153,8 +88,4 @@ export async function finishInstallationMaintenance(database: Database) {
       updatedAt: expression`now()`,
     })
     .where(eq(installationSetting.key, INSTALLATION_MAINTENANCE_KEY));
-  invalidateMaintenanceCache(database);
-  if (typeof database.db.execute === "function") {
-    await notifyInvalidation(database.db, { kind: "setting", key: "maintenance" });
-  }
 }

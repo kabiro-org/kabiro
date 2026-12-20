@@ -10,21 +10,43 @@ import { t } from "../../app/i18n/client";
 
 type Scenario = VisualReview["scenarios"][number];
 
-const STANDARD_UNAVAILABLE_RECORDING_REASONS = new Set([
+const STANDARD_UNAVAILABLE_REASONS = new Set([
   "QA recording unavailable. App observations and review results are separate.",
   "Recording interrupted. App observations and QA results are retained separately.",
   "Recording interrupted. No App actions were repeated.",
   "Recording interrupted. Review results are separate.",
 ]);
+const GENERATED_PATTERNS = [
+  /(?:^|\/)(?:package-lock\.json|bun\.lock|yarn\.lock|pnpm-lock\.yaml)$/i,
+  /\.generated\.[a-z0-9]+$/i,
+  /(?:^|\/)migrations\/\d{4}_[a-z0-9_]+\.sql$/i,
+  /(?:^|\/)dist\//i,
+  /\.min\.(?:js|css)$/i,
+];
+const TEST_PATTERNS = [
+  /(?:^|\/)(?:test|tests|__tests__)\//i,
+  /\.(?:test|spec)\.[a-z0-9]+$/i,
+  /(?:^|\/)fixtures?\//i,
+];
+const readyInput = z.object({ documentId: z.uuid(), page: z.string().startsWith("/").max(4096) });
+const selectionInput = z.object({
+  type: z.literal("kabiro-review-selection"),
+  selectionId: z.uuid(),
+  documentId: z.uuid(),
+  region: reviewRegion,
+  page: z.string().startsWith("/").max(4096),
+  element: z.string().max(1000).optional(),
+  selector: z.string().max(1000).optional(),
+});
+
+export const reviewMediaURL = (changeID: string, mediaID: string) =>
+  `/api/changes/${changeID}/review/media/${mediaID}`;
 
 export function createObjectURL(source: () => Blob | undefined): () => string {
   const [url, setUrl] = createSignal("");
   onSettled(() => {
     const blob = source();
-    if (!blob) {
-      setUrl("");
-      return;
-    }
+    if (!blob) return void setUrl("");
     const created = URL.createObjectURL(blob);
     setUrl(created);
     return () => {
@@ -43,7 +65,7 @@ export function resolveRecordingNotice(
   if (recording.state === "recording" || recording.state === "intended")
     return t("workspace.recordingEmptyCapturing");
   if (recording.state === "unavailable")
-    return !recording.reason || STANDARD_UNAVAILABLE_RECORDING_REASONS.has(recording.reason)
+    return !recording.reason || STANDARD_UNAVAILABLE_REASONS.has(recording.reason)
       ? t("workspace.recordingEmptyUnavailable")
       : recording.reason;
   return undefined;
@@ -53,30 +75,57 @@ export function reviewTime(seconds: number, precise = false) {
   const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
   const value = Math.floor(safe);
   const hours = Math.floor(value / 3600);
-  const minutes = Math.floor(value / 60) % 60;
-  const time = `${String(minutes).padStart(hours ? 2 : 1, "0")}:${String(value % 60).padStart(2, "0")}`;
+  const time = `${String(Math.floor(value / 60) % 60).padStart(hours ? 2 : 1, "0")}:${String(value % 60).padStart(2, "0")}`;
   const clock = hours ? `${hours}:${time}` : time;
   return precise ? `${clock}.${Math.floor(safe * 10) % 10}` : clock;
 }
 
 export const timedScenarios = (scenarios: readonly Scenario[]) =>
   scenarios
-    .filter((item) => item.observationKind !== "source" && item.hasRecordingPosition !== false)
+    .filter((i) => i.observationKind !== "source" && i.hasRecordingPosition !== false)
     .toSorted((a, b) => a.startedMs - b.startedMs);
 
 export const scenarioAt = (scenarios: readonly Scenario[], seconds: number) =>
-  timedScenarios(scenarios).findLast((item) => item.startedMs <= seconds * 1000);
+  timedScenarios(scenarios).findLast((i) => i.startedMs <= seconds * 1000);
 
-export function adjacentScenario(
+export const adjacentScenario = (
   scenarios: readonly Scenario[],
   seconds: number,
   direction: -1 | 1,
-) {
+) => {
   const chapters = timedScenarios(scenarios);
   const ms = seconds * 1000;
   return direction === 1
-    ? chapters.find((item) => item.startedMs > ms + 50)
-    : chapters.findLast((item) => item.startedMs < ms - 50);
+    ? chapters.find((i) => i.startedMs > ms + 50)
+    : chapters.findLast((i) => i.startedMs < ms - 50);
+};
+
+export const shouldPreservePausedScenario = (selected: Scenario | undefined, seconds: number) =>
+  Boolean(
+    selected &&
+      (selected.observationKind === "source" ||
+        selected.hasRecordingPosition === false ||
+        Math.abs(selected.startedMs - seconds * 1000) <= 50),
+  );
+
+export type ChapterOverlayBadge = {
+  readonly index: number;
+  readonly total: number;
+  readonly scenario: Scenario;
+};
+
+export function chapterBadgeAt(
+  scenarios: readonly Scenario[],
+  playheadSeconds: number,
+): ChapterOverlayBadge | undefined {
+  const chapters = timedScenarios(scenarios);
+  const ms = playheadSeconds * 1000;
+  for (let i = chapters.length - 1; i >= 0; i--) {
+    const chapter = chapters[i];
+    if (chapter && ms >= chapter.startedMs && ms <= chapter.startedMs + 1_800)
+      return { index: i + 1, total: chapters.length, scenario: chapter };
+  }
+  return undefined;
 }
 
 export type ReviewStagePresentation = "video" | "live-progress" | "preview" | "collapsed";
@@ -91,7 +140,7 @@ export function resolveReviewStagePresentation(input: {
   if (
     recording?.state === "intended" ||
     recording?.state === "recording" ||
-    scenarios.some((scenario) => scenario.status === null)
+    scenarios.some((s) => s.status === null)
   )
     return "live-progress";
   return (!recording || recording.state === "unavailable" || recording.state === "deleted") &&
@@ -113,133 +162,69 @@ export type PanelReviewCapture = {
   selector?: string;
   context:
     | { source: "recording"; recordingId: string; timestampMs: number }
-    | {
-        source: "preview";
-        attemptId: string;
-        representation?: "original" | "dom-reconstruction";
-      };
+    | { source: "preview"; attemptId: string };
   page: string;
   element?: string;
   timestampMs?: number;
   region?: z.infer<typeof reviewRegion>;
 };
 
-export function buildFeedbackAnnotation(
+export const buildFeedbackAnnotation = (
   frozen: PanelReviewCapture,
   media: { id: string; page?: string | undefined } | undefined,
-): Record<string, unknown> {
-  return {
-    source: frozen.context.source,
-    ...(media ? { mediaId: media.id } : {}),
-    page: media?.page ?? frozen.page,
-    ...(frozen.context.source === "preview"
-      ? {
-          attemptId: frozen.context.attemptId,
-          ...(frozen.documentId ? { documentId: frozen.documentId } : {}),
-          ...(frozen.selector ? { selector: frozen.selector } : {}),
-        }
-      : {}),
-    ...(frozen.region ? { region: frozen.region } : {}),
-    ...(frozen.element ? { element: frozen.element } : {}),
-    ...(frozen.timestampMs !== undefined ? { timestampMs: frozen.timestampMs } : {}),
-  };
-}
+): Record<string, unknown> => ({
+  source: frozen.context.source,
+  ...(media ? { mediaId: media.id } : {}),
+  page: media?.page ?? frozen.page,
+  ...(frozen.context.source === "preview"
+    ? {
+        attemptId: frozen.context.attemptId,
+        ...(frozen.documentId ? { documentId: frozen.documentId } : {}),
+        ...(frozen.selector ? { selector: frozen.selector } : {}),
+      }
+    : {}),
+  ...(frozen.region ? { region: frozen.region } : {}),
+  ...(frozen.element ? { element: frozen.element } : {}),
+  ...(frozen.timestampMs !== undefined ? { timestampMs: frozen.timestampMs } : {}),
+});
 
-export function isFeedbackSeekable(item: ReviewFeedback, view: VisualReview | undefined): boolean {
-  const annotation = item.annotation;
-  return (
-    annotation?.source === "recording" &&
-    annotation.recordingId === view?.recording?.id &&
-    view?.recording?.state === "complete"
-  );
-}
+export const isFeedbackSeekable = (item: ReviewFeedback, view: VisualReview | undefined) =>
+  item.annotation?.source === "recording" &&
+  item.annotation.recordingId === view?.recording?.id &&
+  view?.recording?.state === "complete";
 
-export function buildWebVttCaptions(
-  scenarios: VisualReview["scenarios"],
-  durationMs: number,
-): string {
-  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
-  const time = (ms: number) => {
-    const total = Math.max(0, Math.round(ms));
-    return `${pad(Math.floor(total / 3_600_000))}:${pad(Math.floor(total / 60_000) % 60)}:${pad(Math.floor(total / 1_000) % 60)}.${pad(total % 1_000, 3)}`;
-  };
-  const escapeVtt = (input: string) =>
-    input
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll("\n\n", "\n");
-  const cues = timedScenarios(scenarios).map((scenario) => {
-    const note =
-      scenario.status === "failed" || scenario.status === "unverified"
-        ? scenario.observed || scenario.expected || ""
-        : "";
-    const caption = [scenario.title, note.slice(0, 120)].filter(Boolean).join("\n");
-    return `${time(scenario.startedMs)} --> ${time(Math.max(scenario.startedMs + 1, scenario.endedMs ?? durationMs))}\n${escapeVtt(caption)}`;
-  });
-  return `WEBVTT\n\n${cues.join("\n\n")}\n`;
-}
-
-export function shouldPreservePausedScenario(
-  selected: Scenario | undefined,
-  currentTimeSeconds: number,
-): boolean {
-  return Boolean(
-    selected &&
-      (selected.observationKind === "source" ||
-        selected.hasRecordingPosition === false ||
-        Math.abs(selected.startedMs - currentTimeSeconds * 1000) <= 50),
-  );
-}
-
-export function calculateComposerPosition(
+export function calculatePopoverPosition(
   outer: DOMRect | undefined,
-  rect: DOMRect,
+  rect: DOMRect | undefined,
   x: number,
   y: number,
-): { x: number; y: number } {
+) {
+  if (!rect) return { x: 16, y: 64 };
+  const [ow, ox, oy] = [outer?.width ?? rect.width, outer?.x ?? rect.x, outer?.y ?? rect.y];
+  const [px, py] = [rect.x - ox + x * rect.width, rect.y - oy + y * rect.height];
   return {
-    x: Math.max(
-      12,
-      Math.min((outer?.width ?? 340) - 326, rect.x - (outer?.x ?? 0) + x * rect.width + 14),
-    ),
-    y: Math.max(
-      12,
-      rect.y - (outer?.y ?? 0) + Math.min(y * rect.height, Math.max(12, rect.height - 280)),
-    ),
+    x: Math.max(12, Math.min(ow - 336, px + 330 < ow ? px + 14 : px - 330)),
+    y: Math.max(12, Math.min(Math.max(12, rect.height - 280), py + 14)),
   };
 }
 
 export type ReviewPathCategory = "core" | "test" | "generated";
+export const classifyReviewPath = (path: string | undefined): ReviewPathCategory =>
+  !path
+    ? "core"
+    : GENERATED_PATTERNS.some((p) => p.test(path))
+      ? "generated"
+      : TEST_PATTERNS.some((p) => p.test(path))
+        ? "test"
+        : "core";
 
-const GENERATED_PATTERNS = [
-  /(?:^|\/)(?:package-lock\.json|bun\.lock|yarn\.lock|pnpm-lock\.yaml)$/i,
-  /\.generated\.[a-z0-9]+$/i,
-  /(?:^|\/)migrations\/\d{4}_[a-z0-9_]+\.sql$/i,
-  /(?:^|\/)dist\//i,
-  /\.min\.(?:js|css)$/i,
-];
-const TEST_PATTERNS = [
-  /(?:^|\/)(?:test|tests|__tests__)\//i,
-  /\.(?:test|spec)\.[a-z0-9]+$/i,
-  /(?:^|\/)fixtures?\//i,
-];
-
-export function classifyReviewPath(path: string | undefined): ReviewPathCategory {
-  if (!path) return "core";
-  if (GENERATED_PATTERNS.some((p) => p.test(path))) return "generated";
-  if (TEST_PATTERNS.some((p) => p.test(path))) return "test";
-  return "core";
-}
-
-export interface ChangeGuideCriterion {
+export interface ReviewCriterionItem {
   readonly index: number;
   readonly text: string;
   readonly status: "passed" | "failed" | "unverified";
   readonly evidence?: string | undefined;
 }
-
-export interface ChangeGuideScopeSummary {
+export interface FindingsScopeSummary {
   readonly totalFiles: number;
   readonly coreFiles: number;
   readonly testFiles: number;
@@ -251,16 +236,15 @@ export interface ChangeGuideScopeSummary {
 export function buildCriteriaMatrix(
   acceptanceCriteria: readonly string[],
   reviewCriteria: CandidateReviewResult["criteria"] | undefined,
-): ChangeGuideCriterion[] {
-  if (acceptanceCriteria.length === 0 && reviewCriteria?.length) {
-    return reviewCriteria.map((entry) => ({
-      index: entry.criterion,
-      text: `Criterion ${entry.criterion}`,
-      status: entry.status,
-      evidence: entry.evidence,
+): ReviewCriterionItem[] {
+  if (!acceptanceCriteria.length && reviewCriteria?.length)
+    return reviewCriteria.map((e) => ({
+      index: e.criterion,
+      text: `Criterion ${e.criterion}`,
+      status: e.status,
+      evidence: e.evidence,
     }));
-  }
-  const byNumber = new Map((reviewCriteria ?? []).map((entry) => [entry.criterion, entry]));
+  const byNumber = new Map((reviewCriteria ?? []).map((e) => [e.criterion, e]));
   return acceptanceCriteria.map((text, idx) => {
     const match = byNumber.get(idx + 1);
     return {
@@ -274,18 +258,13 @@ export function buildCriteriaMatrix(
 
 export function summarizeFindingsScope(
   findings: CandidateReviewResult["findings"] | undefined,
-): ChangeGuideScopeSummary {
-  const paths: Record<ReviewPathCategory, Set<string>> = {
-    core: new Set(),
-    test: new Set(),
-    generated: new Set(),
-  };
-  let blockingCount = 0;
-  let advisoryCount = 0;
-  for (const finding of findings ?? []) {
-    if (finding.severity === "blocking") blockingCount++;
+): FindingsScopeSummary {
+  const paths = { core: new Set<string>(), test: new Set<string>(), generated: new Set<string>() };
+  let [blockingCount, advisoryCount] = [0, 0];
+  for (const f of findings ?? []) {
+    if (f.severity === "blocking") blockingCount++;
     else advisoryCount++;
-    if (finding.path) paths[classifyReviewPath(finding.path)].add(finding.path);
+    if (f.path) paths[classifyReviewPath(f.path)].add(f.path);
   }
   return {
     totalFiles: paths.core.size + paths.test.size + paths.generated.size,
@@ -298,16 +277,15 @@ export function summarizeFindingsScope(
 }
 
 export type FindingFilter = "all" | "blocking" | "advisory" | "core";
-
-export function filterReviewFindings(
+export const filterReviewFindings = (
   findings: CandidateReviewResult["findings"] | undefined,
   filter: FindingFilter,
-): CandidateReviewResult["findings"] {
-  const list = findings ?? [];
-  if (filter === "all") return list;
-  if (filter === "core") return list.filter((item) => classifyReviewPath(item.path) === "core");
-  return list.filter((item) => item.severity === filter);
-}
+): CandidateReviewResult["findings"] =>
+  filter === "all"
+    ? (findings ?? [])
+    : (findings ?? []).filter((i) =>
+        filter === "core" ? classifyReviewPath(i.path) === "core" : i.severity === filter,
+      );
 
 export type PreviewBridgeMode = { kind: "idle" } | { kind: "connecting" } | { kind: "selecting" };
 export type PreviewPopoverState =
@@ -318,19 +296,6 @@ export type PreviewPopoverState =
 export type PreviewDocumentState =
   { kind: "unloaded" } | { kind: "loaded"; documentID: string; page: string };
 export type PreviewDraftState = { capture: PanelReviewCapture | undefined; dirty: boolean };
-export type PreviewReviewData = { feedback: ReviewFeedback[]; readOnly: boolean };
-
-const readyInput = z.object({ documentId: z.uuid(), page: z.string().startsWith("/").max(4096) });
-const selectionInput = z.object({
-  type: z.literal("kabiro-review-selection"),
-  selectionId: z.uuid(),
-  documentId: z.uuid(),
-  region: reviewRegion,
-  page: z.string().startsWith("/").max(4096),
-  element: z.string().max(1000).optional(),
-  selector: z.string().max(1000).optional(),
-});
-
 export type PreviewSelectionPayload = z.infer<typeof selectionInput>;
 export type PreviewBridgeEvent =
   | { type: "ready"; documentId: string; page: string }
@@ -338,43 +303,18 @@ export type PreviewBridgeEvent =
   | { type: "open-feedback"; documentId: string; feedbackId: string }
   | { type: "selection"; payload: PreviewSelectionPayload };
 
-export function readPreviewTheme(element: Element) {
-  const style = getComputedStyle(element);
-  return {
-    accent: style.getPropertyValue("--color-river-deep").trim(),
-    foreground: style.getPropertyValue("--color-ink-inverse").trim(),
-    fontFamily: style.getPropertyValue("--font-interface").trim(),
-    fontSize: style.getPropertyValue("--text-sm").trim(),
-  };
-}
-
-export function calculatePreviewPopoverPosition(
-  rect: DOMRect | undefined,
-  capture: PanelReviewCapture | undefined,
-): { x: number; y: number } | undefined {
-  if (!rect) return undefined;
-  const point = capture?.region ? { x: capture.region.x, y: capture.region.y } : { x: 0.5, y: 0.2 };
-  const [x, y] = [rect.width * point.x, rect.height * point.y];
-  return {
-    x: Math.max(12, Math.min(rect.width - 336, x + 330 < rect.width ? x + 14 : x - 330)),
-    y: Math.max(12, Math.min(Math.max(12, rect.height - 310), y + 18)),
-  };
-}
-
-export function createPreviewCapture(
-  value: PreviewSelectionPayload,
+export const createPreviewCapture = (
+  v: PreviewSelectionPayload,
   attemptID: string,
-): PanelReviewCapture {
-  return {
-    id: value.selectionId,
-    context: { source: "preview", attemptId: attemptID },
-    page: value.page,
-    documentId: value.documentId,
-    region: value.region,
-    ...(value.selector ? { selector: value.selector } : {}),
-    ...(value.element ? { element: value.element } : {}),
-  };
-}
+): PanelReviewCapture => ({
+  id: v.selectionId,
+  context: { source: "preview", attemptId: attemptID },
+  page: v.page,
+  documentId: v.documentId,
+  region: v.region,
+  ...(v.selector ? { selector: v.selector } : {}),
+  ...(v.element ? { element: v.element } : {}),
+});
 
 export function buildPreviewPins(
   items: readonly ReviewFeedback[],
@@ -397,27 +337,21 @@ export function buildPreviewPins(
 
 export function parsePreviewBridgeMessage(raw: unknown): PreviewBridgeEvent | null {
   if (!raw || typeof raw !== "object" || !("type" in raw)) return null;
-  const data = raw as Record<string, unknown>;
-  switch (data["type"]) {
-    case "kabiro-review-ready": {
-      const parsed = readyInput.safeParse(data);
-      return parsed.success
-        ? { type: "ready", documentId: parsed.data.documentId, page: parsed.data.page }
-        : null;
-    }
-    case "kabiro-review-cancel":
-      return { type: "cancel" };
-    case "kabiro-review-open-feedback":
-      return typeof data["documentId"] === "string" && typeof data["feedbackId"] === "string"
-        ? { type: "open-feedback", documentId: data["documentId"], feedbackId: data["feedbackId"] }
-        : null;
-    case "kabiro-review-selection": {
-      const parsed = selectionInput.safeParse(data);
-      return parsed.success ? { type: "selection", payload: parsed.data } : null;
-    }
-    default:
-      return null;
+  const d = raw as Record<string, unknown>;
+  if (d["type"] === "kabiro-review-ready") {
+    const p = readyInput.safeParse(d);
+    return p.success ? { type: "ready", documentId: p.data.documentId, page: p.data.page } : null;
   }
+  if (d["type"] === "kabiro-review-cancel") return { type: "cancel" };
+  if (d["type"] === "kabiro-review-open-feedback")
+    return typeof d["documentId"] === "string" && typeof d["feedbackId"] === "string"
+      ? { type: "open-feedback", documentId: d["documentId"], feedbackId: d["feedbackId"] }
+      : null;
+  if (d["type"] === "kabiro-review-selection") {
+    const p = selectionInput.safeParse(d);
+    return p.success ? { type: "selection", payload: p.data } : null;
+  }
+  return null;
 }
 
 type ComposerPosition = { x: number; y: number };
@@ -427,58 +361,10 @@ export type ComposerPhase =
   | { kind: "closed"; position: ComposerPosition; capture?: PanelReviewCapture | undefined }
   | { kind: "marking"; position: ComposerPosition; capture: PanelReviewCapture }
   | { kind: "open"; position: ComposerPosition; capture?: PanelReviewCapture | undefined };
-export type ReviewBusyAction = "uploading" | "feedback" | "update" | "send" | null;
-export type ReviewDraftState = {
-  body: string;
-  kind: "comment" | "thread";
-  replies: Record<string, string>;
-};
-export type ReviewBannerState = { error: string; notice: string };
 export type RecordingMediaState =
   | { kind: "loading"; playhead: number; duration: number; ratio: number }
   | { kind: "ready"; paused: boolean; playhead: number; duration: number; ratio: number }
   | { kind: "failed"; playhead: number; duration: number; ratio: number };
-
-export type PlaybackHold =
-  | {
-      readonly kind: "chapter";
-      readonly index: number;
-      readonly total: number;
-      readonly scenario: VisualReview["scenarios"][number];
-    }
-  | { readonly kind: "proof"; readonly scenarioId: string };
-
-export const CHAPTER_CARD_MS = 800;
-export const PROOF_HOLD_MS = 600;
-
-export function findPlaybackHoldAt(
-  chapters: readonly VisualReview["scenarios"][number][],
-  currentMs: number,
-  durationMs: number,
-  seenChapters: ReadonlySet<string>,
-  seenProofs: ReadonlySet<string>,
-): PlaybackHold | undefined {
-  for (let i = 0; i < chapters.length; i++) {
-    const chapter = chapters[i];
-    if (
-      chapter &&
-      !seenChapters.has(chapter.id) &&
-      currentMs >= chapter.startedMs &&
-      currentMs <= chapter.startedMs + 280
-    )
-      return { kind: "chapter", index: i + 1, total: chapters.length, scenario: chapter };
-  }
-  for (let i = 0; i < chapters.length; i++) {
-    const chapter = chapters[i];
-    if (!chapter || seenProofs.has(chapter.id)) continue;
-    const endMs = chapter.endedMs ?? durationMs;
-    const nextChapter = chapters[i + 1];
-    if (nextChapter && nextChapter.startedMs - endMs <= 300) continue;
-    if (endMs - chapter.startedMs >= 600 && currentMs >= endMs - 160 && currentMs <= endMs + 120)
-      return { kind: "proof", scenarioId: chapter.id };
-  }
-  return undefined;
-}
 
 export async function focusFeedbackEntry(
   item: ReviewFeedback,
@@ -507,4 +393,103 @@ export async function focusFeedbackEntry(
   const entry = surface?.querySelector<HTMLElement>(`#review-feedback-${item.id}`);
   entry?.scrollIntoView({ block: "nearest" });
   entry?.focus({ preventScroll: true });
+}
+
+export type DiffLine = {
+  readonly kind: "add" | "del" | "context" | "meta";
+  readonly content: string;
+  readonly oldLine?: number | undefined;
+  readonly newLine?: number | undefined;
+};
+type DiffHunk = {
+  readonly header: string;
+  readonly context: string;
+  readonly oldStart: number;
+  readonly newStart: number;
+  readonly lines: readonly DiffLine[];
+};
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/;
+const PREAMBLE_RE =
+  /^(?:diff --git |index |--- |\+\+\+ |new file mode|deleted file mode|rename |similarity )/;
+const EXTENSION_LANGUAGE: Readonly<Record<string, string>> = {
+  ts: "typescript",
+  tsx: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  json: "json",
+  jsonc: "json",
+  sh: "bash",
+  bash: "bash",
+  zsh: "bash",
+  css: "css",
+  scss: "css",
+  html: "html",
+  htm: "html",
+  xml: "xml",
+  svg: "xml",
+  py: "python",
+  go: "go",
+  sql: "sql",
+  yml: "yaml",
+  yaml: "yaml",
+};
+
+export function parseUnifiedPatch(patch: string): DiffHunk[] {
+  if (!patch.trim()) return [];
+  const rawLines = patch.split("\n");
+  const hunks: Array<DiffHunk & { lines: DiffLine[] }> = [];
+  let current: (DiffHunk & { lines: DiffLine[] }) | null = null;
+  let [oldLine, newLine] = [0, 0];
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i] ?? "";
+    if (i === rawLines.length - 1 && raw === "") continue;
+    const match = HUNK_HEADER_RE.exec(raw);
+    if (match) {
+      [oldLine, newLine] = [Number(match[1]), Number(match[2])];
+      current = {
+        header: raw,
+        context: (match[3] ?? "").trim(),
+        oldStart: oldLine,
+        newStart: newLine,
+        lines: [],
+      };
+      hunks.push(current);
+      continue;
+    }
+    if (!current) {
+      if (PREAMBLE_RE.test(raw)) continue;
+      [oldLine, newLine] = [1, 1];
+      current = { header: "", context: "", oldStart: 1, newStart: 1, lines: [] };
+      hunks.push(current);
+    }
+    if (raw.startsWith("+"))
+      current.lines.push({ kind: "add", content: raw.slice(1), newLine: newLine++ });
+    else if (raw.startsWith("-"))
+      current.lines.push({ kind: "del", content: raw.slice(1), oldLine: oldLine++ });
+    else if (raw.startsWith("\\")) current.lines.push({ kind: "meta", content: raw });
+    else
+      current.lines.push({
+        kind: "context",
+        content: raw.startsWith(" ") ? raw.slice(1) : raw,
+        oldLine: oldLine++,
+        newLine: newLine++,
+      });
+  }
+  return hunks;
+}
+
+export const formatCodeCommentBody = (filename: string, text: string, line?: number) =>
+  `\`${line ? `${filename}:L${line}` : filename}\`: ${text}`;
+
+export function codeLanguageForPath(filename: string): string | undefined {
+  const base = filename.slice(filename.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  return dot >= 0 && dot < base.length - 1
+    ? EXTENSION_LANGUAGE[base.slice(dot + 1).toLowerCase()]
+    : undefined;
 }

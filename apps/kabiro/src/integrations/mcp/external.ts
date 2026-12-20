@@ -16,8 +16,7 @@ import type { createPlanningService } from "../../planning/board/service";
 import { json } from "../../platform/server/http";
 import { createScopedMcpHandler } from "../../platform/server/mcp-http";
 import { CommandError } from "../../shared/command-error";
-import { registerFactoryTools } from "./external-factory";
-import { registerWorkspaceControlTools } from "./external-workspaces";
+import { registerExternalTools } from "./external-factory";
 
 export type ExternalMCPServices = {
   database: ReturnType<typeof createDatabase>;
@@ -134,9 +133,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       execute: (value, call) => execute(value as z.output<typeof schema>, call),
     });
   };
-  const context: ExternalToolContext = { services, tool: collectTool };
-  registerFactoryTools(context);
-  registerWorkspaceControlTools(context, lifecycle);
+  registerExternalTools({ services, tool: collectTool }, lifecycle);
 
   const handleMcp = createScopedMcpHandler<ExternalCallContext>(
     (call) => {
@@ -186,7 +183,7 @@ export function createExternalKabiroMCP(services: ExternalMCPServices) {
       actor = await kabiroAuth.mcpSession(request);
     } catch {
       return json({ error: "Kabiro MCP authentication required" }, 401, {
-        "www-authenticate": `Bearer resource_metadata="${kabiroOrigin}/.well-known/oauth-protected-resource/api/mcp"`,
+        "www-authenticate": 'Bearer realm="kabiro-mcp"',
         "cache-control": "no-store",
       });
     }

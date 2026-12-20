@@ -7,8 +7,13 @@ export const maximumReadableCodeBytes = 16 * 1024 * 1024;
 
 export function readCodePage(
   content: string,
-  input: Pick<z.infer<typeof codeReadInput>, "startLine" | "lineCount">,
+  input: Pick<z.infer<typeof codeReadInput>, "startLine" | "lineCount"> & {
+    maxChars?: number;
+    numbered?: boolean;
+  },
 ) {
+  const limit = input.maxChars ?? 16000;
+  const numbered = input.numbered ?? true;
   const lines = content.split("\n");
   const selected: string[] = [];
   let length = 0;
@@ -17,11 +22,16 @@ export function readCodePage(
     index < Math.min(lines.length, input.startLine - 1 + input.lineCount);
     index++
   ) {
-    const line = `${index + 1}: ${lines[index]}`;
-    if (line.length > 16000 && selected.length === 0)
-      throw new Error(`Code line ${index + 1} exceeds the readable page size`);
+    if (limit <= 0) break;
+    const raw = lines[index] ?? "";
+    const line = numbered ? `${index + 1}: ${raw}` : raw;
+    if (line.length > limit && selected.length === 0) {
+      if (numbered) throw new Error(`Code line ${index + 1} exceeds the readable page size`);
+      selected.push(line.slice(0, limit));
+      break;
+    }
     const size = line.length + (selected.length ? 1 : 0);
-    if (length + size > 16000) break;
+    if (length + size > limit) break;
     selected.push(line);
     length += size;
   }

@@ -1,14 +1,13 @@
-import { createMemo, createSignal, onSettled, untrack } from "solid-js";
+import { createMemo, onSettled, untrack } from "solid-js";
 import {
   parseRequirementMarkdown,
   type RequirementContent,
   ticketDocumentInput,
 } from "#domain/requirement";
-import { type TranslationKey, t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
+import { t } from "../../app/i18n/client";
 import type { TicketDocumentSave, TicketDraft } from "../../coding/change/contracts";
-import { createDocumentAutosave, type DocumentAutosave } from "../document-draft";
-import { ticketLifecycleSnapshot } from "./ticket-section-state";
+import { createChangeEffect } from "../../shared/change-effect";
+import { createVersionedDraft, type VersionedDraft } from "../document-draft";
 import {
   canEditTicketSpecification,
   normalizedRequirement,
@@ -21,11 +20,44 @@ import {
 export { parseRequirementMarkdown };
 
 type DraftSnapshot = { title: string; description: string; requirement: RequirementContent };
+type DraftFields = { title: string; description: string; body: string };
+type DraftBase = { version: number; documentID: string | null; revisionID: string | null };
 
-const isDraftDirtyAgainst = (draft: TicketDraft, source: DraftSnapshot) =>
-  draft.title.trim() !== source.title ||
-  draft.description.trim() !== source.description ||
-  !sameRequirement(draft.requirement, source.requirement);
+const formatListSection = (heading: string, prefix: string, items: readonly string[]): string => {
+  const clean = items.map((i) => i.trim()).filter(Boolean);
+  if (!clean.length) return "";
+  return `${heading}\n\n${clean
+    .map((item) =>
+      item
+        .replace(/\r\n?/g, "\n")
+        .split("\n")
+        .map((line, idx) => (idx === 0 ? `${prefix}${line}` : `  ${line}`))
+        .join("\n"),
+    )
+    .join("\n")}`;
+};
+
+export const formatRequirementMarkdown = (requirement: RequirementContent): string =>
+  [
+    requirement.summary.trim(),
+    formatListSection("## Acceptance criteria", "- [ ] ", requirement.acceptanceCriteria),
+    formatListSection("## Out of scope", "- ", requirement.nonGoals),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+const parseBody = (md: string) =>
+  parseRequirementMarkdown(md, { includeStandaloneCheckboxes: false });
+const baseFromSaved = (saved: TicketDocumentSave): DraftBase => ({
+  version: saved.ticketVersion,
+  documentID: saved.id,
+  revisionID: saved.requirementRevisionId,
+});
+const snapshotFromFields = (f: DraftFields): DraftSnapshot => ({
+  title: f.title.trim(),
+  description: f.description.trim(),
+  requirement: normalizedRequirement(parseBody(f.body)),
+});
 
 export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
   const p = options.props;
@@ -55,6 +87,11 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       requirement: active?.requirement ?? originalRequirement(),
     };
   };
+  const liveBase = (): DraftBase => ({
+    version: p.current.ticket.version,
+    documentID: currentDocument()?.id ?? null,
+    revisionID: p.latestRevision?.id ?? null,
+  });
 
   const initialSource = untrack(draftSource);
   const initialProposalID = untrack(() => proposal()?.id);
@@ -64,287 +101,193 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       ? untrack(() => p.current.documentRevisions).find((r) => r.id === retained.expectedDocumentId)
       : undefined;
   const savedBaseReq = savedBase ? parseRequirement(savedBase) : undefined;
-  const unchangedSavedBase = Boolean(
-    retained &&
-      savedBase &&
-      savedBaseReq &&
-      retained.title.trim() === savedBase.title &&
-      retained.description.trim() === savedBase.description &&
-      sameRequirement(retained.requirement, savedBaseReq),
-  );
+  const matchesSnapshot = (d: TicketDraft, s: DraftSnapshot) =>
+    d.title.trim() === s.title &&
+    d.description.trim() === s.description &&
+    sameRequirement(d.requirement, s.requirement);
   const restoreRetained = Boolean(
     retained &&
-      !unchangedSavedBase &&
+      !(
+        savedBase &&
+        savedBaseReq &&
+        matchesSnapshot(retained, {
+          title: savedBase.title,
+          description: savedBase.description,
+          requirement: savedBaseReq,
+        })
+      ) &&
       retained.proposalEntryId === initialProposalID &&
-      isDraftDirtyAgainst(retained, initialSource),
+      !matchesSnapshot(retained, initialSource),
   );
   if (retained && !restoreRetained) p.drafts.delete(ownerTicketID);
 
-  const initial = restoreRetained && retained ? retained : initialSource;
-  const base = {
-    version:
-      (restoreRetained ? retained?.expectedVersion : undefined) ??
-      untrack(() => p.current.ticket.version),
-    documentID:
-      restoreRetained && retained?.expectedDocumentId !== undefined
-        ? retained.expectedDocumentId
-        : untrack(() => currentDocument()?.id ?? null),
-    revisionID:
-      restoreRetained && retained?.requirementRevisionId !== undefined
-        ? retained.requirementRevisionId
-        : untrack(() => p.latestRevision?.id ?? null),
-  };
-  const syncBase = (version: number, documentID: string | null, revisionID: string | null) => {
-    base.version = version;
-    base.documentID = documentID;
-    base.revisionID = revisionID;
-  };
-
-  type PreparedTicketSave = {
-    snapshot: DraftSnapshot;
-    requestBase: {
-      expectedVersion: number;
-      expectedDocumentId: string | null;
-      requirementRevisionId: string | null;
+  const sourceFields = createMemo<DraftFields>(() => {
+    const src = draftSource();
+    return {
+      title: src.title,
+      description: src.description,
+      body: formatRequirementMarkdown(src.requirement),
     };
-  };
+  });
 
-  const autosave: DocumentAutosave<PreparedTicketSave> = createDocumentAutosave<
-    PreparedTicketSave,
+  const draft: VersionedDraft<DraftFields | undefined, DraftBase> = createVersionedDraft<
+    DraftFields | undefined,
+    DraftBase,
     TicketDocumentSave | undefined
   >({
     initialPhase: restoreRetained ? "dirty" : "idle",
-    delayMs: 650,
+    autosaveMs: 650,
     activeKey: () => (ownsEditor() ? ownerTicketID : undefined),
-    canSchedule: (): boolean => !proposal() && !autosave.conflict(),
-    onBeforeSchedule: () => retainDraft(),
+    initialValue:
+      restoreRetained && retained
+        ? {
+            title: retained.title,
+            description: retained.description,
+            body: formatRequirementMarkdown(retained.requirement),
+          }
+        : undefined,
+    initialBase:
+      restoreRetained && retained
+        ? {
+            version: retained.expectedVersion ?? untrack(() => p.current.ticket.version),
+            documentID: retained.expectedDocumentId ?? null,
+            revisionID: retained.requirementRevisionId ?? null,
+          }
+        : untrack(liveBase),
+    canAutosave: () => !proposal() && !draft.conflict(),
+    canSave: () => !draft.saving() && !proposal() && !draft.conflict() && hasChanges(),
+    persistLocal: () => retainDraft(),
     onDispose: () => {
       disposed = true;
       retainDraft();
     },
-    prepare: () => {
-      if (autosave.saving() || proposal() || autosave.conflict() || !hasChanges()) return undefined;
-      const title = draftTitle().trim();
-      if (!title) return { validationError: t("tickets.saveTitleRequired") };
-      return {
-        snapshot: {
-          title,
-          description: draftDescription().trim(),
-          requirement: currentRequirement(),
+    validate: (val) =>
+      (val ?? untrack(sourceFields)).title.trim() ? undefined : t("tickets.saveTitleRequired"),
+    save: (val, curBase) =>
+      p.onSaveDocument(
+        {
+          ...snapshotFromFields(val ?? untrack(sourceFields)),
+          expectedVersion: curBase.version,
+          expectedDocumentId: curBase.documentID,
+          requirementRevisionId: curBase.revisionID,
         },
-        requestBase: {
-          expectedVersion: base.version,
-          expectedDocumentId: base.documentID,
-          requirementRevisionId: base.revisionID,
-        },
-      };
-    },
-    persist: (prepared) =>
-      p.onSaveDocument({ ...prepared.snapshot, ...prepared.requestBase }, ownerTicketID),
-    onSaved: (saved, prepared, { isActive }) => {
+        ownerTicketID,
+      ),
+    onSaved: (saved, { value: submittedVal, base: submittedBase }, isActive) => {
       if (!isActive) {
-        settleDisposedSave(saved, prepared.requestBase);
-        return false;
+        const prev = saved ? p.drafts.get(ownerTicketID) : undefined;
+        if (
+          saved &&
+          prev &&
+          prev.expectedVersion === submittedBase.version &&
+          prev.expectedDocumentId === submittedBase.documentID &&
+          prev.requirementRevisionId === submittedBase.revisionID
+        )
+          p.drafts.set(ownerTicketID, {
+            ...prev,
+            expectedVersion: saved.ticketVersion,
+            expectedDocumentId: saved.id,
+            requirementRevisionId: saved.requirementRevisionId,
+          });
+        return;
       }
       if (!saved) {
+        const curBase = untrack(draft.base);
         const stale =
-          base.version !== p.current.ticket.version ||
-          base.documentID !== (currentDocument()?.id ?? null);
-        if (stale) autosave.markConflict(t("tickets.saveConflictError"));
-        else autosave.reset("dirty", t("tickets.saveFailedError"));
-        retainDraft();
-        return false;
+          curBase.version !== p.current.ticket.version ||
+          curBase.documentID !== (currentDocument()?.id ?? null);
+        return stale
+          ? { conflict: t("tickets.saveConflictError") }
+          : { error: t("tickets.saveFailedError"), phase: "dirty" };
       }
-      return settleConfirmedSave(saved, prepared.snapshot);
+      const nextBase = baseFromSaved(saved);
+      const submittedSnap = snapshotFromFields(submittedVal ?? untrack(sourceFields));
+      if (JSON.stringify(submittedSnap) !== JSON.stringify(currentSnapshot()))
+        return { base: nextBase, phase: "dirty", reschedule: true };
+      p.drafts.delete(ownerTicketID);
+      return { base: nextBase, value: undefined, phase: "saved", reschedule: false };
     },
   });
-  const { editing, saving, conflict, saved: savedDocument } = autosave;
-  const editorError = () => (saving() ? "" : autosave.error());
 
-  type DraftFields = { title: string; description: string; body: string };
-  const [editedFields, setEditedFields] = createSignal<DraftFields | undefined>(
-    restoreRetained
-      ? {
-          title: initial.title,
-          description: initial.description,
-          body: formatRequirementMarkdown(initial.requirement),
-        }
-      : undefined,
-  );
-  const hydratedFields = createMemo<DraftFields>((previous) => {
-    const source = draftSource();
-    if (previous && p.current.ticket.version < base.version) return previous;
-    const body =
-      previous &&
-      sameRequirement(
-        parseRequirementMarkdown(previous.body, { includeStandaloneCheckboxes: false }),
-        source.requirement,
-      )
-        ? previous.body
-        : formatRequirementMarkdown(source.requirement);
-    return { title: source.title, description: source.description, body };
-  });
-  const currentFields = () => editedFields() ?? hydratedFields();
-  const draftTitle = () => currentFields().title;
-  const draftDescription = () => currentFields().description;
-  const draftBody = () => currentFields().body;
-  const setTitle = (title: string) => setEditedFields({ ...untrack(currentFields), title });
-
-  const parsedRequirement = createMemo(() =>
-    parseRequirementMarkdown(draftBody(), { includeStandaloneCheckboxes: false }),
-  );
-  const draftSummary = () => parsedRequirement().summary;
+  const fields = () => draft.value() ?? sourceFields();
+  const title = () => fields().title;
+  const description = () => fields().description;
+  const bodyMarkdown = () => fields().body;
+  const parsedRequirement = createMemo(() => parseBody(bodyMarkdown()));
+  const summary = () => parsedRequirement().summary;
   const separateSummary = () =>
-    Boolean((p.latestRevision || proposal()) && draftSummary() !== draftDescription());
+    Boolean((p.latestRevision || proposal()) && summary() !== description());
   const currentRequirement = (): RequirementContent => normalizedRequirement(parsedRequirement());
   const currentSnapshot = (): DraftSnapshot => ({
-    title: draftTitle().trim(),
-    description: draftDescription().trim(),
+    title: title().trim(),
+    description: description().trim(),
     requirement: currentRequirement(),
   });
   const hasChanges = () =>
-    draftTitle().trim() !== p.current.ticket.title ||
-    draftDescription().trim() !== p.current.ticket.description ||
+    title().trim() !== p.current.ticket.title ||
+    description().trim() !== p.current.ticket.description ||
     (canEditSpecification() && !sameRequirement(currentRequirement(), originalRequirement()));
 
-  function updateDescription(description: string) {
-    const baseFields = untrack(currentFields);
-    setEditedFields(
-      !p.latestRevision && !proposal()
-        ? {
-            ...baseFields,
-            description,
-            body: formatRequirementMarkdown({ ...parsedRequirement(), summary: description }),
-          }
-        : { ...baseFields, description },
-    );
-  }
-
-  function updateBody(markdown: string) {
-    const wasSeparate = separateSummary();
-    autosave.markDirty();
-    setEditedFields({
-      ...untrack(currentFields),
-      body: markdown,
-      ...(!wasSeparate
-        ? {
-            description: parseRequirementMarkdown(markdown, {
-              includeStandaloneCheckboxes: false,
-            }).summary,
-          }
-        : {}),
-    });
-  }
+  const { editing, saving, conflict, saved: savedDocument } = draft;
+  const editorError = () => (saving() ? "" : draft.error());
 
   function retainDraft() {
-    if (editing()) {
+    if (untrack(editing)) {
+      const curBase = untrack(draft.base);
       p.drafts.set(ownerTicketID, {
-        title: draftTitle(),
-        description: draftDescription(),
-        expectedVersion: base.version,
-        expectedDocumentId: base.documentID,
-        requirementRevisionId: base.revisionID,
-        ...(proposal() ? { proposalEntryId: proposal()?.id } : {}),
-        requirement: parsedRequirement(),
+        title: untrack(title),
+        description: untrack(description),
+        expectedVersion: curBase.version,
+        expectedDocumentId: curBase.documentID,
+        requirementRevisionId: curBase.revisionID,
+        ...(untrack(proposal) ? { proposalEntryId: untrack(proposal)?.id } : {}),
+        requirement: untrack(parsedRequirement),
       });
     } else p.drafts.delete(ownerTicketID);
   }
 
-  const scheduleAutosave = () => autosave.schedule();
-
-  if (restoreRetained && !initialProposalID) onSettled(scheduleAutosave);
+  if (restoreRetained && !initialProposalID) onSettled(() => draft.schedule());
 
   createChangeEffect(
-    () => ({
-      version: p.current.ticket.version,
-      documentID: currentDocument()?.id ?? null,
-      revisionID: p.latestRevision?.id ?? null,
-      proposalID: proposal()?.id,
-      source: draftSource(),
-    }),
+    () => ({ ...liveBase(), proposalID: proposal()?.id }),
     (current, previous) => {
-      if (!previous) return;
-      if (current.proposalID !== previous.proposalID) {
+      const nextBase: DraftBase = {
+        version: current.version,
+        documentID: current.documentID,
+        revisionID: current.revisionID,
+      };
+      if (previous && current.proposalID !== previous.proposalID) {
         const stored = p.drafts.get(ownerTicketID);
         if (stored?.proposalEntryId === current.proposalID) return;
         if (untrack(editing) && !current.proposalID) return;
-        syncBase(current.version, current.documentID, current.revisionID);
-        autosave.reset("idle");
-        setEditedFields(undefined);
+        draft.replace(undefined, nextBase, "idle");
         return;
       }
       if (untrack(() => saving() || conflict() || (editing() && hasChanges()))) return;
-      if (current.version >= base.version)
-        syncBase(current.version, current.documentID, current.revisionID);
+      if (current.version >= untrack(draft.base).version) draft.setBase(nextBase);
     },
+    { defer: true },
   );
-
-  const rebaseOnSaved = (nextPhase: "dirty" | "idle") => {
-    syncBase(p.current.ticket.version, currentDocument()?.id ?? null, p.latestRevision?.id ?? null);
-    autosave.reset(nextPhase);
-  };
-
-  function settleConfirmedSave(
-    saved: TicketDocumentSave,
-    snapshot: { title: string; description: string; requirement: RequirementContent | null },
-  ): boolean {
-    syncBase(saved.ticketVersion, saved.id, saved.requirementRevisionId);
-    if (JSON.stringify(snapshot) !== JSON.stringify(currentSnapshot())) {
-      autosave.reset("dirty");
-      return true;
-    }
-    p.drafts.delete(ownerTicketID);
-    setEditedFields(undefined);
-    autosave.reset("saved");
-    return false;
-  }
-
-  function settleDisposedSave(
-    saved: TicketDocumentSave | undefined,
-    req: {
-      expectedVersion: number;
-      expectedDocumentId: string | null;
-      requirementRevisionId: string | null;
-    },
-  ) {
-    const retainedDraft = saved ? p.drafts.get(ownerTicketID) : undefined;
-    if (
-      saved &&
-      retainedDraft &&
-      retainedDraft.expectedVersion === req.expectedVersion &&
-      retainedDraft.expectedDocumentId === req.expectedDocumentId &&
-      retainedDraft.requirementRevisionId === req.requirementRevisionId
-    )
-      p.drafts.set(ownerTicketID, {
-        ...retainedDraft,
-        expectedVersion: saved.ticketVersion,
-        expectedDocumentId: saved.id,
-        requirementRevisionId: saved.requirementRevisionId,
-      });
-  }
-
-  const saveChanges = () => autosave.save();
 
   async function confirmProposal() {
     if (!ownsEditor()) return;
-    autosave.cancel();
+    draft.cancel();
     const parsed = ticketDocumentInput.safeParse({
       commandId: crypto.randomUUID(),
       expectedVersion: proposal()?.base.version,
       expectedDocumentId: proposal()?.base.documentId,
       requirementRevisionId: proposal()?.base.revisionId,
-      title: draftTitle().trim(),
-      description: draftDescription().trim(),
+      title: title().trim(),
+      description: description().trim(),
       requirement: currentRequirement(),
     });
     if (!parsed.success) {
-      const phase = autosave.phase();
-      if (phase === "dirty" || phase === "failed" || phase === "idle" || phase === "saved")
-        autosave.setError(t("tickets.proposalValidationError"));
+      if (["dirty", "failed", "idle", "saved"].includes(draft.phase()))
+        draft.setError(t("tickets.proposalValidationError"));
       return;
     }
     const wasEditing = editing();
-    autosave.markSaving(wasEditing);
+    draft.markSaving(wasEditing);
     let settled = false;
     try {
       const saved = await p.onConfirmRequirements(
@@ -357,17 +300,22 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
       );
       if (saved && ownsEditor()) {
         settled = true;
-        if (
-          settleConfirmedSave(saved, {
-            title: parsed.data.title,
-            description: parsed.data.description,
-            requirement: parsed.data.requirement,
-          })
-        )
-          scheduleAutosave();
+        const nextBase = baseFromSaved(saved);
+        const submittedSnap = {
+          title: parsed.data.title,
+          description: parsed.data.description,
+          requirement: parsed.data.requirement,
+        };
+        if (JSON.stringify(submittedSnap) !== JSON.stringify(currentSnapshot())) {
+          draft.rebase(nextBase, "dirty");
+          draft.schedule();
+        } else {
+          p.drafts.delete(ownerTicketID);
+          draft.replace(undefined, nextBase, "saved");
+        }
       }
     } finally {
-      if (!settled && ownsEditor()) autosave.reset(wasEditing ? "dirty" : "idle");
+      if (!settled && ownsEditor()) draft.resetPhase(wasEditing ? "dirty" : "idle");
     }
   }
 
@@ -382,120 +330,73 @@ export function createTicketDraft(options: { props: TicketWorkspaceProps }) {
     currentDocument,
     separateSummary,
     hasChanges,
-    title: draftTitle,
-    setTitle,
-    description: draftDescription,
-    summary: draftSummary,
-    bodyMarkdown: draftBody,
-    updateBody,
-    updateDescription,
+    title,
+    setTitle: (next: string) =>
+      draft.setValue({ ...untrack(fields), title: next }, { schedule: false, markDirty: false }),
+    description,
+    summary,
+    bodyMarkdown,
+    updateBody(markdown: string) {
+      const wasSeparate = separateSummary();
+      draft.setValue(
+        {
+          ...untrack(fields),
+          body: markdown,
+          ...(!wasSeparate ? { description: parseBody(markdown).summary } : {}),
+        },
+        { schedule: false },
+      );
+    },
+    updateDescription(next: string) {
+      const cur = untrack(fields);
+      draft.setValue(
+        !p.latestRevision && !proposal()
+          ? {
+              ...cur,
+              description: next,
+              body: formatRequirementMarkdown({ ...parsedRequirement(), summary: next }),
+            }
+          : { ...cur, description: next },
+        { schedule: false, markDirty: false },
+      );
+    },
     retainDraft,
-    scheduleAutosave,
+    scheduleAutosave: () => draft.schedule(),
     keepMyDraft: () => {
-      rebaseOnSaved("dirty");
-      queueMicrotask(() => void saveChanges());
+      draft.rebase(liveBase(), "dirty");
+      queueMicrotask(() => void draft.save());
     },
     useSavedVersion: () => {
-      rebaseOnSaved("idle");
       p.drafts.delete(ownerTicketID);
-      setEditedFields(undefined);
+      draft.replace(undefined, liveBase(), "idle");
     },
-    beginEditing: () => autosave.markDirty(),
-    saveChanges,
+    beginEditing: () => draft.markDirty(),
+    saveChanges: async () => {
+      await draft.save();
+    },
     confirmProposal,
     restoreRevision: async (revision: RequirementRevisionView) => {
       if (!ownsEditor() || !canEditSpecification()) return;
-      autosave.cancel();
-      const description = revision.description ?? p.current.ticket.description;
-      autosave.markDirty();
-      setEditedFields({
-        title: revision.title ?? p.current.ticket.title,
-        description,
-        body: formatRequirementMarkdown(
-          parseRequirement(revision) ?? {
-            summary: description,
-            acceptanceCriteria: [],
-            nonGoals: [],
-          },
-        ),
-      });
+      draft.cancel();
+      const nextDesc = revision.description ?? p.current.ticket.description;
+      draft.setValue(
+        {
+          title: revision.title ?? p.current.ticket.title,
+          description: nextDesc,
+          body: formatRequirementMarkdown(
+            parseRequirement(revision) ?? {
+              summary: nextDesc,
+              acceptanceCriteria: [],
+              nonGoals: [],
+            },
+          ),
+        },
+        { schedule: false },
+      );
       await Promise.resolve();
-      if (ownsEditor()) await saveChanges();
+      if (ownsEditor()) await draft.save();
     },
   };
 }
 
 export type TicketDraftController = ReturnType<typeof createTicketDraft>;
-
-function formatListSection(heading: string, prefix: string, items: readonly string[]): string {
-  const clean = items.map((i) => i.trim()).filter(Boolean);
-  if (!clean.length) return "";
-  return `${heading}\n\n${clean
-    .map((item) =>
-      item
-        .replace(/\r\n?/g, "\n")
-        .split("\n")
-        .map((line, idx) => (idx === 0 ? `${prefix}${line}` : `  ${line}`))
-        .join("\n"),
-    )
-    .join("\n")}`;
-}
-
-export const formatRequirementMarkdown = (requirement: RequirementContent): string =>
-  [
-    requirement.summary.trim(),
-    formatListSection("## Acceptance criteria", "- [ ] ", requirement.acceptanceCriteria),
-    formatListSection("## Out of scope", "- ", requirement.nonGoals),
-  ]
-    .filter(Boolean)
-    .join("\n\n");
-
-type WorkflowStep = {
-  id: "ideas" | "requirements" | "implementation" | "review" | "delivered";
-  labelKey: TranslationKey;
-  state: "done" | "current" | "upcoming";
-  complete?: boolean;
-};
-
-const WORKFLOW_STEPS = [
-  { id: "ideas", labelKey: "common.ideas" },
-  { id: "requirements", labelKey: "common.specs" },
-  { id: "implementation", labelKey: "common.building" },
-  { id: "review", labelKey: "common.review" },
-  { id: "delivered", labelKey: "common.published" },
-] as const satisfies ReadonlyArray<{ id: WorkflowStep["id"]; labelKey: TranslationKey }>;
-
-export function resolveTicketWorkflowSteps(options: {
-  workspace: TicketWorkspaceProps;
-  implementationBusy: boolean;
-}): readonly WorkflowStep[] | undefined {
-  const { workspace, implementationBusy } = options;
-  const { ticket } = workspace.current;
-  const { change } = workspace;
-  const lifecycle = ticketLifecycleSnapshot(workspace);
-  if (lifecycle.trashed || lifecycle.converted || lifecycle.cancelled) return undefined;
-  if (lifecycle.delivered)
-    return WORKFLOW_STEPS.map((step, i) => ({
-      ...step,
-      state: i === WORKFLOW_STEPS.length - 1 ? "current" : "done",
-      complete: true,
-    }));
-  const currentIndex =
-    change?.state === "delivering"
-      ? 4
-      : change
-        ? implementationBusy ||
-          lifecycle.correctionActive ||
-          change.implementationState !== "committed"
-          ? 2
-          : 3
-        : ticket.state === "in-progress"
-          ? 2
-          : ticket.state === "ready" || workspace.latestRevision || workspace.current.proposal
-            ? 1
-            : 0;
-  return WORKFLOW_STEPS.map((step, i) => ({
-    ...step,
-    state: i < currentIndex ? "done" : i === currentIndex ? "current" : "upcoming",
-  }));
-}

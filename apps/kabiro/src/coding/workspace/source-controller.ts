@@ -1,131 +1,129 @@
-import { and, eq, sql as expression, inArray, isNull } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
-import type { createDatabase, DbExecutor } from "#db/client";
-import { change, developmentWorkspace, project, ticket } from "#db/schema";
+import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import type { WorkspaceSourceState } from "#domain/workspace";
-import { projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import {
   type AuthorizedWorkspaceRow,
   resolveAuthorizedWorkspaceIn,
   workspaceAuthorityIn,
 } from "../../platform/access/workspace";
+import { readBoundedRequestBody } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
-import { type RuntimeHub, resolveRepositoryRevision } from "../runtime/api";
+import { ensureWorkspaceRecord, type RuntimeHub } from "../runtime/api";
 import { isRuntimeAsleepState, isRuntimeStartingState } from "../runtime/contracts";
-import {
-  boundedSourceBody,
-  linkAbortSignal,
-  rejectInvalidSourceForward,
-  SOURCE_MUTATIONS,
-  trackStreamingResponse,
-} from "./source-cache";
 
-type SourceDatabase = ReturnType<typeof createDatabase>;
+const SOURCE_OPERATIONS = new Set(
+  "stat list files read write mkdir rename delete search events".split(" "),
+);
+const SOURCE_MUTATIONS = new Set(["write", "mkdir", "rename", "delete"]);
+
+export async function boundedSourceBody(
+  request: Request,
+  signal: AbortSignal = request.signal,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const result = await readBoundedRequestBody(request, {
+    maxBytes: 4 << 20,
+    timeoutMs: 10_000,
+    signal,
+  });
+  if (result.ok) return result.bytes;
+  if (result.reason === "missing") return new Uint8Array();
+  if (result.reason === "too-large") throw new Error("Source request exceeds 4 MiB");
+  throw new DOMException("The operation timed out.", "TimeoutError");
+}
+
+export function linkAbortSignal(source: AbortSignal) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  source.addEventListener("abort", onAbort, { once: true });
+  if (source.aborted) controller.abort();
+  return { controller, unlink: () => source.removeEventListener("abort", onAbort) };
+}
+
+export function trackStreamingResponse(
+  response: Response,
+  controller: AbortController,
+  finish: () => void,
+  options?: { errorMessage?: string },
+) {
+  if (!response.body) {
+    finish();
+    return response;
+  }
+  const reader = response.body.getReader();
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      async pull(target) {
+        try {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            target.close();
+            finish();
+          } else target.enqueue(chunk.value);
+        } catch {
+          if (options?.errorMessage) target.error(new Error(options.errorMessage));
+          else target.close();
+          finish();
+        }
+      },
+      async cancel() {
+        controller.abort();
+        await reader.cancel().catch(() => {});
+        finish();
+      },
+    }),
+    { status: response.status, statusText: response.statusText, headers: response.headers },
+  );
+}
 
 interface SourceWorkspaceView {
   readonly workspaceID: string;
   readonly label: string;
   readonly state: WorkspaceSourceState;
-  readonly serviceID: string;
-  readonly epoch: number;
   readonly failure: string | null;
 }
 
-const workspaceEnsureInFlight = new Map<string, Promise<void>>();
+const FORWARDED_SOURCE_HEADERS = [
+  "x-kabiro-source-raw",
+  "x-kabiro-source-path",
+  "x-kabiro-source-version",
+  "if-none-match",
+] as const;
 
-async function ensureWorkspaceRecord(
-  database: SourceDatabase,
-  userID: string,
-  selection: { projectID: string } | { changeID: string },
-  workspaceID: string,
-): Promise<void> {
-  const personal = "projectID" in selection;
+const MAX_RAW_SOURCE_BYTES = 32 << 20;
 
-  const readIn = async (tx: DbExecutor) => {
-    const [workspace] = await tx
-      .select({ id: developmentWorkspace.id })
-      .from(developmentWorkspace)
-      .where(eq(developmentWorkspace.id, workspaceID));
-    if (workspace) return { existing: true as const };
-    const sourceChange = alias(change, "source_change");
-    const [approved] = personal
-      ? []
-      : await tx
-          .select({
-            projectID: sourceChange.projectId,
-            ticketID: sourceChange.ticketId,
-            revision: expression<string>`coalesce(${sourceChange.headSha}, ${sourceChange.baseSha})`,
-            branch: sourceChange.branchName,
-          })
-          .from(sourceChange)
-          .innerJoin(ticket, eq(ticket.id, sourceChange.ticketId))
-          .where(
-            and(
-              eq(sourceChange.id, selection.changeID),
-              inArray(sourceChange.state, ["active", "failed"]),
-              isNull(sourceChange.cancelRequestedAt),
-              isNull(ticket.trashedAt),
-            ),
-          );
-    if (!personal && !approved)
-      throw new CommandError("unavailable", "Approved Ticket source is not ready");
-    const projectID = personal ? selection.projectID : approved?.projectID;
-    if (!projectID) throw new CommandError("not-found", "Project not found");
-    await projectDevelopmentAuthorityIn(tx, userID, projectID);
-    const [repository] = await tx
-      .select({ repositoryURL: project.repositoryUrl, branch: project.defaultBranch })
-      .from(project)
-      .where(eq(project.id, projectID));
-    if (!repository) throw new CommandError("not-found", "Project not found");
-    return { existing: false as const, projectID, repository, approved };
-  };
-
-  const current = await database.db.transaction(readIn);
-  if (current.existing) return;
-
-  const existingInFlight = workspaceEnsureInFlight.get(workspaceID);
-  if (existingInFlight) {
-    await existingInFlight;
-    return;
+async function buildAdmittedSourceRequest(
+  request: Request,
+  operation: string,
+  signal: AbortSignal,
+): Promise<Request | Response> {
+  const isEvents = operation === "events";
+  const isRaw =
+    (operation === "read" || operation === "write") &&
+    request.headers.get("x-kabiro-source-raw") === "1";
+  if (isRaw && operation === "write") {
+    const cl = Number(request.headers.get("content-length"));
+    if (Number.isFinite(cl) && cl > MAX_RAW_SOURCE_BYTES)
+      return Response.json({ error: "Source file exceeds the size limit" }, { status: 413 });
   }
-
-  const inflight = (async () => {
-    const revision =
-      current.approved?.revision ??
-      (await resolveRepositoryRevision(
-        current.repository.repositoryURL,
-        current.repository.branch,
-      ));
-    const branch = current.approved?.branch ?? current.repository.branch;
-    await database.db.transaction(async (tx) => {
-      if ((await readIn(tx)).existing) return;
-      await tx
-        .insert(developmentWorkspace)
-        .values({
-          id: workspaceID,
-          projectId: current.projectID,
-          kind: personal ? "personal" : "ticket",
-          ownerUserId: personal ? userID : null,
-          ticketId: current.approved?.ticketID ?? null,
-          changeId: personal ? null : selection.changeID,
-          sourceBranch: branch,
-          sourceRevision: revision,
-          createdBy: userID,
-        })
-        .onConflictDoNothing();
-    });
-  })().finally(() => {
-    if (workspaceEnsureInFlight.get(workspaceID) === inflight)
-      workspaceEnsureInFlight.delete(workspaceID);
+  const content = isEvents || isRaw ? undefined : await boundedSourceBody(request, signal);
+  const headers = new Headers();
+  if (isRaw) {
+    for (const h of FORWARDED_SOURCE_HEADERS) {
+      const val = request.headers.get(h);
+      if (val !== null) headers.set(h, val);
+    }
+  }
+  const body = isRaw && operation === "write" && request.body ? request.body : content;
+  return new Request(request.url, {
+    method: isEvents ? "GET" : "POST",
+    headers,
+    ...(body === undefined ? {} : { body }),
+    signal,
   });
-  workspaceEnsureInFlight.set(workspaceID, inflight);
-  await inflight;
 }
 
-// Native Substrate Actors are the sole owners of workspace files.
 export function createWorkspaceSourceController(
-  database: SourceDatabase,
+  database: ReturnType<typeof createDatabase>,
   hub: Pick<RuntimeHub, "sourceConnected" | "parentConnected" | "ready" | "request"> &
     Partial<Pick<RuntimeHub, "waitForUpdate">>,
   options?: {
@@ -134,6 +132,7 @@ export function createWorkspaceSourceController(
       userID: string,
       signal?: AbortSignal,
       write?: boolean,
+      authorized?: AuthorizedWorkspaceRow,
     ): Promise<string | undefined>;
   },
 ) {
@@ -163,12 +162,10 @@ export function createWorkspaceSourceController(
           ? `Personal · ${current.projectName}`
           : `Ticket · ${current.ticketTitle ?? current.projectName}`,
       state: ready ? "ready" : paused ? "paused" : "preparing",
-      serviceID: `source-${current.workspaceID.replaceAll("-", "")}`,
-      epoch: Number(current.attemptGeneration ?? 1),
       failure:
         ready || preparing || paused
           ? null
-          : "The current Source owner is frozen or unavailable. Compute was not started; keep your editor buffer.",
+          : "File access is not ready. The Workspace may still be starting or reconnecting. Keep your unsaved edits.",
     };
   }
 
@@ -193,13 +190,7 @@ export function createWorkspaceSourceController(
         ? personalWorkspaceIdentity(selection.projectID, userID).workspaceID
         : ticketWorkspaceIdentity(selection.changeID).workspaceID;
     try {
-      return toSourceView(
-        await resolveAuthorizedWorkspaceIn(
-          database.db,
-          { workspaceID, userID },
-          { attempt: "latest" },
-        ),
-      );
+      return await ensure(workspaceID, userID);
     } catch (cause) {
       if (
         !(cause instanceof CommandError) ||
@@ -217,28 +208,25 @@ export function createWorkspaceSourceController(
     resumedAttemptID: string | undefined,
     mutation: boolean,
   ): string {
-    if (!current.attemptID)
+    const attemptID = resumedAttemptID ?? current.attemptID;
+    if (!attemptID)
       throw new CommandError(
         "unavailable",
         "Native Source is not initialized; compute was not started",
       );
-    if (resumedAttemptID && current.attemptID !== resumedAttemptID)
-      throw new CommandError(
-        "conflict",
-        "Workspace compute changed during file access. Your editor buffer was retained.",
-      );
-    const connected = current.attemptReadable && hub.sourceConnected(current.attemptID);
+    const connected =
+      (resumedAttemptID !== undefined || current.attemptReadable) && hub.sourceConnected(attemptID);
     if (!mutation) {
       if (!connected)
         throw new CommandError("unavailable", "Actor Source is not ready; compute was not started");
-      return current.attemptID;
+      return attemptID;
     }
-    if (isRuntimeAsleepState(current.attemptState))
+    if (resumedAttemptID === undefined && isRuntimeAsleepState(current.attemptState))
       throw new CommandError(
         "unavailable",
         "Compute is not resumed. Keep your editor buffer and retry after it settles.",
       );
-    if (resumedAttemptID && (!current.attemptReadable || !hub.sourceConnected(resumedAttemptID)))
+    if (resumedAttemptID && !connected)
       throw new CommandError(
         "conflict",
         "Source resume is unconfirmed or Workspace compute changed. Keep your editor buffer.",
@@ -248,33 +236,29 @@ export function createWorkspaceSourceController(
         "unavailable",
         "Current files are still connecting. Your editor buffer and writing authority are retained.",
       );
-    return current.attemptID;
+    return attemptID;
   }
 
-  function classifyWakeKind(
-    current: AuthorizedWorkspaceRow,
-  ): "paused" | "stopped" | "starting" | "ready" {
-    if (current.attemptState === "paused") return "paused";
-    if (!current.attemptID || current.attemptState === "stopped") return "stopped";
-    if (
-      current.attemptState === "starting" &&
-      (!current.attemptReadable || !hub.sourceConnected(current.attemptID))
-    )
-      return "starting";
-    return "ready";
-  }
+  const classifyWakeKind = (current: AuthorizedWorkspaceRow) =>
+    current.attemptState === "paused"
+      ? "paused"
+      : !current.attemptID || current.attemptState === "stopped"
+        ? "stopped"
+        : current.attemptState === "starting" &&
+            (!current.attemptReadable || !hub.sourceConnected(current.attemptID))
+          ? "starting"
+          : "ready";
 
-  async function resolveForwardTarget(input: {
-    workspaceID: string;
-    userID: string;
-    operation: string;
-    mutation: boolean;
-    wakeCompute: boolean;
-    controller: AbortController;
-  }) {
-    const { workspaceID, userID, operation, mutation, wakeCompute, controller } = input;
+  async function resolveForwardTarget(
+    workspaceID: string,
+    userID: string,
+    operation: string,
+    mutation: boolean,
+    wakeCompute: boolean,
+    controller: AbortController,
+  ) {
     controller.signal.throwIfAborted();
-    let current = await resolveAuthorizedWorkspaceIn(
+    const current = await resolveAuthorizedWorkspaceIn(
       database.db,
       { workspaceID, userID },
       { write: mutation, attempt: "latest" },
@@ -301,17 +285,18 @@ export function createWorkspaceSourceController(
       assertOpen(controller);
       pendingWakes.add(controller);
       try {
-        const woken = await options.wakeForAccess(workspaceID, userID, controller.signal, mutation);
+        const woken = await options.wakeForAccess(
+          workspaceID,
+          userID,
+          controller.signal,
+          mutation,
+          current,
+        );
         resumedAttemptID = woken ?? current.attemptID ?? undefined;
       } finally {
         pendingWakes.delete(controller);
       }
       assertOpen(controller);
-      current = await resolveAuthorizedWorkspaceIn(
-        database.db,
-        { workspaceID, userID },
-        { write: mutation, attempt: "latest" },
-      );
     }
     const attemptID = assertTargetReady(current, resumedAttemptID, mutation);
     assertOpen(controller);
@@ -331,8 +316,9 @@ export function createWorkspaceSourceController(
       wakeCompute = true,
     ) {
       assertOpen();
-      const rejected = rejectInvalidSourceForward(operation, request);
-      if (rejected) return rejected;
+      if (!SOURCE_OPERATIONS.has(operation)) return new Response(null, { status: 404 });
+      if (request.method !== (operation === "events" ? "GET" : "POST"))
+        return new Response(null, { status: 405 });
       const { controller, unlink } = linkAbortSignal(request.signal);
       const cleanup = () => {
         streams.delete(controller);
@@ -341,20 +327,20 @@ export function createWorkspaceSourceController(
       let retained = false;
       try {
         const isEvents = operation === "events";
-        const content = isEvents ? undefined : await boundedSourceBody(request, controller.signal);
-        const admittedRequest = new Request(request.url, {
-          method: isEvents ? "GET" : "POST",
-          ...(content === undefined ? {} : { body: content }),
-          signal: controller.signal,
-        });
-        const target = await resolveForwardTarget({
+        const admittedRequest = await buildAdmittedSourceRequest(
+          request,
+          operation,
+          controller.signal,
+        );
+        if (admittedRequest instanceof Response) return admittedRequest;
+        const target = await resolveForwardTarget(
           workspaceID,
           userID,
           operation,
-          mutation: SOURCE_MUTATIONS.has(operation),
+          SOURCE_MUTATIONS.has(operation),
           wakeCompute,
           controller,
-        });
+        );
         streams.set(controller, { userID, workspaceID, projectID: target.projectID });
         const result = await hub.request(
           target.attemptID,
@@ -381,28 +367,30 @@ export function createWorkspaceSourceController(
       }
     },
     async revokeMember(projectID: string, userID: string) {
-      for (const [controller, stream] of streams)
-        if (stream.userID === userID && stream.projectID === projectID) controller.abort();
+      for (const [c, s] of streams) if (s.userID === userID && s.projectID === projectID) c.abort();
     },
     revokeUser(userID: string) {
-      for (const [controller, stream] of streams) if (stream.userID === userID) controller.abort();
+      for (const [c, s] of streams) if (s.userID === userID) c.abort();
     },
     async reconcileUserAccess(userID: string) {
       const allowed = new Map<string, boolean>();
       for (const [controller, stream] of streams) {
         if (stream.userID !== userID) continue;
         if (!allowed.has(stream.workspaceID)) {
-          try {
-            await workspaceAuthorityIn(database.db, stream.workspaceID, userID);
-            allowed.set(stream.workspaceID, true);
-          } catch (cause) {
-            if (
-              !(cause instanceof CommandError) ||
-              !["forbidden", "not-found"].includes(cause.code)
-            )
-              throw cause;
-            allowed.set(stream.workspaceID, false);
-          }
+          allowed.set(
+            stream.workspaceID,
+            await workspaceAuthorityIn(database.db, stream.workspaceID, userID).then(
+              () => true,
+              (cause: unknown) => {
+                if (
+                  !(cause instanceof CommandError) ||
+                  !["forbidden", "not-found"].includes(cause.code)
+                )
+                  throw cause;
+                return false;
+              },
+            ),
+          );
         }
         if (!allowed.get(stream.workspaceID)) controller.abort();
       }
@@ -419,14 +407,9 @@ export function createWorkspaceSourceProtocol(
   sources: Pick<ReturnType<typeof createWorkspaceSourceController>, "forward">,
 ) {
   return async (request: Request, userID: string): Promise<Response | undefined> => {
-    const path = new URL(request.url).pathname;
-    const workspace = path.match(
+    const m = new URL(request.url).pathname.match(
       /^\/api\/workspaces\/([0-9a-f-]{36})\/source\/(stat|list|files|read|write|mkdir|rename|delete|search|events)$/,
     );
-    if (!workspace?.[1]) return undefined;
-    const workspaceID = workspace[1];
-    const operation = workspace[2];
-    if (!operation) return undefined;
-    return sources.forward(workspaceID, userID, operation, request);
+    return m?.[1] && m[2] ? sources.forward(m[1], userID, m[2], request) : undefined;
   };
 }

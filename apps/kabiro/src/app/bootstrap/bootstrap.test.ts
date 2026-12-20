@@ -175,7 +175,7 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
         const ticket = {
           id: T1, projectId: PROJ_A, title: "SSR Ticket", description: "", state: "inbox",
           version: 1, createdBy: USER, createdAt: 1000, updatedAt: 1000, epicId: null,
-          trashedAt: null, trashStopPending: false, trashError: null, convertedToEpicId: null,
+          trashedAt: null, convertedToEpicId: null,
           responsibleUserId: null, approvedRequirementRevisionId: null,
           approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
           requirementApprovedAt: null,
@@ -263,7 +263,6 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
 
 test.each([
   ["/settings skips getProjectBoard", "/settings", undefined, [] as string[], false],
-  ["/inbox skips getProjectBoard", "/inbox", undefined, [] as string[], false],
   ["/projects/<B> loads in parallel", `/projects/${PROJECT_B}`, PROJECT_B, [PROJECT_B], true],
   [
     "/projects/<B>/tickets/<id> loads target board in parallel",

@@ -1,4 +1,5 @@
 import { type DesktopBackgroundKey, isDesktopBackgroundKey } from "#domain/interface";
+import { parseProjectIDFromPath } from "../navigation/params";
 
 export type DesktopBackground = {
   key: DesktopBackgroundKey;
@@ -23,10 +24,8 @@ export const desktopBackgrounds: readonly DesktopBackground[] = BG_ROWS.map(
 const LAST_BG_KEY = "kabiro:bg:last";
 const PROJECT_BG_PREFIX = "kabiro:bg:project:";
 
-export const projectIDFromPathname = (pathname: string): string | undefined => {
-  const match = /^\/projects\/([^/]+)/.exec(pathname);
-  return match?.[1] ? decodeURIComponent(match[1]) : undefined;
-};
+export const projectIDFromPathname = (pathname: string): string | undefined =>
+  parseProjectIDFromPath(pathname);
 
 export function readCachedDesktopBackground(projectID?: string): DesktopBackgroundKey | undefined {
   if (typeof window === "undefined") return undefined;

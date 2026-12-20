@@ -8,7 +8,7 @@ import {
 } from "#db/invalidation";
 import type { StagingPromotionRecord } from "#db/schema";
 import type { ForgeRepository } from "#forge/contracts";
-import { ForgeAmbiguousWriteError } from "#forge/forge";
+import { isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { broadcastWorkerGateIn } from "../../agents/conversations/api";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -56,7 +56,11 @@ export async function ensurePullRequest(
   }
   const wf = await forge.getFile(repository, verificationWorkflowPath, change.defaultBranch);
   if (!wf.trim()) throw new Error("Kabiro Verification workflow is empty");
-  await forge.ensureDefaultBranchProtection(repository, change.defaultBranch);
+  await forge.protectBranch({
+    repository,
+    branch: change.defaultBranch,
+    protectedFiles: verificationWorkflowPath,
+  });
   const pullRequest = await forge.ensurePullRequest({
     repository,
     baseBranch: change.defaultBranch,
@@ -96,8 +100,7 @@ async function ensurePromotionIn(tx: DbExecutor, change: DeliveryState, merge: M
     tx,
     await tx.execute<{ id: string }>(query`
       UPDATE kabiro.change SET staging_promotion=${JSON.stringify(record)}::text::jsonb
-      WHERE id=${change.id} AND staging_promotion IS NULL AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='succeeded'
-      RETURNING id`),
+      WHERE id=${change.id} AND staging_promotion IS NULL AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='succeeded' RETURNING id`),
     change.id,
     { releases: true },
   );
@@ -122,22 +125,18 @@ export async function reconcileMerge(
       await database.client<{ id: string }[]>`
         UPDATE kabiro.change SET state='active', failure=${failure}, version=version+1,
             meta = jsonb_set(meta, '{merge}', (meta->'merge') || '{"state":"failed"}'::jsonb)
-        WHERE id=${change.id} AND state='delivering' AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending'
-        RETURNING id`,
+        WHERE id=${change.id} AND state='delivering' AND meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending' RETURNING id`,
       change.id,
     );
 
-  let [pr, base] = await Promise.all([
+  const [pr, base] = await Promise.all([
     forge.getPullRequest(repository, change.defaultBranch, change.branchName),
     forge.getDefaultBranch(repository),
   ]);
-  const basisMismatch = () =>
-    !pr || pr.headSha !== merge.commitSha || base.headSha !== merge.baseSha;
-  if (base.headSha !== merge.commitSha && !pr?.merged && basisMismatch())
-    pr = await forge.getPullRequest(repository, change.defaultBranch, change.branchName);
+  const basisMismatch = !pr || pr.headSha !== merge.commitSha || base.headSha !== merge.baseSha;
   const alreadyMerged =
     base.headSha === merge.commitSha || Boolean(pr?.merged && pr.headSha === merge.commitSha);
-  if (!alreadyMerged && basisMismatch())
+  if (!alreadyMerged && basisMismatch)
     return void (await failPending("Delivery basis changed before merge"));
 
   try {
@@ -160,11 +159,18 @@ export async function reconcileMerge(
             meta = CASE WHEN meta->'merge'->>'id'=${merge.id}::text AND meta->'merge'->>'state'='pending'
               THEN jsonb_set(meta, '{merge}', (meta->'merge') || ${patch}::text::jsonb) ELSE meta END
         WHERE id=${change.id}`);
-      await notifyChangeById(tx, change.id);
+      await notifyInvalidation(
+        tx,
+        changeInvalidationEvents({
+          projectId: change.projectID,
+          changeId: change.id,
+          ticketId: change.ticketID,
+        }),
+      );
       await ensurePromotionIn(tx, change, merge);
     });
   } catch (cause) {
-    if (cause instanceof ForgeAmbiguousWriteError) throw cause;
+    if (isTransientForgeError(cause)) throw cause;
     await failPending(failureMessage(cause, "Merge failed"));
   }
 }
@@ -186,12 +192,11 @@ export function createDeliveryPromotion(
     patch: Record<string, unknown>,
     preserveCompletedAt = false,
   ) {
-    const patchJson = JSON.stringify(patch);
     await database.client`
       UPDATE kabiro.change
       SET staging_promotion = CASE WHEN ${preserveCompletedAt}
-        THEN staging_promotion || ${patchJson}::text::jsonb || jsonb_build_object('completedAt', COALESCE(NULLIF(staging_promotion->>'completedAt','')::timestamptz, now()), 'updatedAt', now())
-        ELSE staging_promotion || ${patchJson}::text::jsonb || jsonb_build_object('updatedAt', now()) END
+        THEN staging_promotion || ${JSON.stringify(patch)}::text::jsonb || jsonb_build_object('completedAt', COALESCE(NULLIF(staging_promotion->>'completedAt','')::timestamptz, now()), 'updatedAt', now())
+        ELSE staging_promotion || ${JSON.stringify(patch)}::text::jsonb || jsonb_build_object('updatedAt', now()) END
       WHERE id=${changeID} AND staging_promotion->>'id'=${promoID}`;
     await notifyChangeById(database.db, changeID, { releases: true });
   }
@@ -234,11 +239,10 @@ export function createDeliveryPromotion(
       const wsState = change.runtimeAttemptID ? states.get(change.runtimeAttemptID) : undefined;
       if (change.runtimeAttemptID && (!wsState || !["paused", "stopped"].includes(wsState)))
         steps.push(runtime.pause(change.runtimeAttemptID));
-      const settled = [
+      const failed = [
         ...(await Promise.allSettled(steps)),
         ...(await Promise.allSettled([retireBranch(change.id)])),
-      ];
-      const failed = settled.find((item) => item.status === "rejected");
+      ].find((item) => item.status === "rejected");
       if (failed) throw failed.reason;
       await patchPromo(change.id, promo.id, { lastError: null }, true);
     } catch (cause) {

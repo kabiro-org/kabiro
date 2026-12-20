@@ -1,9 +1,11 @@
-import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
-import { model as deepseekModel } from "@opencode/ai/providers/deepseek";
-import { model as googleModel } from "@opencode/ai/providers/google";
+import { anthropic, model as anthropicModel } from "@opencode/ai/providers/anthropic";
+import { deepseek, model as deepseekModel } from "@opencode/ai/providers/deepseek";
+import { google, model as googleModel } from "@opencode/ai/providers/google";
+import { openai } from "@opencode/ai/providers/openai";
 import { model as openaiChatModel } from "@opencode/ai/providers/openai/chat";
 import { model as openaiResponsesModel } from "@opencode/ai/providers/openai/responses";
 import { type ModelConnectionMetadata, type ModelProvider, modelIdInput } from "#domain/models";
+import { readBoundedJSON } from "../../platform/server/http";
 import { CommandError } from "../../shared/command-error";
 import type { ResolvedModelConnection } from "./inference-contracts";
 
@@ -13,128 +15,122 @@ const nativeEndpoints = {
   deepseek: "https://api.deepseek.com",
   google: "https://generativelanguage.googleapis.com/v1beta",
 } as const satisfies Record<ModelProvider, string>;
-
-// Exact reviewed IDs only. The Sol snapshot is already qualified by
-// openCodeModelMetadata; deployment aliases and other snapshots remain unknown.
 const openaiResponsesOptions = new Map<string, { store: false; reasoningEffort?: "low" }>([
   ["gpt-6-luna", { reasoningEffort: "low", store: false }],
   ["gpt-6.1-sol", { store: false }],
   ["gpt-6.1-sol-2026-09-29", { store: false }],
 ]);
+const NON_LANGUAGE_MODEL_RE =
+  /(?:^|[-_./:])(audio|tts|whisper|transcribe|realtime|speech|image|dall-e|imagen|veo|sora|embedding|embed|moderation|rerank|babbage|davinci|ada|curie|search-api)(?:$|[-_./:])/i;
+const DATED_SNAPSHOT_RE = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
+
+const isLanguageModelId = (id: string) => !NON_LANGUAGE_MODEL_RE.test(id);
+
+function deriveSdkModels(sdkModels: readonly string[], fallback: readonly string[] = []) {
+  const cleaned = [
+    ...new Set(
+      (sdkModels.length ? sdkModels : fallback).filter(
+        (id) => modelIdInput.safeParse(id).success && isLanguageModelId(id),
+      ),
+    ),
+  ];
+  const idSet = new Set(cleaned);
+  return cleaned.filter((id) => {
+    const base = id.replace(DATED_SNAPSHOT_RE, "");
+    return base === id || !idSet.has(base);
+  });
+}
 
 const PROVIDER_CATALOGUE: ReadonlyArray<{
   provider: ModelProvider;
   label: string;
   models: readonly string[];
 }> = [
-  {
-    provider: "openai",
-    label: "OpenAI",
-    models: [
-      "gpt-6.2-astra",
-      "gpt-6.2-sol",
-      "gpt-6.1-sol",
-      "gpt-6.1-terra",
-      "gpt-6-astra",
-      "gpt-6-luna",
-      "gpt-6-sol",
-      "gpt-5.6",
-      "gpt-5.6-luna",
-      "gpt-5.6-sol",
-      "gpt-5.6-terra",
-      "gpt-5.5",
-      "gpt-5.5-pro",
-      "gpt-5.4",
-      "gpt-5.4-mini",
-      "gpt-5.4-nano",
-      "gpt-5.4-pro",
-      "gpt-5.3-codex",
-      "gpt-5.3-codex-spark",
-      "gpt-5.2",
-      "gpt-5.2-pro",
-      "gpt-5.1",
-      "gpt-5",
-      "gpt-5-mini",
-      "gpt-5-nano",
-      "gpt-5-pro",
-      "gpt-4.1",
-      "gpt-4.1-mini",
-      "gpt-4.1-nano",
-      "gpt-4o",
-      "gpt-4o-mini",
-      "o4-mini",
-      "o3",
-      "o3-mini",
-      "o3-pro",
-    ],
-  },
-  {
-    provider: "anthropic",
-    label: "Anthropic",
-    models: [
-      "claude-fable-5",
-      "claude-fable-5-1",
-      "claude-fable-5-2",
-      "claude-haiku-5-5",
-      "claude-opus-5",
-      "claude-opus-5-5",
-      "claude-sonnet-5",
-      "claude-sonnet-5-5",
-      "claude-haiku-4-5",
-      "claude-opus-4-5",
-      "claude-opus-4-6",
-      "claude-opus-4-7",
-      "claude-opus-4-8",
-      "claude-sonnet-4-5",
-      "claude-sonnet-4-6",
-    ],
-  },
+  { provider: "openai", label: "OpenAI", models: deriveSdkModels(openai().models) },
+  { provider: "anthropic", label: "Anthropic", models: deriveSdkModels(anthropic().models) },
   {
     provider: "deepseek",
     label: "DeepSeek",
-    models: [
-      "deepseek-v4-flash",
-      "deepseek-v4-flash-vision-exp",
+    models: deriveSdkModels(deepseek().models, [
+      "deepseek-chat",
+      "deepseek-reasoner",
       "deepseek-v4-pro",
-      "deepseek-flash",
-    ],
+    ]),
   },
   {
     provider: "google",
     label: "Google",
-    models: [
-      "gemini-4-argon",
-      "gemini-4-carbon",
-      "gemini-4-hydrogen",
-      "gemma-4-26b-a4b-it",
-      "gemma-4-31b-it",
-      "gemini-3.8-flash",
-      "gemini-3.7-flash",
-      "gemini-3.6-flash",
-      "gemini-3.5-flash",
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite",
-      "gemini-3.1-flash-lite-preview",
-      "gemini-3.1-pro-preview",
-      "gemini-3.1-pro-preview-customtools",
-      "gemini-3-flash-preview",
+    models: deriveSdkModels(google().models, [
+      "gemini-2.5-pro",
       "gemini-2.5-flash",
       "gemini-2.5-flash-lite",
-      "gemini-2.5-pro",
-      "gemini-flash-latest",
-      "gemini-flash-lite-latest",
-      "gemini-omni-flash-preview",
-      "gemini-pro-latest",
-    ],
+    ]),
   },
 ];
 
-export function providerCatalogue() {
-  return PROVIDER_CATALOGUE.map((entry) => ({
-    provider: entry.provider,
-    label: entry.label,
-    models: [...entry.models],
-  }));
+export const providerCatalogue = () =>
+  PROVIDER_CATALOGUE.map((e) => ({ provider: e.provider, label: e.label, models: [...e.models] }));
+
+export function providerAuthHeaders(
+  provider: ModelProvider,
+  apiKey: string,
+): Record<string, string> {
+  if (provider === "anthropic") return { "x-api-key": apiKey, "anthropic-version": "2023-06-01" };
+  if (provider === "google") return { "x-goog-api-key": apiKey };
+  return { authorization: `Bearer ${apiKey}` };
+}
+
+function parseEntryModelId(provider: ModelProvider, entry: unknown): string | null {
+  if (!entry || typeof entry !== "object") return null;
+  const item = entry as Record<string, unknown>;
+  if (provider === "google") {
+    const methods = item["supportedGenerationMethods"];
+    if (Array.isArray(methods) && !methods.includes("generateContent")) return null;
+    const rawName = typeof item["name"] === "string" ? item["name"].trim() : "";
+    return rawName ? rawName.replace(/^models\//, "") : null;
+  }
+  return typeof item["id"] === "string" && item["id"].trim() ? item["id"].trim() : null;
+}
+
+export async function discoverProviderModels(
+  connection: ResolvedModelConnection,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const provider = connection.provider ?? "openai";
+  const base = (connection.baseURL ?? nativeEndpoints[provider]).replace(/\/$/, "");
+  const timeout = AbortSignal.timeout(5_000);
+  try {
+    const response = await fetch(`${base}/models`, {
+      method: "GET",
+      headers: { ...providerAuthHeaders(provider, connection.apiKey), accept: "application/json" },
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      redirect: "error",
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return [];
+    }
+    const parsed = await readBoundedJSON(response, { maxBytes: 2_097_152 });
+    if (!parsed.ok || !parsed.value || typeof parsed.value !== "object") return [];
+    const entries = (parsed.value as Record<string, unknown>)[
+      provider === "google" ? "models" : "data"
+    ];
+    if (!Array.isArray(entries)) return [];
+    const seen = new Set<string>();
+    const valid: string[] = [];
+    for (const entry of entries) {
+      const candidate = parseEntryModelId(provider, entry);
+      if (!candidate) continue;
+      const checked = modelIdInput.safeParse(candidate);
+      if (!checked.success || !isLanguageModelId(checked.data) || seen.has(checked.data)) continue;
+      seen.add(checked.data);
+      valid.push(checked.data);
+      if (valid.length >= 500) break;
+    }
+    return valid.sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
 }
 
 export function validateModelEndpoint(
@@ -181,16 +177,10 @@ export function createProviderModel(
   settings: Record<string, unknown>,
   preferChat = false,
 ) {
-  switch (provider) {
-    case "anthropic":
-      return anthropicModel(id, settings);
-    case "deepseek":
-      return deepseekModel(id, settings);
-    case "google":
-      return googleModel(id, settings);
-    case "openai":
-      return preferChat ? openaiChatModel(id, settings) : openaiResponsesModel(id, settings);
-  }
+  if (provider === "anthropic") return anthropicModel(id, settings);
+  if (provider === "deepseek") return deepseekModel(id, settings);
+  if (provider === "google") return googleModel(id, settings);
+  return preferChat ? openaiChatModel(id, settings) : openaiResponsesModel(id, settings);
 }
 
 export function createNativeModel(
@@ -208,14 +198,15 @@ export function createNativeModel(
   };
   if (provider !== "openai") return createProviderModel(provider, id, base);
   const preset = openaiResponsesOptions.get(id);
-  const settings = {
-    ...base,
-    ...(preset ? { store: preset.store } : {}),
-    ...(extra?.reasoningEffort
-      ? { reasoningEffort: extra.reasoningEffort }
-      : preset?.reasoningEffort
-        ? { reasoningEffort: preset.reasoningEffort }
-        : {}),
-  };
-  return createProviderModel("openai", id, settings, !preset);
+  const reasoning = extra?.reasoningEffort ?? preset?.reasoningEffort;
+  return createProviderModel(
+    "openai",
+    id,
+    {
+      ...base,
+      ...(preset ? { store: preset.store } : {}),
+      ...(reasoning ? { reasoningEffort: reasoning } : {}),
+    },
+    !preset,
+  );
 }

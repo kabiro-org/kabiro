@@ -1,5 +1,5 @@
 import { observeReconnectingStream, readEventStream } from "../conversations/client";
-import type { ActivityEvent, AgentView } from "./contracts";
+import { type ActivityEvent, type AgentView, applyAgentViewPatch } from "./contracts";
 
 function parseActivityEvent(
   value: unknown,
@@ -8,6 +8,9 @@ function parseActivityEvent(
   const record = value as Record<string, unknown>;
   if (record["type"] === "heartbeat") return { success: true, data: { type: "heartbeat" } };
   if (record["type"] === "snapshot" && record["view"] && typeof record["view"] === "object") {
+    return { success: true, data: value as ActivityEvent<AgentView> };
+  }
+  if (record["type"] === "patch" && record["patch"] && typeof record["patch"] === "object") {
     return { success: true, data: value as ActivityEvent<AgentView> };
   }
   return { success: false };
@@ -28,6 +31,7 @@ export function observeAgentStream(
 ) {
   return observeReconnectingStream({ ...options, jitterFloor: 0.5 }, async (signal) => {
     let receivedValidFrame = false;
+    let current: AgentView | undefined;
     try {
       await readEventStream<ActivityEvent<AgentView>, void>({
         open,
@@ -38,8 +42,18 @@ export function observeAgentStream(
           throw new Error("Build observation received an invalid event");
         },
         onEvent(event) {
-          receivedValidFrame = true;
-          if (event.type === "snapshot") options.snapshot(event.view);
+          if (event.type === "snapshot") {
+            receivedValidFrame = true;
+            current = event.view;
+            options.snapshot(current);
+          } else if (event.type === "patch") {
+            if (!current) throw new Error("Build observation received a patch before a snapshot");
+            receivedValidFrame = true;
+            current = applyAgentViewPatch(current, event.patch);
+            options.snapshot(current);
+          } else {
+            receivedValidFrame = true;
+          }
           return undefined;
         },
       });

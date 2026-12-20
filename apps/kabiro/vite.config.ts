@@ -69,14 +69,6 @@ export default defineConfig(() => ({
                 },
                 // Let Rolldown split `@ui-sdk/*` and `app/ui/*` into their consumer chunks so
                 // `/sign-in` and `__root__` only load core primitives rather than dialogs/settings UI.
-                {
-                  name: "i18n-en",
-                  test: /apps\/kabiro\/src\/app\/i18n\/locales\/en\/.*\.ts$/,
-                },
-                {
-                  name: "i18n-de",
-                  test: /apps\/kabiro\/src\/app\/i18n\/locales\/de\/.*\.ts$/,
-                },
               ],
             },
           },
@@ -95,7 +87,6 @@ export default defineConfig(() => ({
           "@tiptap/markdown",
           "@tiptap/pm",
           "@tiptap/starter-kit",
-          "@novnc/novnc",
           "hast-util-to-html",
           "highlight.js",
           "lowlight",

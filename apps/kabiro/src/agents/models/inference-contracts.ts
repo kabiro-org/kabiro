@@ -1,12 +1,11 @@
 import type { CodingReasoning, ModelProvider } from "#domain/models";
+import { asRecord } from "#domain/schema-primitives";
 import type { UsageCounters } from "#domain/usage";
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { asRecord };
 
-export function asRecord(value: unknown): Record<string, unknown> | null {
-  return isRecord(value) ? value : null;
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return asRecord(value) !== null;
 }
 
 export type ResolvedModelConnection = {

@@ -1,17 +1,28 @@
-import type { FormField, FormOption } from "@opencode/client";
+import type { FormField } from "@opencode/client";
 import { and, desc, eq, sql as query } from "drizzle-orm";
 import { z } from "zod";
+import { bindAttachmentReferencesIn } from "#db/attachment-binding";
 import type { createDatabase } from "#db/client";
-import { notifyInvalidation, notifyPersonalWorkspaceInvalidation } from "#db/invalidation";
-import { workspaceCodingSession } from "#db/schema";
+import {
+  changeInvalidationEvents,
+  notifyInvalidation,
+  notifyPersonalWorkspaceInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
+import {
+  change,
+  developmentWorkspace,
+  project as projectTable,
+  ticket,
+  ticketRevision,
+  workspaceCodingSession,
+} from "#db/schema";
+import { requirementDigest } from "#domain/digests";
+import { canonicalRequirementContent } from "#domain/requirement";
 import {
   type createOpenCodeClient,
   ensureNativeOpenCodeSession,
   extractOpenCodeMessageContent,
-  OPENCODE_FORM_EVENT_TYPES,
-  OPENCODE_PROGRESS_EVENT_TYPES,
-  OPENCODE_TERMINAL_EVENT_TYPES,
-  openCodeEventMatchesSession,
   type RawOpenCodeMessage,
 } from "../../agents/agent/api";
 import {
@@ -21,10 +32,10 @@ import {
 } from "../../agents/models/api";
 import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
+import { resolveRepositoryRevision } from "../runtime/api";
 import type {
   PersonalCodingDirtyFile,
   PersonalCodingFormField,
-  PersonalCodingFormOption,
   PersonalCodingMessage,
   PersonalCodingPendingForm,
 } from "./contracts";
@@ -32,7 +43,6 @@ import type { createPersonalGit } from "./personal-git";
 
 type Database = ReturnType<typeof createDatabase>;
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
-type ModelSettings = ReturnType<typeof createModelSettingsController>;
 type PersonalGit = ReturnType<typeof createPersonalGit>;
 
 export const personalCodingPromptInput = z.strictObject({
@@ -41,9 +51,7 @@ export const personalCodingPromptInput = z.strictObject({
   sessionId: z.uuid().optional(),
   delivery: z.enum(["steer", "queue"]).optional(),
 });
-export const personalCodingViewInput = z.strictObject({
-  sessionId: z.uuid().optional(),
-});
+export const personalCodingViewInput = z.strictObject({ sessionId: z.uuid().optional() });
 export const personalCodingShipInput = z.strictObject({
   title: z.string().trim().min(1).max(180).optional(),
 });
@@ -61,57 +69,37 @@ export const personalCodingFormCancelInput = z.object({
 export const newSessionID = () => `ses_${crypto.randomUUID().replaceAll("-", "")}`;
 export const newPromptID = () => `msg_${crypto.randomUUID().replaceAll("-", "")}`;
 
-export type WatcherScope = {
-  workspaceID: string;
-  projectID: string;
-  userID: string;
-  usageOperationID?: string | undefined;
-};
-
-const mapFormOptions = (options: ReadonlyArray<FormOption>): PersonalCodingFormOption[] =>
-  options.map(({ value, label, description }) => ({
-    value,
-    label,
-    ...(description !== undefined && { description }),
-  }));
-
 function mapFormField(field: FormField): PersonalCodingFormField | null {
   if (field.type === "external" || field.hidden) return null;
-  const base = {
-    key: field.key,
-    ...(field.title !== undefined && { title: field.title }),
-    ...(field.description !== undefined && { description: field.description }),
-    ...(field.required !== undefined && { required: field.required }),
-  };
-  if (field.type === "string")
-    return {
-      ...base,
-      type: "string",
-      ...(field.options && { options: mapFormOptions(field.options) }),
-      ...(field.default !== undefined && { default: field.default }),
-      ...(field.placeholder !== undefined && { placeholder: field.placeholder }),
-      ...(field.custom !== undefined && { custom: field.custom }),
-    };
-  if (field.type === "multiselect")
-    return {
-      ...base,
-      type: "multiselect",
-      options: mapFormOptions(field.options),
-      ...(field.default !== undefined && { default: [...field.default] }),
-      ...(field.custom !== undefined && { custom: field.custom }),
-    };
-  if (field.type === "boolean")
-    return {
-      ...base,
-      type: "boolean",
-      ...(field.default !== undefined && { default: field.default }),
-    };
+  const options =
+    "options" in field && field.options
+      ? field.options.map(({ value, label, description }) => ({
+          value,
+          label,
+          ...(description !== undefined ? { description } : {}),
+        }))
+      : undefined;
+  const defaultVal =
+    field.type === "number" || field.type === "integer"
+      ? typeof field.default === "number" && Number.isFinite(field.default)
+        ? field.default
+        : undefined
+      : Array.isArray(field.default)
+        ? [...field.default]
+        : field.default;
   return {
-    ...base,
+    key: field.key,
     type: field.type,
-    ...(typeof field.default === "number" &&
-      Number.isFinite(field.default) && { default: field.default }),
-  };
+    ...(field.title !== undefined ? { title: field.title } : {}),
+    ...(field.description !== undefined ? { description: field.description } : {}),
+    ...(field.required !== undefined ? { required: field.required } : {}),
+    ...(options !== undefined ? { options } : {}),
+    ...(defaultVal !== undefined ? { default: defaultVal } : {}),
+    ...("placeholder" in field && field.placeholder !== undefined
+      ? { placeholder: field.placeholder }
+      : {}),
+    ...("custom" in field && field.custom !== undefined ? { custom: field.custom } : {}),
+  } as PersonalCodingFormField;
 }
 
 export async function readPendingForm(
@@ -127,7 +115,7 @@ export async function readPendingForm(
       const fields = form.fields
         .map(mapFormField)
         .filter((f): f is PersonalCodingFormField => f !== null);
-      if (fields.length > 0)
+      if (fields.length)
         return { id: form.id, sessionId: form.sessionID, title: form.title, fields };
     }
     return null;
@@ -135,15 +123,6 @@ export async function readPendingForm(
     return null;
   }
 }
-
-const safeInvalidate = (
-  database: Database,
-  events: Parameters<typeof notifyInvalidation>[1],
-  label: string,
-) =>
-  notifyInvalidation(database.db, events).catch((cause) =>
-    console.warn(`personal-coding: ${label} read invalidation failed`, cause),
-  );
 
 export const notifyPersonalCoding = (
   database: Database,
@@ -158,56 +137,71 @@ export const notifyPersonalCoding = (
     audience: userId,
   });
 
-function projectMessages(raw: ReadonlyArray<RawOpenCodeMessage>): PersonalCodingMessage[] {
-  return raw
-    .flatMap((item): PersonalCodingMessage[] => {
-      const extracted = extractOpenCodeMessageContent(item);
-      if (!extracted) return [];
-      const tools: PersonalCodingMessage["tools"] = extracted.tools.map((tool) => ({
-        name: tool.name,
-        status: tool.status,
-        ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
-      }));
-      const rawText = extracted.textParts.join("\n").trim();
-      const text =
-        extracted.role === "user"
-          ? rawText
-          : rawText || (extracted.errorText ? `Error: ${extracted.errorText}` : "");
-      if (!text && tools.length === 0) return [];
-      return [
-        {
-          id: item.id,
-          role: extracted.role,
-          text,
-          tools,
-          createdAt: item.time?.created ?? Date.now(),
-        },
-      ];
-    })
-    .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
-    .slice(-50);
+export async function readOpenCodeSessionLive(
+  client: OpenCodeClient,
+  opencodeSessionID: string,
+  fallbackState: "idle" | "working" | "failed",
+  fallbackCheckpoint: string | null,
+): Promise<{
+  state: "idle" | "working" | "failed";
+  messages: PersonalCodingMessage[];
+  checkpoint: string | null;
+}> {
+  try {
+    const [listed, active] = await Promise.all([
+      client.message.list(
+        { sessionID: opencodeSessionID, limit: 80, order: "desc" },
+        { signal: AbortSignal.timeout(5_000) },
+      ),
+      client.session.active({ signal: AbortSignal.timeout(3_000) }).catch(() => null),
+    ]);
+    const messages = (listed.data as unknown as ReadonlyArray<RawOpenCodeMessage>)
+      .flatMap((item): PersonalCodingMessage[] => {
+        const ex = extractOpenCodeMessageContent(item);
+        if (!ex) return [];
+        const tools = ex.tools.map((tool) => ({
+          name: tool.name,
+          status: tool.status,
+          ...(tool.filePath ? { title: tool.filePath, filePath: tool.filePath } : {}),
+        }));
+        const rawText = ex.textParts.join("\n").trim();
+        const text =
+          ex.role === "user" ? rawText : rawText || (ex.errorText ? `Error: ${ex.errorText}` : "");
+        return !text && !tools.length
+          ? []
+          : [
+              {
+                id: item.id,
+                role: ex.role === "user" ? "user" : "assistant",
+                text,
+                tools,
+                createdAt: item.time?.created ?? Date.now(),
+              },
+            ];
+      })
+      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+      .slice(-50);
+    return {
+      state:
+        active === null
+          ? fallbackState
+          : active[opencodeSessionID]
+            ? "working"
+            : fallbackState === "failed"
+              ? "failed"
+              : "idle",
+      messages,
+      checkpoint: [...messages].reverse().find((m) => m.role === "user")?.id ?? fallbackCheckpoint,
+    };
+  } catch {
+    return { state: fallbackState, messages: [], checkpoint: fallbackCheckpoint };
+  }
 }
 
-const readCachedMessages = (raw: unknown): PersonalCodingMessage[] =>
-  Array.isArray(raw)
-    ? raw
-        .filter((item): item is PersonalCodingMessage => {
-          const m =
-            item && typeof item === "object" ? (item as Record<string, unknown>) : undefined;
-          return Boolean(
-            m &&
-              typeof m["id"] === "string" &&
-              (m["role"] === "user" || m["role"] === "assistant") &&
-              typeof m["text"] === "string",
-          );
-        })
-        .slice(-50)
-    : [];
-
-export function deriveSessionTitle(text: string): string {
+export const deriveSessionTitle = (text: string) => {
   const clean = text.replace(/\s+/g, " ").trim();
   return clean.length > 56 ? `${clean.slice(0, 55)}…` : clean || "Session";
-}
+};
 
 export const parseDirtyFiles = (
   files: ReadonlyArray<{ path: string; status: string }>,
@@ -249,6 +243,7 @@ export const loadPersonalSessions = (database: Database, workspaceID: string) =>
       workspaceId: workspaceCodingSession.workspaceId,
       title: workspaceCodingSession.title,
       opencodeSessionId: workspaceCodingSession.opencodeSessionId,
+      activePromptId: workspaceCodingSession.activePromptId,
       state: workspaceCodingSession.state,
       lastError: workspaceCodingSession.lastError,
       lastCheckpointTree: workspaceCodingSession.lastCheckpointTree,
@@ -259,23 +254,9 @@ export const loadPersonalSessions = (database: Database, workspaceID: string) =>
     .orderBy(desc(workspaceCodingSession.updatedAt))
     .limit(20);
 
-export async function loadSessionCachedMessages(
-  database: Database,
-  row: { id: string; cachedMessages?: unknown },
-): Promise<PersonalCodingMessage[]> {
-  if ("cachedMessages" in row && row.cachedMessages !== undefined)
-    return readCachedMessages(row.cachedMessages);
-  const [found] = await database.db
-    .select({ cachedMessages: workspaceCodingSession.cachedMessages })
-    .from(workspaceCodingSession)
-    .where(eq(workspaceCodingSession.id, row.id))
-    .limit(1);
-  return found ? readCachedMessages(found.cachedMessages) : [];
-}
-
 export async function resolveCodingModel(
   database: Database,
-  modelSettings: ModelSettings,
+  modelSettings: ReturnType<typeof createModelSettingsController>,
   projectID: string,
   userID: string,
 ) {
@@ -298,12 +279,12 @@ export async function resolveOpenCodeModelID(
   signal: AbortSignal = AbortSignal.timeout(4_000),
 ): Promise<string> {
   try {
-    const kabiroModels = (await client.model.list(undefined, { signal })).data.filter(
+    const models = (await client.model.list(undefined, { signal })).data.filter(
       (m) => m.providerID === "kabiro",
     );
-    return kabiroModels.some((m) => m.id === resolvedModelId)
+    return models.some((m) => m.id === resolvedModelId)
       ? resolvedModelId
-      : (kabiroModels[0]?.id ?? "kabiro-coding-model");
+      : (models[0]?.id ?? "kabiro-coding-model");
   } catch {
     return "kabiro-coding-model";
   }
@@ -325,7 +306,7 @@ export const sessionPermissionsForMode = (mode: "build" | "plan") =>
 
 export const ensureOpenCodeSession = (
   client: OpenCodeClient,
-  options: {
+  o: {
     sessionID: string;
     title: string;
     location: { directory: string };
@@ -334,220 +315,16 @@ export const ensureOpenCodeSession = (
   },
 ) =>
   ensureNativeOpenCodeSession(client, {
-    sessionID: options.sessionID,
-    title: options.title,
-    location: options.location,
-    modelID: options.modelID,
-    permissions: sessionPermissionsForMode(options.mode),
+    sessionID: o.sessionID,
+    title: o.title,
+    location: o.location,
+    modelID: o.modelID,
+    permissions: sessionPermissionsForMode(o.mode),
   });
-
-async function markSessionIdle(database: Database, rowID: string, onlyWorking = false) {
-  const [idled] = await database.db
-    .update(workspaceCodingSession)
-    .set({ state: "idle", activePromptId: null, updatedAt: query`now()` })
-    .where(
-      onlyWorking
-        ? and(eq(workspaceCodingSession.id, rowID), eq(workspaceCodingSession.state, "working"))
-        : eq(workspaceCodingSession.id, rowID),
-    )
-    .returning({ workspaceId: workspaceCodingSession.workspaceId });
-  if (idled)
-    await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: idled.workspaceId });
-}
-
-export async function syncSessionMessages(
-  database: Database,
-  client: OpenCodeClient,
-  rowID: string,
-  opencodeSessionID: string,
-  cached: PersonalCodingMessage[],
-  options: {
-    markIdle?: boolean;
-    initialCheckpoint?: string | null;
-    skipIfUnchanged?: boolean;
-    persist?: boolean;
-  } = {},
-): Promise<{ messages: PersonalCodingMessage[]; checkpoint: string | null }> {
-  const fallbackCheckpoint = options.initialCheckpoint ?? null;
-  try {
-    const listed = await client.message.list(
-      { sessionID: opencodeSessionID, limit: 80, order: "desc" },
-      { signal: AbortSignal.timeout(5_000) },
-    );
-    const live = projectMessages(listed.data as unknown as ReadonlyArray<RawOpenCodeMessage>);
-    const nextCached = live.length > 0 ? live : cached;
-    const nextCheckpoint =
-      [...nextCached].reverse().find((m) => m.role === "user")?.id ?? fallbackCheckpoint;
-    const changed =
-      !options.skipIfUnchanged ||
-      live.length !== cached.length ||
-      nextCheckpoint !== fallbackCheckpoint ||
-      live.at(-1)?.text !== cached.at(-1)?.text ||
-      live.at(-1)?.tools.length !== cached.at(-1)?.tools.length;
-    if (
-      (options.persist !== false || options.markIdle) &&
-      (live.length > 0 || options.markIdle) &&
-      (changed || options.markIdle)
-    ) {
-      const [updated] = await database.db
-        .update(workspaceCodingSession)
-        .set({
-          ...(options.markIdle ? { state: "idle", activePromptId: null } : {}),
-          cachedMessages: nextCached as unknown as Array<Record<string, unknown>>,
-          ...(nextCheckpoint ? { lastCheckpointTree: nextCheckpoint } : {}),
-          updatedAt: query`now()`,
-        })
-        .where(eq(workspaceCodingSession.id, rowID))
-        .returning({ workspaceId: workspaceCodingSession.workspaceId });
-      if (updated && (options.markIdle || nextCheckpoint))
-        await notifyPersonalWorkspaceInvalidation(database.db, {
-          workspaceId: updated.workspaceId,
-        });
-    }
-    return { messages: nextCached, checkpoint: nextCheckpoint };
-  } catch {
-    if (options.markIdle)
-      await markSessionIdle(database, rowID).catch((cause) =>
-        console.warn("personal-coding: fallback idle update failed", cause),
-      );
-    return { messages: cached, checkpoint: fallbackCheckpoint };
-  }
-}
-
-export function createPersonalCodingStream(
-  database: Database,
-  clientFor: (attemptID: string) => OpenCodeClient,
-  now: () => number = Date.now,
-  onSettleUsage?: (operationID: string, client: OpenCodeClient, sessionID: string) => Promise<void>,
-) {
-  const watchers = new Map<string, AbortController>();
-  const stopWatcher = (rowID: string) => {
-    const existing = watchers.get(rowID);
-    if (!existing) return;
-    watchers.delete(rowID);
-    existing.abort();
-  };
-
-  async function syncRunningState(
-    sessionRowID: string,
-    attemptID: string,
-    opencodeSessionID: string,
-  ): Promise<"idle" | "working"> {
-    try {
-      const active = await clientFor(attemptID).session.active({
-        signal: AbortSignal.timeout(4_000),
-      });
-      if (active[opencodeSessionID]) return "working";
-      await markSessionIdle(database, sessionRowID, true);
-      return "idle";
-    } catch {
-      return "working";
-    }
-  }
-
-  function startWatcher(
-    rowID: string,
-    attemptID: string,
-    opencodeSessionID: string,
-    previousCached: readonly PersonalCodingMessage[],
-    scope?: WatcherScope,
-  ) {
-    stopWatcher(rowID);
-    const controller = new AbortController();
-    watchers.set(rowID, controller);
-    const deadline = setTimeout(() => stopWatcher(rowID), 10 * 60_000);
-    deadline.unref?.();
-    const client = clientFor(attemptID);
-    let cached = [...previousCached];
-    const lastNotifyAt = { progress: Number.NEGATIVE_INFINITY, studio: Number.NEGATIVE_INFINITY };
-    const notifyCoding = (s: WatcherScope) =>
-      safeInvalidate(
-        database,
-        {
-          projectId: s.projectID,
-          scope: "personal-coding",
-          resourceId: s.workspaceID,
-          audience: s.userID,
-        },
-        "personal-coding",
-      );
-    const notifyStudio = (projectId: string) =>
-      safeInvalidate(database, [{ projectId, scope: "system" }], "studio");
-    const throttle = async (
-      slot: "progress" | "studio",
-      intervalMs: number,
-      fn: (s: WatcherScope) => Promise<void>,
-    ) => {
-      if (!scope) return;
-      const ts = now();
-      if (ts - lastNotifyAt[slot] < intervalMs) return;
-      lastNotifyAt[slot] = ts;
-      await fn(scope);
-    };
-    const settleTerminal = async () => {
-      cached = (
-        await syncSessionMessages(database, client, rowID, opencodeSessionID, cached, {
-          markIdle: true,
-        })
-      ).messages;
-      if (scope?.usageOperationID && onSettleUsage)
-        await onSettleUsage(scope.usageOperationID, client, opencodeSessionID).catch(() => {});
-      if (scope) await notifyStudio(scope.projectID);
-    };
-    const settleIfIdle = async () => {
-      if ((await syncRunningState(rowID, attemptID, opencodeSessionID)) !== "idle") return false;
-      await settleTerminal();
-      return true;
-    };
-    const handleEvent = async (event: unknown): Promise<boolean> => {
-      const type =
-        typeof (event as { type?: unknown }).type === "string"
-          ? (event as { type: string }).type
-          : "";
-      if (type === "filesystem.changed") {
-        await throttle("studio", 1_500, (s) => notifyStudio(s.projectID));
-        return false;
-      }
-      if (!openCodeEventMatchesSession(event, opencodeSessionID)) return false;
-      if (OPENCODE_FORM_EVENT_TYPES.has(type)) {
-        if (scope) await notifyCoding(scope);
-        return false;
-      }
-      if (OPENCODE_PROGRESS_EVENT_TYPES.has(type)) {
-        await throttle("progress", 1_200, notifyCoding);
-        return false;
-      }
-      if (!OPENCODE_TERMINAL_EVENT_TYPES.has(type)) return false;
-      await settleTerminal();
-      return true;
-    };
-    const initialCheck = setTimeout(() => {
-      if (!controller.signal.aborted)
-        void settleIfIdle().then((done) => {
-          if (done) controller.abort();
-        });
-    }, 1_500);
-    void (async () => {
-      try {
-        for await (const event of client.event.subscribe({ signal: controller.signal })) {
-          if (controller.signal.aborted || (await handleEvent(event))) break;
-        }
-      } catch {
-        if (!controller.signal.aborted) await settleIfIdle();
-      } finally {
-        clearTimeout(initialCheck);
-        clearTimeout(deadline);
-        if (watchers.get(rowID) === controller) watchers.delete(rowID);
-      }
-    })();
-  }
-
-  return { stopWatcher, syncRunningState, startWatcher };
-}
 
 export async function upsertCodingSession(
   database: Database,
-  params: {
+  p: {
     existing: boolean;
     rowID: string;
     workspaceID: string;
@@ -558,37 +335,272 @@ export async function upsertCodingSession(
     modelId: string;
     codingReasoning?: string | null | undefined;
     modelConnection: { connectionID: string; version: number };
-    nextCached: PersonalCodingMessage[];
   },
 ) {
   const fields = {
-    runtimeAttemptId: params.attemptID,
-    opencodeSessionId: params.sessionID,
-    title: params.title,
+    runtimeAttemptId: p.attemptID,
+    opencodeSessionId: p.sessionID,
+    title: p.title,
     state: "working" as const,
-    activePromptId: params.promptID,
-    modelId: params.modelId,
-    codingReasoning: params.codingReasoning ?? "medium",
-    modelConnection: params.modelConnection,
+    activePromptId: p.promptID,
+    modelId: p.modelId,
+    codingReasoning: p.codingReasoning ?? "medium",
+    modelConnection: p.modelConnection,
     lastError: null,
-    lastCheckpointTree: params.promptID,
-    cachedMessages: params.nextCached as unknown as Array<Record<string, unknown>>,
+    lastCheckpointTree: p.promptID,
   };
-  if (params.existing)
+  if (p.existing)
     await database.db
       .update(workspaceCodingSession)
       .set({ ...fields, updatedAt: query`now()` })
-      .where(eq(workspaceCodingSession.id, params.rowID));
+      .where(eq(workspaceCodingSession.id, p.rowID));
   else
-    await database.db.insert(workspaceCodingSession).values({
-      id: params.rowID,
-      workspaceId: params.workspaceID,
-      ...fields,
-    });
-  await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: params.workspaceID });
+    await database.db
+      .insert(workspaceCodingSession)
+      .values({ id: p.rowID, workspaceId: p.workspaceID, ...fields });
+  await notifyPersonalWorkspaceInvalidation(database.db, { workspaceId: p.workspaceID });
 }
 
 export async function readPersonalGitStatus(git: PersonalGit, workspaceID: string, userID: string) {
-  const raw = await git.read(workspaceID, userID).catch(() => null);
+  const raw = await git
+    .read(workspaceID, userID, undefined, { skipEnrich: true })
+    .catch(() => null);
   return raw && "files" in raw ? raw : null;
+}
+
+export type ShippedWorkspaceRecord = Record<
+  | "projectID"
+  | "userID"
+  | "title"
+  | "branch"
+  | "baseSha"
+  | "ticketId"
+  | "revisionId"
+  | "changeId"
+  | "canonicalSpec"
+  | "contentDigest",
+  string
+>;
+
+async function persistShippedWorkspace(database: Database, r: ShippedWorkspaceRecord) {
+  await database.db.transaction(async (tx) => {
+    const [proj] = await tx
+      .select({ slug: projectTable.slug })
+      .from(projectTable)
+      .where(eq(projectTable.id, r.projectID))
+      .limit(1);
+    const now = new Date();
+    const description = `Live Workspace change on branch \`${r.branch}\` (${proj?.slug ?? "project"}).`;
+    const baseRow = { projectId: r.projectID, createdBy: r.userID, createdAt: now };
+    await tx.insert(ticket).values({
+      ...baseRow,
+      id: r.ticketId,
+      title: r.title,
+      description,
+      state: "ready",
+      updatedAt: now,
+    });
+    await bindAttachmentReferencesIn(tx, {
+      projectId: r.projectID,
+      actorId: r.userID,
+      content: description,
+      shared: true,
+    });
+    await tx.insert(ticketRevision).values({
+      id: r.revisionId,
+      ticketId: r.ticketId,
+      kind: "requirement",
+      ordinal: 1,
+      canonicalContent: r.canonicalSpec,
+      contentDigest: r.contentDigest,
+      createdBy: r.userID,
+      createdAt: now,
+    });
+    await bindAttachmentReferencesIn(tx, {
+      projectId: r.projectID,
+      actorId: r.userID,
+      content: r.canonicalSpec,
+      shared: true,
+    });
+    await tx
+      .update(ticket)
+      .set({
+        approvedRequirementRevisionId: r.revisionId,
+        requirementApprovedBy: r.userID,
+        requirementApprovedAt: now,
+      })
+      .where(eq(ticket.id, r.ticketId));
+    await tx.insert(change).values({
+      ...baseRow,
+      id: r.changeId,
+      ticketId: r.ticketId,
+      approvedRequirementRevisionId: r.revisionId,
+      branchName: r.branch,
+      baseSha: r.baseSha,
+      state: "active",
+    });
+    await notifyInvalidation(tx, [
+      ...ticketInvalidationEvents({
+        projectId: r.projectID,
+        ticketId: r.ticketId,
+        planning: true,
+        conversation: true,
+      }),
+      ...changeInvalidationEvents({
+        projectId: r.projectID,
+        changeId: r.changeId,
+        ticketId: r.ticketId,
+      }),
+      { projectId: r.projectID, scope: "review", resourceId: r.ticketId },
+      { projectId: r.projectID, scope: "system" },
+    ]);
+  });
+}
+
+async function readProjectBaseSha(
+  database: Database,
+  workspaceID: string,
+  projectID: string,
+  commitSha: string,
+): Promise<string | null> {
+  if (!database?.db || typeof database.db.select !== "function") return null;
+  try {
+    const [row] = await database.db
+      .select({
+        sourceRevision: developmentWorkspace.sourceRevision,
+        repositoryUrl: projectTable.repositoryUrl,
+        defaultBranch: projectTable.defaultBranch,
+      })
+      .from(developmentWorkspace)
+      .innerJoin(projectTable, eq(projectTable.id, developmentWorkspace.projectId))
+      .where(
+        and(
+          eq(developmentWorkspace.id, workspaceID),
+          eq(developmentWorkspace.projectId, projectID),
+        ),
+      )
+      .limit(1);
+    if (!row) return null;
+    const originHead = await resolveRepositoryRevision(row.repositoryUrl, row.defaultBranch).catch(
+      () => null,
+    );
+    return originHead && originHead !== commitSha
+      ? originHead
+      : row.sourceRevision && row.sourceRevision !== commitSha
+        ? row.sourceRevision
+        : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveShipBaseSha(
+  database: Database,
+  workspaceID: string,
+  projectID: string,
+  status: NonNullable<Awaited<ReturnType<typeof readPersonalGitStatus>>>,
+  commitSha: string,
+  onDefaultBranch: boolean,
+): Promise<string> {
+  if (status.files.length > 0 && status.head && status.head !== commitSha) return status.head;
+  if (status.baseSha && status.baseSha !== commitSha) return status.baseSha;
+  if (status.files.length === 0 && !onDefaultBranch && (status.commits?.length ?? 0) > 0) {
+    const projectBase = await readProjectBaseSha(database, workspaceID, projectID, commitSha);
+    if (projectBase) return projectBase;
+    const ancestor = [...(status.commits ?? [])]
+      .reverse()
+      .find((c) => c.sha && c.sha !== commitSha);
+    if (ancestor) return ancestor.sha;
+  }
+  return status.head || commitSha;
+}
+
+export async function shipWorkspaceToReview(
+  database: Database,
+  git: PersonalGit,
+  params: {
+    userID: string;
+    workspaceID: string;
+    projectID: string;
+    requestedTitle?: string | undefined;
+  },
+  persist: (record: ShippedWorkspaceRecord) => Promise<void> = (record) =>
+    persistShippedWorkspace(database, record),
+): Promise<{ ticketId: string; changeId: string; branch: string; commitSha: string }> {
+  const status = await readPersonalGitStatus(git, params.workspaceID, params.userID);
+  if (!status) throw new CommandError("unavailable", "Could not read Git status from workspace.");
+  const onDefaultBranch =
+    !status.branch ||
+    status.branch === status.defaultBranch ||
+    status.branch === "main" ||
+    status.branch === "master";
+  if (status.files.length === 0 && (onDefaultBranch || (status.commits?.length ?? 0) === 0))
+    throw new CommandError("conflict", "There are no workspace changes to ship.");
+  const fileSummary =
+    status.files
+      .slice(0, 2)
+      .map((c) => c.path)
+      .join(", ") || status.branch;
+  const title = params.requestedTitle?.trim() || `Workspace: update ${fileSummary}`.slice(0, 180);
+  const headOpt = status.head ? { expectedHead: status.head } : {};
+  const mutateGit = (
+    action: Parameters<PersonalGit["mutate"]>[2],
+    payload: Record<string, unknown>,
+  ) =>
+    git.mutate(params.workspaceID, params.userID, action, {
+      commandID: crypto.randomUUID(),
+      skipEnrich: true,
+      ...payload,
+    });
+  const branch = `kabiro/change-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+  await mutateGit("branch-create", { targetBranch: branch, ...headOpt });
+  let committedHead = status.head;
+  if (status.files.length > 0) {
+    await mutateGit("stage", headOpt);
+    const committed = (await mutateGit("commit", { message: title, ...headOpt })) as
+      | { head?: string }
+      | undefined;
+    committedHead =
+      committed?.head ||
+      (await readPersonalGitStatus(git, params.workspaceID, params.userID))?.head ||
+      status.head;
+  }
+  const commitSha = committedHead || "0".repeat(40);
+  await mutateGit("push", committedHead ? { expectedHead: committedHead } : {});
+  const baseSha = await resolveShipBaseSha(
+    database,
+    params.workspaceID,
+    params.projectID,
+    status,
+    commitSha,
+    onDefaultBranch,
+  );
+  const changed = status.files.slice(0, 30).map((c) => c.path);
+  const canonicalSpec = canonicalRequirementContent({
+    summary: [
+      `${title} — shipped directly from Workspace live workspace on branch \`${branch}\`.`,
+      ...(changed.length > 0 ? ["", "Changed files:", ...changed.map((f) => `- \`${f}\``)] : []),
+    ].join("\n"),
+    acceptanceCriteria: [
+      changed.length > 0
+        ? `All ${status.files.length} workspace file change(s) (${changed.slice(0, 3).join(", ")}${status.files.length > 3 ? ", …" : ""}) are committed on branch ${branch} and pass Verification checks.`
+        : `All commits on branch ${branch} pass Verification checks and Candidate Review.`,
+      "Candidate Review confirms the changes match the intended workspace update without unintended regressions.",
+    ],
+    nonGoals: [],
+  });
+  const [ticketId, changeId] = [crypto.randomUUID(), crypto.randomUUID()];
+  await persist({
+    projectID: params.projectID,
+    userID: params.userID,
+    title,
+    branch,
+    baseSha,
+    ticketId,
+    revisionId: crypto.randomUUID(),
+    changeId,
+    canonicalSpec,
+    contentDigest: requirementDigest(canonicalSpec),
+  });
+  return { ticketId, changeId, branch, commitSha };
 }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import type { DbExecutor } from "#db/client";
+import { isStructuredOutputFailure } from "#domain/conversation";
 import type { ModelConnectionReference, ModelRole } from "#domain/models";
 import { uid, withEnv } from "../../../../../test/fixtures/integration-helpers";
 import { planningDesign } from "../../../../../test/fixtures/technical-planning";
@@ -8,25 +9,24 @@ import { CommandError } from "../../shared/command-error";
 import type { ConversationEntry } from "../conversations/store";
 import { installationPlanningConnection } from "../models/api";
 import {
-  compressOmittedBackground,
+  buildProjectModelContext,
   ProjectContextLimitError,
   projectContextByteLimit,
-  projectModelContext,
+  summarizeOmittedBackground,
 } from "./context";
 import type { ConversationView } from "./contracts";
 import { projectResponseStream } from "./response-stream";
 import { createConversationService } from "./service";
 import {
-  isStructuredOutputFailure,
   ProjectAgentOutputError,
   parseProjectAgentOutput,
   projectAgentProviderOutputFor,
-} from "./structured-output";
+} from "./adapter";
 import { type ProjectTurnAdmissionDeps, resolveTechnicalDesignModel } from "./turn-admission";
 import {
   canAdvanceInterviewRound,
-  isRequirementsInterview,
   resolveEnvTechnicalConnection,
+  resolvePlanningKind,
   resolveResponseLocale,
 } from "./turn-execution";
 import { stripUnsupportedCitationReferences } from "./turn-publication";
@@ -77,9 +77,9 @@ describe("citations & context projection", () => {
     ).toBe(expected);
   });
 
-  test("compressOmittedBackground bounds UTF-8 bytes and preserves decisions", () => {
-    expect(compressOmittedBackground({ omitted: [], maxBytes: 1024 })).toBeUndefined();
-    expect(compressOmittedBackground({ omitted: [mkEntry(1)], maxBytes: 64 })).toBeUndefined();
+  test("summarizeOmittedBackground bounds UTF-8 bytes and preserves decisions", () => {
+    expect(summarizeOmittedBackground([], 1024)).toBeUndefined();
+    expect(summarizeOmittedBackground([mkEntry(1)], 64)).toBeUndefined();
     const omitted = [
       mkEntry(1, { actor: "project-agent", kind: "agent-message", body: "alpha ".repeat(80) }),
       mkEntry(2, {
@@ -90,14 +90,14 @@ describe("citations & context projection", () => {
       }),
       mkEntry(3, { kind: "answer", body: "Enforce 15m TTL." }),
     ];
-    const summary = compressOmittedBackground({ omitted, maxBytes: 512 });
+    const summary = summarizeOmittedBackground(omitted, 512);
     expect(summary).toBeDefined();
     expect(Buffer.byteLength(summary ?? "")).toBeLessThanOrEqual(512);
     expect(summary).toContain("#2 [question]");
     expect(summary).toContain("#3 [answer]");
   });
 
-  test("projectModelContext preserves frozen context, enforces byte limit, and pins actions", () => {
+  test("buildProjectModelContext preserves frozen context, enforces byte limit, and pins actions", () => {
     const cur = mkEntry(2, {
       body: "yes",
       payload: {
@@ -108,7 +108,8 @@ describe("citations & context projection", () => {
       },
     });
     const d1 = JSON.parse(
-      projectModelContext({ prompt: "yes", history: [mkEntry(1), cur], inputEntryId: cur.id }),
+      buildProjectModelContext({ prompt: "yes", history: [mkEntry(1), cur], inputEntryId: cur.id })
+        .json,
     );
     expect(d1.frozenTicket.title).toBe("Title");
     expect(d1.frozenProject.project.id).toBe("proj-1");
@@ -124,13 +125,13 @@ describe("citations & context projection", () => {
     const bg = Array.from({ length: 10 }, (_, i) =>
       mkEntry(i + 2, { actor: "project-agent", kind: "agent-message", body: "界".repeat(20_000) }),
     );
-    const bounded = projectModelContext({ prompt: "Continue", history: [pinned, ...bg] });
+    const bounded = buildProjectModelContext({ prompt: "Continue", history: [pinned, ...bg] }).json;
     expect(Buffer.byteLength(bounded)).toBeLessThanOrEqual(projectContextByteLimit);
     const parsed = JSON.parse(bounded);
     expect(parsed.omittedBackgroundEntries).toBeGreaterThan(0);
     expect(parsed.conversation.some((e: { id: string }) => e.id === pinned.id)).toBe(true);
     expect(() =>
-      projectModelContext({
+      buildProjectModelContext({
         prompt: "Continue",
         history: [mkEntry(1, { body: "界".repeat(40_000) })],
       }),
@@ -227,10 +228,33 @@ describe("interview intent, locale & model resolution", () => {
     questionEntryId: uid(),
   };
 
-  test("scopes interview intent, round advancement, and response locale", () => {
+  test("resolves planningKind from explicit command/question metadata, round advancement, and response locale", () => {
     const msg = { ...ids, kind: "project-message" as const, ticketId: null, text: "Plan" };
-    expect(isRequirementsInterview(msg, [])).toBe(false);
-    expect(isRequirementsInterview({ ...msg, intent: "requirements-interview" }, [])).toBe(true);
+    const ans = {
+      ...ids,
+      kind: "project-answer" as const,
+      answer: { selectedOptionIds: ["a"], customText: "" },
+    };
+    expect(resolvePlanningKind(msg, undefined)).toBe("general");
+    expect(resolvePlanningKind({ ...msg, intent: "requirements-interview" }, undefined)).toBe(
+      "interview",
+    );
+    expect(resolvePlanningKind({ ...msg, intent: "technical-planning" }, undefined)).toBe(
+      "technical",
+    );
+    expect(
+      resolvePlanningKind(
+        ans,
+        mkEntry(1, { kind: "question", payload: { planningKind: "technical" } }),
+      ),
+    ).toBe("technical");
+    expect(
+      resolvePlanningKind(
+        ans,
+        mkEntry(1, { kind: "question", payload: { planningKind: "interview" } }),
+      ),
+    ).toBe("interview");
+    expect(resolvePlanningKind(ans, mkEntry(1, { kind: "question", payload: {} }))).toBe("general");
     expect(
       canAdvanceInterviewRound(
         {
@@ -246,13 +270,9 @@ describe("interview intent, locale & model resolution", () => {
       ),
     ).toBe(false);
     expect(
-      resolveResponseLocale({ ...msg, locale: "de" }, mkEntry(1, { payload: { locale: "en" } }), [
-        mkEntry(1, { payload: { locale: "en" } }),
-      ]),
+      resolveResponseLocale({ ...msg, locale: "de" }, [mkEntry(1, { payload: { locale: "en" } })]),
     ).toBe("de");
-    expect(resolveResponseLocale(msg, undefined, [mkEntry(1, { payload: { locale: "de" } })])).toBe(
-      "de",
-    );
+    expect(resolveResponseLocale(msg, [mkEntry(1, { payload: { locale: "de" } })])).toBe("de");
   });
 
   test("resolves technical design model and env connection with fallback", async () => {
@@ -365,17 +385,14 @@ describe("response stream & conversation service", () => {
     await finished.promise;
   });
 
-  test("conversation service normalizes DTOs and fails 503 on unconfirmed commands", async () => {
+  test("conversation service delegates reads and fails 503 on unconfirmed commands", async () => {
     const userID = uid();
     const pid = uid();
     const ts = "2026-11-20T10:00:00.000Z";
-    const mkSvc = (value: unknown) => {
-      const res = async () =>
-        value as Awaited<
-          ReturnType<Parameters<typeof createConversationService>[0]["controller"]["get"]>
-        >;
+    const mkSvc = (value: ConversationView | null) => {
+      const res = async () => value;
       return createConversationService({
-        access: { requireProject: async () => {} },
+        requireProject: async () => {},
         controller: {
           get: res,
           newConversation: res,
@@ -391,10 +408,9 @@ describe("response stream & conversation service", () => {
     };
 
     const valid = mkSvc({
-      id: uid(),
+      ...conversation,
       projectId: pid,
-      mode: "plan",
-      version: "3",
+      version: 3,
       contexts: [
         {
           id: uid(),
@@ -402,20 +418,20 @@ describe("response stream & conversation service", () => {
           title: "Owned",
           ordinal: 1,
           original: true,
-          createdAt: new Date(ts),
+          createdAt: ts,
         },
       ],
       entries: [
         {
           id: uid(),
-          ordinal: "1",
+          ordinal: 1,
           kind: "user-message",
           actor: "user",
           mode: "plan",
           body: "Clarify",
           payload: {},
           citations: [],
-          createdAt: new Date(ts),
+          createdAt: ts,
         },
       ],
     });

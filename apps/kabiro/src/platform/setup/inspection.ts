@@ -11,56 +11,32 @@ import type { SetupInspectionView } from "#domain/project";
 import type { ForgeRepository } from "#forge/contracts";
 import type { createForgejoClient } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
-import { createAccessController } from "../access/api";
+import { projectAuthorityIn } from "../access/api";
 import { proposeRepositorySetup, type SetupProposal } from "./bootstrap-proposal";
 import { requiredConfiguration, validateAdoptionFiles } from "./configuration";
-
-type Database = ReturnType<typeof createDatabase>;
 
 const INSPECT_PATHS = [
   "package.json",
   "mise.toml",
   ".nvmrc",
   ".node-version",
-  "docker-compose.yml",
-  "docker-compose.yaml",
-  "compose.yaml",
-  "compose.yml",
   ".env.example",
-  ".kabiro/system.json",
-  ".kabiro/actor-template.json",
-  ".forgejo/workflows/kabiro-verification.yml",
+  ...requiredConfiguration,
 ] as const;
 
-const readInspection = (raw: unknown): SetupInspectionRecord | undefined => {
-  const candidate =
-    raw && typeof raw === "object" && !Array.isArray(raw)
-      ? (raw as SetupStateRecord).inspection
-      : undefined;
-  return candidate && typeof candidate === "object" && !Array.isArray(candidate)
-    ? (candidate as SetupInspectionRecord)
-    : undefined;
-};
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v && typeof v === "object" && !Array.isArray(v));
 
-const toView = (r: SetupInspectionRecord): SetupInspectionView => ({
-  id: r.id,
-  projectID: r.projectId,
+const toView = (projectID: string, r: SetupInspectionRecord): SetupInspectionView => ({
+  id: projectID,
+  projectID,
   sourceCommit: r.sourceCommit ?? "",
-  state:
-    (r.state as string) === "complete" || (r.state as string) === "confirmed"
-      ? "complete"
-      : "failed",
+  state: r.state === "complete" ? "complete" : "failed",
   failure: typeof r.failure === "string" ? r.failure : null,
 });
 
-/**
- * Deterministic repository configuration checker.
- * Validates existing `.kabiro/*` and `.forgejo/workflows/kabiro-verification.yml` files
- * without running a standalone AI inspection agent; missing or invalid configuration
- * is handed off to Kabiro's Orchestrator.
- */
 export function createSetupInspection(input: {
-  database: Database;
+  database: ReturnType<typeof createDatabase>;
   forge: ReturnType<typeof createForgejoClient>;
   forgeURL: string;
   forgePublicURL?: string;
@@ -73,43 +49,13 @@ export function createSetupInspection(input: {
   ) => ForgeRepository;
   ready(projectID: string, userID: string): Promise<void>;
   reconcileMainProtection?:
-    | ((
-        projectID: string,
-        repository: string,
-        branch: string,
-        protectWorkflow?: boolean,
-      ) => Promise<void>)
+    | ((pid: string, repo: string, branch: string, protectWorkflow?: boolean) => Promise<void>)
     | undefined;
-  access?: ReturnType<typeof createAccessController>;
 }) {
   const { db } = input.database;
-  const access = input.access ?? createAccessController(input.database);
-
-  async function saveInspection(projectID: string, record: SetupInspectionRecord) {
-    await db
-      .update(projectTable)
-      .set({
-        setupState: expression`${projectTable.setupState} || jsonb_build_object('inspection', ${JSON.stringify(record)}::text::jsonb)`,
-      })
-      .where(eq(projectTable.id, projectID));
-    await notifyInvalidation(db, [
-      { projectId: projectID, scope: "lifecycle" },
-      ...(record.state === "complete" ? [{ projectId: projectID, scope: "system" as const }] : []),
-    ]);
-  }
-
-  async function view(projectID: string, userID: string) {
-    await access.requireProject(userID, projectID);
-    const [row] = await db
-      .select({ setupState: projectTable.setupState })
-      .from(projectTable)
-      .where(eq(projectTable.id, projectID));
-    const record = readInspection(row?.setupState);
-    return record ? toView(record) : null;
-  }
 
   async function loadProjectRepo(projectID: string, userID: string) {
-    await access.requireProject(userID, projectID, true);
+    await projectAuthorityIn(db, userID, projectID, true);
     const [row] = await db
       .select({ url: projectTable.repositoryUrl, branch: projectTable.defaultBranch })
       .from(projectTable)
@@ -126,11 +72,21 @@ export function createSetupInspection(input: {
     return { row, repository, branch };
   }
 
-  async function start(projectID: string, userID: string, id: string = crypto.randomUUID()) {
-    const { repository, branch } = await loadProjectRepo(projectID, userID);
+  async function view(projectID: string, userID: string) {
+    await projectAuthorityIn(db, userID, projectID);
+    const [row] = await db
+      .select({ setupState: projectTable.setupState })
+      .from(projectTable)
+      .where(eq(projectTable.id, projectID));
+    const raw = isRecord(row?.setupState) ? (row.setupState as SetupStateRecord).inspection : null;
+    return isRecord(raw) ? toView(projectID, raw as SetupInspectionRecord) : null;
+  }
 
-    const files = await input.forge.listFiles(repository, branch.headSha);
-    const paths = new Set(files.map((f) => f.path));
+  async function start(projectID: string, userID: string, _id?: string) {
+    const { repository, branch } = await loadProjectRepo(projectID, userID);
+    const paths = new Set(
+      (await input.forge.listFiles(repository, branch.headSha)).map((f) => f.path),
+    );
     const missing = requiredConfiguration.filter((p) => !paths.has(p));
 
     let failure: string | null = null;
@@ -144,27 +100,27 @@ export function createSetupInspection(input: {
         })),
       );
       const checked = validateAdoptionFiles(contents);
-      if (!checked.valid) {
-        const detail = checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ");
-        failure = `Invalid project configuration (${detail}). Review and apply the suggested fix below.`;
-      }
+      if (!checked.valid)
+        failure = `Invalid project configuration (${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}). Review and apply the suggested fix below.`;
     }
 
-    const now = new Date().toISOString();
     const record: SetupInspectionRecord = {
-      id,
-      projectId: projectID,
       sourceCommit: branch.headSha,
       state: failure ? "failed" : "complete",
       failure,
-      createdBy: userID,
-      createdAt: now,
-      updatedAt: now,
-      completedAt: now,
     };
-    await saveInspection(projectID, record);
+    await db
+      .update(projectTable)
+      .set({
+        setupState: expression`${projectTable.setupState} || jsonb_build_object('inspection', ${JSON.stringify(record)}::text::jsonb)`,
+      })
+      .where(eq(projectTable.id, projectID));
+    await notifyInvalidation(db, [
+      { projectId: projectID, scope: "lifecycle" },
+      ...(record.state === "complete" ? [{ projectId: projectID, scope: "system" as const }] : []),
+    ]);
     if (!failure) await input.ready(projectID, userID);
-    return toView(record);
+    return toView(projectID, record);
   }
 
   async function proposeFromRepo(
@@ -173,13 +129,8 @@ export function createSetupInspection(input: {
   ): Promise<SetupProposal> {
     const files = await input.forge.listFiles(repository, headSha);
     const pathSet = new Set(files.map((f) => f.path));
-    const subAppPackages = files
-      .map((f) => f.path)
-      .filter((p) => /^apps\/[a-z][a-z0-9-]{0,30}\/package\.json$/.test(p))
-      .slice(0, 6);
-    const pathsToRead = [...INSPECT_PATHS.filter((p) => pathSet.has(p)), ...subAppPackages];
     const fetched = await Promise.all(
-      pathsToRead.map(async (p) => [
+      INSPECT_PATHS.filter((p) => pathSet.has(p)).map(async (p) => [
         p,
         await input.forge.getFile(repository, p, headSha).catch(() => undefined),
       ]),
@@ -190,9 +141,29 @@ export function createSetupInspection(input: {
     });
   }
 
-  async function propose(projectID: string, userID: string): Promise<SetupProposal> {
+  async function propose(projectID: string, userID: string) {
     const { repository, branch } = await loadProjectRepo(projectID, userID);
     return proposeFromRepo(repository, branch.headSha);
+  }
+
+  async function resolveCommitFiles(
+    repository: ForgeRepository,
+    headSha: string,
+    provided: readonly { path: string; content: string }[],
+  ) {
+    const providedPaths = new Set(provided.map((f) => f.path));
+    if (requiredConfiguration.every((p) => providedPaths.has(p)))
+      return { candidateFiles: provided, validationFiles: [...provided], stackLabel: "Project" };
+    const proposal = await proposeFromRepo(repository, headSha);
+    const candidateFiles =
+      provided.length > 0 ? provided : proposal.files.filter((f) => f.action === "create");
+    const merged = new Map(proposal.files.map((f) => [f.path, f.content]));
+    for (const f of candidateFiles) merged.set(f.path, f.content);
+    return {
+      candidateFiles,
+      validationFiles: [...merged.entries()].map(([path, content]) => ({ path, content })),
+      stackLabel: proposal.stackLabel,
+    };
   }
 
   async function commitProposal(
@@ -202,39 +173,22 @@ export function createSetupInspection(input: {
       mode: "main" | "pr";
       files?: readonly { path: string; content: string }[] | undefined;
     },
-  ): Promise<{ mode: "main" | "pr"; inspection?: ReturnType<typeof toView>; prUrl?: string }> {
+  ): Promise<{ mode: "main" | "pr"; inspection?: SetupInspectionView; prUrl?: string }> {
     const { row, repository, branch } = await loadProjectRepo(projectID, userID);
-    const provided = options.files ?? [];
-    const providedPaths = new Set(provided.map((f) => f.path));
-    const hasAllRequired = requiredConfiguration.every((p) => providedPaths.has(p));
-    let candidateFiles: readonly { path: string; content: string }[];
-    let stackLabel = "Project";
-    let validationFiles: Array<{ path: string; content: string }>;
-    if (hasAllRequired) {
-      candidateFiles = provided;
-      validationFiles = [...provided];
-    } else {
-      const proposal = await proposeFromRepo(repository, branch.headSha);
-      stackLabel = proposal.stackLabel;
-      candidateFiles =
-        provided.length > 0 ? provided : proposal.files.filter((f) => f.action === "create");
-      const mergedForValidation = new Map(proposal.files.map((f) => [f.path, f.content]));
-      for (const f of candidateFiles) mergedForValidation.set(f.path, f.content);
-      validationFiles = [...mergedForValidation.entries()].map(([path, content]) => ({
-        path,
-        content,
-      }));
-    }
-    if (candidateFiles.length === 0) {
+    const { candidateFiles, validationFiles, stackLabel } = await resolveCommitFiles(
+      repository,
+      branch.headSha,
+      options.files ?? [],
+    );
+    if (!candidateFiles.length)
       return { mode: options.mode, inspection: await start(projectID, userID) };
-    }
     const checked = validateAdoptionFiles(validationFiles);
-    if (!checked.valid) {
+    if (!checked.valid)
       throw new CommandError(
         "invalid",
         `Setup configuration is invalid: ${checked.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}`,
       );
-    }
+
     const digest = createHash("sha256")
       .update(JSON.stringify([...candidateFiles].sort((a, b) => a.path.localeCompare(b.path))))
       .digest("hex")
@@ -245,16 +199,15 @@ export function createSetupInspection(input: {
     if (existingBranch && existingBranch.headSha !== branch.headSha) {
       commitSha = existingBranch.headSha;
     } else {
-      if (!existingBranch) {
-        await input.forge.ensureBranch(repository, setupBranch, branch.headSha);
-      }
-      const commit = await input.forge.upsertFiles({
-        repository,
-        branch: setupBranch,
-        message: "Configure Kabiro workspace, system contract, and verification workflow",
-        files: candidateFiles.map((f) => ({ path: f.path, content: f.content })),
-      });
-      commitSha = commit.commitSha;
+      if (!existingBranch) await input.forge.ensureBranch(repository, setupBranch, branch.headSha);
+      commitSha = (
+        await input.forge.upsertFiles({
+          repository,
+          branch: setupBranch,
+          message: "Configure Kabiro workspace, system contract, and verification workflow",
+          files: candidateFiles.map(({ path, content }) => ({ path, content })),
+        })
+      ).commitSha;
     }
     const pr = await input.forge.ensurePullRequest({
       repository,
@@ -262,37 +215,24 @@ export function createSetupInspection(input: {
       headBranch: setupBranch,
       expectedHeadSha: commitSha,
       title: "Configure Kabiro project setup",
-      body: [
-        `Auto-generated Kabiro setup for **${stackLabel}**.`,
-        "",
-        "Files:",
-        ...candidateFiles.map((f) => `- \`${f.path}\``),
-      ].join("\n"),
+      body: `Auto-generated Kabiro setup for **${stackLabel}**.\n\nFiles:\n${candidateFiles.map((f) => `- \`${f.path}\``).join("\n")}`,
     });
-    if (options.mode === "pr") {
-      return { mode: "pr", prUrl: pr.url };
-    }
+    if (options.mode === "pr") return { mode: "pr", prUrl: pr.url };
+
     await input.reconcileMainProtection?.(projectID, repository.name, row.branch, false);
     let merged = false;
     try {
       await input.forge.mergeFastForward(repository, pr.number, commitSha, row.branch);
       merged = true;
       await input.reconcileMainProtection?.(projectID, repository.name, row.branch, true);
-      const inspection = await start(projectID, userID);
-      return { mode: "main", inspection };
+      return { mode: "main", inspection: await start(projectID, userID) };
     } finally {
-      if (!merged) {
+      if (!merged)
         await input
           .reconcileMainProtection?.(projectID, repository.name, row.branch)
           .catch(() => {});
-      }
     }
   }
 
-  return {
-    start,
-    view,
-    propose,
-    commitProposal,
-  };
+  return { start, view, propose, commitProposal };
 }

@@ -5,30 +5,21 @@ import {
   StreamableHTTPClientTransport,
 } from "@modelcontextprotocol/client";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
-import { createRoot, createSignal, flush, untrack } from "solid-js";
+import { createRoot } from "solid-js";
 import { z } from "zod";
-import { type MCPDefinition, mcpReviewInput } from "#domain/skills-and-mcp";
+import { mcpReviewInput } from "#domain/skills-and-mcp";
 import { chatCompletionResponse } from "../../../../../test/fixtures/integration-helpers";
 import { generateProjectResponse } from "../../agents/orchestrator/adapter";
 import { scanRepositoryAdoption, validateAdoptionFiles } from "../../platform/setup/configuration";
 import { createSettingsAction } from "../../shared/settings-action";
-import { canonicalMCPJSON, mcpDigest } from "./controller-library";
 import { createExternalKabiroMCP } from "./external";
-import {
-  createMCPNavigation,
-  initialMCPDetailState,
-  type MCPEntry,
-  openMCPDraft,
-  resolvePendingMCPSave,
-  syncMCPDetailAfterLoad,
-} from "./library-state";
 import {
   createMCPOAuthCallback,
   createRemoteMCP,
   publicMCPAddress,
   secureMCPFetch,
 } from "./oauth-provider";
-import { compileSourceToolSchema, evictCompiledMCPSchemas, mcpSourceAlias } from "./sources";
+import { compileSourceToolSchema, mcpSourceAlias } from "./sources";
 
 const mcpChatReply = (
   id: string,
@@ -45,8 +36,8 @@ const mcpChatReply = (
     },
   );
 
-describe("MCP planning, sources, network egress, canonical digests, and OAuth callback", () => {
-  test("source aliases fit engine limits without collisions; canonical JSON & digests preserve array order", () => {
+describe("MCP planning, sources, network egress, and OAuth callback", () => {
+  test("source aliases fit engine limits without collisions and schemas compile cleanly on demand", () => {
     const name = "a".repeat(128);
     const first = mcpSourceAlias("faca0001-0000-4000-8000-000000000001", name);
     const second = mcpSourceAlias("faca0001-0000-4000-8000-000000000002", name);
@@ -59,35 +50,15 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
     expect(punctuated).toMatch(/^[a-zA-Z0-9_-]+$/);
     expect(punctuated).not.toBe(mcpSourceAlias("owned", "logs_search_älerts"));
 
-    const material = {
-      verifier: "owned",
-      tokens: { token_type: "Bearer", access_token: "owned", scope: ["read", "inspect"] },
-    };
-    const stored = {
-      tokens: { scope: ["read", "inspect"], access_token: "owned", token_type: "Bearer" },
-      verifier: "owned",
-    };
-    expect(canonicalMCPJSON(material)).toBe(canonicalMCPJSON(stored));
-    expect(mcpDigest(material)).toBe(mcpDigest(stored));
-    expect(mcpDigest(material)).not.toBe(
-      mcpDigest({ ...stored, tokens: { ...stored.tokens, scope: ["inspect", "read"] } }),
-    );
-    expect(canonicalMCPJSON({ omitted: undefined, value: [undefined, null] })).toBe(
-      '{"value":[null,null]}',
-    );
-
-    const connId = crypto.randomUUID();
     const tool = {
-      name: "source_cached_read",
-      schemaKey: `${connId}:rev-1:digest-1`,
+      name: "source_read",
       description: "Read item",
       inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
       run: async () => ({ content: "", isError: false }),
     };
-    const compiledFirst = compileSourceToolSchema(tool);
-    expect(compileSourceToolSchema(tool)).toBe(compiledFirst);
-    evictCompiledMCPSchemas(connId);
-    expect(compileSourceToolSchema(tool)).not.toBe(compiledFirst);
+    const compiled = compileSourceToolSchema(tool);
+    expect(compiled.safeParse({ id: "42" }).success).toBe(true);
+    expect(compiled.safeParse({}).success).toBe(false);
   });
 
   test("Mastra planning consumes approved MCP tools and enforces required source before input requirements", async () => {
@@ -345,7 +316,7 @@ describe("MCP planning, sources, network egress, canonical digests, and OAuth ca
 });
 
 describe("consolidated external Kabiro MCP surface", () => {
-  test("exposes the 11 Greenfield Factory tools with instructions, validates adoption configs, and enforces kabiro:work on write actions", async () => {
+  test("exposes the 9 Greenfield Factory tools with instructions, validates adoption configs, and enforces kabiro:work on write actions", async () => {
     const userID = crypto.randomUUID();
     const handler = createExternalKabiroMCP({
       kabiroOrigin: "http://127.0.0.1",
@@ -580,77 +551,11 @@ describe("remote MCP cancellation", () => {
   });
 });
 
-describe("MCP library state and navigation", () => {
-  test("draft save idempotency, OAuth detail sync, activity transitions, and setup navigation isolation", async () => {
-    const def: MCPDefinition = {
-      name: "Sentry",
-      description: "Read issues",
-      endpoint: "https://mcp.sentry.dev/mcp",
-      provider: "sentry",
-      authentication: "oauth",
-      roles: ["planning", "build"],
-    };
-    const opened = openMCPDraft(null, {
-      content: def,
-      monitoringSetup: true,
-      projectId: "proj-1",
-      projectName: "Demo",
-    });
-    const first = resolvePendingMCPSave(opened, def);
-    const repeat = resolvePendingMCPSave(first.nextState, def);
-    expect(repeat.submitted.input.libraryId).toBe(first.submitted.input.libraryId);
-    expect(repeat.submitted.input.revisionId).toBe(first.submitted.input.revisionId);
-    const edited = {
-      ...first.nextState,
-      draft: {
-        ...first.nextState.draft,
-        content: { ...first.nextState.draft.content, description: "Updated" },
-      },
-    };
-    expect(edited.draft.content.description).toBe("Updated");
-    expect(resolvePendingMCPSave(edited, edited.draft.content).submitted.input.revisionId).not.toBe(
-      first.submitted.input.revisionId,
+describe("MCP library validation and settings actions", () => {
+  test("validates tool allowlists as string arrays and tracks settings action lifecycle", async () => {
+    expect(mcpReviewInput.safeParse({ expectedVersion: 1, tools: ["list_issues"] }).success).toBe(
+      true,
     );
-
-    const baseEntry: MCPEntry = {
-      id: "mcp-1",
-      scope: "project",
-      ownerId: null,
-      projectId: "proj-1",
-      editable: true,
-      current: { id: "rev-1", revision: 1, digest: "d1", content: def },
-      connection: {
-        id: "conn-1",
-        revisionId: "rev-1",
-        state: "authorizing",
-        version: 1,
-        tools: [],
-        allowedTools: ["list_issues"],
-        projectGrants: [],
-        editable: true,
-      },
-    };
-    const auth = { ...initialMCPDetailState(), authorizationUrl: "https://auth.example/start" };
-    expect(auth.authorizationUrl).toBe("https://auth.example/start");
-    const sel = { ...auth, allowed: ["list_issues"] };
-    if (!baseEntry.connection) throw new Error("expected connection");
-    const synced = syncMCPDetailAfterLoad(sel, baseEntry, {
-      ...baseEntry,
-      connection: {
-        ...baseEntry.connection,
-        state: "ready",
-        version: 2,
-        allowedTools: ["get_issue"],
-      },
-    });
-    expect(synced).toEqual({ token: "", allowed: ["get_issue"] });
-    expect(synced.authorizationUrl).toBeUndefined();
-    expect(
-      mcpReviewInput.safeParse({
-        expectedVersion: 1,
-        tools: [{ name: "list_issues", digest: "a".repeat(64) }],
-      }).success,
-    ).toBe(true);
     expect(mcpReviewInput.safeParse({ expectedVersion: 1, tools: [] }).success).toBe(false);
 
     await createRoot(async (dispose) => {
@@ -666,31 +571,6 @@ describe("MCP library state and navigation", () => {
       expect(action.notice()).toBe("");
       action.reset();
       expect(action.error()).toBe("");
-      dispose();
-    });
-
-    createRoot((dispose) => {
-      const [setup, setSetup] = createSignal<string>();
-      const nav = createMCPNavigation(setup);
-      nav.setQuery("retained search");
-      nav.setSelected("retained connection");
-      nav.setFilters(true);
-      flush();
-      setSetup("first");
-      flush();
-      expect(untrack(nav.scope)).toBe("project");
-      expect(untrack(nav.query)).toBe("");
-      expect(untrack(nav.selected)).toBeUndefined();
-      nav.setSelected("setup connection");
-      flush();
-      setSetup(undefined);
-      flush();
-      expect(untrack(nav.query)).toBe("retained search");
-      expect(untrack(nav.selected)).toBe("retained connection");
-      expect(untrack(nav.filters)).toBe(true);
-      setSetup("second");
-      flush();
-      expect(untrack(nav.selected)).toBeUndefined();
       dispose();
     });
   });

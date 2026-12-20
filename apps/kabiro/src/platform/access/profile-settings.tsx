@@ -14,8 +14,7 @@ export interface UserProfileSnapshot {
 
 function initialsFor(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return "?";
-  if (parts.length === 1) return (parts[0] ?? "?").slice(0, 2).toUpperCase();
+  if (parts.length <= 1) return (parts[0] ?? "?").slice(0, 2).toUpperCase();
   return `${parts[0]?.[0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
 }
 
@@ -25,32 +24,29 @@ async function encodeAvatarDataURL(file: File): Promise<string> {
   const objectURL = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const candidate = new Image();
-      candidate.onload = () => resolve(candidate);
-      candidate.onerror = () => reject(new Error(t("settingsCore.profileUnreadableImage")));
-      candidate.src = objectURL;
+      const candidate = Object.assign(new Image(), {
+        onload: () => resolve(candidate),
+        onerror: () => reject(new Error(t("settingsCore.profileUnreadableImage"))),
+        src: objectURL,
+      });
     });
-    const canvas = Object.assign(document.createElement("canvas"), { width: 128, height: 128 });
+    const canvas = Object.assign(document.createElement("canvas"), { width: 96, height: 96 });
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error(t("settingsCore.profileImageProcessingUnavailable"));
-    const w = img.naturalWidth || img.width;
-    const h = img.naturalHeight || img.height;
+    const [w, h] = [img.naturalWidth || img.width, img.naturalHeight || img.height];
+    if (!w || !h) throw new Error(t("settingsCore.profileUnreadableImage"));
     const side = Math.min(w, h);
-    ctx.drawImage(
-      img,
+    const [sx, sy] = [
       Math.max(0, Math.floor((w - side) / 2)),
       Math.max(0, Math.floor((h - side) / 2)),
-      side,
-      side,
-      0,
-      0,
-      128,
-      128,
-    );
-    const webp = canvas.toDataURL("image/webp", 0.86);
-    if (webp.startsWith("data:image/webp;base64,") && webp.length <= 160_000) return webp;
-    const png = canvas.toDataURL("image/png");
-    return png.length <= 160_000 ? png : canvas.toDataURL("image/jpeg", 0.82);
+    ];
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, 96, 96);
+    const webp = canvas.toDataURL("image/webp", 0.78);
+    if (webp.startsWith("data:image/webp;base64,") && webp.length <= 24_000) return webp;
+    ctx.globalCompositeOperation = "destination-over";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, 96, 96);
+    return canvas.toDataURL("image/jpeg", 0.78);
   } finally {
     URL.revokeObjectURL(objectURL);
   }

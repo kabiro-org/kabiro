@@ -104,10 +104,11 @@ describe("UI notifications and icons", () => {
     readonly expectDuotoneLayer: boolean;
   }> = [
     { name: "agent", weight: "regular", expectDuotoneLayer: false },
-    { name: "agent", weight: "duotone", expectDuotoneLayer: true },
+    { name: "agent-panel", weight: "duotone", expectDuotoneLayer: true },
     { name: "system", weight: "duotone", expectDuotoneLayer: true },
+    { name: "ticket", weight: "duotone", expectDuotoneLayer: true },
     { name: "check", weight: "regular", expectDuotoneLayer: false },
-    { name: "check", weight: "duotone", expectDuotoneLayer: true },
+    { name: "check", weight: "duotone", expectDuotoneLayer: false },
     { name: "toggle", weight: "regular", expectDuotoneLayer: false },
     { name: "minus-circle", weight: "regular", expectDuotoneLayer: false },
     { name: "tablet", weight: "regular", expectDuotoneLayer: false },

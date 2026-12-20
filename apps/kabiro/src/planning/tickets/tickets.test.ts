@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { createRoot } from "solid-js";
 import type { TicketDocumentRevision } from "../../coding/change/contracts";
-import { formatTechnicalDesignHTML, validateTechnicalDesignForSave } from "./ticket-planning-state";
 import * as state from "./ticket-section-state";
+import { formatTechnicalDesignHTML, validateTechnicalDesignForSave } from "./ticket-section-state";
 import {
   canShowReviewFeedback,
   createTicketWorkspaceActions,
@@ -12,7 +12,6 @@ import {
   createTicketDraft,
   formatRequirementMarkdown,
   parseRequirementMarkdown,
-  resolveTicketWorkflowSteps,
 } from "./ticket-workspace-draft";
 import type { TicketWorkspaceProps } from "./ticket-workspace-types";
 
@@ -36,7 +35,6 @@ const makeWs = (over: Partial<TicketWorkspaceProps> = {}): TicketWorkspaceProps 
   ({
     current: {
       ticket: { id: "t-1", title: "Export", description: "CSV.", state: "ready", version: 1 },
-      revisions: [],
       documentRevisions: [],
       origin: null,
       followUps: [],
@@ -74,8 +72,8 @@ const withTicket = (
   return { ...extra, current: { ...base, ticket: { ...base.ticket, ...tk } } };
 };
 
-const statusOf = (over: Partial<Parameters<typeof state.resolveTicketStatusView>[0]> = {}) =>
-  state.resolveTicketStatusView({
+const statusOf = (over: Partial<state.DeriveTicketViewInput> = {}) =>
+  state.deriveTicketViewState({
     workspace: makeWs(),
     hasProposal: false,
     editing: false,
@@ -85,14 +83,10 @@ const statusOf = (over: Partial<Parameters<typeof state.resolveTicketStatusView>
     savedDocument: false,
     technical: undefined,
     technicalDirty: false,
-    canInterview: true,
-    implementationBusy: false,
-    canDeliver: false,
-    requirementsIncomplete: false,
     incompleteReason: "Incomplete",
     visibleDisabledReason: undefined,
     ...over,
-  });
+  }).status;
 
 test("ticket actions, status, recovery, markdown, workflow steps, and drafts", () => {
   const [base, ids] = [
@@ -114,10 +108,11 @@ test("ticket actions, status, recovery, markdown, workflow steps, and drafts", (
     canShowReviewFeedback({ change: ch(), delivery: { openReviewThreads: 1 } }),
   ]).toEqual(["interview", true, false, true]);
 
-  for (const [over, expectedIds, canDeliver] of [
-    [{}, ["interview", "implement"], false],
-    [{ change: ch({ state: "delivered" }) }, ["follow-up"], false],
-    [withTicket({ trashedAt: "2026-01-01T00:00:00Z" }), ["restore"], false],
+  for (const [over, expectedIds, canDeliver, primaryId] of [
+    [{}, ["interview", "implement"], false, "implement"],
+    [{ latestRevision: undefined }, ["interview"], false, "interview"],
+    [{ change: ch({ state: "delivered" }) }, ["follow-up"], false, "follow-up"],
+    [withTicket({ trashedAt: "2026-01-01T00:00:00Z" }), ["restore"], false, "restore"],
     [
       {
         change: ch({ implementationState: "committed" }),
@@ -125,8 +120,9 @@ test("ticket actions, status, recovery, markdown, workflow steps, and drafts", (
       },
       ["deliver"],
       true,
+      "deliver",
     ],
-  ] as Array<[Partial<TicketWorkspaceProps>, string[], boolean]>) {
+  ] as Array<[Partial<TicketWorkspaceProps>, string[], boolean, string]>) {
     createRoot((dispose) => {
       const a = createTicketWorkspaceActions({
         props: makeWs(over),
@@ -143,10 +139,53 @@ test("ticket actions, status, recovery, markdown, workflow steps, and drafts", (
       expect([
         expectedIds.every((id) => a.headerActions().some((x) => x.id === id)),
         a.canDeliver(),
-      ]).toEqual([true, canDeliver]);
+        a.chromePrimaryAction()?.id,
+      ]).toEqual([true, canDeliver, primaryId]);
       dispose();
     });
   }
+  createRoot((dispose) => {
+    const revActions = createTicketWorkspaceActions({
+      props: makeWs({
+        change: ch({ implementationState: "committed" }),
+        delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 2 },
+      }),
+      proposal: undef,
+      currentDocument: undef,
+      hasChanges: falsy,
+      saving: falsy,
+      technical: undef,
+      technicalDirty: falsy,
+      openReviewThreads: () => 2,
+      reviewActions: () => ({
+        revision: { count: 2, disabled: false, sending: false, request: noop },
+        reload: noop,
+      }),
+      onConfirmProposal: async () => {},
+    });
+    expect(revActions.chromePrimaryAction()?.id).toBe("revision");
+    const contributorReady = createTicketWorkspaceActions({
+      props: makeWs({
+        canDevelop: false,
+        change: ch({ implementationState: "committed" }),
+        delivery: { verificationState: "succeeded", reviewState: "passed", openReviewThreads: 0 },
+      }),
+      proposal: undef,
+      currentDocument: undef,
+      hasChanges: falsy,
+      saving: falsy,
+      technical: undef,
+      technicalDirty: falsy,
+      openReviewThreads: () => 0,
+      reviewActions: undef,
+      onConfirmProposal: async () => {},
+    });
+    expect([
+      contributorReady.chromePrimaryAction(),
+      contributorReady.waitingForDeveloperPublish(),
+    ]).toEqual([undefined, true]);
+    dispose();
+  });
 
   const pendingWs = makeWs({
     planningBusy: false,
@@ -290,11 +329,13 @@ test("ticket actions, status, recovery, markdown, workflow steps, and drafts", (
       "tickets.buildActivityRunningReview",
     ],
   ];
-  for (const [activePhase, over, implementationBusy, activityKey] of buildCases)
-    expect(statusOf({ workspace: makeWs(over), implementationBusy }).buildStatus).toMatchObject({
-      activePhase,
-      activityKey,
-    });
+  for (const [activePhase, over, buildInProgress, activityKey] of buildCases)
+    expect(statusOf({ workspace: makeWs({ ...over, buildInProgress }) }).buildStatus).toMatchObject(
+      {
+        activePhase,
+        activityKey,
+      },
+    );
 
   for (const [kind, over] of [
     [
@@ -338,19 +379,17 @@ test("ticket actions, status, recovery, markdown, workflow steps, and drafts", (
     ).toEqual(exp);
   }
 
-  for (const [over, busy, currentId] of [
-    [withTicket({ state: "inbox" }, { latestRevision: undefined }), false, "ideas"],
-    [withTicket({ state: "ready" }), false, "requirements"],
-    [{ change: ch({ implementationState: "working" }) }, true, "implementation"],
-    [{ change: ch({ implementationState: "committed" }) }, false, "review"],
-    [{ change: ch({ state: "delivered" }) }, false, "delivered"],
+  for (const [over, busy, expectedKey] of [
+    [withTicket({ state: "inbox" }, { latestRevision: undefined }), false, "common.ideas"],
+    [withTicket({ state: "ready" }), false, "common.specs"],
+    [{ change: ch({ implementationState: "working" }) }, true, "common.building"],
+    [{ change: ch({ implementationState: "committed" }) }, false, "common.review"],
+    [{ change: ch({ state: "delivered" }) }, false, "common.published"],
     [withTicket({ state: "cancelled" }), false, undefined],
-  ] as Array<[Partial<TicketWorkspaceProps>, boolean, string | undefined]>)
-    expect<string | undefined>(
-      resolveTicketWorkflowSteps({ workspace: makeWs(over), implementationBusy: busy })?.find(
-        (s) => s.state === "current",
-      )?.id,
-    ).toBe(currentId);
+  ] as Array<[Partial<TicketWorkspaceProps>, boolean, string | undefined]>) {
+    const phase = state.resolveTicketPhase(makeWs({ ...over, buildInProgress: busy }));
+    expect<string | undefined>(state.resolveTicketStageLabelKey(phase.stage)).toBe(expectedKey);
+  }
 });
 
 test.each([
@@ -514,7 +553,6 @@ test("suppresses premature disabled Build action and incomplete banner while act
   expect(
     statusOf({
       workspace: makeWs({ latestRevision: undefined, interviewActive: true }),
-      requirementsIncomplete: true,
     }).banner,
   ).toBeUndefined();
   expect(
@@ -565,7 +603,8 @@ test("suppresses premature disabled Build action and incomplete banner while act
       onConfirmProposal: async () => {},
     });
     expect(actions.chromeUtilityActions().map((a) => a.id)).toEqual(["ide"]);
-    expect(actions.documentActions().some((a) => a.id === "revision" || a.id === "ide")).toBe(
+    expect(actions.chromePrimaryAction()?.id).toBe("revision");
+    expect(actions.secondaryMenuActions().some((a) => a.id === "revision" || a.id === "ide")).toBe(
       false,
     );
     dispose();

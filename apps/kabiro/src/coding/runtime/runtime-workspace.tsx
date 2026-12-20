@@ -1,52 +1,22 @@
-import { createMemo, createSignal, For, lazy, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { workspacePresence } from "#domain/interface";
 import { t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
-import { PaneBoundary } from "../../app/ui/feedback";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import type { AppPreview, RuntimeAttempt } from "./contracts";
 import { AttachedRuntimeFrame, type RuntimeReviewContext } from "./runtime-workspace-preview";
 import {
-  buildPreviewVncURL,
   previewStatus,
   retryableMainPreview,
   runtimeReconnecting,
   runtimeWorkspaceURL,
 } from "./runtime-workspace-state";
 
-const VncStage = lazy(() => import("../review/vnc-stage").then((m) => ({ default: m.VncStage })));
 const STARTING_STATES = new Set(["starting", "paused"]);
 const isStartingPreview = (attempt: RuntimeAttempt | undefined) =>
   STARTING_STATES.has(attempt?.state ?? "") && !attempt?.computeWait;
-
-function runtimeTabStatus(p: {
-  attempt: RuntimeAttempt | undefined;
-  app: AppPreview | undefined;
-  reconnecting: boolean;
-  waited: number;
-  pending: boolean;
-}): string {
-  const { attempt, app, reconnecting, waited, pending } = p;
-  if (reconnecting) return t("workspace.runtimeReconnecting");
-  if (attempt?.runtimeKind === "staging" && attempt.state === "failed")
-    return t("workspace.runtimeMainPreviewFailed");
-  if (attempt?.computeWait) return t("workspace.runtimeWaitingForWorkspace");
-  if (attempt && isStartingPreview(attempt))
-    return previewStatus({ attempt, app, waited, phase: "loading" }).headline;
-  if (attempt) return workspacePresence({ runtimeState: attempt.state });
-  return t(pending ? "workspace.runtimeOpeningWorkspace" : "workspace.runtimeStartingPreview");
-}
-
-function runtimeTabLoadingDetail(attempt: RuntimeAttempt | undefined, waited: number) {
-  if (!isStartingPreview(attempt) || waited < 5_000) return undefined;
-  const elapsed = waitLabel(waited);
-  return t(
-    attempt?.state === "starting" ? "workspace.runtimeStartingFor" : "workspace.runtimeResumingFor",
-    { elapsed },
-  );
-}
 
 function RuntimeWorkspaceTabItem(props: {
   tab: WorkspaceTab;
@@ -62,6 +32,8 @@ function RuntimeWorkspaceTabItem(props: {
   onRetryMainPreview?: ((tab: WorkspaceTab) => Promise<void>) | undefined;
   onViewLogsInIDE?: ((process?: string) => void) | undefined;
 }) {
+  const [retrying, setRetrying] = createSignal(false);
+  const [retryError, setRetryError] = createSignal("");
   const active = () => props.activeTabID === props.tab.id;
   const attempt = () =>
     props.attempts.find((c) => c.id === props.tab.attemptID && c.projectId === props.projectID);
@@ -105,6 +77,47 @@ function RuntimeWorkspaceTabItem(props: {
     const raw = attempt()?.failure ?? props.tab.preparationFailure;
     return raw === undefined ? undefined : plainErrorMessage(raw);
   };
+  const loadingLabel = () => {
+    const a = attempt();
+    if (reconnecting()) return t("workspace.runtimeReconnecting");
+    if (a?.runtimeKind === "staging" && a.state === "failed")
+      return t("workspace.runtimeMainPreviewFailed");
+    if (a?.computeWait) return t("workspace.runtimeWaitingForWorkspace");
+    if (a && isStartingPreview(a))
+      return previewStatus({ attempt: a, app: app(), waited: waited(), phase: "loading" }).headline;
+    if (a) return workspacePresence({ runtimeState: a.state });
+    return t(
+      props.pending ? "workspace.runtimeOpeningWorkspace" : "workspace.runtimeStartingPreview",
+    );
+  };
+  const loadingDetail = () =>
+    isStartingPreview(attempt()) && waited() >= 5_000
+      ? t(
+          attempt()?.state === "starting"
+            ? "workspace.runtimeStartingFor"
+            : "workspace.runtimeResumingFor",
+          { elapsed: waitLabel(waited()) },
+        )
+      : undefined;
+  const canRetry = () =>
+    Boolean(props.onRetryMainPreview && retryableMainPreview(attempt(), props.projectID));
+
+  async function retry() {
+    if (retrying() || !canRetry()) return;
+    setRetrying(true);
+    setRetryError("");
+    try {
+      await props.onRetryMainPreview?.(props.tab);
+    } catch (cause) {
+      setRetryError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("workspace.runtimeMainPreviewUnconfirmed"),
+      );
+    } finally {
+      setRetrying(false);
+    }
+  }
 
   return (
     <div
@@ -120,32 +133,39 @@ function RuntimeWorkspaceTabItem(props: {
       hidden={!active() && !prewarmingHidden()}
       inert={!active()}
     >
-      <RuntimeWorkspace
-        title={t("common.preview")}
-        attemptID={props.tab.attemptID}
-        appChannel={props.tab.appChannel}
-        url={url()}
-        reconnecting={reconnecting()}
-        loadingLabel={runtimeTabStatus({
-          attempt: attempt(),
-          app: app(),
-          reconnecting: reconnecting(),
-          waited: waited(),
-          pending: props.pending,
-        })}
-        loadingDetail={runtimeTabLoadingDetail(attempt(), waited())}
-        attempt={attempt()}
-        app={app()}
-        failure={failure()}
-        onRetry={
-          props.onRetryMainPreview && retryableMainPreview(attempt(), props.projectID)
-            ? () => props.onRetryMainPreview?.(props.tab) ?? Promise.resolve()
-            : undefined
-        }
-        active={active()}
-        review={review()}
-        onViewLogsInIDE={props.onViewLogsInIDE}
-      />
+      <div class="runtime-workspace relative flex-1">
+        <Show
+          when={url()}
+          fallback={
+            <div class="empty-workspace runtime-start-state" role="status">
+              <p>{retrying() ? t("workspace.runtimeStartingMainPreview") : loadingLabel()}</p>
+              <Show when={loadingDetail()}>{(d) => <p aria-live="off">{d()}</p>}</Show>
+              <Show when={failure()}>{(f) => <p role="note">{f()}</p>}</Show>
+              <Show when={retryError()}>{(e) => <p role="alert">{e()}</p>}</Show>
+              <Show when={canRetry() && (failure() || retryError())}>
+                <Button class="quiet-button" disabled={retrying()} onClick={() => void retry()}>
+                  {t("common.retry")}
+                </Button>
+              </Show>
+            </div>
+          }
+        >
+          {(frameUrl) => (
+            <AttachedRuntimeFrame
+              title={t("common.preview")}
+              attemptID={props.tab.attemptID}
+              appChannel={props.tab.appChannel}
+              attempt={attempt()}
+              app={app()}
+              url={frameUrl()}
+              reconnecting={reconnecting()}
+              review={review()}
+              active={active()}
+              onViewLogsInIDE={props.onViewLogsInIDE}
+            />
+          )}
+        </Show>
+      </div>
     </div>
   );
 }
@@ -195,98 +215,5 @@ export function RuntimeWorkspaceTabs(props: {
         />
       )}
     </For>
-  );
-}
-
-function RuntimeWorkspace(props: {
-  title: string;
-  attemptID?: string | undefined;
-  appChannel?: string | undefined;
-  url?: string | undefined;
-  loadingLabel: string;
-  loadingDetail?: string | undefined;
-  attempt?: Pick<RuntimeAttempt, "state" | "failure" | "computeWait"> | undefined;
-  app?: AppPreview | undefined;
-  failure?: string | null | undefined;
-  onRetry?: (() => Promise<void>) | undefined;
-  reconnecting?: boolean;
-  active?: boolean | undefined;
-  review?: RuntimeReviewContext | undefined;
-  onViewLogsInIDE?: ((process?: string) => void) | undefined;
-}) {
-  const [retrying, setRetrying] = createSignal(false);
-  const [retryError, setRetryError] = createSignal("");
-  const [standaloneDesktop, setStandaloneDesktop] = createSignal(false);
-
-  async function retry() {
-    if (retrying() || !props.onRetry) return;
-    setRetrying(true);
-    setRetryError("");
-    try {
-      await props.onRetry();
-    } catch (cause) {
-      setRetryError(
-        cause instanceof Error
-          ? plainErrorMessage(cause.message)
-          : t("workspace.runtimeMainPreviewUnconfirmed"),
-      );
-    } finally {
-      setRetrying(false);
-    }
-  }
-
-  return (
-    <div class="runtime-workspace relative flex-1">
-      <Show
-        when={props.url}
-        fallback={
-          <Show
-            when={standaloneDesktop() && props.attemptID && props.attempt?.state === "ready"}
-            fallback={
-              <div class="empty-workspace runtime-start-state" role="status">
-                <p>{retrying() ? t("workspace.runtimeStartingMainPreview") : props.loadingLabel}</p>
-                <Show when={props.loadingDetail}>
-                  {(detail) => <p aria-live="off">{detail()}</p>}
-                </Show>
-                <Show when={props.failure}>{(failure) => <p role="note">{failure()}</p>}</Show>
-                <Show when={retryError()}>{(error) => <p role="alert">{error()}</p>}</Show>
-                <Show when={props.attemptID && props.attempt?.state === "ready"}>
-                  <Button class="quiet-button" onClick={() => setStandaloneDesktop(true)}>
-                    {t("workspace.runtimeOpenRemoteDesktop")}
-                  </Button>
-                </Show>
-                <Show when={props.onRetry && (props.failure || retryError())}>
-                  <Button class="quiet-button" disabled={retrying()} onClick={() => void retry()}>
-                    {t("common.retry")}
-                  </Button>
-                </Show>
-              </div>
-            }
-          >
-            <PaneBoundary>
-              <VncStage
-                url={buildPreviewVncURL(props.attemptID ?? "")}
-                active={props.active !== false}
-              />
-            </PaneBoundary>
-          </Show>
-        }
-      >
-        {(url) => (
-          <AttachedRuntimeFrame
-            title={props.title}
-            attemptID={props.attemptID}
-            appChannel={props.appChannel}
-            attempt={props.attempt}
-            app={props.app}
-            url={url()}
-            reconnecting={Boolean(props.reconnecting)}
-            review={props.review}
-            active={props.active}
-            onViewLogsInIDE={props.onViewLogsInIDE}
-          />
-        )}
-      </Show>
-    </div>
   );
 }

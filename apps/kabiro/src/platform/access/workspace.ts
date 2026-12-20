@@ -14,7 +14,6 @@ import { CommandError } from "../../shared/command-error";
 import { resolveProjectCapabilities } from "./authority";
 
 type WorkspaceDb = Pick<DbExecutor, "select">;
-
 type WorkspaceAuthority = {
   projectID: string;
   kind: string;
@@ -45,18 +44,15 @@ const liveNativeActorSql = expression`(${runtimeAttempt.actorUid} IS NOT NULL AN
 
 function attemptJoinCondition(mode: "none" | "latest" | "ready" | "active-change") {
   if (mode === "none") return expression`false`;
+  const sameWs = eq(runtimeAttempt.workspaceId, developmentWorkspace.id);
   if (mode === "latest")
     return and(
-      eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
+      sameWs,
       expression`NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt newer WHERE newer.workspace_id=${developmentWorkspace.id} AND newer.generation>${runtimeAttempt.generation})`,
     );
-  if (mode === "ready")
-    return and(
-      eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
-      eq(runtimeAttempt.state, "ready"),
-    );
+  if (mode === "ready") return and(sameWs, eq(runtimeAttempt.state, "ready"));
   return and(
-    eq(runtimeAttempt.workspaceId, developmentWorkspace.id),
+    sameWs,
     eq(runtimeAttempt.projectId, developmentWorkspace.projectId),
     expression`((${developmentWorkspace.changeId} IS NULL AND ${runtimeAttempt.changeId} IS NULL) OR (${developmentWorkspace.changeId} IS NOT NULL AND ${runtimeAttempt.changeId} = ${developmentWorkspace.changeId} AND ${runtimeAttempt.id} = ${change.runtimeAttemptId}))`,
   );
@@ -72,18 +68,17 @@ export async function resolveAuthorizedWorkspaceIn(
     write?: boolean;
     kind?: "personal" | "ticket";
     attempt?: "none" | "latest" | "ready" | "active-change";
+    includeBinding?: boolean;
     notFoundMessage?: string;
   } = {},
 ): Promise<AuthorizedWorkspaceRow> {
   const { userID } = target;
   const whereClause =
     "workspaceID" in target
-      ? options.kind
-        ? and(
-            eq(developmentWorkspace.id, target.workspaceID),
-            eq(developmentWorkspace.kind, options.kind),
-          )
-        : eq(developmentWorkspace.id, target.workspaceID)
+      ? and(
+          eq(developmentWorkspace.id, target.workspaceID),
+          ...(options.kind ? [eq(developmentWorkspace.kind, options.kind)] : []),
+        )
       : and(
           eq(developmentWorkspace.projectId, target.projectID),
           eq(developmentWorkspace.kind, "personal"),
@@ -119,7 +114,7 @@ export async function resolveAuthorizedWorkspaceIn(
       attemptGeneration: expression<string | null>`${runtimeAttempt.generation}::text`,
       attemptReady: expression<boolean>`(${runtimeAttempt.state}='ready' AND ${liveNativeActorSql})`,
       attemptReadable: expression<boolean>`(${runtimeAttempt.state} IN ('starting','ready') AND ${liveNativeActorSql})`,
-      attemptBinding: runtimeAttempt.spec,
+      attemptBinding: options.includeBinding ? runtimeAttempt.spec : expression<unknown>`NULL`,
     })
     .from(developmentWorkspace)
     .innerJoin(project, eq(project.id, developmentWorkspace.projectId))
@@ -168,12 +163,7 @@ const pickAuthority = ({
   kind,
   ownerID,
   changeID,
-}: AuthorizedWorkspaceRow): WorkspaceAuthority => ({
-  projectID,
-  kind,
-  ownerID,
-  changeID,
-});
+}: AuthorizedWorkspaceRow): WorkspaceAuthority => ({ projectID, kind, ownerID, changeID });
 
 export const workspaceAuthorityIn = async (sql: WorkspaceDb, workspaceID: string, userID: string) =>
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }));
@@ -186,7 +176,7 @@ export const workspaceWriteAuthorityIn = async (
   pickAuthority(await resolveAuthorizedWorkspaceIn(sql, { workspaceID, userID }, { write: true }));
 
 export async function readChangeScopeIn(sql: WorkspaceDb, changeID: string) {
-  const [locked] = await sql
+  const [row] = await sql
     .select({
       projectID: change.projectId,
       available: expression<boolean>`${change.state} IN ('starting','active','failed') AND ${change.cancelRequestedAt} IS NULL AND ${ticket.trashedAt} IS NULL`,
@@ -194,8 +184,8 @@ export async function readChangeScopeIn(sql: WorkspaceDb, changeID: string) {
     .from(change)
     .innerJoin(ticket, eq(ticket.id, change.ticketId))
     .where(eq(change.id, changeID));
-  if (!locked) throw new CommandError("not-found", "Change not found");
-  return locked;
+  if (!row) throw new CommandError("not-found", "Change not found");
+  return row;
 }
 
 export async function hasActiveCodingTurnIn(sql: WorkspaceDb, changeID: string): Promise<boolean> {

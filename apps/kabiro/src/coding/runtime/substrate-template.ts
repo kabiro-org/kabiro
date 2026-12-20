@@ -2,10 +2,13 @@ import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { runtimeProjectEntryTokenV2, runtimeProjectParentBootstrapToken } from "#domain/runtime";
+import { canonicalJSON } from "#domain/schema-primitives";
 import type { SystemContract } from "#domain/system-contract";
+import { substrateBrowserConfigSchema } from "#runtime-kubernetes/substrate-browser-client";
 import {
   parseSubstrateProjectTemplate,
   pathsOverlap,
+  SUBSTRATE_RESERVED_NAMES,
   type SubstrateProjectTemplate,
   SubstrateProjectTemplateError,
   substrateDigestImageSchema,
@@ -21,22 +24,9 @@ import {
   substrateResources,
 } from "./substrate-config";
 
-const canonicalJSON = (v: unknown): unknown =>
-  Array.isArray(v)
-    ? v.map(canonicalJSON)
-    : v && typeof v === "object"
-      ? Object.fromEntries(
-          Object.entries(v)
-            .sort(([a], [b]) => a.localeCompare(b))
-            .map(([k, val]) => [k, canonicalJSON(val)]),
-        )
-      : v;
-
 export function substrateTemplateSHA256(value: unknown) {
   const { metadata: _m, status: _s, ...spec } = z.record(z.string(), z.unknown()).parse(value);
-  return createHash("sha256")
-    .update(JSON.stringify(canonicalJSON(spec)))
-    .digest("hex");
+  return createHash("sha256").update(canonicalJSON(spec)).digest("hex");
 }
 
 const actorResourceLimits = (r: { cpuMilli: number; memoryMiB: number }) => ({
@@ -51,15 +41,6 @@ const actorIdentityVolume = (name: string) => ({
   },
 });
 const capDropAll = (add: string[]) => ({ capabilities: { drop: ["ALL"], add } });
-
-type SubstrateDynamicBootstrap = {
-  version: 2;
-  projectId: string;
-  controlUrl: string;
-  bootstrapToken: string;
-  kabiroCA: string;
-  entryTokens: Record<string, string>;
-};
 
 export function substrateBootstrapCA(kabiroCAFile?: string) {
   const publicCA = (file: string) => {
@@ -80,14 +61,6 @@ export function substrateBootstrapCA(kabiroCAFile?: string) {
       : `${kabiroCA.trimEnd()}\n${regCA}\n`;
 }
 
-const RESERVED_VOLUMES = new Set([
-  "kabiro-state",
-  "kabiro-public",
-  "kabiro-skills",
-  "kabiro-tools",
-  "kabiro-trust",
-  "kabiro-identity",
-]);
 const [TOOLS_PATH, PUBLIC_TRUST_PATH, SKILLS_PATH] = [
   "/opt/kabiro-tools",
   "/run/kabiro-public",
@@ -114,12 +87,19 @@ export function renderSubstrateTemplate(
     workerSelector: Record<string, string>;
     resources?: { cpuMilli: number; memoryMiB: number } | undefined;
   },
-  bootstrap: SubstrateDynamicBootstrap,
+  bootstrap: {
+    version: 2;
+    projectId: string;
+    controlUrl: string;
+    bootstrapToken: string;
+    kabiroCA: string;
+    entryTokens: Record<string, string>;
+  },
   projectTemplate: SubstrateProjectTemplate,
   templateName?: string,
 ) {
   const project = structuredClone(projectTemplate);
-  if (project.volumes.some((v) => RESERVED_VOLUMES.has(v.name)))
+  if (project.volumes.some((v) => SUBSTRATE_RESERVED_NAMES.has(v.name)))
     throw new Error("Kabiro state and public trust volumes belong to Kabiro control");
   const sourceVol = project.volumes.find((v) => v.name === "source");
   if (!sourceVol || !("durableDir" in sourceVol))
@@ -136,26 +116,28 @@ export function renderSubstrateTemplate(
       throw new Error("Project volumes must not overlap Kabiro tools, public trust or Skills");
     const work = c.name === "work";
     const argv = [...(command ?? []), ...(args ?? [])];
-    const nativeProject = {
-      version: 2 as const,
-      projectId: bootstrap.projectId,
-      container: c.name,
-      controlUrl: bootstrap.controlUrl,
-      entryToken,
-      kabiroCA: bootstrap.kabiroCA,
-      ...(work
-        ? {
-            workspaceFolder: projectCheckout,
-            ...(command ? { preparation: { command: argv } } : {}),
-          }
-        : { command: argv }),
-    };
     return {
       ...c,
       command: [`${TOOLS_PATH}/usr/local/bin/kabiro-runtime-connector`, "native-project"],
       env: [
         ...(env ?? []).filter(({ name }) => !RESERVED_ENV.has(name)),
-        { name: "KABIRO_NATIVE_PROJECT", value: JSON.stringify(nativeProject) },
+        {
+          name: "KABIRO_NATIVE_PROJECT",
+          value: JSON.stringify({
+            version: 2 as const,
+            projectId: bootstrap.projectId,
+            container: c.name,
+            controlUrl: bootstrap.controlUrl,
+            entryToken,
+            kabiroCA: bootstrap.kabiroCA,
+            ...(work
+              ? {
+                  workspaceFolder: projectCheckout,
+                  ...(command ? { preparation: { command: argv } } : {}),
+                }
+              : { command: argv }),
+          }),
+        },
         ...structuredClone(TRANSPORT_ENV),
       ],
       securityContext: capDropAll(work ? ["SETUID", "SETGID"] : ["CHOWN", "SETUID", "SETGID"]),
@@ -244,7 +226,7 @@ export function renderSubstrateTemplate(
   };
 }
 
-export const renderBoundSubstrateTemplate = (options: {
+export const renderBoundSubstrateTemplate = (o: {
   projectID: string;
   config: {
     workloadImage: string;
@@ -257,44 +239,38 @@ export const renderBoundSubstrateTemplate = (options: {
   nativeProject: SubstrateProjectTemplate;
 }) =>
   renderSubstrateTemplate(
-    projectAtespaceName(options.projectID),
-    options.config,
+    projectAtespaceName(o.projectID),
+    o.config,
     {
       version: 2,
-      projectId: options.projectID,
-      controlUrl: options.config.connectorURL,
-      bootstrapToken: runtimeProjectParentBootstrapToken(options.secret, options.projectID),
-      kabiroCA: substrateBootstrapCA(options.config.kabiroCAFile),
+      projectId: o.projectID,
+      controlUrl: o.config.connectorURL,
+      bootstrapToken: runtimeProjectParentBootstrapToken(o.secret, o.projectID),
+      kabiroCA: substrateBootstrapCA(o.config.kabiroCAFile),
       entryTokens: Object.fromEntries(
-        options.nativeProject.containers.map(({ name }) => [
+        o.nativeProject.containers.map(({ name }) => [
           name,
-          runtimeProjectEntryTokenV2(options.secret, options.projectID, name),
+          runtimeProjectEntryTokenV2(o.secret, o.projectID, name),
         ]),
       ),
     },
-    options.nativeProject,
+    o.nativeProject,
   );
 
 const browserInput = z.strictObject({
-  atespace: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/),
-  actorName: z
-    .string()
-    .regex(/^(?:browser|preview-browser)-[a-f0-9]{32}$/)
-    .optional(),
+  atespace: substrateBrowserConfigSchema.shape.atespace,
+  actorName: substrateBrowserConfigSchema.shape.actorName.optional(),
   image: substrateDigestImageSchema,
   workerSelector: z.record(z.string(), z.string()).refine((v) => Object.keys(v).length > 0),
   resources: substrateResources.optional(),
-  runtimeAttemptId: z.uuid(),
-  generation: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  sessionId: z.uuid(),
-  turnId: z.uuid(),
-  agentSessionId: z.string().startsWith("ses").max(200),
-  ownerId: z.string().regex(/^[a-f0-9]{64}$/),
-  token: z.string().regex(/^[a-f0-9]{64}$/),
+  runtimeAttemptId: substrateBrowserConfigSchema.shape.runtimeAttemptId,
+  generation: substrateBrowserConfigSchema.shape.generation,
+  ...substrateBrowserConfigSchema.shape.scope.shape,
+  token: substrateBrowserConfigSchema.shape.token,
   apps: z
     .array(
       z.strictObject({
-        name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/),
+        name: substrateBrowserConfigSchema.shape.apps.element,
         kind: z.literal("app"),
         target: z.url(),
         healthPath: z.string().optional(),
@@ -325,19 +301,6 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
     names.add(app.name);
     ports.add(t.port);
   }
-  const bootstrap = {
-    version: 1,
-    runtimeAttemptId: v.runtimeAttemptId,
-    generation: v.generation,
-    scope: {
-      sessionId: v.sessionId,
-      turnId: v.turnId,
-      agentSessionId: v.agentSessionId,
-      ownerId: v.ownerId,
-    },
-    apps: v.apps,
-    token: v.token,
-  };
   return {
     metadata: {
       atespace: v.atespace,
@@ -354,7 +317,24 @@ export function renderSubstrateBrowserTemplate(input: z.infer<typeof browserInpu
         name: "browser",
         image: v.image,
         command: ["/usr/local/bin/kabiro-native-browser"],
-        env: [{ name: "KABIRO_NATIVE_BROWSER_BOOTSTRAP", value: JSON.stringify(bootstrap) }],
+        env: [
+          {
+            name: "KABIRO_NATIVE_BROWSER_BOOTSTRAP",
+            value: JSON.stringify({
+              version: 1,
+              runtimeAttemptId: v.runtimeAttemptId,
+              generation: v.generation,
+              scope: {
+                sessionId: v.sessionId,
+                turnId: v.turnId,
+                agentSessionId: v.agentSessionId,
+                ownerId: v.ownerId,
+              },
+              apps: v.apps,
+              token: v.token,
+            }),
+          },
+        ],
         securityContext: capDropAll(["SETUID", "SETGID", "CHOWN", "KILL", "NET_BIND_SERVICE"]),
         wakeupProbe: { httpGet: { path: "/readyz", port: 80 }, timeoutSeconds: 120 },
         volumeMounts: [{ name: "identity", mountPath: "/run/ate/identity" }],

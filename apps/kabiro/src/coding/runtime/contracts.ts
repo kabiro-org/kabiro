@@ -31,7 +31,7 @@ export const runtimeAttemptSchema = z.object({
 
 export type RuntimeAttempt = z.infer<typeof runtimeAttemptSchema>;
 
-export const appPreviewsSchema = z.object({
+const appPreviewsSchema = z.object({
   previews: z.array(
     z.object({
       attemptID: z.string().optional(),
@@ -57,8 +57,6 @@ export type RuntimeDockTarget = {
   appChannel?: string;
   workspaceId?: string;
 };
-
-export const attemptsResponseSchema = z.object({ attempts: z.array(runtimeAttemptSchema) });
 
 export type RuntimeAttemptView = {
   id: string;

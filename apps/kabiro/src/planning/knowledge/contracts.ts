@@ -49,6 +49,8 @@ export type OpenRepositoryDocument = {
   commitSha: string;
 };
 
+export type WikiFailureCode = "auth-or-model" | "source" | "conflict" | "failed";
+
 export type KnowledgeGeneration = {
   id: string;
   state: "pending" | "running" | "succeeded" | "failed";

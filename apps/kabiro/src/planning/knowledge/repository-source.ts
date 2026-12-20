@@ -4,7 +4,7 @@ import { notifyInvalidation } from "#db/invalidation";
 import { project as projectTable } from "#db/schema";
 import type { WikiGenerationProgress, WikiPageSnapshot } from "#domain/knowledge";
 import type { createForgejoClient } from "#forge/forge";
-import { createAccessController } from "../../platform/access/api";
+import { projectDevelopmentAuthorityIn } from "../../platform/access/api";
 import { CommandError } from "../../shared/command-error";
 import {
   findReadableCodePaths,
@@ -62,12 +62,12 @@ function createAsyncCache<T>(maxEntries: number, maxBytes?: number) {
 }
 
 export type KnowledgeDatabase = ReturnType<typeof createDatabase>;
+export type KnowledgeDb = DbExecutor;
 export type RepositoryReader = Pick<
   ReturnType<typeof createForgejoClient>,
   "getDefaultBranch" | "listFiles" | "getFileInfo"
 > &
   Partial<Pick<ReturnType<typeof createForgejoClient>, "getDefaultBranchCached">>;
-export type ForgeOrigin = { apiURL: string; publicURL: string | undefined; owner: string };
 
 const SKIPPED_ANALYSIS_DIRS = new Set([
   "node_modules",
@@ -99,7 +99,6 @@ export const repositoryTitle = (path: string) =>
     .at(-1)
     ?.replace(/\.(md|mdx)$/i, "")
     .replaceAll(/[-_]+/g, " ") ?? path;
-
 export const isMarkdownDocument = (file: { path: string; size: number }) =>
   /\.mdx?$/i.test(file.path) && file.size <= 250_000;
 
@@ -122,52 +121,31 @@ export type KnowledgeGenerationRecord = {
   completedAt: string | null;
 };
 
-export type KnowledgeSourceUpdateRecord = {
-  id: string;
-  projectId: string;
-  state: "ready" | "failed";
-  targetUrl: string;
-  hookId: number | null;
-  configDigest?: string | null;
-  eventVersion: string;
-  handledVersion: string;
-  nextAttemptAt: string;
-  error: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-
 export type ProjectKnowledgeState = {
   generation: KnowledgeGenerationRecord | null;
   lastSucceededCommitSha: string | null;
-  sourceUpdate: KnowledgeSourceUpdateRecord | null;
+  sourceUpdate: { state: "ready" | "failed"; targetUrl: string; hookId: number | null } | null;
 };
 
+const isRec = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v && typeof v === "object" && !Array.isArray(v));
+
 export function parseKnowledgeState(raw: unknown): ProjectKnowledgeState {
-  const value =
-    raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const generation =
-    value["generation"] &&
-    typeof value["generation"] === "object" &&
-    !Array.isArray(value["generation"])
-      ? (value["generation"] as KnowledgeGenerationRecord)
-      : null;
+  const value = isRec(raw) ? raw : {};
+  const generation = isRec(value["generation"])
+    ? (value["generation"] as KnowledgeGenerationRecord)
+    : null;
   const lastSucceededCommitSha =
     typeof value["lastSucceededCommitSha"] === "string"
       ? value["lastSucceededCommitSha"]
       : generation?.state === "succeeded"
         ? generation.sourceCommitSha
         : null;
-  const sourceUpdate =
-    value["sourceUpdate"] &&
-    typeof value["sourceUpdate"] === "object" &&
-    !Array.isArray(value["sourceUpdate"])
-      ? (value["sourceUpdate"] as KnowledgeSourceUpdateRecord)
-      : null;
+  const sourceUpdate = isRec(value["sourceUpdate"])
+    ? (value["sourceUpdate"] as ProjectKnowledgeState["sourceUpdate"])
+    : null;
   return { generation, lastSucceededCommitSha, sourceUpdate };
 }
-
-export type KnowledgeDb = DbExecutor;
 
 export async function readProjectKnowledgeState(
   db: KnowledgeDb,
@@ -185,27 +163,29 @@ export async function mutateProjectKnowledgeState<T>(
   projectID: string,
   mutate: (
     state: ProjectKnowledgeState,
-  ) => { state: ProjectKnowledgeState; result: T } | { skip: true; result: T },
-  options?: { tx?: KnowledgeDb; lock?: "no key update" | "update" },
+    db: KnowledgeDb,
+  ) =>
+    | { state: ProjectKnowledgeState; result: T }
+    | { skip: true; result: T }
+    | Promise<{ state: ProjectKnowledgeState; result: T } | { skip: true; result: T }>,
+  options?: { tx?: KnowledgeDb },
 ): Promise<T | undefined> {
   const run = async (db: KnowledgeDb): Promise<T | undefined> => {
     const [row] = await db
       .select({ knowledgeState: projectTable.knowledgeState })
       .from(projectTable)
-      .where(eq(projectTable.id, projectID))
-      .for(options?.lock ?? "no key update");
+      .where(eq(projectTable.id, projectID));
     if (!row) return undefined;
     const prev = parseKnowledgeState(row.knowledgeState);
-    const outcome = mutate(prev);
+    const outcome = await mutate(prev, db);
     if ("skip" in outcome) return outcome.result;
     await db
       .update(projectTable)
       .set({ knowledgeState: outcome.state })
       .where(eq(projectTable.id, projectID));
-    const nextGenState = outcome.state.generation?.state;
+    const nextState = outcome.state.generation?.state;
     const transitionedTerminal =
-      prev.generation?.state !== nextGenState &&
-      (nextGenState === "succeeded" || nextGenState === "failed");
+      prev.generation?.state !== nextState && (nextState === "succeeded" || nextState === "failed");
     await notifyInvalidation(
       db,
       transitionedTerminal
@@ -247,13 +227,7 @@ function selectSeedFiles(
   return [...initial, ...deferred.slice(0, Math.max(0, 8 - initial.length))];
 }
 
-export function createKnowledgeRepository(
-  database: KnowledgeDatabase,
-  reader: RepositoryReader,
-  forgeOrigin: ForgeOrigin,
-  providedAccess?: Pick<ReturnType<typeof createAccessController>, "requireDevelopment">,
-) {
-  const access = providedAccess ?? createAccessController(database);
+export function createKnowledgeRepository(database: KnowledgeDatabase, reader: RepositoryReader) {
   const inventories = createAsyncCache<RepositoryFile[]>(32);
   const contents = createAsyncCache<string>(512, 16 * 1024 * 1024);
 
@@ -269,25 +243,23 @@ export function createKnowledgeRepository(
       .from(projectTable)
       .where(eq(projectTable.id, projectID));
     if (!value) throw new Error("Project not found");
-    const repository = kabiroForgeSource(
-      value.repositoryURL,
-      forgeOrigin.apiURL,
-      forgeOrigin.owner,
-      forgeOrigin.publicURL,
-    );
-    const current = { ...value, repository };
+    const repository = kabiroForgeSource(value.repositoryURL);
     const branch = commitSha
-      ? { name: current.defaultBranch, headSha: commitSha }
+      ? { name: value.defaultBranch, headSha: commitSha }
       : typeof reader.getDefaultBranchCached === "function"
         ? await reader.getDefaultBranchCached(repository)
         : await reader.getDefaultBranch(repository);
-    if (branch.name !== current.defaultBranch)
+    if (branch.name !== value.defaultBranch)
       throw new Error("Project default branch does not match Forge");
-    const files = await inventories(`${current.repositoryURL}:${branch.headSha}`, () =>
+    const files = await inventories(`${value.repositoryURL}:${branch.headSha}`, () =>
       reader.listFiles(repository, branch.headSha),
     );
-    const fileByPath = new Map(files.map((file) => [file.path, file]));
-    return { project: current, commitSha: branch.headSha, files, fileByPath };
+    return {
+      project: { ...value, repository },
+      commitSha: branch.headSha,
+      files,
+      fileByPath: new Map(files.map((file) => [file.path, file])),
+    };
   }
 
   type InventorySnapshot = Awaited<ReturnType<typeof inventory>>;
@@ -320,15 +292,6 @@ export function createKnowledgeRepository(
     if (!entry || !isMarkdownDocument(entry))
       throw new CommandError("not-found", "Repository document is unavailable at this revision.");
     return { entry, body: await readBlob(current, path, entry.sha) };
-  }
-
-  async function verifyHead(
-    repository: { owner: string; name: string },
-    expectedCommitSha: string,
-    message: string,
-  ) {
-    if ((await reader.getDefaultBranch(repository)).headSha !== expectedCommitSha)
-      throw new Error(message);
   }
 
   async function sourceBundle(projectID: string, commitSha: string, pages: WikiPageSnapshot[]) {
@@ -370,16 +333,15 @@ export function createKnowledgeRepository(
     async function readFiles(paths: string[]) {
       const boundErr = "Wiki source read is unavailable or exceeds its analysis bound";
       if (paths.length > 8) throw new Error(boundErr);
-      const missing: Array<{ path: string; entry: (typeof candidates)[number] }> = [];
+      const missing: Array<{ path: string; entry: RepositoryFile }> = [];
       const missingPaths = new Set<string>();
-      let projBytes = bytes;
-      let projReads = read.size;
+      let [projBytes, projReads] = [bytes, read.size];
       for (const path of paths) {
         if (read.has(path) || missingPaths.has(path)) continue;
         const entry = candidateByPath.get(path);
         if (!entry || projReads >= 384 || projBytes + entry.size > 2_000_000)
           throw new Error(boundErr);
-        projReads += 1;
+        projReads++;
         projBytes += entry.size;
         missingPaths.add(path);
         missing.push({ path, entry });
@@ -401,8 +363,10 @@ export function createKnowledgeRepository(
         return value;
       });
     }
-    const nativePaths = new Set([current.project.actorTemplatePath, ".kabiro/system.json"]);
-    const initial = selectSeedFiles(candidates, nativePaths);
+    const initial = selectSeedFiles(
+      candidates,
+      new Set([current.project.actorTemplatePath, ".kabiro/system.json"]),
+    );
     return {
       ...current,
       candidates,
@@ -416,10 +380,17 @@ export function createKnowledgeRepository(
   return {
     inventory,
     documentContent,
-    verifyHead,
+    async verifyHead(
+      repository: { owner: string; name: string },
+      expectedCommitSha: string,
+      message: string,
+    ) {
+      if ((await reader.getDefaultBranch(repository)).headSha !== expectedCommitSha)
+        throw new Error(message);
+    },
     sourceBundle,
     async codePaths(projectID: string, query: string, userID: string, commitSha?: string) {
-      await access.requireDevelopment(userID, projectID);
+      await projectDevelopmentAuthorityIn(database.db, userID, projectID);
       const current = await inventory(projectID, commitSha);
       return { commitSha: current.commitSha, ...findReadableCodePaths(current.files, query) };
     },
@@ -428,7 +399,7 @@ export function createKnowledgeRepository(
       value: unknown,
       userID: string,
     ): Promise<typeof codeReadResult._output> {
-      await access.requireDevelopment(userID, projectID);
+      await projectDevelopmentAuthorityIn(database.db, userID, projectID);
       const input = codeReadInput.parse(value);
       const current = await inventory(projectID, input.commitSha);
       const entry = current.fileByPath.get(input.path);

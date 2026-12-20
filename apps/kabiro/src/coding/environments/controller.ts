@@ -2,7 +2,6 @@ import { and, eq, sql as expression } from "drizzle-orm";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { project } from "#db/schema";
 import {
-  type EnvironmentBundle,
   type EnvironmentManifest,
   type EnvironmentSettingsView,
   type EnvironmentWriteInput,
@@ -16,14 +15,12 @@ import { projectAccessIn, projectAuthorityIn } from "../../platform/access/autho
 import { CommandError } from "../../shared/command-error";
 import { type EnvironmentSecrets, emptyEnvironment } from "./openbao";
 
-type Database = ReturnType<typeof createDatabase>;
-type SettingsRow = {
-  version: number;
-  manifest: EnvironmentManifest;
-  secretKey: string | null;
-};
+type SettingsRow = { version: number; manifest: EnvironmentManifest; secretKey: string | null };
 
-export function createEnvironmentController(database: Database, secrets: EnvironmentSecrets) {
+export function createEnvironmentController(
+  database: ReturnType<typeof createDatabase>,
+  secrets: EnvironmentSecrets,
+) {
   const conflict = () =>
     new CommandError("conflict", "Environment settings changed. Reload before saving.");
 
@@ -37,115 +34,102 @@ export function createEnvironmentController(database: Database, secrets: Environ
       .from(project)
       .where(eq(project.id, projectID));
     const entry = row?.environments?.[environment];
-    if (!entry) return { version: 0, manifest: { variables: [] }, secretKey: null };
-    return {
-      version: Number(entry.version),
-      manifest: environmentManifest.parse(entry.manifest),
-      secretKey: entry.secretKey ?? null,
-    };
-  }
-
-  async function get(
-    projectID: string,
-    userID: string,
-    environment: ProjectEnvironment,
-  ): Promise<EnvironmentSettingsView> {
-    const access = await projectAccessIn(database.db, userID, projectID);
-    if (!access.manage && !access.develop)
-      throw new CommandError("forbidden", "Developer access required");
-    const row = await current(database.db, projectID, environment);
-    return {
-      ...row.manifest,
-      environment,
-      version: row.version,
-      canManage: access.manage,
-      storeConfigured: secrets.configured,
-    };
-  }
-
-  async function loadReplacementBundle(
-    active: SettingsRow,
-    input: EnvironmentWriteInput,
-  ): Promise<EnvironmentBundle> {
-    const previous = active.secretKey ? await secrets.read(active.secretKey) : undefined;
-    if (active.secretKey && !previous)
-      throw new CommandError("unavailable", "The current environment values are unavailable.");
-    try {
-      return replaceEnvironment(input, previous?.bundle ?? emptyEnvironment);
-    } catch {
-      throw new CommandError(
-        "conflict",
-        "A new variable needs a value. Existing values remain masked.",
-      );
-    }
-  }
-
-  async function save(
-    projectID: string,
-    userID: string,
-    environment: ProjectEnvironment,
-    value: EnvironmentWriteInput,
-  ): Promise<EnvironmentSettingsView> {
-    const input = environmentWrite.parse(value);
-    const active = await database.db.transaction(async (tx) => {
-      await projectAuthorityIn(tx, userID, projectID, true);
-      if (!secrets.configured)
-        throw new CommandError(
-          "unavailable",
-          "OpenBao is not configured. Ask a System Manager to connect the secret store.",
-        );
-      return current(tx, projectID, environment);
-    });
-    if (active.version !== input.version) throw conflict();
-
-    const bundle = await loadReplacementBundle(active, input);
-    const secretKey = `projects/${projectID}/${environment}/${input.commandID}`;
-    try {
-      await secrets.create(secretKey, { commandID: input.commandID, bundle });
-    } catch {
-      throw new CommandError(
-        "unavailable",
-        "Could not save environment values. Existing settings remain active.",
-      );
-    }
-
-    const manifest = environmentMetadata(bundle);
-    const nextVersion = input.version + 1;
-    const updated = await database.db.transaction(async (tx) => {
-      await projectAuthorityIn(tx, userID, projectID, true);
-      const entry = {
-        version: nextVersion,
-        manifest,
-        secretKey,
-        updatedBy: userID,
-        updatedAt: new Date().toISOString(),
-      };
-      const [saved] = await tx
-        .update(project)
-        .set({
-          environments: expression`jsonb_set(COALESCE(${project.environments}, '{}'::jsonb), ARRAY[${environment}::text], ${JSON.stringify(entry)}::text::jsonb, true)`,
-        })
-        .where(
-          and(
-            eq(project.id, projectID),
-            expression`COALESCE((${project.environments}->${environment}->>'version')::int, 0) = ${input.version}`,
-          ),
-        )
-        .returning({ id: project.id });
-      return saved ? { version: nextVersion } : undefined;
-    });
-    if (!updated) throw conflict();
-    return {
-      ...manifest,
-      environment,
-      version: nextVersion,
-      canManage: true,
-      storeConfigured: secrets.configured,
-    };
+    return entry
+      ? {
+          version: Number(entry.version),
+          manifest: environmentManifest.parse(entry.manifest),
+          secretKey: entry.secretKey ?? null,
+        }
+      : { version: 0, manifest: { variables: [] }, secretKey: null };
   }
 
   return {
-    get,
-    save,
+    async get(
+      projectID: string,
+      userID: string,
+      environment: ProjectEnvironment,
+    ): Promise<EnvironmentSettingsView> {
+      const access = await projectAccessIn(database.db, userID, projectID);
+      if (!access.manage && !access.develop)
+        throw new CommandError("forbidden", "Developer access required");
+      const row = await current(database.db, projectID, environment);
+      return {
+        ...row.manifest,
+        environment,
+        version: row.version,
+        canManage: access.manage,
+        storeConfigured: secrets.configured,
+      };
+    },
+    async save(
+      projectID: string,
+      userID: string,
+      environment: ProjectEnvironment,
+      value: EnvironmentWriteInput,
+    ): Promise<EnvironmentSettingsView> {
+      const input = environmentWrite.parse(value);
+      const active = await database.db.transaction(async (tx) => {
+        await projectAuthorityIn(tx, userID, projectID, true);
+        if (!secrets.configured)
+          throw new CommandError(
+            "unavailable",
+            "OpenBao is not configured. Ask a System Manager to connect the secret store.",
+          );
+        return current(tx, projectID, environment);
+      });
+      if (active.version !== input.version) throw conflict();
+      const previous = active.secretKey ? await secrets.read(active.secretKey) : undefined;
+      if (active.secretKey && !previous)
+        throw new CommandError("unavailable", "The current environment values are unavailable.");
+      let bundle: ReturnType<typeof replaceEnvironment>;
+      try {
+        bundle = replaceEnvironment(input, previous?.bundle ?? emptyEnvironment);
+      } catch {
+        throw new CommandError(
+          "conflict",
+          "A new variable needs a value. Existing values remain masked.",
+        );
+      }
+      const secretKey = `projects/${projectID}/${environment}/${input.commandID}`;
+      await secrets.create(secretKey, { commandID: input.commandID, bundle }).catch(() => {
+        throw new CommandError(
+          "unavailable",
+          "Could not save environment values. Existing settings remain active.",
+        );
+      });
+      const manifest = environmentMetadata(bundle);
+      const nextVersion = input.version + 1;
+      const updated = await database.db.transaction(async (tx) => {
+        await projectAuthorityIn(tx, userID, projectID, true);
+        const entry = {
+          version: nextVersion,
+          manifest,
+          secretKey,
+          updatedBy: userID,
+          updatedAt: new Date().toISOString(),
+        };
+        const [saved] = await tx
+          .update(project)
+          .set({
+            environments: expression`jsonb_set(COALESCE(${project.environments}, '{}'::jsonb), ARRAY[${environment}::text], ${JSON.stringify(entry)}::text::jsonb, true)`,
+          })
+          .where(
+            and(
+              eq(project.id, projectID),
+              expression`COALESCE((${project.environments}->${environment}->>'version')::int, 0) = ${input.version}`,
+            ),
+          )
+          .returning({ id: project.id });
+        return Boolean(saved);
+      });
+      if (!updated) throw conflict();
+      return {
+        ...manifest,
+        environment,
+        version: nextVersion,
+        canManage: true,
+        storeConfigured: secrets.configured,
+      };
+    },
   };
 }

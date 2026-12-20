@@ -1,3 +1,4 @@
+import { untrack } from "solid-js";
 import type { EpicProposal } from "#domain/conversation";
 import type { TechnicalDesignContent } from "#domain/requirement";
 import {
@@ -15,6 +16,7 @@ import {
   resumeVerification,
   retryCandidateReview,
   retryStagingPromotion,
+  startTicketWorkspace,
   stopRuntimeAttempt,
 } from "../../platform/server-functions/coding";
 import {
@@ -41,9 +43,20 @@ import {
   type OrchestratorOpenViewHint,
 } from "./conversation-commands";
 import { createRuntimeNavigation } from "./desktop-runtime-panes";
-import { createDesktopSpaceActions } from "./desktop-space-actions";
-import { resolvePersonalDraftOpen, type SplitPaneSlot } from "./desktop-space-state";
-import type { createKabiroAgentState } from "./kabiro-agent-state";
+import {
+  type ChatTarget,
+  defaultStageSlot,
+  popChatHistory,
+  pushChatHistory,
+  resolvePersonalDraftOpen,
+  type SplitPaneSlot,
+} from "./desktop-space-state";
+import {
+  type createKabiroAgentState,
+  defaultPersonalTarget,
+  defaultStagingTarget,
+  type TypedRuntimeTarget,
+} from "./kabiro-agent-state";
 import type { DesktopControllers, DesktopCore } from "./kabiro-workspace-state";
 
 export interface ComposerRequest {
@@ -55,6 +68,7 @@ export interface PendingInterviewAnswerState {
   key: string;
   questionID: string;
   text: string;
+  selectedOptionIds?: readonly string[] | undefined;
 }
 export interface KabiroWorkspaceCommandsDependencies {
   core: DesktopCore;
@@ -64,13 +78,272 @@ export interface KabiroWorkspaceCommandsDependencies {
   personalDraftKey: () => string;
 }
 
-const ignoreStorageError = (action: () => void) => {
+const cmd = <T extends object>(id: string, input: T) => ({
+  data: { id, input: { commandId: crypto.randomUUID(), ...input } },
+});
+const ignoreStorageError = (fn: () => void) => {
   try {
-    action();
+    fn();
   } catch {
     /* Best-effort browser storage. */
   }
 };
+
+function createSpaceActions(
+  dependencies: KabiroWorkspaceCommandsDependencies,
+  runtimeNavigation: ReturnType<typeof createRuntimeNavigation>,
+  requestComposerFocus: () => void,
+) {
+  const {
+    store,
+    setStore,
+    assistantTicketID,
+    permissions,
+    windowState,
+    studio,
+    conversationSelection,
+    conversationState,
+  } = dependencies.core;
+  const { agentState, presentation } = dependencies;
+  const { workspaceActions, reads } = dependencies.controllers;
+
+  const personalIDETarget = (): TypedRuntimeTarget | undefined => {
+    const pid = store.selectedProjectID;
+    return pid && permissions.canDevelopProject()
+      ? (agentState.ideTargets().find((c) => c.kind === "personal") ??
+          defaultPersonalTarget(pid, true))
+      : undefined;
+  };
+  const mainPreviewTarget = (): TypedRuntimeTarget | undefined => {
+    const pid = store.selectedProjectID;
+    return pid
+      ? (agentState.previewTargets().find((c) => c.kind === "staging") ??
+          agentState.previewTargets()[0] ??
+          defaultStagingTarget(pid, undefined, true))
+      : undefined;
+  };
+  const openRuntimeTarget = (
+    kind: "ide" | "preview",
+    target: TypedRuntimeTarget,
+    activate = true,
+  ) =>
+    kind === "ide"
+      ? runtimeNavigation.openIDETarget(target, { activate })
+      : runtimeNavigation.openPreviewTarget(target, { activate });
+  const focusChatComposer = () => {
+    if (
+      typeof document === "undefined" ||
+      !document.querySelector(":popover-open, [role='dialog'][data-open], [role='menu'][data-open]")
+    )
+      requestComposerFocus();
+  };
+  const ensureThreadSelection = (pid: string, ticketID: string | undefined) =>
+    conversationSelection.setSelections((prev) => ({
+      ...prev,
+      [`${pid}:${ticketID ?? "none"}`]: prev[`${pid}:${ticketID ?? "none"}`] ?? "original",
+    }));
+
+  async function refreshConversationAndFocus(pid: string, exactTicket?: string | null) {
+    if (store.selectedProjectID !== pid) return;
+    const expected = exactTicket === null ? assistantTicketID() : exactTicket;
+    if (exactTicket !== null && assistantTicketID() !== expected) return;
+    const cur = conversationState.current();
+    if (!cur || cur.projectId !== pid || (cur.ticketId ?? undefined) !== expected)
+      await reads.refreshConversation(pid, expected);
+    focusChatComposer();
+  }
+
+  async function openRuntimeSpace(
+    kind: "ide" | "preview",
+    target: TypedRuntimeTarget,
+    bgTarget: TypedRuntimeTarget,
+    beside: boolean,
+    companion: SplitPaneSlot | null | undefined,
+    leftSlot: SplitPaneSlot | undefined,
+  ) {
+    const ownSpace = kind === "ide" ? "my-ide" : "live-app";
+    if (!beside || (companion === undefined && windowState.desktopSpace() === ownSpace)) {
+      windowState.clearStageSplit();
+      return openRuntimeTarget(kind, target, true);
+    }
+    if (companion === undefined || companion === "document") {
+      await openRuntimeTarget(kind, bgTarget, false);
+      return companion === "document"
+        ? windowState.open(kind, { beside: "document", left: leftSlot })
+        : windowState.openBeside(defaultStageSlot(windowState.desktopSpace()), kind);
+    }
+    await openRuntimeTarget(kind, target, true);
+    windowState.open(kind, { beside: companion, left: leftSlot });
+  }
+
+  async function openTicketRuntimePane(
+    kind: "ide" | "preview",
+    target: TypedRuntimeTarget,
+    beside: boolean,
+  ) {
+    if (beside && windowState.desktopSpace() === "ticket") windowState.openBeside("document", kind);
+    else
+      windowState.openSolo(kind, {
+        narrowPane: windowState.narrowViewport() ? "primary" : undefined,
+      });
+    await openRuntimeTarget(kind, target, false);
+  }
+
+  async function selectChatTarget(
+    next: ChatTarget,
+    options?: { recordHistory?: boolean; openDock?: boolean; projectID?: string },
+  ) {
+    const projectID = options?.projectID ?? store.selectedProjectID;
+    const from = untrack(() => store.chatTarget);
+    setStore((s) => {
+      if (next.kind === "orchestrator") s.chatHistory = [];
+      else if (options?.recordHistory !== false)
+        s.chatHistory = pushChatHistory(s.chatHistory, from, next);
+      s.chatTarget = next;
+    });
+    if (next.kind === "orchestrator") studio.setActiveStudioFocus(undefined);
+    if (options?.openDock) windowState.dockChat({ openOnlyIfClosed: true });
+    windowState.persistDesktopState(next);
+    if (!projectID) return;
+    if (next.kind === "coding") return focusChatComposer();
+    const ticketID = next.kind === "ticket" ? next.ticketID : undefined;
+    ensureThreadSelection(projectID, ticketID);
+    await refreshConversationAndFocus(projectID, ticketID).catch(() => undefined);
+  }
+
+  async function openWithCompanion(comp: SplitPaneSlot | null) {
+    if (comp === null || comp === "chat") windowState.openSolo("chat");
+    else if (comp === "board") {
+      workspaceActions.openBoard();
+      windowState.openBeside("chat", "board", { workspaceVisible: false });
+    } else {
+      const target =
+        comp === "ide" ? personalIDETarget() : comp === "preview" ? mainPreviewTarget() : undefined;
+      if (target && (comp === "ide" || comp === "preview"))
+        await openRuntimeTarget(comp, target, true);
+      windowState.openBeside("chat", comp);
+    }
+    focusChatComposer();
+  }
+
+  return {
+    mainPreviewTarget,
+    openHome: () => workspaceActions.openBoard(),
+    async openPersonalIDE(
+      beside = false,
+      companion?: SplitPaneSlot | null,
+      leftSlot?: SplitPaneSlot,
+    ) {
+      const target = personalIDETarget();
+      if (!target) return;
+      const changeID = presentation.selectedChange()?.id;
+      const bgTarget =
+        windowState.desktopSpace() === "ticket" && changeID
+          ? (agentState.ideTargets().find((c) => c.changeId === changeID) ?? target)
+          : target;
+      await openRuntimeSpace("ide", target, bgTarget, beside, companion, leftSlot);
+    },
+    async openLiveApp(beside = false, companion?: SplitPaneSlot | null, leftSlot?: SplitPaneSlot) {
+      const target = mainPreviewTarget();
+      if (!target) return;
+      const space = windowState.desktopSpace();
+      const bgTarget =
+        space === "ticket"
+          ? (runtimeNavigation.ticketPreviewTarget(presentation.selectedChange()?.id) ?? target)
+          : target;
+      if (windowState.hasPane("ide") && !beside && companion !== null) {
+        windowState.openBeside("ide", "preview");
+        return openRuntimeTarget("preview", bgTarget, !(space === "ticket" || space === "my-ide"));
+      }
+      await openRuntimeSpace("preview", target, bgTarget, beside, companion, leftSlot);
+    },
+    async openTicketPreview(beside = false, options?: { solo?: boolean }) {
+      const change = presentation.selectedChange();
+      let target = runtimeNavigation.ticketPreviewTarget(change?.id);
+      if (!target && change?.state === "active" && permissions.canDevelopProject()) {
+        const attempt = await startTicketWorkspace({ data: change.id });
+        await reads.refreshServerState();
+        target = runtimeNavigation.ticketPreviewTarget(change.id) ?? {
+          kind: "development",
+          id: `ticket:${change.id}:app`,
+          tabID: `preview:ticket:${change.id}:app`,
+          label: t("common.preview"),
+          envTitle: t("common.preview"),
+          detail: t("workspace.runtimeStartingShort"),
+          attemptId: attempt.id,
+          changeId: change.id,
+          appChannel: "app" as const,
+        };
+      }
+      if (!target) return;
+      if (windowState.hasPane("ide") && !beside && !options?.solo) {
+        windowState.openBeside("ide", "preview", {
+          narrowPane: windowState.narrowViewport() ? "secondary" : undefined,
+        });
+        return openRuntimeTarget("preview", target, false);
+      }
+      await openTicketRuntimePane("preview", target, beside);
+    },
+    async openTicketIDE(beside = false, explicitChangeID?: string) {
+      const changeID = explicitChangeID ?? presentation.selectedChange()?.id;
+      const target = agentState.ideTargets().find((c) => c.changeId === changeID);
+      if (target) await openTicketRuntimePane("ide", target, beside);
+    },
+    selectChatTarget,
+    openTicketThread: async (ticketID: string, recordHistory = true) => {
+      if (ticketID)
+        await selectChatTarget({ kind: "ticket", ticketID }, { recordHistory, openDock: true });
+    },
+    async goBackChat() {
+      const history = untrack(() => store.chatHistory);
+      if (history.length > 0) {
+        const { target, rest } = popChatHistory(history);
+        setStore((s) => {
+          s.chatHistory = rest;
+        });
+        return selectChatTarget(target, { recordHistory: false });
+      }
+      const cross = untrack(() => store.crossProjectReturn);
+      if (cross) {
+        setStore((s) => {
+          s.crossProjectReturn = undefined;
+        });
+        workspaceActions.selectProject(cross.projectID);
+        return selectChatTarget(cross.target, {
+          recordHistory: false,
+          openDock: true,
+          projectID: cross.projectID,
+        });
+      }
+      await selectChatTarget({ kind: "orchestrator" }, { recordHistory: false });
+    },
+    chatBackTarget: (): ChatTarget | undefined =>
+      store.chatHistory.at(-1) ??
+      store.crossProjectReturn?.target ??
+      (store.chatTarget.kind === "orchestrator" ? undefined : { kind: "orchestrator" }),
+    async openOrchestrator(
+      beside = true,
+      options?: { toggle?: boolean; full?: boolean; companion?: SplitPaneSlot | null },
+    ) {
+      const projectID = store.selectedProjectID;
+      if (!projectID) return;
+      ensureThreadSelection(projectID, assistantTicketID());
+      if (options?.full) {
+        windowState.openSolo("chat");
+        return refreshConversationAndFocus(projectID, null);
+      }
+      if (options?.companion !== undefined) return openWithCompanion(options.companion);
+      if (options?.toggle && windowState.agentOpen()) return windowState.closeChat();
+      if (windowState.chatExpanded()) {
+        windowState.dockChat();
+        return focusChatComposer();
+      }
+      if (beside === false) return;
+      windowState.dockChat();
+      await refreshConversationAndFocus(projectID, null);
+    },
+  };
+}
 
 function createProjectAndTicketCommands(
   dependencies: KabiroWorkspaceCommandsDependencies,
@@ -78,10 +351,25 @@ function createProjectAndTicketCommands(
   onAutoTechnicalPlanning: () => Promise<void>,
 ) {
   const { core, presentation, controllers, personalDraftKey } = dependencies;
-  const { userID, planning, workspaces, windowState, signals, board, permissions, error, mutate } =
-    core;
+  const {
+    userID,
+    planning,
+    workspaces,
+    windowState,
+    store,
+    setStore,
+    detail,
+    setDetail,
+    delivery,
+    setDelivery,
+    personalDrafts,
+    ticketDrafts,
+    board,
+    permissions,
+    error,
+    mutate,
+  } = core;
   const { workspaceActions, reads } = controllers;
-  const { personalDrafts, ticketDrafts } = signals;
 
   const runPlanning = async (
     projectId: string,
@@ -95,7 +383,7 @@ function createProjectAndTicketCommands(
           await mutation;
           await onConfirmed?.();
         },
-        () => signals.selectedProjectID() === projectId,
+        () => store.selectedProjectID === projectId,
         `planning:${key}`,
       )
     ).ok;
@@ -112,40 +400,36 @@ function createProjectAndTicketCommands(
   ) =>
     mutate(async () => {
       const value = await execute();
-      if (presentation.selectedChange()?.id === changeID) signals.setDelivery(value);
+      if (presentation.selectedChange()?.id === changeID) setDelivery(value);
       if (refreshLifecycle) await reads.refreshLifecycleState();
     });
   const deliveryFor = (changeID: string) =>
-    presentation.selectedChange()?.id === changeID ? signals.delivery() : undefined;
-
-  async function finalizeImplementedTicket(projectID: string, ticketID: string) {
-    if (signals.selectedProjectID() === projectID && signals.selectedTicketID() === ticketID)
-      await openTicketThread(ticketID);
-  }
-
+    presentation.selectedChange()?.id === changeID ? delivery() : undefined;
   const primaryDraftTabID = (pid: string) => `ticket-draft:${pid}`;
 
   const projectCommands = {
     async saveEpic(input: EpicEdit, current?: Epic) {
-      const projectId = signals.selectedProjectID();
+      const projectId = store.selectedProjectID;
       if (!projectId) return false;
       const id = current?.id ?? crypto.randomUUID();
-      const mutation = current
-        ? saveBoardEpic(planning.boardQuery, "update", {
-            projectId,
-            epicId: id,
-            expectedVersion: current.version,
-            ...input,
-          })
-        : saveBoardEpic(planning.boardQuery, "create", { projectId, id, ...input });
-      const ok = await runPlanning(projectId, `epic:${id}`, mutation, () => {
-        if (signals.selectedProjectID() === projectId) planning.setSelectedEpicID(id);
-      });
+      const ok = await runPlanning(
+        projectId,
+        `epic:${id}`,
+        current
+          ? saveBoardEpic(planning.boardQuery, "update", {
+              projectId,
+              epicId: id,
+              expectedVersion: current.version,
+              ...input,
+            })
+          : saveBoardEpic(planning.boardQuery, "create", { projectId, id, ...input }),
+        () => store.selectedProjectID === projectId && planning.setSelectedEpicID(id),
+      );
       if (!ok) throw new Error(error() || t("desktop.errEpicSaveFailed"));
       return true;
     },
     async assignTicketEpic(epicId: string | null) {
-      const cur = signals.detail()?.ticket;
+      const cur = detail()?.ticket;
       if (cur)
         await runTicketPlanning(
           cur.projectId,
@@ -159,8 +443,8 @@ function createProjectAndTicketCommands(
           }),
         );
     },
-    async editDependency(kind: "add" | "remove", prerequisiteId: string) {
-      const cur = signals.detail()?.ticket;
+    editDependency: (kind: "add" | "remove", prerequisiteId: string) => {
+      const cur = detail()?.ticket;
       return cur
         ? runTicketPlanning(
             cur.projectId,
@@ -173,10 +457,10 @@ function createProjectAndTicketCommands(
               expectedVersion: cur.version,
             }),
           )
-        : false;
+        : Promise.resolve(false);
     },
     openTicketDraft(proposed?: PersonalTicketDraft, stage?: "inbox" | "ready") {
-      const projectID = signals.selectedProjectID();
+      const projectID = store.selectedProjectID;
       if (!projectID) return;
       const primaryTabID = primaryDraftTabID(projectID);
       const retained =
@@ -195,8 +479,10 @@ function createProjectAndTicketCommands(
         ignoreStorageError(() =>
           localStorage.setItem(resolved.storageKey, JSON.stringify(resolved.draft)),
         );
-      signals.setSelectedTicketID(undefined);
-      signals.setDetail(undefined);
+      setStore((s) => {
+        s.selectedTicketID = undefined;
+      });
+      setDetail(undefined);
       workspaceActions.openWorkspaceTab({
         id: resolved.tabID,
         view: "ticket-draft",
@@ -239,7 +525,7 @@ function createProjectAndTicketCommands(
             );
           }
           const activate =
-            signals.selectedProjectID() === projectID &&
+            store.selectedProjectID === projectID &&
             windowState.workspaceVisible() &&
             workspaces.current()?.activeTabID === draftTabID;
           personalDrafts.delete(draftTabID);
@@ -274,8 +560,7 @@ function createProjectAndTicketCommands(
 
   const ticketCommands = {
     async saveTicketDocument(input: TicketDraft, ticketID: string) {
-      const current = signals.detail();
-      const owned = current?.ticket.id === ticketID ? current : undefined;
+      const owned = detail()?.ticket.id === ticketID ? detail() : undefined;
       const expectedVersion = input.expectedVersion ?? owned?.ticket.version;
       if (
         expectedVersion === undefined ||
@@ -283,51 +568,48 @@ function createProjectAndTicketCommands(
           (input.expectedDocumentId === undefined || input.requirementRevisionId === undefined))
       )
         return undefined;
-      const payload = {
-        expectedVersion,
-        expectedDocumentId:
-          input.expectedDocumentId === undefined
-            ? (owned?.documentRevisions[0]?.id ?? null)
-            : input.expectedDocumentId,
-        requirementRevisionId:
-          input.requirementRevisionId === undefined
-            ? (presentation.latestRevision()?.id ?? null)
-            : input.requirementRevisionId,
-        title: input.title,
-        description: input.description,
-        requirement: input.requirement,
-      };
       const result = await mutate(
         async () => {
-          const saved = await saveTicket({
-            data: { id: ticketID, input: { commandId: crypto.randomUUID(), ...payload } },
-          });
-          if (signals.selectedTicketID() === ticketID)
+          const saved = await saveTicket(
+            cmd(ticketID, {
+              expectedVersion,
+              expectedDocumentId:
+                input.expectedDocumentId === undefined
+                  ? (owned?.documentRevisions[0]?.id ?? null)
+                  : input.expectedDocumentId,
+              requirementRevisionId:
+                input.requirementRevisionId === undefined
+                  ? (presentation.latestRevision()?.id ?? null)
+                  : input.requirementRevisionId,
+              title: input.title,
+              description: input.description,
+              requirement: input.requirement,
+            }),
+          );
+          if (store.selectedTicketID === ticketID)
             await reads.refreshTicketDetail(ticketID).catch(() => undefined);
           return saved;
         },
-        () => signals.selectedTicketID() === ticketID,
+        () => store.selectedTicketID === ticketID,
         `autosave:${ticketID}`,
       );
       return result.ok ? result.value : undefined;
     },
     async confirmRequirements(draft: TicketDraft, ticketID: string) {
-      const current = signals.detail();
-      const proposal = current?.proposal;
+      const [current, proposal] = [detail(), detail()?.proposal];
       if (current?.ticket.id !== ticketID || !proposal) return undefined;
       const result = await mutate(async () => {
-        const payload = {
-          expectedVersion: proposal.base.version,
-          expectedDocumentId: proposal.base.documentId,
-          requirementRevisionId: proposal.base.revisionId,
-          proposalEntryId: proposal.id,
-          title: draft.title,
-          description: draft.description,
-          requirement: draft.requirement,
-        };
-        const saved = await saveTicket({
-          data: { id: current.ticket.id, input: { commandId: crypto.randomUUID(), ...payload } },
-        });
+        const saved = await saveTicket(
+          cmd(current.ticket.id, {
+            expectedVersion: proposal.base.version,
+            expectedDocumentId: proposal.base.documentId,
+            requirementRevisionId: proposal.base.revisionId,
+            proposalEntryId: proposal.id,
+            title: draft.title,
+            description: draft.description,
+            requirement: draft.requirement,
+          }),
+        );
         await reads.refreshTicketDetail(current.ticket.id).catch(() => undefined);
         if (proposal.fullPlanning) {
           windowState.setAgentOpen(true);
@@ -339,17 +621,14 @@ function createProjectAndTicketCommands(
       return result.ok ? result.value : undefined;
     },
     async saveTechnicalDesign(revisionID: string, content: TechnicalDesignContent) {
-      const current = signals.detail();
+      const current = detail();
       if (!current || !permissions.canDevelopProject()) return false;
       let failure: string | undefined;
       const result = await mutate(async () => {
         try {
-          await saveTicketTechnicalDesign({
-            data: {
-              id: current.ticket.id,
-              input: { commandId: crypto.randomUUID(), expectedRevisionId: revisionID, content },
-            },
-          });
+          await saveTicketTechnicalDesign(
+            cmd(current.ticket.id, { expectedRevisionId: revisionID, content }),
+          );
         } catch (cause) {
           if (cause instanceof Error) failure = cause.message;
           throw cause;
@@ -360,7 +639,7 @@ function createProjectAndTicketCommands(
       return result.ok;
     },
     async confirmEpicWork(entryID: string, proposal: EpicProposal) {
-      const projectID = signals.selectedProjectID();
+      const projectID = store.selectedProjectID;
       if (!projectID) return false;
       return (
         await mutate(async () => {
@@ -371,7 +650,7 @@ function createProjectAndTicketCommands(
               input: { commandId: crypto.randomUUID(), proposal },
             },
           });
-          if (signals.selectedProjectID() !== projectID) return;
+          if (store.selectedProjectID !== projectID) return;
           planning.setSelectedEpicID(value.epicId);
           windowState.setAgentOpen(false);
           workspaceActions.closeWorkspaceTab(`epic-proposal:${entryID}`);
@@ -381,25 +660,25 @@ function createProjectAndTicketCommands(
       ).ok;
     },
     async createFollowUp() {
-      const current = signals.detail();
-      const revision = presentation.latestRevision();
+      const [current, revision] = [detail(), presentation.latestRevision()];
       if (!current || !revision) return;
-      const pid = signals.selectedProjectID();
+      const pid = store.selectedProjectID;
       const stillSelected = () =>
-        signals.selectedProjectID() === pid && signals.selectedTicketID() === current.ticket.id;
-      const input = {
-        requirementRevisionId: revision.id,
-        expectedDocumentId: current.documentRevisions[0]?.id ?? null,
-      };
+        store.selectedProjectID === pid && store.selectedTicketID === current.ticket.id;
       await mutate(async () => {
-        const res = await createTicketFollowUp({
-          data: { id: current.ticket.id, input: { commandId: crypto.randomUUID(), ...input } },
-        });
+        const res = await createTicketFollowUp(
+          cmd(current.ticket.id, {
+            requirementRevisionId: revision.id,
+            expectedDocumentId: current.documentRevisions[0]?.id ?? null,
+          }),
+        );
         if (!stillSelected()) return;
         const next = await getTicketDetail({ data: res.ticketId });
         if (!stillSelected()) return;
-        signals.setSelectedTicketID(res.ticketId);
-        signals.setDetail(next);
+        setStore((s) => {
+          s.selectedTicketID = res.ticketId;
+        });
+        setDetail(next);
         workspaceActions.openWorkspaceTab({
           id: `ticket:${res.ticketId}`,
           view: "ticket",
@@ -410,8 +689,8 @@ function createProjectAndTicketCommands(
     },
     async ticketTrashCommand(ticketID: string, action: "trash" | "restore") {
       const ticket =
-        signals.detail()?.ticket.id === ticketID
-          ? signals.detail()?.ticket
+        detail()?.ticket.id === ticketID
+          ? detail()?.ticket
           : board.ticketIndex().byID.get(ticketID);
       if (action === "restore" && !ticket) return;
       await mutate(async () => {
@@ -422,37 +701,32 @@ function createProjectAndTicketCommands(
       });
     },
     async implementTicket(revisionID: string) {
-      const [projectID, ticket] = [signals.selectedProjectID(), signals.detail()?.ticket];
+      const [projectID, ticket] = [store.selectedProjectID, detail()?.ticket];
       if (!ticket || !projectID) return;
       await mutate(async () => {
-        const technicalID = signals.detail()?.technicalDesigns?.[0]?.id;
-        await requestImplementation({
-          data: {
-            id: ticket.id,
-            input: {
-              commandId: crypto.randomUUID(),
-              revisionId: revisionID,
-              ...(technicalID ? { technicalDesignRevisionId: technicalID } : {}),
-            },
-          },
-        });
+        const technicalID = detail()?.technicalDesigns?.[0]?.id;
+        await requestImplementation(
+          cmd(ticket.id, {
+            revisionId: revisionID,
+            ...(technicalID ? { technicalDesignRevisionId: technicalID } : {}),
+          }),
+        );
         await Promise.all([
           reads.refreshLifecycleState(),
           reads.refreshTicketDetail(ticket.id).catch(() => undefined),
         ]);
-        await finalizeImplementedTicket(projectID, ticket.id);
+        if (store.selectedProjectID === projectID && store.selectedTicketID === ticket.id)
+          await openTicketThread(ticket.id);
       });
     },
     approveDelivery: (changeID: string) =>
       void runDeliveryMutation(changeID, () => requestDeliveryApproval({ data: changeID }), true),
     async retryReview(changeID: string) {
       const reviewId = deliveryFor(changeID)?.reviewId;
-      if (!reviewId) return;
-      await runDeliveryMutation(changeID, () =>
-        retryCandidateReview({
-          data: { id: changeID, input: { commandId: crypto.randomUUID(), reviewId } },
-        }),
-      );
+      if (reviewId)
+        await runDeliveryMutation(changeID, () =>
+          retryCandidateReview(cmd(changeID, { reviewId })),
+        );
     },
     async retryPromotion(changeID: string) {
       const target = deliveryFor(changeID);
@@ -468,9 +742,7 @@ function createProjectAndTicketCommands(
             ["failed", "stopped"].includes(target.replacementRuntimeState ?? "")
           )
             await stopRuntimeAttempt({ data: target.replacementRuntimeAttemptId });
-          return retryStagingPromotion({
-            data: { id: changeID, input: { commandId: crypto.randomUUID(), promotionId } },
-          });
+          return retryStagingPromotion(cmd(changeID, { promotionId }));
         },
         true,
       );
@@ -483,12 +755,8 @@ function createProjectAndTicketCommands(
         : target.checksRetryAttemptId
           ? { verificationId: target.verificationId, runtimeAttemptId: target.checksRetryAttemptId }
           : undefined;
-      if (!input) return;
-      await runDeliveryMutation(changeID, () =>
-        resumeVerification({
-          data: { id: changeID, input: { commandId: crypto.randomUUID(), ...input } },
-        }),
-      );
+      if (input)
+        await runDeliveryMutation(changeID, () => resumeVerification(cmd(changeID, input)));
     },
   };
 
@@ -497,32 +765,31 @@ function createProjectAndTicketCommands(
 
 export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceCommandsDependencies) {
   const { core, agentState, presentation, controllers } = dependencies;
-  const { planning, windowState, signals, permissions } = core;
+  const { planning, windowState, setStore, permissions } = core;
   const { workspaceActions, knowledge, reads } = controllers;
 
-  let pendingComposerRequest: ComposerRequest | undefined;
-  let composerHandler: ((request: ComposerRequest) => boolean) | undefined;
-  const flushComposerRequest = () => {
-    if (pendingComposerRequest && composerHandler?.(pendingComposerRequest))
-      pendingComposerRequest = undefined;
+  let pendingReq: ComposerRequest | undefined;
+  let handler: ((request: ComposerRequest) => boolean) | undefined;
+  const flush = () => {
+    if (pendingReq && handler?.(pendingReq)) pendingReq = undefined;
   };
   const composerRequests = {
     requestComposer: (input: { text?: string; replace?: boolean; focus?: boolean }) => {
-      pendingComposerRequest = { ...input, focus: input.focus ?? true };
-      queueMicrotask(flushComposerRequest);
+      pendingReq = { ...input, focus: input.focus ?? true };
+      flush();
     },
-    registerHandler: (handler: (request: ComposerRequest) => boolean) => {
-      composerHandler = handler;
-      queueMicrotask(flushComposerRequest);
+    registerHandler: (next: (request: ComposerRequest) => boolean) => {
+      handler = next;
+      flush();
       return () => {
-        if (composerHandler === handler) composerHandler = undefined;
+        if (handler === next) handler = undefined;
       };
     },
-    flush: flushComposerRequest,
+    flush,
   };
 
   const runtimeNavigation = createRuntimeNavigation(dependencies);
-  const spaceActions = createDesktopSpaceActions(dependencies, runtimeNavigation, () =>
+  const spaceActions = createSpaceActions(dependencies, runtimeNavigation, () =>
     composerRequests.requestComposer({ focus: true }),
   );
   const openWikiSpace = (
@@ -541,7 +808,9 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     const split = Boolean(hint.split);
     if (hint.target === "board") spaceActions.openHome();
     else if (hint.target === "ticket" && hint.id) {
-      signals.setSelectedTicketID(hint.id);
+      setStore((s) => {
+        s.selectedTicketID = hint.id;
+      });
       if (split) windowState.dockChat();
     } else if (hint.target === "epic" && hint.id) {
       spaceActions.openHome();
@@ -564,7 +833,6 @@ export function createKabiroWorkspaceCommands(dependencies: KabiroWorkspaceComma
     agentState,
     presentation,
     reads,
-    promptAgent: codingCommands.promptAgent,
     moveTicket: projectCommands.moveTicket,
     onOpenView,
   });

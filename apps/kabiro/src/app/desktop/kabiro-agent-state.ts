@@ -29,10 +29,10 @@ export function composerKeyDown(event: KeyboardEvent) {
   )
     return;
   event.preventDefault();
-  const element = event.currentTarget as HTMLTextAreaElement;
-  const submitter = element.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
-  if (!element.disabled && element.value.trim() && submitter && !submitter.disabled)
-    element.form?.requestSubmit(submitter);
+  const el = event.currentTarget as HTMLTextAreaElement;
+  const submitter = el.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!el.disabled && el.value.trim() && submitter && !submitter.disabled)
+    el.form?.requestSubmit(submitter);
 }
 
 export function followConversation(
@@ -46,29 +46,26 @@ export function followConversation(
       ? { onChange: (s) => options.onAtBottomChange?.(s.following || s.atBottom) }
       : {}),
   });
-  const disconnect = stick.connect(element);
+  const dispose = stick.connect(element);
   stick.scrollToBottom({ behavior: "instant" });
   return {
     scrollToBottom(behavior: ScrollBehavior = "smooth") {
       options?.onAtBottomChange?.(true);
       stick.scrollToBottom({ behavior });
     },
-    dispose: disconnect,
+    dispose,
   };
 }
 
 export type AgentSnapshot = { changeID: string; view: AgentView };
 
 export function createAgentReadFence() {
-  let revision = 0;
-  let read = 0;
+  let [revision, read] = [0, 0];
   return {
     beginRead: () => ({ revision, read: ++read }),
     current: (token: { revision: number; read: number }) =>
       token.revision === revision && token.read === read,
-    commandPublished: () => {
-      revision++;
-    },
+    commandPublished: () => void revision++,
   };
 }
 
@@ -96,13 +93,15 @@ const REVIEW_STATUS_KEYS: Partial<Record<AgentView["state"], TranslationKey>> = 
   committed: "desktop.agentStatusReviewFinished",
 };
 
-export function buildAgentStatus(view: AgentView) {
-  if (view.state === "stopped") return t("common.stopped");
-  if (view.state === "working" && !view.runtimeConnected)
-    return t("desktop.agentStatusReconnecting");
-  const reviewKey = view.turn?.purpose === "review" ? REVIEW_STATUS_KEYS[view.state] : undefined;
-  return t(reviewKey ?? STATUS_KEYS[view.state]);
-}
+export const buildAgentStatus = (view: AgentView) =>
+  view.state === "stopped"
+    ? t("common.stopped")
+    : view.state === "working" && !view.runtimeConnected
+      ? t("desktop.agentStatusReconnecting")
+      : t(
+          (view.turn?.purpose === "review" && REVIEW_STATUS_KEYS[view.state]) ||
+            STATUS_KEYS[view.state],
+        );
 
 export const buildAgentNeedsStart = (view: AgentView) =>
   view.state === "idle" ||
@@ -131,9 +130,11 @@ export function buildAgentHint(view: AgentView) {
         : "desktop.agentHintStoppedBeforeStart",
     );
   if (view.state === "committed") return t("desktop.agentHintCommitted");
-  if (view.state === "failed" && !buildAgentNeedsStart(view))
-    return t("desktop.agentHintFailedContinuable");
-  return t(STATUS_KEYS[view.state]);
+  return t(
+    view.state === "failed" && !buildAgentNeedsStart(view)
+      ? "desktop.agentHintFailedContinuable"
+      : STATUS_KEYS[view.state],
+  );
 }
 
 export const buildAgentEmptyMessage = (view: AgentView) =>
@@ -179,58 +180,6 @@ export function retainAgentActivity(
   };
 }
 
-function createComposerState(input: { userID: string }) {
-  const drafts = new Map<string, string>();
-  const draftKey = (scope: string) => `chat-draft:${input.userID}:${scope}`;
-  const read = (scope: string) => drafts.get(scope) ?? readSessionText(draftKey(scope)) ?? "";
-
-  function clear(scope: string) {
-    drafts.delete(scope);
-    removeSessionText(draftKey(scope));
-  }
-
-  function bind(element: HTMLTextAreaElement, scopeAccessor: () => string) {
-    const key = untrack(scopeAccessor);
-    const retain = () => {
-      const content = readAttachmentContent(element);
-      if (content) {
-        drafts.set(key, content);
-        writeSessionText(draftKey(key), content);
-      } else {
-        clear(key);
-      }
-    };
-    restoreAttachmentContent(element, read(key));
-    queueMicrotask(() => resizeComposer(element));
-
-    const reset = () => queueMicrotask(retain);
-    element.addEventListener("input", retain);
-    element.form?.addEventListener("reset", reset);
-    onCleanup(() => {
-      retain();
-      element.removeEventListener("input", retain);
-      element.form?.removeEventListener("reset", reset);
-    });
-  }
-
-  return { read, bind, clear };
-}
-
-export interface KabiroAgentStateDependencies {
-  core: Pick<
-    DesktopCore,
-    | "userID"
-    | "signals"
-    | "board"
-    | "windowState"
-    | "conversationSelection"
-    | "permissions"
-    | "ticketDetailQuery"
-  >;
-  sessionUserID: () => string;
-  selectedChange: () => Change | undefined;
-}
-
 const idleAgentView: AgentView = {
   state: "idle",
   messages: [],
@@ -239,12 +188,36 @@ const idleAgentView: AgentView = {
   runtimeConnected: false,
 };
 
-const defaultStagingTarget = (
+export type TypedRuntimeTarget = RuntimeDockTarget & {
+  readonly kind: "personal" | "change" | "staging" | "development";
+  readonly tabID: string;
+  readonly envTitle: string;
+  readonly channelLabel?: string | undefined;
+};
+
+export const defaultPersonalTarget = (
   projectId: string,
-  staging: RuntimeAttempt | undefined,
-): RuntimeDockTarget => ({
+  mainLabel = false,
+): TypedRuntimeTarget => ({
+  kind: "personal",
+  id: `personal:${projectId}`,
+  tabID: `ide:personal:${projectId}`,
+  label: t(mainLabel ? "desktop.myWorkspaceMain" : "desktop.myWorkspaceLower"),
+  envTitle: t("desktop.myWorkspace"),
+  detail: t("desktop.startsOrResumesCompute"),
+  projectId,
+});
+
+export const defaultStagingTarget = (
+  projectId: string,
+  staging?: RuntimeAttempt,
+  mainLabel = false,
+): TypedRuntimeTarget => ({
+  kind: "staging",
   id: `staging:${projectId}`,
-  label: t("desktop.staging"),
+  tabID: `preview:staging:${projectId}`,
+  label: t(mainLabel ? "desktop.liveAppMain" : "desktop.staging"),
+  envTitle: t("desktop.liveApp"),
   detail: staging ? runtimeStateLabel(staging.state) : t("desktop.opensWhenSelected"),
   ...(staging ? { attemptId: staging.id } : { projectId }),
 });
@@ -253,13 +226,20 @@ function appPreviewTarget(
   projectId: string,
   preview: AppPreview,
   staging: RuntimeAttempt | undefined,
-): RuntimeDockTarget {
+): TypedRuntimeTarget {
   const staged = !preview.attemptID || preview.attemptID === staging?.id;
+  const id = staged
+    ? `staging:${projectId}:${preview.channel}`
+    : `app:${preview.attemptID}:${preview.channel}`;
+  const sep = preview.label.indexOf(" · ");
+  const hasPrefix = sep > 0 && preview.label.slice(sep + 3).trim().length > 0;
   return {
-    id: staged
-      ? `staging:${projectId}:${preview.channel}`
-      : `app:${preview.attemptID}:${preview.channel}`,
+    kind: staged ? "staging" : "development",
+    id,
+    tabID: `preview:${id}`,
     label: preview.label,
+    envTitle: hasPrefix ? preview.label.slice(sep + 3).trim() : preview.label,
+    ...(hasPrefix ? { channelLabel: preview.label.slice(0, sep).trim() } : {}),
     detail: !preview.attemptID
       ? t("desktop.startsWhenSelected")
       : staged
@@ -270,52 +250,47 @@ function appPreviewTarget(
   };
 }
 
-export function createKabiroAgentState(dependencies: KabiroAgentStateDependencies) {
-  const { userID, signals, board, windowState, conversationSelection, permissions } =
-    dependencies.core;
+export function createKabiroAgentState(dependencies: {
+  core: DesktopCore;
+  sessionUserID: () => string;
+  selectedChange: () => Change | undefined;
+}) {
+  const {
+    userID,
+    store,
+    setStore,
+    assistantTicketID,
+    changes,
+    attempts,
+    appPreviews,
+    lifecycleProjectID,
+    clarificationOrigins,
+    board,
+    windowState,
+    conversationSelection,
+    permissions,
+    ticketDetailQuery,
+  } = dependencies.core;
   const [agent, setAgent] = createSignal<AgentView>({ ...idleAgentView });
-  let lastAgentSnapshot: AgentSnapshot | undefined;
   const [observedAgentChangeID, setObservedAgentChangeID] = createSignal<string>();
-  const agentReadFence = createAgentReadFence();
   const [agentActivityRevision, setAgentActivityRevision] = createSignal(0);
-  const composer = createComposerState({ userID });
-
-  const agentCommandScope = (
-    kind: string,
-    identity: string | null | undefined = signals.assistantTicketID(),
-    projectID = signals.selectedProjectID(),
-  ) => {
-    const context = conversationSelection.selected();
-    return JSON.stringify([
-      projectID,
-      kind,
-      identity ?? null,
-      ...(context && context !== "original" ? [context] : []),
-    ]);
-  };
-
+  const agentReadFence = createAgentReadFence();
   const agentFollower = createAgentFollower();
-  function followAgentActivity(changeID: string | undefined, messages: AgentView["messages"]) {
-    const target = agentFollower.next(changeID, messages);
-    const tab = untrack(windowState.activeWorkspaceTab);
-    if (
-      !target ||
-      !changeID ||
-      !untrack(permissions.canDevelopProject) ||
-      tab?.view !== "ide" ||
-      tab.changeID !== changeID ||
-      !tab.workspaceID ||
-      untrack(signals.ideNavigation)
-    )
-      return;
-    signals.setIDENavigation({
-      id: crypto.randomUUID(),
-      workspaceID: tab.workspaceID,
-      path: target.path,
-      kind: "follow",
-      ...(target.line ? { line: target.line } : {}),
-    });
-  }
+  let lastAgentSnapshot: AgentSnapshot | undefined;
+
+  const drafts = new Map<string, string>();
+  const draftKey = (scope: string) => `chat-draft:${userID}:${scope}`;
+  const readMessageDraft = (scope: string) =>
+    drafts.get(scope) ?? readSessionText(draftKey(scope)) ?? "";
+  const writeMessageDraft = (scope: string, content: string) => {
+    if (content) {
+      drafts.set(scope, content);
+      writeSessionText(draftKey(scope), content);
+    } else {
+      drafts.delete(scope);
+      removeSessionText(draftKey(scope));
+    }
+  };
 
   function publishAgentView(
     changeID: string,
@@ -331,30 +306,38 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     lastAgentSnapshot = retainAgentActivity(lastAgentSnapshot, changeID, view, historyRequested);
     setAgent(lastAgentSnapshot.view);
     setObservedAgentChangeID(changeID);
-    followAgentActivity(changeID, lastAgentSnapshot.view.messages);
+    const target = agentFollower.next(changeID, lastAgentSnapshot.view.messages);
+    const tab = untrack(windowState.activeWorkspaceTab);
+    if (
+      target &&
+      untrack(permissions.canDevelopProject) &&
+      tab?.view === "ide" &&
+      tab.changeID === changeID &&
+      tab.workspaceID &&
+      !untrack(() => store.ideNavigation)
+    )
+      setStore((s) => {
+        s.ideNavigation = {
+          id: crypto.randomUUID(),
+          workspaceID: tab.workspaceID ?? "",
+          path: target.path,
+          kind: "follow",
+          ...(target.line ? { line: target.line } : {}),
+        };
+      });
   }
 
-  function resetAgentView() {
-    agentReadFence.commandPublished();
-    setAgentActivityRevision((r) => r + 1);
-    lastAgentSnapshot = undefined;
-    setObservedAgentChangeID(undefined);
-    setAgent({ ...idleAgentView });
-    agentFollower.next(undefined, []);
-  }
-
-  const ideTargets = createMemo<RuntimeDockTarget[]>(() => {
+  const ideTargets = createMemo<TypedRuntimeTarget[]>(() => {
     const project = board.selectedProject();
-    if (!project || !permissions.canDevelopProject() || signals.lifecycleProjectID() !== project.id)
+    if (!project || !permissions.canDevelopProject() || lifecycleProjectID() !== project.id)
       return [];
     const userId = dependencies.sessionUserID();
     const byId = board.ticketIndex().byID;
     const ticketTitle = (id: string) => byId.get(id)?.title ?? ticketReference(id);
-    const changesByID = new Map(signals.changes().map((c) => [c.id, c]));
+    const changesByID = new Map(changes().map((c) => [c.id, c]));
     let hasPersonal = false;
     const liveChangeIDs = new Set<string>();
-    const targets: RuntimeDockTarget[] = signals
-      .attempts()
+    const targets: TypedRuntimeTarget[] = attempts()
       .filter(
         (a) =>
           a.projectId === project.id &&
@@ -362,40 +345,44 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
           (a.workspaceKind !== "personal" || a.ownerUserId === userId) &&
           ["starting", "ready"].includes(a.state),
       )
-      .map((a) => {
-        if (a.workspaceKind === "personal") hasPersonal = true;
+      .map((a): TypedRuntimeTarget => {
+        const isPersonal = a.workspaceKind === "personal";
+        hasPersonal ||= isPersonal;
         if (a.changeId) liveChangeIDs.add(a.changeId);
         const change = a.changeId ? changesByID.get(a.changeId) : undefined;
+        const id = isPersonal ? `personal:${project.id}` : `change:${a.changeId}`;
+        const label = isPersonal
+          ? t("desktop.myWorkspaceLower")
+          : change
+            ? ticketTitle(change.ticketId)
+            : t("desktop.ticket");
         return {
-          id: a.workspaceKind === "personal" ? `personal:${project.id}` : `change:${a.changeId}`,
-          label:
-            a.workspaceKind === "personal"
-              ? t("desktop.myWorkspaceLower")
-              : change
-                ? ticketTitle(change.ticketId)
-                : t("desktop.ticket"),
+          kind: isPersonal ? "personal" : "change",
+          id,
+          tabID: `ide:${id}`,
+          label,
+          envTitle: label,
           detail: runtimeStateLabel(a.state),
           attemptId: a.id,
           ...(a.changeId ? { changeId: a.changeId } : {}),
         };
       });
-    if (!hasPersonal)
-      targets.unshift({
-        id: `personal:${project.id}`,
-        label: t("desktop.myWorkspaceLower"),
-        detail: t("desktop.startsOrResumesCompute"),
-        projectId: project.id,
-      });
-    for (const c of signals.changes()) {
+    if (!hasPersonal) targets.unshift(defaultPersonalTarget(project.id));
+    for (const c of changes()) {
       if (
         c.projectId !== project.id ||
         TERMINAL_CHANGE_STATES.has(c.state) ||
         liveChangeIDs.has(c.id)
       )
         continue;
+      const id = `change:${c.id}`;
+      const label = ticketTitle(c.ticketId);
       targets.push({
-        id: `change:${c.id}`,
-        label: ticketTitle(c.ticketId),
+        kind: "change",
+        id,
+        tabID: `ide:${id}`,
+        label,
+        envTitle: label,
         detail: t("desktop.openSource"),
         changeId: c.id,
       });
@@ -403,35 +390,31 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     return targets;
   });
 
-  const previewTargets = createMemo<RuntimeDockTarget[]>(() => {
+  const previewTargets = createMemo<TypedRuntimeTarget[]>(() => {
     const project = board.selectedProject();
-    if (!project || signals.lifecycleProjectID() !== project.id) return [];
+    if (!project || lifecycleProjectID() !== project.id) return [];
     const staging = board.stagingRuntimeFor(project.id);
-    const projectPreviews = signals.appPreviews().filter((p) => p.projectID === project.id);
+    const projectPreviews = appPreviews().filter((p) => p.projectID === project.id);
     const hasStaged = projectPreviews.some((p) => !p.attemptID || p.attemptID === staging?.id);
     const targets = [
       ...(hasStaged ? [] : [defaultStagingTarget(project.id, staging)]),
       ...projectPreviews.map((p) => appPreviewTarget(project.id, p, staging)),
     ];
-    return targets.length ? targets : [defaultStagingTarget(project.id, undefined)];
+    return targets.length ? targets : [defaultStagingTarget(project.id)];
   });
 
   onSettled(() =>
-    dependencies.core.ticketDetailQuery.subscribe((detail) => {
+    ticketDetailQuery.subscribe((detail) => {
       const key = untrack(conversationSelection.key);
-      if (
-        !signals.clarificationOrigins.has(key) ||
-        detail.ticket.id !== untrack(signals.assistantTicketID)
-      )
-        return;
+      if (!clarificationOrigins.has(key) || detail.ticket.id !== untrack(assistantTicketID)) return;
       const proposal = detail.proposal?.id;
       if (
         proposal &&
-        proposal !== signals.clarificationOrigins.get(key) &&
+        proposal !== clarificationOrigins.get(key) &&
         untrack(windowState.workspaceView) === "ticket"
       ) {
         windowState.setAgentOpen(false);
-        signals.clarificationOrigins.delete(key);
+        clarificationOrigins.delete(key);
       }
     }),
   );
@@ -442,24 +425,61 @@ export function createKabiroAgentState(dependencies: KabiroAgentStateDependencie
     observedAgentChangeID,
     agentReadFence,
     agentActivityRevision,
-    readMessageDraft: composer.read,
-    restoreMessageDraft: composer.bind,
-    clearMessageDraft: composer.clear,
-    agentCommandScope,
+    readMessageDraft,
+    writeMessageDraft,
+    restoreMessageDraft(
+      el: HTMLTextAreaElement,
+      scopeAccessor: () => string,
+      onValue?: (next: string) => void,
+    ) {
+      const key = untrack(scopeAccessor);
+      const retain = () => writeMessageDraft(key, readAttachmentContent(el));
+      const restored = readMessageDraft(key);
+      restoreAttachmentContent(el, restored);
+      onValue?.(restored);
+      resizeComposer(el);
+      el.addEventListener("input", retain);
+      onCleanup(() => {
+        retain();
+        el.removeEventListener("input", retain);
+      });
+    },
+    clearMessageDraft: (scope: string) => writeMessageDraft(scope, ""),
+    agentCommandScope(
+      kind: string,
+      identity: string | null | undefined = assistantTicketID(),
+      projectID = store.selectedProjectID,
+    ) {
+      const ctx = conversationSelection.selected();
+      return JSON.stringify([
+        projectID,
+        kind,
+        identity ?? null,
+        ...(ctx && ctx !== "original" ? [ctx] : []),
+      ]);
+    },
     publishAgentView,
-    resetAgentView,
-    deliveryBlockFor: (change: Change | undefined) => {
+    resetAgentView() {
+      agentReadFence.commandPublished();
+      setAgentActivityRevision((r) => r + 1);
+      lastAgentSnapshot = undefined;
+      setObservedAgentChangeID(undefined);
+      setAgent({ ...idleAgentView });
+      agentFollower.next(undefined, []);
+    },
+    deliveryBlockFor(change: Change | undefined) {
       if (!change || !["delivering", "active"].includes(change.state)) return undefined;
       const block = deliveryBlocker(
         change,
-        signals.changes().filter((c) => c.projectId === change.projectId),
+        changes().filter((c) => c.projectId === change.projectId),
       );
-      if (!block) return undefined;
-      return {
-        reason: block.reason,
-        title:
-          board.ticketIndex().byID.get(block.ticketId)?.title ?? ticketReference(block.ticketId),
-      };
+      return (
+        block && {
+          reason: block.reason,
+          title:
+            board.ticketIndex().byID.get(block.ticketId)?.title ?? ticketReference(block.ticketId),
+        }
+      );
     },
     ideTargets,
     previewTargets,

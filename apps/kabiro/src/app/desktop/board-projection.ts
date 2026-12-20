@@ -1,7 +1,11 @@
 import type { Accessor } from "solid-js";
 import { createMemo } from "solid-js";
 import { type BoardStage, ticketBoardStage, ticketBoardStatus } from "#domain/interface";
-import { type PrerequisiteView, prerequisiteIsDelivered } from "#domain/ticket";
+import {
+  dependencyWouldCycle,
+  type PrerequisiteView,
+  prerequisiteIsDelivered,
+} from "#domain/ticket";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
@@ -29,7 +33,47 @@ export function buildTicketIndex(tickets: readonly Ticket[]): TicketIndex {
   return { byID, byRef, normalized };
 }
 
-export function createBoardProjection(dependencies: {
+export function searchTickets(
+  tickets: readonly Ticket[],
+  query: string,
+  options?: {
+    limit?: number;
+    scoreOffset?: (ticket: Ticket) => number;
+    extraText?: (ticket: Ticket) => string;
+  },
+): Ticket[] {
+  const needle = query.trim().toLocaleLowerCase();
+  const ranked: Array<{ ticket: Ticket; score: number }> = [];
+  for (const ticket of tickets) {
+    if (ticket.trashedAt) continue;
+    const base = options?.scoreOffset?.(ticket) ?? 0;
+    if (!needle) {
+      ranked.push({ ticket, score: base });
+      continue;
+    }
+    const [ref, title] = [
+      ticketReference(ticket.id).toLocaleLowerCase(),
+      ticket.title.toLocaleLowerCase(),
+    ];
+    const matchScore =
+      ref === needle
+        ? -30
+        : ref.startsWith(needle) || ref.slice(4).startsWith(needle)
+          ? -20
+          : title.startsWith(needle)
+            ? -10
+            : ref.includes(needle) ||
+                title.includes(needle) ||
+                options?.extraText?.(ticket).toLocaleLowerCase().includes(needle)
+              ? 0
+              : undefined;
+    if (matchScore !== undefined) ranked.push({ ticket, score: base + matchScore });
+  }
+  ranked.sort((a, b) => a.score - b.score);
+  return (options?.limit ? ranked.slice(0, options.limit) : ranked).map((e) => e.ticket);
+}
+
+export function createBoardProjection(deps: {
   changes: Accessor<Change[]>;
   dependencies: ReturnType<typeof createProjectPlanning>["dependencies"];
   attempts: Accessor<RuntimeAttempt[]>;
@@ -41,49 +85,39 @@ export function createBoardProjection(dependencies: {
   history: ReturnType<typeof createProjectPlanning>["history"];
   historyLimit: ReturnType<typeof createProjectPlanning>["historyLimit"];
   prerequisiteTickets: ReturnType<typeof createProjectPlanning>["prerequisiteTickets"];
-  trashTickets: ReturnType<typeof createProjectPlanning>["tickets"];
+  trashTickets: { data: Accessor<readonly Ticket[] | undefined> };
   detail: Accessor<TicketDetail | undefined>;
   epics: ReturnType<typeof createProjectPlanning>["epics"];
   boardHistoryOpen: Accessor<boolean>;
 }) {
   const activeTicketsStore = createKeyedListProjection<Ticket>(
-    () =>
-      (dependencies.tickets.data() as Ticket[] | undefined)?.slice(0, dependencies.ticketLimit()) ??
-      [],
+    () => (deps.tickets.data() as Ticket[] | undefined)?.slice(0, deps.ticketLimit()) ?? [],
   );
   const retainedTicketsStore = createKeyedListProjection<Ticket>(
-    () =>
-      (dependencies.history.data() as Ticket[] | undefined)?.slice(
-        0,
-        dependencies.historyLimit(),
-      ) ?? [],
+    () => (deps.history.data() as Ticket[] | undefined)?.slice(0, deps.historyLimit()) ?? [],
   );
-  const activeTickets = () => activeTicketsStore;
-  const retainedTickets = () => retainedTicketsStore;
   const ticketList = createMemo(() => {
-    const selected = dependencies.detail()?.ticket;
+    const selected = deps.detail()?.ticket;
     return [
       ...new Map(
         [
-          ...activeTickets(),
-          ...retainedTickets(),
-          ...((dependencies.prerequisiteTickets.data() as Ticket[] | undefined) ?? []),
-          ...((dependencies.trashTickets.data() as Ticket[] | undefined) ?? []),
+          ...activeTicketsStore,
+          ...retainedTicketsStore,
+          ...((deps.prerequisiteTickets.data() as Ticket[] | undefined) ?? []),
+          ...((deps.trashTickets.data() as Ticket[] | undefined) ?? []),
           ...(selected ? [selected] : []),
         ].map((tk) => [tk.id, tk]),
       ).values(),
     ];
   });
   const ticketIndex = createMemo(() => buildTicketIndex(ticketList()));
-  const changesByTicket = createMemo(
-    () => new Map(dependencies.changes().map((c) => [c.ticketId, c])),
-  );
+  const changesByTicket = createMemo(() => new Map(deps.changes().map((c) => [c.ticketId, c])));
   const changeFor = (ticketID: string) => changesByTicket().get(ticketID);
 
   const prerequisitesByTicket = createMemo(() => {
     const byId = ticketIndex().byID;
     const result = new Map<string, PrerequisiteView[]>();
-    for (const edge of dependencies.dependencies.data() ?? []) {
+    for (const edge of deps.dependencies.data() ?? []) {
       const ticket = byId.get(edge.prerequisiteId);
       if (!ticket) continue;
       const change = changeFor(ticket.id);
@@ -118,26 +152,23 @@ export function createBoardProjection(dependencies: {
     };
   };
   const lane = (ticket: Ticket): BoardStage | "history" => ticketBoardStage(stageInput(ticket));
-  const scopedTickets = createMemo(() => [...activeTickets(), ...retainedTickets()]);
+  const scopedTickets = createMemo(() => [...activeTicketsStore, ...retainedTicketsStore]);
   const boardHasMore = () =>
-    dependencies.boardHistoryOpen()
-      ? (dependencies.history.data()?.length ?? 0) > dependencies.historyLimit()
-      : (dependencies.tickets.data()?.length ?? 0) > dependencies.ticketLimit();
-  const boardPageLoading = () =>
-    (dependencies.boardHistoryOpen() ? dependencies.history : dependencies.tickets).loading();
+    deps.boardHistoryOpen()
+      ? (deps.history.data()?.length ?? 0) > deps.historyLimit()
+      : (deps.tickets.data()?.length ?? 0) > deps.ticketLimit();
+  const boardPageLoading = () => (deps.boardHistoryOpen() ? deps.history : deps.tickets).loading();
 
-  const projectsStore = createKeyedListProjection(() => dependencies.projects.data() ?? []);
-  const epicsStore = createKeyedListProjection(() => dependencies.epics.data() ?? []);
+  const projectsStore = createKeyedListProjection(() => deps.projects.data() ?? []);
+  const epicsStore = createKeyedListProjection(() => deps.epics.data() ?? []);
 
   return {
-    selectedProject: createMemo(() =>
-      projectsStore.find((p) => p.id === dependencies.selectedProjectID()),
-    ),
+    selectedProject: createMemo(() => projectsStore.find((p) => p.id === deps.selectedProjectID())),
     ticketList,
     ticketIndex,
     changeFor,
     stagingRuntimeFor: (projectID: string) =>
-      dependencies
+      deps
         .attempts()
         .find(
           (a) =>
@@ -149,26 +180,17 @@ export function createBoardProjection(dependencies: {
     epicList: () => epicsStore,
     prerequisitesFor,
     dependencyCandidates(ticketID: string) {
-      const dependents = new Map<string, string[]>();
-      const linked = new Set<string>();
-      for (const edge of dependencies.dependencies.data() ?? []) {
-        if (edge.ticketId === ticketID) linked.add(edge.prerequisiteId);
-        const list = dependents.get(edge.prerequisiteId) ?? [];
-        list.push(edge.ticketId);
-        dependents.set(edge.prerequisiteId, list);
-      }
-      const ancestors = new Set<string>([ticketID]);
-      for (const stack = [ticketID]; stack.length; ) {
-        const cur = stack.pop();
-        if (!cur) continue;
-        for (const dep of dependents.get(cur) ?? []) {
-          if (ancestors.has(dep)) continue;
-          ancestors.add(dep);
-          stack.push(dep);
-        }
-      }
+      const edges = deps.dependencies.data() ?? [];
+      const linked = new Set(
+        edges.filter((e) => e.ticketId === ticketID).map((e) => e.prerequisiteId),
+      );
       return ticketList()
-        .filter((tk) => !linked.has(tk.id) && !ancestors.has(tk.id))
+        .filter(
+          (tk) =>
+            tk.id !== ticketID &&
+            !linked.has(tk.id) &&
+            !dependencyWouldCycle(edges, ticketID, tk.id),
+        )
         .sort((a, b) => a.title.localeCompare(b.title));
     },
     blockersFor: (ticketID: string) => prerequisitesFor(ticketID).filter((p) => !p.delivered),
@@ -176,7 +198,7 @@ export function createBoardProjection(dependencies: {
     boardHasMore,
     boardPageLoading,
     boardPageLabel: () => {
-      const hist = dependencies.boardHistoryOpen();
+      const hist = deps.boardHistoryOpen();
       return t(
         boardPageLoading()
           ? hist
@@ -191,7 +213,7 @@ export function createBoardProjection(dependencies: {
     scopedTickets,
     lane,
     filteredProjects: createMemo(() => {
-      const q = dependencies.projectSearchQuery().trim().toLocaleLowerCase();
+      const q = deps.projectSearchQuery().trim().toLocaleLowerCase();
       return q
         ? projectsStore.filter((p) => `${p.name} ${p.slug}`.toLocaleLowerCase().includes(q))
         : projectsStore;

@@ -6,7 +6,19 @@ import { formatTime, t } from "../../app/i18n/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { CopyButton } from "../../app/ui/feedback";
 import { markdownHTML, streamingMarkdownHTML } from "../../planning/editor/client";
-import { splitInlineCode } from "./conversation-proposal-diff";
+
+function splitInlineCode(text: string): Array<{ code: boolean; text: string }> {
+  const parts: Array<{ code: boolean; text: string }> = [];
+  let last = 0;
+  for (const match of text.matchAll(/`((?:\\`|[^`\n])+)`/g)) {
+    const start = match.index ?? 0;
+    if (start > last) parts.push({ code: false, text: text.slice(last, start) });
+    parts.push({ code: true, text: (match[1] ?? "").replaceAll("\\`", "`") });
+    last = start + match[0].length;
+  }
+  if (last < text.length) parts.push({ code: false, text: text.slice(last) });
+  return parts;
+}
 
 export const MARKDOWN_BODY_CLASS =
   "markdown-body min-w-0 max-w-full text-sm leading-[1.54] text-ink [overflow-wrap:anywhere] [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_:is(h1,h2,h3,h4,h5,h6)]:mt-3 [&_:is(h1,h2,h3,h4,h5,h6)]:mb-1 [&_:is(h1,h2,h3,h4,h5,h6)]:font-sans [&_:is(h1,h2,h3,h4,h5,h6)]:text-md [&_:is(h1,h2,h3,h4,h5,h6)]:font-medium [&_:is(h1,h2,h3,h4,h5,h6)]:leading-[var(--leading-body)] [&_:is(h1,h2,h3,h4,h5,h6)]:tracking-normal [&_:is(p,ul,ol,blockquote)]:my-2 [&_:is(ul,ol)]:ps-5 [&_li+li]:mt-1 [&_a]:text-river-deep [&_a]:underline-offset-[0.16em] [&_blockquote]:mx-0 [&_blockquote]:ps-3 [&_blockquote]:border-s [&_blockquote]:border-line-default [&_blockquote]:text-ink-muted [&_code]:text-sm [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:px-1 [&_:not(pre)>code]:rounded-[4px] [&_:not(pre)>code]:bg-code [&_:not(pre)>code]:font-mono [&_:not(pre)>code]:text-[0.875em] [&_pre]:max-w-full [&_pre]:my-2 [&_pre]:py-2.5 [&_pre]:px-3 [&_pre]:border [&_pre]:border-line-subtle [&_pre]:rounded-sm [&_pre]:bg-code [&_pre]:overflow-x-auto [&_pre]:whitespace-pre [&_pre]:[overflow-wrap:normal] [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:whitespace-nowrap [&_table]:[overflow-wrap:normal] [&_.inline-citation]:inline [&_.inline-citation]:min-w-0 [&_.inline-citation]:min-h-0 [&_.inline-citation]:py-0 [&_.inline-citation]:px-1 [&_.inline-citation]:border-0 [&_.inline-citation]:text-ink-muted [&_.inline-citation]:bg-transparent [&_.inline-citation]:text-xs";
@@ -30,18 +42,24 @@ const TRUNCATION_NOTE_CLASS =
   "activity-truncation mt-2 mb-0 mx-0 text-ink-muted text-xs leading-[var(--leading-body)]";
 
 const MESSAGE_ACTIONS_CLASS =
-  "agent-message-actions flex flex-wrap items-center gap-y-0 gap-x-2 text-ink-muted [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:absolute [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:z-[2] [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:-top-2 [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:end-2 [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:group-hover/msg:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:group-focus-within/msg:pointer-events-auto [&_.copy-feedback]:min-w-11 [&_.copy-feedback]:min-h-7 [&_.copy-feedback]:p-1 [&_.copy-feedback]:rounded-xs [&_.copy-feedback]:text-xs [&_.copy-feedback]:bg-transparent [&_.copy-feedback]:border-transparent [&_.copy-feedback]:shadow-none [&_.copy-feedback]:translate-none [&_.copy-feedback:hover:not(:disabled)]:bg-accent [&_.copy-feedback>.feedback-mark]:hidden [&_.copy-feedback-label::after]:hidden [&_.copy-feedback-error]:basis-full max-[760px]:[&_.copy-feedback]:min-h-11 pointer-coarse:[&_.copy-feedback]:min-h-11 [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:min-w-0 [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:min-h-6 [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:py-0.5 [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:px-2 [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:border [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:border-line-subtle [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:rounded-pill [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:bg-[color-mix(in_srgb,var(--material-popover)_94%,transparent)] [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:shadow-control [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:text-ink-muted [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:text-xs [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:leading-[1.2] [@media(hover:hover)_and_(pointer:fine)_and_(min-width:761px)]:[&_.copy-feedback]:[backdrop-filter:blur(8px)] [&_.copy-feedback[data-feedback=idle]]:opacity-0 [&_.copy-feedback[data-feedback=idle]]:pointer-events-none [&_.copy-feedback[data-feedback=idle]]:transition-opacity [&_.copy-feedback[data-feedback=idle]]:duration-[var(--duration-fast)] [&_.copy-feedback[data-feedback=idle]]:ease-standard group-hover/msg:[&_.copy-feedback[data-feedback=idle]]:opacity-100 group-hover/msg:[&_.copy-feedback[data-feedback=idle]]:pointer-events-auto group-focus-within/msg:[&_.copy-feedback[data-feedback=idle]]:opacity-100 group-focus-within/msg:[&_.copy-feedback[data-feedback=idle]]:pointer-events-auto pointer-coarse:[&_.copy-feedback[data-feedback=idle]]:opacity-[0.72] pointer-coarse:[&_.copy-feedback[data-feedback=idle]]:pointer-events-auto";
+  "agent-message-actions flex flex-wrap items-center gap-x-2 text-ink-muted pointer-fine:md:absolute pointer-fine:md:z-[2] pointer-fine:md:-top-2 pointer-fine:md:end-2 pointer-fine:md:pointer-events-none pointer-fine:md:group-hover/msg:pointer-events-auto pointer-fine:md:group-focus-within/msg:pointer-events-auto [&_.copy-feedback-error]:basis-full";
+
+const MESSAGE_COPY_BUTTON_CLASS =
+  "quiet-button min-w-11 min-h-7 max-md:min-h-11 pointer-coarse:min-h-11 p-1 rounded-xs text-xs bg-transparent border-transparent shadow-none translate-none hover:not-disabled:bg-accent [&>.feedback-mark]:hidden [&_.copy-feedback-label::after]:hidden pointer-fine:md:min-w-0 pointer-fine:md:min-h-6 pointer-fine:md:py-0.5 pointer-fine:md:px-2 pointer-fine:md:border pointer-fine:md:border-line-subtle pointer-fine:md:rounded-pill pointer-fine:md:bg-[color-mix(in_srgb,var(--material-popover)_94%,transparent)] pointer-fine:md:shadow-control pointer-fine:md:text-ink-muted pointer-fine:md:leading-[1.2] pointer-fine:md:backdrop-blur-[8px] data-[feedback=idle]:opacity-0 data-[feedback=idle]:pointer-events-none data-[feedback=idle]:transition-opacity data-[feedback=idle]:duration-[var(--duration-fast)] data-[feedback=idle]:ease-standard group-hover/msg:data-[feedback=idle]:opacity-100 group-hover/msg:data-[feedback=idle]:pointer-events-auto group-focus-within/msg:data-[feedback=idle]:opacity-100 group-focus-within/msg:data-[feedback=idle]:pointer-events-auto pointer-coarse:data-[feedback=idle]:opacity-[0.72] pointer-coarse:data-[feedback=idle]:pointer-events-auto";
 
 export const InlineCodeText = (props: { text: string }) => (
-  <For each={splitInlineCode(props.text)}>
-    {(part) => (part.code ? <code>{part.text}</code> : part.text)}
+  <For
+    each={splitInlineCode(props.text).map((part, index) => ({ ...part, key: index }))}
+    keyed={(part) => part.key}
+  >
+    {(part) => (part().code ? <code>{part().text}</code> : part().text)}
   </For>
 );
 
 export const MessageCopy = (props: { text: string; scope: string; user?: boolean }) => (
   <div class={[MESSAGE_ACTIONS_CLASS, props.user ? "justify-end" : "justify-start"]}>
     <CopyButton
-      class="quiet-button"
+      class={MESSAGE_COPY_BUTTON_CLASS}
       value={props.text}
       scope={props.scope}
       accessibleLabel={t(
@@ -189,15 +207,18 @@ export function ChatMessageBubble(props: {
                   {t("common.chatSources")}
                 </CollapsibleTrigger>
                 <CollapsiblePanel>
-                  <For each={citations()}>
+                  <For
+                    each={citations().map((citation, index) => ({ ...citation, _key: index }))}
+                    keyed={(c) => c._key}
+                  >
                     {(citation) => (
                       <button
                         type="button"
                         class="block mt-1 py-1 px-0 min-h-0 border-0 text-inherit bg-transparent text-left"
-                        title={citation.label}
-                        onClick={() => props.onCitation?.(citation)}
+                        title={citation().label}
+                        onClick={() => props.onCitation?.(citation())}
                       >
-                        {citation.label}
+                        {citation().label}
                       </button>
                     )}
                   </For>

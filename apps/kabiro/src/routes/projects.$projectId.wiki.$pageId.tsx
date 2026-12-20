@@ -1,23 +1,18 @@
 import { createFileRoute } from "@tanstack/solid-router";
-import { z } from "zod";
+import { isUuid } from "../app/navigation/params";
 import { prefetchIntoCache } from "../app/realtime/cache";
+import { queryKeys } from "../app/realtime/query-keys";
 import { getPlanningKnowledgePage } from "../platform/server-functions/planning";
-
-const uuidSchema = z.uuid();
 
 export const Route = createFileRoute("/projects/$projectId/wiki/$pageId")({
   staticData: { view: "knowledge" },
+  head: () => ({ meta: [{ title: "Wiki · Kabiro" }] }),
   loader: ({ context, params }) => {
     const userId = context.sessionUserId;
-    if (
-      !userId ||
-      !uuidSchema.safeParse(params.projectId).success ||
-      !uuidSchema.safeParse(params.pageId).success
-    )
-      return;
+    if (!userId || !isUuid(params.projectId) || !isUuid(params.pageId)) return;
     void prefetchIntoCache(
       context.queryCache,
-      `planning:page:${userId}:${params.projectId}:${params.pageId}`,
+      queryKeys.planningPage(userId, params.projectId, params.pageId),
       (signal) =>
         getPlanningKnowledgePage({
           signal,
@@ -25,4 +20,5 @@ export const Route = createFileRoute("/projects/$projectId/wiki/$pageId")({
         }),
     );
   },
+  component: () => null,
 });

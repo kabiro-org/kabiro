@@ -6,15 +6,12 @@ import {
   workspaceCommandInput,
   workspaceCommandRead,
 } from "#domain/workspace";
+import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import type { RuntimeHub } from "../runtime/api";
-import { createWorkspaceChildSession, pruneMap, type WorkspaceRuntime } from "./compute-access";
+import { createEnsureWorkspaceReady, type WorkspaceRuntime } from "./compute-access";
 
 const MAX_ACTIVE_COMMANDS = 500;
-const SEND_MESSAGES = {
-  unconfirmed: "Native command outcome is unconfirmed",
-  invalid: "Native command returned an invalid response",
-};
 
 const nativeView = z.object({
   id: z.uuid(),
@@ -72,7 +69,8 @@ export function createWorkspaceCommands(
   runtime: WorkspaceRuntime,
 ) {
   const activeCommands = new Map<string, CommandRecord>();
-  const session = createWorkspaceChildSession(database, hub, runtime);
+  let closing = false;
+  const ensureReady = createEnsureWorkspaceReady(database, hub, runtime, () => closing);
 
   function getRecord(id: string) {
     const r = activeCommands.get(id);
@@ -97,23 +95,31 @@ export function createWorkspaceCommands(
   });
 
   async function sendToHub(record: CommandRecord, action: string, data: unknown, write: boolean) {
-    const result = await session.send(
-      record.attemptID,
+    if (write && closing) throw new CommandError("unavailable", "Kabiro is stopping");
+    const response = await hub.childRequest(record.attemptID, {
+      operationId: crypto.randomUUID(),
       action,
-      data,
-      nativeView,
-      SEND_MESSAGES,
-      write,
-    );
-    observe(record.attemptID, result);
-    return result;
+      data: JSON.stringify(data),
+    });
+    if (!response) throw new CommandError("unavailable", "Native command outcome is unconfirmed");
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(response);
+    } catch {
+      throw new CommandError("unavailable", "Native command returned an invalid response");
+    }
+    const checked = nativeView.safeParse(parsed);
+    if (!checked.success)
+      throw new CommandError("unavailable", "Native command returned an invalid response");
+    observe(record.attemptID, checked.data);
+    return checked.data;
   }
 
   return {
     async start(userID: string, value: WorkspaceCommandInput) {
-      if (session.isClosing()) throw new CommandError("unavailable", "Kabiro is stopping");
+      if (closing) throw new CommandError("unavailable", "Kabiro is stopping");
       const input = workspaceCommandInput.parse(value);
-      const attemptID = await session.ready(input.workspaceID, userID, true);
+      const attemptID = await ensureReady(input.workspaceID, userID, { write: true });
       if (activeCommands.has(input.requestID))
         throw new CommandError("conflict", "Command request ID is already in use");
       const record: CommandRecord = {
@@ -131,7 +137,12 @@ export function createWorkspaceCommands(
         summary: null,
       };
       activeCommands.set(record.id, record);
-      pruneMap(activeCommands, MAX_ACTIVE_COMMANDS, (r) => TERMINAL_STATES.has(r.state));
+      if (activeCommands.size > MAX_ACTIVE_COMMANDS) {
+        for (const [key, item] of activeCommands) {
+          if (activeCommands.size <= MAX_ACTIVE_COMMANDS) break;
+          if (TERMINAL_STATES.has(item.state)) activeCommands.delete(key);
+        }
+      }
       try {
         await sendToHub(
           record,
@@ -155,11 +166,18 @@ export function createWorkspaceCommands(
     async read(userID: string, value: WorkspaceCommandRead) {
       const input = workspaceCommandRead.parse(value);
       const record = getRecord(input.commandID);
-      await session.authorize(userID, record.workspaceID, false);
+      await resolveAuthorizedWorkspaceIn(
+        database.db,
+        { workspaceID: record.workspaceID, userID },
+        { write: false },
+      );
       if (!hub.connected(record.attemptID)) {
         const attempt = await runtime.get(record.attemptID);
         if (attempt && ["paused", "starting"].includes(attempt.state))
-          await session.ready(record.workspaceID, userID, false, record.attemptID);
+          await ensureReady(record.workspaceID, userID, {
+            write: false,
+            expectedAttemptID: record.attemptID,
+          });
       }
       if (!hub.connected(record.attemptID))
         return { ...view(record), stdout: "", stderr: "", outputAvailable: false };
@@ -184,14 +202,18 @@ export function createWorkspaceCommands(
 
     async cancel(userID: string, commandID: string) {
       const record = getRecord(z.uuid().parse(commandID));
-      await session.authorize(userID, record.workspaceID, true);
+      await resolveAuthorizedWorkspaceIn(
+        database.db,
+        { workspaceID: record.workspaceID, userID },
+        { write: true },
+      );
       if (!TERMINAL_STATES.has(record.state))
         await sendToHub(record, "command-cancel", { id: record.id }, true);
       return view(record);
     },
 
     async close() {
-      session.close();
+      closing = true;
       unsubscribe();
     },
   };

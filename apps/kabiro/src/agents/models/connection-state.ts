@@ -9,47 +9,10 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import type { getModelConnections } from "../../platform/server-functions/agents";
 import { plainErrorMessage } from "../../shared/command-error";
 
-export function formatConnectionSaveError(cause: unknown): string {
-  return cause instanceof Error
+export const formatConnectionSaveError = (cause: unknown): string =>
+  cause instanceof Error
     ? plainErrorMessage(cause.message)
     : t("settingsCore.modelsSaveConnectionFailed");
-}
-
-function endpointOrigin(endpoint: string | null | undefined) {
-  if (!endpoint) return undefined;
-  try {
-    return new URL(endpoint).origin;
-  } catch {
-    return endpoint;
-  }
-}
-
-const probeExplanationKeys: Record<
-  Exclude<ModelProbeResult["status"], "unavailable">,
-  TranslationKey
-> = {
-  ready: "settingsCore.modelsProbeReady",
-  "invalid-credentials": "settingsCore.modelsProbeInvalidCredentials",
-  "model-denied": "settingsCore.modelsProbeModelDenied",
-  "rate-limited": "settingsCore.modelsProbeRateLimited",
-  unsupported: "settingsCore.modelsProbeUnsupported",
-  timeout: "settingsCore.modelsProbeTimeout",
-  stopped: "settingsCore.modelsProbeStopped",
-  superseded: "settingsCore.modelsProbeSuperseded",
-};
-
-export function modelProbeExplanation(
-  status: ModelProbeResult["status"],
-  endpoint?: string | null,
-): string {
-  if (status === "unavailable") {
-    const custom = endpointOrigin(endpoint);
-    return custom
-      ? t("settingsCore.modelsProbeUnavailableCustom", { origin: custom })
-      : t("settingsCore.modelsProbeUnavailableDefault");
-  }
-  return t(probeExplanationKeys[status]);
-}
 
 export type Catalogue = Awaited<ReturnType<typeof getModelConnections>>;
 export type ModelRole = "planning" | "build";
@@ -73,6 +36,28 @@ export type RoleDraftState = {
   result?: ModelProbeResult | undefined;
 };
 
+const PROBE_KEYS: Record<Exclude<ModelProbeResult["status"], "unavailable">, TranslationKey> = {
+  ready: "settingsCore.modelsProbeReady",
+  "invalid-credentials": "settingsCore.modelsProbeInvalidCredentials",
+  "model-denied": "settingsCore.modelsProbeModelDenied",
+  "rate-limited": "settingsCore.modelsProbeRateLimited",
+  unsupported: "settingsCore.modelsProbeUnsupported",
+  timeout: "settingsCore.modelsProbeTimeout",
+  stopped: "settingsCore.modelsProbeStopped",
+  superseded: "settingsCore.modelsProbeSuperseded",
+};
+
+export function modelProbeExplanation(
+  status: ModelProbeResult["status"],
+  endpoint?: string | null,
+): string {
+  if (status !== "unavailable") return t(PROBE_KEYS[status]);
+  const origin = endpoint ? (URL.parse(endpoint)?.origin ?? endpoint) : undefined;
+  return origin
+    ? t("settingsCore.modelsProbeUnavailableCustom", { origin })
+    : t("settingsCore.modelsProbeUnavailableDefault");
+}
+
 export function connectionLabel(connection: {
   provider: ModelProvider;
   endpoint: string | null;
@@ -82,40 +67,22 @@ export function connectionLabel(connection: {
   return `${host.endsWith(".openai.azure.com") ? `Azure · ${host.replace(/\.openai\.azure\.com$/, "")}` : host} · ${connection.connectionID.slice(0, 6)}`;
 }
 
-export function upsertCatalogueConnection(
-  previous: Catalogue | undefined,
-  saved: ModelConnectionView,
-): Catalogue | undefined {
-  if (!previous) return previous;
-  return {
-    ...previous,
-    connections: [
-      ...previous.connections.filter((entry) => entry.connectionID !== saved.connectionID),
-      saved,
-    ],
-  };
-}
-
 export function initialRoleDraft(
   data: Catalogue,
   settings: ModelSettingsView,
   roleName: ModelRole,
 ): RoleDraftState {
   const role = data.roles.find((entry) => entry.role === roleName)?.active;
-  const environment = data.deployment.find((entry) => entry.role === roleName && entry.configured);
   const available = data.connections.filter((entry) => entry.configured);
   return {
     connectionID:
-      role?.connectionID ??
-      environment?.connectionID ??
-      (available.length === 1 ? available[0]?.connectionID : undefined) ??
-      "",
-    model: role?.modelId ?? environment?.modelId ?? "",
+      role?.connectionID ?? (available.length === 1 ? available[0]?.connectionID : undefined) ?? "",
+    model: role?.modelId ?? "",
     custom: false,
     reasoning:
       roleName === "planning"
-        ? (settings.rules.planning.reasoningEffort ?? "medium")
-        : settings.rules.build.reasoningEffort,
+        ? (settings.reasoning.planning ?? "medium")
+        : settings.reasoning.build,
     dirty: false,
   };
 }
@@ -125,22 +92,22 @@ export function availableModelsForRole(input: {
   role: ModelRole;
   model: string;
   provider: ModelProvider | undefined;
+  connectionID?: string | undefined;
 }): string[] {
   const active = input.data.roles.find((entry) => entry.role === input.role)?.active;
-  const deployment = input.data.deployment.find(
-    (entry) => entry.role === input.role && entry.configured,
-  );
+  const selected = input.connectionID
+    ? input.data.connections.find((entry) => entry.connectionID === input.connectionID)
+    : undefined;
+  const provider = selected?.provider ?? input.provider;
   const activeProvider = input.data.connections.find(
     (entry) => entry.connectionID === active?.connectionID,
   )?.provider;
   return [
     ...new Set([
       ...(input.model ? [input.model] : []),
-      ...(active?.modelId && activeProvider === input.provider ? [active.modelId] : []),
-      ...(deployment?.modelId && deployment.provider === input.provider
-        ? [deployment.modelId]
-        : []),
-      ...(input.data.providers.find((entry) => entry.provider === input.provider)?.models ?? []),
+      ...(active?.modelId && activeProvider === provider ? [active.modelId] : []),
+      ...(selected?.discoveredModels ?? []),
+      ...(input.data.providers.find((entry) => entry.provider === provider)?.models ?? []),
     ]),
   ];
 }
@@ -148,17 +115,14 @@ export function availableModelsForRole(input: {
 export function describeRoleAccessStatus(input: {
   checking: boolean;
   active: Catalogue["roles"][number] | undefined;
-  deploymentConfigured: boolean;
   endpoint: string | null | undefined;
 }): string {
   if (input.checking) return t("settingsCore.modelsStatusChecking");
-  const check = input.active?.check;
-  if (check?.result && check.result.status !== "ready")
+  const status = input.active?.check?.result?.status;
+  if (status && status !== "ready")
     return t("settingsCore.modelsStatusFailed", {
-      explanation: modelProbeExplanation(check.result.status, input.endpoint),
+      explanation: modelProbeExplanation(status, input.endpoint),
     });
-  if (check?.result?.status === "ready") return t("settingsCore.modelsStatusChecked");
-  return input.active?.active || input.deploymentConfigured
-    ? t("settingsCore.modelsStatusNotChecked")
-    : t("common.notConfigured");
+  if (status === "ready") return t("settingsCore.modelsStatusChecked");
+  return t(input.active?.active ? "settingsCore.modelsStatusNotChecked" : "common.notConfigured");
 }

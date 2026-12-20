@@ -41,7 +41,13 @@ export function createReviewMediaRoutes(
     if (!route?.[1]) return undefined;
     const changeID = z.uuid().parse(route[1]);
     if (route[3] && request.method === "GET")
-      return media.read(changeID, userID, z.uuid().parse(route[3]), request.headers.get("range"));
+      return media.read(
+        changeID,
+        userID,
+        z.uuid().parse(route[3]),
+        request.headers.get("range"),
+        request.headers.get("if-none-match"),
+      );
     if (route[2] === "stills" && request.method === "POST") {
       const upload = await parseStillUpload(request);
       return json(

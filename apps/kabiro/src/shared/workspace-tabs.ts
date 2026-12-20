@@ -6,7 +6,6 @@ export type WorkspaceView =
   | "knowledge"
   | "ide"
   | "preview"
-  | "inbox"
   | "settings"
   | "trash";
 

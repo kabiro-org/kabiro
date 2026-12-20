@@ -7,7 +7,6 @@ import {
 import { chatCompletionResponse, sseChunk } from "../../../../../test/fixtures/integration-helpers";
 import { knownModelRejection } from "../../agents/models/execution-policy";
 import { generateWiki, type WikiGenerationInput } from "./generation-workflow";
-import { prepareWikiPublication } from "./publication";
 
 type Role = "planner" | "writer";
 type Prompt = Record<string, unknown> & { input?: Record<string, unknown>; correction?: string };
@@ -49,10 +48,7 @@ const textOf = (c: string | Array<{ text?: string }> | null) =>
   typeof c === "string" ? c : (c?.find((p) => p.text !== undefined)?.text ?? "");
 
 type Opts = Partial<
-  Pick<
-    WikiGenerationInput,
-    "pages" | "completedPageIDs" | "sources" | "inventory" | "readFiles" | "preparePublication"
-  >
+  Pick<WikiGenerationInput, "pages" | "completedPageIDs" | "sources" | "inventory" | "readFiles">
 > & {
   topics?: ReturnType<typeof topic>[];
   reply?(seen: Seen): Reply | undefined;
@@ -168,7 +164,6 @@ async function runRaw(opts: Opts) {
       signal: AbortSignal.timeout(20_000),
       ...(opts.completedPageIDs ? { completedPageIDs: opts.completedPageIDs } : {}),
       providerRequests: opts.budget ?? { remaining: 60 },
-      ...(opts.preparePublication ? { preparePublication: opts.preparePublication } : {}),
       progress: async (v) => {
         lastToolRounds = v.stats?.toolRounds ?? lastToolRounds;
       },
@@ -314,74 +309,51 @@ test("identity, human merge, bounded tools, source repair, citation diagnostics,
     (...v: unknown[]) => void msgs.push(v.map(String).join(" ")),
   );
   try {
-    const [merged, foreign, skipped, bounded, repaired, bad, trunc, final, unlinked] =
-      await Promise.all([
-        runWriter(() => ({ output: upd(cur.id, cur.title, "Updated intro.", [src.path]) }), {
-          pages: [cur],
-          inventory: [{ path: src.path, sha: SHA, size: src.content.length }],
-          sources: [src],
-          readFiles: async () => [src],
-          topics: [topic(cur.slug, [src.path], null, [cur.id])],
-          preparePublication: (o) =>
-            prepareWikiPublication([{ ...cur, generatedBody: genBody }], o),
-          onPublish: (o) => {
-            const m = mergeGeneratedDocument(genBody, pubBody, o.pages[0]?.body ?? "");
-            [genBody, pubBody] = [m.generatedBody, m.body];
-          },
+    const [merged, foreign, skipped, bounded, repaired, bad, trunc] = await Promise.all([
+      runWriter(() => ({ output: upd(cur.id, cur.title, "Updated intro.", [src.path]) }), {
+        pages: [cur],
+        inventory: [{ path: src.path, sha: SHA, size: src.content.length }],
+        sources: [src],
+        readFiles: async () => [src],
+        topics: [topic(cur.slug, [src.path], null, [cur.id])],
+        onPublish: (o) => {
+          const m = mergeGeneratedDocument(genBody, pubBody, o.pages[0]?.body ?? "");
+          [genBody, pubBody] = [m.generatedBody, m.body];
+        },
+      }),
+      runWriter(
+        () => ({ output: upd(crypto.randomUUID(), "X", "B.", ["src/file-0.ts"]) }),
+        curTopic,
+      ),
+      runRaw({ ...curTopic, completedPageIDs: [cur.id] }),
+      runWriter(({ toolChoice }) =>
+        toolChoice !== "none" ? { tool: ["src/file-5.ts"] } : undefined,
+      ),
+      runWriter(
+        ({ index }) =>
+          index === 0
+            ? { output: upd(cur.id, cur.title, "B.", []) }
+            : index === 1
+              ? { tool: ["src/file-1.ts"] }
+              : { output: upd(cur.id, cur.title, "B.", ["src/file-1.ts"]) },
+        curTopic,
+      ),
+      runWriter(
+        () => ({
+          output: upd(cur.id, cur.title, "B.", ["src/file-1.ts", "https://bad?t=SECRET"]),
         }),
-        runWriter(
-          () => ({ output: upd(crypto.randomUUID(), "X", "B.", ["src/file-0.ts"]) }),
-          curTopic,
-        ),
-        runRaw({ ...curTopic, completedPageIDs: [cur.id] }),
-        runWriter(({ toolChoice }) =>
-          toolChoice !== "none" ? { tool: ["src/file-5.ts"] } : undefined,
-        ),
-        runWriter(
-          ({ index }) =>
-            index === 0
-              ? { output: upd(cur.id, cur.title, "B.", []) }
-              : index === 1
-                ? { tool: ["src/file-1.ts"] }
-                : { output: upd(cur.id, cur.title, "B.", ["src/file-1.ts"]) },
-          curTopic,
-        ),
-        runWriter(
-          () => ({
-            output: upd(cur.id, cur.title, "B.", ["src/file-1.ts", "https://bad?t=SECRET"]),
-          }),
-          {
-            ...curTopic,
-            readFiles: async (paths) => paths.map((path) => ({ path, content: "SECRET_CONTENT" })),
-          },
-        ),
-        runWriter((e) =>
-          e.index === 0
-            ? { raw: '{"pages":[{"body":"Stops', finish: "length" }
-            : { output: page("Short.") },
-        ),
-        runWriter((e) =>
-          e.index < 2
-            ? { output: { pages: [...page("1.").pages, ...page("2.").pages] } }
-            : { output: page("Ok.") },
-        ),
-        runWriter(
-          (e) =>
-            ((e.prompt.input ?? e.prompt)["topic"] as { slug: string }).slug === "overview"
-              ? { output: page("See [Broken](#wiki/broken).") }
-              : { output: { pages: [{ body: "Bad #wiki/overview", sources: [] }] } },
-          {
-            topics: [
-              topic("overview", ["src/file-0.ts"], null),
-              topic("broken", ["src/file-0.ts"], "overview"),
-            ],
-          },
-        ),
-      ]);
-    const [tw, fw] = [
-      trunc.seen.filter((e) => e.role === "writer"),
-      final.seen.filter((e) => e.role === "writer"),
-    ];
+        {
+          ...curTopic,
+          readFiles: async (paths) => paths.map((path) => ({ path, content: "SECRET_CONTENT" })),
+        },
+      ),
+      runWriter((e) =>
+        e.index === 0
+          ? { raw: '{"pages":[{"body":"Stops', finish: "length" }
+          : { output: page("Short.") },
+      ),
+    ]);
+    const tw = trunc.seen.filter((e) => e.role === "writer");
     expect([
       merged.error,
       pubBody,
@@ -394,8 +366,6 @@ test("identity, human merge, bounded tools, source repair, citation diagnostics,
       msgs.join("\n").includes("knownUnreadCitations=1 unknownCitationPaths=1"),
       msgs.join("\n").includes("SECRET"),
       tw[1]?.maxTokens,
-      fw[2]?.toolChoice,
-      unlinked.pages.find((p) => p.slug === "overview")?.body,
     ]).toEqual([
       undefined,
       "Updated intro.\n\nHuman note.",
@@ -408,8 +378,6 @@ test("identity, human merge, bounded tools, source repair, citation diagnostics,
       true,
       false,
       (tw[0]?.maxTokens ?? 0) * 2,
-      "none",
-      "See Broken.",
     ]);
   } finally {
     spy.mockRestore();

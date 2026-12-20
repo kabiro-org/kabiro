@@ -34,7 +34,6 @@ async function runBrowserCondition(script: string) {
 
 function createHubHarness(
   loadAuthority: (userID: string) => Promise<UserAuthority> | UserAuthority,
-  coalesceMs = 0,
 ) {
   let onNotify: ((payload: string) => void) | undefined;
   let onListen: (() => void) | undefined;
@@ -49,7 +48,7 @@ function createHubHarness(
         },
       },
     },
-    { coalesceMs, loadAuthority: async (userID) => loadAuthority(userID) },
+    { loadAuthority: async (userID) => loadAuthority(userID) },
   );
   const cleanups: Array<() => void> = [];
   const open = async (userID: string) => {
@@ -114,7 +113,7 @@ describe("invalidated-read & SSE hub", () => {
     runner.stop();
   });
 
-  test("ReadInvalidationHub caches authority, routes/coalesces project & user events, closes on auth/disable/reconnect, and dispatches settings", async () => {
+  test("ReadInvalidationHub caches authority, routes project & user events, and closes on auth/disable/reconnect", async () => {
     const [projectA, projectB, alice, bob, admin] = [uid(), uid(), uid(), uid(), uid()];
     let authorityLoads = 0;
     const authorities = new Map<string, UserAuthority>([
@@ -125,13 +124,7 @@ describe("invalidated-read & SSE hub", () => {
     const harness = createHubHarness((id) => {
       authorityLoads++;
       return authorities.get(id) ?? makeAuthority([]);
-    }, 10);
-    const settingEvents: string[] = [];
-    let reconnects = 0;
-    const offMaint = harness.hub.onSettingChange("maintenance", () =>
-      settingEvents.push("maintenance"),
-    );
-    const offReconnect = harness.hub.onListenReconnect(() => reconnects++);
+    });
 
     await harness.hub.start();
     try {
@@ -149,8 +142,7 @@ describe("invalidated-read & SSE hub", () => {
         audience: "shared",
       };
       harness.emit(ev);
-      harness.emit(ev);
-      await Bun.sleep(30);
+      await Bun.sleep(20);
       expect([
         sAlice.events.length,
         sAdmin.events.length,
@@ -164,13 +156,13 @@ describe("invalidated-read & SSE hub", () => {
         resourceId: bob,
         audience: bob,
       });
-      await Bun.sleep(30);
+      await Bun.sleep(20);
       expect([sBob.events.length, sAlice.events.length]).toEqual([1, 1]);
 
       authorities.set(alice, makeAuthority([]));
       harness.emit({ kind: "auth", userId: alice });
       harness.emit(ev);
-      await Bun.sleep(30);
+      await Bun.sleep(20);
       expect([sAlice.isClosed(), sAlice.events.length, sAdmin.events.length]).toEqual([true, 1, 2]);
 
       authorities.set(bob, makeAuthority([], { active: false }));
@@ -178,16 +170,10 @@ describe("invalidated-read & SSE hub", () => {
       await Bun.sleep(20);
       expect(sBob.isClosed()).toBe(true);
 
-      harness.emit({ kind: "setting", key: "maintenance" });
-      expect(settingEvents).toEqual(["maintenance"]);
-
-      const beforeReconnect = reconnects;
       harness.reconnect();
       await Bun.sleep(20);
-      expect([reconnects, sAdmin.isClosed()]).toEqual([beforeReconnect + 1, true]);
+      expect(sAdmin.isClosed()).toBe(true);
     } finally {
-      offMaint();
-      offReconnect();
       await harness.close();
     }
   });
@@ -283,7 +269,7 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
       const makeTicket = (id, state = "inbox", version = 1) => ({
         id, projectId: PROJ_A, title: "T", description: "", state, version,
         createdBy: USER, createdAt: 1000, updatedAt: 1000, epicId: null, trashedAt: null,
-        trashStopPending: false, trashError: null, convertedToEpicId: null,
+        convertedToEpicId: null,
         responsibleUserId: null, approvedRequirementRevisionId: null,
         approvedTechnicalDesignRevisionId: null, requirementApprovedBy: null,
         requirementApprovedAt: null,
@@ -539,8 +525,10 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
       // Fresh hit skips duplicate fetch
       await prefetchIntoCache(cache, "inbox:main", async () => ({ n: ++calls }));
       expect(calls).toBe(1);
-      // Consuming fresh returns value once
+      // Consuming fresh returns value once, and subsequent route prefetches skip the warm cache entry
       expect(cache.consumeFresh("inbox:main", true)).toEqual({ n: 1 });
+      await prefetchIntoCache(cache, "inbox:main", async () => ({ n: ++calls }));
+      expect(calls).toBe(1);
       // Errors are swallowed gracefully for non-blocking route preloads
       await prefetchIntoCache(cache, "broken:key", async () => {
         throw new Error("404");

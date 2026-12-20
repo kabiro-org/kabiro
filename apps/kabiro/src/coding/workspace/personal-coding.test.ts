@@ -12,13 +12,8 @@ import {
   personalCodingFormReplyInput,
   personalCodingPromptInput,
 } from "./personal-coding";
-import {
-  createPersonalCodingStream,
-  ensureOpenCodeSession,
-  readPendingForm,
-  type WatcherScope,
-} from "./personal-coding-sessions";
-import { type ShippedWorkspaceRecord, shipWorkspaceToReview } from "./personal-coding-ship";
+import { ensureOpenCodeSession, readPendingForm } from "./personal-coding-sessions";
+import { type ShippedWorkspaceRecord, shipWorkspaceToReview } from "./personal-coding-sessions";
 import type { createPersonalGit } from "./personal-git";
 
 type OpenCodeClient = ReturnType<typeof createOpenCodeClient>;
@@ -72,7 +67,6 @@ const makeSessionRow = (overrides: Record<string, unknown> = {}) => ({
   codingReasoning: null,
   lastError: null,
   lastCheckpointTree: "msg_1",
-  cachedMessages: [{ id: "msg_1", role: "user", text: "Create agent", tools: [], createdAt: 100 }],
   createdAt: new Date("2026-12-12T10:00:00.000Z"),
   updatedAt: new Date("2026-12-12T10:01:00.000Z"),
   ...overrides,
@@ -151,7 +145,7 @@ function makeHarness(
   );
 }
 
-describe("personal coding sessions, forms & stream", () => {
+describe("personal coding sessions & forms", () => {
   test.each([
     ["plan", true],
     ["plan", false],
@@ -217,100 +211,6 @@ describe("personal coding sessions, forms & stream", () => {
     } as unknown as OpenCodeClient;
     expect(await readPendingForm(errClient, OC_SESSION_ID)).toBeNull();
   });
-
-  test.each([
-    [
-      "form.created emits personal-coding",
-      [{ type: "form.created", data: { form: makeFormInfo() } }],
-      [0],
-      1,
-      0,
-    ],
-    [
-      "other session ignored",
-      [{ type: "form.created", data: { form: makeFormInfo({ sessionID: "ses_other" }) } }],
-      [0],
-      0,
-      0,
-    ],
-    [
-      "filesystem.changed throttles studio to 1.5s",
-      ["a.ts", "b.ts", "c.ts", "d.ts"].map((file) => ({
-        type: "filesystem.changed",
-        data: { file },
-      })),
-      [1_000, 1_500, 2_499, 2_500],
-      0,
-      2,
-    ],
-    [
-      "session.idle emits personal-coding and studio",
-      [
-        { type: "filesystem.changed", data: { file: "a.ts" } },
-        { type: "session.idle", data: { sessionID: OC_SESSION_ID } },
-      ],
-      [1_000, 1_100],
-      1,
-      2,
-    ],
-    [
-      "progress events throttle personal-coding to 1.2s",
-      [
-        { type: "session.tool.called", data: { sessionID: OC_SESSION_ID } },
-        { type: "message.part.updated", data: { part: { sessionID: OC_SESSION_ID } } },
-        { type: "session.tool.completed", data: { sessionID: OC_SESSION_ID } },
-        { type: "message.part.updated", data: { part: { sessionID: OC_SESSION_ID } } },
-      ],
-      [1_000, 1_500, 2_199, 2_200],
-      2,
-      0,
-    ],
-  ] as const)(
-    "watcher: %s",
-    async (_name, events, timestamps, expectedPersonal, expectedStudio) => {
-      const { database, notifications } = createFakeDatabase();
-      const scope: WatcherScope = {
-        workspaceID: WORKSPACE_ID,
-        projectID: PROJECT_ID,
-        userID: USER_ID,
-      };
-      let tick = 0;
-      const done = Promise.withResolvers<void>();
-      const client = {
-        event: {
-          async *subscribe() {
-            try {
-              for (const event of events) yield event;
-            } finally {
-              queueMicrotask(() => done.resolve());
-            }
-          },
-        },
-        message: { list: async () => ({ data: [] }) },
-        session: { active: async () => ({}) },
-      } as unknown as OpenCodeClient;
-      const stream = createPersonalCodingStream(
-        database,
-        () => client,
-        () => timestamps[Math.min(tick++, timestamps.length - 1)] ?? 0,
-      );
-      stream.startWatcher(ROW_ID, ATTEMPT_ID, OC_SESSION_ID, [], scope);
-      await done.promise;
-      await Bun.sleep(15);
-      stream.stopWatcher(ROW_ID);
-      const payloads = notifications.map((n) =>
-        Array.isArray(n.values[1])
-          ? n.values[1].map((v) => JSON.parse(String(v)) as Record<string, unknown>)
-          : [],
-      );
-      expect(payloads.filter((p) => p.some((e) => e["scope"] === "personal-coding"))).toHaveLength(
-        expectedPersonal,
-      );
-      expect(payloads.filter((p) => p.some((e) => e["scope"] === "system"))).toHaveLength(
-        expectedStudio,
-      );
-    },
-  );
 });
 
 describe("personal coding controller, forms, steer & ship", () => {
@@ -331,10 +231,9 @@ describe("personal coding controller, forms, steer & ship", () => {
     expect(schema.safeParse(payload).success).toBe(valid);
   });
 
-  test("replyForm/cancelForm forward to OpenCode, restart watcher, and guard disconnected/missing sessions", async () => {
+  test("replyForm/cancelForm forward to OpenCode and guard disconnected/missing sessions", async () => {
     let activeForms: FormInfo[] = [makeFormInfo({ id: "form_live" })];
     const calls: string[] = [];
-    let watcherStarts = 0;
     const client = {
       session: {
         active: async () => ({ [OC_SESSION_ID]: true }),
@@ -352,25 +251,13 @@ describe("personal coding controller, forms, steer & ship", () => {
       },
       message: { list: async () => ({ data: [] }) },
     } as unknown as OpenCodeClient;
-    const pc = makeHarness({
-      client,
-      deps: {
-        stream: {
-          stopWatcher: () => {},
-          syncRunningState: async () => "working",
-          startWatcher: () => {
-            watcherStarts++;
-          },
-        },
-      },
-    });
+    const pc = makeHarness({ client });
     const view = await pc.replyForm(USER_ID, WORKSPACE_ID, {
       sessionId: OC_SESSION_ID,
       formID: "form_live",
       answer: { storage: "postgres" },
     });
     expect(calls).toEqual(["reply"]);
-    expect(watcherStarts).toBe(1);
     expect(view.pendingForm).toBeNull();
 
     await pc.cancelForm(USER_ID, WORKSPACE_ID, {
@@ -435,11 +322,6 @@ describe("personal coding controller, forms, steer & ship", () => {
             codingReasoning: "medium" as const,
             modelConnection: { connectionID: "c1", version: 1 },
           }),
-          stream: {
-            stopWatcher: () => {},
-            syncRunningState: async () => "working",
-            startWatcher: () => {},
-          },
         },
       });
       await pc.prompt(USER_ID, WORKSPACE_ID, {

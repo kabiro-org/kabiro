@@ -1,48 +1,31 @@
-const MAX_FAILURE_LENGTH = 2000;
-const MAX_EVENT_LENGTH = 256;
-const MAX_FIELD_LENGTH = 256;
-const MAX_KEY_LENGTH = 64;
-const MAX_FIELDS = 24;
-
-const secretPatterns: Array<[RegExp, string]> = [
-  [/(kabiro-grant|token|secret|password|signature|api[-_]?key)=([^&\s"']+)/gi, "$1=[redacted]"],
-  [/(authorization["']?[ \t]*:[ \t]*["']?)(bearer|basic)[ \t]+[^\s"'\r\n}]+/gi, "$1$2 [redacted]"],
-  [/\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}/gi, "$1 [redacted]"],
-  [/(\/\/[^/\s:@]+:)[^@\s/]+@/g, "$1[redacted]@"],
-  [/(\bx[-_]api[-_]key(["'])?[ \t]*:[ \t]*\2)[^\r\n"' ,;}]*(?=\2|$|[\s,;}])/gi, "$1[redacted]"],
-  [/(\b(?:set-)?cookie["']?[ \t]*:[ \t]*\[)[^\]\r\n]*(\])/gi, '$1"[redacted]"$2'],
-  [/(\b(?:set-)?cookie"?[ \t]*:[ \t]*")[^"\r\n]*(")/gi, "$1[redacted]$2"],
-  [/(\b(?:set-)?cookie'?[ \t]*:[ \t]*')[^'\r\n]*(')/gi, "$1[redacted]$2"],
-  [/(\b(?:set-)?cookie:[ \t]*)(?!["'[\r\n])[^\r\n]+/gi, "$1[redacted]"],
-];
+import { redactSecrets } from "#domain/schema-primitives";
 
 const reservedKeys = new Set(["timestamp", "level", "event", "cause"]);
 const sensitiveKeyPattern =
   /^(?:authorization|cookie|set[-_]?cookie|x[-_]?api[-_]?key|api[-_]?key|password|secret|token|signature|kabiro[-_]?grant)$/i;
 
-export type LogContext = {
-  requestId?: string | null | undefined;
-  attemptId?: string | null | undefined;
-  changeId?: string | null | undefined;
-  workspaceId?: string | null | undefined;
-  projectId?: string | null | undefined;
-  userId?: string | null | undefined;
-  component?: string | null | undefined;
-  releaseId?: string | null | undefined;
-  sessionId?: string | null | undefined;
-  turnId?: string | null | undefined;
-  actorId?: string | null | undefined;
-  method?: string | null | undefined;
-  path?: string | null | undefined;
+type StringField =
+  | "requestId"
+  | "attemptId"
+  | "changeId"
+  | "workspaceId"
+  | "projectId"
+  | "userId"
+  | "component"
+  | "releaseId"
+  | "sessionId"
+  | "turnId"
+  | "actorId"
+  | "method"
+  | "path";
+
+export type LogContext = Partial<Record<StringField, string | null | undefined>> & {
   status?: number | null | undefined;
   durationMs?: number | null | undefined;
   [key: string]: unknown;
 };
 
-type SanitizedValue = string | number | boolean;
-
-const boundText = (text: string, max: number) =>
-  text.length > max ? `${text.slice(0, max)}…` : text;
+const bound = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
 const safeStringify = (value: unknown) => {
   try {
     return JSON.stringify(value) ?? String(value);
@@ -50,10 +33,8 @@ const safeStringify = (value: unknown) => {
     return String(value);
   }
 };
-const redactSecrets = (text: string) =>
-  secretPatterns.reduce((acc, [pattern, repl]) => acc.replace(pattern, repl), text);
-const sanitizeText = (text: string, max = MAX_FIELD_LENGTH) =>
-  boundText(redactSecrets(text).replace(/[\r\n]+/g, " "), max);
+const sanitizeText = (text: string, max = 256) =>
+  bound(redactSecrets(text).replace(/[\r\n]+/g, " "), max);
 
 function describeFailure(cause: unknown, depth = 0): string {
   if (depth > 3) return "…";
@@ -61,7 +42,7 @@ function describeFailure(cause: unknown, depth = 0): string {
   if (cause instanceof Error) {
     const frames = (cause.stack ?? "")
       .split("\n")
-      .filter((line) => line.trimStart().startsWith("at "))
+      .filter((l) => l.trimStart().startsWith("at "))
       .slice(0, 4)
       .join("\n");
     if (/^Failed query:/i.test(cause.message)) {
@@ -77,34 +58,34 @@ function describeFailure(cause: unknown, depth = 0): string {
   } else {
     text = typeof cause === "string" ? cause : safeStringify(cause);
   }
-  return boundText(redactSecrets(text), MAX_FAILURE_LENGTH);
+  return bound(redactSecrets(text), 2000);
 }
 
-function sanitizeFields(fields?: LogContext): Record<string, SanitizedValue> {
-  const sanitized: Record<string, SanitizedValue> = {};
-  if (!fields) return sanitized;
+function sanitizeFields(fields?: LogContext): Record<string, string | number | boolean> {
+  const out: Record<string, string | number | boolean> = {};
+  if (!fields) return out;
   let count = 0;
   for (const [rawKey, value] of Object.entries(fields)) {
-    if (count >= MAX_FIELDS) break;
+    if (count >= 24) break;
     if (value === undefined || value === null) continue;
-    const key = boundText(rawKey.trim().replace(/[\r\n]+/g, " "), MAX_KEY_LENGTH);
+    const key = bound(rawKey.trim().replace(/[\r\n]+/g, " "), 64);
     if (!key || reservedKeys.has(key)) continue;
-    if (sensitiveKeyPattern.test(key)) sanitized[key] = "[redacted]";
-    else if (typeof value === "string") sanitized[key] = sanitizeText(value);
+    if (sensitiveKeyPattern.test(key)) out[key] = "[redacted]";
+    else if (typeof value === "string") out[key] = sanitizeText(value);
     else if (typeof value === "number") {
       if (!Number.isFinite(value)) continue;
-      sanitized[key] = value;
-    } else if (typeof value === "boolean") sanitized[key] = value;
+      out[key] = value;
+    } else if (typeof value === "boolean") out[key] = value;
     else if (value instanceof Error)
-      sanitized[key] = boundText(describeFailure(value).replace(/[\r\n]+/g, " "), MAX_FIELD_LENGTH);
-    else sanitized[key] = sanitizeText(safeStringify(value));
+      out[key] = bound(describeFailure(value).replace(/[\r\n]+/g, " "), 256);
+    else out[key] = sanitizeText(safeStringify(value));
     count++;
   }
-  return sanitized;
+  return out;
 }
 
 export function logFailure(context: string, cause: unknown, meta?: LogContext) {
-  const safeEvent = sanitizeText(context, MAX_EVENT_LENGTH);
+  const event = sanitizeText(context);
   const sanitized = sanitizeFields(meta);
   const causeText = cause !== undefined ? describeFailure(cause) : undefined;
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
@@ -114,7 +95,7 @@ export function logFailure(context: string, cause: unknown, meta?: LogContext) {
       JSON.stringify({
         timestamp: new Date().toISOString(),
         level: "error",
-        event: safeEvent,
+        event,
         ...sanitized,
         ...(causeText !== undefined ? { cause: causeText } : {}),
       }),
@@ -125,13 +106,9 @@ export function logFailure(context: string, cause: unknown, meta?: LogContext) {
     ([k, v]) =>
       `${k}=${typeof v === "string" && (!v.length || /[\s="]/.test(v)) ? JSON.stringify(v) : String(v)}`,
   );
-  const header = pairs.length
-    ? `[kabiro] ${safeEvent} ${pairs.join(" ")}`
-    : `[kabiro] ${safeEvent}`;
+  const header = pairs.length ? `[kabiro] ${event} ${pairs.join(" ")}` : `[kabiro] ${event}`;
   console.error(causeText !== undefined ? `${header}: ${causeText}` : header);
 }
 
-/** Replacement for `.catch(() => {})` on work that must not throw but must stay visible. */
-export function reportFailure(context: string, meta?: LogContext) {
-  return (cause: unknown) => logFailure(context, cause, meta);
-}
+export const reportFailure = (context: string, meta?: LogContext) => (cause: unknown) =>
+  logFailure(context, cause, meta);

@@ -1,33 +1,18 @@
-import { createSignal, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
-import { ReviewPanel } from "./panel";
+import { FeedbackItem, ReviewComposer, useReviewFeedback } from "./feedback-item";
 import {
   buildPreviewPins,
-  calculatePreviewPopoverPosition,
+  calculatePopoverPosition,
   createPreviewCapture,
   type PreviewBridgeMode,
   type PreviewDocumentState,
   type PreviewDraftState,
   type PreviewPopoverState,
-  type PreviewReviewData,
   parsePreviewBridgeMessage,
-  readPreviewTheme,
+  reviewMediaURL,
 } from "./panel-state";
-
-function localizedToggleLabel(mode: PreviewBridgeMode, draft: PreviewDraftState): string {
-  if (mode.kind !== "idle") return t("workspace.previewDoneCommenting");
-  return draft.dirty || draft.capture
-    ? t("workspace.previewContinueFeedback")
-    : t("workspace.recordingComment");
-}
-
-function localizedHintMessage(mode: PreviewBridgeMode): string {
-  return mode.kind === "selecting"
-    ? t("workspace.previewHintSelecting")
-    : t("workspace.previewHintOpening");
-}
 
 export function PreviewReview(props: {
   projectID?: string | undefined;
@@ -40,14 +25,17 @@ export function PreviewReview(props: {
   active: boolean;
   onOpenTicket?: (() => void) | undefined;
 }) {
+  const review = useReviewFeedback({
+    changeID: () => props.changeID,
+    projectID: () => props.projectID,
+    active: () => props.active,
+  });
+
   const [bridgeMode, setBridgeMode] = createSignal<PreviewBridgeMode>({ kind: "idle" });
   const [popover, setPopover] = createSignal<PreviewPopoverState>({ kind: "unmounted" });
   const [previewDoc, setPreviewDoc] = createSignal<PreviewDocumentState>({ kind: "unloaded" });
   const [draft, setDraft] = createSignal<PreviewDraftState>({ capture: undefined, dirty: false });
-  const [reviewData, setReviewData] = createSignal<PreviewReviewData>({
-    feedback: [],
-    readOnly: false,
-  });
+  const [body, setBody] = createSignal("");
   const [error, setError] = createSignal("");
   const [position, setPosition] = createSignal({ x: 16, y: 64 });
   const token = crypto.randomUUID();
@@ -55,72 +43,55 @@ export function PreviewReview(props: {
   let readiness: ReturnType<typeof setTimeout> | undefined;
 
   const commenting = () => bridgeMode().kind !== "idle";
-  const popup = () => {
-    const state = popover();
-    return state.kind === "composer" || state.kind === "feedback";
-  };
+  const popup = () => popover().kind === "composer" || popover().kind === "feedback";
   const feedbackID = () => {
-    const state = popover();
-    return state.kind === "feedback" ? state.feedbackID : undefined;
+    const s = popover();
+    return s.kind === "feedback" ? s.feedbackID : undefined;
   };
+  const selectedFeedback = createMemo(() => {
+    const id = feedbackID();
+    return id ? review.feedback().find((item) => item.id === id) : undefined;
+  });
   const hasDraft = () => draft().dirty || Boolean(draft().capture);
   const send = (data: Record<string, unknown>) => {
-    if (!props.runtimeOrigin) return;
-    props.frame()?.contentWindow?.postMessage({ ...data, token }, props.runtimeOrigin);
+    if (props.runtimeOrigin)
+      props.frame()?.contentWindow?.postMessage({ ...data, token }, props.runtimeOrigin);
   };
-
-  function sendSelectMode() {
-    send({
-      type: "kabiro-review-select",
-      mode: "element",
-      theme: readPreviewTheme(toggle ?? document.body),
-    });
-  }
-
-  function positionPopup() {
-    const next = calculatePreviewPopoverPosition(
-      props.frame()?.getBoundingClientRect(),
-      draft().capture,
-    );
-    if (next) setPosition(next);
-  }
-
-  function stop() {
+  const positionPopup = () => {
+    const rect = props.frame()?.getBoundingClientRect();
+    const pt = draft().capture?.region ?? { x: 0.5, y: 0.2 };
+    setPosition(calculatePopoverPosition(rect, rect, pt.x, pt.y));
+  };
+  const stop = () => {
     clearTimeout(readiness);
     setBridgeMode({ kind: "idle" });
     send({ type: "kabiro-review-select", mode: "" });
-  }
-
-  function start() {
-    if (reviewData().readOnly) return;
+  };
+  const start = () => {
+    if (review.readOnly()) return;
     setPopover((prev) => (prev.kind === "unmounted" ? { kind: "closed" } : prev));
     setBridgeMode({ kind: "connecting" });
     setError("");
-    sendSelectMode();
+    send({ type: "kabiro-review-select", mode: "element" });
     clearTimeout(readiness);
     readiness = setTimeout(() => {
       setError(t("workspace.previewSelectionUnavailable"));
       setPopover({ kind: "composer" });
-      setBridgeMode({ kind: "idle" });
-      send({ type: "kabiro-review-select", mode: "" });
+      stop();
     }, 3_000);
     props.frame()?.focus();
-  }
-
-  function openFeedback(id: string) {
-    if (hasDraft()) {
-      setError(t("workspace.previewFinishDraftFirst"));
-      return;
+  };
+  const dismissComposer = (clearDraft: boolean) => {
+    if (clearDraft) {
+      setBody("");
+      setDraft({ capture: undefined, dirty: false });
     }
-    if (!reviewData().feedback.some((candidate) => candidate.id === id)) return;
-    setError("");
-    setPopover({ kind: "feedback", feedbackID: id });
-    positionPopup();
-  }
-
-  function closeFeedback() {
-    const id = feedbackID();
-    const doc = previewDoc();
+    setPopover({ kind: "closed" });
+    stop();
+    toggle?.focus({ preventScroll: true });
+  };
+  const closeFeedback = () => {
+    const [id, doc] = [feedbackID(), previewDoc()];
     setPopover({ kind: "closed" });
     toggle?.focus({ preventScroll: true });
     if (id && props.active)
@@ -129,95 +100,97 @@ export function PreviewReview(props: {
         feedbackId: id,
         documentId: doc.kind === "loaded" ? doc.documentID : "",
       });
-  }
+  };
 
-  function handleSelection(value: Parameters<typeof createPreviewCapture>[0]) {
+  const openFeedback = (documentId: string, id: string) => {
+    const doc = previewDoc();
+    if (doc.kind !== "loaded" || documentId !== doc.documentID) return;
+    if (hasDraft()) return void setError(t("workspace.previewFinishDraftFirst"));
+    if (!review.feedback().some((c) => c.id === id)) return;
+    setError("");
+    setPopover({ kind: "feedback", feedbackID: id });
+    positionPopup();
+  };
+
+  const applySelection = (
+    payload: Extract<
+      NonNullable<ReturnType<typeof parsePreviewBridgeMessage>>,
+      { type: "selection" }
+    >["payload"],
+  ) => {
     if (!commenting() || !props.active) return;
-    if (draft().dirty) {
-      setError(t("workspace.previewFinishDraftFirst"));
-      return;
-    }
+    if (draft().dirty) return void setError(t("workspace.previewFinishDraftFirst"));
     clearTimeout(readiness);
     setError("");
-    setPreviewDoc({ kind: "loaded", documentID: value.documentId, page: value.page });
+    setPreviewDoc({ kind: "loaded", documentID: payload.documentId, page: payload.page });
     setBridgeMode({ kind: "selecting" });
-    setDraft((prev) => ({
-      ...prev,
-      capture: createPreviewCapture(value, props.attemptID),
-    }));
+    setDraft((prev) => ({ ...prev, capture: createPreviewCapture(payload, props.attemptID) }));
     positionPopup();
     setPopover({ kind: "composer" });
-  }
+  };
 
   function receive(event: MessageEvent) {
     if (event.source !== props.frame()?.contentWindow || event.origin !== props.runtimeOrigin)
       return;
     if (event.data?.type === "kabiro-preview-document-ready") {
-      if (commenting() && props.active) sendSelectMode();
+      if (commenting() && props.active) send({ type: "kabiro-review-select", mode: "element" });
       return;
     }
     if (event.data?.token !== token) return;
-    const message = parsePreviewBridgeMessage(event.data);
-    if (!message) return;
-    switch (message.type) {
-      case "ready":
-        clearTimeout(readiness);
-        setError("");
-        setPreviewDoc({ kind: "loaded", documentID: message.documentId, page: message.page });
-        setBridgeMode((current) =>
-          current.kind === "connecting" ? { kind: "selecting" } : current,
-        );
-        return;
-      case "cancel":
-        stop();
-        toggle?.focus({ preventScroll: true });
-        return;
-      case "open-feedback": {
-        const doc = previewDoc();
-        if (doc.kind === "loaded" && message.documentId === doc.documentID)
-          openFeedback(message.feedbackId);
-        return;
-      }
-      case "selection":
-        handleSelection(message.payload);
-        return;
+    const msg = parsePreviewBridgeMessage(event.data);
+    if (!msg) return;
+    if (msg.type === "ready") {
+      clearTimeout(readiness);
+      setError("");
+      setPreviewDoc({ kind: "loaded", documentID: msg.documentId, page: msg.page });
+      setBridgeMode((cur) => (cur.kind === "connecting" ? { kind: "selecting" } : cur));
+    } else if (msg.type === "cancel") {
+      stop();
+      toggle?.focus({ preventScroll: true });
+    } else if (msg.type === "open-feedback") openFeedback(msg.documentId, msg.feedbackId);
+    else if (msg.type === "selection") applySelection(msg.payload);
+  }
+
+  async function submitFeedback(event: SubmitEvent) {
+    event.preventDefault();
+    const text = body().trim();
+    if (!text || review.action.busy()) return;
+    if (await review.createFeedback({ body: text, kind: "thread", capture: draft().capture })) {
+      setBody("");
+      setDraft({ capture: undefined, dirty: false });
+      setPopover({ kind: "closed" });
+      if (commenting() && props.active) start();
     }
   }
 
-  const reload = () => {
-    setPreviewDoc({ kind: "unloaded" });
-    if (commenting() && props.active) start();
-  };
-  createChangeEffect(
-    () => ({
-      active: props.active,
-      doc: previewDoc(),
-      items: reviewData().feedback,
-      commenting: commenting(),
-    }),
-    ({ active, doc, items, commenting: isCommenting }) => {
-      if (!active) stop();
-      if (doc.kind !== "loaded") return;
-      send({
-        type: "kabiro-review-pins",
-        documentId: doc.documentID,
-        pins: buildPreviewPins(items, props.attemptID, doc, isCommenting),
-      });
-    },
-  );
+  const pinSync = createMemo(() => {
+    const doc = previewDoc();
+    if (doc.kind !== "loaded") return undefined;
+    const pins = buildPreviewPins(
+      review.feedback(),
+      props.attemptID,
+      doc,
+      commenting() && props.active && !review.readOnly(),
+    );
+    return { key: `${doc.documentID}\0${JSON.stringify(pins)}`, documentId: doc.documentID, pins };
+  });
 
   onSettled(() => {
     const frame = props.frame();
+    const onLoad = () => {
+      setPreviewDoc({ kind: "unloaded" });
+      if (commenting() && props.active) start();
+    };
     const hidden = () => {
       if (document.visibilityState === "hidden") stop();
     };
-    frame?.addEventListener("load", reload);
+    frame?.addEventListener("load", onLoad);
     window.addEventListener("message", receive);
     document.addEventListener("visibilitychange", hidden);
     window.addEventListener("resize", positionPopup);
     return () => {
       stop();
-      frame?.removeEventListener("load", reload);
+      frame?.removeEventListener("load", onLoad);
       window.removeEventListener("message", receive);
       window.removeEventListener("resize", positionPopup);
       document.removeEventListener("visibilitychange", hidden);
@@ -227,84 +200,121 @@ export function PreviewReview(props: {
   return (
     <div
       class={[
-        "preview-review",
-        { "is-commenting": Boolean(commenting()) },
-        "absolute inset-0 z-10 pointer-events-none pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_.bare-icon]:size-[var(--touch-target)] [&_button>svg]:size-[var(--control-icon-size)] [&_button>svg]:flex-none [&_.quiet-button]:inline-flex [&_.quiet-button]:items-center [&_.quiet-button]:gap-2",
+        "preview-review pointer-events-none absolute inset-0 z-10",
+        { "is-commenting": commenting() },
       ]}
     >
-      <div class="preview-review-toolbar flex items-center flex-wrap gap-2 absolute end-4 bottom-4 pointer-events-auto">
+      <Show when={props.active && !review.readOnly() ? "active" : undefined} keyed>
+        {(_active) => {
+          onCleanup(stop);
+          return null;
+        }}
+      </Show>
+      <Show when={pinSync()?.key} keyed>
+        {(_key) => {
+          const msg = untrack(pinSync);
+          if (msg)
+            onSettled(() =>
+              send({ type: "kabiro-review-pins", documentId: msg.documentId, pins: msg.pins }),
+            );
+          return null;
+        }}
+      </Show>
+      <div class="preview-review-toolbar pointer-events-auto absolute end-4 bottom-4 flex flex-wrap items-center gap-2">
         <Show when={props.onOpenTicket}>
           <button
             type="button"
-            class="quiet-button bg-popover rounded-sm shadow-float"
+            class="quiet-button inline-flex items-center gap-2 rounded-sm bg-popover shadow-float"
             onClick={() => props.onOpenTicket?.()}
           >
             <Icon name="ticket" />
             {t("workspace.previewFeedbackInTicket")}
           </button>
         </Show>
-        <Show when={!reviewData().readOnly}>
+        <Show when={!review.readOnly()}>
           <button
             ref={toggle}
             type="button"
-            class="quiet-button preview-comment-toggle bg-popover rounded-sm shadow-float aria-pressed:bg-river-deep aria-pressed:text-ink-inverse"
+            class="quiet-button preview-comment-toggle inline-flex items-center gap-2 rounded-sm bg-popover shadow-float aria-pressed:bg-river-deep aria-pressed:text-ink-inverse"
             aria-pressed={commenting() ? "true" : "false"}
-            onClick={() => {
-              if (commenting()) stop();
-              else if (hasDraft()) setPopover({ kind: "composer" });
-              else start();
-            }}
+            onClick={() =>
+              commenting() ? stop() : hasDraft() ? setPopover({ kind: "composer" }) : start()
+            }
           >
             <Icon name="comment" />
-            {localizedToggleLabel(bridgeMode(), draft())}
+            {t(
+              commenting()
+                ? "workspace.previewDoneCommenting"
+                : hasDraft()
+                  ? "workspace.previewContinueFeedback"
+                  : "workspace.recordingComment",
+            )}
           </button>
         </Show>
       </div>
       <Show when={commenting() && !popup()}>
         <p
-          class="preview-comment-hint absolute start-3 top-3 max-w-[calc(100%-var(--space-6))] m-0 px-3 py-2 rounded-xs bg-popover text-ink-muted text-xs"
+          class="preview-comment-hint absolute start-3 top-3 m-0 max-w-[calc(100%-var(--space-6))] rounded-xs bg-popover px-3 py-2 text-xs text-ink-muted"
           role="status"
         >
-          {localizedHintMessage(bridgeMode())}
+          {t(
+            bridgeMode().kind === "selecting"
+              ? "workspace.previewHintSelecting"
+              : "workspace.previewHintOpening",
+          )}
         </p>
       </Show>
       <Show when={error()}>
         <p
-          class="preview-comment-error absolute start-3 top-auto bottom-[4.5rem] max-w-[calc(100%-var(--space-6))] m-0 px-3 py-2 rounded-xs bg-popover text-ink-muted text-xs"
+          class="preview-comment-error absolute start-3 bottom-[4.5rem] m-0 max-w-[calc(100%-var(--space-6))] rounded-xs bg-popover px-3 py-2 text-xs text-ink-muted"
           role="status"
         >
           {error()}
         </p>
       </Show>
-      <Show when={props.active || popover().kind !== "unmounted"}>
+      <Show when={props.active && popup()}>
         <section
-          class="preview-comment-popover absolute left-[var(--review-popover-x)] top-[var(--review-popover-y)] w-80 max-w-[calc(100%-var(--space-6))] max-h-[calc(100%-5rem)] overflow-auto pointer-events-auto rounded-md bg-popover shadow-float max-[780px]:top-auto max-[780px]:bottom-[4.5rem] max-[780px]:left-3 max-[780px]:right-3 max-[780px]:w-auto max-[780px]:max-w-none max-[780px]:max-h-[65%]"
+          class="preview-comment-popover pointer-events-auto absolute left-[var(--review-popover-x)] top-[var(--review-popover-y)] max-h-[calc(100%-5rem)] w-80 max-w-[calc(100%-var(--space-6))] overflow-auto rounded-md bg-popover shadow-float max-[780px]:inset-x-3 max-[780px]:top-auto max-[780px]:bottom-[4.5rem] max-[780px]:max-h-[65%] max-[780px]:w-auto max-[780px]:max-w-none"
           aria-label={t("workspace.previewFeedbackAria")}
           tabindex="-1"
-          hidden={!popup()}
           style={{
             "--review-popover-x": `${position().x}px`,
             "--review-popover-y": `${position().y}px`,
           }}
-          onKeyDown={(event) => {
-            if (event.key !== "Escape" || !feedbackID()) return;
-            event.preventDefault();
-            event.stopPropagation();
+          onKeyDown={(e) => {
+            if (e.key !== "Escape" || !feedbackID()) return;
+            e.preventDefault();
+            e.stopPropagation();
             closeFeedback();
           }}
         >
-          <Show when={feedbackID()}>
-            <header class="preview-feedback-heading flex items-center justify-between gap-2 px-3 pt-3 pb-0 text-ink font-sans text-sm font-medium leading-[1.5]">
-              <h3
-                ref={(el) => {
-                  if (props.active && popup())
-                    queueMicrotask(() => el.focus({ preventScroll: true }));
+          <Show when={review.action.error()}>
+            <p role="alert" class="m-0 px-3 pt-2 text-xs text-danger">
+              {review.action.error()}
+            </p>
+          </Show>
+          <Show
+            when={feedbackID()}
+            fallback={
+              <ReviewComposer
+                attachmentScopeKey={`feedback:${props.changeID}:preview`}
+                body={body()}
+                busy={review.action.busy()}
+                locked={!review.view() || review.readOnly()}
+                active={props.active}
+                source={draft().capture?.element ?? draft().capture?.page}
+                onBody={(next) => {
+                  setBody(next);
+                  setDraft((prev) => ({ ...prev, dirty: Boolean(next.trim()) }));
                 }}
-                class="m-0 [font:inherit] focus-visible:outline-2 focus-visible:outline-focus focus-visible:outline-offset-[3px]"
-                tabindex="-1"
-              >
-                {t("common.feedback")}
-              </h3>
+                onSubmit={(e) => void submitFeedback(e)}
+                onDismiss={() => dismissComposer(false)}
+                onCancel={() => dismissComposer(true)}
+              />
+            }
+          >
+            <header class="preview-feedback-heading flex items-center justify-between gap-2 px-3 pt-3 pb-0 font-sans text-sm font-medium leading-[1.5] text-ink">
+              <h3 class="m-0 [font:inherit]">{t("common.feedback")}</h3>
               <button
                 type="button"
                 class="quiet-button icon-button"
@@ -315,35 +325,37 @@ export function PreviewReview(props: {
                 <Icon name="close" />
               </button>
             </header>
+            <div class="px-3 py-2">
+              <Show
+                when={selectedFeedback()}
+                fallback={
+                  <p class="review-empty m-0 text-xs text-ink-muted">
+                    {t("workspace.reviewFeedbackUnavailable")}
+                  </p>
+                }
+              >
+                {(item) => (
+                  <FeedbackItem
+                    item={item()}
+                    mediaURL={(id) => reviewMediaURL(props.changeID, id)}
+                    readOnly={review.readOnly()}
+                    canResolve={props.canDevelop || props.userID === item().authorId}
+                    busy={review.action.busy()}
+                    previous={Boolean(
+                      review.view()?.currentCommitSha &&
+                        item().commitSha !== review.view()?.currentCommitSha,
+                    )}
+                    pinLabel={String(review.feedback().findIndex((e) => e.id === item().id) + 1)}
+                    reply={review.replies()[item().id] ?? ""}
+                    onReply={(val) => review.setReply(item().id, val)}
+                    canSeek={false}
+                    onSeek={() => {}}
+                    onAction={(act, reply) => review.updateFeedback(item(), act, reply)}
+                  />
+                )}
+              </Show>
+            </div>
           </Show>
-          <ReviewPanel
-            projectID={props.projectID}
-            changeID={props.changeID}
-            userID={props.userID}
-            canDevelop={props.canDevelop}
-            capture={draft().capture}
-            feedbackID={feedbackID()}
-            active={props.active && popup()}
-            compact
-            viewID={`${props.attemptID}:${props.frame()?.src ?? "preview"}`}
-            onDraftChange={(dirty) => {
-              setDraft((prev) => ({ ...prev, dirty }));
-            }}
-            onFeedback={(items, closed) => {
-              setReviewData({ feedback: items, readOnly: closed });
-              if (closed) stop();
-            }}
-            onCaptureCleared={() => {
-              setDraft((prev) => ({ ...prev, capture: undefined }));
-              setPopover({ kind: "closed" });
-              if (commenting() && props.active) start();
-            }}
-            onClose={() => {
-              setPopover({ kind: "closed" });
-              stop();
-              toggle?.focus({ preventScroll: true });
-            }}
-          />
         </section>
       </Show>
     </div>

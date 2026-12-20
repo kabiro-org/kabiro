@@ -7,10 +7,6 @@ export {
 export type { createAgentController } from "./controller";
 export {
   extractOpenCodeMessageContent,
-  OPENCODE_FORM_EVENT_TYPES,
-  OPENCODE_PROGRESS_EVENT_TYPES,
-  OPENCODE_TERMINAL_EVENT_TYPES,
-  openCodeEventMatchesSession,
   type RawOpenCodeMessage,
 } from "./message-projection";
 export {
@@ -25,4 +21,4 @@ export {
   createCodingRuntimeShutdown,
   requireStoppedAgentInputsIn,
 } from "./stop";
-export { createUsageObservations, readTurnObservation } from "./turn-observation";
+export { readTurnObservation } from "./turn-observation";

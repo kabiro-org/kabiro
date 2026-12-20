@@ -3,28 +3,33 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   type LibraryChoice,
+  libraryCoverURL,
   type SkillLibraryEntry,
   type SkillLibraryView,
   type SkillRevision,
   skillContentInput,
 } from "#domain/skills-and-mcp";
 import { fixtureValue } from "../../../../../test/fixtures/value";
-import { nativeInputSkills, nativeSkillId, observedNativeSkillIds } from "./controller";
-import { hashSkillContent } from "./library-controller";
+import {
+  hashSkillContent,
+  invokedSkills,
+  nativeInputSkills,
+  nativeSkillId,
+  nativeSkillManifest,
+} from "./controller";
 import {
   resolveManagementScope,
   resolveSkillScope,
   type SkillFilters,
   skillAvailability,
   skillCover,
-  skillSummary,
   visibleSkillEntries,
 } from "./library-state";
 import { starterSkills } from "./starters";
 
 const requirementsInterviewSkill = fixtureValue(starterSkills[0]?.content, "requirements starter");
 
-describe("skill library, gallery, native input, service, chat invocation, and covers", () => {
+describe("skill library, native input, starters, and content hashing", () => {
   test("library scope resolution", () => {
     const view: SkillLibraryView = {
       canManageProject: true,
@@ -43,7 +48,7 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     );
   });
 
-  test("gallery availability inheritance, scope isolation, and metadata filters", () => {
+  test("availability inheritance, scope isolation, and metadata filters", () => {
     const entry: SkillLibraryEntry = {
       id: "library",
       scope: "system",
@@ -126,7 +131,7 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     }
   });
 
-  test("nativeInputSkills, observedNativeSkillIds, Skill service gates, chat invocation, and covers", async () => {
+  test("nativeInputSkills, invokedSkills, manifest generation, and built-in starters", () => {
     const mkRev = (id: string, key: string, manualOnly = false): SkillRevision => ({
       id,
       revision: 1,
@@ -151,54 +156,47 @@ describe("skill library, gallery, native input, service, chat invocation, and co
     expect(nativeInputSkills("Use /optional-guidance.", [req, opt], [])).toEqual([
       { id: nativeSkillId(opt) },
     ]);
-    const msgs = [
-      { id: "answer", type: "assistant", content: [] },
-      {
-        id: "owned-input",
-        type: "user",
-        skills: [
-          { id: nativeSkillId(req), name: "Required rule", text: req.content.instructions },
-          { id: nativeSkillId(opt) },
-          { id: nativeSkillId(man), text: " " },
-        ],
-      },
-    ];
-    expect(observedNativeSkillIds(msgs, "owned-input", [req.id, opt.id, man.id])).toEqual([req.id]);
-    expect(observedNativeSkillIds(msgs, "different-input", [req.id])).toEqual([]);
+    expect(invokedSkills("Please /required-rule now", [req, opt])).toEqual([req]);
+    expect(invokedSkills("Read https://example.test/required-rule", [req, opt])).toEqual([]);
+
+    const manifest = nativeSkillManifest([man]);
+    expect(manifest.files.map((f) => f.path)).toEqual([
+      `${nativeSkillId(man)}/SKILL.md`,
+      `${nativeSkillId(man)}/references/decision-checklist.md`,
+    ]);
+    expect(Buffer.from(manifest.files[0]?.body ?? "", "base64").toString()).toContain(
+      "disable-model-invocation: true",
+    );
+
+    expect(starterSkills).toHaveLength(7);
+    expect(starterSkills.filter((s) => s.enabled).map((s) => s.content.key)).toEqual([
+      "requirements-interview",
+      "diagnosing-bugs",
+      "verify-completion",
+    ]);
+    for (const s of starterSkills) {
+      expect(skillContentInput.safeParse(s.content).success).toBe(true);
+      expect(s.content.origin).toBeUndefined();
+      expect(s.content.sourceSkill).toBeUndefined();
+      expect(s.content.files).toBeUndefined();
+    }
+    expect(starterSkills.find((s) => s.content.key === "grill-me")?.content.manualOnly).toBe(true);
 
     expect(new Set(starterSkills.map((s) => skillCover(s.id))).size).toBe(7);
+    const publicDir = resolve(import.meta.dir, "../../../public");
     for (const s of starterSkills) {
-      expect(
-        existsSync(resolve(import.meta.dir, "../../../public", skillCover(s.id).slice(1))),
-      ).toBe(true);
-      expect(skillSummary(s.content).length).toBeLessThan(s.content.description.length);
+      expect(existsSync(resolve(publicDir, skillCover(s.id).slice(1)))).toBe(true);
+      expect(skillCover(s.id, "folded-planes")).toBe(libraryCoverURL("folded-planes", "skill"));
     }
     expect(skillCover("custom")).toBe("/art/skills/personal-fallback.webp");
-    expect(skillCover("imported-code-review")).toBe("/art/skills/personal-fallback.webp");
-    expect(
-      existsSync(resolve(import.meta.dir, "../../../public", skillCover("custom").slice(1))),
-    ).toBe(true);
-    expect(
-      skillSummary({ key: "code-review", description: "Review our privacy boundary first." }),
-    ).toBe("Review our privacy boundary first.");
-    expect(skillSummary({ key: "custom", description: "Use our own process." })).toBe(
-      "Use our own process.",
-    );
+    expect(skillCover("custom", "woven-ribbons")).toBe(libraryCoverURL("woven-ribbons", "skill"));
+    expect(existsSync(resolve(publicDir, skillCover("custom").slice(1)))).toBe(true);
   });
 
-  test("encodeSkillContentForStorage preserves metadata and digest across JSONB key reordering", async () => {
+  test("hashSkillContent preserves digest across JSONB key reordering", () => {
     const content = skillContentInput.parse({
       ...requirementsInterviewSkill,
       roles: ["build" as const],
-      files: [
-        {
-          path: "scripts/build.sh",
-          body: `#!/bin/sh\n${"echo checking project invariants\n".repeat(40)}`,
-          encoding: "utf8" as const,
-          executable: true,
-        },
-      ],
-      sourceSkill: `# Source skill\n${"Detailed original guidance.\n".repeat(40)}`,
     });
     const originalDigest = hashSkillContent(content);
     const reordered = Object.fromEntries(Object.entries(content).reverse());

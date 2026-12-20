@@ -28,22 +28,21 @@ export {
   updateEpicInput,
 };
 
+const limitField = (fallback: number) => z.int().positive().max(1000).default(fallback);
+
 export const planningBoardQueryInput = z.strictObject({
   projectId: z.uuid(),
-  activeLimit: z.int().positive().max(1000).default(201),
-  historyLimit: z.int().positive().max(1000).default(51),
+  activeLimit: limitField(201),
+  historyLimit: limitField(51),
 });
-
 export const planningTrashQueryInput = z.strictObject({
   projectId: z.uuid(),
-  limit: z.int().positive().max(1000).default(51),
+  limit: limitField(51),
 });
-
 export const planningFindTicketsQueryInput = z.strictObject({
   projectId: z.uuid(),
   text: z.string().max(200),
 });
-
 export const planningKnowledgePageQueryInput = z.strictObject({
   projectId: z.uuid(),
   pageId: z.uuid(),
@@ -59,13 +58,6 @@ export interface PlanningProject {
   createdAt: number;
   updatedAt: number;
   desktopBackgroundKey: DesktopBackgroundKey;
-}
-
-interface PlanningMembership {
-  projectId: string;
-  userId: string;
-  role: "developer" | "product-contributor";
-  manageProject: boolean;
 }
 
 export interface PlanningEpic {
@@ -92,22 +84,12 @@ export interface PlanningTicket {
   updatedAt: number;
   epicId: string | null;
   trashedAt: number | null;
-  trashStopPending: boolean;
-  trashError: string | null;
   convertedToEpicId: string | null;
   responsibleUserId: string | null;
   approvedRequirementRevisionId: string | null;
   approvedTechnicalDesignRevisionId: string | null;
   requirementApprovedBy: string | null;
   requirementApprovedAt: number | null;
-}
-
-interface PlanningDependency {
-  projectId: string;
-  ticketId: string;
-  prerequisiteId: string;
-  createdBy: string;
-  createdAt: number;
 }
 
 export interface PlanningKnowledgePageOutline {
@@ -125,22 +107,27 @@ export interface PlanningKnowledgePageOutline {
   icon: (typeof knowledgeIcons)[number];
 }
 
-interface PlanningKnowledgeRevision {
-  id: string;
-  pageId: string;
-  ordinal: number;
-  title: string;
-  body: string;
-  createdAt: number;
-}
-
 export interface PlanningKnowledgePage extends PlanningKnowledgePageOutline {
-  currentRevision?: PlanningKnowledgeRevision | undefined;
+  currentRevision?:
+    | {
+        id: string;
+        pageId: string;
+        ordinal: number;
+        title: string;
+        body: string;
+        createdAt: number;
+      }
+    | undefined;
 }
 
 export interface PlanningProjectsSnapshot {
   projects: PlanningProject[];
-  memberships: PlanningMembership[];
+  memberships: Array<{
+    projectId: string;
+    userId: string;
+    role: "developer" | "product-contributor";
+    manageProject: boolean;
+  }>;
 }
 
 export interface PlanningProjectBoardSnapshot {
@@ -148,7 +135,13 @@ export interface PlanningProjectBoardSnapshot {
   historyTickets: PlanningTicket[];
   prerequisiteTickets: PlanningTicket[];
   epics: PlanningEpic[];
-  dependencies: PlanningDependency[];
+  dependencies: Array<{
+    projectId: string;
+    ticketId: string;
+    prerequisiteId: string;
+    createdBy: string;
+    createdAt: number;
+  }>;
 }
 
 export interface PlanningTrashSnapshot {
@@ -159,35 +152,17 @@ export interface PlanningKnowledgeOutlineSnapshot {
   pages: PlanningKnowledgePageOutline[];
 }
 
-export type TicketSearchToken = {
-  readonly pattern: string;
-  readonly idRange?: {
-    readonly min: string;
-    readonly maxExclusive?: string;
-  };
-};
+export type TicketSearchToken = { readonly pattern: string; readonly idPrefix?: string };
 
 export function parseTicketSearchTokens(text: string): TicketSearchToken[] {
   const tokens: TicketSearchToken[] = [];
   for (const term of text.trim().split(/\s+/).filter(Boolean).slice(0, 12)) {
     if (/^tck-?$/i.test(term)) continue;
-    const reference =
+    const idPrefix =
       /^tck-([0-9a-f]{1,6})$/i.exec(term)?.[1]?.toLowerCase() ??
       (/^[0-9a-f]{6}$/i.test(term) ? term.toLowerCase() : undefined);
     const pattern = `%${term.replace(/[\\%_]/g, "\\$&")}%`;
-    if (reference) {
-      const uuidFor = (value: string) => `${value.padEnd(8, "0")}-0000-0000-0000-000000000000`;
-      const end = (parseInt(reference, 16) + 1).toString(16).padStart(reference.length, "0");
-      tokens.push({
-        pattern,
-        idRange:
-          end.length > reference.length
-            ? { min: uuidFor(reference) }
-            : { min: uuidFor(reference), maxExclusive: uuidFor(end) },
-      });
-    } else {
-      tokens.push({ pattern });
-    }
+    tokens.push(idPrefix ? { pattern, idPrefix } : { pattern });
   }
   return tokens;
 }

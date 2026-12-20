@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { sql as expression } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
-import { notifyInvalidation } from "#db/invalidation";
 import { substrateRepositoryCloneURL } from "#domain/runtime";
 import { hasActiveCodingTurnIn, readChangeScopeIn } from "../../platform/access/workspace";
 import { reportFailure } from "../../platform/server/failure-log";
@@ -11,13 +10,7 @@ import {
   type RuntimeHub,
   RuntimeParentOperationError,
 } from "../runtime/api";
-import {
-  type AgentController,
-  type Database,
-  isBlockedForDelivery,
-  loadDeliveryState,
-  notifyIf,
-} from "./state";
+import { type AgentController, type Database, notifyIf } from "./state";
 
 function deterministicIntegrationOperationId(changeID: string, headSHA: string, base: string) {
   const bytes = createHash("sha256")
@@ -28,45 +21,6 @@ function deterministicIntegrationOperationId(changeID: string, headSHA: string, 
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
   const h = bytes.toString("hex");
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
-}
-
-const pendingPromotionWhere = expression`
-  meta->'merge' IS NOT NULL AND (meta->'merge'->>'state') <> 'failed'
-  AND ((meta->'merge'->>'state') <> 'succeeded' OR staging_promotion IS NULL OR (staging_promotion->>'state') IS DISTINCT FROM 'succeeded')`;
-
-export function createDeliveryCoordination(database: Database) {
-  return {
-    async claim(projectID: string, changeID: string) {
-      return database.db.transaction(async (tx) => {
-        const [slot] = await tx.execute<{ changeID: string | null }>(expression`
-          SELECT delivery_queue_change_id AS "changeID" FROM kabiro.project WHERE id=${projectID}`);
-        if (!slot) return false;
-        const [promotion] = await tx.execute<{ changeID: string }>(expression`
-          SELECT id AS "changeID" FROM kabiro.change WHERE project_id=${projectID} AND ${pendingPromotionWhere} ORDER BY id LIMIT 1`);
-        if (promotion && promotion.changeID !== changeID) return false;
-        if (slot.changeID && slot.changeID !== changeID) {
-          const holder = await loadDeliveryState(tx, slot.changeID);
-          if (holder && !isBlockedForDelivery(holder, { includeSlotState: true })) return false;
-        }
-        const [claimed] = await tx.execute<{ id: string }>(expression`
-          UPDATE kabiro.project SET delivery_queue_change_id=${changeID}, updated_at=now()
-          WHERE id=${projectID} AND delivery_queue_change_id IS NOT DISTINCT FROM ${slot.changeID} RETURNING id`);
-        if (!claimed) return false;
-        if (slot.changeID !== changeID)
-          await notifyInvalidation(tx, { projectId: projectID, scope: "lifecycle" });
-        return true;
-      });
-    },
-    async release(changeID: string) {
-      const [released] = await database.db.execute<{ id: string }>(expression`
-        UPDATE kabiro.project SET delivery_queue_change_id=NULL, updated_at=now()
-        WHERE delivery_queue_change_id=${changeID}
-          AND NOT EXISTS(SELECT 1 FROM kabiro.change WHERE id=${changeID} AND ${pendingPromotionWhere})
-        RETURNING id`);
-      if (released)
-        await notifyInvalidation(database.db, { projectId: released.id, scope: "lifecycle" });
-    },
-  };
 }
 
 export function createChangeIntegration(
@@ -127,7 +81,7 @@ export function createChangeIntegration(
         SELECT c.id, c.created_by AS "userID", c.branch_name AS branch,
           c.head_sha AS "headSHA", c.integration_base_sha AS "integrationBaseSHA", c.failure,
           c.meta->>'integrationConflictBaseSha' AS "conflictBaseSHA", p.repository_url AS repository
-        FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id AND p.delivery_queue_change_id=c.id
+        FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id
         WHERE c.id=${changeID} AND c.state='active' AND c.cancel_requested_at IS NULL
           AND c.session_state='committed' AND c.head_sha IS NOT NULL
           AND NOT EXISTS(SELECT 1 FROM kabiro.agent_turn t WHERE t.change_id=c.id AND t.state IN ('pending','dispatching','running'))`;

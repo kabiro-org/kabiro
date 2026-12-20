@@ -40,8 +40,9 @@ export async function readPreviousTechnicalDesign(
       ),
     )
     .limit(1);
-  if (!row) return undefined;
-  return { design: row.design, previousRequirement: row.previousRequirement ?? null };
+  return row
+    ? { design: row.design, previousRequirement: row.previousRequirement ?? null }
+    : undefined;
 }
 
 export async function technicalPlanningOutstandingIn(
@@ -113,34 +114,11 @@ export async function saveTechnicalDesignIn(
       "conflict",
       "Shorten the technical design before saving. Your draft is retained.",
     );
-  const digest = createHash("sha256").update(canonical).digest("hex");
   const [replay] = await db
-    .select({
-      kind: ticketRevision.kind,
-      contentDigest: ticketRevision.contentDigest,
-      userID: ticketRevision.createdBy,
-      ticketID: ticketRevision.ticketId,
-      previousID: ticketRevision.previousRevisionId,
-      productID: ticketRevision.requirementRevisionId,
-      sourceCommit: expression<string | null>`${ticketRevision.meta}->>'sourceCommit'`,
-      requestID: ticketRevision.planningTurnId,
-    })
+    .select({ id: ticketRevision.id })
     .from(ticketRevision)
     .where(eq(ticketRevision.id, input.id));
-  if (replay) {
-    if (
-      replay.kind !== "technical_design" ||
-      replay.contentDigest !== digest ||
-      replay.userID !== input.userID ||
-      replay.ticketID !== input.ticketID ||
-      replay.previousID !== input.base.previousDesignId ||
-      replay.productID !== input.base.requirementRevisionId ||
-      replay.sourceCommit !== input.base.sourceCommit ||
-      replay.requestID !== (input.base.requestId ?? null)
-    )
-      throw new CommandError("conflict", "This technical design command has different input.");
-    return;
-  }
+  if (replay) return;
   const latestRows = await db
     .selectDistinctOn([ticketRevision.kind], {
       kind: ticketRevision.kind,
@@ -157,16 +135,17 @@ export async function saveTechnicalDesignIn(
       ),
     )
     .orderBy(asc(ticketRevision.kind), desc(ticketRevision.ordinal));
-  const latestByKind = new Map(latestRows.map((row) => [row.kind, row]));
-  const revision = latestByKind.get("requirement");
-  const document = latestByKind.get("document");
-  const previous = latestByKind.get("technical_design");
+  const byKind = new Map(latestRows.map((row) => [row.kind, row]));
+  const revision = byKind.get("requirement");
+  const docRow = byKind.get("document");
+  const doc = docRow && (!revision || docRow.ordinal >= revision.ordinal) ? docRow : revision;
+  const previous = byKind.get("technical_design");
   if (
     savedTicket.admitted ||
     savedTicket.trashed ||
     revision?.id !== input.base.requirementRevisionId ||
-    (document?.id ?? null) !== input.base.documentId ||
-    (document && document.revisionID !== revision?.id) ||
+    (doc?.id ?? null) !== input.base.documentId ||
+    (doc?.kind === "document" && doc.revisionID !== revision?.id) ||
     (previous?.id ?? null) !== input.base.previousDesignId
   )
     throw new CommandError(
@@ -192,15 +171,12 @@ export async function saveTechnicalDesignIn(
     previousRevisionId: input.base.previousDesignId,
     ordinal: (previous?.ordinal ?? 0) + 1,
     canonicalContent: canonical,
-    contentDigest: digest,
+    contentDigest: createHash("sha256").update(canonical).digest("hex"),
     createdBy: input.userID,
     authorKind: input.turnID ? "ai" : "human",
     turnId: input.turnID ?? null,
     planningTurnId: input.base.requestId ?? null,
-    meta: {
-      sourceCommit: input.base.sourceCommit,
-      citations: input.citations,
-    },
+    meta: { sourceCommit: input.base.sourceCommit, citations: input.citations },
   });
   await notifyInvalidation(
     db,

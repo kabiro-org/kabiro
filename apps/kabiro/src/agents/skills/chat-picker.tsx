@@ -17,30 +17,33 @@ export function ChatSkillPicker(props: {
   workType: SkillRole;
   changeID?: string | undefined;
   scope: string;
+  textarea?: (() => HTMLTextAreaElement | undefined) | undefined;
   disabled?: boolean;
 }) {
   const scopeKey = createMemo(
     () =>
       `${props.projectID ?? ""}:${props.workType}:${props.changeID ?? ""}:${props.scope}:${Boolean(props.disabled)}`,
   );
-  const [adapter, setAdapter] = createSignal<ReturnType<typeof textFieldAdapter>>();
-  const [view, setView] = createSignal<Awaited<ReturnType<typeof getSkillInvocations>> | undefined>(
-    () => {
-      scopeKey();
-      return undefined;
-    },
-  );
-  const [error, setError] = createSignal(() => {
-    scopeKey();
-    return "";
+  const [fallbackField, setFallbackField] = createSignal<HTMLTextAreaElement | undefined>();
+  const adapter = createMemo(() => {
+    const field = props.textarea ? props.textarea() : fallbackField();
+    return field ? textFieldAdapter(field) : undefined;
   });
+  const [loaded, setLoaded] = createSignal<{
+    scope: string;
+    view: Awaited<ReturnType<typeof getSkillInvocations>> | undefined;
+    error: string;
+  }>({ scope: "", view: undefined, error: "" });
+  const view = () => (loaded().scope === scopeKey() ? loaded().view : undefined);
+  const error = () => (loaded().scope === scopeKey() ? loaded().error : "");
   const [query, setQuery] = createSignal("");
   let request: AbortController | undefined;
   let root: HTMLSpanElement | undefined;
 
   onSettled(() => {
-    const field = root?.closest("form")?.querySelector("textarea");
-    if (field) setAdapter(textFieldAdapter(field));
+    if (!props.textarea) {
+      setFallbackField(root?.closest("form")?.querySelector("textarea") ?? undefined);
+    }
     return () => request?.abort();
   });
 
@@ -51,8 +54,7 @@ export function ChatSkillPicker(props: {
     request?.abort();
     const current = new AbortController();
     request = current;
-    setError("");
-    setView(undefined);
+    setLoaded({ scope: capturedScope, view: undefined, error: "" });
     try {
       const result = await getSkillInvocations({
         signal: current.signal,
@@ -62,14 +64,18 @@ export function ChatSkillPicker(props: {
           ...(props.changeID ? { changeId: props.changeID } : {}),
         },
       });
-      if (!current.signal.aborted && scopeKey() === capturedScope) setView(result);
+      if (!current.signal.aborted && scopeKey() === capturedScope)
+        setLoaded({ scope: capturedScope, view: result, error: "" });
     } catch (cause) {
       if (!current.signal.aborted && scopeKey() === capturedScope)
-        setError(
-          cause instanceof Error
-            ? plainErrorMessage(cause.message)
-            : t("settingsOps.skillsPickerLoadError"),
-        );
+        setLoaded({
+          scope: capturedScope,
+          view: undefined,
+          error:
+            cause instanceof Error
+              ? plainErrorMessage(cause.message)
+              : t("settingsOps.skillsPickerLoadError"),
+        });
     }
   }
 

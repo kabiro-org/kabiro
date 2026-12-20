@@ -1,10 +1,8 @@
 import { eq } from "drizzle-orm";
 import type postgres from "postgres";
-import { z } from "zod";
 import type { createDatabase } from "#db/client";
 import {
   INVALIDATION_CHANNEL,
-  READ_INVALIDATION_SCOPES,
   type ReadInvalidationScope,
   SYSTEM_PROJECT_ID,
 } from "#db/invalidation";
@@ -12,36 +10,30 @@ import { authUser, projectMembership } from "#db/schema";
 import { json } from "./http";
 
 const KEEPALIVE_MS = 25_000;
-const DEFAULT_COALESCE_MS = 15;
-const MAX_SSE_CONNECTIONS_PER_USER = 16;
-const MAX_SSE_CONNECTIONS_TOTAL = 1024;
+const MAX_SSE_PER_USER = 16;
+const MAX_SSE_TOTAL = 1024;
 export const SYSTEM_SCOPE_PROJECT_ID = SYSTEM_PROJECT_ID;
 
-const payloadSchema = z.union([
-  z.object({ kind: z.literal("auth"), userId: z.uuid() }),
-  z.object({ kind: z.literal("setting"), key: z.string().min(1) }),
-  z.object({
-    projectId: z.uuid(),
-    scope: z.enum(READ_INVALIDATION_SCOPES),
-    resourceId: z.uuid(),
-    audience: z.string().min(1),
-  }),
-]);
-type RawInvalidationPayload = z.infer<typeof payloadSchema>;
-type ReadNotification = Extract<RawInvalidationPayload, { projectId: string }>;
+type RawPayload =
+  | { readonly kind: "auth"; readonly userId: string }
+  | {
+      readonly projectId: string;
+      readonly scope: ReadInvalidationScope;
+      readonly resourceId: string;
+      readonly audience: string;
+    };
+type ReadNotification = Extract<RawPayload, { projectId: string }>;
 
 export type ReadInvalidationEvent = {
   readonly projectId: string;
   readonly scope: ReadInvalidationScope;
   readonly resourceId: string;
 };
-
 export type UserAuthority = {
   readonly active: boolean;
   readonly systemManager: boolean;
   readonly projects: ReadonlyMap<string, "developer" | "product-contributor">;
 };
-
 type ListenClient = {
   readonly listen: (
     channel: string,
@@ -49,22 +41,16 @@ type ListenClient = {
     onListen?: () => void,
   ) => Promise<Pick<postgres.ListenMeta, "unlisten">>;
 };
-
 export type ReadInvalidationHubDatabase =
   | ReturnType<typeof createDatabase>
   | { readonly client: ListenClient; readonly db?: ReturnType<typeof createDatabase>["db"] };
-
 export type ReadInvalidationHubOptions = {
-  readonly coalesceMs?: number;
   readonly loadAuthority?: (userID: string) => Promise<UserAuthority>;
 };
-
-type ManagedSubscriber = {
+type Subscriber = {
   readonly userID: string;
   readonly authority: UserAuthority;
-  enqueueInvalidate(payload: ReadInvalidationEvent, seq: number): void;
-  flush(): void;
-  discardPending(): void;
+  sendInvalidate(payload: ReadInvalidationEvent, seq: number): void;
   close(): void;
 };
 
@@ -86,10 +72,7 @@ async function loadUserAuthority(
 ): Promise<UserAuthority> {
   const [[access], memberships] = await Promise.all([
     db
-      .select({
-        disabledAt: authUser.disabledAt,
-        administratorSince: authUser.administratorSince,
-      })
+      .select({ disabledAt: authUser.disabledAt, administratorSince: authUser.administratorSince })
       .from(authUser)
       .where(eq(authUser.id, userID)),
     db
@@ -105,105 +88,49 @@ async function loadUserAuthority(
   };
 }
 
-function notifyAll(set: Iterable<() => void>) {
-  for (const listener of [...set]) {
-    try {
-      listener();
-    } catch {
-      /* Listener failure must not disrupt dispatch. */
-    }
+function parsePayload(raw: string): RawPayload | undefined {
+  try {
+    const data = JSON.parse(raw) as Record<string, unknown>;
+    if (!data || typeof data !== "object") return undefined;
+    if (data["kind"] === "auth" && typeof data["userId"] === "string")
+      return { kind: "auth", userId: data["userId"] };
+    if (["projectId", "scope", "resourceId", "audience"].every((k) => typeof data[k] === "string"))
+      return data as unknown as ReadNotification;
+  } catch {
+    /* ignore malformed notifications */
   }
+  return undefined;
 }
 
-/** PostgreSQL LISTEN/NOTIFY fan-out hub for project-scoped read invalidation. */
 export function createReadInvalidationHub(
   database: ReadInvalidationHubDatabase,
   options: ReadInvalidationHubOptions = {},
 ) {
-  const coalesceMs = Math.max(0, options.coalesceMs ?? DEFAULT_COALESCE_MS);
-  const subscribers = new Map<string, Set<ManagedSubscriber>>();
-  const settingListeners = new Map<string, Set<() => void>>();
-  const listenListeners = new Set<() => void>();
+  const subscribers = new Map<string, Set<Subscriber>>();
   let listenMeta: Pick<postgres.ListenMeta, "unlisten"> | undefined;
   let starting: Promise<void> | undefined;
-  let listening = false;
-  let eventSeq = 0;
-  let totalSubscribers = 0;
-  let closed = false;
+  let [listening, closed, eventSeq, totalSubscribers] = [false, false, 0, 0];
 
-  const atCapacity = (userID: string) =>
-    totalSubscribers >= MAX_SSE_CONNECTIONS_TOTAL ||
-    (subscribers.get(userID)?.size ?? 0) >= MAX_SSE_CONNECTIONS_PER_USER;
+  const gate = (userID: string) =>
+    closed
+      ? json({ error: "Service is shutting down" }, 503)
+      : totalSubscribers >= MAX_SSE_TOTAL ||
+          (subscribers.get(userID)?.size ?? 0) >= MAX_SSE_PER_USER
+        ? json({ error: "Too many active event streams" }, 429)
+        : undefined;
 
-  function createSubscriber(
-    userID: string,
-    authority: UserAuthority,
-    send: (event: "invalidate" | "resync", data: unknown, eventId: number) => void,
-    onClose: () => void,
-  ): ManagedSubscriber {
-    const pending = new Map<string, { seq: number; payload: ReadInvalidationEvent }>();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let lastSentSeq = 0;
-    let subClosed = false;
-    const clearTimer = () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-    };
-    const flush = () => {
-      clearTimer();
-      if (subClosed || !pending.size) return;
-      const batch = [...pending.values()];
-      pending.clear();
-      for (const item of batch) {
-        if (subClosed) return;
-        lastSentSeq = Math.max(item.seq, lastSentSeq);
-        send("invalidate", item.payload, lastSentSeq);
-      }
-    };
-    return {
-      userID,
-      authority,
-      enqueueInvalidate(payload, seq) {
-        if (subClosed) return;
-        if (coalesceMs <= 0) {
-          lastSentSeq = Math.max(seq, lastSentSeq);
-          return send("invalidate", payload, lastSentSeq);
-        }
-        const key =
-          payload.scope === "inbox"
-            ? "inbox"
-            : `${payload.scope}:${payload.projectId}:${payload.resourceId}`;
-        pending.delete(key);
-        pending.set(key, { payload, seq });
-        timer ??= setTimeout(flush, coalesceMs);
-      },
-      flush,
-      discardPending: () => {
-        clearTimer();
-        pending.clear();
-      },
-      close() {
-        if (subClosed) return;
-        subClosed = true;
-        clearTimer();
-        pending.clear();
-        onClose();
-      },
-    };
-  }
+  const closeAll = () => {
+    for (const set of [...subscribers.values()]) for (const sub of [...set]) sub.close();
+  };
 
-  function parsePayload(raw: string): RawInvalidationPayload | undefined {
-    try {
-      const result = payloadSchema.safeParse(JSON.parse(raw));
-      return result.success ? result.data : undefined;
-    } catch {
-      return undefined;
+  function handleNotification(raw: string) {
+    if (closed) return;
+    const parsed = parsePayload(raw);
+    if (!parsed) return;
+    if ("kind" in parsed) {
+      for (const sub of [...(subscribers.get(parsed.userId) ?? [])]) sub.close();
+      return;
     }
-  }
-
-  function dispatchReadNotification(parsed: ReadNotification) {
     const seq = ++eventSeq;
     const payload: ReadInvalidationEvent = {
       projectId: parsed.projectId,
@@ -212,24 +139,11 @@ export function createReadInvalidationHub(
     };
     const targets =
       parsed.audience !== "shared" && parsed.audience !== "developer"
-        ? [subscribers.get(parsed.audience)].filter((s): s is Set<ManagedSubscriber> => Boolean(s))
+        ? [subscribers.get(parsed.audience)].filter((s): s is Set<Subscriber> => Boolean(s))
         : subscribers.values();
     for (const set of targets)
       for (const sub of [...set])
-        if (isAuthorized(sub.userID, sub.authority, parsed)) sub.enqueueInvalidate(payload, seq);
-  }
-
-  function handleNotification(raw: string) {
-    if (closed) return;
-    const parsed = parsePayload(raw);
-    if (!parsed) return;
-    if (!("kind" in parsed)) return dispatchReadNotification(parsed);
-    if (parsed.kind === "auth") {
-      for (const sub of [...(subscribers.get(parsed.userId) ?? [])]) sub.close();
-      return;
-    }
-    const listeners = settingListeners.get(parsed.key);
-    if (listeners) notifyAll(listeners);
+        if (isAuthorized(sub.userID, sub.authority, parsed)) sub.sendInvalidate(payload, seq);
   }
 
   function ensureStarted(): Promise<void> {
@@ -240,10 +154,9 @@ export function createReadInvalidationHub(
       listenMeta = await database.client.listen(INVALIDATION_CHANNEL, handleNotification, () => {
         if (closed) return;
         listening = true;
-        notifyAll(listenListeners);
         if (connectedOnce) {
           ++eventSeq;
-          for (const set of [...subscribers.values()]) for (const sub of [...set]) sub.close();
+          closeAll();
         }
         connectedOnce = true;
       });
@@ -254,52 +167,37 @@ export function createReadInvalidationHub(
         await meta.unlisten().catch(() => {});
         return;
       }
-      if (!listening) {
-        listening = true;
-        notifyAll(listenListeners);
-      }
+      listening = true;
     })().catch((cause) => {
-      listening = false;
-      starting = undefined;
-      listenMeta = undefined;
+      [listening, starting, listenMeta] = [false, undefined, undefined];
       throw cause;
     });
     return starting;
   }
 
-  async function handleRoute(request: Request, userID: string): Promise<Response | undefined> {
-    if (request.method !== "GET" || new URL(request.url).pathname !== "/api/events/invalidation")
-      return undefined;
-    if (closed) return json({ error: "Service is shutting down" }, 503);
-    if (atCapacity(userID)) return json({ error: "Too many active event streams" }, 429);
-    await ensureStarted();
-    if (!options.loadAuthority && !database.db)
-      throw new Error("Read invalidation hub requires database.db or loadAuthority");
-    const authority = options.loadAuthority
-      ? await options.loadAuthority(userID)
-      : await loadUserAuthority(database.db as NonNullable<typeof database.db>, userID);
-    if (closed) return json({ error: "Service is shutting down" }, 503);
-    if (!authority.active) return json({ error: "Account access is disabled" }, 403);
-    if (atCapacity(userID)) return json({ error: "Too many active event streams" }, 429);
-
-    const trimmedId = request.headers.get("last-event-id")?.trim();
-    const parsedId = trimmedId ? Number(trimmedId) : NaN;
-    const resync = Boolean(
-      trimmedId && (!Number.isSafeInteger(parsedId) || parsedId <= 0 || parsedId !== eventSeq),
-    );
+  function createEventStream(
+    request: Request,
+    userID: string,
+    authority: UserAuthority,
+    resync: boolean,
+  ) {
     const encoder = new TextEncoder();
     let cleanup: (() => void) | undefined;
-    const stream = new ReadableStream<Uint8Array>(
+    return new ReadableStream<Uint8Array>(
       {
         start(controller) {
           let ended = false;
-          let remove = () => {};
+          let managed: Subscriber | undefined;
           const finish = () => {
             if (ended) return;
             ended = true;
             clearInterval(keepalive);
             request.signal.removeEventListener("abort", finish);
-            remove();
+            if (managed) {
+              const set = subscribers.get(userID);
+              if (set?.delete(managed)) totalSubscribers = Math.max(0, totalSubscribers - 1);
+              if (set?.size === 0) subscribers.delete(userID);
+            }
             try {
               controller.close();
             } catch {
@@ -318,27 +216,22 @@ export function createReadInvalidationHub(
           keepalive.unref?.();
           cleanup = finish;
           if (request.signal.aborted) return finish();
-          const managed = createSubscriber(
+          managed = {
             userID,
             authority,
-            (event, data, id) =>
-              enqueue(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
-            finish,
-          );
-          const set = subscribers.get(userID) ?? new Set<ManagedSubscriber>();
+            sendInvalidate: (payload, seq) =>
+              !ended &&
+              enqueue(`id: ${seq}\nevent: invalidate\ndata: ${JSON.stringify(payload)}\n\n`),
+            close: finish,
+          };
+          const set = subscribers.get(userID) ?? new Set<Subscriber>();
           set.add(managed);
           totalSubscribers += 1;
           subscribers.set(userID, set);
-          remove = () => {
-            managed.discardPending();
-            const current = subscribers.get(userID);
-            if (current?.delete(managed)) totalSubscribers = Math.max(0, totalSubscribers - 1);
-            if (current?.size === 0) subscribers.delete(userID);
-          };
           request.signal.addEventListener("abort", finish, { once: true });
-          enqueue("event: ready\ndata: {}\n\n");
+          eventSeq ||= 1;
+          enqueue(`id: ${eventSeq}\nevent: ready\ndata: {}\n\n`);
           if (resync) {
-            if (eventSeq === 0) eventSeq = 1;
             enqueue(`id: ${eventSeq}\nevent: resync\ndata: {"reason":"connect"}\n\n`);
           }
         },
@@ -346,8 +239,29 @@ export function createReadInvalidationHub(
       },
       { highWaterMark: 64 },
     );
+  }
 
-    return new Response(stream, {
+  async function handleRoute(request: Request, userID: string): Promise<Response | undefined> {
+    if (request.method !== "GET" || new URL(request.url).pathname !== "/api/events/invalidation")
+      return undefined;
+    const pre = gate(userID);
+    if (pre) return pre;
+    await ensureStarted();
+    if (!options.loadAuthority && !database.db)
+      throw new Error("Read invalidation hub requires database.db or loadAuthority");
+    const authority = options.loadAuthority
+      ? await options.loadAuthority(userID)
+      : await loadUserAuthority(database.db as NonNullable<typeof database.db>, userID);
+    const post = gate(userID);
+    if (post) return post;
+    if (!authority.active) return json({ error: "Account access is disabled" }, 403);
+
+    const trimmedId = request.headers.get("last-event-id")?.trim();
+    const parsedId = trimmedId ? Number(trimmedId) : NaN;
+    const resync = Boolean(
+      trimmedId && (!Number.isSafeInteger(parsedId) || parsedId <= 0 || parsedId !== eventSeq),
+    );
+    return new Response(createEventStream(request, userID, authority, resync), {
       status: 200,
       headers: {
         "content-type": "text/event-stream; charset=utf-8",
@@ -357,46 +271,17 @@ export function createReadInvalidationHub(
     });
   }
 
-  const hub = {
+  return {
     start: ensureStarted,
     handleRoute,
     isListening: () => listening && !closed,
-    onSettingChange(key: string, listener: () => void): () => void {
-      const set = settingListeners.get(key) ?? new Set<() => void>();
-      set.add(listener);
-      settingListeners.set(key, set);
-      return () => {
-        const cur = settingListeners.get(key);
-        cur?.delete(listener);
-        if (cur?.size === 0) settingListeners.delete(key);
-      };
-    },
-    onListenReconnect(listener: () => void): () => void {
-      listenListeners.add(listener);
-      return () => void listenListeners.delete(listener);
-    },
     async close() {
-      closed = true;
-      listening = false;
-      if (hubsByDatabase.get(database) === hub) hubsByDatabase.delete(database);
-      for (const set of [...subscribers.values()])
-        for (const sub of [...set]) {
-          sub.flush();
-          sub.close();
-        }
+      [closed, listening] = [true, false];
+      closeAll();
       subscribers.clear();
-      settingListeners.clear();
-      listenListeners.clear();
       const meta = listenMeta;
-      listenMeta = undefined;
-      starting = undefined;
+      [listenMeta, starting] = [undefined, undefined];
       if (meta) await meta.unlisten().catch(() => {});
     },
   };
-  hubsByDatabase.set(database, hub);
-  return hub;
 }
-
-type ReadInvalidationHub = ReturnType<typeof createReadInvalidationHub>;
-const hubsByDatabase = new WeakMap<object, ReadInvalidationHub>();
-export const getReadInvalidationHub = (database: object) => hubsByDatabase.get(database);

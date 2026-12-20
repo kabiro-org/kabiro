@@ -11,6 +11,7 @@ export interface LiveQueryCache {
   delete(key: string): void;
   clear(): void;
   clearInFlight(): void;
+  version(key: string): number;
   consumeFresh<T>(key: string | undefined, allowFresh: boolean): T | undefined;
   dedupedFetch<T>(
     key: string | undefined,
@@ -23,8 +24,15 @@ export interface LiveQueryCache {
 export function createLiveQueryCache(): LiveQueryCache {
   const entries = new Map<string, CacheEntry>();
   const inFlight = new Map<string, InFlightEntry>();
+  const keyVersions = new Map<string, number>();
+  let globalEpoch = 0;
+
+  const bumpKey = (key: string) => {
+    keyVersions.set(key, (keyVersions.get(key) ?? 0) + 1);
+  };
 
   function set(key: string, value: unknown, freshUntil?: number): void {
+    bumpKey(key);
     entries.delete(key);
     entries.set(key, freshUntil !== undefined ? { value, freshUntil } : { value });
     if (entries.size > 48) {
@@ -36,20 +44,29 @@ export function createLiveQueryCache(): LiveQueryCache {
   return {
     get: (key) => entries.get(key),
     set,
-    seed(key, value, opts) {
-      set(key, value, opts?.freshMs && opts.freshMs > 0 ? Date.now() + opts.freshMs : undefined);
-    },
+    seed: (key, value, opts) =>
+      set(key, value, opts?.freshMs && opts.freshMs > 0 ? Date.now() + opts.freshMs : undefined),
     delete(key) {
+      bumpKey(key);
       entries.delete(key);
-      inFlight.delete(key);
+      const pending = inFlight.get(key);
+      if (pending) {
+        inFlight.delete(key);
+        pending.controller.abort();
+      }
     },
     clear() {
+      globalEpoch += 1;
       entries.clear();
+      keyVersions.clear();
+      for (const pending of inFlight.values()) pending.controller.abort();
       inFlight.clear();
     },
     clearInFlight() {
+      for (const pending of inFlight.values()) pending.controller.abort();
       inFlight.clear();
     },
+    version: (key) => globalEpoch * 1_000_000 + (keyVersions.get(key) ?? 0),
     consumeFresh<T>(key: string | undefined, allowFresh: boolean): T | undefined {
       const entry = key ? entries.get(key) : undefined;
       if (!entry || entry.freshUntil === undefined) return undefined;
@@ -65,11 +82,18 @@ export function createLiveQueryCache(): LiveQueryCache {
     ): Promise<T> {
       if (signal.aborted) return Promise.reject(abortReason(signal));
       if (!key || !allowFresh) {
-        if (key) inFlight.delete(key);
+        if (key) {
+          bumpKey(key);
+          const pending = inFlight.get(key);
+          if (pending) {
+            inFlight.delete(key);
+            pending.controller.abort();
+          }
+        }
         return run(signal);
       }
-      let entry = inFlight.get(key);
-      if (!entry) {
+      let active = inFlight.get(key);
+      if (!active) {
         const controller = new AbortController();
         const created: InFlightEntry = {
           controller,
@@ -79,20 +103,20 @@ export function createLiveQueryCache(): LiveQueryCache {
           }),
         };
         inFlight.set(key, created);
-        entry = created;
+        active = created;
       }
-      const active = entry;
       active.waiters += 1;
+      const entry = active;
       return new Promise<T>((resolve, reject) => {
         const onAbort = () => {
-          if (--active.waiters <= 0) {
-            if (inFlight.get(key) === active) inFlight.delete(key);
-            active.controller.abort();
+          if (--entry.waiters <= 0) {
+            if (inFlight.get(key) === entry) inFlight.delete(key);
+            entry.controller.abort();
           }
           reject(abortReason(signal));
         };
         signal.addEventListener("abort", onAbort, { once: true });
-        (active.promise as Promise<T>).then(
+        (entry.promise as Promise<T>).then(
           (value) => {
             signal.removeEventListener("abort", onAbort);
             resolve(value);
@@ -114,14 +138,12 @@ export function prefetchIntoCache<T>(
   freshMs = 10_000,
 ): Promise<void> {
   if (typeof window === "undefined") return Promise.resolve();
-  const existing = cache.get(key);
-  if (existing?.freshUntil !== undefined && Date.now() <= existing.freshUntil)
-    return Promise.resolve();
-  const controller = new AbortController();
+  if (cache.get(key) !== undefined) return Promise.resolve();
+  const verBefore = cache.version(key);
   return cache
-    .dedupedFetch(key, true, controller.signal, fetch)
+    .dedupedFetch(key, true, new AbortController().signal, fetch)
     .then((value) => {
-      cache.seed(key, value, { freshMs });
+      if (cache.version(key) === verBefore) cache.seed(key, value, { freshMs });
     })
     .catch(() => undefined);
 }

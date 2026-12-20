@@ -1,66 +1,111 @@
-import { and, sql as drizzleSQL, eq } from "drizzle-orm";
+import { and, sql as drizzleSQL, eq, or } from "drizzle-orm";
 import type { z } from "zod";
 import type { createDatabase, DbExecutor } from "#db/client";
 import { modelConnection, modelPreference } from "#db/schema";
 import {
   approvedModelCatalogue,
   codingReasoningInput,
+  type EffectiveModel,
   type InheritedModelSettingsView,
+  type ModelProvider,
   type ModelRole,
   type ModelSettingsView,
   type modelDefaultsInput,
   modelProvider,
+  modelReasoningInput,
   modelRoles,
-  modelRulesInput,
   type PersonalModelSettings,
   type ProjectModelSettings,
   personalModelInput,
   projectModelInput,
-  resolveRoleModel,
 } from "#domain/models";
 import { projectAuthorityIn, requireSystemManagerIn } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 import { providerCatalogue } from "./native";
 
-const DEFAULT_SCOPE_KEY = "default";
+const DEFAULT_SETTINGS_WHERE = and(
+  eq(modelPreference.scopeType, "default"),
+  eq(modelPreference.scopeKey, "default"),
+);
 const personalScopeKey = (projectID: string, userID: string) => `${projectID}:${userID}`;
 const roleIdOf = (
   record: { planningModelId: string | null; buildModelId: string | null },
   role: ModelRole,
 ) => (role === "planning" ? record.planningModelId : record.buildModelId);
 
-export async function codingReasoningIn(db: DbExecutor) {
-  const [stored] = await db
-    .select({
-      reasoning: drizzleSQL<
-        string | null
-      >`${modelPreference.settings}->'roleRules'->'build'->>'reasoningEffort'`,
-    })
-    .from(modelPreference)
-    .where(
-      and(
-        eq(modelPreference.scopeType, "default"),
-        eq(modelPreference.scopeKey, DEFAULT_SCOPE_KEY),
-      ),
-    );
-  return codingReasoningInput.parse(stored?.reasoning ?? "medium");
+export function readModelEnv(role?: ModelRole): {
+  provider: ModelProvider;
+  baseURL: string | undefined;
+  apiKey: string | undefined;
+  planningModelId: string;
+  buildModelId: string;
+  allowedOrigins: string[];
+  additionalIds: string | undefined;
+} {
+  const pick = (key: string) =>
+    (role === "planning" ? process.env[`KABIRO_PLANNING_${key}`]?.trim() : undefined) ||
+    process.env[`KABIRO_${key}`]?.trim() ||
+    undefined;
+  return {
+    provider: modelProvider.parse(pick("MODEL_PROVIDER") || "openai"),
+    baseURL: pick("MODEL_BASE_URL")?.replace(/\/$/, ""),
+    apiKey: pick("MODEL_API_KEY"),
+    planningModelId: process.env["KABIRO_PROJECT_AGENT_MODEL"]?.trim() || "kabiro-planning-model",
+    buildModelId: process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model",
+    allowedOrigins:
+      process.env["KABIRO_MODEL_ALLOWED_ORIGINS"]
+        ?.split(",")
+        .map((o) => o.trim())
+        .filter(Boolean) ?? [],
+    additionalIds: process.env["KABIRO_MODEL_IDS"],
+  };
 }
 
 export function modelEnvironment() {
-  const planningModelId =
-    process.env["KABIRO_PROJECT_AGENT_MODEL"]?.trim() || "kabiro-planning-model";
-  const buildModelId = process.env["KABIRO_AGENT_MODEL_ID"]?.trim() || "kabiro-coding-model";
+  const env = readModelEnv();
   return {
-    planningModelId,
-    buildModelId,
-    models: approvedModelCatalogue({
-      planningModelId,
-      buildModelId,
-      additionalIds: process.env["KABIRO_MODEL_IDS"],
-    }),
-    baseURL: process.env["KABIRO_MODEL_BASE_URL"]?.trim() || undefined,
-    apiKey: process.env["KABIRO_MODEL_API_KEY"]?.trim() || undefined,
+    planningModelId: env.planningModelId,
+    buildModelId: env.buildModelId,
+    models: approvedModelCatalogue(env),
+    baseURL: env.baseURL,
+    apiKey: env.apiKey,
   };
+}
+
+export const readRoleAndDefaultPreferencesIn = (db: DbExecutor, role?: ModelRole) =>
+  db
+    .select({
+      scopeType: modelPreference.scopeType,
+      scopeKey: modelPreference.scopeKey,
+      version: modelPreference.version,
+      connectionID: modelPreference.connectionId,
+      connectionVersion: modelPreference.connectionVersion,
+      settings: modelPreference.settings,
+    })
+    .from(modelPreference)
+    .where(
+      or(
+        role
+          ? and(
+              eq(modelPreference.scopeType, "role_connection"),
+              eq(modelPreference.scopeKey, role),
+            )
+          : eq(modelPreference.scopeType, "role_connection"),
+        DEFAULT_SETTINGS_WHERE,
+      ),
+    );
+
+export async function codingReasoningIn(db: DbExecutor) {
+  const rows = await readRoleAndDefaultPreferencesIn(db, "build");
+  const roleReasoning = rows.find((r) => r.scopeType === "role_connection")?.settings[
+    "reasoningEffort"
+  ];
+  const defaultReasoning = (
+    rows.find((r) => r.scopeType === "default")?.settings["reasoning"] as
+      | { build?: unknown }
+      | undefined
+  )?.build;
+  return codingReasoningInput.parse(roleReasoning ?? defaultReasoning ?? "medium");
 }
 
 async function upsertVersionedModelSettingsIn(
@@ -74,7 +119,7 @@ async function upsertVersionedModelSettingsIn(
     userId?: string;
     updatedBy?: string;
   },
-): Promise<void> {
+) {
   const [changed] =
     params.version === 0
       ? await db
@@ -115,11 +160,7 @@ export function createModelSettingsController(
   environment = modelEnvironment(),
 ) {
   const { baseURL, apiKey } = environment;
-  const emptyProject: ProjectModelSettings = {
-    version: 0,
-    planning: { modelId: null, models: null, allowOverride: null },
-    build: { modelId: null, models: null, allowOverride: null },
-  };
+  const emptyOverrides = { version: 0, planningModelId: null, buildModelId: null };
   const readScopeRow = async (
     db: DbExecutor,
     scopeType: "default" | "project" | "personal",
@@ -134,13 +175,25 @@ export function createModelSettingsController(
         )
     )[0];
 
+  const assertApproved = (
+    input: { planningModelId: string | null; buildModelId: string | null },
+    approved: readonly string[],
+  ) => {
+    for (const role of modelRoles) {
+      const id = roleIdOf(input, role);
+      if (id !== null && !approved.includes(id))
+        throw new CommandError("conflict", "Choose a model from the approved catalogue");
+    }
+  };
+
   async function get(db: DbExecutor = database.db): Promise<ModelSettingsView> {
     const [connections, catalogue, storedRow] = await Promise.all([
       db
         .select({
           role: modelPreference.scopeKey,
+          version: modelPreference.version,
           provider: modelConnection.provider,
-          modelId: drizzleSQL<string>`${modelPreference.settings}->>'modelId'`,
+          settings: modelPreference.settings,
           endpoint: modelConnection.endpoint,
         })
         .from(modelPreference)
@@ -153,57 +206,50 @@ export function createModelSettingsController(
         )
         .where(eq(modelPreference.scopeType, "role_connection")),
       providerCatalogue(),
-      readScopeRow(db, "default", DEFAULT_SCOPE_KEY),
+      readScopeRow(db, "default", "default"),
     ]);
-    const bindingModels = (binding: (typeof connections)[number]) => [
-      binding.modelId,
-      ...(catalogue.find((entry) => entry.provider === binding.provider)?.models ?? []),
-    ];
-    const models = [...new Set([...environment.models, ...connections.flatMap(bindingModels)])];
-    const permitted = (role: ModelRole) => {
-      const binding = connections.find((entry) => entry.role === role);
-      return binding ? [...new Set(bindingModels(binding))] : environment.models;
-    };
-    const storedSettings = storedRow?.settings as
-      | { planningModelId: string; buildModelId: string; roleRules?: unknown }
+    const bindingModelId = (b: (typeof connections)[number] | undefined) =>
+      typeof b?.settings["modelId"] === "string" ? b.settings["modelId"] : undefined;
+    const stored = storedRow?.settings as
+      | { planningModelId?: string; buildModelId?: string; reasoning?: unknown }
       | undefined;
-    const stored =
-      storedRow && storedSettings
-        ? {
-            version: storedRow.version,
-            planningModelId: storedSettings.planningModelId,
-            buildModelId: storedSettings.buildModelId,
-            rules: storedSettings.roleRules ?? null,
-          }
-        : undefined;
-    const rules = modelRulesInput.parse(
-      stored?.rules ?? {
-        planning: { models: permitted("planning"), allowOverride: true },
-        build: { models: permitted("build"), allowOverride: true },
-      },
-    );
-    for (const binding of connections) {
-      const role = binding.role as ModelRole;
-      rules[role].models = rules[role].models.filter((id) => permitted(role).includes(id));
-    }
+    const [planningBinding, buildBinding] = [
+      connections.find((b) => b.role === "planning"),
+      connections.find((b) => b.role === "build"),
+    ];
+    const models = [
+      ...new Set([
+        ...environment.models,
+        ...(stored?.planningModelId ? [stored.planningModelId] : []),
+        ...(stored?.buildModelId ? [stored.buildModelId] : []),
+        ...connections.flatMap((binding) => [
+          ...(bindingModelId(binding) ? [bindingModelId(binding) as string] : []),
+          ...(Array.isArray(binding.settings["discoveredModels"])
+            ? binding.settings["discoveredModels"].filter(
+                (id): id is string => typeof id === "string",
+              )
+            : []),
+          ...(catalogue.find((entry) => entry.provider === binding.provider)?.models ?? []),
+        ]),
+      ]),
+    ];
+    const storedReasoning = modelReasoningInput.parse(stored?.reasoning ?? {});
+    const planningEffort = planningBinding?.settings["reasoningEffort"] ?? storedReasoning.planning;
     return {
-      ...(stored ?? {
-        version: 0,
-        planningModelId:
-          connections.find((b) => b.role === "planning")?.modelId ?? environment.planningModelId,
-        buildModelId:
-          connections.find((b) => b.role === "build")?.modelId ?? environment.buildModelId,
+      version: (storedRow?.version ?? 0) + connections.reduce((sum, e) => sum + e.version, 0),
+      planningModelId:
+        bindingModelId(planningBinding) ?? stored?.planningModelId ?? environment.planningModelId,
+      buildModelId:
+        bindingModelId(buildBinding) ?? stored?.buildModelId ?? environment.buildModelId,
+      reasoning: modelReasoningInput.parse({
+        ...(planningEffort !== undefined ? { planning: planningEffort } : {}),
+        build: buildBinding?.settings["reasoningEffort"] ?? storedReasoning.build,
       }),
-      source: stored ? "administrator" : "environment",
-      rules,
+      source: storedRow || connections.length > 0 ? "administrator" : "environment",
       models,
       connection: {
         configured: Boolean(connections.length || (baseURL && apiKey)),
-        buildProvider: modelProvider.parse(
-          connections.find((e) => e.role === "build")?.provider ??
-            process.env["KABIRO_MODEL_PROVIDER"] ??
-            "openai",
-        ),
+        buildProvider: buildBinding?.provider ?? readModelEnv().provider,
         host: connections[0]
           ? new URL(connections[0].endpoint).host
           : baseURL
@@ -219,36 +265,39 @@ export function createModelSettingsController(
     userID: string,
     personalSelection = true,
   ): Promise<InheritedModelSettingsView> {
-    const canManageProject = await projectAuthorityIn(db, userID, projectID);
-    const [system, projectRow, personalRow] = await Promise.all([
+    const [canManageProject, system, projectRow, personalRow] = await Promise.all([
+      projectAuthorityIn(db, userID, projectID),
       get(db),
       readScopeRow(db, "project", projectID),
       personalSelection
         ? readScopeRow(db, "personal", personalScopeKey(projectID, userID))
         : Promise.resolve(undefined),
     ]);
-    const project = projectRow
-      ? projectModelInput.parse({
-          version: projectRow.version,
-          planning: projectRow.settings["planning"],
-          build: projectRow.settings["build"],
-        })
-      : emptyProject;
-    const personal = personalRow
-      ? personalModelInput.parse({
-          version: personalRow.version,
-          planningModelId: personalRow.settings["planningModelId"] ?? null,
-          buildModelId: personalRow.settings["buildModelId"] ?? null,
-        })
-      : { version: 0, planningModelId: null, buildModelId: null };
-    const resolve = (role: ModelRole, includePersonal = true) =>
-      resolveRoleModel({
-        systemModelId: roleIdOf(system, role) ?? "",
-        systemRule: system.rules[role],
-        catalogue: system.models,
-        project: project[role],
-        personalModelId: includePersonal ? roleIdOf(personal, role) : null,
-      });
+    const parseOverrides = <T extends typeof projectModelInput | typeof personalModelInput>(
+      row: { version: number; settings: Record<string, unknown> } | undefined,
+      schema: T,
+    ) =>
+      row
+        ? schema.parse({
+            version: row.version,
+            planningModelId: row.settings["planningModelId"] ?? null,
+            buildModelId: row.settings["buildModelId"] ?? null,
+          })
+        : emptyOverrides;
+    const [project, personal] = [
+      parseOverrides(projectRow, projectModelInput),
+      parseOverrides(personalRow, personalModelInput),
+    ];
+    const resolve = (role: ModelRole, includePersonal = true): EffectiveModel => {
+      const personalId = includePersonal ? roleIdOf(personal, role) : null;
+      const projectId = roleIdOf(project, role);
+      const modelId = personalId ?? projectId ?? roleIdOf(system, role) ?? "";
+      return {
+        modelId,
+        source: personalId ? "personal" : projectId ? "project" : "system",
+        available: Boolean(modelId) && system.models.includes(modelId),
+      };
+    };
     return {
       system,
       project,
@@ -258,6 +307,26 @@ export function createModelSettingsController(
       canManageProject,
     };
   }
+
+  const saveScopedOverrides = (
+    scopeType: "project" | "personal",
+    projectID: string,
+    userID: string,
+    input: { version: number; planningModelId: string | null; buildModelId: string | null },
+  ) =>
+    database.db.transaction(async (tx) => {
+      if (scopeType === "project") await projectAuthorityIn(tx, userID, projectID, true);
+      assertApproved(input, (await get(tx)).models);
+      await upsertVersionedModelSettingsIn(tx, {
+        scopeType,
+        scopeKey: scopeType === "project" ? projectID : personalScopeKey(projectID, userID),
+        version: input.version,
+        settings: { planningModelId: input.planningModelId, buildModelId: input.buildModelId },
+        projectId: projectID,
+        ...(scopeType === "project" ? { updatedBy: userID } : { userId: userID }),
+      });
+      return inherited(tx, projectID, userID);
+    });
 
   return {
     get,
@@ -282,101 +351,31 @@ export function createModelSettingsController(
         );
       return effective.modelId;
     },
-    setProject: (projectID: string, userID: string, value: ProjectModelSettings) => {
-      const input = projectModelInput.parse(value);
-      return database.db.transaction(async (tx) => {
-        await projectAuthorityIn(tx, userID, projectID, true);
-        const system = await get(tx);
-        for (const role of modelRoles) {
-          const rule = input[role];
-          const parent = system.rules[role];
-          const defaultId = roleIdOf(system, role) ?? "";
-          if (rule.models?.some((id) => !parent.models.includes(id) || !system.models.includes(id)))
-            throw new CommandError(
-              "conflict",
-              "Project rules cannot widen the approved System models",
-            );
-          if (
-            !parent.allowOverride &&
-            (rule.allowOverride === true || (rule.modelId !== null && rule.modelId !== defaultId))
-          )
-            throw new CommandError("conflict", "Project rules cannot unlock a System restriction");
-          const chosenId = rule.modelId ?? defaultId;
-          if (
-            !(rule.models ?? parent.models).includes(chosenId) ||
-            !system.models.includes(chosenId)
-          )
-            throw new CommandError(
-              "conflict",
-              "The Project default must be an approved permitted model",
-            );
-        }
-        await upsertVersionedModelSettingsIn(tx, {
-          scopeType: "project",
-          scopeKey: projectID,
-          version: input.version,
-          settings: { planning: input.planning, build: input.build },
-          projectId: projectID,
-          updatedBy: userID,
-        });
-        return inherited(tx, projectID, userID);
-      });
-    },
-    setPersonal: (projectID: string, userID: string, value: PersonalModelSettings) => {
-      const input = personalModelInput.parse(value);
-      return database.db.transaction(async (tx) => {
-        const current = await inherited(tx, projectID, userID);
-        for (const role of modelRoles) {
-          const id = roleIdOf(input, role);
-          if (
-            id !== null &&
-            (!current.effective[role].allowOverride || !current.effective[role].models.includes(id))
-          )
-            throw new CommandError(
-              "conflict",
-              "Personal selection is locked or not approved by the current rules",
-            );
-        }
-        await upsertVersionedModelSettingsIn(tx, {
-          scopeType: "personal",
-          scopeKey: personalScopeKey(projectID, userID),
-          version: input.version,
-          settings: { planningModelId: input.planningModelId, buildModelId: input.buildModelId },
-          projectId: projectID,
-          userId: userID,
-        });
-        return inherited(tx, projectID, userID);
-      });
-    },
+    setProject: (projectID: string, userID: string, value: ProjectModelSettings) =>
+      saveScopedOverrides("project", projectID, userID, projectModelInput.parse(value)),
+    setPersonal: (projectID: string, userID: string, value: PersonalModelSettings) =>
+      saveScopedOverrides("personal", projectID, userID, personalModelInput.parse(value)),
     set: (input: z.input<typeof modelDefaultsInput>, userID: string) =>
       database.db.transaction(async (tx) => {
         await requireSystemManagerIn(tx, userID);
-        const current = await get(tx);
-        if (
-          !current.models.includes(input.planningModelId) ||
-          !current.models.includes(input.buildModelId)
-        )
-          throw new CommandError("conflict", "Choose a model from the approved catalogue");
-        const rules = modelRulesInput.parse(input.rules ?? current.rules);
-        for (const role of modelRoles) {
-          const id = roleIdOf(input, role) ?? "";
-          if (
-            rules[role].models.some((item) => !current.models.includes(item)) ||
-            !rules[role].models.includes(id)
-          )
-            throw new CommandError(
-              "conflict",
-              "System defaults must use approved permitted models",
-            );
-        }
+        const [current, defaultRow] = await Promise.all([
+          get(tx),
+          readScopeRow(tx, "default", "default"),
+        ]);
+        if (input.version !== current.version)
+          throw new CommandError(
+            "conflict",
+            "Model settings changed elsewhere. Reload before saving.",
+          );
+        assertApproved(input, current.models);
         await upsertVersionedModelSettingsIn(tx, {
           scopeType: "default",
-          scopeKey: DEFAULT_SCOPE_KEY,
-          version: input.version,
+          scopeKey: "default",
+          version: defaultRow?.version ?? 0,
           settings: {
             planningModelId: input.planningModelId,
             buildModelId: input.buildModelId,
-            roleRules: rules,
+            reasoning: modelReasoningInput.parse(input.reasoning ?? current.reasoning),
           },
           updatedBy: userID,
         });

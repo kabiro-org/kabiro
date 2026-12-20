@@ -1,5 +1,5 @@
 import { formatShortcut, useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createSignal, For, Loading, onSettled, Show, untrack } from "solid-js";
+import { createSignal, For, Loading, onCleanup, onSettled, Show, untrack } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
 import {
   closeLocalConnect,
@@ -10,6 +10,7 @@ import { AttachmentProvider } from "../../planning/attachments/ui";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { MentionSupport } from "../../planning/inbox/mentions";
 import { ticketReference } from "../../planning/projects/contracts";
+import { ProjectSetupPanel } from "../../platform/setup/panel";
 import type { BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { PlanningSyncStatus } from "../realtime/sync-status";
@@ -20,20 +21,14 @@ import { SmartTooltipHost } from "../ui/tooltip";
 import {
   DESKTOP_SPACES,
   resolveLocalConnectContext,
-  useDesktopActions,
   useDesktopAssistant,
-  useDesktopLayout,
-  useDesktopProject,
-  useDesktopSession,
+  useDesktopShell,
 } from "./desktop-space-state";
 import { DesktopStage } from "./desktop-stage";
 import { TopDock } from "./top-dock";
 
 const LocalIDEDialog = definePanel(
   async () => (await import("../../coding/workspace/local-ide-dialog")).LocalIDEDialog,
-);
-const ProjectSetupPanel = definePanel(
-  async () => (await import("../../platform/setup/panel")).ProjectSetupPanel,
 );
 const SettingsDialog = definePanel(
   async () => (await import("../ui/settings-dialog")).SettingsDialog,
@@ -75,7 +70,6 @@ function showInboxToast(
         ? `${item.projectName} · ${ref}`
         : item.projectName
       : ref;
-  const title = localizeInbox(item.title) || item.ticketTitle.trim();
   const options = {
     id: `kabiro:inbox:${item.id}`,
     description:
@@ -90,18 +84,21 @@ function showInboxToast(
       role: "status" as const,
     },
   };
-  if (isReview) notify.success(title, options);
-  else notify.info(title, options);
+  (isReview ? notify.success : notify.info)(
+    localizeInbox(item.title) || item.ticketTitle.trim(),
+    options,
+  );
 }
 
 function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => void }) {
+  const shell = useDesktopShell();
   const groups = () => [
     {
       title: t("desktop.shortcutsGroupNavigation"),
       items: [
         [t("desktop.shortcutQuickJump"), [formatShortcut("mod+k")]],
         [t("desktop.shortcutToggleOrchestrator"), [formatShortcut("mod+j")]],
-        ...DESKTOP_SPACES.map(
+        ...DESKTOP_SPACES.filter((s) => s.isVisible?.(shell) !== false).map(
           (s) => [t(s.shortcutLabel), ["G", s.chordKey.toUpperCase()]] as const,
         ),
         [t("desktop.shortcutOpenSettings"), [formatShortcut("mod+,")]],
@@ -143,10 +140,10 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
               <h3 class="m-0 font-mono text-xs font-semibold leading-[1.3] tracking-[var(--tracking-wide)] text-ink-muted uppercase">
                 {group().title}
               </h3>
-              <ul class="shortcuts-list m-0 grid list-none divide-y divide-line-subtle overflow-hidden rounded-md border border-line-subtle bg-card p-0">
+              <ul class="shortcuts-list m-0 grid list-none divide-y divide-line-subtle border-y border-line-subtle bg-transparent p-0">
                 <For each={group().items} keyed={([label]) => label}>
                   {(entry) => (
-                    <li class="shortcuts-row flex items-center justify-between gap-3 px-3 py-2 text-sm text-ink">
+                    <li class="shortcuts-row flex items-center justify-between gap-3 px-2 py-2 text-sm text-ink">
                       <span>{entry()[0]}</span>
                       <span class="shortcuts-keys inline-flex flex-none items-center gap-1">
                         <For each={entry()[1]}>
@@ -172,21 +169,25 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
 export function KabiroDesktopShell(props: {
   attachmentLimits?: BootstrapAttachmentLimits | undefined;
 }) {
-  const session = useDesktopSession();
-  const project = useDesktopProject();
-  const layout = useDesktopLayout();
-  const assistant = useDesktopAssistant();
-  const actions = useDesktopActions();
-  const spaceDeps = { session, project, layout, actions };
-  const { bootstrap, permissions } = session;
-  const { signals, board, planning, trashTickets, projectSetup, setupVisible } = project;
-  const { windowState } = layout;
-  const { conversationSelection, presentation } = assistant;
+  const shell = useDesktopShell();
+  const { conversationSelection, presentation } = useDesktopAssistant();
   const {
+    bootstrap,
+    permissions,
+    store,
+    assistantTicketID,
+    detail,
+    attempts,
+    board,
+    planning,
+    trashTickets,
+    projectSetup,
+    setupVisible,
+    windowState,
     controllers: { inboxState, knowledge, workspaceActions, reads },
     commands: { spaceActions },
     derived,
-  } = actions;
+  } = shell;
 
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
@@ -197,7 +198,7 @@ export function KabiroDesktopShell(props: {
     const wikiActive = activeView === "knowledge";
     return [
       planning.projects,
-      ...(signals.selectedProjectID() ? [planning.tickets] : []),
+      ...(store.selectedProjectID ? [planning.tickets] : []),
       ...(wikiActive ? [knowledge.pages] : []),
       ...(activeView === "trash" ? [trashTickets] : []),
       ...(knowledge.selectedPageID() && wikiActive ? [knowledge.page] : []),
@@ -214,12 +215,12 @@ export function KabiroDesktopShell(props: {
         baselinePrimed = true;
         return;
       }
-      const pid = untrack(signals.selectedProjectID);
+      const pid = untrack(() => store.selectedProjectID);
       const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
         chatOpen: untrack(windowState.agentOpen),
-        assistantTicketID: untrack(signals.assistantTicketID),
+        assistantTicketID: untrack(assistantTicketID),
         selectedProjectID: pid,
-        chatTargetKind: untrack(() => signals.chatTarget().kind),
+        chatTargetKind: untrack(() => store.chatTarget.kind),
       });
       for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
       for (const i of fresh.slice(0, 3))
@@ -228,27 +229,16 @@ export function KabiroDesktopShell(props: {
   );
 
   const resolveLocalContext = () => {
-    const detail = signals.detail();
-    const activeTicket =
-      windowState.workspaceView() === "ticket" && detail ? detail.ticket : undefined;
+    const activeTicket = windowState.workspaceView() === "ticket" ? detail()?.ticket : undefined;
     return resolveLocalConnectContext({
-      projectID: signals.selectedProjectID(),
+      projectID: store.selectedProjectID,
       userID: bootstrap.session.user.id,
       canDevelop: permissions.canDevelopProject(),
       ticket: activeTicket,
       change: activeTicket ? presentation.selectedChange() : undefined,
-      attempts: signals.attempts(),
+      attempts: attempts(),
     });
   };
-  const handleOpenLocalConnect = () =>
-    void resolveLocalContext().then((ctx) =>
-      openLocalConnect({ ...ctx, label: ctx.ticketTitle ?? board.selectedProject()?.name }),
-    );
-  const handleCopyAgentPrompt = () =>
-    void resolveLocalContext().then(async (ctx) => {
-      if (typeof navigator !== "undefined" && navigator.clipboard)
-        await navigator.clipboard.writeText(localAgentPrompt(ctx)).catch(() => {});
-    });
 
   let chordTimer: ReturnType<typeof setTimeout> | undefined;
   const clearChord = () => {
@@ -256,9 +246,7 @@ export function KabiroDesktopShell(props: {
     clearTimeout(chordTimer);
     chordTimer = undefined;
   };
-  onSettled(() => {
-    return clearChord;
-  });
+  onCleanup(clearChord);
 
   const navShortcutsEnabled = () =>
     !commandPaletteOpen() &&
@@ -276,6 +264,7 @@ export function KabiroDesktopShell(props: {
       { allowInInput: true },
     );
   bindGlobal("mod+k ctrl+k", () => {
+    windowState.closeMenus();
     setShortcutsOpen(false);
     setCommandPaletteOpen((o) => !o);
   });
@@ -298,30 +287,30 @@ export function KabiroDesktopShell(props: {
     },
     { allowInInput: false, when: () => navShortcutsEnabled() && !gChordActive() },
   );
-  for (const space of DESKTOP_SPACES) {
+  for (const space of DESKTOP_SPACES)
     useShortcut(
       space.chordKey,
       () => {
         clearChord();
-        if (space.isAvailable(spaceDeps)) space.open(spaceDeps, false);
+        if (space.isAvailable(shell)) space.open(shell, false);
       },
       { allowInInput: false, when: () => navShortcutsEnabled() && gChordActive() },
     );
-  }
 
   const closeSetup = () => {
     projectSetup?.show(false);
     if (!projectSetup?.pending()) projectSetup?.clear();
   };
+
   return (
     <AttachmentProvider
-      projectId={signals.selectedProjectID()}
-      scopeKey={`${signals.selectedProjectID() ?? "none"}:${signals.selectedTicketID() ?? "none"}:${conversationSelection.key()}:${knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`}
+      projectId={store.selectedProjectID}
+      scopeKey={`${store.selectedProjectID ?? "none"}:${store.selectedTicketID ?? "none"}:${conversationSelection.key()}:${knowledge.selectedPageID() ?? ""}:${windowState.activeWorkspaceTab()?.id ?? ""}`}
       limits={props.attachmentLimits}
     >
       <MentionSupport
-        projectID={signals.selectedProjectID()}
-        sharedTicket={Boolean(signals.assistantTicketID())}
+        projectID={store.selectedProjectID}
+        sharedTicket={Boolean(assistantTicketID())}
       >
         <main
           class="kabiro-desktop"
@@ -334,30 +323,40 @@ export function KabiroDesktopShell(props: {
               {t("desktop.skipToBoard")}
             </button>
           </Show>
-          <Show when={windowState.activeMenu() !== "none"}>
-            <button
-              type="button"
-              class="popover-backdrop"
-              aria-label={t("desktop.closeMenu")}
-              tabindex={-1}
-              onClick={windowState.closeMenus}
-            />
-          </Show>
           <PlanningSyncStatus
             queries={syncQueries()}
-            readError={signals.syncError()}
+            readError={store.syncError}
             onRetry={reads.refreshServerState}
           />
           <KabiroToastHost />
-          <TopDock onOpenShortcuts={() => setShortcutsOpen(true)} />
+          <TopDock
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            onOpenCommandPalette={() => {
+              windowState.closeMenus();
+              setShortcutsOpen(false);
+              setCommandPaletteOpen(true);
+            }}
+          />
           <DesktopStage />
           <Show when={commandPaletteOpen()}>
             <Loading fallback={null}>
               <CommandPalette
                 open={commandPaletteOpen()}
                 onClose={() => setCommandPaletteOpen(false)}
-                onOpenLocalConnect={handleOpenLocalConnect}
-                onCopyAgentPrompt={handleCopyAgentPrompt}
+                onOpenLocalConnect={() =>
+                  void resolveLocalContext().then((ctx) =>
+                    openLocalConnect({
+                      ...ctx,
+                      label: ctx.ticketTitle ?? board.selectedProject()?.name,
+                    }),
+                  )
+                }
+                onCopyAgentPrompt={() =>
+                  void resolveLocalContext().then(async (ctx) => {
+                    if (typeof navigator !== "undefined" && navigator.clipboard)
+                      await navigator.clipboard.writeText(localAgentPrompt(ctx)).catch(() => {});
+                  })
+                }
                 onOpenShortcuts={() => setShortcutsOpen(true)}
               />
             </Loading>

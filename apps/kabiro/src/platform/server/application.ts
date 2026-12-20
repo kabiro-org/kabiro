@@ -16,23 +16,10 @@ export async function createKabiroApplication() {
   const runtimeSecret = kabiroSigningSecret();
   const refs = createWiringRefs();
 
-  const platform = await wirePlatform({ config, database, runtimeSecret, refs });
-  const runtime = await wireRuntime({
-    config,
-    database,
-    runtimeSecret,
-    nativeSetup,
-    platform,
-    refs,
-  });
-  const services = await wireProductAndServices({
-    config,
-    database,
-    runtimeSecret,
-    platform,
-    runtime,
-    refs,
-  });
+  const base = { config, database, runtimeSecret, refs };
+  const platform = await wirePlatform(base);
+  const runtime = await wireRuntime({ ...base, nativeSetup, platform });
+  const services = await wireProductAndServices({ ...base, platform, runtime });
 
   return {
     ...platform,

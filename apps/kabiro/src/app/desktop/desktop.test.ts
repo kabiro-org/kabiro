@@ -1,23 +1,23 @@
 import { describe, expect, test } from "bun:test";
-import { createRoot, createSignal, flush, untrack } from "solid-js";
+import { createRoot, createSignal, createStore, flush, untrack } from "solid-js";
 import type { NonTicketConversationSpace } from "#domain/conversation";
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import { createConversationSelection } from "../../agents/orchestrator/selection";
 import { createWorkspaceState } from "../../coding/workspace/state";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
-import { buildPersonalThreadItems, resolveWorkerBroadcastState } from "./assistant-presentation";
+import {
+  buildPersonalThreadItems,
+  resolveChatHeaderIdentity,
+  resolveWorkerBroadcastState,
+} from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
 import { createConversationState } from "./conversation-state";
 import {
   type ChatTarget,
-  clampSplitRatio,
   closePane,
   createInitialDesktopLayout,
-  DesktopActionsContext,
   DesktopAssistantContext,
-  DesktopLayoutContext,
-  DesktopProjectContext,
-  DesktopSessionContext,
+  DesktopShellContext,
   defaultStageSlot,
   desktopSpaceLabel,
   dockChat,
@@ -34,14 +34,12 @@ import {
   resolvePaneLayout,
   resolvePersonalDraftOpen,
   resolvePickerSelection,
+  resolveSmartFollowTarget,
   resolveTimelineItemChapter,
   selectOpenTicketPills,
   swapPanes,
-  useDesktopActions,
   useDesktopAssistant,
-  useDesktopLayout,
-  useDesktopProject,
-  useDesktopSession,
+  useDesktopShell,
 } from "./desktop-space-state";
 import {
   createDesktopCommandState,
@@ -318,7 +316,7 @@ describe("desktop-space-state and layout transitions", () => {
     expect(swappedSparseSplit.defaultRatio).toBe(42);
   });
 
-  test("planSplitDrop, clampSplitRatio, and resolveBesideCompanion", () => {
+  test("planSplitDrop and resolveBesideCompanion", () => {
     const soloBoard = resolvePaneLayout(createInitialDesktopLayout(), "board");
     expect(planSplitDrop(soloBoard, "ide", "right")).toEqual({
       companion: "board",
@@ -330,9 +328,6 @@ describe("desktop-space-state and layout transitions", () => {
       desiredLeft: "chat",
       desiredRight: "board",
     });
-    expect(clampSplitRatio(10, 1000)).toBeGreaterThanOrEqual(32);
-    expect(clampSplitRatio(95, 1000)).toBeLessThanOrEqual(68);
-    expect(clampSplitRatio(40, 500)).toBe(50);
 
     expect(
       resolveBesideCompanion({
@@ -475,13 +470,133 @@ describe("assistant-presentation and view models", () => {
     expect(isRunningProjectChange({ projectId: "p1", state: "delivered" } as never, "p1")).toBe(
       false,
     );
+  });
 
+  test.each([
+    [
+      "follows ticket stage in split",
+      {
+        space: "ticket" as const,
+        selectedTicketID: "t1",
+        currentTarget: { kind: "orchestrator" as const },
+      },
+      { kind: "ticket", ticketID: "t1" },
+    ],
+    [
+      "follows home board back to project assistant",
+      { space: "board" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
+      { kind: "orchestrator" },
+    ],
+    [
+      "follows personal IDE for developers",
+      {
+        space: "my-ide" as const,
+        canDevelop: true,
+        currentTarget: { kind: "orchestrator" as const },
+      },
+      { kind: "coding" },
+    ],
+    [
+      "stays on ticket thread when opening ticket IDE",
+      {
+        space: "my-ide" as const,
+        ideIsTicketWorkspace: true,
+        canDevelop: true,
+        currentTarget: { kind: "ticket" as const, ticketID: "t1" },
+      },
+      undefined,
+    ],
+    [
+      "keeps current thread on reference stages (wiki)",
+      { space: "wiki" as const, currentTarget: { kind: "ticket" as const, ticketID: "t1" } },
+      undefined,
+    ],
+    [
+      "keeps current thread on reference stages (preview)",
+      { space: "live-app" as const, currentTarget: { kind: "coding" as const } },
+      undefined,
+    ],
+    [
+      "never hijacks when composer has an unsent draft",
+      {
+        space: "ticket" as const,
+        selectedTicketID: "t1",
+        hasUnsentDraft: true,
+        currentTarget: { kind: "orchestrator" as const },
+      },
+      undefined,
+    ],
+    [
+      "never hijacks during active interview reply",
+      {
+        space: "board" as const,
+        hasActiveReply: true,
+        currentTarget: { kind: "ticket" as const, ticketID: "t1" },
+      },
+      undefined,
+    ],
+    [
+      "never hijacks during active stream",
+      {
+        space: "ticket" as const,
+        selectedTicketID: "t2",
+        hasActiveStream: true,
+        currentTarget: { kind: "orchestrator" as const },
+      },
+      undefined,
+    ],
+    [
+      "does not follow when split chat is closed or expanded",
+      {
+        splitChatOpen: false,
+        space: "ticket" as const,
+        selectedTicketID: "t1",
+        currentTarget: { kind: "orchestrator" as const },
+      },
+      undefined,
+    ],
+  ])("resolveSmartFollowTarget: %s", (_name, overrides, expected) => {
+    const base: Parameters<typeof resolveSmartFollowTarget>[0] = {
+      splitChatOpen: true,
+      space: "board",
+      selectedTicketID: undefined,
+      ideIsTicketWorkspace: false,
+      canDevelop: true,
+      currentTarget: { kind: "orchestrator" },
+      hasUnsentDraft: false,
+      hasActiveReply: false,
+      hasActiveStream: false,
+    };
+    const actual = resolveSmartFollowTarget({ ...base, ...overrides });
+    expect(actual).toEqual(expected as ChatTarget | undefined);
+  });
+
+  test("resolveChatHeaderIdentity uses distinct scope icons and project name", () => {
+    expect(
+      resolveChatHeaderIdentity({
+        target: { kind: "orchestrator" },
+        companionVisible: false,
+        projectName: "Demo Factory",
+      }),
+    ).toEqual({ icon: "agent", title: "Demo Factory" });
+    expect(
+      resolveChatHeaderIdentity({
+        target: { kind: "ticket", ticketID: "t1" },
+        companionVisible: true,
+      }).icon,
+    ).toBe("ticket");
+    expect(
+      resolveChatHeaderIdentity({
+        target: { kind: "coding" },
+        companionVisible: false,
+      }).icon,
+    ).toBe("ide");
+  });
+
+  test("focused desktop contexts", () => {
     const pairs = [
-      [DesktopSessionContext, useDesktopSession],
-      [DesktopProjectContext, useDesktopProject],
-      [DesktopLayoutContext, useDesktopLayout],
+      [DesktopShellContext, useDesktopShell],
       [DesktopAssistantContext, useDesktopAssistant],
-      [DesktopActionsContext, useDesktopActions],
     ] as const;
     for (const [Ctx, hook] of pairs) {
       withRoot(() => {
@@ -610,8 +725,16 @@ describe("window-state, command-state, board-projection, and localStorage persis
 
   test("workspace actions select/discard tickets and close tabs cleanly", () => {
     withRoot(() => {
-      const [projectID, setProjectID] = createSignal<string | undefined>("p1");
-      const [ticketID, setTicketID] = createSignal<string | undefined>(undefined);
+      const [store, setStore] = createStore({
+        selectedProjectID: "p1" as string | undefined,
+        selectedTicketID: undefined as string | undefined,
+        chatTarget: { kind: "orchestrator" } as ChatTarget,
+        chatHistory: [] as ChatTarget[],
+        crossProjectReturn: undefined,
+        epicProposals: {},
+        syncError: "",
+      });
+      const projectID = () => store.selectedProjectID;
       const workspaces = createWorkspaceState(projectID);
       const win = makeWindowState(projectID, { currentWorkspaceState: workspaces.current });
       const published: unknown[] = [];
@@ -619,20 +742,15 @@ describe("window-state, command-state, board-projection, and localStorage persis
         core: {
           workspaces,
           windowState: win,
-          signals: {
-            selectedProjectID: projectID,
-            setSelectedProjectID: setProjectID,
-            selectedTicketID: ticketID,
-            setSelectedTicketID: setTicketID,
-            assistantTicketID: () => undefined,
-            epicProposals: () => ({}),
-            setDetail: noop,
-            setDelivery: noop,
-            setSyncError: noop,
-            setChatTarget: noop as never,
-            setChatHistory: noop as never,
-            setCrossProjectReturn: noop as never,
-          } as never,
+          store: store as never,
+          setStore: setStore as never,
+          setSelectedProjectID: (id) =>
+            setStore((s) => {
+              s.selectedProjectID = id;
+            }),
+          assistantTicketID: () => undefined,
+          setDetail: noop,
+          setDelivery: noop,
           board: {
             ticketList: () => [{ id: "t1", title: "Ship it" } as never],
             ticketIndex: () => ({ byID: new Map([["t1", { id: "t1", title: "Ship it" }]]) }),
@@ -648,19 +766,19 @@ describe("window-state, command-state, board-projection, and localStorage persis
         setInboxFeedbackID: noop,
         refreshTicketDetail: async () => undefined,
         refreshConversation: async () => undefined,
-        publishWorkspaceLocation: (tab) => void published.push(tab?.id),
-        publishLocation: (loc) => void published.push(loc),
+        navigateForTab: (tab) => void published.push(tab?.id),
+        navigateTo: (loc) => void published.push(loc),
       });
 
       actions.selectTicket("t1", false, false, true);
       flush();
-      expect(ticketID()).toBe("t1");
+      expect(store.selectedTicketID).toBe("t1");
       expect(win.workspaceVisible()).toBe(true);
       expect(published.at(-1)).toBe("ticket:t1");
 
       actions.discardUnavailableTicket("t1");
       flush();
-      expect(ticketID()).toBeUndefined();
+      expect(store.selectedTicketID).toBeUndefined();
       expect(win.workspaceVisible()).toBe(false);
     });
   });

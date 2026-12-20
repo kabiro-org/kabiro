@@ -15,22 +15,16 @@ import { APIRequestError } from "../../shared/api-client";
 import { createSettingsAction } from "../../shared/settings-action";
 
 export type Release = ReleaseSettingsView["releases"][number];
-export type ReleaseDialog =
-  | { kind: "none" }
-  | {
-      kind: "confirm-publish";
-      version: string;
-      commitSHA: string;
-      notes: string;
-      commandID: string;
-    }
-  | { kind: "confirm-end"; releaseID: string }
-  | { kind: "confirm-rotate"; grantID: string; commandID: string }
-  | { kind: "confirm-revoke"; grantID: string }
-  | { kind: "show-credential"; username: string; token: string | null; revealed: boolean };
+export type ConfirmSpec = {
+  title: string;
+  body: string;
+  cancel: string;
+  confirm: string;
+  onConfirm: () => void;
+};
+export type CredentialModal = { username: string; token: string | null; revealed: boolean };
+type ReleaseScope = { readonly projectID: string; readonly refreshTick: number };
 
-const UNCONFIRMED = "Release command outcome is unconfirmed. Refresh before trying again.";
-const REFRESH_ERR = "Could not refresh releases. Refresh to try again.";
 const STATE_KEYS: Record<Release["state"], TranslationKey> = {
   pending: "settingsOps.releaseStatePending",
   dispatching: "settingsOps.releaseStateDispatching",
@@ -41,88 +35,101 @@ const STATE_KEYS: Record<Release["state"], TranslationKey> = {
   failed: "common.chatActivityFailed",
 };
 
-export const releaseStatus = (release: Release) => {
-  const status = t(STATE_KEYS[release.state]);
-  return release.endedAt ? t("settingsOps.releaseStatusEnded", { status }) : status;
+export const releaseStatus = (r: Release) => {
+  const status = t(STATE_KEYS[r.state]);
+  return r.endedAt ? t("settingsOps.releaseStatusEnded", { status }) : status;
 };
+
 export const releaseDateLabel = (value: string) =>
   formatDate(value, { day: "numeric", month: "short", year: "numeric" });
 
-export function focusDecision(trigger: HTMLElement) {
-  const entry = trigger.closest("li, dialog");
-  queueMicrotask(() => {
-    const el = entry?.querySelector<HTMLElement>(".release-confirmation");
-    el?.querySelector<HTMLElement>("h4")?.focus();
-    el?.scrollIntoView({ block: "nearest" });
-  });
-}
-
-export function createReleaseSettingsState(props: { projectID: string; active: boolean }) {
-  const [version, setVersion] = createSignal(() => {
+export function createReleaseSettingsState(props: {
+  projectID: string;
+  active: boolean;
+  refreshTick?: number | undefined;
+}) {
+  const resetText = () => {
     props.projectID;
     return "";
-  });
-  const [notes, setNotes] = createSignal(() => {
-    props.projectID;
-    return "";
-  });
-  const [name, setName] = createSignal(() => {
-    props.projectID;
-    return "";
-  });
-  const [scope, setScope] = createSignal<"git" | "packages">("git");
-  const [dialog, setDialog] = createSignal<ReleaseDialog>((): ReleaseDialog => {
+  };
+  const resetModal = () => {
     props.projectID;
     props.active;
-    return { kind: "none" };
-  });
+    return undefined;
+  };
+  const [version, setVersion] = createSignal(resetText);
+  const [notes, setNotes] = createSignal(resetText);
+  const [name, setName] = createSignal(resetText);
+  const [scope, setScope] = createSignal<"git" | "packages">("git");
+  const [confirm, setConfirm] = createSignal<ConfirmSpec | undefined>(resetModal);
+  const [credential, setCredential] = createSignal<CredentialModal | undefined>(resetModal);
   const action = createSettingsAction({
-    fallbackError: UNCONFIRMED,
-    scope: () => props.projectID,
+    fallbackError: t("common.unexpectedError"),
+    scope: () => `${props.projectID}:${props.active}`,
   });
 
-  const runEpoch = createMemo(() => ({ projectID: props.projectID, active: props.active }));
-  let accessCommand:
-    | { epoch: object; commandID: string; name: string; scope: "git" | "packages" }
-    | undefined;
-
-  const releases = createLiveQuery<ReleaseSettingsView>({
-    scope: () => (props.active && props.projectID ? props.projectID : undefined),
-    readSource: (projectId) => ({ projectId, scope: "releases", resourceId: projectId }),
-    staleCacheKey: (id) => `releases:project:${id}`,
-    fetch: (projectID, signal) =>
+  const queryScope = createMemo<ReleaseScope | undefined>(() =>
+    props.active && props.projectID
+      ? { projectID: props.projectID, refreshTick: props.refreshTick ?? 0 }
+      : undefined,
+  );
+  const releases = createLiveQuery<ReleaseSettingsView, ReleaseScope>({
+    scope: queryScope,
+    readSource: ({ projectID }) => ({
+      projectId: projectID,
+      scope: "releases",
+      resourceId: projectID,
+    }),
+    staleCacheKey: ({ projectID }) => `releases:project:${projectID}`,
+    fetch: ({ projectID }, signal) =>
       getProjectReleases({ data: projectID, ...(signal ? { signal } : {}) }),
-    fallbackError: REFRESH_ERR,
-    formatError: () => REFRESH_ERR,
+    fallbackError: t("settingsOps.releaseDetailsUnavailable"),
+    formatError: () => t("settingsOps.releaseDetailsUnavailable"),
   });
 
-  const runAction = (execute: (current: () => boolean) => Promise<string | undefined>) => {
-    const startEpoch = untrack(runEpoch);
-    const isCurrent = () => !action.disposed() && untrack(runEpoch) === startEpoch;
+  const run = (execute: () => Promise<string | undefined>) => {
+    const startScope = untrack(queryScope);
+    const isCurrent = () => !action.disposed() && untrack(queryScope) === startScope;
     void action.run(
       async () => {
         try {
-          const msg = await execute(isCurrent);
+          const msg = await execute();
           if (isCurrent()) await releases.reload();
           return msg;
         } catch (cause) {
-          throw cause instanceof APIRequestError ? cause : new Error(UNCONFIRMED);
+          throw cause instanceof APIRequestError ? cause : new Error(t("common.unexpectedError"));
         }
       },
       { isCurrent, notice: (msg) => msg },
     );
   };
 
+  const confirmAndRun = (
+    spec: Omit<ConfirmSpec, "onConfirm">,
+    execute: () => Promise<string | undefined>,
+  ) =>
+    setConfirm({
+      ...spec,
+      onConfirm: () =>
+        run(async () => {
+          const msg = await execute();
+          setConfirm(undefined);
+          return msg;
+        }),
+    });
+
   const view = releases.data;
-  const activePublication = () =>
-    Boolean(view()?.releases.some((r) => !r.endedAt && !["published", "failed"].includes(r.state)));
-  const versionError = () =>
+  const activePublication = createMemo(() =>
+    Boolean(view()?.releases.some((r) => !r.endedAt && !["published", "failed"].includes(r.state))),
+  );
+  const versionError = createMemo(() =>
     version() && !releaseVersion.safeParse(version()).success
       ? "Use a stable version such as 1.4.0, without a v prefix."
       : view()?.releases.some((r) => r.version === version())
         ? "This version is already reserved. Choose a new version."
-        : "";
-  const publishReady = () => {
+        : "",
+  );
+  const publishReady = createMemo(() => {
     const v = view();
     return Boolean(
       v?.canPublish &&
@@ -132,9 +139,7 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
         (!v.contract || v.configured) &&
         !activePublication(),
     );
-  };
-  const showCredential = (result: { username: string; token: string | null }) =>
-    setDialog({ kind: "show-credential", ...result, revealed: false });
+  });
 
   return {
     view,
@@ -147,8 +152,12 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     scope,
     setScope,
     loadError: releases.error,
-    dialog,
-    setDialog,
+    confirm,
+    setConfirm,
+    credential,
+    closeCredential: () => setCredential(undefined),
+    toggleCredentialReveal: () =>
+      setCredential((c) => (c ? { ...c, revealed: !c.revealed } : undefined)),
     busy: action.busy,
     error: action.error,
     notice: action.notice,
@@ -156,95 +165,92 @@ export function createReleaseSettingsState(props: { projectID: string; active: b
     versionError,
     versionHint: () => Boolean(!version() && publishReady()),
     canReview: () => Boolean(publishReady() && version() && !versionError()),
-    reload: () => releases.reload(),
-    reviewPublication: (commitSHA: string) => {
+    requestPublish: (commitSHA: string, onPublished: () => void) => {
       if (!untrack(() => Boolean(publishReady() && version() && !versionError()))) return;
-      setDialog({
-        kind: "confirm-publish",
-        version: version(),
-        commitSHA,
-        notes: notes(),
-        commandID: crypto.randomUUID(),
-      });
+      const [ver, relNotes, commandID] = [version(), notes(), crypto.randomUUID()];
+      confirmAndRun(
+        {
+          title: t("settingsOps.releaseConfirmPublishTitle", { version: ver }),
+          body: t("settingsOps.releaseConfirmPublishWarning"),
+          cancel: t("settingsOps.releaseEditVersionBtn"),
+          confirm: t("settingsOps.releasePublishVersionBtn", { version: ver }),
+        },
+        async () => {
+          await publishProjectRelease({
+            data: {
+              id: props.projectID,
+              input: { version: ver, commitSHA, notes: relNotes, commandID },
+            },
+          });
+          setVersion("");
+          setNotes("");
+          onPublished();
+          return "Publication requested. Check Release history for its outcome.";
+        },
+      );
     },
-    confirmPublish: (
-      p: Extract<ReleaseDialog, { kind: "confirm-publish" }>,
-      onPublished?: () => void,
-    ) =>
-      runAction(async (cur) => {
-        await publishProjectRelease({
+    reconcileRelease: (id: string) =>
+      run(async () => {
+        await reconcileProjectRelease({ data: { projectId: props.projectID, id } });
+        return t("settingsOps.releaseCheckOutcomeBtn");
+      }),
+    requestEndAttempt: (id: string) =>
+      confirmAndRun(
+        {
+          title: t("settingsOps.releaseEndAttemptTitle"),
+          body: t("settingsOps.releaseEndAttemptWarning"),
+          cancel: t("settingsOps.releaseKeepAttemptBtn"),
+          confirm: t("settingsOps.releaseConfirmEndAttemptBtn"),
+        },
+        async () => {
+          await endProjectPublication({ data: { projectId: props.projectID, id } });
+          return undefined;
+        },
+      ),
+    submitAccess: (onCreated: () => void) =>
+      run(async () => {
+        const result = await createReleaseAccess({
           data: {
             id: props.projectID,
-            input: {
-              version: p.version,
-              commitSHA: p.commitSHA,
-              notes: p.notes,
-              commandID: p.commandID,
-            },
+            input: { commandID: crypto.randomUUID(), name: name(), scope: scope() },
           },
         });
-        if (!cur()) return undefined;
-        setDialog({ kind: "none" });
-        setVersion("");
-        setNotes("");
-        onPublished?.();
-        return "Publication requested. Check Release history for its outcome.";
-      }),
-    reconcileRelease: (releaseID: string) =>
-      runAction(async (cur) => {
-        await reconcileProjectRelease({ data: { projectId: props.projectID, id: releaseID } });
-        return cur() ? "Outcome checked. No new run was started." : undefined;
-      }),
-    confirmEndAttempt: (releaseID: string) =>
-      runAction(async (cur) => {
-        await endProjectPublication({ data: { projectId: props.projectID, id: releaseID } });
-        if (cur()) setDialog({ kind: "none" });
-        return undefined;
-      }),
-    submitAccess: (onCreated?: () => void) =>
-      runAction(async (cur) => {
-        setDialog({ kind: "none" });
-        const epoch = untrack(runEpoch);
-        if (
-          accessCommand?.epoch !== epoch ||
-          accessCommand.name !== name() ||
-          accessCommand.scope !== scope()
-        )
-          accessCommand = {
-            epoch,
-            commandID: crypto.randomUUID(),
-            name: name(),
-            scope: scope(),
-          };
-        const { commandID, name: grantName, scope: grantScope } = accessCommand;
-        const result = await createReleaseAccess({
-          data: { id: props.projectID, input: { commandID, name: grantName, scope: grantScope } },
-        });
-        if (!cur()) return undefined;
-        accessCommand = undefined;
-        showCredential(result);
+        setCredential({ ...result, revealed: false });
         setName("");
-        onCreated?.();
+        onCreated();
         return undefined;
       }),
-    confirmRotation: (grantID: string, commandID: string) =>
-      runAction(async (cur) => {
-        const result = await rotateReleaseAccess({
-          data: { projectId: props.projectID, id: grantID, input: commandID },
-        });
-        if (!cur()) return undefined;
-        showCredential(result);
-        return "Old access revoked. Install the replacement credential in the consumer.";
-      }),
-    confirmRevocation: (grantID: string) =>
-      runAction(async (cur) => {
-        await revokeReleaseAccess({ data: { projectId: props.projectID, id: grantID } });
-        if (!cur()) return undefined;
-        setDialog({ kind: "none" });
-        return "Read access revoked. Already downloaded content cannot be recalled.";
-      }),
-    toggleCredentialReveal: () =>
-      setDialog((c) => (c.kind === "show-credential" ? { ...c, revealed: !c.revealed } : c)),
+    requestRotation: (id: string, grantName: string) => {
+      const commandID = crypto.randomUUID();
+      confirmAndRun(
+        {
+          title: t("settingsOps.releaseRotateConfirmTitle", { name: grantName }),
+          body: t("settingsOps.releaseRotateConfirmDesc"),
+          cancel: t("settingsOps.releaseKeepCredentialBtn"),
+          confirm: t("settingsOps.releaseConfirmRotationBtn"),
+        },
+        async () => {
+          const res = await rotateReleaseAccess({
+            data: { projectId: props.projectID, id, input: commandID },
+          });
+          setCredential({ ...res, revealed: false });
+          return undefined;
+        },
+      );
+    },
+    requestRevocation: (id: string, grantName: string) =>
+      confirmAndRun(
+        {
+          title: t("settingsOps.releaseRevokeConfirmTitle", { name: grantName }),
+          body: t("settingsOps.releaseRevokeConfirmDesc"),
+          cancel: t("common.keepAccess"),
+          confirm: t("settingsOps.releaseConfirmRevocationBtn"),
+        },
+        async () => {
+          await revokeReleaseAccess({ data: { projectId: props.projectID, id } });
+          return undefined;
+        },
+      ),
   };
 }
 

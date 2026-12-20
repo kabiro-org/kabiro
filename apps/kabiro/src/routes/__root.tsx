@@ -3,7 +3,6 @@ import {
   createRootRouteWithContext,
   type ErrorComponentProps,
   HeadContent,
-  Outlet,
   Scripts,
   useRouter,
 } from "@tanstack/solid-router";
@@ -14,8 +13,8 @@ import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
 import { PREPAINT_LOCALE_SCRIPT } from "../app/i18n/client";
-import { seedBootstrapPlanningCache } from "../app/realtime/planning-queries";
 import type { LiveQueryCache } from "../app/realtime/cache";
+import { seedBootstrapPlanningCache } from "../app/realtime/planning-queries";
 import { PREPAINT_THEME_SCRIPT } from "../app/ui/theme";
 import { getBootstrap } from "../platform/server-functions/platform";
 import "../app/styles/tokens.css";
@@ -27,12 +26,7 @@ export interface KabiroRouterContext {
 }
 
 function RootComponent() {
-  return (
-    <>
-      <Kabiro />
-      <Outlet />
-    </>
-  );
+  return <Kabiro />;
 }
 
 function RootErrorComponent(props: ErrorComponentProps) {
@@ -62,7 +56,7 @@ export const Route = createRootRouteWithContext<KabiroRouterContext>()({
     }
     return bootstrap;
   },
-  staleTime: 30_000,
+  staleTime: Number.POSITIVE_INFINITY,
   head: () => ({
     meta: [
       { charSet: "utf-8" },

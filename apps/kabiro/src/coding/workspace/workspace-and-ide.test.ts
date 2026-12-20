@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 import type { createDatabase } from "#db/client";
 import { personalWorkspaceIdentity } from "#domain/digests";
@@ -7,12 +10,12 @@ import {
   kabiroDarkTheme,
   kabiroTheme,
   kabiroThemeIDForMode,
-  parseKabiroThemeMessage,
+  parseKabiroThemeSyncMessage,
 } from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-theme";
 import {
   isTreeTouchClick,
   treeTouchGesture,
-} from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-tree-touch";
+} from "../../../../../deploy/theia-ide/kabiro-ide-extension/src/browser/kabiro-dom";
 import { luminance } from "../../../../../test/fixtures/visual-contrast";
 import {
   isThemePreference,
@@ -32,9 +35,8 @@ import {
   workspaceTabRuntimeURL,
 } from "../../shared/workspace-tabs";
 import { appResponseNotice, boundedCause, previewStatus } from "../runtime/runtime-workspace-state";
-import { pruneMap } from "./compute-access";
 import { createDeveloperIDEEdge, isEditorApplicationFile } from "./developer-ide-edge";
-import { developmentPreviewMessage, selectedSourcePreparation } from "./ide-messages";
+import { developmentPreviewMessage } from "./ide-messages";
 
 const ATTEMPT_ID = "01994a7d-0000-7000-8000-000000000001";
 const WORKSPACE_ID = "01994a7d-0000-7000-8000-000000000002";
@@ -258,88 +260,6 @@ describe("workspace-tabs", () => {
   });
 });
 
-describe("selected-source-preparation", () => {
-  const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
-
-  test("debounces selection, bounds concurrency to latest pending project, and recovers after failure/close", async () => {
-    const debouncedCalls: string[] = [];
-    const debounced = selectedSourcePreparation(async (id) => void debouncedCalls.push(id));
-    debounced.select("initial");
-    await Bun.sleep(300);
-    expect(debouncedCalls).toEqual([]);
-    debounced.select(undefined);
-    await Bun.sleep(500);
-    expect(debouncedCalls).toEqual([]);
-    debounced.select("chosen");
-    await Bun.sleep(800);
-    expect(debouncedCalls).toEqual(["chosen"]);
-    debounced.close();
-
-    const first = Promise.withResolvers<void>();
-    const queuedCalls: string[] = [];
-    const queued = selectedSourcePreparation(async (id) => {
-      queuedCalls.push(id);
-      if (id === "a") await first.promise;
-    }, 0);
-    queued.select("a");
-    await tick();
-    for (const id of ["b", "c", "d"]) queued.select(id);
-    await tick();
-    expect(queuedCalls).toEqual(["a"]);
-    first.resolve();
-    await tick();
-    expect(queuedCalls).toEqual(["a", "d"]);
-    queued.select("d");
-    await tick();
-    expect(queuedCalls).toHaveLength(2);
-    queued.close();
-
-    const failingFirst = Promise.withResolvers<void>();
-    const failCalls: string[] = [];
-    const failing = selectedSourcePreparation(async (id) => {
-      failCalls.push(id);
-      if (id === "a") await failingFirst.promise;
-      throw new Error("Denied");
-    }, 0);
-    failing.select("a");
-    await tick();
-    failing.select("b");
-    failing.select(undefined);
-    failingFirst.resolve();
-    await tick();
-    expect(failCalls).toEqual(["a"]);
-    failing.select("c");
-    await tick();
-    expect(failCalls).toEqual(["a", "c"]);
-    failing.select("d");
-    failing.close();
-    await tick();
-    expect(failCalls).toHaveLength(2);
-
-    // Deduplicates already-prepared and in-flight projects across selection toggles
-    const inFlightGate = Promise.withResolvers<void>();
-    const dedupCalls: string[] = [];
-    const dedup = selectedSourcePreparation(async (id) => {
-      dedupCalls.push(id);
-      if (id === "p1") await inFlightGate.promise;
-    }, 0);
-    dedup.select("p1");
-    await tick();
-    dedup.select(undefined);
-    dedup.select("p1");
-    inFlightGate.resolve();
-    await tick();
-    dedup.select(undefined);
-    dedup.select("p1");
-    await tick();
-    dedup.markPrepared("p2");
-    dedup.select("p2");
-    await tick();
-    expect(dedupCalls).toEqual(["p1"]);
-    dedup.close();
-  });
-});
-
 describe("developer-ide-edge optimizations", () => {
   test.each([
     ["/bundle.js", true],
@@ -365,7 +285,6 @@ describe("developer-ide-edge optimizations", () => {
     const projectID = "22222222-2222-4222-8222-222222222222";
     const missingProjectID = "33333333-3333-4333-8333-333333333333";
     const expectedWsID = personalWorkspaceIdentity(projectID, userID).workspaceID;
-    const seenAcceptEncodings: Record<string, string | null> = {};
     const brChunk = brotliCompressSync("export const ok = 1;");
 
     const sessionChain = {
@@ -378,34 +297,18 @@ describe("developer-ide-edge optimizations", () => {
       db: { select: () => sessionChain },
     } as unknown as ReturnType<typeof createDatabase>;
 
-    const upstream = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch(req) {
-        const pathname = new URL(req.url).pathname;
-        seenAcceptEncodings[pathname] = req.headers.get("accept-encoding");
-        if (pathname === "/") {
-          return new Response(
-            '<!doctype html><html><head><meta name="kabiro-origin" content="https://spoof.test"><title>IDE</title></head><body></body></html>',
-            { headers: { "content-type": "text/html; charset=utf-8" } },
-          );
-        }
-        if (pathname === "/chunks/app.mjs") {
-          return new Response(brChunk, {
-            headers: {
-              "content-type": "text/javascript; charset=utf-8",
-              "content-encoding": "br",
-            },
-          });
-        }
-        return new Response("ok");
-      },
-    });
+    const bundleDir = mkdtempSync(join(tmpdir(), "kabiro-ide-unit-"));
+    mkdirSync(join(bundleDir, "chunks"), { recursive: true });
+    writeFileSync(
+      join(bundleDir, "index.html"),
+      '<!doctype html><html><head><meta name="kabiro-origin" content="https://spoof.test"><title>IDE</title></head><body></body></html>',
+    );
+    writeFileSync(join(bundleDir, "chunks/app-ABCD1234.mjs"), "export const ok = 1;");
+    writeFileSync(join(bundleDir, "chunks/app-ABCD1234.mjs.br"), brChunk);
     try {
-      const origin = `http://127.0.0.1:${upstream.port}`;
       const edge = createDeveloperIDEEdge(
         database,
-        async () => origin,
+        bundleDir,
         {
           get: async (workspaceID: string) => {
             if (workspaceID !== expectedWsID)
@@ -414,8 +317,6 @@ describe("developer-ide-edge optimizations", () => {
               workspaceID,
               label: "Personal",
               state: "ready" as const,
-              serviceID: "s",
-              epoch: 1,
               failure: null,
             };
           },
@@ -428,6 +329,7 @@ describe("developer-ide-edge optimizations", () => {
           revokeEditor: () => {},
           sweep: () => {},
         } as never,
+        { skipAccessCheck: true },
       );
 
       const issued = new URL(
@@ -466,17 +368,16 @@ describe("developer-ide-edge optimizations", () => {
       expect(html).not.toContain("https://spoof.test");
 
       const chunkRes = await edge.route(
-        new Request(new URL("chunks/app.mjs", editorURL), {
+        new Request(new URL("chunks/app-ABCD1234.mjs", editorURL), {
           headers: { cookie, "accept-encoding": "gzip, br" },
         }),
       );
       expect(chunkRes.status).toBe(200);
-      expect(seenAcceptEncodings["/chunks/app.mjs"]).toBe("gzip, br");
       expect(chunkRes.headers.get("content-encoding")).toBe("br");
-      expect(chunkRes.headers.get("cache-control")).toBe("private, max-age=86400, immutable");
+      expect(chunkRes.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
       expect(new Uint8Array(await chunkRes.arrayBuffer())).toEqual(new Uint8Array(brChunk));
     } finally {
-      await upstream.stop(true);
+      rmSync(bundleDir, { recursive: true, force: true });
     }
   });
 });
@@ -502,14 +403,14 @@ describe("source-review", () => {
       expect(sourceReviewURL(bad)).toBeUndefined();
 
     expect(forgejoSsoURL("https://git.kabiro.local/org/repo/pulls/2/files")).toBe(
-      "https://git.kabiro.local/user/oauth2/Kabiro?redirect_to=%2Forg%2Frepo%2Fpulls%2F2%2Ffiles",
+      "https://git.kabiro.local/org/repo/pulls/2/files",
     );
     expect(forgejoSsoURL("https://git.kabiro.local/org/repo/actions/runs/5?job=1")).toBe(
-      "https://git.kabiro.local/user/oauth2/Kabiro?redirect_to=%2Forg%2Frepo%2Factions%2Fruns%2F5%3Fjob%3D1",
+      "https://git.kabiro.local/org/repo/actions/runs/5?job=1",
     );
-    expect(
-      forgejoSsoURL("https://git.kabiro.local/user/oauth2/Kabiro?redirect_to=%2Forg%2Frepo"),
-    ).toBe("https://git.kabiro.local/user/oauth2/Kabiro?redirect_to=%2Forg%2Frepo");
+    expect(forgejoSsoURL("https://git.kabiro.local/org/repo")).toBe(
+      "https://git.kabiro.local/org/repo",
+    );
     expect(forgejoSsoURL("javascript:alert(1)")).toBeUndefined();
   });
 });
@@ -595,10 +496,16 @@ describe("IDE messages, themes, touch gestures, and app theme preference", () =>
     expect(kabiroDarkTheme.json.semanticHighlighting).toBe(true);
     expect(kabiroDarkTheme.json.tokenColors.length).toBeGreaterThan(100);
 
-    expect(parseKabiroThemeMessage({ type: "kabiro:set-theme", theme: "dark" })).toBe("dark");
-    expect(parseKabiroThemeMessage({ type: "kabiro:set-theme", theme: "light" })).toBe("light");
-    expect(parseKabiroThemeMessage({ type: "kabiro:set-theme", theme: "sepia" })).toBeUndefined();
-    expect(parseKabiroThemeMessage({ type: "other", theme: "dark" })).toBeUndefined();
+    expect(parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "dark" })?.mode).toBe(
+      "dark",
+    );
+    expect(parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "light" })?.mode).toBe(
+      "light",
+    );
+    expect(
+      parseKabiroThemeSyncMessage({ type: "kabiro:set-theme", theme: "sepia" })?.mode,
+    ).toBeUndefined();
+    expect(parseKabiroThemeSyncMessage({ type: "other", theme: "dark" })?.mode).toBeUndefined();
     expect(kabiroThemeIDForMode("light")).toBe("kabiro-light");
     expect(kabiroThemeIDForMode("dark")).toBe("kabiro-dark");
   });
@@ -670,20 +577,5 @@ describe("IDE messages, themes, touch gestures, and app theme preference", () =>
     writeStoredThemePreference("system", storage);
     expect(store.has(THEME_STORAGE_KEY)).toBe(false);
     expect(readStoredThemePreference(storage)).toBe("system");
-  });
-});
-
-describe("workspace compute access helpers", () => {
-  test("pruneMap enforces both inclusive and strict limits on removable entries only", () => {
-    const m = new Map<string, boolean>([
-      ["a", true],
-      ["b", false],
-      ["c", true],
-      ["d", true],
-    ]);
-    pruneMap(m, 3, (removable) => removable, false);
-    expect([...m.keys()]).toEqual(["b", "c", "d"]);
-    pruneMap(m, 3, (removable) => removable, true);
-    expect([...m.keys()]).toEqual(["b", "d"]);
   });
 });

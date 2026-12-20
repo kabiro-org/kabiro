@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { defineRelations } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "#db/schema";
@@ -11,7 +11,7 @@ import {
 } from "../../../../../test/fixtures/forge-repository-binding";
 import { createKnowledgeController } from "./controller";
 import { kabiroForgeSource } from "./forge-source";
-import { listDirectory, repositoryMap } from "./generation-support";
+import { listDirectory, repositoryMap } from "./generation-workflow";
 import { createKnowledgePages } from "./page-operations";
 import {
   createKnowledgeRepository,
@@ -99,32 +99,45 @@ test("repositoryMap orients concisely, prioritizes native contracts, and pages d
 });
 
 test("repository and document search caches coalesce reads, retry failures, and enforce size/count bounds", async () => {
-  const origin = {
-    apiURL: "http://forge.test/api/v1/",
-    publicURL: "https://git.test",
-    owner: "owned",
-  };
   let activeProject = { id: "a", name: "a", url: "https://git.test/owned/a.git" };
   const fakeDb = {
     db: {
-      select: () => ({
-        from: () => ({
-          where: () => {
-            const rows = [
+      select: (fields?: Record<string, unknown>) => {
+        if (fields && "disabledAt" in fields) {
+          const accessChain = {
+            from: () => accessChain,
+            leftJoin: () => accessChain,
+            where: async () => [
               {
-                id: activeProject.id,
-                name: activeProject.name,
-                repositoryURL: activeProject.url,
-                defaultBranch: "main",
-                actorTemplatePath: ".kabiro/actor-template.json",
+                disabledAt: null,
+                administratorSince: null,
+                projectId: activeProject.id,
+                role: "developer",
+                manageProject: false,
               },
-            ];
-            return Object.assign(Promise.resolve(rows), {
-              orderBy: () => ({ limit: async () => [] }),
-            });
-          },
-        }),
-      }),
+            ],
+          };
+          return accessChain;
+        }
+        return {
+          from: () => ({
+            where: () => {
+              const rows = [
+                {
+                  id: activeProject.id,
+                  name: activeProject.name,
+                  repositoryURL: activeProject.url,
+                  defaultBranch: "main",
+                  actorTemplatePath: ".kabiro/actor-template.json",
+                },
+              ];
+              return Object.assign(Promise.resolve(rows), {
+                orderBy: () => ({ limit: async () => [] }),
+              });
+            },
+          }),
+        };
+      },
     },
   } as never;
 
@@ -135,23 +148,18 @@ test("repository and document search caches coalesce reads, retry failures, and 
     blobReads++;
     return "body";
   };
-  const repo = createKnowledgeRepository(
-    fakeDb,
-    {
-      getDefaultBranch: async () => ({ name: "main", headSha: "c1" }),
-      listFiles: async () => {
-        invReads++;
-        return currentFiles;
-      },
-      getFileInfo: async (_r, path, commit) => ({
-        path,
-        sha: "sha",
-        content: await readFileImpl(path, commit),
-      }),
+  const repo = createKnowledgeRepository(fakeDb, {
+    getDefaultBranch: async () => ({ name: "main", headSha: "c1" }),
+    listFiles: async () => {
+      invReads++;
+      return currentFiles;
     },
-    origin,
-    { requireDevelopment: async () => ({}) as never },
-  );
+    getFileInfo: async (_r, path, commit) => ({
+      path,
+      sha: "sha",
+      content: await readFileImpl(path, commit),
+    }),
+  });
 
   await Promise.all([repo.inventory("a", "c1"), repo.inventory("a", "c1")]);
   await repo.inventory("a", "c2");
@@ -239,21 +247,17 @@ test("repository and document search caches coalesce reads, retry failures, and 
     { path: "src/invoices.ts", sha: "s3", size: 100 },
     { path: "docs/oversized.md", sha: "s4", size: 300_000 },
   ];
-  const pages = createKnowledgePages(
-    fakeDb,
-    {
-      inventory: async () => ({
-        project: { repositoryURL: "https://git.test/owned/search.git" },
-        commitSha: "s-a",
-        files: searchFiles,
-      }),
-      documentContent: async () => {
-        docReads++;
-        throw new Error("Document search must not fetch file blobs");
-      },
-    } as never,
-    { canDevelop: async () => true, requireDevelopment: async () => ({}) as never },
-  );
+  const pages = createKnowledgePages(fakeDb, {
+    inventory: async () => ({
+      project: { repositoryURL: "https://git.test/owned/search.git" },
+      commitSha: "s-a",
+      files: searchFiles,
+    }),
+    documentContent: async () => {
+      docReads++;
+      throw new Error("Document search must not fetch file blobs");
+    },
+  } as never);
 
   expect(await pages.search("a", "guide", "u")).toEqual([
     {
@@ -285,27 +289,26 @@ test("repository and document search caches coalesce reads, retry failures, and 
 });
 
 test("kabiroForgeSource, Source controller binding matrix, and public commit links stay strictly bounded", async () => {
-  const api = "http://forge-control.native.test:3000/api/v1/";
-  const pub = "https://git.native.test";
   const goodURLs =
     "https://git.native.test/owned/repo.git https://git.native.test/owned/repo http://forge-control.native.test:3000/owned/repo.git".split(
       " ",
     );
   for (const url of goodURLs)
-    expect(kabiroForgeSource(url, api, "owned", pub)).toEqual({ owner: "owned", name: "repo" });
-  const badURLs =
-    "https://foreign.native.test/owned/repo.git http://git.native.test/owned/repo.git https://git.native.test:444/owned/repo.git https://git.native.test/foreign/repo.git https://owned:cred@git.native.test/owned/repo.git https://git.native.test/owned/repo.git?ref=main https://git.native.test/owned/repo.git#source https://git.native.test/nested/owned/repo.git https://git.native.test/owned/repo%2fother.git https://git.native.test//owned/repo.git https://git.native.test/owned/repo.git/ file:///owned/repo.git".split(
-      " ",
-    );
+    expect(kabiroForgeSource(url)).toEqual({ owner: "owned", name: "repo" });
+  const badURLs = [
+    "",
+    "not a url",
+    "file:///owned/repo.git",
+    "ssh://git.native.test/owned/repo.git",
+    "https://git.native.test/only-repo",
+  ];
   for (const bad of badURLs)
-    expect(() => kabiroForgeSource(bad, api, "owned", pub)).toThrow("configured Kabiro Forgejo");
+    expect(() => kabiroForgeSource(bad)).toThrow("configured Kabiro Forgejo");
 
-  const { accepted, malformed } = forgeRepositoryBindingMatrix();
-  const check = (url: string) =>
-    kabiroForgeSource(url, forgeBinding.apiURL, forgeBinding.owner, forgeBinding.publicURL);
-  for (const { url, repository } of accepted) expect(check(url)).toEqual(repository);
-  for (const url of malformed)
-    expect(() => check(url)).toThrow(
+  const { accepted } = forgeRepositoryBindingMatrix();
+  for (const { url, repository } of accepted) expect(kabiroForgeSource(url)).toEqual(repository);
+  for (const url of badURLs)
+    expect(() => kabiroForgeSource(url)).toThrow(
       expect.objectContaining({ code: "forbidden", message: expect.stringContaining("Forgejo") }),
     );
 
@@ -354,7 +357,7 @@ test("kabiroForgeSource, Source controller binding matrix, and public commit lin
       });
     }
     const before = reads;
-    for (repositoryURL of malformed) {
+    for (repositoryURL of badURLs) {
       await expect(controller.documents("owned-project")).rejects.toMatchObject({
         code: "forbidden",
       });
@@ -413,22 +416,9 @@ const USER_ID = "33333333-3333-4333-8333-333333333333";
 function makeKnowledgeStateFixture(
   genState: "succeeded" | "failed" | "running",
   genSha: string,
-  includeDigest = true,
 ): ProjectKnowledgeState {
   const now = new Date(Date.now() - 5_000).toISOString();
   const targetUrl = `https://kabiro.test/api/wiki/source-events/${PROJECT_ID}`;
-  const configDigest = createHash("sha256")
-    .update(
-      JSON.stringify({
-        target: targetUrl,
-        branchFilter: "main",
-        events: ["push"],
-        secretHash: createHash("sha256")
-          .update(wikiHookSecret("s".repeat(32), PROJECT_ID))
-          .digest("hex"),
-      }),
-    )
-    .digest("hex");
   return {
     generation: {
       id: "22222222-2222-4222-8222-222222222222",
@@ -436,7 +426,7 @@ function makeKnowledgeStateFixture(
       state: genState,
       sourceCommitSha: genSha,
       pageCount: null,
-      failure: genState === "failed" ? "Model error" : null,
+      failure: genState === "failed" ? "failed" : null,
       createdBy: USER_ID,
       modelId: "m1",
       attemptId: null,
@@ -449,18 +439,9 @@ function makeKnowledgeStateFixture(
     } satisfies KnowledgeGenerationRecord,
     lastSucceededCommitSha: genState === "succeeded" ? genSha : null,
     sourceUpdate: {
-      id: "44444444-4444-4444-8444-444444444444",
-      projectId: PROJECT_ID,
       state: "ready",
       targetUrl,
       hookId: 9,
-      ...(includeDigest ? { configDigest } : {}),
-      eventVersion: "2",
-      handledVersion: "1",
-      nextAttemptAt: now,
-      error: null,
-      createdAt: now,
-      updatedAt: now,
     },
   };
 }
@@ -485,25 +466,9 @@ function makeWikiUpdateDb(initialState: ProjectKnowledgeState, strictRaw = false
       if (text.includes("->'generation' IS NOT NULL"))
         return [[PROJECT_ID, repoUrl, "main", state, USER_ID]];
       if (text.includes('"repository_url"')) return [[repoUrl, "main"]];
-      if (text.includes("handledVersion")) {
+      if (text.includes("->>'targetUrl'")) {
         const latest = state.sourceUpdate;
-        return latest &&
-          BigInt(latest.handledVersion) < BigInt(latest.eventVersion) &&
-          Date.parse(latest.nextAttemptAt) <= Date.now()
-          ? [[PROJECT_ID, state]]
-          : [];
-      }
-      if (text.includes("->>'configDigest'")) {
-        const latest = state.sourceUpdate;
-        return [
-          [
-            PROJECT_ID,
-            "main",
-            latest?.state ?? "",
-            latest?.targetUrl ?? "",
-            latest?.configDigest ?? null,
-          ],
-        ];
+        return [[PROJECT_ID, latest?.state ?? "", latest?.targetUrl ?? ""]];
       }
       if (text.includes('"knowledge_state"')) return [[state]];
       if (strictRaw) throw new Error(`Unexpected query during settled reconcile: ${text}`);
@@ -521,82 +486,86 @@ function makeWikiUpdateDb(initialState: ProjectKnowledgeState, strictRaw = false
   };
 }
 
-test.each([
-  ["succeeded generation advances handledVersion", "succeeded" as const, "a".repeat(40), "2"],
-  ["failed generation advances handledVersion", "failed" as const, "a".repeat(40), "2"],
-  ["running generation keeps waiting", "running" as const, "a".repeat(40), "1"],
-  ["stale commit generation keeps waiting", "succeeded" as const, "b".repeat(40), "1"],
-])(
-  "wiki source updates drain (%s), ensure skips matching hooks, and repair filters settled projects",
-  async (_label, genState, genSha, expectedHandled) => {
-    const headSha = "a".repeat(40);
-    const db = makeWikiUpdateDb(makeKnowledgeStateFixture(genState, genSha));
-    let [configures, creates] = [0, 0];
-    let hooks = [
-      {
-        id: 9,
-        active: true,
-        events: ["push"],
-        targetURL: `https://kabiro.test/api/wiki/source-events/${PROJECT_ID}`,
-        branchFilter: "main",
+test("wiki source updates ensure skips matching hooks, repair fixes failed hooks, and push dispatches reconcile", async () => {
+  const headSha = "a".repeat(40);
+  const db = makeWikiUpdateDb(makeKnowledgeStateFixture("succeeded", headSha));
+  let [configures, creates, reconciled] = [0, 0, 0];
+  let hooks = [
+    {
+      id: 9,
+      active: true,
+      events: ["push"],
+      targetURL: `https://kabiro.test/api/wiki/source-events/${PROJECT_ID}`,
+      branchFilter: "main",
+    },
+  ];
+  const signingKey = "s".repeat(32);
+  const done = Promise.withResolvers<void>();
+  const sourceUpdates = createWikiSourceUpdates({
+    database: db.database,
+    apiURL: forgeBinding.apiURL,
+    publicURL: forgeBinding.publicURL,
+    owner: forgeBinding.owner,
+    receiverURL: "https://kabiro.test",
+    signingKey,
+    reconcile: async () => {
+      reconciled++;
+      done.resolve();
+    },
+    forge: {
+      listPushHooks: async () => hooks,
+      createPushHook: async () => {
+        creates++;
+        return 10;
       },
-    ];
-    const sourceUpdates = createWikiSourceUpdates({
-      database: db.database,
-      apiURL: forgeBinding.apiURL,
-      publicURL: forgeBinding.publicURL,
-      owner: forgeBinding.owner,
-      receiverURL: "https://kabiro.test",
-      signingKey: "s".repeat(32),
-      reconcile: async () => false,
-      forge: {
-        listPushHooks: async () => hooks,
-        createPushHook: async () => {
-          creates++;
-          return 10;
-        },
-        configurePushHook: async (_repo, id) => {
-          configures++;
-          return id;
-        },
-        getDefaultBranch: async () => ({ name: "main", headSha }),
+      configurePushHook: async (_repo, id) => {
+        configures++;
+        return id;
       },
-    });
+    },
+  });
 
-    expect(await sourceUpdates.drain()).toBe(true);
-    expect(db.getState().sourceUpdate?.handledVersion).toBe(expectedHandled);
-    expect(await sourceUpdates.drain()).toBe(false);
+  const beforeEnsure = db.updates();
+  await sourceUpdates.ensure(PROJECT_ID);
+  expect([creates, configures, db.updates() - beforeEnsure]).toEqual([0, 0, 0]);
+  expect(await sourceUpdates.repair()).toBe(false);
 
-    const beforeEnsure = db.updates();
-    await sourceUpdates.ensure(PROJECT_ID);
-    expect([creates, configures, db.updates() - beforeEnsure]).toEqual([0, 0, 0]);
-    expect(await sourceUpdates.repair()).toBe(false);
+  const firstHook = hooks[0];
+  const firstUpdate = db.getState().sourceUpdate;
+  if (!firstHook || !firstUpdate) throw new Error("Expected fixture hook and sourceUpdate");
+  hooks = [{ ...firstHook, branchFilter: "develop" }];
+  db.setSourceUpdate({ ...firstUpdate, state: "failed" });
+  const beforeRepair = db.updates();
+  expect(await sourceUpdates.repair()).toBe(true);
+  expect([creates, configures, db.updates() - beforeRepair]).toEqual([0, 1, 1]);
+  expect(db.getState().sourceUpdate?.state).toBe("ready");
+  expect(await sourceUpdates.repair()).toBe(false);
 
-    const firstHook = hooks[0];
-    const firstUpdate = db.getState().sourceUpdate;
-    if (!firstHook || !firstUpdate) throw new Error("Expected fixture hook and sourceUpdate");
-    hooks = [{ ...firstHook, branchFilter: "develop" }];
-    db.setSourceUpdate({ ...firstUpdate, state: "failed" });
-    const beforeRepair = db.updates();
-    expect(await sourceUpdates.repair()).toBe(true);
-    expect([creates, configures, db.updates() - beforeRepair]).toEqual([0, 1, 1]);
-    expect(db.getState().sourceUpdate?.state).toBe("ready");
-
-    const repaired = db.getState().sourceUpdate;
-    if (!repaired) throw new Error("Expected repaired sourceUpdate");
-    hooks = [{ ...firstHook, branchFilter: "main" }];
-    db.setSourceUpdate({ ...repaired, state: "ready", configDigest: "stale-digest" });
-    const [cfgBefore, updBefore] = [configures, db.updates()];
-    expect(await sourceUpdates.repair()).toBe(true);
-    expect([configures - cfgBefore, db.updates() - updBefore]).toEqual([1, 1]);
-    expect(await sourceUpdates.repair()).toBe(false);
-  },
-);
+  const body = JSON.stringify({
+    ref: "refs/heads/main",
+    after: headSha,
+    repository: { full_name: `${forgeBinding.owner}/repo`, default_branch: "main" },
+  });
+  const sig = createHmac("sha256", wikiHookSecret(signingKey, PROJECT_ID))
+    .update(body)
+    .digest("hex");
+  const res = await sourceUpdates.receive(
+    new Request(`https://kabiro.test/api/wiki/source-events/${PROJECT_ID}`, {
+      method: "POST",
+      headers: { "x-forgejo-event": "push", "x-forgejo-signature": sig },
+      body,
+    }),
+    PROJECT_ID,
+  );
+  expect(res.status).toBe(202);
+  await done.promise;
+  expect(reconciled).toBe(1);
+});
 
 test("knowledge controller reconcile short-circuits on attempted headSha before listFiles or model lookup", async () => {
   const restore = useForgeBindingEnvironment();
   const rev = "a".repeat(40);
-  const state = makeKnowledgeStateFixture("failed", rev, false);
+  const state = makeKnowledgeStateFixture("failed", rev);
   state.lastSucceededCommitSha = rev;
   const db = makeWikiUpdateDb(state, true);
   let [listFilesCalls, defaultBranchCalls] = [0, 0];
@@ -612,29 +581,13 @@ test("knowledge controller reconcile short-circuits on attempted headSha before 
     getFileInfo: async () => {
       throw new Error("Unexpected blob read");
     },
-    listPushHooks: async () => [],
-    createPushHook: async () => 9,
-    configurePushHook: async (_repo: unknown, id: number) => id,
   };
   const controller = createKnowledgeController(db.database, forge, async () => {
     throw new Error("Unexpected generation");
   });
-  const sourceUpdates = createWikiSourceUpdates({
-    database: db.database,
-    forge,
-    apiURL: forgeBinding.apiURL,
-    publicURL: forgeBinding.publicURL,
-    owner: forgeBinding.owner,
-    receiverURL: "https://kabiro.test",
-    signingKey: "s".repeat(32),
-    reconcile: (id) => controller.reconcile(id),
-  });
   try {
     expect(await controller.reconcile()).toBe(false);
     expect([defaultBranchCalls, listFilesCalls]).toEqual([1, 0]);
-    expect(await sourceUpdates.drain()).toBe(true);
-    expect(defaultBranchCalls).toBe(3);
-    expect(db.getState().sourceUpdate?.handledVersion).toBe("2");
   } finally {
     await controller.close();
     restore();

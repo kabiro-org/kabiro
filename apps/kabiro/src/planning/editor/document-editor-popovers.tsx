@@ -4,19 +4,43 @@ import { type TranslationKey, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon, type IconName } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
+import {
+  Menu,
+  MenuContent,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuItemIcon,
+  MenuSeparator,
+  MenuTrigger,
+} from "../../app/ui/menu";
 import { bindSurfaceLayer } from "../../app/ui/popover";
 import { VoiceInputButton } from "../../integrations/voice/client";
 import {
+  type BlockAction,
+  type BlockHandleInfo,
   type DocumentActiveMarks,
+  type DocumentBlock,
   type DocumentFormat,
   type DocumentSlashItem,
-  editorCommandHeight,
+  type EditorRectangle,
   editorPopoverPosition,
+  type TableCommand,
 } from "./document-model";
 
 export const isLinkShortcut = (e: KeyboardEvent): boolean =>
   (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k";
 
+const TABLE_ACTIONS: ReadonlyArray<readonly [TableCommand, TranslationKey]> = [
+  ["addColumnBefore", "tickets.editorTableAddColBefore"],
+  ["addColumnAfter", "tickets.editorTableAddColAfter"],
+  ["addRowBefore", "tickets.editorTableAddRowBefore"],
+  ["addRowAfter", "tickets.editorTableAddRowAfter"],
+  ["toggleHeaderRow", "tickets.editorTableToggleHeader"],
+  ["deleteColumn", "tickets.editorTableDeleteCol"],
+  ["deleteRow", "tickets.editorTableDeleteRow"],
+  ["deleteTable", "tickets.editorTableDelete"],
+];
 const SLASH_BLOCK_ICONS: Readonly<Record<string, IconName>> = {
   acceptance: "check-square",
   "non-goal": "minus-circle",
@@ -33,28 +57,27 @@ const SLASH_BLOCK_ICONS: Readonly<Record<string, IconName>> = {
   file: "file",
   voice: "mic",
 };
-const TOOLBAR_BLOCK_BUTTONS = [
-  { command: "paragraph", labelKey: "tickets.blockParagraph", text: "T" },
-  { command: "heading-1", labelKey: "tickets.blockHeading1", text: "H1" },
-  { command: "heading-2", labelKey: "tickets.blockHeading2", text: "H2" },
-  { command: "heading-3", labelKey: "tickets.blockHeading3", text: "H3" },
-] as const satisfies ReadonlyArray<{
-  command: DocumentActiveMarks["block"];
-  labelKey: TranslationKey;
-  text: string;
-}>;
-const TOOLBAR_MARK_BUTTONS = [
-  { command: "bold", labelKey: "tickets.editorFormatBold", icon: "bold" },
-  { command: "italic", labelKey: "tickets.editorFormatItalic", icon: "italic" },
-  { command: "strike", labelKey: "tickets.editorFormatStrike", icon: "strike" },
-  { command: "code", labelKey: "common.code", icon: "code" },
-] as const satisfies ReadonlyArray<{
-  command: "bold" | "italic" | "strike" | "code";
-  labelKey: TranslationKey;
-  icon: IconName;
-}>;
+const TOOLBAR_BLOCK_BUTTONS: ReadonlyArray<
+  readonly [DocumentActiveMarks["block"], TranslationKey, string]
+> = [
+  ["paragraph", "tickets.blockParagraph", "T"],
+  ["heading-1", "tickets.blockHeading1", "H1"],
+  ["heading-2", "tickets.blockHeading2", "H2"],
+  ["heading-3", "tickets.blockHeading3", "H3"],
+];
+const TOOLBAR_MARK_BUTTONS: ReadonlyArray<
+  readonly ["bold" | "italic" | "strike" | "code", TranslationKey, IconName]
+> = [
+  ["bold", "tickets.editorFormatBold", "bold"],
+  ["italic", "tickets.editorFormatItalic", "italic"],
+  ["strike", "tickets.editorFormatStrike", "strike"],
+  ["code", "common.code", "code"],
+];
 const SLASH_BLOCK_LABELS: Readonly<Record<string, string>> = {
-  ...Object.fromEntries(TOOLBAR_BLOCK_BUTTONS.map((b) => [b.command, b.text])),
+  paragraph: "T",
+  "heading-1": "H1",
+  "heading-2": "H2",
+  "heading-3": "H3",
   heading: "H2",
 };
 const SLASH_SECTION_KEYS: Readonly<Record<string, TranslationKey>> = {
@@ -63,70 +86,8 @@ const SLASH_SECTION_KEYS: Readonly<Record<string, TranslationKey>> = {
   structure: "tickets.editorSlashGroupStructure",
   document: "tickets.editorSlashGroupStructure",
 };
-
-function SlashBlockGlyph(props: { id: string }) {
-  return (
-    <Show
-      when={SLASH_BLOCK_ICONS[props.id]}
-      fallback={
-        <span
-          class={
-            SLASH_BLOCK_LABELS[props.id]
-              ? "font-sans text-[11px] font-bold leading-none tracking-tight"
-              : "font-mono text-[11px]"
-          }
-          aria-hidden="true"
-        >
-          {SLASH_BLOCK_LABELS[props.id] ?? "/"}
-        </span>
-      }
-    >
-      {(name) => <Icon name={name()} />}
-    </Show>
-  );
-}
-
-function ToolbarButton(props: {
-  label: string;
-  title?: string;
-  pressed: boolean;
-  onClick: () => void;
-  children: JSX.Element;
-}) {
-  return (
-    <Button
-      variant="ghost"
-      size="xs"
-      class="selection-toolbar-btn h-[var(--editor-format-control-height)] min-h-0 min-w-[var(--editor-format-control-height)] px-1.5 text-xs font-semibold text-ink aria-pressed:bg-accent aria-pressed:text-river-deep"
-      aria-label={props.label}
-      title={props.title ?? props.label}
-      aria-pressed={props.pressed ? "true" : "false"}
-      onClick={props.onClick}
-    >
-      {props.children}
-    </Button>
-  );
-}
-
-function LinkActionButton(props: {
-  label: string;
-  icon: IconName;
-  class?: string;
-  onClick: () => void;
-}) {
-  return (
-    <Button
-      variant="icon"
-      size="xs"
-      class={props.class}
-      aria-label={props.label}
-      title={props.label}
-      onClick={props.onClick}
-    >
-      <Icon name={props.icon} />
-    </Button>
-  );
-}
+const TOOLBAR_BTN_CLASS =
+  "selection-toolbar-btn h-[var(--editor-format-control-height)] min-h-0 min-w-[var(--editor-format-control-height)] px-1.5 text-xs font-semibold text-ink aria-pressed:bg-accent aria-pressed:text-river-deep";
 
 function DocumentLinkEditor(props: {
   inputLabel: string;
@@ -158,10 +119,13 @@ function DocumentLinkEditor(props: {
     props.onInsert(href);
   }
 
+  const actionLabel = () =>
+    t(props.initialHref ? "tickets.editorLinkUpdate" : "tickets.editorLinkInsert");
+
   return (
     <form
       class="document-link-editor grid w-full min-w-0 gap-2"
-      aria-label={t(props.initialHref ? "tickets.editorLinkUpdate" : "tickets.editorLinkInsert")}
+      aria-label={actionLabel()}
       onSubmit={(e) => {
         e.preventDefault();
         insert();
@@ -176,25 +140,37 @@ function DocumentLinkEditor(props: {
         </label>
         <div class="flex items-center gap-1">
           <Show when={props.initialHref && props.onOpenLink}>
-            <LinkActionButton
-              label={t("tickets.editorLinkOpen")}
-              icon="external"
+            <Button
+              variant="icon"
+              size="xs"
+              aria-label={t("tickets.editorLinkOpen")}
+              title={t("tickets.editorLinkOpen")}
               onClick={() => props.onOpenLink?.(props.initialHref ?? "")}
-            />
+            >
+              <Icon name="external" />
+            </Button>
           </Show>
           <Show when={props.initialHref && props.onUnlink}>
-            <LinkActionButton
-              label={t("tickets.editorLinkRemove")}
-              icon="trash"
+            <Button
+              variant="icon"
+              size="xs"
               class="text-danger! hover:text-danger!"
+              aria-label={t("tickets.editorLinkRemove")}
+              title={t("tickets.editorLinkRemove")}
               onClick={() => props.onUnlink?.()}
-            />
+            >
+              <Icon name="trash" />
+            </Button>
           </Show>
-          <LinkActionButton
-            label={t("tickets.editorLinkCancel")}
-            icon="close"
+          <Button
+            variant="icon"
+            size="xs"
+            aria-label={t("tickets.editorLinkCancel")}
+            title={t("tickets.editorLinkCancel")}
             onClick={props.onCancel}
-          />
+          >
+            <Icon name="close" />
+          </Button>
         </div>
       </div>
       <div class="document-link-fields flex min-w-0 items-center gap-2">
@@ -223,7 +199,7 @@ function DocumentLinkEditor(props: {
           class="document-link-insert flex-none whitespace-nowrap"
           disabled={!address().trim()}
         >
-          {t(props.initialHref ? "tickets.editorLinkUpdate" : "tickets.editorLinkInsert")}
+          {actionLabel()}
         </Button>
       </div>
       <Show when={error()}>
@@ -239,113 +215,87 @@ function DocumentLinkEditor(props: {
   );
 }
 
-const SELECTION_TOOLBAR_CLASS =
-  "selection-toolbar glass-document-popover transition-none absolute z-8 flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink [&:not([data-positioned])]:invisible";
-const COMMAND_MENU_CLASS =
-  "specification-command-menu caret-command-menu glass-menu absolute z-8 grid max-h-[min(24rem,50vh)] min-w-[15.5rem] max-w-[calc(100%-var(--space-4))] gap-0.5 overflow-y-auto p-1.5 [&:not([data-positioned])]:invisible";
-const COMMAND_MENU_ITEM_CLASS =
-  "flex w-full items-center gap-2.5 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-sm text-ink shadow-none transition-colors duration-[var(--duration-fast)] hover:bg-accent";
-
-function placeFloatingEditorPopover(
-  element: HTMLElement,
-  anchor: Range,
-  root: HTMLElement,
-  viewport: HTMLElement | null | undefined,
-  preferBelow: boolean,
-) {
-  if (!element.isConnected) return;
-  const origin = root.getBoundingClientRect();
-  const vp = (viewport ?? root).getBoundingClientRect();
-  const style = getComputedStyle(element);
-  const gap = Number.parseFloat(style.getPropertyValue("--space-2"));
-  const anchorBounds = anchor.getBoundingClientRect();
-  const bounds = {
-    left: Math.max(vp.left, 0) + gap,
-    right: Math.min(vp.right, innerWidth) - gap,
-    top: Math.max(vp.top, 0) + gap,
-    bottom: Math.min(vp.bottom, innerHeight) - gap,
-  };
-  if (preferBelow) {
-    const minH = Number.parseFloat(style.getPropertyValue("--space-12")) * 2;
-    element.style.maxHeight = `${editorCommandHeight(anchorBounds, bounds, gap, minH)}px`;
-  }
-  const size = element.getBoundingClientRect();
-  const pos = editorPopoverPosition({
-    anchor: anchorBounds,
-    bounds,
-    width: size.width,
-    height: size.height,
-    gap,
-    preferBelow,
-    align: preferBelow || element.classList.contains("is-link-editing") ? "start" : "center",
-  });
-  element.style.left = `${pos.left - origin.left}px`;
-  element.style.top = `${pos.top - origin.top}px`;
-  element.setAttribute("data-placement", "floating");
-  element.setAttribute("data-positioned", "true");
-}
-
-export function observeFloatingPosition(options: {
-  targets: ReadonlyArray<Element | null | undefined>;
-  scrollTargets?: ReadonlyArray<HTMLElement | Window | null | undefined>;
-  captureScroll?: boolean;
-  onBeforePlace?: () => void;
-  place: () => void;
-}): () => void {
-  let disposed = false;
-  const run = () => !disposed && options.place();
-  const observer = new ResizeObserver(run);
-  for (const target of options.targets) if (target) observer.observe(target);
-  const scrollTargets = (options.scrollTargets ?? []).filter((x): x is HTMLElement | Window =>
-    Boolean(x),
-  );
-  const capture = options.captureScroll ?? false;
-  for (const target of scrollTargets)
-    target.addEventListener("scroll", run, { capture, passive: true });
-  window.addEventListener("resize", run, { passive: true });
-  queueMicrotask(() => {
-    if (disposed) return;
-    options.onBeforePlace?.();
-    run();
-  });
-  return () => {
-    disposed = true;
-    observer.disconnect();
-    for (const target of scrollTargets) target.removeEventListener("scroll", run, capture);
-    window.removeEventListener("resize", run);
-  };
-}
-
-export function bindFloatingPopoverLifecycle(options: {
+/** Position a floating editor popover directly from ProseMirror coordsAtPos coordinates. */
+export function bindEditorPopover(options: {
   element: HTMLElement;
-  anchor: Range;
+  anchor: () => EditorRectangle | undefined;
   root: HTMLElement;
-  viewport?: HTMLElement | null | undefined;
-  preferBelow: boolean;
+  preferBelow: () => boolean;
   onDismiss: () => void;
   shouldKeepOpen?: () => boolean;
-}): () => void {
-  const stopPos = observeFloatingPosition({
-    targets: [options.element, options.viewport],
-    scrollTargets: [options.viewport],
-    place: () =>
-      placeFloatingEditorPopover(
-        options.element,
-        options.anchor,
-        options.root,
-        options.viewport,
-        options.preferBelow,
-      ),
-  });
+}): { place: () => void; dispose: () => void } {
+  const place = () => {
+    const anchor = options.anchor();
+    if (!anchor || !options.element.isConnected) return;
+    const [origin, size, preferBelow] = [
+      options.root.getBoundingClientRect(),
+      options.element.getBoundingClientRect(),
+      options.preferBelow(),
+    ];
+    const pos = editorPopoverPosition({
+      anchor,
+      bounds: { left: 8, top: 8, right: window.innerWidth - 8, bottom: window.innerHeight - 8 },
+      width: size.width,
+      height: size.height,
+      gap: 8,
+      preferBelow,
+      align:
+        preferBelow || options.element.classList.contains("is-link-editing") ? "start" : "center",
+    });
+    options.element.style.left = `${pos.left - origin.left}px`;
+    options.element.style.top = `${pos.top - origin.top}px`;
+    options.element.setAttribute("data-placement", "floating");
+    options.element.setAttribute("data-positioned", "true");
+  };
+  queueMicrotask(place);
+  window.addEventListener("resize", place, { passive: true });
   const unbindLayer = bindSurfaceLayer(options.element, {
     onDismiss: () => !options.shouldKeepOpen?.() && options.onDismiss(),
     closeOnFocusOut: false,
     autoFocus: false,
   });
-  return () => {
-    stopPos();
-    unbindLayer();
+  return {
+    place: () => queueMicrotask(place),
+    dispose: () => {
+      window.removeEventListener("resize", place);
+      unbindLayer();
+    },
   };
+}
+
+export function TableActionsMenu(props: { onCommand: (cmd: TableCommand) => void }) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <div
+      class="document-block-controls is-table-pill glass-document-popover absolute top-1.5 right-1.5 z-[var(--layer-menu)] flex items-center gap-1 rounded-xs border border-line-subtle px-1 py-0.5 text-xs shadow-control [&_button]:min-h-0 [&_button]:rounded-xs [&_button]:border-0 [&_button]:bg-transparent [&_button]:px-2 [&_button]:py-1 [&_button]:[font:inherit] [&_button]:text-ink-muted [&_button]:hover:bg-accent [&_button]:hover:text-ink"
+      role="toolbar"
+      aria-label={t("tickets.editorBlockControlsAria")}
+      onMouseDown={(e) => e.preventDefault()}
+    >
+      <Menu open={open()} onOpenChange={setOpen}>
+        <MenuTrigger aria-label={t("tickets.editorTableActionsAria")}>
+          {t("tickets.editorTableButton")}
+        </MenuTrigger>
+        <MenuContent
+          class="document-table-menu glass-document-popover min-w-[calc(var(--space-12)*3)] rounded-menu p-[var(--menu-padding)]"
+          align="end"
+          aria-label={t("tickets.editorTableActionsAria")}
+        >
+          <For each={TABLE_ACTIONS}>
+            {([command, labelKey]) => (
+              <MenuItem
+                value={command}
+                class="px-2 py-1 text-xs font-normal"
+                onSelect={() => props.onCommand(command)}
+              >
+                {t(labelKey)}
+              </MenuItem>
+            )}
+          </For>
+        </MenuContent>
+      </Menu>
+    </div>
+  );
 }
 
 export function handleSlashMenuKeyDown<T>(
@@ -386,18 +336,19 @@ export function DocumentSelectionToolbar(props: {
   ref?: ((element: HTMLDivElement) => void) | undefined;
   ariaLabel: string;
   linkEditing: boolean;
-  linkInputLabel: string;
   activeMarks?: DocumentActiveMarks | undefined;
   voiceActive?: boolean | undefined;
   voiceDisabled?: boolean | undefined;
-  onFormat: (command: DocumentFormat) => void;
-  onStartLink: () => void;
-  onApplyLink: (href: string) => void;
-  onOpenLink?: ((href: string) => void) | undefined;
-  onUnlink?: (() => void) | undefined;
-  onClose: () => void;
-  onVoiceStateChange?: ((active: boolean) => void) | undefined;
-  onVoiceTranscript: (transcript: string) => void;
+  actions: {
+    format(command: DocumentFormat): void;
+    startLink(): void;
+    applyLink(href: string): void;
+    openLink(href: string): void;
+    unlink(): void;
+    close(): void;
+    voiceState(active: boolean): void;
+    voiceTranscript(transcript: string): void;
+  };
   extraActions?: JSX.Element | undefined;
 }) {
   const blockType = () => props.activeMarks?.block ?? "paragraph";
@@ -405,7 +356,7 @@ export function DocumentSelectionToolbar(props: {
     <div
       ref={props.ref}
       class={[
-        SELECTION_TOOLBAR_CLASS,
+        "selection-toolbar glass-document-popover transition-none absolute z-8 flex min-h-8 max-w-[calc(100%-var(--space-4))] items-center gap-0.5 rounded-sm p-1 text-ink [&:not([data-positioned])]:invisible",
         { "is-link-editing w-[var(--editor-link-width)] p-3": Boolean(props.linkEditing) },
         { "is-voice-active": Boolean(props.voiceActive) },
       ]}
@@ -416,7 +367,7 @@ export function DocumentSelectionToolbar(props: {
         if (e.key !== "Escape" || props.voiceActive) return;
         e.preventDefault();
         e.stopPropagation();
-        props.onClose();
+        props.actions.close();
       }}
     >
       <Show
@@ -424,14 +375,18 @@ export function DocumentSelectionToolbar(props: {
         fallback={
           <>
             <For each={TOOLBAR_BLOCK_BUTTONS}>
-              {(item) => (
-                <ToolbarButton
-                  label={t(item.labelKey)}
-                  pressed={blockType() === item.command}
-                  onClick={() => props.onFormat(item.command)}
+              {([command, labelKey, text]) => (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  class={TOOLBAR_BTN_CLASS}
+                  aria-label={t(labelKey)}
+                  title={t(labelKey)}
+                  aria-pressed={blockType() === command ? "true" : "false"}
+                  onClick={() => props.actions.format(command)}
                 >
-                  {item.text}
-                </ToolbarButton>
+                  {text}
+                </Button>
               )}
             </For>
             <span
@@ -439,30 +394,37 @@ export function DocumentSelectionToolbar(props: {
               aria-hidden="true"
             />
             <For each={TOOLBAR_MARK_BUTTONS}>
-              {(item) => (
-                <ToolbarButton
-                  label={t(item.labelKey)}
-                  pressed={Boolean(props.activeMarks?.[item.command])}
-                  onClick={() => props.onFormat(item.command)}
+              {([command, labelKey, icon]) => (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  class={TOOLBAR_BTN_CLASS}
+                  aria-label={t(labelKey)}
+                  title={t(labelKey)}
+                  aria-pressed={props.activeMarks?.[command] ? "true" : "false"}
+                  onClick={() => props.actions.format(command)}
                 >
-                  <Icon name={item.icon} />
-                </ToolbarButton>
+                  <Icon name={icon} />
+                </Button>
               )}
             </For>
-            <ToolbarButton
-              label={t("tickets.editorFormatLink")}
+            <Button
+              variant="ghost"
+              size="xs"
+              class={TOOLBAR_BTN_CLASS}
+              aria-label={t("tickets.editorFormatLink")}
               title={`${t("tickets.editorFormatLink")} (⌘K)`}
-              pressed={Boolean(props.activeMarks?.linkHref)}
-              onClick={props.onStartLink}
+              aria-pressed={props.activeMarks?.linkHref ? "true" : "false"}
+              onClick={() => props.actions.startLink()}
             >
               <Icon name="link" />
-            </ToolbarButton>
+            </Button>
             <span class="selection-toolbar-voice inline-flex flex-none items-center">
               <VoiceInputButton
                 compact
                 disabled={props.voiceDisabled}
-                onStateChange={props.onVoiceStateChange}
-                onTranscript={props.onVoiceTranscript}
+                onStateChange={props.actions.voiceState}
+                onTranscript={props.actions.voiceTranscript}
               />
             </span>
             {props.extraActions}
@@ -470,12 +432,12 @@ export function DocumentSelectionToolbar(props: {
         }
       >
         <DocumentLinkEditor
-          inputLabel={props.linkInputLabel}
+          inputLabel={t("tickets.editorLinkAddress")}
           initialHref={props.activeMarks?.linkHref}
-          onInsert={props.onApplyLink}
-          onOpenLink={props.onOpenLink}
-          onUnlink={props.onUnlink}
-          onCancel={props.onClose}
+          onInsert={props.actions.applyLink}
+          onOpenLink={props.actions.openLink}
+          onUnlink={props.actions.unlink}
+          onCancel={props.actions.close}
         />
       </Show>
     </div>
@@ -492,7 +454,7 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
   return (
     <div
       ref={props.ref}
-      class={COMMAND_MENU_CLASS}
+      class="specification-command-menu caret-command-menu glass-menu absolute z-8 grid max-h-[min(24rem,50vh)] min-w-[15.5rem] max-w-[calc(100%-var(--space-4))] gap-0.5 overflow-y-auto p-1.5 [&:not([data-positioned])]:invisible"
       role="menu"
       aria-label={props.ariaLabel}
       onMouseDown={(e) => e.preventDefault()}
@@ -524,13 +486,13 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
               <Button
                 role="menuitem"
                 data-slash-index={index()}
-                class={`${COMMAND_MENU_ITEM_CLASS}${props.activeIndex === index() ? " active bg-accent text-river-deep" : ""}`}
+                class={`flex w-full items-center gap-2.5 rounded-menu-item border-0 bg-transparent px-2 py-1.5 text-left text-sm text-ink shadow-none transition-colors duration-[var(--duration-fast)] hover:bg-accent${props.activeIndex === index() ? " active bg-accent text-river-deep" : ""}`}
                 onPointerDown={(e) => e.preventDefault()}
                 onClick={() => props.onSelect(item())}
               >
                 <span
                   class={[
-                    "slash-menu-icon inline-grid size-[26px] flex-none place-items-center rounded-xs border border-line-subtle bg-metadata text-ink-muted [&>svg]:size-3.5",
+                    "slash-menu-icon inline-grid size-[26px] flex-none place-items-center rounded-xs border border-line-subtle bg-subpane text-ink-muted [&>svg]:size-3.5",
                     {
                       "border-line-accent bg-document text-river-deep": Boolean(
                         props.activeIndex === index(),
@@ -539,7 +501,23 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
                   ]}
                   aria-hidden="true"
                 >
-                  <SlashBlockGlyph id={item().id} />
+                  <Show
+                    when={SLASH_BLOCK_ICONS[item().id]}
+                    fallback={
+                      <span
+                        class={
+                          SLASH_BLOCK_LABELS[item().id]
+                            ? "font-sans text-[11px] font-bold leading-none tracking-tight"
+                            : "font-mono text-[11px]"
+                        }
+                        aria-hidden="true"
+                      >
+                        {SLASH_BLOCK_LABELS[item().id] ?? "/"}
+                      </span>
+                    }
+                  >
+                    {(name) => <Icon name={name()} />}
+                  </Show>
                 </span>
                 <span class="slash-menu-label min-w-0 flex-1 truncate font-medium">
                   {item().label}
@@ -547,7 +525,7 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
                 <Show when={item().command}>
                   {(cmd) => (
                     <span
-                      class="slash-command-hint flex-none rounded-xs bg-metadata px-1.5 py-0.5 font-mono text-[11px] font-normal leading-none text-ink-faint"
+                      class="slash-command-hint flex-none rounded-xs bg-subpane px-1.5 py-0.5 font-mono text-[11px] font-normal leading-none text-ink-faint"
                       aria-hidden="true"
                     >
                       {cmd()}
@@ -564,6 +542,112 @@ export function DocumentSlashMenu<T extends DocumentSlashItem>(props: {
           {t("tickets.editorNoMatchingBlocks")}
         </small>
       </Show>
+    </div>
+  );
+}
+
+const TURN_INTO_BLOCKS: ReadonlyArray<readonly [DocumentBlock, TranslationKey]> = [
+  ["paragraph", "tickets.blockParagraph"],
+  ["heading-1", "tickets.blockHeading1"],
+  ["heading-2", "tickets.blockHeading2"],
+  ["heading-3", "tickets.blockHeading3"],
+  ["bullet-list", "tickets.blockBulletList"],
+  ["checklist", "tickets.blockChecklist"],
+  ["callout", "tickets.blockCallout"],
+  ["toggle", "tickets.blockToggle"],
+  ["code-block", "tickets.blockCodeBlock"],
+];
+
+const GUTTER_BTN_CLASS =
+  "inline-grid size-6 min-h-0 min-w-0 cursor-pointer place-items-center rounded-xs border-0 bg-transparent p-0 text-ink-faint shadow-none transition-colors duration-[var(--duration-fast)] hover:bg-row-hover hover:text-ink [&_svg]:size-3.5";
+
+export function EditorBlockGutter(props: {
+  block: BlockHandleInfo;
+  menuOpen: boolean;
+  onMenuOpenChange(open: boolean): void;
+  onAdd(): void;
+  onAction(action: BlockAction): void;
+}) {
+  return (
+    <div
+      class="editor-block-gutter absolute -left-13 z-3 hidden items-center gap-0.5 pr-1 select-none md:flex"
+      style={{ top: `${Math.max(0, props.block.top)}px` }}
+      contenteditable={false}
+    >
+      <button
+        type="button"
+        class={GUTTER_BTN_CLASS}
+        aria-label={t("tickets.editorAddBlock")}
+        title={t("tickets.editorAddBlock")}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => props.onAdd()}
+      >
+        <Icon name="plus" />
+      </button>
+      <Menu open={props.menuOpen} onOpenChange={props.onMenuOpenChange}>
+        <MenuTrigger
+          class={GUTTER_BTN_CLASS}
+          aria-label={t("tickets.editorBlockActions")}
+          title={t("tickets.editorBlockActions")}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <Icon name="grip-vertical" />
+        </MenuTrigger>
+        <MenuContent
+          class="w-48"
+          align="start"
+          side="bottom"
+          aria-label={t("tickets.editorBlockActions")}
+        >
+          <Show when={props.block.canTurnInto !== false}>
+            <MenuGroup>
+              <MenuGroupLabel>{t("tickets.editorTurnInto")}</MenuGroupLabel>
+              <For each={TURN_INTO_BLOCKS}>
+                {([blockId, labelKey]) => (
+                  <MenuItem
+                    value={`turn:${blockId}`}
+                    onSelect={() => props.onAction({ turnInto: blockId })}
+                  >
+                    <Show when={SLASH_BLOCK_ICONS[blockId]}>
+                      {(name) => (
+                        <MenuItemIcon>
+                          <Icon name={name()} />
+                        </MenuItemIcon>
+                      )}
+                    </Show>
+                    <span>{t(labelKey)}</span>
+                  </MenuItem>
+                )}
+              </For>
+            </MenuGroup>
+            <MenuSeparator />
+          </Show>
+          <MenuGroup>
+            <Show when={props.block.index > 0}>
+              <MenuItem value="move-up" onSelect={() => props.onAction("move-up")}>
+                <span>{t("tickets.editorMoveUp")}</span>
+              </MenuItem>
+            </Show>
+            <Show when={props.block.index < props.block.count - 1}>
+              <MenuItem value="move-down" onSelect={() => props.onAction("move-down")}>
+                <span>{t("tickets.editorMoveDown")}</span>
+              </MenuItem>
+            </Show>
+            <MenuItem value="duplicate" onSelect={() => props.onAction("duplicate")}>
+              <MenuItemIcon>
+                <Icon name="copy" />
+              </MenuItemIcon>
+              <span>{t("tickets.editorDuplicateBlock")}</span>
+            </MenuItem>
+            <MenuItem value="delete" data-danger="true" onSelect={() => props.onAction("delete")}>
+              <MenuItemIcon>
+                <Icon name="trash" />
+              </MenuItemIcon>
+              <span>{t("tickets.editorDeleteBlock")}</span>
+            </MenuItem>
+          </MenuGroup>
+        </MenuContent>
+      </Menu>
     </div>
   );
 }

@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { SessionStepFailed, SessionUsageRecorded } from "@opencode/client";
 import {
   createModelUsage,
-  createUsageJournal,
   drainOpenCodeUsage,
+  listOpenCodeSessionTree,
   openCodeUsageEntry,
+  recordedModelUsage,
   type UsageEntry,
 } from "./journal";
 import { monthLocalBounds } from "./policy-views";
@@ -12,8 +13,9 @@ import { monthLocalBounds } from "./policy-views";
 describe("OpenCode usage accounting", () => {
   const mkEvent = (
     source: "generate" | "title" | "compaction" = "generate",
+    id = "event-owned",
   ): SessionUsageRecorded => ({
-    id: "event-owned",
+    id,
     created: 1_700_000_000_000,
     type: "session.usage.recorded",
     durable: { aggregateID: "session-owned", seq: 2, version: 1 },
@@ -44,27 +46,18 @@ describe("OpenCode usage accounting", () => {
     },
   );
 
-  test("drains OpenCode log with sequence deduplication and filters exact local 403 denial", async () => {
-    const ev = mkEvent("generate");
-    const records: Array<{ eventID: string; source: string; sequence: number }> = [];
-    const advanced: number[] = [];
-    const seq = await drainOpenCodeUsage({
+  test("drains OpenCode log with event deduplication and totals tokens", async () => {
+    const [ev1, ev2] = [mkEvent("generate", "evt-1"), mkEvent("title", "evt-2")];
+    const totals = await drainOpenCodeUsage({
       sessionID: "session-owned",
-      after: 1,
-      async *log(after) {
-        expect(after).toBe(1);
-        yield { ...ev, durable: { ...ev.durable, seq: 1 } };
-        yield ev;
-        yield ev;
+      async *log() {
+        yield ev1;
+        yield ev1;
+        yield ev2;
         yield { type: "log.synced", aggregateID: "session-owned", seq: 3 };
       },
-      record: async (entry, sequence) =>
-        void records.push({ eventID: entry.eventID, source: entry.source, sequence }),
-      advance: async (sequence) => void advanced.push(sequence),
     });
-    expect(records).toEqual([{ eventID: ev.id, source: "step", sequence: 2 }]);
-    expect(advanced).toEqual([3]);
-    expect(seq).toBe(3);
+    expect(totals).toEqual({ steps: 2, input: 200, output: 100, cacheRead: 80, cacheWrite: 10 });
 
     const failure: SessionStepFailed = {
       id: "event-owned",
@@ -82,12 +75,27 @@ describe("OpenCode usage accounting", () => {
       counters: { input: null, output: null },
     });
   });
+
+  test("lists OpenCode session tree across paginated levels", async () => {
+    const pages: Record<string, Array<{ id: string }>> = {
+      root: [{ id: "child-a" }, { id: "child-b" }],
+      "child-a": [{ id: "grandchild" }],
+    };
+    const tree = await listOpenCodeSessionTree(
+      {
+        session: {
+          list: async ({ parentID }) => ({ data: pages[parentID ?? ""] ?? [], cursor: {} }),
+        },
+      },
+      "root",
+    );
+    expect(tree).toEqual(["root", "child-a", "child-b", "grandchild"]);
+  });
 });
 
 describe("AI SDK usage sink", () => {
   test("records OpenAI/Anthropic counters and settles unobserved failures cleanly", async () => {
-    const entries: UsageEntry[] = [];
-    const settled: string[] = [];
+    const [entries, settled]: [UsageEntry[], string[]] = [[], []];
     const abort = new AbortController();
     const sink = {
       begin: async () => {},
@@ -126,6 +134,70 @@ describe("AI SDK usage sink", () => {
     expect(entries.at(-1)?.source).toBe("unobserved");
     expect(settled.at(-1)).toBe("failed");
   });
+
+  test("recordedModelUsage deduplicates events, retries after failure, and upserts cumulative totals", async () => {
+    const upserts: Array<Record<string, unknown>> = [];
+    let failNext = false;
+    const db = {
+      insert: () => ({
+        values: (values: Record<string, unknown>) => ({
+          onConflictDoUpdate: () => ({
+            returning: async () => {
+              if (failNext) {
+                failNext = false;
+                throw new Error("transient db write error");
+              }
+              upserts.push(values);
+              return [{ projectId: null }];
+            },
+          }),
+        }),
+      }),
+      execute: async () => [],
+    };
+    const sink = recordedModelUsage({ db } as unknown as Parameters<typeof recordedModelUsage>[0], {
+      id: "op-1",
+      projectID: null,
+      userID: null,
+      purpose: "requirements",
+      provider: "openai",
+      model: "gpt-test",
+    });
+
+    const step1: UsageEntry = {
+      eventID: "step:1",
+      source: "step",
+      outcome: "completed",
+      counters: { input: 10, output: 5, reasoning: 0, cacheRead: 2, cacheWrite: 1 },
+      occurredAt: new Date().toISOString(),
+    };
+    await sink.begin();
+    await sink.record(step1);
+    await sink.record(step1);
+    expect(upserts).toHaveLength(2);
+    expect(upserts[1]).toMatchObject({
+      steps: 1,
+      inputTokens: 10n,
+      outputTokens: 5n,
+      cacheReadTokens: 2n,
+      cacheWriteTokens: 1n,
+    });
+
+    failNext = true;
+    await expect(sink.record({ ...step1, eventID: "step:2" })).rejects.toThrow(
+      "transient db write error",
+    );
+    await sink.record({ ...step1, eventID: "step:2" });
+    await sink.settle("completed");
+    expect(upserts.at(-1)).toMatchObject({
+      steps: 2,
+      inputTokens: 20n,
+      outputTokens: 10n,
+      cacheReadTokens: 4n,
+      cacheWriteTokens: 2n,
+    });
+    expect(upserts.at(-1)?.["settledAt"]).toBeInstanceOf(Date);
+  });
 });
 
 describe("monthLocalBounds", () => {
@@ -134,101 +206,5 @@ describe("monthLocalBounds", () => {
       startLocal: "2026-12-01 00:00:00",
       endLocal: "2027-01-01 00:00:00",
     });
-  });
-});
-
-describe("usage journal shared deduplication and cursor cleanup", () => {
-  test("shares dedup and cursor state per database.client, prevents concurrent double-counts, retries after failure, and clears cursors on settle", async () => {
-    // postgres.js clients are callable functions; ensure WeakMap keys them cleanly.
-    const client = Object.assign(() => Promise.resolve([]), {});
-    let updateCalls = 0;
-    let failNextUpdate = false;
-    let releaseFirstUpdate: (() => void) | undefined;
-    let notifyUpdateStarted: (() => void) | undefined;
-    const firstUpdateStarted = new Promise<void>((r) => {
-      notifyUpdateStarted = r;
-    });
-    let blockFirstUpdate = true;
-    const db = {
-      select() {
-        return {
-          from() {
-            return {
-              where() {
-                return {
-                  limit: async () => [{ rate: null, settledAt: null }],
-                };
-              },
-            };
-          },
-        };
-      },
-      update() {
-        return {
-          set(values: Record<string, unknown>) {
-            return {
-              where() {
-                if ("settledAt" in values) {
-                  return { returning: async () => [] };
-                }
-                const run = async () => {
-                  updateCalls++;
-                  if (blockFirstUpdate) {
-                    blockFirstUpdate = false;
-                    notifyUpdateStarted?.();
-                    await new Promise<void>((r) => {
-                      releaseFirstUpdate = r;
-                    });
-                  }
-                  if (failNextUpdate) {
-                    failNextUpdate = false;
-                    throw new Error("transient db write error");
-                  }
-                  return [{ id: "op-1" }];
-                };
-                return { returning: run };
-              },
-            };
-          },
-        };
-      },
-    };
-    const database = { client, db } as unknown as Parameters<typeof createUsageJournal>[0];
-    const journalA = createUsageJournal(database);
-    const journalB = createUsageJournal(database);
-    const sampleEntry: UsageEntry = {
-      eventID: "evt-1",
-      source: "step",
-      outcome: "completed",
-      counters: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
-      occurredAt: new Date().toISOString(),
-    };
-
-    // Concurrent calls across two journal instances sharing the same client only write once.
-    const first = journalA.record("op-1", sampleEntry, { sessionID: "sess-a", sequence: 4 });
-    const duplicate = journalB.record("op-1", sampleEntry, { sessionID: "sess-a", sequence: 4 });
-    await duplicate;
-    await firstUpdateStarted;
-    expect(updateCalls).toBe(1);
-    releaseFirstUpdate?.();
-    await first;
-    expect(updateCalls).toBe(1);
-    expect(await journalB.cursor("op-1", "sess-a")).toBe(4);
-
-    // Failed DB update removes eventID from seen so retry succeeds.
-    failNextUpdate = true;
-    await expect(journalA.record("op-1", { ...sampleEntry, eventID: "evt-2" })).rejects.toThrow(
-      "transient db write error",
-    );
-    await journalB.record("op-1", { ...sampleEntry, eventID: "evt-2" });
-    expect(updateCalls).toBe(3);
-
-    // Settling removes all session cursors for that operation without affecting other operations.
-    await journalA.advance("op-1", "sess-b", 9);
-    await journalA.advance("op-2", "sess-a", 7);
-    await journalB.settle("op-1", "completed");
-    expect(await journalA.cursor("op-1", "sess-a")).toBe(0);
-    expect(await journalA.cursor("op-1", "sess-b")).toBe(0);
-    expect(await journalA.cursor("op-2", "sess-a")).toBe(7);
   });
 });

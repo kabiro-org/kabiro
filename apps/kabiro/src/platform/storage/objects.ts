@@ -17,21 +17,18 @@ export type PrivateObjects = {
   listPage?(prefix: string, continuationToken?: string): Promise<ObjectListPage>;
 };
 
-export function objectDigest(data: Uint8Array) {
-  return createHash("sha256").update(data).digest("hex");
-}
+export const objectDigest = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 
-export function objectStorageConfigured() {
-  return Boolean(
-    process.env["KABIRO_OBJECT_S3_BUCKET"] && process.env["KABIRO_OBJECT_S3_ENDPOINT"],
+export const objectStorageConfigured = () =>
+  Boolean(process.env["KABIRO_OBJECT_S3_BUCKET"] && process.env["KABIRO_OBJECT_S3_ENDPOINT"]);
+
+const storageError = (cause: unknown): never => {
+  if (cause instanceof CommandError) throw cause;
+  throw new CommandError(
+    "unavailable",
+    "The private file storage connection could not be confirmed.",
   );
-}
-
-function parseLastModified(raw: string | undefined): Date {
-  if (!raw) return new Date();
-  const parsed = new Date(raw);
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-}
+};
 
 export function createPrivateObjects(): PrivateObjects {
   const env = process.env;
@@ -45,19 +42,17 @@ export function createPrivateObjects(): PrivateObjects {
         "unavailable",
         "Kabiro file storage is unavailable. Check the installation's object storage service.",
       );
-    if (!client) {
-      client = new Bun.S3Client({
-        bucket,
-        endpoint,
-        region: env["KABIRO_OBJECT_S3_REGION"] ?? "garage",
-        ...(env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"]
-          ? { accessKeyId: env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"] }
-          : {}),
-        ...(env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"]
-          ? { secretAccessKey: env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"] }
-          : {}),
-      });
-    }
+    client ??= new Bun.S3Client({
+      bucket,
+      endpoint,
+      region: env["KABIRO_OBJECT_S3_REGION"] ?? "garage",
+      ...(env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"]
+        ? { accessKeyId: env["KABIRO_OBJECT_S3_ACCESS_KEY_ID"] }
+        : {}),
+      ...(env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"]
+        ? { secretAccessKey: env["KABIRO_OBJECT_S3_SECRET_ACCESS_KEY"] }
+        : {}),
+    });
     return client;
   }
 
@@ -96,11 +91,7 @@ export function createPrivateObjects(): PrivateObjects {
       }
       return response;
     } catch (cause) {
-      if (cause instanceof CommandError) throw cause;
-      throw new CommandError(
-        "unavailable",
-        "The private file storage connection could not be confirmed.",
-      );
+      return storageError(cause);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
@@ -109,44 +100,21 @@ export function createPrivateObjects(): PrivateObjects {
   async function put(key: string, data: Uint8Array, mediaType: string) {
     const response = await request(key, "PUT", data, mediaType);
     await response.body?.cancel();
-    if (!response.ok) throw new Error("File write could not be confirmed");
-  }
-
-  async function read(key: string) {
-    const response = await request(key, "GET");
-    if (response.status === 404) {
-      await response.body?.cancel();
-      throw new CommandError("unavailable", "The stored file is unavailable.");
-    }
-    const result = await readBoundedRequestBody(response, { maxBytes: 125 * 1024 * 1024 });
-    if (!result.ok)
-      throw new CommandError(
-        "unavailable",
-        "The stored file could not be read within its storage bound.",
-      );
-    return result.bytes;
+    if (!response.ok) throw new CommandError("unavailable", "File write could not be confirmed");
   }
 
   async function listPage(prefix: string, continuationToken?: string): Promise<ObjectListPage> {
-    let response: Awaited<ReturnType<InstanceType<typeof Bun.S3Client>["list"]>>;
-    try {
-      response = await storage().list({
-        prefix,
-        maxKeys: 1000,
-        ...(continuationToken ? { continuationToken } : {}),
-      });
-    } catch (cause) {
-      if (cause instanceof CommandError) throw cause;
-      throw new CommandError(
-        "unavailable",
-        "The private file storage connection could not be confirmed.",
-      );
-    }
+    const response = await storage()
+      .list({ prefix, maxKeys: 1000, ...(continuationToken ? { continuationToken } : {}) })
+      .catch(storageError);
     return {
-      entries: (response.contents ?? []).map((item) => ({
-        key: item.key,
-        lastModified: parseLastModified(item.lastModified),
-      })),
+      entries: (response.contents ?? []).map((item) => {
+        const parsed = item.lastModified ? new Date(item.lastModified) : undefined;
+        return {
+          key: item.key,
+          lastModified: parsed && !Number.isNaN(parsed.getTime()) ? parsed : new Date(),
+        };
+      }),
       ...(response.isTruncated && response.nextContinuationToken
         ? { nextContinuationToken: response.nextContinuationToken }
         : {}),
@@ -157,20 +125,32 @@ export function createPrivateObjects(): PrivateObjects {
     open: (key, range) => request(key, "GET", undefined, undefined, range, true),
     put,
     putNew: put,
-    read,
+    async read(key) {
+      const response = await request(key, "GET");
+      if (response.status === 404) {
+        await response.body?.cancel();
+        throw new CommandError("unavailable", "The stored file is unavailable.");
+      }
+      const result = await readBoundedRequestBody(response, { maxBytes: 125 * 1024 * 1024 });
+      if (!result.ok)
+        throw new CommandError(
+          "unavailable",
+          "The stored file could not be read within its storage bound.",
+        );
+      return result.bytes;
+    },
     async remove(key) {
-      const response = await request(key, "DELETE");
-      await response.body?.cancel();
+      await (await request(key, "DELETE")).body?.cancel();
     },
     listPage,
     async list(prefix) {
       const results: Array<{ key: string; lastModified: Date }> = [];
-      let continuationToken: string | undefined;
+      let token: string | undefined;
       for (let page = 0; page < 50; page++) {
-        const current = await listPage(prefix, continuationToken);
+        const current = await listPage(prefix, token);
         results.push(...current.entries);
         if (!current.nextContinuationToken) break;
-        continuationToken = current.nextContinuationToken;
+        token = current.nextContinuationToken;
       }
       return results;
     },

@@ -5,7 +5,6 @@ import type { RuntimeAttemptSpec } from "#db/schema";
 import { personalWorkspaceIdentity, ticketWorkspaceIdentity } from "#domain/digests";
 import { runtimeIdentity, substrateRepositoryCloneURL } from "#domain/runtime";
 import type { SystemContract } from "#domain/system-contract";
-import type { SubstrateProjectTemplate } from "#runtime-kubernetes/substrate-project-template";
 import { LIVE_TURN_STATES } from "../../agents/turn-authority/api";
 import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import {
@@ -13,19 +12,19 @@ import {
   workspaceAuthorityIn,
   workspaceWriteAuthorityIn,
 } from "../../platform/access/workspace";
-import { assertUntrashedChangeTicketIn } from "../../platform/installation/maintenance";
-import { policyIn } from "../../platform/usage/api";
-import { admitComputeIn } from "../../platform/usage/compute";
+import {
+  assertUntrashedChangeTicketIn,
+  withRuntimeSingleflight,
+} from "../../platform/installation/maintenance";
+import { admitComputeIn, policyIn } from "../../platform/usage/api";
 import { CommandError } from "../../shared/command-error";
 import { resolveRepositoryRevision } from "./git-http";
 import type { AttemptRow, createSubstrateLifecycle } from "./substrate";
 import {
   actorNameForAttempt,
   applyProjectExecutionPolicy,
-  previousCrashedOomResources,
   projectAtespaceName,
   readProjectEnvironmentIn,
-  resolveProjectBaseTag,
   type SubstrateInstallationConfiguration,
   substrateResourceReservation,
   substrateStagingOwner,
@@ -42,7 +41,6 @@ type Database = ReturnType<typeof createDatabase>;
 type Lifecycle = ReturnType<typeof createSubstrateLifecycle>;
 type RecordStart = (tx: DbExecutor, workspaceID: string) => Promise<void>;
 type IsolatedKind = "staging" | "publication" | "verification";
-type EnvScope = "development" | "main-preview";
 type WorkspaceRow = {
   owner: string | null;
   changeID: string | null;
@@ -50,12 +48,111 @@ type WorkspaceRow = {
   sourceRevision: string;
   kind: "personal" | "ticket";
 };
+type ProvisionRequest =
+  | {
+      kind: "workspace";
+      projectID: string;
+      ownerID: string;
+      userID: string;
+      changeID?: string | undefined;
+      recordStart?: RecordStart | undefined;
+      sourceOnly: boolean;
+    }
+  | {
+      kind: IsolatedKind;
+      projectID: string;
+      ownerID: string;
+      userID: string;
+      promotionID: string | null;
+      revision?: string | undefined;
+    };
 
 const inList = (values: readonly string[]) =>
   expression.join(
     values.map((v) => expression`${v}`),
     expression`, `,
   );
+
+const insertWorkspaceIn = (
+  tx: DbExecutor,
+  ws: {
+    id: string;
+    projectID: string;
+    kind: "personal" | "ticket";
+    ticketID: string | null;
+    changeID: string | null;
+    ownerUserID: string | null;
+    branch: string;
+    revision: string;
+    userID: string;
+  },
+) =>
+  tx.execute(expression`
+    INSERT INTO kabiro.development_workspace(
+      id, project_id, kind, ticket_id, change_id, owner_user_id, source_branch, source_revision, created_by)
+    VALUES(${ws.id}, ${ws.projectID}, ${ws.kind}, ${ws.ticketID}, ${ws.changeID},
+      ${ws.ownerUserID}, ${ws.branch}, ${ws.revision}, ${ws.userID})
+    ON CONFLICT DO NOTHING`);
+
+export async function ensureWorkspaceRecord(
+  database: Database,
+  userID: string,
+  selection: { projectID: string } | { changeID: string },
+  workspaceID: string,
+): Promise<void> {
+  const personal = "projectID" in selection;
+  const readIn = async (tx: DbExecutor) => {
+    const [existing] = await tx.execute<{ id: string }>(
+      expression`SELECT id FROM kabiro.development_workspace WHERE id=${workspaceID}`,
+    );
+    if (existing) return { existing: true as const };
+    const [approved] = personal
+      ? []
+      : await tx.execute<{
+          projectID: string;
+          ticketID: string;
+          revision: string;
+          branch: string;
+        }>(expression`
+          SELECT c.project_id AS "projectID", c.ticket_id AS "ticketID",
+            COALESCE(c.head_sha, c.base_sha) AS revision, c.branch_name AS branch
+          FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
+          WHERE c.id=${selection.changeID} AND c.state IN ('active','failed')
+            AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL`);
+    if (!personal && !approved)
+      throw new CommandError("unavailable", "Approved Ticket source is not ready");
+    const projectID = personal ? selection.projectID : approved?.projectID;
+    if (!projectID) throw new CommandError("not-found", "Project not found");
+    await projectDevelopmentAuthorityIn(tx, userID, projectID);
+    const [proj] = await tx.execute<{ repositoryURL: string; branch: string }>(expression`
+      SELECT repository_url AS "repositoryURL", default_branch AS branch FROM kabiro.project WHERE id=${projectID}`);
+    if (!proj) throw new CommandError("not-found", "Project not found");
+    return { existing: false as const, projectID, proj, approved };
+  };
+
+  await withRuntimeSingleflight(`runtime:${workspaceID}`, async () => {
+    const current = await database.db.transaction(readIn);
+    if (current.existing) return;
+    const revision =
+      current.approved?.revision ??
+      (await resolveRepositoryRevision(current.proj.repositoryURL, current.proj.branch));
+    const branch = current.approved?.branch ?? current.proj.branch;
+    await database.db.transaction(async (tx) => {
+      if ((await readIn(tx)).existing) return;
+      await insertWorkspaceIn(tx, {
+        id: workspaceID,
+        projectID: current.projectID,
+        kind: personal ? "personal" : "ticket",
+        ticketID: current.approved?.ticketID ?? null,
+        changeID: personal ? null : selection.changeID,
+        ownerUserID: personal ? userID : null,
+        branch,
+        revision,
+        userID,
+      });
+    });
+  });
+}
 
 async function authorizeWorkspaceStartIn(
   tx: DbExecutor,
@@ -76,93 +173,32 @@ async function authorizeWorkspaceStartIn(
     throw new CommandError("conflict", "Ticket execution is no longer active");
   if (sourceOnly) return void (await workspaceAuthorityIn(tx, workspaceID, userID));
   const [turn] = await tx.execute<{ createdBy: string }>(expression`
-    SELECT created_by AS "createdBy"
-    FROM kabiro.agent_turn WHERE change_id=${ws.changeID} AND state IN (${inList(LIVE_TURN_STATES)}) ORDER BY created_at DESC LIMIT 1`);
+    SELECT created_by AS "createdBy" FROM kabiro.agent_turn
+    WHERE change_id=${ws.changeID} AND state IN (${inList(LIVE_TURN_STATES)}) ORDER BY created_at DESC LIMIT 1`);
   if (turn) {
     await projectAuthorityIn(tx, userID, ws.projectID);
     if (turn.createdBy !== userID)
       throw new CommandError("forbidden", "Ticket execution requires its current admitted turn");
     return;
   }
-  const [integration] = await tx.execute<{ id: string }>(expression`
-    SELECT c.id FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id AND p.delivery_queue_change_id=c.id
-    WHERE c.id=${ws.changeID} AND c.state='active' AND c.cancel_requested_at IS NULL AND c.created_by=${userID} AND c.session_state='committed'`);
-  await (integration
+  const [committed] = await tx.execute<{ id: string }>(expression`
+    SELECT id FROM kabiro.change WHERE id=${ws.changeID} AND state='active'
+      AND cancel_requested_at IS NULL AND created_by=${userID} AND session_state='committed'`);
+  await (committed
     ? projectAuthorityIn(tx, userID, ws.projectID)
     : workspaceWriteAuthorityIn(tx, workspaceID, userID));
 }
 
-async function authorizeIsolatedScopeIn(
-  tx: DbExecutor,
-  opts: {
-    kind: IsolatedKind;
-    projectID: string;
-    ownerID: string;
-    promotionID: string | null;
-    userID: string;
-    attemptID: string;
-    revision?: string | undefined;
-  },
-): Promise<{ revision: string; repository: string; actorTemplatePath: string }> {
-  const { kind, projectID, ownerID, promotionID, userID, attemptID } = opts;
-  await (kind === "publication" ? projectDevelopmentAuthorityIn : projectAuthorityIn)(
-    tx,
-    userID,
-    projectID,
-  );
-  type Scope = { revision: string; repository: string; actorTemplatePath: string };
-  if (kind === "verification") {
-    const [row] = await tx.execute<Scope>(expression`
-      SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", v.commit_sha AS revision
-      FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL
-        JOIN kabiro.project p ON p.id=c.project_id JOIN kabiro.verification v ON v.change_id=c.id AND v.id=${ownerID}
-      WHERE c.project_id=${projectID} AND c.state='active' AND c.cancel_requested_at IS NULL AND c.session_state IS DISTINCT FROM 'stopped'
-        AND v.created_by=${userID} AND v.state IN ('pending','runner-starting','running') AND v.action_run_id IS NOT NULL
-        AND (v.meta->>'runnerUuid') IS NOT NULL AND (v.meta->>'runnerToken') IS NOT NULL AND (v.meta->>'runnerJobHandle') IS NOT NULL
-        AND (v.runtime_attempt_id IS NULL OR v.runtime_attempt_id=${attemptID})`);
-    if (!row)
-      throw new CommandError("conflict", "Current exact native Verification authority is required");
-    return row;
-  }
-  if (kind === "publication") {
-    const [row] = await tx.execute<Scope>(expression`
-      SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", r.commit_sha AS revision
-      FROM kabiro.project_release r JOIN kabiro.project p ON p.id=r.project_id
-      WHERE (r.id=${ownerID} OR r.attempt_id=${ownerID}) AND r.attempt_id IS NOT NULL AND r.project_id=${projectID}
-        AND r.created_by=${userID} AND r.state='running' AND r.attempt_state='running' AND r.run_id IS NOT NULL
-        AND r.runner_uuid IS NOT NULL AND r.runner_token IS NOT NULL AND r.job_handle IS NOT NULL AND r.version IS NOT NULL
-        AND (r.runtime_attempt_id IS NULL OR r.runtime_attempt_id=${attemptID})`);
-    if (!row)
-      throw new CommandError("conflict", "Current exact native publication job is required");
-    return row;
-  }
-  if (promotionID) {
-    const [row] = await tx.execute<Scope>(expression`
-      SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", c.staging_promotion->>'commitSha' AS revision
-      FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id AND t.trashed_at IS NULL JOIN kabiro.project p ON p.id=c.project_id
-      WHERE c.project_id=${projectID} AND c.staging_promotion->>'id'=${promotionID}
-        AND c.meta->'merge'->>'state'='succeeded' AND c.meta->'merge'->>'commitSha'=c.staging_promotion->>'commitSha'
-        AND (((c.staging_promotion->>'state') IN ('pending','starting') AND c.state='delivering' AND c.cancel_requested_at IS NULL)
-          OR (c.staging_promotion->>'state'='succeeded' AND c.state='delivered' AND p.staging_attempt_id=${attemptID}))
-        AND ((${ownerID === promotionID} AND (c.staging_promotion->>'replacementRuntimeAttemptId') IS NULL)
-          OR c.staging_promotion->>'replacementRuntimeAttemptId'=${attemptID})`);
-    if (!row)
-      throw new CommandError(
-        "conflict",
-        "Current approved exact-commit native promotion is required",
-      );
-    return row;
-  }
-  const [proj] = await tx.execute<{
-    repository: string;
-    branch: string;
-    actorTemplatePath: string;
-  }>(expression`
-    SELECT repository_url AS repository, default_branch AS branch, actor_template_path AS "actorTemplatePath"
-    FROM kabiro.project WHERE id=${projectID}`);
-  if (!proj) throw new CommandError("not-found", "Project not found");
-  const revision = opts.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch));
-  return { revision, repository: proj.repository, actorTemplatePath: proj.actorTemplatePath };
+async function resolveEnvRow(
+  db: DbExecutor,
+  projectID: string,
+  priorSpec: RuntimeAttemptSpec | null | undefined,
+  envScope: "development" | "main-preview" | null,
+): Promise<NonNullable<RuntimeAttemptSpec["environment"]>> {
+  if (priorSpec?.environment) return priorSpec.environment;
+  if (!envScope) return { environment: "development", version: 0, secretKey: null };
+  const e = await readProjectEnvironmentIn(db, projectID, envScope);
+  return { environment: envScope, version: e?.version ?? 0, secretKey: e?.secretKey ?? null };
 }
 
 export function createSubstrateProvisioner(deps: {
@@ -175,16 +211,34 @@ export function createSubstrateProvisioner(deps: {
 }) {
   const { database, secret, installation, lifecycle, readConfiguration, readContract } = deps;
 
+  type PreparedAssets = {
+    revision: string;
+    projectTemplate: FrozenProjectTemplate;
+    actorTemplatePath: string;
+    contract: SystemContract | null;
+    envRow: NonNullable<RuntimeAttemptSpec["environment"]>;
+    specExtra?: Partial<RuntimeAttemptSpec> | undefined;
+    ownerColumns: {
+      workspaceID?: string | null;
+      changeID?: string | null;
+      verificationID?: string | null;
+      isolatedOwnerID?: string | null;
+      isolatedKind?: IsolatedKind | null;
+    };
+    beforeInsertInTx?: ((tx: DbExecutor) => Promise<void>) | undefined;
+    afterInsertInTx?: ((tx: DbExecutor) => Promise<void>) | undefined;
+  };
+
   async function resolveWorkspaceTarget(
     projectID: string,
     userID: string,
     changeID?: string,
     selectedID?: string,
-  ): Promise<string> {
+  ) {
     if (!selectedID)
-      return changeID
-        ? ticketWorkspaceIdentity(changeID).workspaceID
-        : personalWorkspaceIdentity(projectID, userID).workspaceID;
+      return (
+        changeID ? ticketWorkspaceIdentity(changeID) : personalWorkspaceIdentity(projectID, userID)
+      ).workspaceID;
     if (changeID)
       throw new CommandError("conflict", "Ticket Workspace selection is fixed by its Change");
     const sel = await database.db.transaction((tx) =>
@@ -193,148 +247,6 @@ export function createSubstrateProvisioner(deps: {
     if (sel.kind !== "personal" || sel.projectID !== projectID || !sel.ownerID)
       throw new CommandError("not-found", "Personal Workspace not found");
     return selectedID;
-  }
-
-  async function linkIsolatedOwnerIn(
-    tx: DbExecutor,
-    o: {
-      kind: IsolatedKind;
-      projectID: string;
-      ownerID: string;
-      promotionID: string | null;
-      attemptID: string;
-    },
-  ) {
-    if (o.kind === "verification") {
-      const [bound] = await tx.execute<{ changeId: string }>(expression`
-        UPDATE kabiro.verification SET runtime_attempt_id=${o.attemptID}, state='runner-starting', updated_at=now()
-        WHERE id=${o.ownerID} AND runtime_attempt_id IS NULL AND state IN ('pending','runner-starting','running')
-        RETURNING change_id AS "changeId"`);
-      if (!bound) throw new CommandError("conflict", "Verification is no longer active");
-      return notifyChangeById(tx, bound.changeId);
-    }
-    if (o.kind === "publication") {
-      const [linked] = await tx.execute<{ id: string }>(expression`
-        UPDATE kabiro.project_release SET runtime_attempt_id=${o.attemptID}, attempt_updated_at=now()
-        WHERE attempt_id IS NOT NULL AND (id=${o.ownerID} OR attempt_id=${o.ownerID})
-          AND runtime_attempt_id IS NULL AND attempt_state='running' RETURNING id`);
-      if (!linked) throw new Error("Publication execution owner changed before binding");
-      return notifyInvalidation(tx, [
-        { projectId: o.projectID, scope: "system" },
-        { projectId: o.projectID, scope: "releases" },
-      ]);
-    }
-    if (o.promotionID) {
-      const [linked] = await tx.execute<{ id: string }>(expression`
-        UPDATE kabiro.change
-        SET staging_promotion = staging_promotion || jsonb_build_object('replacementRuntimeAttemptId', ${o.attemptID}::text, 'state', 'starting', 'updatedAt', now())
-        WHERE project_id=${o.projectID} AND staging_promotion->>'id'=${o.promotionID}
-          AND (staging_promotion->>'replacementRuntimeAttemptId') IS NULL AND staging_promotion->>'state'='pending' RETURNING id`);
-      if (!linked) throw new Error("Promotion execution owner changed before binding");
-      return notifyChangeById(tx, linked.id, { releases: true });
-    }
-    const [linked] = await tx.execute<{ id: string }>(expression`
-      UPDATE kabiro.project SET staging_attempt_id = ${o.attemptID}, updated_at = now()
-      WHERE id=${o.projectID}
-        AND (staging_attempt_id IS NULL
-          OR EXISTS(SELECT 1 FROM kabiro.runtime_attempt p WHERE p.id=staging_attempt_id AND p.state='stopped'))
-      RETURNING id`);
-    if (!linked) throw new Error("Staging Preview changed before binding");
-    return notifyInvalidation(tx, { projectId: o.projectID, scope: "lifecycle" });
-  }
-
-  /** Shared provisioning tail for both Workspace and Isolated attempts. */
-  async function finalizeAndRun(opts: {
-    db: DbExecutor;
-    projectID: string;
-    attemptID: string;
-    generation: number;
-    revision: string;
-    userID: string;
-    selected: SubstrateInstallationConfiguration;
-    nativeProject: SubstrateProjectTemplate;
-    projectTemplate: FrozenProjectTemplate;
-    envRow: NonNullable<RuntimeAttemptSpec["environment"]>;
-    contract: SystemContract | null;
-    prior: AttemptRow | undefined;
-    tagScope: EnvScope | null;
-    specExtra?: Partial<RuntimeAttemptSpec>;
-    ownerColumns: {
-      workspaceID?: string | null;
-      changeID?: string | null;
-      verificationID?: string | null;
-      isolatedOwnerID?: string | null;
-      isolatedKind?: IsolatedKind | null;
-    };
-    beforeInsertInTx?: (tx: DbExecutor) => Promise<void>;
-    afterInsertInTx?: (tx: DbExecutor) => Promise<void>;
-  }): Promise<string> {
-    const template = renderBoundSubstrateTemplate({
-      projectID: opts.projectID,
-      config: opts.selected,
-      secret,
-      nativeProject: opts.nativeProject,
-    });
-    const atespace = projectAtespaceName(opts.projectID);
-    const templateName = opts.prior?.templateName ?? template.metadata.name;
-    const sourceTagName =
-      opts.prior?.sourceTagName ??
-      (opts.tagScope
-        ? ((
-            await resolveProjectBaseTag(
-              lifecycle.editor,
-              atespace,
-              templateName,
-              opts.envRow.version,
-              undefined,
-              opts.tagScope,
-            )
-          )?.name ?? null)
-        : null);
-    if (!opts.prior) {
-      const resources = substrateResourceReservation(opts.selected);
-      const declaredApps =
-        opts.contract?.apps.map((a) => declaredAppName(a.id, opts.contract?.primaryApp)) ?? [];
-      const spec: RuntimeAttemptSpec = {
-        connectorURL: opts.selected.connectorURL,
-        ...(opts.selected.publicOrigin ? { publicOrigin: opts.selected.publicOrigin } : {}),
-        egressHosts: opts.selected.egressHosts,
-        ...(opts.selected.openRegistryEgress !== undefined
-          ? { openRegistryEgress: opts.selected.openRegistryEgress }
-          : {}),
-        workerSelector: opts.selected.workerSelector,
-        environment: opts.envRow,
-        projectTemplate: opts.projectTemplate,
-        systemContract: (opts.contract as Record<string, unknown> | null) ?? null,
-        ...opts.specExtra,
-      };
-      await database.db.transaction(async (tx) => {
-        await opts.beforeInsertInTx?.(tx);
-        await admitComputeIn(tx, opts.projectID, resources);
-        if (opts.ownerColumns.changeID)
-          await assertUntrashedChangeTicketIn(tx, opts.ownerColumns.changeID);
-        await tx.execute(expression`
-          INSERT INTO kabiro.runtime_attempt(
-            id, project_id, workspace_id, verification_id, isolated_owner_id, isolated_kind,
-            change_id, declared_apps, generation, revision, state, created_by,
-            atespace, actor_name, template_name, source_tag_name, cpu_milli, memory_mib, spec)
-          VALUES(
-            ${opts.attemptID}, ${opts.projectID}, ${opts.ownerColumns.workspaceID ?? null},
-            ${opts.ownerColumns.verificationID ?? null}, ${opts.ownerColumns.isolatedOwnerID ?? null},
-            ${opts.ownerColumns.isolatedKind ?? null}, ${opts.ownerColumns.changeID ?? null},
-            ${JSON.stringify(declaredApps)}::text::jsonb, ${opts.generation}, ${opts.revision},
-            'starting', ${opts.userID}, ${atespace}, ${actorNameForAttempt(opts.attemptID)},
-            ${templateName}, ${sourceTagName}, ${resources.cpuMilli}, ${resources.memoryMiB},
-            ${JSON.stringify(spec)}::text::jsonb)`);
-        await notifyRuntimeAttemptById(tx, opts.attemptID);
-        await opts.afterInsertInTx?.(tx);
-      });
-    }
-    return lifecycle.ensureRunning(
-      opts.db,
-      await lifecycle.loadAttempt(opts.db, opts.attemptID),
-      template,
-    );
   }
 
   async function readWorkspaceStartup(
@@ -350,9 +262,9 @@ export function createSubstrateProvisioner(deps: {
     if (prior?.spec?.projectTemplate)
       return {
         revision: prior.revision,
-        systemContract: (prior.spec.systemContract as SystemContract | null) ?? null,
+        contract: (prior.spec.systemContract as SystemContract | null) ?? null,
         projectTemplate: prior.spec.projectTemplate,
-        nativeProject: parseVerifiedProjectTemplate(prior.spec.projectTemplate, path, true),
+        actorTemplatePath: path,
       };
     if (!readConfiguration)
       throw new Error("Native Workspace requires the normal Project configuration reader");
@@ -368,8 +280,7 @@ export function createSubstrateProvisioner(deps: {
         const [updated] = await db.execute<{ id: string }>(expression`
           UPDATE kabiro.development_workspace SET source_revision=${latestRev}, updated_at=now()
           WHERE id=${workspaceID} AND kind='personal' AND change_id IS NULL AND source_revision=${revision}
-            AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID})
-          RETURNING id`);
+            AND NOT EXISTS(SELECT 1 FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID}) RETURNING id`);
         if (updated) [revision, startup] = [latestRev, latestCfg];
       }
     }
@@ -377,119 +288,81 @@ export function createSubstrateProvisioner(deps: {
       throw new CommandError("invalid", `Saved ${path} is required for Workspace Start`);
     return {
       revision,
-      systemContract: startup.systemContract,
+      contract: startup.systemContract,
       projectTemplate: startup.actorTemplate,
-      nativeProject: parseVerifiedProjectTemplate(startup.actorTemplate, path, true),
+      actorTemplatePath: path,
     };
   }
 
-  async function resolveWorkspaceGeneration(
+  async function resolveGeneration(
     db: DbExecutor,
-    projectID: string,
-    workspaceID: string,
-    userID: string,
-    changeID: string | undefined,
-    recordStart: RecordStart | undefined,
-    sourceOnly: boolean,
+    req: ProvisionRequest,
+    latest: AttemptRow | undefined,
+    workspace: WorkspaceRow | undefined,
   ) {
-    const [[latestID], projectPolicy, [workspace]] = await Promise.all([
-      db.execute<{ id: string }>(
-        expression`SELECT id FROM kabiro.runtime_attempt WHERE workspace_id=${workspaceID} ORDER BY generation DESC LIMIT 1`,
-      ),
-      policyIn(db, projectID),
-      db.execute<WorkspaceRow>(expression`
-        SELECT owner_user_id AS owner, change_id AS "changeID", source_branch AS branch,
-          source_revision AS "sourceRevision", kind FROM kabiro.development_workspace WHERE id=${workspaceID}`),
-    ]);
-    if (workspace && (changeID ? workspace.changeID !== changeID : !workspace.owner))
-      throw new CommandError("conflict", "Retained Workspace is never converted or adopted");
-
+    if (req.kind !== "workspace") {
+      const replaced = Boolean(
+        latest?.state === "stopped" &&
+          (req.kind === "verification" || (req.kind === "staging" && !req.promotionID)),
+      );
+      const prior = replaced ? undefined : latest;
+      return {
+        prior,
+        generation: prior ? prior.generation : (latest?.generation ?? 0) + 1,
+        startRecorded: false,
+      };
+    }
     let startRecorded = false;
     await database.db.transaction(async (tx) => {
-      if (!workspace) {
-        await (changeID ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
+      if (!workspace)
+        return void (await (req.changeID ? projectAuthorityIn : projectDevelopmentAuthorityIn)(
           tx,
-          userID,
-          projectID,
-        );
-        return;
-      }
-      await authorizeWorkspaceStartIn(tx, workspaceID, projectID, userID, sourceOnly);
-      if (recordStart) {
-        await recordStart(tx, workspaceID);
+          req.userID,
+          req.projectID,
+        ));
+      await authorizeWorkspaceStartIn(tx, req.ownerID, req.projectID, req.userID, req.sourceOnly);
+      if (req.recordStart) {
+        await req.recordStart(tx, req.ownerID);
         startRecorded = true;
       }
     });
-
-    const latest = latestID
-      ? ((await lifecycle.findAttempt(db, latestID.id)) ?? undefined)
-      : undefined;
-    let prior = latest;
-    let generation = latest?.generation ?? 1;
     const replaceableFailed =
-      !sourceOnly &&
+      !req.sourceOnly &&
       latest?.state === "failed" &&
       (latest.readyAt === null || workspace?.kind === "personal") &&
       latest.actorUID !== null;
     if (latest && (replaceableFailed || latest.state === "stopped")) {
       if (replaceableFailed) await lifecycle.stopIn(db, latest);
-      generation++;
-      prior = undefined;
+      return { prior: undefined, generation: latest.generation + 1, startRecorded };
     }
-    return { workspace, projectPolicy, prior, generation, startRecorded };
+    return { prior: latest, generation: latest?.generation ?? 1, startRecorded };
   }
 
-  async function provisionWorkspaceIn(
+  async function prepareWorkspaceAssets(
     db: DbExecutor,
-    projectID: string,
-    workspaceID: string,
-    userID: string,
-    changeID: string | undefined,
-    recordStart: RecordStart | undefined,
-    sourceOnly: boolean,
-  ): Promise<string> {
-    const { workspace, projectPolicy, prior, generation, startRecorded } =
-      await resolveWorkspaceGeneration(
-        db,
-        projectID,
-        workspaceID,
-        userID,
-        changeID,
-        recordStart,
-        sourceOnly,
-      );
-    if (prior && prior.actorUID !== null) return lifecycle.ensureRunning(db, prior);
-
-    const attemptID = runtimeIdentity(workspaceID, generation).attemptID;
-    const selected = applyProjectExecutionPolicy(installation, projectPolicy.effective, {
-      applyTier: true,
-      oomStepFrom:
-        generation > 1 ? await previousCrashedOomResources(db, workspaceID, "workspace") : null,
-    });
+    req: Extract<ProvisionRequest, { kind: "workspace" }>,
+    workspace: WorkspaceRow | undefined,
+    prior: AttemptRow | undefined,
+    attemptID: string,
+    startRecorded: boolean,
+  ): Promise<PreparedAssets> {
     const [[ticket], [proj], envRow] = await Promise.all([
-      changeID
+      req.changeID
         ? db.execute<{ id: string; revision: string; branch: string }>(expression`
             SELECT c.ticket_id AS id, COALESCE(c.head_sha, c.base_sha) AS revision, c.branch_name AS branch
             FROM kabiro.change c JOIN kabiro.ticket t ON t.id=c.ticket_id
-            WHERE c.id=${changeID} AND c.project_id=${projectID}
+            WHERE c.id=${req.changeID} AND c.project_id=${req.projectID}
               AND (c.state IN ('active','failed') OR (c.state='starting' AND c.runtime_attempt_id IS NOT NULL))
               AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL`)
         : Promise.resolve([]),
       db.execute<{ repository: string; branch: string; actorTemplatePath: string }>(expression`
         SELECT repository_url AS repository, default_branch AS branch, actor_template_path AS "actorTemplatePath"
-        FROM kabiro.project WHERE id=${projectID}`),
-      prior?.spec?.environment
-        ? Promise.resolve(prior.spec.environment)
-        : readProjectEnvironmentIn(db, projectID, "development").then((e) => ({
-            environment: "development" as const,
-            version: e?.version ?? 0,
-            secretKey: e?.secretKey ?? null,
-          })),
+        FROM kabiro.project WHERE id=${req.projectID}`),
+      resolveEnvRow(db, req.projectID, prior?.spec, "development"),
     ]);
-    if (changeID && !ticket)
+    if (req.changeID && !ticket)
       throw new CommandError("conflict", "Approved Ticket branch is not ready");
     if (!proj) throw new CommandError("not-found", "Project not found");
-
     const branch = workspace?.branch ?? ticket?.branch ?? proj.branch;
     const initialRev =
       ticket?.revision ??
@@ -499,116 +372,127 @@ export function createSubstrateProvisioner(deps: {
       db,
       workspace,
       prior,
-      workspaceID,
+      req.ownerID,
       proj.repository,
       branch,
       initialRev,
       prior?.spec?.projectTemplate?.path ?? proj.actorTemplatePath,
     );
-    const isTicket = Boolean(ticket && changeID);
-    const linkedChange = workspace?.changeID ?? changeID ?? null;
-    return finalizeAndRun({
-      db,
-      projectID,
-      attemptID,
-      generation,
-      revision: startup.revision,
-      userID,
-      selected,
-      nativeProject: startup.nativeProject,
-      projectTemplate: startup.projectTemplate,
+    const isTicket = Boolean(ticket && req.changeID);
+    const linkedChange = workspace?.changeID ?? req.changeID ?? null;
+    return {
+      ...startup,
       envRow,
-      contract: startup.systemContract,
-      prior,
-      tagScope: "development",
       specExtra: { branch },
-      ownerColumns: { workspaceID, changeID: linkedChange },
-      beforeInsertInTx: async (tx) => {
-        if (!workspace) {
-          await tx.execute(expression`
-            INSERT INTO kabiro.development_workspace(
-              id, project_id, kind, ticket_id, change_id, owner_user_id, source_branch, source_revision, created_by)
-            VALUES(
-              ${workspaceID}, ${projectID}, ${isTicket ? "ticket" : "personal"},
-              ${isTicket ? (ticket?.id ?? null) : null}, ${isTicket ? (changeID ?? null) : null},
-              ${isTicket ? null : userID}, ${branch}, ${startup.revision}, ${userID})
-            ON CONFLICT DO NOTHING`);
-        }
-      },
+      ownerColumns: { workspaceID: req.ownerID, changeID: linkedChange },
+      beforeInsertInTx: workspace
+        ? undefined
+        : (tx) =>
+            insertWorkspaceIn(tx, {
+              id: req.ownerID,
+              projectID: req.projectID,
+              kind: isTicket ? "ticket" : "personal",
+              ticketID: isTicket ? (ticket?.id ?? null) : null,
+              changeID: isTicket ? (req.changeID ?? null) : null,
+              ownerUserID: isTicket ? null : req.userID,
+              branch,
+              revision: startup.revision,
+              userID: req.userID,
+            }).then(() => undefined),
       afterInsertInTx: async (tx) => {
         if (linkedChange) {
           const [updated] = await tx.execute<{ id: string }>(expression`
             UPDATE kabiro.change SET runtime_attempt_id=${attemptID}, state='starting', failure=NULL, version=version+1
-            WHERE id=${linkedChange} AND cancel_requested_at IS NULL AND state NOT IN ('cancelling','cancelled','delivered')
-            RETURNING id`);
+            WHERE id=${linkedChange} AND cancel_requested_at IS NULL AND state NOT IN ('cancelling','cancelled','delivered') RETURNING id`);
           if (!updated) throw new CommandError("conflict", "Change is no longer startable");
           await notifyChangeById(tx, linkedChange);
         }
-        if (recordStart && !startRecorded) await recordStart(tx, workspaceID);
+        if (req.recordStart && !startRecorded) await req.recordStart(tx, req.ownerID);
       },
+    };
+  }
+
+  type IsolatedScope = { revision: string; repository: string; actorTemplatePath: string };
+
+  async function readStagingScopeIn(
+    tx: DbExecutor,
+    req: Extract<ProvisionRequest, { kind: IsolatedKind }>,
+  ): Promise<IsolatedScope> {
+    if (req.promotionID) {
+      const [row] = await tx.execute<IsolatedScope>(expression`
+        SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", c.staging_promotion->>'commitSha' AS revision
+        FROM kabiro.change c JOIN kabiro.project p ON p.id=c.project_id
+        WHERE c.project_id=${req.projectID} AND c.staging_promotion->>'id'=${req.promotionID} AND c.meta->'merge'->>'state'='succeeded'`);
+      if (!row)
+        throw new CommandError(
+          "conflict",
+          "Staging promotion requires an approved exact-commit merge",
+        );
+      return row;
+    }
+    const [proj] = await tx.execute<{
+      repository: string;
+      branch: string;
+      actorTemplatePath: string;
+    }>(expression`
+      SELECT repository_url AS repository, default_branch AS branch, actor_template_path AS "actorTemplatePath"
+      FROM kabiro.project WHERE id=${req.projectID}`);
+    if (!proj) throw new CommandError("not-found", "Project not found");
+    return {
+      revision: req.revision ?? (await resolveRepositoryRevision(proj.repository, proj.branch)),
+      repository: proj.repository,
+      actorTemplatePath: proj.actorTemplatePath,
+    };
+  }
+
+  async function readIsolatedScope(
+    req: Extract<ProvisionRequest, { kind: IsolatedKind }>,
+  ): Promise<IsolatedScope> {
+    return database.db.transaction(async (tx) => {
+      await (req.kind === "publication" ? projectDevelopmentAuthorityIn : projectAuthorityIn)(
+        tx,
+        req.userID,
+        req.projectID,
+      );
+      if (req.kind === "verification") {
+        const [row] = await tx.execute<IsolatedScope>(expression`
+          SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", v.commit_sha AS revision
+          FROM kabiro.verification v JOIN kabiro.change c ON c.id=v.change_id
+          JOIN kabiro.ticket t ON t.id=c.ticket_id JOIN kabiro.project p ON p.id=c.project_id
+          WHERE v.id=${req.ownerID} AND c.project_id=${req.projectID}
+            AND c.state='active' AND c.cancel_requested_at IS NULL AND t.trashed_at IS NULL
+            AND c.session_state IS DISTINCT FROM 'stopped' AND v.state IN ('pending','runner-starting','running')`);
+        if (!row) throw new CommandError("conflict", "Verification is no longer active");
+        return row;
+      }
+      if (req.kind === "publication") {
+        const [row] = await tx.execute<IsolatedScope>(expression`
+          SELECT p.repository_url AS repository, p.actor_template_path AS "actorTemplatePath", r.commit_sha AS revision
+          FROM kabiro.project_release r JOIN kabiro.project p ON p.id=r.project_id
+          WHERE r.id=${req.ownerID} AND r.project_id=${req.projectID} AND r.state='running'`);
+        if (!row) throw new CommandError("conflict", "Publication job is no longer active");
+        return row;
+      }
+      return readStagingScopeIn(tx, req);
     });
   }
 
-  async function resolveExistingStagingIn(
+  async function prepareIsolatedAssets(
     db: DbExecutor,
-    projectID: string,
-  ): Promise<string | null> {
-    const [proj] = await db.execute<{ stagingAttemptId: string | null }>(
-      expression`SELECT staging_attempt_id AS "stagingAttemptId" FROM kabiro.project WHERE id=${projectID}`,
-    );
-    if (!proj?.stagingAttemptId) return null;
-    const cur = await lifecycle.findAttempt(db, proj.stagingAttemptId);
-    if (!cur) throw new Error("Staging must use its original native execution identity");
-    if (cur.state === "failed" && cur.oomCrashed) {
-      await lifecycle.stopIn(db, cur);
-      return null;
-    }
-    const uncreated = cur.state === "starting" && cur.actorUID === null;
-    return cur.state === "stopped" || uncreated ? null : proj.stagingAttemptId;
-  }
-
-  async function isIsolatedReplaceable(
-    db: DbExecutor,
-    kind: IsolatedKind,
-    ownerID: string,
-    promotionID: string | null,
-    previous: AttemptRow,
-  ): Promise<boolean> {
-    if (kind === "staging") return !promotionID && previous.state === "stopped";
-    if (kind !== "verification") return false;
-    return (
-      (
-        await db.execute(expression`
-          SELECT v.id FROM kabiro.verification v JOIN kabiro.runtime_attempt a ON a.id=${previous.id}
-          WHERE v.id=${ownerID} AND v.runtime_attempt_id IS NULL AND v.state='pending'
-            AND a.verification_id=v.id AND a.state='stopped'
-            AND v.meta->>'retryablePredecessorAttemptId'=${previous.id}`)
-      ).length > 0
-    );
-  }
-
-  async function loadIsolatedAssets(
-    db: DbExecutor,
-    kind: IsolatedKind,
-    projectID: string,
-    priorSpec: RuntimeAttemptSpec | null,
-    scope: { revision: string; repository: string; actorTemplatePath: string },
-  ) {
-    const envName: EnvScope | null =
-      kind === "verification" ? "development" : kind === "staging" ? "main-preview" : null;
+    req: Extract<ProvisionRequest, { kind: IsolatedKind }>,
+    selected: SubstrateInstallationConfiguration,
+    prior: AttemptRow | undefined,
+    attemptID: string,
+  ): Promise<PreparedAssets> {
+    const scope = await readIsolatedScope(req);
+    if (req.kind !== "staging") new URL(substrateRepositoryCloneURL(scope.repository, selected));
+    const envScope =
+      req.kind === "verification" ? "development" : req.kind === "staging" ? "main-preview" : null;
     const [envRow, projectTemplate, contract] = await Promise.all([
-      priorSpec?.environment
-        ? Promise.resolve(priorSpec.environment)
-        : envName
-          ? readProjectEnvironmentIn(db, projectID, envName).then((e) => ({
-              environment: envName,
-              version: e?.version ?? 0,
-              secretKey: e?.secretKey ?? null,
-            }))
-          : Promise.resolve({ environment: "development" as const, version: 0, secretKey: null }),
-      priorSpec?.projectTemplate
-        ? Promise.resolve(priorSpec.projectTemplate)
-        : (async (): Promise<FrozenProjectTemplate> => {
+      resolveEnvRow(db, req.projectID, prior?.spec, envScope),
+      prior?.spec?.projectTemplate
+        ? Promise.resolve(prior.spec.projectTemplate)
+        : (async () => {
             if (!readConfiguration)
               throw new Error("Native execution requires the normal exact-revision Project reader");
             const cfg = await readConfiguration(
@@ -620,115 +504,177 @@ export function createSubstrateProvisioner(deps: {
               throw new Error(`Saved ${scope.actorTemplatePath} is required for native execution`);
             return cfg.actorTemplate;
           })(),
-      kind === "staging" && readContract
+      req.kind === "staging" && readContract
         ? readContract(scope.repository, scope.revision)
-        : Promise.resolve((priorSpec?.systemContract as SystemContract | null | undefined) ?? null),
+        : Promise.resolve((prior?.spec?.systemContract as SystemContract | null) ?? null),
     ]);
-    return { envRow, projectTemplate, contract };
-  }
-
-  async function resolveIsolatedGeneration(
-    db: DbExecutor,
-    kind: IsolatedKind,
-    projectID: string,
-    ownerID: string,
-    promotionID: string | null,
-  ) {
-    const [prevID] = await db.execute<{ id: string }>(expression`
-      SELECT id FROM kabiro.runtime_attempt
-      WHERE isolated_kind=${kind}
-        AND ${kind === "verification" ? expression`verification_id=${ownerID}` : expression`isolated_owner_id=${ownerID} AND project_id=${projectID}`}
-      ORDER BY generation DESC LIMIT 1`);
-    const previous = prevID
-      ? ((await lifecycle.findAttempt(db, prevID.id)) ?? undefined)
-      : undefined;
-    const replaced = previous
-      ? await isIsolatedReplaceable(db, kind, ownerID, promotionID, previous)
-      : false;
-    const prior = replaced ? undefined : previous;
-    const generation = prior ? prior.generation : (previous?.generation ?? 0) + 1;
-    const selected = applyProjectExecutionPolicy(
-      installation,
-      (await policyIn(db, projectID)).effective,
-      {
-        applyTier: kind === "verification" || kind === "staging",
-        ...(kind === "staging" ? { kind: "preview" as const } : {}),
-        oomStepFrom: replaced ? await previousCrashedOomResources(db, ownerID, kind) : null,
-      },
-    );
     return {
-      prior,
-      generation,
-      attemptID: runtimeIdentity(ownerID, generation).attemptID,
-      selected,
+      revision: scope.revision,
+      projectTemplate,
+      actorTemplatePath: scope.actorTemplatePath,
+      contract,
+      envRow,
+      ...(req.promotionID ? { specExtra: { promotionID: req.promotionID } } : {}),
+      ownerColumns: {
+        verificationID: req.kind === "verification" ? req.ownerID : null,
+        isolatedOwnerID: req.kind === "verification" ? null : req.ownerID,
+        isolatedKind: req.kind,
+      },
+      afterInsertInTx: async (tx) => {
+        if (req.kind === "verification") {
+          const [bound] = await tx.execute<{ changeId: string }>(expression`
+            UPDATE kabiro.verification SET runtime_attempt_id=${attemptID}, state='runner-starting', updated_at=now()
+            WHERE id=${req.ownerID} AND runtime_attempt_id IS NULL RETURNING change_id AS "changeId"`);
+          if (bound) await notifyChangeById(tx, bound.changeId);
+        } else if (req.kind === "publication") {
+          await tx.execute(expression`
+            UPDATE kabiro.project_release SET runtime_attempt_id=${attemptID}
+            WHERE id=${req.ownerID} AND runtime_attempt_id IS NULL`);
+          await notifyInvalidation(tx, [
+            { projectId: req.projectID, scope: "system" },
+            { projectId: req.projectID, scope: "releases" },
+          ]);
+        } else if (req.promotionID) {
+          const [linked] = await tx.execute<{ id: string }>(expression`
+            UPDATE kabiro.change
+            SET staging_promotion = staging_promotion || jsonb_build_object('replacementRuntimeAttemptId', ${attemptID}::text, 'state', 'starting', 'updatedAt', now())
+            WHERE project_id=${req.projectID} AND staging_promotion->>'id'=${req.promotionID} RETURNING id`);
+          if (linked) await notifyChangeById(tx, linked.id, { releases: true });
+        } else {
+          await tx.execute(expression`
+            UPDATE kabiro.project SET staging_attempt_id=${attemptID}, updated_at=now() WHERE id=${req.projectID}`);
+          await notifyInvalidation(tx, { projectId: req.projectID, scope: "lifecycle" });
+        }
+      },
     };
   }
 
-  async function provisionIsolatedIn(
-    db: DbExecutor,
-    kind: IsolatedKind,
-    projectID: string,
-    ownerID: string,
-    userID: string,
-    promotionID: string | null,
-    explicitRevision?: string,
-  ): Promise<string> {
-    if (kind === "staging" && !promotionID) {
-      const reused = await resolveExistingStagingIn(db, projectID);
+  async function persistAttempt(
+    req: ProvisionRequest,
+    selected: SubstrateInstallationConfiguration,
+    assets: PreparedAssets,
+    attemptID: string,
+    generation: number,
+    templateName: string,
+  ) {
+    const resources = substrateResourceReservation(selected);
+    const declaredApps =
+      assets.contract?.apps.map((a) => declaredAppName(a.id, assets.contract?.primaryApp)) ?? [];
+    const spec: RuntimeAttemptSpec = {
+      connectorURL: selected.connectorURL,
+      ...(selected.publicOrigin ? { publicOrigin: selected.publicOrigin } : {}),
+      egressHosts: selected.egressHosts,
+      ...(selected.openRegistryEgress !== undefined
+        ? { openRegistryEgress: selected.openRegistryEgress }
+        : {}),
+      workerSelector: selected.workerSelector,
+      environment: assets.envRow,
+      projectTemplate: assets.projectTemplate,
+      systemContract: (assets.contract as Record<string, unknown> | null) ?? null,
+      ...assets.specExtra,
+    };
+    await database.db.transaction(async (tx) => {
+      await assets.beforeInsertInTx?.(tx);
+      await admitComputeIn(tx, req.projectID);
+      if (assets.ownerColumns.changeID)
+        await assertUntrashedChangeTicketIn(tx, assets.ownerColumns.changeID);
+      await tx.execute(expression`
+        INSERT INTO kabiro.runtime_attempt(
+          id, project_id, workspace_id, verification_id, isolated_owner_id, isolated_kind,
+          change_id, declared_apps, generation, revision, state, created_by,
+          atespace, actor_name, template_name, cpu_milli, memory_mib, spec)
+        VALUES(
+          ${attemptID}, ${req.projectID}, ${assets.ownerColumns.workspaceID ?? null},
+          ${assets.ownerColumns.verificationID ?? null}, ${assets.ownerColumns.isolatedOwnerID ?? null},
+          ${assets.ownerColumns.isolatedKind ?? null}, ${assets.ownerColumns.changeID ?? null},
+          ${JSON.stringify(declaredApps)}::text::jsonb, ${generation}, ${assets.revision},
+          'starting', ${req.userID}, ${projectAtespaceName(req.projectID)}, ${actorNameForAttempt(attemptID)},
+          ${templateName}, ${resources.cpuMilli}, ${resources.memoryMiB},
+          ${JSON.stringify(spec)}::text::jsonb)`);
+      await notifyRuntimeAttemptById(tx, attemptID);
+      await assets.afterInsertInTx?.(tx);
+    });
+  }
+
+  async function findReusableStaging(db: DbExecutor, projectID: string) {
+    const [proj] = await db.execute<{ stagingAttemptId: string | null }>(
+      expression`SELECT staging_attempt_id AS "stagingAttemptId" FROM kabiro.project WHERE id=${projectID}`,
+    );
+    if (!proj?.stagingAttemptId) return null;
+    const cur = await lifecycle.findAttempt(db, proj.stagingAttemptId);
+    if (!cur) throw new Error("Staging must use its original native execution identity");
+    return cur.state !== "stopped" && !(cur.state === "starting" && cur.actorUID === null)
+      ? proj.stagingAttemptId
+      : null;
+  }
+
+  async function loadProvisionContext(db: DbExecutor, req: ProvisionRequest) {
+    const latestQuery =
+      req.kind === "workspace"
+        ? expression`SELECT id FROM kabiro.runtime_attempt WHERE workspace_id=${req.ownerID} ORDER BY generation DESC LIMIT 1`
+        : expression`SELECT id FROM kabiro.runtime_attempt WHERE isolated_kind=${req.kind}
+            AND ${req.kind === "verification" ? expression`verification_id=${req.ownerID}` : expression`isolated_owner_id=${req.ownerID} AND project_id=${req.projectID}`}
+            ORDER BY generation DESC LIMIT 1`;
+    const [[latestID], projectPolicy, wsRows] = await Promise.all([
+      db.execute<{ id: string }>(latestQuery),
+      policyIn(db, req.projectID),
+      req.kind === "workspace"
+        ? db.execute<WorkspaceRow>(expression`
+            SELECT owner_user_id AS owner, change_id AS "changeID", source_branch AS branch,
+              source_revision AS "sourceRevision", kind FROM kabiro.development_workspace WHERE id=${req.ownerID}`)
+        : Promise.resolve<WorkspaceRow[]>([]),
+    ]);
+    const workspace = wsRows[0];
+    if (
+      req.kind === "workspace" &&
+      workspace &&
+      (req.changeID ? workspace.changeID !== req.changeID : !workspace.owner)
+    )
+      throw new CommandError("conflict", "Retained Workspace is never converted or adopted");
+    const latest = latestID
+      ? ((await lifecycle.findAttempt(db, latestID.id)) ?? undefined)
+      : undefined;
+    return { latest, projectPolicy, workspace };
+  }
+
+  async function provisionAttempt(db: DbExecutor, req: ProvisionRequest): Promise<string> {
+    if (req.kind === "staging" && !req.promotionID) {
+      const reused = await findReusableStaging(db, req.projectID);
       if (reused) return reused;
     }
+    const { latest, projectPolicy, workspace } = await loadProvisionContext(db, req);
+    const { prior, generation, startRecorded } = await resolveGeneration(
+      db,
+      req,
+      latest,
+      workspace,
+    );
+    if (req.kind === "workspace" && prior && prior.actorUID !== null)
+      return lifecycle.ensureRunning(db, prior);
 
-    const { prior, generation, attemptID, selected } = await resolveIsolatedGeneration(
-      db,
-      kind,
-      projectID,
-      ownerID,
-      promotionID,
-    );
-    const scope = await database.db.transaction((tx) =>
-      authorizeIsolatedScopeIn(tx, {
-        kind,
-        projectID,
-        ownerID,
-        promotionID,
-        userID,
-        attemptID,
-        revision: explicitRevision,
-      }),
-    );
-    if (kind === "verification" || kind === "publication")
-      new URL(substrateRepositoryCloneURL(scope.repository, selected));
-
-    const { envRow, projectTemplate, contract } = await loadIsolatedAssets(
-      db,
-      kind,
-      projectID,
-      prior?.spec ?? null,
-      scope,
-    );
-    return finalizeAndRun({
-      db,
-      projectID,
-      attemptID,
-      generation,
-      revision: scope.revision,
-      userID,
-      selected,
-      nativeProject: parseVerifiedProjectTemplate(projectTemplate, scope.actorTemplatePath, false),
-      projectTemplate,
-      envRow,
-      contract,
-      prior,
-      tagScope: kind === "staging" ? "main-preview" : null,
-      ...(promotionID ? { specExtra: { promotionID } } : {}),
-      ownerColumns: {
-        verificationID: kind === "verification" ? ownerID : null,
-        isolatedOwnerID: kind === "verification" ? null : ownerID,
-        isolatedKind: kind,
-      },
-      afterInsertInTx: (tx) =>
-        linkIsolatedOwnerIn(tx, { kind, projectID, ownerID, promotionID, attemptID }),
+    const attemptID = runtimeIdentity(req.ownerID, generation).attemptID;
+    const selected = applyProjectExecutionPolicy(installation, projectPolicy.effective, {
+      applyTier: req.kind !== "publication",
+      ...(req.kind === "staging" ? { kind: "preview" as const } : {}),
     });
+    const assets =
+      req.kind === "workspace"
+        ? await prepareWorkspaceAssets(db, req, workspace, prior, attemptID, startRecorded)
+        : await prepareIsolatedAssets(db, req, selected, prior, attemptID);
+    const nativeProject = parseVerifiedProjectTemplate(
+      assets.projectTemplate,
+      assets.actorTemplatePath,
+      req.kind === "workspace",
+    );
+    const template = renderBoundSubstrateTemplate({
+      projectID: req.projectID,
+      config: selected,
+      secret,
+      nativeProject,
+    });
+    if (!prior)
+      await persistAttempt(req, selected, assets, attemptID, generation, template.metadata.name);
+    return lifecycle.ensureRunning(db, await lifecycle.loadAttempt(db, attemptID), template);
   }
 
   const startIsolated = (input: {
@@ -740,15 +686,7 @@ export function createSubstrateProvisioner(deps: {
     revision?: string | undefined;
   }) =>
     lifecycle.lockOwner(input.ownerID, (db) =>
-      provisionIsolatedIn(
-        db,
-        input.kind,
-        input.projectID,
-        input.ownerID,
-        input.userID,
-        input.promotionID ?? null,
-        input.revision,
-      ),
+      provisionAttempt(db, { ...input, promotionID: input.promotionID ?? null }),
     );
 
   return {
@@ -767,15 +705,15 @@ export function createSubstrateProvisioner(deps: {
         input.selectedWorkspaceID,
       );
       return lifecycle.lockOwner(workspaceID, (db) =>
-        provisionWorkspaceIn(
-          db,
-          input.projectID,
-          workspaceID,
-          input.userID,
-          input.changeID,
-          input.recordStart,
-          Boolean(input.sourceOnly),
-        ),
+        provisionAttempt(db, {
+          kind: "workspace",
+          projectID: input.projectID,
+          ownerID: workspaceID,
+          userID: input.userID,
+          changeID: input.changeID,
+          recordStart: input.recordStart,
+          sourceOnly: Boolean(input.sourceOnly),
+        }),
       );
     },
     startIsolated,
@@ -808,21 +746,20 @@ export function createSubstrateProvisioner(deps: {
       });
       return lifecycle.resume(attemptID);
     },
-    async recoverAll() {
-      await lifecycle.recoverAll(async (row) => {
+    recoverAll: () =>
+      lifecycle.recoverAll(async (row) => {
         if (!row.isolatedKind || !row.isolatedOwnerID) return;
         const [ownerRow] = await database.db.execute<{ createdBy: string }>(
           expression`SELECT created_by AS "createdBy" FROM kabiro.runtime_attempt WHERE id=${row.id}`,
         );
-        if (!ownerRow) return;
-        await startIsolated({
-          kind: row.isolatedKind,
-          projectID: row.projectID,
-          ownerID: row.isolatedOwnerID,
-          userID: ownerRow.createdBy,
-          promotionID: row.spec?.promotionID ?? null,
-        });
-      });
-    },
+        if (ownerRow)
+          await startIsolated({
+            kind: row.isolatedKind,
+            projectID: row.projectID,
+            ownerID: row.isolatedOwnerID,
+            userID: ownerRow.createdBy,
+            promotionID: row.spec?.promotionID ?? null,
+          });
+      }),
   };
 }

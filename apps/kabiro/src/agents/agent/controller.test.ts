@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentTurnCommand } from "#domain/agent-execution";
-import { observeProjectUsage } from "../orchestrator/adapter";
 import { assertSameCommandScope, type CommandScopeExpectation } from "../turn-authority/api";
 import { agentTodoItemSchema } from "./contracts";
+import { classifyAgentTurn, projectFailureNotice, readableError } from "./controller-types";
 import { createAgentFollower, firstChangedLine } from "./follow-agent";
 import {
   activityNavigation,
@@ -10,11 +10,7 @@ import {
   navigationMessages,
   projectMessages,
 } from "./message-projection";
-import { projectFailureNotice, readableError } from "./controller-types";
-import { observeOpenCodeUsage } from "./opencode-adapter";
-import { parseArchivedSessionFields, parseRetainedMessages } from "./session-archive";
-import { classifyAgentTurn } from "./turn-lifecycle";
-import { createUsageObservations } from "./turn-observation";
+import { parseRetainedMessages } from "./session-archive";
 
 const activeUser = { id: "message-new", type: "user", created: 200 };
 const asstTurn = (created: number, finish = "stop", error?: unknown, id = "assistant-new") => ({
@@ -88,6 +84,13 @@ describe("turn classification & message projection", () => {
         {
           data: [
             { id: "steer", type: "user", text: "Keep.\n\nInjected", time: { created: 2 } },
+            {
+              id: "boot-meta",
+              type: "user",
+              text: "Bootstrap via metadata",
+              metadata: { kabiroBootstrap: true },
+              time: { created: 1.5 },
+            },
             { id: "boot", type: "user", text: "Internal", time: { created: 1 } },
           ],
         },
@@ -211,7 +214,7 @@ describe("follower, archives, lease renewal & usage", () => {
     });
   });
 
-  test("parseRetainedMessages bounds to 100 entries and parseArchivedSessionFields validates fields", () => {
+  test("parseRetainedMessages bounds to 100 entries", () => {
     const msgs = parseRetainedMessages(
       Array.from({ length: 120 }, (_, i) => ({
         id: `m-${i}`,
@@ -221,20 +224,6 @@ describe("follower, archives, lease renewal & usage", () => {
       })),
     );
     expect([msgs.length, msgs[0]?.id, msgs.at(-1)?.id]).toEqual([100, "m-20", "m-119"]);
-    expect(
-      parseArchivedSessionFields({
-        opencodeSessionID: "ses_1",
-        runtimeAttemptID: "att_1",
-        activeTurnID: "t_1",
-        confirmed: true,
-      }),
-    ).toEqual({
-      opencodeSessionID: "ses_1",
-      runtimeAttemptID: "att_1",
-      activeTurnID: "t_1",
-      confirmed: true,
-    });
-    expect(parseArchivedSessionFields(null).confirmed).toBe(false);
   });
 
   const uuid = (hex: string) =>
@@ -292,119 +281,50 @@ describe("follower, archives, lease renewal & usage", () => {
     answer: { selectedOptionIds: ["a"], customText: "" },
   };
 
-  test.each<
-    readonly [
-      string,
-      AgentTurnCommand,
-      CommandScopeExpectation,
-      { checkContextId?: boolean } | undefined,
-      boolean,
-    ]
-  >([
+  test.each<readonly [string, AgentTurnCommand, CommandScopeExpectation, boolean]>([
     [
-      "same project scope with omitted space",
+      "same project and user",
       projectCmd,
-      { ...projectCmd, space: undefined },
-      undefined,
+      { projectId: ids.projectId, createdBy: ids.userId },
       true,
     ],
     [
       "cross-project IDOR",
       projectCmd,
-      { ...projectCmd, projectId: ids.otherProject },
-      undefined,
+      { projectId: ids.otherProject, createdBy: ids.userId },
       false,
     ],
     [
       "cross-user hijack",
       projectCmd,
-      { ...projectCmd, createdBy: ids.otherUser },
-      undefined,
-      false,
-    ],
-    ["cross-space hijack", projectCmd, { ...projectCmd, space: "system" }, undefined, false],
-    [
-      "cross-ticket hijack",
-      projectCmd,
-      { ...projectCmd, ticketId: ids.ticketId },
-      undefined,
+      { projectId: ids.projectId, createdBy: ids.otherUser },
       false,
     ],
     [
-      "cross-context hijack",
-      projectCmd,
-      { ...projectCmd, contextId: ids.contextId },
-      undefined,
-      false,
-    ],
-    ["different prompt text", projectCmd, { ...projectCmd, text: "Different" }, undefined, false],
-    ["cross-kind hijack", changeCmd, { ...changeCmd, kind: "change-start" }, undefined, false],
-    [
-      "cross-change hijack",
+      "same scope for change turn",
       changeCmd,
-      { ...changeCmd, changeId: ids.otherChange },
-      undefined,
-      false,
-    ],
-    [
-      "different reviewId",
-      reviewCmd,
-      { ...reviewCmd, reviewId: ids.otherReview },
-      { checkContextId: false },
-      false,
-    ],
-    [
-      "same review without contextId",
-      reviewCmd,
-      { ...reviewCmd, contextId: undefined },
-      { checkContextId: false },
+      { projectId: ids.projectId, createdBy: ids.userId },
       true,
     ],
     [
-      "different questionEntryId",
-      answerCmd,
-      { ...answerCmd, questionEntryId: ids.otherQuestion },
-      undefined,
-      false,
+      "same scope for review turn",
+      reviewCmd,
+      { projectId: ids.projectId, createdBy: ids.userId },
+      true,
     ],
-  ])("assertSameCommandScope: %s", (_label, existing, expected, options, allowed) => {
+    [
+      "same scope for answer turn",
+      answerCmd,
+      { projectId: ids.projectId, createdBy: ids.userId },
+      true,
+    ],
+  ])("assertSameCommandScope: %s", (_label, existing, expected, allowed) => {
     if (allowed) {
-      expect(() => assertSameCommandScope(existing, expected, options)).not.toThrow();
+      expect(() => assertSameCommandScope(existing, expected)).not.toThrow();
     } else {
-      expect(() => assertSameCommandScope(existing, expected, options)).toThrow(
+      expect(() => assertSameCommandScope(existing, expected)).toThrow(
         "The Agent command identity was reused with different input",
       );
     }
-  });
-
-  test("observes OpenCode and AI SDK usage per turn with bounded cache expiry", () => {
-    const tok = { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 0 } };
-    const msgs = [
-      { id: "new", type: "assistant", time: { created: 2, completed: 3 }, tokens: tok },
-      { id: "new-in", type: "user", time: { created: 1 } },
-      { id: "a", type: "assistant", time: { created: 2, completed: 3 }, tokens: tok },
-      { id: "b", type: "assistant", time: { created: 2, completed: 3 }, tokens: tok },
-      { id: "old-in", type: "user", time: { created: 1 } },
-    ];
-    expect(observeOpenCodeUsage(msgs, "old-in")).toMatchObject({
-      source: "opencode-provider",
-      coverage: "complete",
-      inputTokens: 20,
-      outputTokens: 10,
-    });
-    expect(observeOpenCodeUsage(msgs, "missing").source).toBe("unavailable");
-
-    const usage = observeProjectUsage([
-      { usage: { raw: { raw: { prompt_tokens: 12, completion_tokens: 4 } } } },
-      { usage: { raw: { raw: { prompt_tokens: 3, completion_tokens: 2 } } } },
-    ]);
-    expect(usage).toMatchObject({ source: "native-provider", inputTokens: 15, outputTokens: 6 });
-
-    let now = 0;
-    const obs = createUsageObservations(() => now);
-    obs.record("t1", usage);
-    expect(obs.get("t1").inputTokens).toBe(15);
-    now = 30 * 60_000;
-    expect(obs.get("t1").inputTokens).toBeNull();
   });
 });

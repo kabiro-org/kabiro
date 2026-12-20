@@ -7,21 +7,12 @@ import {
 } from "../../../../../test/fixtures/native-project";
 import { createMockSubstrateStore, fixtureRuntime } from "../../../../../test/fixtures/substrate";
 import { createRuntimeDemand } from "./demand";
-import {
-  executionIdleMS,
-  executionQuietMS,
-  executionReviewMS,
-  type IdlePreemptionCandidate,
-  rankIdlePreemptionCandidates,
-} from "./idle";
+import { executionIdleMS, executionQuietMS, executionReviewMS } from "./idle";
 import {
   applyActorEdgeConfiguration,
   applyProjectExecutionPolicy,
-  baseTagName,
   drainNativeOperations,
-  ensureProjectBaseTag,
   ensureSubstrateResources,
-  resolveProjectBaseTag,
   type SubstrateInstallationConfiguration,
   substrateInstallationConfiguration,
   substrateResourceReservation,
@@ -41,7 +32,7 @@ const renderTestTemplate = (atespace: string, name?: string) =>
     name,
   );
 
-describe("Substrate resources, configuration, tags, and lifecycle", () => {
+describe("Substrate resources, configuration, and lifecycle", () => {
   const atespace = "fa-owned-bound-provisioning";
   const template = renderTestTemplate(atespace, "runtime");
 
@@ -63,8 +54,8 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
       atespace,
       editorPrincipal: EDITOR_PRINCIPAL,
       template,
-      owner: call("owner"),
-      editor: call("editor"),
+      owner: createSubstrateControl(call("owner")),
+      editor: createSubstrateControl(call("editor")),
     };
     await expect(ensureSubstrateResources(input)).rejects.toThrow("lost reply");
     await ensureSubstrateResources(input);
@@ -77,7 +68,7 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     const missing = createSubstrateControl(async () => {
       throw new SubstrateRPCError("NotFound", "absent");
     });
-    expect(await missing.getAtespace(atespace)).toBeNull();
+    expect(await missing.getActor({ atespace, name: "a1" })).toBeNull();
   });
 
   test("applyActorEdgeConfiguration derives Pod-owned defaults for minimal configuration.json", () => {
@@ -116,7 +107,7 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     });
   });
 
-  test("configuration, OOM step-up clamping, egress policy, and direct delete", async () => {
+  test("configuration, tier clamping, egress policy, and direct delete", async () => {
     const conn = {
       bridge: "/b",
       endpoint: "127.0.0.1:1",
@@ -136,13 +127,13 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     });
     expect(base.resources).toEqual({ cpuMilli: 1000, memoryMiB: 1536 });
     expect(substrateResourceReservation({})).toEqual({ cpuMilli: 1000, memoryMiB: 1536 });
-    const stepped = applyProjectExecutionPolicy(
+    const tiered = applyProjectExecutionPolicy(
       base,
-      { computeTier: "small", egressHosts: ["extra.test"], cpuMilli: 4000, memoryMiB: 2048 },
-      { applyTier: true, oomStepFrom: { cpuMilli: 1500, memoryMiB: 1536 } },
+      { computeTier: "small", egressHosts: ["extra.test"] },
+      { applyTier: true },
     );
-    expect(stepped.resources?.memoryMiB).toBeLessThanOrEqual(2048);
-    expect(stepped.egressHosts).toContain("extra.test");
+    expect(tiered.resources?.memoryMiB).toBeLessThanOrEqual(2048);
+    expect(tiered.egressHosts).toContain("extra.test");
     expect(
       resolveActorEgressRules({ connectorHost: "kabiro.test", connectorPort: 443, isolated: false })
         .length,
@@ -182,23 +173,15 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     ]);
   });
 
-  test("base tags, observation extraction, and native operation drain", async () => {
+  test("actor creation and native operation drain", async () => {
     const projectID = crypto.randomUUID();
     const projSpace = `proj-${projectID.replaceAll("-", "")}`;
     const tpl = renderTestTemplate(projSpace);
-    expect(baseTagName(tpl.metadata.name, 0)).not.toBe(baseTagName(tpl.metadata.name, 1));
-    expect(baseTagName(tpl.metadata.name, 0, "development")).not.toBe(
-      baseTagName(tpl.metadata.name, 0, "main-preview"),
-    );
-    expect(baseTagName("runtime", 0)).toBeNull();
 
     const store = createMockSubstrateStore(fixtureRuntime);
     const control = createSubstrateControl(store.call);
     await control.ensureAtespace(projSpace, EDITOR_PRINCIPAL);
-    const createdTpl = await control.ensureActorTemplate(
-      { atespace: projSpace, name: tpl.metadata.name },
-      tpl,
-    );
+    await control.ensureActorTemplateExists(tpl);
     const createdActor = await control.ensureActor(
       { atespace: projSpace, name: "a1" },
       {
@@ -206,31 +189,6 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
         actorTemplate: { atespace: projSpace, name: tpl.metadata.name },
       },
     );
-    const expectedTag = baseTagName(tpl.metadata.name, 0);
-    expect(expectedTag).toBeTruthy();
-    expect(
-      await ensureProjectBaseTag(control, {
-        atespace: projSpace,
-        templateName: tpl.metadata.name,
-        envVersion: 0,
-        actorName: "a1",
-      }),
-    ).toEqual({
-      atespace: projSpace,
-      name: expectedTag ?? "",
-    });
-    expect(
-      await resolveProjectBaseTag(
-        control,
-        projSpace,
-        tpl.metadata.name,
-        0,
-        createdTpl.metadata.uid,
-      ),
-    ).toBeDefined();
-    expect(
-      await resolveProjectBaseTag(control, projSpace, tpl.metadata.name, 0, crypto.randomUUID()),
-    ).toBeUndefined();
     expect(createdActor.metadata.uid).toBeTruthy();
 
     const gate = Promise.withResolvers<void>();
@@ -240,36 +198,12 @@ describe("Substrate resources, configuration, tags, and lifecycle", () => {
     await drainNativeOperations(500);
   });
 
-  test("idle preemption ranking and demand coalescing", async () => {
+  test("idle timeouts and demand coalescing", async () => {
     expect([executionIdleMS({}), executionQuietMS({}), executionReviewMS({})]).toEqual([
       15 * 60_000,
       5 * 60_000,
       10 * 60_000,
     ]);
-    const cands: IdlePreemptionCandidate[] = [
-      {
-        id: "a",
-        kind: "personal",
-        workspaceID: null,
-        changeID: null,
-        lastActivityAt: "2026-01-01T00:05:00Z",
-      },
-      {
-        id: "b",
-        kind: "ticket",
-        workspaceID: null,
-        changeID: null,
-        lastActivityAt: "2026-01-01T00:01:00Z",
-      },
-      {
-        id: "c",
-        kind: "staging",
-        workspaceID: null,
-        changeID: null,
-        lastActivityAt: "2026-01-01T00:00:00Z",
-      },
-    ];
-    expect(rankIdlePreemptionCandidates(cands, "a").map((c) => c.id)).toEqual(["c", "b"]);
 
     let calls = 0;
     const demand = createRuntimeDemand(

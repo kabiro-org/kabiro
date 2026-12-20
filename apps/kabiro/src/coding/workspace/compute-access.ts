@@ -1,8 +1,10 @@
 import { desc, eq } from "drizzle-orm";
-import type { z } from "zod";
 import type { createDatabase } from "#db/client";
 import { runtimeAttempt } from "#db/schema";
-import { resolveAuthorizedWorkspaceIn } from "../../platform/access/workspace";
+import {
+  type AuthorizedWorkspaceRow,
+  resolveAuthorizedWorkspaceIn,
+} from "../../platform/access/workspace";
 import { CommandError } from "../../shared/command-error";
 import { type createRuntimeController, ensureAttemptReady, type RuntimeHub } from "../runtime/api";
 
@@ -10,139 +12,80 @@ export type WorkspaceRuntime = Pick<
   ReturnType<typeof createRuntimeController>,
   "start" | "startPersisted" | "resumeForSource" | "get"
 >;
+export type WorkspaceReadyOptions = {
+  write?: boolean;
+  expectedAttemptID?: string;
+  signal?: AbortSignal;
+  sourceOnly?: boolean;
+  authorized?: AuthorizedWorkspaceRow;
+};
 
-const UNUSABLE_ATTEMPT_STATES = new Set(["stopped", "failed"]);
-const WAITABLE_ATTEMPT_STATES = new Set(["starting", "ready", "paused"]);
+const WAITABLE_STATES = new Set(["starting", "ready", "paused"]);
 
-function authorizeWorkspace(
-  database: ReturnType<typeof createDatabase>,
-  userID: string,
-  workspaceID: string,
-  write = false,
-  attempt: "none" | "latest" = "none",
-) {
-  return resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }, { write, attempt });
-}
-
-export function pruneMap<K, V>(
-  map: Map<K, V>,
-  limit: number,
-  removable: (value: V) => boolean,
-  strict = false,
-) {
-  const within = () => (strict ? map.size < limit : map.size <= limit);
-  if (within()) return;
-  for (const [key, value] of map) {
-    if (within()) return;
-    if (removable(value)) map.delete(key);
-  }
-}
-
-async function sendChildJSON<T>(
-  hub: Pick<RuntimeHub, "childRequest">,
-  attemptID: string,
-  action: string,
-  data: unknown,
-  schema: z.ZodType<T>,
-  messages: { unconfirmed: string; invalid?: string },
-): Promise<T> {
-  const response = await hub.childRequest(attemptID, {
-    operationId: crypto.randomUUID(),
-    action,
-    data: JSON.stringify(data),
-  });
-  if (!response) throw new CommandError("unavailable", messages.unconfirmed);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(response);
-  } catch {
-    throw new CommandError("unavailable", messages.invalid ?? messages.unconfirmed);
-  }
-  if (!messages.invalid) return schema.parse(parsed);
-  const result = schema.safeParse(parsed);
-  if (!result.success) throw new CommandError("unavailable", messages.invalid);
-  return result.data;
-}
-
-function latestWorkspaceAttempt(database: ReturnType<typeof createDatabase>, workspaceID: string) {
-  return database.db
-    .select({
-      id: runtimeAttempt.id,
-      state: runtimeAttempt.state,
-      computeWait: runtimeAttempt.computeWaitReason,
-    })
-    .from(runtimeAttempt)
-    .where(eq(runtimeAttempt.workspaceId, workspaceID))
-    .orderBy(desc(runtimeAttempt.generation))
-    .limit(1)
-    .then(([row]) => row);
-}
-
-const isAttemptReadyForAccess = (
-  hub: Pick<RuntimeHub, "ready" | "sourceConnected">,
-  attemptID: string,
-  state: string,
-  sourceOnly: boolean,
-) =>
-  sourceOnly
-    ? (state === "starting" || state === "ready") && hub.sourceConnected(attemptID)
-    : state === "ready" && hub.ready(attemptID);
-
-async function verifyObservedAttempt(
-  runtime: Pick<WorkspaceRuntime, "get">,
-  attemptID: string,
-  signal: AbortSignal | undefined,
-) {
-  const observed = await runtime.get(attemptID);
-  signal?.throwIfAborted();
-  if (observed?.state === "starting" && observed.native?.state === "ACTOR_STATE_SUSPENDED")
-    throw new CommandError(
-      "unavailable",
-      "Compute startup is unconfirmed. No operation was dispatched; observe the existing startup before retrying.",
-    );
-  if (!observed || !WAITABLE_ATTEMPT_STATES.has(observed.state))
-    throw new CommandError(
-      "conflict",
-      "Compute is unavailable. Observe its recorded outcome before retrying.",
-    );
-  return observed.state;
-}
-
-/** Demand resumes the original native Workspace, never inference or failed compute. */
-export function createWorkspaceComputeAccess(
+export function createEnsureWorkspaceReady(
   database: ReturnType<typeof createDatabase>,
   hub: Pick<RuntimeHub, "ready" | "sourceConnected"> & Partial<Pick<RuntimeHub, "waitForUpdate">>,
   runtime: WorkspaceRuntime,
-  closing: () => boolean,
+  closing: () => boolean = () => false,
 ) {
-  async function waitForAttemptReady(
+  const latestAttempt = (workspaceID: string) =>
+    database.db
+      .select({
+        id: runtimeAttempt.id,
+        state: runtimeAttempt.state,
+        computeWait: runtimeAttempt.computeWaitReason,
+      })
+      .from(runtimeAttempt)
+      .where(eq(runtimeAttempt.workspaceId, workspaceID))
+      .orderBy(desc(runtimeAttempt.generation))
+      .limit(1)
+      .then(([row]) => row);
+
+  const accessReady = (id: string, state: string, sourceOnly: boolean) =>
+    sourceOnly
+      ? (state === "starting" || state === "ready") && hub.sourceConnected(id)
+      : state === "ready" && hub.ready(id);
+
+  async function waitUntilReady(
     workspaceID: string,
     attemptID: string,
     sourceOnly: boolean,
     signal: AbortSignal | undefined,
   ) {
-    let lastObserveAt = 0;
+    const checkOpen = () => {
+      signal?.throwIfAborted();
+      if (closing())
+        throw new CommandError("unavailable", "Kabiro is stopping. No operation was dispatched.");
+    };
     const ready = await ensureAttemptReady({
       attemptID,
       hub,
       signal,
       minWaitMS: 10,
-      fastReady: () => false,
+      observeIntervalMS: 5_000,
+      fastReady: () => {
+        checkOpen();
+        return sourceOnly ? hub.sourceConnected(attemptID) : hub.ready(attemptID);
+      },
       observe: async () => {
-        signal?.throwIfAborted();
-        if (closing())
-          throw new CommandError("unavailable", "Kabiro is stopping. No operation was dispatched.");
-        const current = await latestWorkspaceAttempt(database, workspaceID);
+        checkOpen();
+        const current = await latestAttempt(workspaceID);
         if (current?.id !== attemptID)
           throw new CommandError("conflict", "Workspace compute changed during preparation");
-        if (isAttemptReadyForAccess(hub, attemptID, current.state, sourceOnly)) return "done";
-        const now = Date.now();
-        if (!WAITABLE_ATTEMPT_STATES.has(current.state) || now - lastObserveAt >= 5_000) {
-          lastObserveAt = now;
-          const observedState = await verifyObservedAttempt(runtime, attemptID, signal);
-          if (isAttemptReadyForAccess(hub, attemptID, observedState, sourceOnly)) return "done";
-        }
-        return "wait";
+        if (accessReady(attemptID, current.state, sourceOnly)) return "done";
+        const observed = await runtime.get(attemptID);
+        signal?.throwIfAborted();
+        if (observed?.state === "starting" && observed.native?.state === "ACTOR_STATE_SUSPENDED")
+          throw new CommandError(
+            "unavailable",
+            "Compute startup is unconfirmed. No operation was dispatched; observe the existing startup before retrying.",
+          );
+        if (!observed || !WAITABLE_STATES.has(observed.state))
+          throw new CommandError(
+            "conflict",
+            "Compute is unavailable. Observe its recorded outcome before retrying.",
+          );
+        return accessReady(attemptID, observed.state, sourceOnly) ? "done" : "wait";
       },
     });
     if (!ready) {
@@ -154,60 +97,65 @@ export function createWorkspaceComputeAccess(
     }
   }
 
-  async function startSourceOnlyAttempt(
+  const startSourceOnly = async (
+    access: AuthorizedWorkspaceRow,
     workspaceID: string,
     userID: string,
     write: boolean,
-    access: { changeID: string | null; projectID: string },
     signal: AbortSignal | undefined,
-  ) {
+  ) => {
     const started = access.changeID
-      ? write
-        ? await runtime.startPersisted(access.changeID, userID)
-        : await runtime.startPersisted(access.changeID, userID, { sourceOnly: true })
+      ? await runtime.startPersisted(
+          access.changeID,
+          userID,
+          write ? undefined : { sourceOnly: true },
+        )
       : await runtime.start(access.projectID, userID, workspaceID);
     signal?.throwIfAborted();
-    const attemptID = started?.id ?? (await latestWorkspaceAttempt(database, workspaceID))?.id;
-    if (!attemptID)
+    const id = started?.id ?? (await latestAttempt(workspaceID))?.id;
+    if (!id)
       throw new CommandError(
         "unavailable",
         "Workspace compute startup is unconfirmed. Keep your editor buffer and retry.",
       );
-    await waitForAttemptReady(workspaceID, attemptID, true, signal);
-    return attemptID;
-  }
+    await waitUntilReady(workspaceID, id, true, signal);
+    signal?.throwIfAborted();
+    return id;
+  };
 
-  async function wakeExistingAttempt(
+  const wakeAttempt = async (
+    access: AuthorizedWorkspaceRow,
     workspaceID: string,
     userID: string,
-    write: boolean,
-    sourceOnly: boolean,
-    access: { changeID: string | null; projectID: string },
     attemptID: string,
+    sourceOnly: boolean,
+    write: boolean,
     signal: AbortSignal | undefined,
-  ) {
-    if (sourceOnly && !write) {
-      await runtime.resumeForSource(attemptID, userID);
-      return;
-    }
-    if (!write) await authorizeWorkspace(database, userID, workspaceID, true);
+  ) => {
+    if (sourceOnly && !write) return void (await runtime.resumeForSource(attemptID, userID));
+    if (!write)
+      await resolveAuthorizedWorkspaceIn(database.db, { workspaceID, userID }, { write: true });
     signal?.throwIfAborted();
-    if (access.changeID) await runtime.startPersisted(access.changeID, userID);
-    else await runtime.start(access.projectID, userID, workspaceID);
-  }
+    await (access.changeID
+      ? runtime.startPersisted(access.changeID, userID)
+      : runtime.start(access.projectID, userID, workspaceID));
+  };
 
-  return async (
+  return async function ensureWorkspaceReady(
     workspaceID: string,
     userID: string,
-    write = true,
-    expectedAttemptID?: string,
-    signal?: AbortSignal,
-    sourceOnly = false,
-  ) => {
+    options: WorkspaceReadyOptions = {},
+  ): Promise<string> {
+    const { write = true, expectedAttemptID, signal, sourceOnly = false } = options;
     signal?.throwIfAborted();
-    const access = await authorizeWorkspace(database, userID, workspaceID, write, "latest");
-    const attemptID = access.attemptID;
-    const attemptState = access.attemptState;
+    const access =
+      options.authorized ??
+      (await resolveAuthorizedWorkspaceIn(
+        database.db,
+        { workspaceID, userID },
+        { write, attempt: "latest" },
+      ));
+    const { attemptID, attemptState } = access;
     if (expectedAttemptID && attemptID !== expectedAttemptID)
       throw new CommandError(
         "conflict",
@@ -215,58 +163,23 @@ export function createWorkspaceComputeAccess(
       );
     if (closing()) throw new CommandError("unavailable", "Kabiro is stopping");
     signal?.throwIfAborted();
-
-    if (sourceOnly && !expectedAttemptID && (!attemptID || attemptState === "stopped")) {
-      const startedID = await startSourceOnlyAttempt(workspaceID, userID, write, access, signal);
-      signal?.throwIfAborted();
-      return startedID;
-    }
-    if (!attemptID || !attemptState || UNUSABLE_ATTEMPT_STATES.has(attemptState))
+    if (sourceOnly && !expectedAttemptID && (!attemptID || attemptState === "stopped"))
+      return startSourceOnly(access, workspaceID, userID, write, signal);
+    if (!attemptID || !attemptState || attemptState === "stopped" || attemptState === "failed")
       throw new CommandError(
         "conflict",
         "Start this Workspace explicitly before accessing compute",
       );
+    if (accessReady(attemptID, attemptState, sourceOnly)) return attemptID;
     const needsWake =
       attemptState === "paused" ||
       (attemptState === "starting" &&
-        !isAttemptReadyForAccess(hub, attemptID, attemptState, sourceOnly) &&
-        (await latestWorkspaceAttempt(database, workspaceID))?.computeWait === "compute-capacity");
-    if (!needsWake && isAttemptReadyForAccess(hub, attemptID, attemptState, sourceOnly))
-      return attemptID;
+        (await latestAttempt(workspaceID))?.computeWait === "compute-capacity");
     if (needsWake)
-      await wakeExistingAttempt(workspaceID, userID, write, sourceOnly, access, attemptID, signal);
+      await wakeAttempt(access, workspaceID, userID, attemptID, sourceOnly, write, signal);
     signal?.throwIfAborted();
-    await waitForAttemptReady(workspaceID, attemptID, sourceOnly, signal);
+    await waitUntilReady(workspaceID, attemptID, sourceOnly, signal);
     signal?.throwIfAborted();
     return attemptID;
-  };
-}
-
-export function createWorkspaceChildSession(
-  database: ReturnType<typeof createDatabase>,
-  hub: RuntimeHub,
-  runtime: WorkspaceRuntime,
-) {
-  let closing = false;
-  const ready = createWorkspaceComputeAccess(database, hub, runtime, () => closing);
-  return {
-    ready,
-    authorize: (userID: string, workspaceID: string, write = false) =>
-      authorizeWorkspace(database, userID, workspaceID, write),
-    send<T>(
-      attemptID: string,
-      action: string,
-      data: unknown,
-      schema: z.ZodType<T>,
-      messages: { unconfirmed: string; invalid?: string },
-      requireOpen = true,
-    ) {
-      if (requireOpen && closing) throw new CommandError("unavailable", "Kabiro is stopping");
-      return sendChildJSON(hub, attemptID, action, data, schema, messages);
-    },
-    isClosing: () => closing,
-    close() {
-      closing = true;
-    },
   };
 }

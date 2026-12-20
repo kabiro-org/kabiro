@@ -96,7 +96,7 @@ export function SignIn(props: {
                 )
               }
             >
-              {pending() ? t("common.signInCompanyOpening") : t("common.signInCompanyContinue")}
+              {t(pending() ? "common.signInCompanyOpening" : "common.signInCompanyContinue")}
             </button>
             <button
               type="button"
@@ -120,7 +120,7 @@ export function SignIn(props: {
               required
             />
             <button type="submit" class="primary-button mt-3" disabled={pending()}>
-              {pending() ? t("common.signingIn") : t("common.signIn")}
+              {t(pending() ? "common.signingIn" : "common.signIn")}
             </button>
           </div>
           <Show keyed when={props.error}>

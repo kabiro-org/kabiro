@@ -6,9 +6,11 @@ import {
   Errored,
   Loading,
   lazy,
-  onSettled,
+  Match,
   Show,
+  Switch,
 } from "solid-js";
+import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { Button } from "./button";
@@ -19,6 +21,7 @@ import {
   joinClass,
   type SaveFeedbackState,
 } from "./client";
+import { Icon } from "./icon";
 
 const SAVE_FEEDBACK_STATE: Record<SaveFeedbackState, FeedbackState> = {
   idle: "idle",
@@ -38,9 +41,40 @@ const COPY_FEEDBACK_KEYS: Record<Exclude<FeedbackState, "idle">, Parameters<type
   success: "common.copied",
   error: "common.copyFailed",
 };
-
 const copyLabel = (state: FeedbackState, label?: string) =>
   state === "idle" ? (label ?? t("common.copy")) : t(COPY_FEEDBACK_KEYS[state]);
+
+const FeedbackMark = (props: { state: FeedbackState; copy?: boolean; hidden?: boolean }) => (
+  <span
+    class={[
+      "feedback-mark inline-grid size-[1em] flex-none place-items-center self-center [&_svg]:size-full",
+      { invisible: Boolean(props.hidden) },
+    ]}
+    aria-hidden="true"
+  >
+    <Switch
+      fallback={
+        props.copy ? (
+          <Icon name="copy" />
+        ) : (
+          <span class="size-[0.42em] rounded-full border border-current" />
+        )
+      }
+    >
+      <Match when={props.state === "pending"}>
+        <span class="inline-grid size-full place-items-center animate-spin motion-reduce:animate-none">
+          <Icon name="refresh" />
+        </span>
+      </Match>
+      <Match when={props.state === "success"}>
+        <Icon name="check" />
+      </Match>
+      <Match when={props.state === "error"}>
+        <Icon name="alert-circle" />
+      </Match>
+    </Switch>
+  </span>
+);
 
 export function Feedback(props: {
   state: FeedbackState;
@@ -60,18 +94,10 @@ export function Feedback(props: {
       aria-live={announce() ? "polite" : undefined}
       aria-atomic={announce() ? "true" : undefined}
     >
-      <span class="feedback-mark" aria-hidden="true" />
+      <FeedbackMark state={props.state} hidden={!props.message} />
       <span>{props.message}</span>
     </span>
   );
-}
-
-function ExpireTimer(props: { onExpire: () => void }) {
-  onSettled(() => {
-    const timer = setTimeout(props.onExpire, feedbackAcknowledgementMs);
-    return () => clearTimeout(timer);
-  });
-  return null;
 }
 
 export function SaveFeedback(props: { state: SaveFeedbackState }) {
@@ -79,22 +105,26 @@ export function SaveFeedback(props: { state: SaveFeedbackState }) {
     void props.state;
     return false;
   });
+  createChangeEffect(
+    () => props.state,
+    (state) => {
+      if (state !== "saved") return;
+      const timer = setTimeout(() => setExpired(true), feedbackAcknowledgementMs);
+      return () => clearTimeout(timer);
+    },
+  );
+
   const effective = () => (props.state === "saved" && expired() ? "idle" : props.state);
   const message = () => {
     const k = SAVE_FEEDBACK_KEYS[effective()];
     return k ? t(k) : "";
   };
   return (
-    <>
-      <Show when={props.state === "saved"}>
-        <ExpireTimer onExpire={() => setExpired(true)} />
-      </Show>
-      <Feedback
-        class="save-feedback min-w-[5.5rem]"
-        state={SAVE_FEEDBACK_STATE[effective()]}
-        message={message()}
-      />
-    </>
+    <Feedback
+      class="save-feedback min-w-[5.5rem]"
+      state={SAVE_FEEDBACK_STATE[effective()]}
+      message={message()}
+    />
   );
 }
 
@@ -116,7 +146,7 @@ export function CopyButton(props: {
     <>
       <Button
         class={joinClass(
-          "copy-feedback inline-flex items-center justify-center gap-1.5 data-[feedback=error]:text-danger data-[feedback=success]:text-success",
+          "copy-feedback inline-flex items-center justify-center gap-1.5 data-[feedback=error]:text-danger data-[feedback=success]:text-success data-[icon-only=true]:[&>.feedback-mark]:text-[length:var(--control-icon-size)]",
           props.class,
         )}
         aria-label={props.accessibleLabel ?? props.label ?? t("common.copy")}
@@ -126,10 +156,10 @@ export function CopyButton(props: {
         data-icon-only={props.iconOnly ? "true" : undefined}
         onClick={() => void clipboard.copy(props.value)}
       >
-        <span class="feedback-mark" aria-hidden="true" />
+        <FeedbackMark state={clipboard.state()} copy />
         <Show when={!props.iconOnly}>
           <span
-            class="copy-feedback-label"
+            class="copy-feedback-label inline-grid [&>span]:[grid-area:1/1] before:invisible before:content-[attr(data-reserve)] before:[grid-area:1/1] after:invisible after:content-[attr(data-reserve-error)] after:[grid-area:1/1]"
             data-reserve={props.label ?? t("common.copy")}
             data-reserve-error={t("common.copyFailed")}
             aria-hidden="true"
@@ -154,80 +184,90 @@ export function CopyButton(props: {
 }
 
 const CHUNK_ERROR_RE =
-  /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Loading chunk|ChunkLoadError/i;
+  /failed to fetch dynamically imported module|importing a module script failed|error loading dynamically imported module|loading chunk|chunkloaderror|updating|new version|server function/i;
 const isChunkLoadError = (cause: unknown) =>
-  CHUNK_ERROR_RE.test(
-    cause instanceof Error ? cause.message : typeof cause === "string" ? cause : "",
-  );
+  CHUNK_ERROR_RE.test(cause instanceof Error ? cause.message : String(cause ?? ""));
 
-export function PaneBoundary(props: {
+export function tryChunkReload(err: unknown): boolean {
+  if (typeof window === "undefined" || !isChunkLoadError(err)) return false;
+  try {
+    const key = "kabiro:chunk-reload";
+    if (Date.now() - Number(window.sessionStorage.getItem(key) ?? "0") > 15_000) {
+      window.sessionStorage.setItem(key, String(Date.now()));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    /* Fall back to timed retry if sessionStorage is unavailable. */
+  }
+  return false;
+}
+
+export const PaneBoundary = (props: {
   loading?: JSX.Element;
   loadingOn?: unknown;
   children: JSX.Element;
-}) {
-  return (
-    <Errored
-      fallback={(cause, reset) => {
-        const stale = () => isChunkLoadError(cause());
-        return (
-          <div
-            class="pane-error-fallback empty-workspace flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ink-muted"
-            role="alert"
+}) => (
+  <Errored
+    fallback={(cause, reset) => {
+      const stale = () => isChunkLoadError(cause());
+      return (
+        <div
+          class="pane-error-fallback empty-workspace flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ink-muted"
+          role="alert"
+        >
+          <p class="m-0 max-w-[36ch] [overflow-wrap:anywhere]">
+            {stale() ? t("common.appUpdatedReload") : plainErrorFor(cause())}
+          </p>
+          <Button
+            variant="quiet"
+            size="md"
+            onClick={() => (stale() ? window.location.reload() : reset())}
           >
-            <p class="m-0 max-w-[36ch] [overflow-wrap:anywhere]">
-              {stale() ? t("common.appUpdatedReload") : plainErrorFor(cause())}
-            </p>
-            <Button
-              class="quiet-button"
-              onClick={() => (stale() ? window.location.reload() : reset())}
-            >
-              {stale() ? t("common.reloadPage") : t("common.retry")}
-            </Button>
+            {stale() ? t("common.reloadPage") : t("common.retry")}
+          </Button>
+        </div>
+      );
+    }}
+  >
+    <Loading
+      on={props.loadingOn}
+      fallback={
+        props.loading ?? (
+          <div
+            class="pane-loading-fallback empty-workspace flex flex-1 items-center justify-center p-6 text-sm text-ink-muted"
+            role="status"
+          >
+            <p class="m-0">{t("common.loading")}</p>
           </div>
-        );
-      }}
+        )
+      }
     >
-      <Loading
-        on={props.loadingOn}
-        fallback={
-          props.loading ?? (
-            <div
-              class="pane-loading-fallback empty-workspace flex flex-1 items-center justify-center p-6 text-sm text-ink-muted"
-              role="status"
-            >
-              <p class="m-0">{t("common.loading")}</p>
-            </div>
-          )
-        }
-      >
-        {props.children}
-      </Loading>
-    </Errored>
-  );
-}
+      {props.children}
+    </Loading>
+  </Errored>
+);
 
 export const definePanel = <P extends object>(load: () => Promise<Component<P>>) =>
   lazy(async () => ({ default: await load() }));
 
-export function NotificationBadge(props: {
+export const NotificationBadge = (props: {
   count: number;
   tone?: "warning" | "accent";
   class?: string | undefined;
   title?: string | undefined;
-}) {
-  return (
-    <Show when={props.count > 0}>
-      <span
-        class={[
-          "inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse",
-          props.tone === "accent" ? "bg-river-deep" : "bg-warning",
-          props.class,
-        ]}
-        title={props.title}
-        aria-hidden="true"
-      >
-        {props.count > 99 ? "99+" : props.count}
-      </span>
-    </Show>
-  );
-}
+}) => (
+  <Show when={props.count > 0}>
+    <span
+      class={[
+        "inline-flex h-4 min-w-4 flex-none items-center justify-center rounded-pill px-1 font-mono text-[10px] font-semibold leading-none text-ink-inverse",
+        props.tone === "accent" ? "bg-river-deep" : "bg-warning",
+        props.class,
+      ]}
+      title={props.title}
+      aria-hidden="true"
+    >
+      {props.count > 99 ? "99+" : props.count}
+    </span>
+  </Show>
+);

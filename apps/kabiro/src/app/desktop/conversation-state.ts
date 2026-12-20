@@ -3,6 +3,8 @@ import type { NonTicketConversationSpace, ProjectAgentProgress } from "#domain/c
 import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import { isActiveTurnState } from "../../planning/tickets/client";
+import { queryKeys } from "../realtime/query-keys";
+import { createLiveQueryCache, type LiveQueryCache, useLiveQueryCache } from "../realtime/reads";
 
 type ProvisionalUserMessage = {
   readonly commandId: string;
@@ -11,42 +13,37 @@ type ProvisionalUserMessage = {
   readonly state: "sending" | "failed";
 };
 
-type Selection = Pick<
-  ReturnType<typeof createConversationSelection>,
-  "selected" | "scope" | "key" | "setSelections" | "setReadyKey"
->;
-
-const CONVERSATION_CACHE_MAX = 32;
-
-const cacheKeyForConversation = (v: ConversationView): string => {
+const conversationKeyFor = (v: ConversationView): string => {
   const space: NonTicketConversationSpace = v.ticketId ? "project" : (v.space ?? "project");
   const scope = v.ticketId
     ? `${v.projectId}:${v.ticketId}`
     : `${v.projectId}:${space === "project" ? "none" : `space:${space}`}`;
-  return `assistant:${scope}:${v.contextId ?? "original"}`;
+  return queryKeys.conversation(`assistant:${scope}:${v.contextId ?? "original"}`);
 };
 
-const collectPersistedUserCommandIds = (
-  entries: ConversationView["entries"],
-): ReadonlySet<string> => {
-  const persisted = new Set<string>();
-  for (const e of entries) {
-    const id = e.payload["commandId"];
-    if (e.kind === "user-message" && typeof id === "string") persisted.add(id);
-  }
-  return persisted;
-};
+const persistedCommandIds = (entries: ConversationView["entries"]) =>
+  new Set(
+    entries.flatMap((e) =>
+      e.kind === "user-message" && typeof e.payload["commandId"] === "string"
+        ? [e.payload["commandId"]]
+        : [],
+    ),
+  );
 
 export function createConversationState(input: {
   projectID: Accessor<string | undefined>;
   ticketID: Accessor<string | undefined>;
   space?: Accessor<NonTicketConversationSpace>;
-  selection: Selection;
+  selection: Pick<
+    ReturnType<typeof createConversationSelection>,
+    "selected" | "scope" | "key" | "setSelections" | "setReadyKey"
+  >;
+  cache?: LiveQueryCache | undefined;
   onEntry(entry: ConversationView["entries"][number]): void;
   onReady?: () => void;
 }) {
-  const [stored, setStored] = createSignal<ConversationView>();
-  const [cache, setCache] = createSignal<ReadonlyMap<string, ConversationView | null>>(new Map());
+  const cache = input.cache ?? useLiveQueryCache() ?? createLiveQueryCache();
+  const [views, setViews] = createSignal<Record<string, ConversationView | null>>({});
   const [answers, setAnswers] = createSignal<Record<string, { turnId: string; text: string }>>({});
   const [progressByScope, setProgressByScope] = createSignal<
     Record<string, { turnId: string; progress: ProjectAgentProgress }>
@@ -61,54 +58,41 @@ export function createConversationState(input: {
   let generation = 0;
   let disposed = false;
 
-  const flushPendingAnswers = () => {
-    rafId = undefined;
-    if (disposed || !pendingAnswers.size) return void pendingAnswers.clear();
-    const batch = [...pendingAnswers.entries()];
-    pendingAnswers.clear();
-    setAnswers((prev) => ({ ...prev, ...Object.fromEntries(batch) }));
-  };
-
   const matchesActiveScope = (v: ConversationView): boolean => {
     const expectedTicket = input.ticketID();
-    const expectedSpace: NonTicketConversationSpace = expectedTicket
-      ? "project"
-      : (input.space?.() ?? "project");
     return (
       v.projectId === input.projectID() &&
       (v.ticketId ?? undefined) === expectedTicket &&
-      (v.space ?? "project") === expectedSpace &&
+      (v.space ?? "project") === (expectedTicket ? "project" : (input.space?.() ?? "project")) &&
       (!input.selection.selected() || (v.contextId ?? "original") === input.selection.selected())
     );
   };
-
-  const writeCache = (key: string, value: ConversationView | null) =>
-    setCache((prev) => {
-      const next = new Map(prev);
-      if (next.has(key)) next.delete(key);
-      else if (next.size >= CONVERSATION_CACHE_MAX) {
-        const oldest = next.keys().next().value;
-        if (oldest !== undefined) next.delete(oldest);
-      }
-      next.set(key, value);
-      return next;
-    });
-
-  const current = () => {
-    if (disposed) return undefined;
-    const cached = cache().get(input.selection.key());
-    if (cached !== undefined) return cached && matchesActiveScope(cached) ? cached : undefined;
-    const value = stored();
-    return value && matchesActiveScope(value) ? value : undefined;
+  const setCached = (key: string, value: ConversationView | null) => {
+    cache.set(key, value);
+    setViews((prev) => (prev[key] === value ? prev : { ...prev, [key]: value }));
   };
-
+  const current = (): ConversationView | undefined => {
+    if (disposed) return undefined;
+    const key = queryKeys.conversation(input.selection.key());
+    const stored = views()[key];
+    const resolved =
+      stored !== undefined
+        ? stored
+        : (cache.get(key)?.value as ConversationView | null | undefined);
+    return resolved && matchesActiveScope(resolved) ? resolved : undefined;
+  };
   const replace = (value: ConversationView | undefined) => {
     if (disposed) return;
     generation++;
-    setStored(value);
-    if (value) writeCache(cacheKeyForConversation(value), value);
+    setCached(
+      value ? conversationKeyFor(value) : queryKeys.conversation(input.selection.key()),
+      value ?? null,
+    );
   };
-
+  const isSettled = (turnId: string) => {
+    const turn = current()?.turn;
+    return turn?.id === turnId && !isActiveTurnState(turn.state);
+  };
   const deleteScopeIfTurn = <T extends { turnId: string }>(
     setter: (fn: (prev: Record<string, T>) => Record<string, T>) => void,
     scope: string,
@@ -116,9 +100,21 @@ export function createConversationState(input: {
   ) =>
     setter((prev) => {
       if (prev[scope]?.turnId !== turnId) return prev;
-      const { [scope]: _removed, ...rest } = prev;
+      const { [scope]: _, ...rest } = prev;
       return rest;
     });
+  const updateProvisionalScope = (
+    scope: string,
+    fn: (existing: readonly ProvisionalUserMessage[]) => readonly ProvisionalUserMessage[] | null,
+  ) => {
+    if (disposed) return;
+    setProvisionalUsers((prev) => {
+      const next = fn(prev[scope] ?? []);
+      if (next === null) return prev;
+      const { [scope]: _, ...rest } = prev;
+      return next.length ? { ...rest, [scope]: next } : rest;
+    });
+  };
 
   onCleanup(() => {
     disposed = true;
@@ -131,12 +127,26 @@ export function createConversationState(input: {
   });
 
   const clearSettledTurn = (settled: string) => {
-    for (const [scope, p] of pendingAnswers) if (p.turnId === settled) pendingAnswers.delete(scope);
+    for (const [s, p] of pendingAnswers) if (p.turnId === settled) pendingAnswers.delete(s);
     setProgressByScope((prev) => {
       const kept = Object.entries(prev).filter(([, item]) => item.turnId !== settled);
       return kept.length === Object.keys(prev).length ? prev : Object.fromEntries(kept);
     });
     for (const [controller, turnId] of streams) if (turnId?.() === settled) controller.abort();
+  };
+  const prunePersistedUsers = (entries: ConversationView["entries"]) => {
+    const ids = persistedCommandIds(entries);
+    if (!ids.size) return;
+    setProvisionalUsers((prev) => {
+      let changed = false;
+      const next: Record<string, readonly ProvisionalUserMessage[]> = {};
+      for (const [scope, list] of Object.entries(prev)) {
+        const filtered = list.filter((m) => !ids.has(m.commandId));
+        if (filtered.length !== list.length) changed = true;
+        if (filtered.length) next[scope] = filtered;
+      }
+      return changed ? next : prev;
+    });
   };
 
   return {
@@ -146,27 +156,14 @@ export function createConversationState(input: {
       if (disposed) return;
       replace(value);
       if (value?.turn && !isActiveTurnState(value.turn.state)) clearSettledTurn(value.turn.id);
-      if (value?.entries.length) {
-        const ids = collectPersistedUserCommandIds(value.entries);
-        if (ids.size)
-          setProvisionalUsers((prev) => {
-            let changed = false;
-            const next: Record<string, readonly ProvisionalUserMessage[]> = {};
-            for (const [scope, list] of Object.entries(prev)) {
-              const filtered = list.filter((m) => !ids.has(m.commandId));
-              if (filtered.length !== list.length) changed = true;
-              if (filtered.length) next[scope] = filtered;
-            }
-            return changed ? next : prev;
-          });
-      }
+      if (value?.entries.length) prunePersistedUsers(value.entries);
       if (value && !input.selection.selected())
         input.selection.setSelections((prev) => ({
           ...prev,
           [input.selection.scope()]: value.contextId ?? "original",
         }));
       const readyKey = `assistant:${input.selection.scope()}:${value?.contextId ?? input.selection.selected() ?? "original"}`;
-      writeCache(readyKey, value ?? null);
+      setCached(queryKeys.conversation(readyKey), value ?? null);
       input.selection.setReadyKey(readyKey);
       input.onReady?.();
       for (const entry of value?.entries ?? []) input.onEntry(entry);
@@ -175,17 +172,20 @@ export function createConversationState(input: {
     beginRead: () => ++generation,
     currentRead: (token: number) => !disposed && token === generation,
     provisional() {
-      if (disposed) return undefined;
-      const answer = answers()[input.selection.key()];
-      if (!answer?.text) return undefined;
-      const turn = current()?.turn;
-      return turn?.id === answer.turnId && !isActiveTurnState(turn.state) ? undefined : answer;
+      const answer = disposed ? undefined : answers()[input.selection.key()];
+      return answer?.text && !isSettled(answer.turnId) ? answer : undefined;
     },
     publishProvisional(scope: string, turnId: string, text: string) {
       if (disposed) return;
       if (typeof requestAnimationFrame === "function") {
         pendingAnswers.set(scope, { turnId, text });
-        if (rafId === undefined) rafId = requestAnimationFrame(flushPendingAnswers);
+        rafId ??= requestAnimationFrame(() => {
+          rafId = undefined;
+          if (disposed || !pendingAnswers.size) return void pendingAnswers.clear();
+          const batch = Object.fromEntries(pendingAnswers);
+          pendingAnswers.clear();
+          setAnswers((prev) => ({ ...prev, ...batch }));
+        });
       } else setAnswers((prev) => ({ ...prev, [scope]: { turnId, text } }));
     },
     clearProvisional(scope: string, turnId: string | undefined) {
@@ -195,13 +195,8 @@ export function createConversationState(input: {
       deleteScopeIfTurn(setProgressByScope, scope, turnId);
     },
     liveProgress(): ProjectAgentProgress | undefined {
-      if (disposed) return undefined;
-      const entry = progressByScope()[input.selection.key()];
-      if (!entry) return undefined;
-      const turn = current()?.turn;
-      return turn?.id === entry.turnId && !isActiveTurnState(turn.state)
-        ? undefined
-        : entry.progress;
+      const entry = disposed ? undefined : progressByScope()[input.selection.key()];
+      return entry && !isSettled(entry.turnId) ? entry.progress : undefined;
     },
     publishProgress(scope: string, turnId: string, progress: ProjectAgentProgress) {
       if (!disposed) setProgressByScope((prev) => ({ ...prev, [scope]: { turnId, progress } }));
@@ -215,51 +210,31 @@ export function createConversationState(input: {
       return undefined;
     },
     provisionalUserMessages(): readonly ProvisionalUserMessage[] {
-      if (disposed) return [];
-      const list = provisionalUsers()[input.selection.key()];
+      const list = disposed ? undefined : provisionalUsers()[input.selection.key()];
       if (!list?.length) return [];
       const entries = current()?.entries;
-      if (!entries?.length) return list;
-      const persisted = collectPersistedUserCommandIds(entries);
-      return persisted.size ? list.filter((m) => !persisted.has(m.commandId)) : list;
+      const persisted = entries?.length ? persistedCommandIds(entries) : undefined;
+      return persisted?.size ? list.filter((m) => !persisted.has(m.commandId)) : list;
     },
-    publishProvisionalUserMessage(scope: string, message: ProvisionalUserMessage) {
-      if (disposed) return;
-      setProvisionalUsers((prev) => {
-        const existing = prev[scope] ?? [];
-        const idx = existing.findIndex((i) => i.commandId === message.commandId);
-        return {
-          ...prev,
-          [scope]:
-            idx >= 0
-              ? existing.map((i, n) => (n === idx ? message : i))
-              : [...existing.filter((i) => i.state !== "failed"), message],
-        };
-      });
-    },
-    markProvisionalUserMessageFailed(scope: string, commandId: string) {
-      if (disposed) return;
-      setProvisionalUsers((prev) => {
-        const existing = prev[scope];
-        if (!existing?.some((i) => i.commandId === commandId)) return prev;
-        return {
-          ...prev,
-          [scope]: existing.map((i) =>
-            i.commandId === commandId ? { ...i, state: "failed" as const } : i,
-          ),
-        };
-      });
-    },
-    clearProvisionalUserMessage(scope: string, commandId: string) {
-      if (disposed) return;
-      setProvisionalUsers((prev) => {
-        const existing = prev[scope];
-        if (!existing?.some((i) => i.commandId === commandId)) return prev;
-        const filtered = existing.filter((i) => i.commandId !== commandId);
-        const { [scope]: _removed, ...rest } = prev;
-        return filtered.length ? { ...rest, [scope]: filtered } : rest;
-      });
-    },
+    publishProvisionalUserMessage: (scope: string, msg: ProvisionalUserMessage) =>
+      updateProvisionalScope(scope, (cur) => {
+        const idx = cur.findIndex((i) => i.commandId === msg.commandId);
+        return idx >= 0
+          ? cur.map((i, n) => (n === idx ? msg : i))
+          : [...cur.filter((i) => i.state !== "failed"), msg];
+      }),
+    markProvisionalUserMessageFailed: (scope: string, commandId: string) =>
+      updateProvisionalScope(scope, (cur) =>
+        cur.some((i) => i.commandId === commandId)
+          ? cur.map((i) => (i.commandId === commandId ? { ...i, state: "failed" as const } : i))
+          : null,
+      ),
+    clearProvisionalUserMessage: (scope: string, commandId: string) =>
+      updateProvisionalScope(scope, (cur) =>
+        cur.some((i) => i.commandId === commandId)
+          ? cur.filter((i) => i.commandId !== commandId)
+          : null,
+      ),
     trackStream(controller: AbortController, turnId?: () => string | undefined) {
       if (disposed) controller.abort();
       else {

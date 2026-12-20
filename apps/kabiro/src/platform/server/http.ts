@@ -2,9 +2,12 @@ import { z } from "zod";
 import { SystemContractError } from "#domain/system-contract";
 import { CommandError } from "../../shared/command-error";
 import { isolatedRuntimeOrigin } from "../../shared/runtime-origins";
+import { installationInMaintenance } from "../installation/maintenance";
 import { logFailure } from "./failure-log";
 
 export const maximumHTTPRequestBytes = 128 * 1024 * 1024;
+export const MAINTENANCE_MESSAGE =
+  "Kabiro is being updated. Your saved work is retained. Try again after maintenance.";
 
 export const json = (value: unknown, status = 200, headers?: HeadersInit) =>
   Response.json(value, headers ? { status, headers } : { status });
@@ -44,73 +47,67 @@ export function protocolFailure(
   return json({ error: classified?.message ?? "Kabiro command failed" }, classified?.status ?? 500);
 }
 
+export const wrapProtocolHandler =
+  (
+    kabiroOrigin: string | undefined,
+    handle: (request: Request, url: URL) => Promise<Response>,
+    onError?: (request: Request, cause: unknown) => Response,
+  ) =>
+  async (request: Request): Promise<Response> => {
+    try {
+      return await handle(request, kabiroRequestURL(request, kabiroOrigin));
+    } catch (cause) {
+      return onError ? onError(request, cause) : protocolFailure(request, cause);
+    }
+  };
+
 export type BoundedBodyResult =
   | { readonly ok: true; readonly bytes: Uint8Array<ArrayBuffer> }
   | { readonly ok: false; readonly reason: "missing" | "too-large" | "timeout" };
 
 export async function readBoundedRequestBody(
   request: Pick<Request, "headers" | "body">,
-  options: {
-    readonly maxBytes: number;
-    readonly timeoutMs?: number;
-    readonly signal?: AbortSignal;
-  },
+  {
+    maxBytes,
+    timeoutMs,
+    signal,
+  }: { readonly maxBytes: number; readonly timeoutMs?: number; readonly signal?: AbortSignal },
 ): Promise<BoundedBodyResult> {
-  if (options.signal?.aborted) {
+  if (signal?.aborted) {
     await request.body?.cancel().catch(() => {});
-    options.signal.throwIfAborted();
+    signal.throwIfAborted();
   }
   const declared = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > options.maxBytes) {
+  if (Number.isFinite(declared) && declared > maxBytes) {
     await request.body?.cancel().catch(() => {});
     return { ok: false, reason: "too-large" };
   }
   const reader = request.body?.getReader();
   if (!reader) return { ok: false, reason: "missing" };
+  const timeout = timeoutMs && timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+  const stop = signal && timeout ? AbortSignal.any([signal, timeout]) : (signal ?? timeout);
+  const cancel = () => void reader.cancel().catch(() => {});
+  stop?.addEventListener("abort", cancel, { once: true });
   const chunks: Uint8Array[] = [];
   let total = 0;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let cancelPromise: Promise<unknown> | undefined;
-  const timedOut = Symbol("timeout");
-  const cancelReader = () => (cancelPromise ??= reader.cancel().catch(() => {}));
-  options.signal?.addEventListener("abort", cancelReader, { once: true });
-  const deadline =
-    options.timeoutMs && options.timeoutMs > 0
-      ? new Promise<typeof timedOut>((resolve) => {
-          timer = setTimeout(() => {
-            void cancelReader();
-            resolve(timedOut);
-          }, options.timeoutMs);
-        })
-      : undefined;
   try {
     for (;;) {
-      options.signal?.throwIfAborted();
-      const read = reader.read();
-      if (deadline) void read.catch(() => {});
-      const next = deadline ? await Promise.race([read, deadline]) : await read;
-      if (options.signal?.aborted) {
-        await cancelReader();
-        options.signal.throwIfAborted();
-      }
-      if (next === timedOut) return { ok: false, reason: "timeout" };
-      if (next.done) break;
-      total += next.value.byteLength;
-      if (total > options.maxBytes) return { ok: false, reason: "too-large" };
-      chunks.push(next.value);
+      const { done, value } = await reader.read();
+      if (signal?.aborted) signal.throwIfAborted();
+      if (timeout?.aborted) return { ok: false, reason: "timeout" };
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) return { ok: false, reason: "too-large" };
+      chunks.push(value);
     }
-    options.signal?.throwIfAborted();
-    const bytes = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return { ok: true, bytes };
+    return { ok: true, bytes: new Uint8Array(Buffer.concat(chunks, total)) };
+  } catch (cause) {
+    if (signal?.aborted) signal.throwIfAborted();
+    if (timeout?.aborted) return { ok: false, reason: "timeout" };
+    throw cause;
   } finally {
-    options.signal?.removeEventListener("abort", cancelReader);
-    if (timer !== undefined) clearTimeout(timer);
-    await cancelReader();
+    stop?.removeEventListener("abort", cancel);
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
@@ -119,14 +116,11 @@ export type BoundedJSONResult =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly status: 400 | 408 | 413; readonly error: string };
 
-const BODY_ERRORS: Record<
-  Extract<BoundedBodyResult, { ok: false }>["reason"],
-  Extract<BoundedJSONResult, { ok: false }>
-> = {
+const BODY_ERRORS = {
   "too-large": { ok: false, status: 413, error: "Request body is too large." },
   timeout: { ok: false, status: 408, error: "Request body timed out." },
   missing: { ok: false, status: 400, error: "Request body is required." },
-};
+} as const;
 
 export async function readBoundedJSON(
   request: Pick<Request, "headers" | "body">,
@@ -141,12 +135,22 @@ export async function readBoundedJSON(
   }
 }
 
-export const maintenanceUnavailableResponse = () =>
-  json(
-    { error: "Kabiro is being updated. Your saved work is retained. Try again after maintenance." },
-    503,
-    { "retry-after": "30" },
-  );
+export const isInstallationInMaintenance = (
+  database: Parameters<typeof installationInMaintenance>[0],
+  helmRelease?: string,
+): Promise<boolean> =>
+  (helmRelease ?? process.env["KABIRO_HELM_RELEASE"])
+    ? installationInMaintenance(database)
+    : Promise.resolve(false);
+
+export async function requireNotInMaintenance(
+  database: Parameters<typeof installationInMaintenance>[0],
+  helmRelease?: string,
+): Promise<Response | undefined> {
+  return (await isInstallationInMaintenance(database, helmRelease))
+    ? json({ error: MAINTENANCE_MESSAGE }, 503, { "retry-after": "30" })
+    : undefined;
+}
 
 export type ParsedKabiroOrigin = {
   readonly origin: string;
@@ -192,15 +196,22 @@ export function parseKabiroOrigin(kabiroOrigin: string): ParsedKabiroOrigin {
 export function requireKabiroOrigin(
   request: Request,
   kabiroOrigin?: string,
-  error = "Kabiro command origin is invalid",
+  options?: {
+    readonly error?: string;
+    readonly exact?: boolean;
+    readonly headers?: HeadersInit;
+  },
 ): Response | undefined {
+  const reject = () =>
+    json({ error: options?.error ?? "Kabiro command origin is invalid" }, 403, options?.headers);
   const origin = request.headers.get("origin");
-  if (!origin) return json({ error }, 403);
+  if (request.headers.get("sec-fetch-site") === "none" || !origin) return reject();
   try {
     const expected = parseKabiroOrigin(
       kabiroOrigin ?? process.env["KABIRO_BASE_URL"] ?? "http://127.0.0.1:3000",
     );
     if (origin === expected.origin) return undefined;
+    if (options?.exact) return reject();
     const actual = new URL(origin);
     const loopback = (h: string) => h === "localhost" || h === "127.0.0.1";
     const ok =
@@ -210,9 +221,9 @@ export function requireKabiroOrigin(
         actual.port === expected.port &&
         loopback(actual.hostname) &&
         loopback(expected.hostname));
-    return ok ? undefined : json({ error }, 403);
+    return ok ? undefined : reject();
   } catch {
-    return json({ error }, 403);
+    return reject();
   }
 }
 
@@ -229,11 +240,10 @@ function normalizeRequestURL(received: URL, configured: ParsedKabiroOrigin): URL
   return publicURL;
 }
 
-// TLS ends at Ingress; restore configured public origins from preserved Host only.
-export function kabiroRequestURL(request: Request, kabiroOrigin?: string) {
+export const kabiroRequestURL = (request: Request, kabiroOrigin?: string) => {
   const received = new URL(request.url);
   return kabiroOrigin ? normalizeRequestURL(received, parseKabiroOrigin(kabiroOrigin)) : received;
-}
+};
 
 export function resolveTransportRequest(
   connectionRequest: Request,

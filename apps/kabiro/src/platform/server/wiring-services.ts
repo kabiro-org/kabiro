@@ -3,6 +3,7 @@ import { pathToFileURL } from "node:url";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { project as projectTable } from "#db/schema";
+import { VERIFICATION_WORKFLOW_PATH } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
 import { createAgentController } from "../../agents/agent/controller";
 import { createAgentService } from "../../agents/agent/service";
@@ -42,7 +43,6 @@ import { kabiroForgeSource } from "../../planning/knowledge/forge-source";
 import { createWikiSourceUpdates } from "../../planning/knowledge/source-updates";
 import { createProjectIn } from "../../planning/projects/creation";
 import { CommandError } from "../../shared/command-error";
-import { installationInMaintenance } from "../installation/maintenance";
 import {
   createKabiroContextBuilder,
   createServerFunctionEndpoint,
@@ -56,14 +56,14 @@ import { createProjectSetupController } from "../setup/controller";
 import { createSetupInspection } from "../setup/inspection";
 import { createSetupReadiness } from "../setup/readiness";
 import { kabiroBuildDirectory } from "./build-directory";
-import type { ServerConfig } from "./config";
 import { reportFailure } from "./failure-log";
+import { isInstallationInMaintenance } from "./http";
 import { createPageHint, createStaticAssets } from "./static-assets";
-import type { Database, PlatformSubsystem, RuntimeSubsystem, WiringRefs } from "./wiring-runtime";
+import type { PlatformSubsystem, RuntimeSubsystem, WiringBase } from "./wiring-runtime";
 
 const turnMcpBinding: TurnMcpBinding = {
-  admitMcpIn: (database, transaction, turnId, projectId, userId, role, personal) =>
-    createMCPLibrary(database).admitIn(transaction, turnId, projectId, userId, role, personal),
+  admitMcpIn: (database, tx, turnId, projectId, userId, role, personal) =>
+    createMCPLibrary(database).admitIn(tx, turnId, projectId, userId, role, personal),
   inputTicketAssignmentsIn,
 };
 
@@ -74,17 +74,25 @@ export async function wireProductAndServices({
   platform,
   runtime,
   refs,
-}: {
-  config: ServerConfig;
-  database: Database;
-  runtimeSecret: string;
-  platform: PlatformSubsystem;
-  runtime: RuntimeSubsystem;
-  refs: WiringRefs;
-}) {
-  const { kabiroOrigin } = config;
+}: WiringBase & { platform: PlatformSubsystem; runtime: RuntimeSubsystem }) {
+  const { kabiroOrigin, modelAllowedOrigins } = config;
   const { apiURL, owner, transportOrigin, publicOrigin } = config.forge;
-  const { accessController, forgeClient, forgeAccess, mcpConnections } = platform;
+  const { forgeClient, forgeAccess, mcpConnections, modelSettingsController, modelConnections } =
+    platform;
+  const {
+    runtimeHub,
+    runtimeController,
+    buildBrowserController,
+    runtimeAccess,
+    workspaceSources,
+    releaseController,
+    visualReview,
+  } = runtime;
+  const modelOpts = {
+    modelSettings: modelSettingsController,
+    modelConnections,
+    modelAllowedOrigins,
+  };
   const protectChange = async (changeID: string, writers: readonly string[], msg: string) => {
     if (!forgeAccess) throw new CommandError("unavailable", msg);
     await forgeAccess.protectChange(changeID, writers);
@@ -93,86 +101,70 @@ export async function wireProductAndServices({
   configureDefaultTurnMcpBinding(turnMcpBinding);
   const agentController = createAgentController(
     database,
-    runtime.runtimeHub,
-    runtime.runtimeController,
-    runtime.buildBrowserController,
+    runtimeHub,
+    runtimeController,
+    buildBrowserController,
     {
-      settings: platform.modelSettingsController,
-      connections: platform.modelConnections,
-      allowedOrigins: config.modelAllowedOrigins,
+      settings: modelSettingsController,
+      connections: modelConnections,
+      allowedOrigins: modelAllowedOrigins,
     },
     turnMcpBinding,
   );
   refs.bindAgent({
     stopCoding: (changeID) => agentController.stop(changeID),
     onRuntimeActivity: () => agentController.runtimeActivityChanged(),
-    onRuntimeReady: async (attemptID) => {
-      await agentController.dispatchRuntimePending(attemptID);
-    },
+    onRuntimeReady: async (attemptID) =>
+      void (await agentController.dispatchPending({ attemptID })),
   });
 
   const changeController = createChangeController(
     database,
-    runtime.runtimeController,
-    (id) => agentController.dispatchPending(id),
+    runtimeController,
+    (id) => agentController.dispatchPending({ changeID: id }).then(() => {}),
     (id) => protectChange(id, [owner], "Forge protection is not configured"),
     forgeClient,
   );
   await Promise.all([
     changeController.recover(),
-    runtime.buildBrowserController.recover(),
+    buildBrowserController.recover(),
     agentController.recover(),
   ]);
 
   const deliveryController = createDeliveryController(
     database,
-    runtime.runtimeController,
+    runtimeController,
     agentController,
     (id) => protectChange(id, [], "Forge branch retirement is not configured"),
     { client: forgeClient, owner },
-    createChangeIntegration(
-      database,
-      runtime.runtimeHub,
-      agentController,
-      runtime.runtimeController,
-    ),
-    { access: accessController },
+    createChangeIntegration(database, runtimeHub, agentController, runtimeController),
   );
   const ticketTrash = createTicketTrashController(
     database,
-    runtime.runtimeController,
+    runtimeController,
     agentController,
     deliveryController,
   );
   const knowledgeController = createKnowledgeController(database, forgeClient, undefined, {
-    access: accessController,
-    forgeOrigin: { apiURL, publicURL: publicOrigin, owner },
-    modelConnections: platform.modelConnections,
+    modelConnections,
   });
   await Promise.all([ticketTrash.recover(), knowledgeController.recover()]);
 
+  const promptWorker = (cid: string, text: string, uid: string, cmd: string) =>
+    agentController.prompt(cid, text, uid, cmd);
   const projectAgentController = createProjectAgentController(
     database,
     knowledgeController,
     mcpConnections,
     (cid, ctx) => agentController.retainedMessages(cid, ctx),
     {
-      access: accessController,
-      modelSettings: platform.modelSettingsController,
-      modelConnections: platform.modelConnections,
-      modelAllowedOrigins: config.modelAllowedOrigins,
+      ...modelOpts,
       forge: forgeClient,
-      forgeOrigin: { apiURL, owner, ...(publicOrigin ? { publicURL: publicOrigin } : {}) },
-      coordinator: {
-        promptWorker: (cid, text, uid, cmd) => agentController.prompt(cid, text, uid, cmd),
-        stopWorker: (cid) => agentController.stop(cid),
-      },
+      forgeOrigin: { apiURL, publicURL: publicOrigin, owner },
+      coordinator: { promptWorker, stopWorker: (cid) => agentController.stop(cid) },
     },
   );
   await projectAgentController.recover();
-  const ticketDocuments = createTicketDocumentController(database, (tx, input) =>
-    projectAgentController.admitTechnicalIn(tx, input),
-  );
 
   let monitoringWorker: ReturnType<typeof createMonitoringWorker> | undefined;
   const monitoringController = createMonitoringController(
@@ -182,12 +174,10 @@ export async function wireProductAndServices({
     (id) => void monitoringWorker?.project(id).catch(reportFailure("Monitoring project run")),
   );
   monitoringWorker = createMonitoringWorker(database, {
+    ...modelOpts,
     mcp: mcpConnections,
     code: knowledgeController,
     signingKey: runtimeSecret,
-    modelSettings: platform.modelSettingsController,
-    modelConnections: platform.modelConnections,
-    modelAllowedOrigins: config.modelAllowedOrigins,
     prepare: clarifyProjectInput,
   });
   await monitoringWorker.recover();
@@ -197,13 +187,12 @@ export async function wireProductAndServices({
     forge: forgeClient,
     forgeOwner: owner,
     mcpConnections,
-    runtimeHub: runtime.runtimeHub,
+    runtimeHub,
   });
-
   const orchestratorTriggers = createOrchestratorTriggerRouter({
     database,
     forgeOwner: owner,
-    promptWorker: (cid, text, uid, cmd) => agentController.prompt(cid, text, uid, cmd),
+    promptWorker,
   });
   const wikiSourceUpdates = createWikiSourceUpdates({
     database,
@@ -218,24 +207,31 @@ export async function wireProductAndServices({
     onRepositoryEvent: (event) => orchestratorTriggers.handleForgeEvent(event),
   });
 
-  const loadProject = async (projectID: string) => {
+  const findProject = async (projectID: string) => {
     const [row] = await database.db
       .select({
         slug: projectTable.slug,
+        url: projectTable.repositoryUrl,
         configuration: projectTable.actorTemplatePath,
         branch: projectTable.defaultBranch,
         knowledgeState: projectTable.knowledgeState,
+        intentKind: sql<string | null>`${projectTable.setupState}->'repositoryIntent'->>'kind'`,
       })
       .from(projectTable)
-      .where(eq(projectTable.id, projectID));
+      .where(eq(projectTable.id, projectID))
+      .limit(1);
+    return row;
+  };
+  const loadProject = async (projectID: string) => {
+    const row = await findProject(projectID);
     if (!row) throw new Error("Project not found");
     return row;
   };
+
   const setupReadiness = createSetupReadiness({
     database,
     environments: platform.environmentController,
     signingKey: runtimeSecret,
-    access: accessController,
     validateActorTemplate: async (projectID) => {
       const p = await loadProject(projectID);
       const repo = { owner, name: p.slug };
@@ -246,21 +242,20 @@ export async function wireProductAndServices({
     },
     protection: async (projectID) => {
       const p = await loadProject(projectID);
-      const repo = { owner, name: p.slug };
-      await forgeClient.ensureDefaultBranchProtection(repo, p.branch);
-      await forgeClient.protectSetupWorkflow(repo, p.branch);
+      await forgeClient.protectBranch({
+        repository: { owner, name: p.slug },
+        branch: p.branch,
+        protectedFiles: VERIFICATION_WORKFLOW_PATH,
+      });
     },
     hook: async (projectID) => {
       await wikiSourceUpdates.ensure(projectID);
-      const ks = (await loadProject(projectID)).knowledgeState;
-      const cur = ks?.["sourceUpdate"];
-      const latest =
+      const cur = (await loadProject(projectID)).knowledgeState?.["sourceUpdate"];
+      const state =
         cur && typeof cur === "object" && !Array.isArray(cur)
-          ? (cur as { state?: string })
-          : Array.isArray(ks?.["sourceUpdates"])
-            ? (ks["sourceUpdates"] as Array<{ state?: string }>).at(-1)
-            : undefined;
-      if (latest?.state !== "ready") throw new Error("Repository hook needs retry");
+          ? (cur as { state?: string }).state
+          : undefined;
+      if (state !== "ready") throw new Error("Repository hook needs retry");
     },
     wiki: async (projectID, userID, automatic) => {
       const gen = await knowledgeController.generate(projectID, userID, automatic);
@@ -268,7 +263,7 @@ export async function wireProductAndServices({
       return z.uuid().parse(gen["id"]);
     },
     preview: async (projectID, userID) => {
-      const attempt = await runtime.runtimeController.ensureStaging(projectID, userID);
+      const attempt = await runtimeController.ensureStaging(projectID, userID);
       if (!attempt) throw new Error("Main-Preview was not admitted");
       return attempt.id;
     },
@@ -280,7 +275,6 @@ export async function wireProductAndServices({
     forgePublicURL: publicOrigin,
     forgeOwner: owner,
     resolveForgeSource: kabiroForgeSource,
-    access: accessController,
     reconcileMainProtection: forgeAccess
       ? (pid, repo, branch, protectWorkflow) =>
           forgeAccess.protectMain(pid, repo, branch, protectWorkflow)
@@ -293,19 +287,13 @@ export async function wireProductAndServices({
     forgeOwner: owner,
     forgeOrigin: transportOrigin,
     importOrigins: config.gitImportOrigins,
-    access: accessController,
     createProjectIn,
     onCreated: async (projectID, userID) => {
-      const [intent] = await database.db
-        .select({
-          kind: sql<string | null>`${projectTable.setupState}->'repositoryIntent'->>'kind'`,
-        })
-        .from(projectTable)
-        .where(eq(projectTable.id, projectID));
+      const kind = (await findProject(projectID))?.intentKind;
       void setupReadiness
-        .start(projectID, userID, intent?.kind === "starter")
+        .start(projectID, userID, kind === "starter")
         .catch(reportFailure("Project preparation needs attention"));
-      if (intent?.kind === "import")
+      if (kind === "import")
         void setupInspection
           .start(projectID, userID, projectID)
           .catch(reportFailure("Project configuration inspection needs attention"));
@@ -314,15 +302,15 @@ export async function wireProductAndServices({
 
   const ticketService = createTicketService({
     database,
-    access: accessController,
-    documents: ticketDocuments,
+    documents: createTicketDocumentController(database, (tx, input) =>
+      projectAgentController.admitTechnicalIn(tx, input),
+    ),
     trash: ticketTrash,
     changes: changeController,
     agent: agentController,
     planning: projectAgentController,
   });
-  const planningService = createPlanningService(database, accessController);
-
+  const planningService = createPlanningService(database);
   const buildDir = kabiroBuildDirectory();
   const serverFunctions: typeof import("../../start-server") = await import(
     pathToFileURL(resolve(buildDir, "server/entry.js")).href
@@ -337,29 +325,24 @@ export async function wireProductAndServices({
         publicURL: publicOrigin,
         owner,
         allowedOrigins: config.gitImportOrigins,
-        access: accessController,
       }),
       learning: platform.learningService,
       inbox: createInboxService(database),
       planning: planningService,
-      releases: runtime.releaseController,
+      releases: releaseController,
       delivery: deliveryController,
       runtime: createRuntimeService({
         database,
-        access: accessController,
         changes: changeController,
-        runtime: runtime.runtimeController,
+        runtime: runtimeController,
         previews: runtime.projectAppPreviews,
-        closeBrowser: (id) => runtime.buildBrowserController.closeChange(id),
+        closeBrowser: (id) => buildBrowserController.closeChange(id),
         cancelDelivery: (id) => deliveryController.cancel(id),
-        revokeAttempt: (id) => runtime.runtimeAccess.revokeAttempt(id),
-        suspendAttempt: (id) => runtime.runtimeHub.suspend(id),
+        revokeAttempt: (id) => runtimeAccess.revokeAttempt(id),
+        suspendAttempt: (id) => runtimeHub.suspend(id),
       }),
-      agent: createAgentService({ access: accessController, controller: agentController }),
-      conversations: createConversationService({
-        access: accessController,
-        controller: projectAgentController,
-      }),
+      agent: createAgentService({ database, controller: agentController }),
+      conversations: createConversationService({ database, controller: projectAgentController }),
       systemTopology: systemTopologyController,
       tickets: ticketService,
       usage: platform.usageService,
@@ -376,84 +359,68 @@ export async function wireProductAndServices({
           Boolean(await readRoleConnectionReference(database.db, "build")),
         readInitialPlanning: createInitialPlanningReader(planningService),
       }),
-      setup: {
-        controller: projectSetup,
-        inspection: setupInspection,
-        readiness: setupReadiness,
-      },
+      setup: { controller: projectSetup, inspection: setupInspection, readiness: setupReadiness },
       skills: platform.skillController,
       mcp: mcpConnections,
       monitoring: monitoringController,
       review: {
-        get: runtime.visualReview.get,
-        create: runtime.visualReview.create,
-        update: runtime.visualReview.update,
+        get: visualReview.get,
+        create: visualReview.create,
+        update: visualReview.update,
         async send(
           userID: string,
           changeID: string,
-          input: Parameters<typeof runtime.visualReview.dispatch>[2],
+          input: Parameters<typeof visualReview.dispatch>[2],
         ) {
-          const result = await runtime.visualReview.dispatch(changeID, userID, input, (tx, t, c) =>
+          const result = await visualReview.dispatch(changeID, userID, input, (tx, t, c) =>
             agentController.admitPromptIn(tx, changeID, userID, t, c),
           );
           void agentController
-            .dispatchPending(changeID)
+            .dispatchPending({ changeID })
             .catch(reportFailure("Review correction dispatch needs reconciliation"));
           return result;
         },
       },
       attachments: runtime.attachmentStore,
-      workspaces: {
-        sources: runtime.workspaceSources,
-        personalCoding: runtime.personalCoding,
-      },
+      workspaces: { sources: workspaceSources, personalCoding: runtime.personalCoding },
       knowledge: knowledgeController,
     },
-    maintenance: () =>
-      config.helmRelease ? installationInMaintenance(database) : Promise.resolve(false),
+    maintenance: () => isInstallationInMaintenance(database, config.helmRelease),
   };
   const buildKabiroContext = createKabiroContextBuilder(contextDeps);
   const clientDir = resolve(buildDir, "client");
 
   return {
-    ticketDocuments,
     changeController,
     agentController,
     deliveryController,
-    ticketTrash,
     knowledgeController,
     projectAgentController,
-    monitoringController,
     monitoringWorker,
     monitoringRoutes: createMonitoringRoutes(monitoringController),
     wikiSourceUpdates,
     setupReadiness,
-    setupInspection,
     externalMCP: createExternalKabiroMCP({
       database,
       kabiroAuth: platform.kabiroAuth,
       kabiroOrigin,
-      workspaceSources: runtime.workspaceSources,
+      workspaceSources,
       workspaceCommands: runtime.workspaceCommands,
-      runtimeController: runtime.runtimeController,
+      runtimeController,
       workspaceSubmission: runtime.workspaceSubmission,
-      runtimeHub: runtime.runtimeHub,
+      runtimeHub,
       planning: planningService,
       topology: systemTopologyController,
       monitoring: monitoringController,
-      releases: runtime.releaseController,
+      releases: releaseController,
       tickets: ticketService,
       setup: {
         readiness: (userID: string, projectID: string) => setupReadiness.status(projectID, userID),
         scanAdoption: scanRepositoryAdoption,
         validateFiles: validateAdoptionFiles,
         async listRepoPaths(_userID: string, projectID: string): Promise<string[]> {
-          const [row] = await database.db
-            .select({ repositoryUrl: projectTable.repositoryUrl })
-            .from(projectTable)
-            .where(eq(projectTable.id, projectID))
-            .limit(1);
-          const repository = row?.repositoryUrl ? forgeRepositoryFromURL(row.repositoryUrl) : null;
+          const url = (await findProject(projectID))?.url;
+          const repository = url ? forgeRepositoryFromURL(url) : null;
           if (!repository) return [];
           const branch = await forgeClient.getDefaultBranch(repository);
           return (await forgeClient.listFiles(repository, branch.headSha)).map((e) => e.path);

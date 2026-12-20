@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test";
 import { createVoiceRoutes, MAX_VOICE_BYTES } from "./routes";
 
+const voiceRecorderPath = new URL("./voice-recorder.ts", import.meta.url).pathname;
+
+async function runBrowserCondition(script: string) {
+  const child = Bun.spawn(
+    [process.execPath, "--conditions=browser", "--no-env-file", "-e", script],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+}
+
 function makeAudioRequest(
   bytes: Uint8Array<ArrayBuffer>,
   type = "audio/webm;codecs=opus",
@@ -104,14 +115,13 @@ describe("voice HTTP routes", () => {
     const releases: Array<() => void> = [];
     let started = 0;
     const firstEntered = Promise.withResolvers<void>();
-    const queuedRoutes = createVoiceRoutes({
+    const boundedRoutes = createVoiceRoutes({
       config: {
         url: "http://voice.internal:8000/v1/audio/transcriptions",
         model: "whisper-1",
         mode: "cluster",
       },
       maxConcurrent: 1,
-      maxQueued: 1,
       fetcher: async () => {
         const idx = ++started;
         if (idx === 1) firstEntered.resolve();
@@ -119,19 +129,187 @@ describe("voice HTTP routes", () => {
         return Response.json({ text: `session-${idx}` });
       },
     });
-    const first = queuedRoutes(makeAudioRequest(new Uint8Array([1, 2, 3])), "user-1");
+    const first = boundedRoutes(makeAudioRequest(new Uint8Array([1, 2, 3])), "user-1");
     await firstEntered.promise;
-    const second = queuedRoutes(makeAudioRequest(new Uint8Array([1, 2, 3])), "user-2");
-    await Bun.sleep(10);
-    const third = await queuedRoutes(makeAudioRequest(new Uint8Array([1, 2, 3])), "user-3");
-    expect(third?.status).toBe(429);
-    expect(await third?.json()).toMatchObject({ code: "voice.queue_full" });
+    const rejected = await boundedRoutes(makeAudioRequest(new Uint8Array([1, 2, 3])), "user-2");
+    expect(rejected?.status).toBe(429);
+    expect(await rejected?.json()).toMatchObject({ code: "voice.queue_full" });
     releases.shift()?.();
     expect(await (await first)?.json()).toEqual({ text: "session-1" });
+    const next = boundedRoutes(makeAudioRequest(new Uint8Array([1, 2, 3])), "user-3");
     await Bun.sleep(10);
     releases.shift()?.();
-    const secondRes = await second;
-    expect(secondRes?.status).toBe(200);
-    expect(await secondRes?.json()).toEqual({ text: "session-2" });
+    const nextRes = await next;
+    expect(nextRes?.status).toBe(200);
+    expect(await nextRes?.json()).toEqual({ text: "session-2" });
+  });
+});
+
+describe("voice waveform level meter", () => {
+  test.each([
+    {
+      label: "streams live 4-bar levels and cleans up on cancel",
+      reducedMotion: false,
+      mode: "cancel",
+    },
+    {
+      label: "cleans up rAF and AudioContext on stop/upload",
+      reducedMotion: false,
+      mode: "finish",
+    },
+    { label: "cleans up rAF and AudioContext on dispose", reducedMotion: false, mode: "dispose" },
+    {
+      label: "respects prefers-reduced-motion without creating AudioContext",
+      reducedMotion: true,
+      mode: "cancel",
+    },
+  ])("$label", async ({ reducedMotion, mode }) => {
+    await runBrowserCondition(`
+      import assert from "node:assert/strict";
+      import { createRoot, flush } from "solid-js";
+      import { useVoiceDictation } from ${JSON.stringify(voiceRecorderPath)};
+
+      const frames = new Map();
+      const cancelledFrames = [];
+      let nextFrame = 1;
+      let audioContextsCreated = 0;
+      let audioContextsClosed = 0;
+      let tracksStopped = 0;
+      let fftSize = 0;
+      const sampleBins = new Uint8Array(32);
+      sampleBins[2] = 0;
+      sampleBins[5] = 90;
+      sampleBins[9] = 180;
+      sampleBins[13] = 255;
+
+      class MockMediaRecorder {
+        state = "inactive";
+        mimeType = "audio/webm";
+        ondataavailable = null;
+        onstop = null;
+        static isTypeSupported = () => true;
+        start() {
+          this.state = "recording";
+        }
+        stop() {
+          if (this.state === "inactive") return;
+          this.state = "inactive";
+          this.ondataavailable?.({ data: new Blob([new Uint8Array([1, 2, 3])], { type: "audio/webm" }) });
+          this.onstop?.();
+        }
+      }
+
+      class MockAudioContext {
+        constructor() { audioContextsCreated += 1; }
+        createAnalyser() {
+          return {
+            frequencyBinCount: 32,
+            set fftSize(v) { fftSize = v; },
+            getByteFrequencyData(target) { target.set(sampleBins); },
+          };
+        }
+        createMediaStreamSource() { return { connect() {} }; }
+        close() {
+          audioContextsClosed += 1;
+          return Promise.resolve();
+        }
+      }
+
+      globalThis.window = {
+        addEventListener() {},
+        removeEventListener() {},
+        matchMedia: () => ({ matches: ${JSON.stringify(reducedMotion)} }),
+      };
+      globalThis.navigator = {
+        language: "en-US",
+        mediaDevices: {
+          getUserMedia: () => Promise.resolve({
+            getTracks: () => [{ stop() { tracksStopped += 1; } }],
+          }),
+        },
+      };
+      globalThis.MediaRecorder = MockMediaRecorder;
+      globalThis.AudioContext = MockAudioContext;
+      globalThis.requestAnimationFrame = (cb) => {
+        const id = nextFrame++;
+        frames.set(id, cb);
+        return id;
+      };
+      globalThis.cancelAnimationFrame = (id) => {
+        cancelledFrames.push(id);
+        frames.delete(id);
+      };
+      globalThis.fetch = (url) => {
+        if (String(url).includes("/status")) {
+          return Promise.resolve(Response.json({
+            available: true,
+            mode: "cluster",
+            maxBytes: ${MAX_VOICE_BYTES},
+            maxSeconds: 180,
+          }));
+        }
+        return Promise.resolve(Response.json({ text: "hello world" }));
+      };
+
+      let dispose;
+      const transcripts = [];
+      const voice = createRoot((end) => {
+        dispose = end;
+        return useVoiceDictation({
+          disabled: () => false,
+          contextHint: () => undefined,
+          onTranscript: (text) => transcripts.push(text),
+        });
+      });
+      flush();
+      await Bun.sleep(10);
+      flush();
+
+      assert.deepEqual(voice.levels(), [0.25, 0.45, 0.35, 0.25]);
+      voice.start();
+      await Bun.sleep(10);
+      flush();
+      assert.equal(voice.phase(), "recording");
+
+      if (${JSON.stringify(reducedMotion)}) {
+        assert.equal(audioContextsCreated, 0);
+        assert.equal(frames.size, 0);
+        assert.deepEqual(voice.levels(), [0.25, 0.45, 0.35, 0.25]);
+      } else {
+        assert.equal(audioContextsCreated, 1);
+        assert.equal(fftSize, 64);
+        const [firstID, firstCb] = [...frames.entries()][0];
+        frames.delete(firstID);
+        firstCb(16);
+        flush();
+        assert.deepEqual(voice.levels(), [0.2, 0.5, 1, 1]);
+        assert.equal(frames.size, 1);
+      }
+
+      if (${JSON.stringify(mode)} === "cancel") {
+        voice.cancel();
+        flush();
+        assert.equal(voice.phase(), "idle");
+        dispose();
+      } else if (${JSON.stringify(mode)} === "finish") {
+        voice.finish();
+        await Bun.sleep(10);
+        flush();
+        assert.equal(voice.phase(), "idle");
+        assert.deepEqual(transcripts, ["hello world"]);
+        dispose();
+      } else {
+        dispose();
+        flush();
+      }
+
+      assert.equal(tracksStopped, 1);
+      assert.deepEqual(voice.levels(), [0.25, 0.45, 0.35, 0.25]);
+      if (!${JSON.stringify(reducedMotion)}) {
+        assert.equal(audioContextsClosed, 1);
+        assert.ok(cancelledFrames.length > 0);
+        assert.equal(frames.size, 0);
+      }
+    `);
   });
 });

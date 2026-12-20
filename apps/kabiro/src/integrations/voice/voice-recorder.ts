@@ -1,18 +1,5 @@
-import { createStore, onSettled } from "solid-js";
+import { createSignal, onSettled } from "solid-js";
 import { resolvedLocale, t, translateErrorCode } from "../../app/i18n/client";
-import { createChangeEffect } from "../../app/realtime/reads";
-
-function tryIgnore(fn: () => void): void {
-  try {
-    fn();
-  } catch {
-    // Teardown/audio calls may throw if already closed or disconnected.
-  }
-}
-
-const prefersReducedMotion = (): boolean =>
-  typeof window !== "undefined" &&
-  window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
 
 type SpeechRec = {
   continuous: boolean;
@@ -21,12 +8,7 @@ type SpeechRec = {
   onresult:
     | ((e: {
         resultIndex: number;
-        results: {
-          length: number;
-          [i: number]:
-            | { isFinal: boolean; [j: number]: { transcript: string } | undefined }
-            | undefined;
-        };
+        results: ArrayLike<{ isFinal: boolean; [j: number]: { transcript: string } | undefined }>;
       }) => void)
     | null;
   onerror: ((e: { error?: string }) => void) | null;
@@ -35,7 +17,6 @@ type SpeechRec = {
   stop(): void;
   abort?(): void;
 };
-
 type VoiceServerStatus = {
   available: boolean;
   mode: "cluster" | "external" | "none";
@@ -43,30 +24,23 @@ type VoiceServerStatus = {
   maxSeconds: number;
 };
 
-type VoicePhase = "idle" | "recording" | "transcribing";
-type VoiceAudioLevels = readonly [number, number, number, number];
-
-const VOICE_CLAIM_EVENT = "kabiro:voice-claim";
-const DEFAULT_LEVELS: VoiceAudioLevels = [0.25, 0.45, 0.35, 0.25];
+const DEFAULT_LEVELS = [0.25, 0.45, 0.35, 0.25] as const;
 const DEFAULT_MAX_SECONDS = 180;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
-const AUDIO_CONSTRAINTS: MediaStreamConstraints = {
-  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-};
-const OFFLINE_STATUS: VoiceServerStatus = {
+const OFFLINE: VoiceServerStatus = {
   available: false,
   mode: "none",
   maxBytes: DEFAULT_MAX_BYTES,
   maxSeconds: DEFAULT_MAX_SECONDS,
 };
-const SPEECH_ERR: Readonly<Record<string, string>> = {
+const SPEECH_ERR: Record<string, string> = {
   "not-allowed": "voice.errPermissionDenied",
   "service-not-allowed": "voice.errPermissionDenied",
   "audio-capture": "voice.errNoMicrophone",
   "no-speech": "voice.errNoSpeech",
   network: "voice.errBrowserUnavailable",
 };
-const MIC_ERR: Readonly<Record<string, string>> = {
+const MIC_ERR: Record<string, string> = {
   NotAllowedError: "voice.errPermissionDenied",
   NotFoundError: "voice.errNoMicrophone",
 };
@@ -74,7 +48,7 @@ const MIC_ERR: Readonly<Record<string, string>> = {
 let cachedStatus: Promise<VoiceServerStatus> | undefined;
 
 function fetchVoiceServerStatus(): Promise<VoiceServerStatus> {
-  if (typeof window === "undefined") return Promise.resolve(OFFLINE_STATUS);
+  if (typeof window === "undefined") return Promise.resolve(OFFLINE);
   cachedStatus ??= fetch("/api/voice/status", { credentials: "same-origin", cache: "no-store" })
     .then(async (res) => {
       if (!res.ok) throw new Error("Voice status unavailable");
@@ -88,43 +62,19 @@ function fetchVoiceServerStatus(): Promise<VoiceServerStatus> {
     })
     .catch(() => {
       cachedStatus = undefined;
-      return OFFLINE_STATUS;
+      return OFFLINE;
     });
   return cachedStatus;
 }
 
-function resolveSpeechRecognition(): (new () => SpeechRec) | undefined {
+const resolveSpeechRec = (): (new () => SpeechRec) | undefined => {
   if (typeof window === "undefined") return undefined;
-  const win = window as unknown as {
+  const w = window as unknown as {
     SpeechRecognition?: new () => SpeechRec;
     webkitSpeechRecognition?: new () => SpeechRec;
   };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition;
-}
-
-export const formatVoiceDuration = (seconds: number): string =>
-  `${Math.floor(seconds / 60)}:${seconds % 60 < 10 ? "0" : ""}${seconds % 60}`;
-
-const selectAudioMimeType = (): string =>
-  typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function"
-    ? "audio/webm"
-    : (["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find((c) =>
-        MediaRecorder.isTypeSupported(c),
-      ) ?? "");
-
-function startElapsedTicker(
-  intervalMs: number,
-  onElapsed: (seconds: number) => void,
-  limit?: { maxSeconds: number; onReached: () => void },
-): () => void {
-  const startedAt = Date.now();
-  const id = setInterval(() => {
-    const secs = Math.floor((Date.now() - startedAt) / 1000);
-    onElapsed(secs);
-    if (limit && secs >= limit.maxSeconds) limit.onReached();
-  }, intervalMs);
-  return () => clearInterval(id);
-}
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition;
+};
 
 export function useVoiceDictation(opts: {
   disabled: () => boolean | undefined;
@@ -133,104 +83,102 @@ export function useVoiceDictation(opts: {
   onInterim?: (text: string) => void;
   onStateChange?: (active: boolean) => void;
 }) {
-  const [state, setState] = createStore<{
-    serverStatus: VoiceServerStatus | undefined;
-    caps: { speech: boolean; recorder: boolean };
-    phase: VoicePhase;
-    elapsed: number;
-    levels: VoiceAudioLevels;
-    localInterim: string;
-    notice: string;
-  }>({
-    serverStatus: undefined,
-    caps: { speech: false, recorder: false },
-    phase: "idle",
-    elapsed: 0,
-    levels: DEFAULT_LEVELS,
-    localInterim: "",
-    notice: "",
-  });
+  const [serverStatus, setServerStatus] = createSignal<VoiceServerStatus>();
+  const [caps, setCaps] = createSignal({ speech: false, recorder: false });
+  const [phase, setPhaseRaw] = createSignal<"idle" | "recording" | "transcribing">("idle");
+  const [levels, setLevels] =
+    createSignal<readonly [number, number, number, number]>(DEFAULT_LEVELS);
+  const [localInterim, setLocalInterim] = createSignal("");
+  const [notice, setNotice] = createSignal("");
 
-  const instanceID = crypto.randomUUID();
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-  let mediaRecorder: MediaRecorder | undefined;
-  let mediaStream: MediaStream | undefined;
+  let maxTimer: ReturnType<typeof setTimeout> | undefined;
+  let recorder: MediaRecorder | undefined;
+  let stream: MediaStream | undefined;
   let audioContext: AudioContext | undefined;
   let rafID: number | undefined;
-  let stopElapsed: (() => void) | undefined;
   let recognition: SpeechRec | undefined;
   let chunks: Blob[] = [];
   let cancelled = false;
-  let speechFinalBuffer = "";
+  let finalBuf = "";
+  let stopEsc: (() => void) | undefined;
 
-  const useServerSTT = () => Boolean(state.serverStatus?.available && state.caps.recorder);
-  const supported = () => useServerSTT() || state.caps.speech;
-  const triggerTitle = () => t(useServerSTT() ? "voice.titleCluster" : "voice.titleBrowser");
-
+  const useServerSTT = () => Boolean(serverStatus()?.available && caps().recorder);
+  const supported = () => useServerSTT() || caps().speech;
   const emitInterim = (text: string) => {
-    setState((s) => {
-      s.localInterim = text;
-    });
+    setLocalInterim(text);
     opts.onInterim?.(text);
   };
-  const setPhase = (next: VoicePhase) => {
-    const prevActive = state.phase !== "idle";
-    setState((s) => {
-      s.phase = next;
-    });
-    const nextActive = next !== "idle";
-    if (prevActive !== nextActive) opts.onStateChange?.(nextActive);
-  };
   const showError = (message: string) => {
-    setState((s) => {
-      s.notice = message;
-    });
-    if (noticeTimer) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => {
-      noticeTimer = undefined;
-      setState((s) => {
-        s.notice = "";
-      });
-    }, 5_000);
+    setNotice(message);
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => setNotice(""), 5_000);
   };
-
-  function stopTimersAndAudio() {
-    stopElapsed?.();
-    stopElapsed = undefined;
+  const setPhase = (next: "idle" | "recording" | "transcribing") => {
+    const prevActive = phase() !== "idle";
+    stopEsc?.();
+    if (next === "recording" && typeof window !== "undefined") {
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+      };
+      window.addEventListener("keydown", onKey, true);
+      stopEsc = () => {
+        window.removeEventListener("keydown", onKey, true);
+        stopEsc = undefined;
+      };
+    }
+    setPhaseRaw(next);
+    if (prevActive !== (next !== "idle")) opts.onStateChange?.(next !== "idle");
+  };
+  const stopAudio = () => {
+    clearTimeout(maxTimer);
+    maxTimer = undefined;
     if (rafID !== undefined) cancelAnimationFrame(rafID);
     rafID = undefined;
-    for (const tr of mediaStream?.getTracks() ?? []) tr.stop();
-    mediaStream = undefined;
     if (audioContext) void audioContext.close().catch(() => {});
     audioContext = undefined;
-  }
-
-  function resetToIdle(errorMessage?: string) {
-    stopTimersAndAudio();
+    setLevels(DEFAULT_LEVELS);
+    for (const tr of stream?.getTracks() ?? []) tr.stop();
+    stream = undefined;
+  };
+  const startMeter = (s: MediaStream) => {
+    setLevels(DEFAULT_LEVELS);
+    if (
+      typeof AudioContext === "undefined" ||
+      (typeof window !== "undefined" &&
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)
+    )
+      return;
+    try {
+      const ctx = new AudioContext();
+      audioContext = ctx;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 64;
+      ctx.createMediaStreamSource(s).connect(analyser);
+      const bins = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (phase() !== "recording") return;
+        analyser.getByteFrequencyData(bins);
+        const bar = (idx: number) => Math.max(0.2, Math.min(1, (bins[idx] ?? 0) / 180));
+        setLevels([bar(2), bar(5), bar(9), bar(13)]);
+        rafID = requestAnimationFrame(tick);
+      };
+      rafID = requestAnimationFrame(tick);
+    } catch {}
+  };
+  const resetToIdle = (errorMessage?: string) => {
+    stopAudio();
     emitInterim("");
     setPhase("idle");
     if (errorMessage && !cancelled) showError(errorMessage);
-  }
+  };
 
-  async function requestMicrophone(): Promise<MediaStream | undefined> {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia(AUDIO_CONSTRAINTS);
-      if (!cancelled) return stream;
-      for (const tr of stream.getTracks()) tr.stop();
-      setPhase("idle");
-      return undefined;
-    } catch (cause) {
-      const name = cause instanceof Error ? cause.name : "";
-      resetToIdle(t((MIC_ERR[name] ?? "voice.errMicAccess") as "voice.errMicAccess"));
-      return undefined;
-    }
-  }
-
-  async function uploadForTranscription(blob: Blob) {
-    if (blob.size > (state.serverStatus?.maxBytes ?? DEFAULT_MAX_BYTES)) {
-      setPhase("idle");
-      return showError(t("voice.errClipTooLarge"));
-    }
+  async function upload(blob: Blob) {
+    if (blob.size > (serverStatus()?.maxBytes ?? DEFAULT_MAX_BYTES))
+      return resetToIdle(t("voice.errClipTooLarge"));
     setPhase("transcribing");
     try {
       const form = new FormData();
@@ -243,16 +191,16 @@ export function useVoiceDictation(opts: {
         credentials: "same-origin",
         body: form,
       });
-      const payload = (await res.json().catch(() => null)) as {
+      const data = (await res.json().catch(() => null)) as {
         text?: string;
         error?: string;
         code?: string;
       } | null;
       if (!res.ok)
         return showError(
-          translateErrorCode(payload?.code, payload?.error || t("voice.errCouldNotTranscribe")),
+          translateErrorCode(data?.code, data?.error || t("voice.errCouldNotTranscribe")),
         );
-      const text = payload?.text?.trim() ?? "";
+      const text = data?.text?.trim() ?? "";
       if (text) opts.onTranscript(text);
       else showError(t("voice.errNoSpeech"));
     } catch {
@@ -262,121 +210,52 @@ export function useVoiceDictation(opts: {
     }
   }
 
-  function beginMediaRecorder(stream: MediaStream) {
-    chunks = [];
-    mediaStream = stream;
-    const mimeType = selectAudioMimeType();
-    const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-    mediaRecorder = rec;
-    rec.ondataavailable = (e) => {
-      if (e.data.size > 0) chunks.push(e.data);
-    };
-    rec.onstop = () => {
-      stopTimersAndAudio();
-      const recorded = chunks;
-      chunks = [];
-      mediaRecorder = undefined;
-      if (cancelled || recorded.length === 0) return setPhase("idle");
-      void uploadForTranscription(
-        new Blob(recorded, { type: rec.mimeType || mimeType || "audio/webm" }),
-      );
-    };
-    if (!prefersReducedMotion() && typeof AudioContext !== "undefined") {
-      tryIgnore(() => {
-        const ctx = new AudioContext();
-        audioContext = ctx;
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 64;
-        ctx.createMediaStreamSource(stream).connect(analyser);
-        const bins = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-          if (state.phase !== "recording") return;
-          analyser.getByteFrequencyData(bins);
-          const s = (idx: number) => Math.max(0.2, Math.min(1, (bins[idx] ?? 0) / 180));
-          setState((st) => {
-            st.levels = [s(2), s(5), s(9), s(13)];
-          });
-          rafID = requestAnimationFrame(tick);
-        };
-        rafID = requestAnimationFrame(tick);
-      });
-    }
-    stopElapsed = startElapsedTicker(
-      250,
-      (secs) =>
-        setState((s) => {
-          s.elapsed = secs;
-        }),
-      {
-        maxSeconds: state.serverStatus?.maxSeconds ?? DEFAULT_MAX_SECONDS,
-        onReached: finish,
-      },
-    );
-    setPhase("recording");
-    rec.start(250);
-  }
-
-  const resetStart = () => {
-    cancelled = false;
-    setState((s) => {
-      s.notice = "";
-      s.elapsed = 0;
-    });
-  };
-
   function startBrowserSpeech() {
-    const Ctor = resolveSpeechRecognition();
+    const Ctor = resolveSpeechRec();
     if (!Ctor) return;
-    resetStart();
-    speechFinalBuffer = "";
+    cancelled = false;
+    finalBuf = "";
+    setNotice("");
     emitInterim("");
-    const instance = new Ctor();
-    instance.continuous = true;
-    instance.interimResults = true;
-    instance.lang =
+    const rec = new Ctor();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang =
       resolvedLocale() === "de"
         ? "de-DE"
         : (typeof navigator !== "undefined" && navigator.language) || "en-US";
-    instance.onresult = (event) => {
+    rec.onresult = (ev) => {
       if (cancelled) return;
       let interim = "";
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const res = event.results[i];
-        const piece = res?.[0]?.transcript ?? "";
+      for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
+        const r = ev.results[i];
+        const piece = r?.[0]?.transcript ?? "";
         if (!piece) continue;
-        if (res?.isFinal)
-          speechFinalBuffer = speechFinalBuffer
-            ? `${speechFinalBuffer} ${piece.trim()}`
-            : piece.trim();
+        if (r?.isFinal) finalBuf = finalBuf ? `${finalBuf} ${piece.trim()}` : piece.trim();
         else interim += piece;
       }
-      emitInterim([speechFinalBuffer, interim.trim()].filter(Boolean).join(" "));
+      emitInterim([finalBuf, interim.trim()].filter(Boolean).join(" "));
     };
-    const endSpeech = (errorCode?: string) => {
+    const end = (code?: string) => {
       recognition = undefined;
-      const committed = speechFinalBuffer.trim();
-      speechFinalBuffer = "";
+      const committed = finalBuf.trim();
+      finalBuf = "";
       resetToIdle(
-        errorCode !== undefined
+        code !== undefined
           ? t(
-              (SPEECH_ERR[errorCode] ??
+              (SPEECH_ERR[code] ??
                 "voice.errStoppedUnexpectedly") as "voice.errStoppedUnexpectedly",
             )
           : undefined,
       );
-      if (!cancelled && errorCode === undefined && committed) opts.onTranscript(committed);
+      if (!cancelled && code === undefined && committed) opts.onTranscript(committed);
     };
-    instance.onerror = (e) => endSpeech(e?.error ?? "");
-    instance.onend = () => endSpeech();
-    stopElapsed = startElapsedTicker(500, (secs) =>
-      setState((s) => {
-        s.elapsed = secs;
-      }),
-    );
-    recognition = instance;
+    rec.onerror = (e) => end(e?.error ?? "");
+    rec.onend = () => end();
+    recognition = rec;
     setPhase("recording");
     try {
-      instance.start();
+      rec.start();
     } catch {
       recognition = undefined;
       resetToIdle(t("voice.errCouldNotStart"));
@@ -384,110 +263,130 @@ export function useVoiceDictation(opts: {
   }
 
   function finish() {
-    if (state.phase !== "recording") return;
+    if (phase() !== "recording") return;
     cancelled = false;
-    if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
+    if (recorder && recorder.state !== "inactive") recorder.stop();
     else recognition?.stop();
   }
 
-  function teardownAll() {
+  function teardown() {
     cancelled = true;
+    stopEsc?.();
     emitInterim("");
-    stopTimersAndAudio();
-    tryIgnore(() => {
-      if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
-    });
-    mediaRecorder = undefined;
-    tryIgnore(() => {
+    stopAudio();
+    try {
+      if (recorder && recorder.state !== "inactive") recorder.stop();
+    } catch {}
+    recorder = undefined;
+    try {
       recognition?.abort?.();
       recognition?.stop();
-    });
+    } catch {}
     recognition = undefined;
   }
 
   function cancel() {
-    if (state.phase !== "recording") return;
+    if (phase() !== "recording") return;
     cancelled = true;
-    speechFinalBuffer = "";
+    finalBuf = "";
     emitInterim("");
-    if (mediaRecorder && mediaRecorder.state !== "inactive") return mediaRecorder.stop();
-    teardownAll();
+    if (recorder && recorder.state !== "inactive") return recorder.stop();
+    teardown();
     setPhase("idle");
   }
 
   function start() {
-    if (opts.disabled() || state.phase !== "idle" || !supported()) return;
-    if (typeof window !== "undefined")
-      window.dispatchEvent(new CustomEvent(VOICE_CLAIM_EVENT, { detail: instanceID }));
-    if (useServerSTT()) {
-      resetStart();
-      chunks = [];
-      void requestMicrophone().then((stream) => {
-        if (stream) beginMediaRecorder(stream);
-      });
-    } else startBrowserSpeech();
+    if (opts.disabled() || phase() !== "idle" || !supported()) return;
+    if (!useServerSTT()) return startBrowserSpeech();
+    cancelled = false;
+    chunks = [];
+    setNotice("");
+    void navigator.mediaDevices
+      .getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      })
+      .then((s) => {
+        if (cancelled) {
+          for (const tr of s.getTracks()) tr.stop();
+          return setPhase("idle");
+        }
+        stream = s;
+        const mimeType =
+          typeof MediaRecorder !== "undefined" &&
+          typeof MediaRecorder.isTypeSupported === "function"
+            ? (["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"].find(
+                (c) => MediaRecorder.isTypeSupported(c),
+              ) ?? "")
+            : "audio/webm";
+        const recOptions: MediaRecorderOptions = {
+          audioBitsPerSecond: 24_000,
+          ...(mimeType ? { mimeType } : {}),
+        };
+        const rec = new MediaRecorder(s, recOptions);
+        recorder = rec;
+        rec.ondataavailable = (e) => {
+          if (e.data.size > 0) chunks.push(e.data);
+        };
+        rec.onstop = () => {
+          stopAudio();
+          const recorded = chunks;
+          chunks = [];
+          recorder = undefined;
+          if (cancelled || !recorded.length) return setPhase("idle");
+          void upload(new Blob(recorded, { type: rec.mimeType || mimeType || "audio/webm" }));
+        };
+        maxTimer = setTimeout(finish, (serverStatus()?.maxSeconds ?? DEFAULT_MAX_SECONDS) * 1000);
+        setPhase("recording");
+        startMeter(s);
+        rec.start(250);
+      })
+      .catch((cause) =>
+        resetToIdle(
+          t(
+            (MIC_ERR[cause instanceof Error ? cause.name : ""] ??
+              "voice.errMicAccess") as "voice.errMicAccess",
+          ),
+        ),
+      );
   }
 
   onSettled(() => {
     let active = true;
-    setState((s) => {
-      s.caps = {
-        speech: Boolean(resolveSpeechRecognition()),
-        recorder:
-          typeof window !== "undefined" &&
-          typeof MediaRecorder !== "undefined" &&
-          Boolean(navigator.mediaDevices?.getUserMedia),
-      };
+    setCaps({
+      speech: Boolean(resolveSpeechRec()),
+      recorder:
+        typeof window !== "undefined" &&
+        typeof MediaRecorder !== "undefined" &&
+        Boolean(navigator.mediaDevices?.getUserMedia),
     });
     void fetchVoiceServerStatus().then((status) => {
-      if (active)
-        setState((s) => {
-          s.serverStatus = status;
-        });
+      if (active) setServerStatus(status);
     });
     return () => {
       active = false;
-      if (noticeTimer) clearTimeout(noticeTimer);
-      teardownAll();
+      clearTimeout(noticeTimer);
+      teardown();
     };
   });
 
-  createChangeEffect(
-    () => state.phase === "recording",
-    (active) => {
-      if (!active || typeof window === "undefined") return;
-      const onKeyDown = (e: KeyboardEvent) => {
-        if (e.key !== "Escape") return;
-        e.preventDefault();
-        e.stopPropagation();
-        cancel();
-      };
-      const onClaim = (e: Event) => {
-        if ((e as CustomEvent<string>).detail !== instanceID) cancel();
-      };
-      window.addEventListener("keydown", onKeyDown, true);
-      window.addEventListener(VOICE_CLAIM_EVENT, onClaim);
-      return () => {
-        window.removeEventListener("keydown", onKeyDown, true);
-        window.removeEventListener(VOICE_CLAIM_EVENT, onClaim);
-      };
-    },
-  );
-
   return {
-    phase: () => state.phase,
-    elapsed: () => state.elapsed,
-    levels: () => state.levels,
-    localInterim: () => state.localInterim,
-    notice: () => state.notice,
+    phase,
+    levels,
+    localInterim,
+    notice,
     supported,
-    triggerTitle,
+    triggerTitle: () => t(useServerSTT() ? "voice.titleCluster" : "voice.titleBrowser"),
     start,
     finish,
     cancel,
-    toggle() {
-      if (state.phase === "idle") start();
-      else if (state.phase === "recording") finish();
+    toggle: () => {
+      if (phase() === "idle") start();
+      else if (phase() === "recording") finish();
     },
   };
 }

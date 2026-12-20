@@ -4,8 +4,7 @@ import { conversationInvalidationEvents, notifyInvalidation } from "#db/invalida
 import { ticketConversation } from "#db/schema";
 import { insertInitialTicketIn } from "#db/ticket-authoring";
 import { canonicalRequirementContent } from "#domain/requirement";
-import { projectAccessIn } from "../../platform/access/authority";
-import { requireSetupReady } from "../../platform/access/authority";
+import { projectAccessIn, requireSetupReady } from "../../platform/access/authority";
 import { CommandError } from "../../shared/command-error";
 
 type LearningDatabase = ReturnType<typeof createDatabase>;
@@ -52,16 +51,14 @@ export function createLearningService(database: LearningDatabase) {
           state: "ready",
           createdBy: userId,
           authoring: {
-            requirement: {
-              id: crypto.randomUUID(),
-              canonicalContent: canonicalRequirementContent({
-                summary:
-                  "Run a clean-context repository audit and implement approved idiomatic guardrails.",
-                acceptanceCriteria: AUDIT_ACCEPTANCE_CRITERIA,
-                nonGoals: AUDIT_NON_GOALS,
-              }),
-            },
-            document: { id: crypto.randomUUID(), authorKind: "ai" },
+            id: crypto.randomUUID(),
+            canonicalContent: canonicalRequirementContent({
+              summary:
+                "Run a clean-context repository audit and implement approved idiomatic guardrails.",
+              acceptanceCriteria: AUDIT_ACCEPTANCE_CRITERIA,
+              nonGoals: AUDIT_NON_GOALS,
+            }),
+            authorKind: "ai",
           },
         });
         await tx.insert(ticketConversation).values({

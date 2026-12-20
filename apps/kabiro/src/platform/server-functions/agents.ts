@@ -16,7 +16,6 @@ import {
 import {
   libraryCoverInput,
   skillChoiceInput,
-  skillImportInput,
   skillLibrarySaveInput,
   skillRoleInput,
 } from "#domain/skills-and-mcp";
@@ -26,233 +25,134 @@ import {
 } from "../../agents/orchestrator/contracts";
 import {
   authMiddleware,
-  idAndInput,
-  idInput,
-  noInput,
-  schemaInput,
-  twoIdsAndInput,
-  withActor,
+  idAndInput as idWith,
+  idInput as id,
+  noInput as empty,
+  schemaInput as v,
+  twoIdsAndInput as twoIdsWith,
+  withActor as run,
   writeMiddleware,
 } from "./context";
 
-// --- Coding Agent ---
-
-const agentViewInput = schemaInput(
-  z.strictObject({
-    changeId: z.uuid(),
-    history: z.boolean().default(true),
-  }),
+const agentViewIn = v(z.strictObject({ changeId: z.uuid(), history: z.boolean().default(true) }));
+const convIn = v(z.strictObject({ projectId: z.uuid(), input: conversationReadInput.default({}) }));
+const skillInvIn = v(
+  z.strictObject({ projectId: z.uuid(), role: skillRoleInput, changeId: z.uuid().optional() }),
 );
 
+// Coding Agent
 export const getAgentView = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(agentViewInput)
-  .handler(
-    withActor((kabiro, actor, { changeId, history }) => kabiro.agent.get(actor, changeId, history)),
-  );
-
+  .validator(agentViewIn)
+  .handler(run((kabiro, a, d) => kabiro.agent.get(a, d.changeId, d.history)));
 export const getAgentActivity = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(idInput)
-  .handler(
-    withActor((kabiro, actor, changeID) =>
-      kabiro.agent.activity(actor, changeID, kabiro.signal, kabiro.assertSession),
-    ),
-  );
-
+  .validator(id)
+  .handler(run((kabiro, a, d) => kabiro.agent.activity(a, d, kabiro.signal, kabiro.assertSession)));
 export const startCoding = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAndInput(changeAgentStartInput))
-  .handler(withActor((kabiro, actor, { id, input }) => kabiro.agent.start(actor, id, input)));
-
+  .validator(idWith(changeAgentStartInput))
+  .handler(run((kabiro, a, d) => kabiro.agent.start(a, d.id, d.input)));
 export const stopCoding = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idInput)
-  .handler(withActor((kabiro, actor, id) => kabiro.agent.stop(actor, id)));
-
+  .validator(id)
+  .handler(run((kabiro, a, d) => kabiro.agent.stop(a, d)));
 export const sendCodingPrompt = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAndInput(changeAgentPromptInput))
-  .handler(withActor((kabiro, actor, { id, input }) => kabiro.agent.prompt(actor, id, input)));
+  .validator(idWith(changeAgentPromptInput))
+  .handler(run((kabiro, a, d) => kabiro.agent.prompt(a, d.id, d.input)));
 
-export const requestCodingChanges = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(idAndInput(changeAgentPromptInput))
-  .handler(
-    withActor((kabiro, actor, { id, input }) => kabiro.agent.requestChanges(actor, id, input)),
-  );
-
-// --- Conversations ---
-
-const getConversationInput = schemaInput(
-  z.strictObject({
-    projectId: z.uuid(),
-    input: conversationReadInput.default({}),
-  }),
-);
-
+// Conversations & Repository Audit
 export const getConversation = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(getConversationInput)
-  .handler(
-    withActor((kabiro, actor, { projectId, input }) =>
-      kabiro.conversations.get(actor, projectId, input),
-    ),
-  );
-
+  .validator(convIn)
+  .handler(run((kabiro, a, d) => kabiro.conversations.get(a, d.projectId, d.input)));
 export const sendConversationMessage = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAndInput(conversationMessageInput))
-  .handler(
-    withActor((kabiro, actor, { id, input }) =>
-      kabiro.conversations.message(actor, id, input, kabiro.signal),
-    ),
-  );
-
+  .validator(idWith(conversationMessageInput))
+  .handler(run((kabiro, a, d) => kabiro.conversations.message(a, d.id, d.input, kabiro.signal)));
 export const answerConversationQuestion = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAndInput(interviewAnswerCommandInput))
-  .handler(
-    withActor((kabiro, actor, { id, input }) => kabiro.conversations.answer(actor, id, input)),
-  );
-
+  .validator(idWith(interviewAnswerCommandInput))
+  .handler(run((kabiro, a, d) => kabiro.conversations.answer(a, d.id, d.input)));
 export const confirmEpicProposal = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(twoIdsAndInput(confirmEpicProposalInput))
-  .handler(
-    withActor((kabiro, actor, { projectId, id, input }) =>
-      kabiro.conversations.confirmEpic(actor, projectId, id, input),
-    ),
-  );
-
+  .validator(twoIdsWith(confirmEpicProposalInput))
+  .handler(run((kabiro, a, d) => kabiro.conversations.confirmEpic(a, d.projectId, d.id, d.input)));
 export const observeConversationTurn = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(idAndInput(conversationObserveInput))
-  .handler(
-    withActor((kabiro, actor, { id, input }) =>
-      kabiro.conversations.observe(actor, id, input, kabiro.signal),
-    ),
-  );
-
+  .validator(idWith(conversationObserveInput))
+  .handler(run((kabiro, a, d) => kabiro.conversations.observe(a, d.id, d.input, kabiro.signal)));
 export const stopConversationTurn = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAndInput(conversationObserveInput))
-  .handler(
-    withActor((kabiro, actor, { id, input }) => kabiro.conversations.stop(actor, id, input)),
-  );
-
-// --- On-demand Repository Audit ---
-
+  .validator(idWith(conversationObserveInput))
+  .handler(run((kabiro, a, d) => kabiro.conversations.stop(a, d.id, d.input)));
 export const runRepositoryAudit = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idInput)
-  .handler(withActor((kabiro, actor, id) => kabiro.learning.auditRepository(actor, id)));
+  .validator(id)
+  .handler(run((kabiro, a, d) => kabiro.learning.auditRepository(a, d)));
 
-// --- Models ---
-
+// Models
 export const getModelSettings = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(noInput)
-  .handler(withActor((kabiro, actor) => kabiro.models.get(actor)));
-
+  .validator(empty)
+  .handler(run((kabiro, a) => kabiro.models.get(a)));
 export const saveModelSettings = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(schemaInput(modelDefaultsInput))
-  .handler(withActor((kabiro, actor, input) => kabiro.models.set(actor, input)));
-
+  .validator(v(modelDefaultsInput))
+  .handler(run((kabiro, a, d) => kabiro.models.set(a, d)));
 export const getProjectModels = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(idInput)
-  .handler(withActor((kabiro, actor, id) => kabiro.models.inherited(actor, id)));
-
+  .validator(id)
+  .handler(run((kabiro, a, d) => kabiro.models.inherited(a, d)));
 export const saveProjectModels = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAndInput(projectModelInput))
-  .handler(withActor((kabiro, actor, { id, input }) => kabiro.models.setProject(actor, id, input)));
-
+  .validator(idWith(projectModelInput))
+  .handler(run((kabiro, a, d) => kabiro.models.setProject(a, d.id, d.input)));
 export const savePersonalModels = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(idAndInput(personalModelInput))
-  .handler(
-    withActor((kabiro, actor, { id, input }) => kabiro.models.setPersonal(actor, id, input)),
-  );
-
+  .validator(idWith(personalModelInput))
+  .handler(run((kabiro, a, d) => kabiro.models.setPersonal(a, d.id, d.input)));
 export const getModelConnections = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(noInput)
-  .handler(withActor((kabiro, actor) => kabiro.models.catalogue(actor)));
-
+  .validator(empty)
+  .handler(run((kabiro, a) => kabiro.models.catalogue(a)));
 export const saveModelConnection = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(schemaInput(modelConnectionWrite))
-  .handler(withActor((kabiro, actor, input) => kabiro.models.saveConnection(actor, input)));
-
-const adoptDeploymentInput = z
-  .object({
-    role: z.enum(["planning", "build"]),
-    commandID: z.uuid(),
-    version: z.number().int().nonnegative(),
-  })
-  .strict();
-
-export const adoptDeploymentModelConnection = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(schemaInput(adoptDeploymentInput))
-  .handler(withActor((kabiro, actor, input) => kabiro.models.adoptDeployment(actor, input)));
-
+  .validator(v(modelConnectionWrite))
+  .handler(run((kabiro, a, d) => kabiro.models.saveConnection(a, d)));
 export const selectModelRole = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(schemaInput(modelRoleConnectionInput))
-  .handler(
-    withActor((kabiro, actor, input) => kabiro.models.selectRole(actor, input, kabiro.signal)),
-  );
+  .validator(v(modelRoleConnectionInput))
+  .handler(run((kabiro, a, d) => kabiro.models.selectRole(a, d, kabiro.signal)));
 
-// --- Skills ---
-
-const optionalProjectInput = schemaInput(
-  z.strictObject({ projectId: z.uuid().optional() }).optional(),
-);
-
+// Skills
 export const getSkillLibrary = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(optionalProjectInput)
-  .handler(withActor((kabiro, actor, input) => kabiro.skills.getLibrary(actor, input?.projectId)));
-
-const skillInvocationsInput = schemaInput(
-  z.strictObject({
-    projectId: z.uuid(),
-    role: skillRoleInput,
-    changeId: z.uuid().optional(),
-  }),
-);
-
+  .validator(
+    v(
+      z
+        .object({
+          projectId: z.uuid().optional(),
+          summaryOnly: z.boolean().optional(),
+        })
+        .optional(),
+    ),
+  )
+  .handler(run((kabiro, a, d) => kabiro.skills.getLibrary(a, d?.projectId, d?.summaryOnly)));
 export const getSkillInvocations = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(skillInvocationsInput)
-  .handler(
-    withActor((kabiro, actor, { projectId, role, changeId }) =>
-      kabiro.skills.invocations(projectId, actor, role, changeId),
-    ),
-  );
-
-export const previewSkillImport = createServerFn({ method: "POST" })
-  .middleware([writeMiddleware])
-  .validator(schemaInput(skillImportInput))
-  .handler(withActor((kabiro, actor, input) => kabiro.skills.library.preview(input, actor)));
-
+  .validator(skillInvIn)
+  .handler(run((kabiro, a, d) => kabiro.skills.invocations(d.projectId, a, d.role, d.changeId)));
 export const saveSkill = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(schemaInput(skillLibrarySaveInput))
-  .handler(withActor((kabiro, actor, input) => kabiro.skills.library.save(input, actor)));
-
+  .validator(v(skillLibrarySaveInput))
+  .handler(run((kabiro, a, d) => kabiro.skills.library.save(d, a)));
 export const saveSkillChoice = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(schemaInput(skillChoiceInput))
-  .handler(
-    withActor((kabiro, actor, input) => kabiro.skills.chooseLibrary(input, actor, input.projectId)),
-  );
-
+  .validator(v(skillChoiceInput))
+  .handler(run((kabiro, a, d) => kabiro.skills.chooseLibrary(d, a, d.projectId)));
 export const saveSkillCover = createServerFn({ method: "POST" })
   .middleware([writeMiddleware])
-  .validator(schemaInput(libraryCoverInput))
-  .handler(withActor((kabiro, actor, input) => kabiro.skills.library.saveCover(input, actor)));
+  .validator(v(libraryCoverInput))
+  .handler(run((kabiro, a, d) => kabiro.skills.library.saveCover(d, a)));

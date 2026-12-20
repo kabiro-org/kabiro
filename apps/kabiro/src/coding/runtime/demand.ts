@@ -6,10 +6,9 @@ export const runtimeDocumentRequest = (request: Request) =>
 type RuntimeUpdateWaiter = {
   waitForUpdate?: (attemptID: string, timeoutMS: number, signal?: AbortSignal) => Promise<void>;
 };
-export type RuntimeConditionVerdict = "done" | "stop" | "wait" | "continue";
 export type EnsureAttemptVerdict = "done" | "wait" | "stop" | "wake";
 
-function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (!signal) return Bun.sleep(ms);
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -24,22 +23,6 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-const waitStep = (
-  options: {
-    attemptID: string;
-    hub?: RuntimeUpdateWaiter | undefined;
-    signal?: AbortSignal | undefined;
-    sleep?: ((ms: number) => Promise<unknown>) | undefined;
-  },
-  waitMS: number,
-) =>
-  options.sleep
-    ? options.sleep(waitMS)
-    : options.hub?.waitForUpdate
-      ? options.hub.waitForUpdate(options.attemptID, waitMS, options.signal)
-      : sleepWithSignal(waitMS, options.signal);
-
-/** Shared wait-for-ready loop driven by `hub.waitForUpdate` with signal-aware backoff. */
 export async function waitForRuntimeCondition(options: {
   attemptID: string;
   hub?: RuntimeUpdateWaiter | undefined;
@@ -52,7 +35,12 @@ export async function waitForRuntimeCondition(options: {
   requireWaiter?: boolean;
   sleep?: ((ms: number) => Promise<unknown>) | undefined;
   now?: () => number;
-  check: () => Promise<RuntimeConditionVerdict> | RuntimeConditionVerdict;
+  check: () =>
+    | Promise<"done" | "stop" | "wait" | "continue">
+    | "done"
+    | "stop"
+    | "wait"
+    | "continue";
 }): Promise<boolean> {
   const now = options.now ?? Date.now;
   const deadline = now() + options.timeoutMS;
@@ -62,22 +50,23 @@ export async function waitForRuntimeCondition(options: {
     if (verdict === "done") return true;
     if (verdict === "stop" || options.signal?.aborted) return false;
     const remaining = deadline - now();
-    if (remaining <= 0) return false;
+    if (remaining <= 0 || (options.requireWaiter && !options.hub?.waitForUpdate)) return false;
     if (verdict === "continue") continue;
-    if (options.requireWaiter && !options.hub?.waitForUpdate) return false;
     const waitMS =
       delayMS !== undefined
         ? Math.min(delayMS, Math.max(options.minWaitMS ?? 0, remaining))
         : remaining;
-    await waitStep(options, waitMS);
-    if (delayMS !== undefined) {
-      const next = options.nextDelayMS ? options.nextDelayMS(delayMS) : delayMS;
-      delayMS = options.maxDelayMS !== undefined ? Math.min(next, options.maxDelayMS) : next;
-    }
+    await (options.sleep?.(waitMS) ??
+      options.hub?.waitForUpdate?.(options.attemptID, waitMS, options.signal) ??
+      sleep(waitMS, options.signal));
+    if (delayMS !== undefined)
+      delayMS = Math.min(
+        options.nextDelayMS ? options.nextDelayMS(delayMS) : delayMS,
+        options.maxDelayMS ?? Infinity,
+      );
   }
 }
 
-/** Unified wake-and-wait primitive shared by runtime demand, workspace compute access, and source wake. */
 export async function ensureAttemptReady(options: {
   attemptID: string;
   hub?: RuntimeUpdateWaiter | undefined;
@@ -126,8 +115,6 @@ export async function ensureAttemptReady(options: {
   });
 }
 
-// Only a deliberate App open or trusted App activity calls this command.
-// Polling, health reads and socket reconnects continue to observe without waking.
 export function createRuntimeDemand(
   runtime: {
     get(attemptID: string): Promise<{ state: string; failure: string | null } | null>;
@@ -138,7 +125,7 @@ export function createRuntimeDemand(
     use(attemptID: string): boolean;
     waitForUpdate?(attemptID: string, timeoutMS: number): Promise<void>;
   },
-  sleep?: (ms: number) => Promise<unknown>,
+  sleepFn?: (ms: number) => Promise<unknown>,
   now = () => performance.now(),
 ) {
   const inflight = new Map<string, Promise<{ state: string; failure: string | null } | null>>();
@@ -159,13 +146,11 @@ export function createRuntimeDemand(
       initialDelayMS: 250,
       maxDelayMS: 1_000,
       nextDelayMS: (delay) => delay + 250,
-      observeIntervalMS: !sleep && hub.ready && hub.waitForUpdate ? 2_500 : 0,
-      sleep,
+      observeIntervalMS: !sleepFn && hub.ready && hub.waitForUpdate ? 2_500 : 0,
+      sleep: sleepFn,
       now,
       fastReady: () => Boolean(hub.ready?.(attemptID) && hub.use(attemptID)),
-      wake: async () => {
-        await runtime.resumeForApp(attemptID, userID);
-      },
+      wake: async () => void (await runtime.resumeForApp(attemptID, userID)),
       observe: async (_elapsed, woke) => {
         const current = await getAttempt(attemptID);
         if (!current || current.failure) return "stop";

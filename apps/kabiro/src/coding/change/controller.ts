@@ -7,32 +7,53 @@ import {
   isNull,
   lt,
   ne,
-  or,
   sql as query,
   type SQL,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
-import type { createDatabase } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
+import {
+  changeInvalidationEvents,
+  notifyInvalidation,
+  ticketInvalidationEvents,
+} from "#db/invalidation";
 import {
   agentTurn,
   change as changeTable,
   project,
   runtimeAttempt,
-  verification,
+  ticketConversation,
+  ticket as ticketTable,
 } from "#db/schema";
-import {
-  type createForgejoClient,
-  ForgeAmbiguousWriteError,
-  ForgeConflictError,
-} from "#forge/forge";
+import { changeIdentity } from "#domain/change";
+import type { CodingReasoning } from "#domain/models";
+import { type createForgejoClient, ForgeConflictError, isTransientForgeError } from "#forge/forge";
 import { forgeRepositoryFromURL } from "#forge/repository";
+import { projectAuthorityIn, projectDevelopmentAuthorityIn } from "../../platform/access/authority";
 import { reportFailure } from "../../platform/server/failure-log";
+import { CommandError } from "../../shared/command-error";
 import type { RuntimeAttemptView } from "../runtime/contracts";
-import { commissionChangeIn, type ImplementationAdmission } from "./commission";
-import { notifyChangeIn, stopChangeWork } from "./dependencies";
+import {
+  deliveryApprovedAtSql,
+  failedVerificationRuntimeCondition,
+  latestChangeLaterals,
+  latestTicketRevisionIn,
+  notifyChangeIn,
+  notifyTicketIn,
+  requireDeliveredPrerequisites,
+  stopChangeWork,
+} from "./dependencies";
 
 type Database = ReturnType<typeof createDatabase>;
 type RuntimeController = { stop(attemptID: string): Promise<RuntimeAttemptView | null> };
+type ImplementationAdmission = {
+  commandID: string;
+  revisionID: string;
+  technicalDesignRevisionID?: string;
+  codingReasoning?: CodingReasoning;
+  expectedBaseSHA?: string;
+  admitBuild(tx: DbExecutor, changeID: string): Promise<unknown>;
+};
 
 export type ChangeView = {
   id: string;
@@ -57,60 +78,17 @@ export type ChangeView = {
 };
 
 function changeViewQuery(db: Database["db"], filter?: SQL) {
-  const turn = db
-    .select({
-      turnState: query<string>`${agentTurn.state}`.as("turn_state"),
-      turnInput: query<unknown>`${agentTurn.input}`.as("turn_input"),
-      turnUpdatedAt: query<Date>`${agentTurn.updatedAt}`.as("turn_updated_at"),
-    })
-    .from(agentTurn)
-    .where(eq(agentTurn.changeId, changeTable.id))
-    .orderBy(desc(agentTurn.createdAt), desc(agentTurn.id))
-    .limit(1)
-    .as("turn");
+  const { turn, verification: verified } = latestChangeLaterals(db);
   const superseded = and(
     query`${changeTable.meta}->>'commitSource' = 'workspace'`,
     query`${changeTable.meta}->'submission'->>'state' = 'succeeded'`,
     query`${changeTable.meta}->'submission'->>'commitSha' = ${changeTable.headSha}`,
     eq(changeTable.sessionState, "committed"),
     isNull(changeTable.cancelRequestedAt),
-    ne(query<string>`${turn.turnInput}->>'kind'`, "change-review"),
-    inArray(turn.turnState, ["completed", "failed", "stopped"]),
-    lt(
-      turn.turnUpdatedAt,
-      query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`,
-    ),
+    ne(query<string>`${turn.input}->>'kind'`, "change-review"),
+    inArray(turn.state, ["completed", "failed", "stopped"]),
+    lt(turn.updatedAt, query<Date>`(${changeTable.meta}->'submission'->>'createdAt')::timestamptz`),
   );
-  const build = db
-    .select({
-      state: query<
-        string | null
-      >`CASE WHEN ${superseded} THEN NULL ELSE ${turn.turnState}::text END`.as("build_turn_state"),
-      purpose: query<
-        string | null
-      >`CASE WHEN ${superseded} THEN NULL WHEN ${turn.turnInput}->>'kind' = 'change-review' THEN 'review' ELSE 'implementation' END`.as(
-        "build_turn_purpose",
-      ),
-    })
-    .from(turn)
-    .as("build");
-  const verified = db
-    .select({
-      id: verification.id,
-      state: verification.state,
-      commitSha: verification.commitSha,
-      runtimeAttemptId: verification.runtimeAttemptId,
-    })
-    .from(verification)
-    .where(
-      and(
-        eq(verification.changeId, changeTable.id),
-        eq(verification.commitSha, changeTable.headSha),
-      ),
-    )
-    .orderBy(desc(verification.createdAt))
-    .limit(1)
-    .as("verification");
   const failedVerification = alias(runtimeAttempt, "failed_verification");
   return db
     .select({
@@ -129,15 +107,16 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
       verificationState: query<
         string | null
       >`CASE WHEN ${isNotNull(failedVerification.id)} THEN 'failed' ELSE ${verified.state}::text END`,
-      buildTurnState: build.state,
-      buildTurnPurpose: build.purpose,
+      buildTurnState: query<
+        string | null
+      >`CASE WHEN ${superseded} THEN NULL ELSE ${turn.state}::text END`,
+      buildTurnPurpose: query<
+        string | null
+      >`CASE WHEN ${superseded} THEN NULL WHEN ${turn.input}->>'kind' = 'change-review' THEN 'review' ELSE 'implementation' END`,
       implementationState: changeTable.sessionState,
-      deliveryApprovedAt: query<string | null>`(CASE
-        WHEN ${changeTable.deliveryApproval}->>'verificationId' = ${verified.id}::text
-          AND (CASE WHEN ${changeTable.meta}->'merge'->>'commitSha' = ${verified.commitSha}
-            THEN ${changeTable.meta}->'merge'->>'approvalId' END IS NULL
-            OR ${changeTable.deliveryApproval}->>'id' = ${changeTable.meta}->'merge'->>'approvalId')
-        THEN (${changeTable.deliveryApproval}->>'approvedAt')::timestamptz ELSE NULL END)::text`,
+      deliveryApprovedAt: query<
+        string | null
+      >`(${deliveryApprovedAtSql(verified.id, verified.commitSha)})::text`,
       mergeState: query<
         string | null
       >`CASE WHEN ${changeTable.meta}->'merge'->>'commitSha' = ${verified.commitSha} THEN ${changeTable.meta}->'merge'->>'state' END`,
@@ -145,20 +124,123 @@ function changeViewQuery(db: Database["db"], filter?: SQL) {
     })
     .from(changeTable)
     .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-    .leftJoinLateral(build, query`true`)
+    .leftJoinLateral(turn, query`true`)
     .leftJoinLateral(verified, query`true`)
     .leftJoin(
       failedVerification,
       and(
         eq(failedVerification.id, verified.runtimeAttemptId),
-        inArray(verified.state, ["pending", "runner-starting", "running"]),
-        or(
-          eq(failedVerification.state, "failed"),
-          and(eq(failedVerification.state, "stopped"), isNotNull(failedVerification.failure)),
-        ),
+        failedVerificationRuntimeCondition(verified.state, failedVerification),
       ),
     )
     .where(filter);
+}
+
+const ticketProjectRow = async (db: DbExecutor, ticketID: string) => {
+  const [meta] = await db
+    .select({
+      projectID: ticketTable.projectId,
+      state: ticketTable.state,
+      trashed: query<boolean>`${isNotNull(ticketTable.trashedAt)} OR ${isNotNull(ticketTable.convertedToEpicId)}`,
+      repositoryURL: project.repositoryUrl,
+      defaultBranch: project.defaultBranch,
+    })
+    .from(ticketTable)
+    .innerJoin(project, eq(project.id, ticketTable.projectId))
+    .where(eq(ticketTable.id, ticketID));
+  if (!meta) throw new CommandError("not-found", "Ticket not found");
+  if (meta.trashed || meta.state === "cancelled" || meta.state === "done")
+    throw new CommandError("conflict", "Completed or trashed Tickets cannot start implementation");
+  return meta;
+};
+
+const findActiveChange = async (db: DbExecutor, ticketID: string) =>
+  (
+    await db
+      .select({ id: changeTable.id })
+      .from(changeTable)
+      .where(
+        and(
+          eq(changeTable.ticketId, ticketID),
+          inArray(changeTable.state, ["starting", "active", "cancelling"]),
+        ),
+      )
+      .limit(1)
+  )[0];
+
+async function ensureImplementationApprovalIn(
+  tx: DbExecutor,
+  ticketID: string,
+  projectID: string,
+  userID: string,
+  impl: ImplementationAdmission,
+) {
+  const [latest, doc, technical, [approval], [busy]] = await Promise.all([
+    latestTicketRevisionIn(tx, ticketID, "requirement"),
+    latestTicketRevisionIn(tx, ticketID, "authoring"),
+    latestTicketRevisionIn(tx, ticketID, "technical_design"),
+    tx
+      .select({
+        revisionID: ticketTable.approvedRequirementRevisionId,
+        technicalID: ticketTable.approvedTechnicalDesignRevisionId,
+      })
+      .from(ticketTable)
+      .where(eq(ticketTable.id, ticketID)),
+    tx
+      .select({ id: agentTurn.id })
+      .from(agentTurn)
+      .where(
+        and(
+          eq(agentTurn.ticketId, ticketID),
+          isNull(agentTurn.changeId),
+          inArray(agentTurn.state, ["pending", "dispatching", "running"]),
+        ),
+      ),
+  ]);
+  if (latest?.id !== impl.revisionID)
+    throw new CommandError(
+      "conflict",
+      "The Ticket changed. Review the current requirements before implementing.",
+    );
+  const docReqId = doc ? (doc.kind === "requirement" ? doc.id : doc.requirementRevisionId) : null;
+  if (doc && docReqId !== impl.revisionID)
+    throw new CommandError("conflict", "Finish the current specification before implementing.");
+  if (technical || impl.technicalDesignRevisionID) {
+    await projectDevelopmentAuthorityIn(tx, userID, projectID);
+    if (
+      technical?.id !== impl.technicalDesignRevisionID ||
+      technical?.requirementRevisionId !== impl.revisionID
+    )
+      throw new CommandError(
+        "conflict",
+        "Review the current technical design for these exact requirements before implementing.",
+      );
+  }
+  if (approval?.revisionID && approval.revisionID !== impl.revisionID)
+    throw new CommandError("conflict", "This Ticket already implements different requirements.");
+  if (approval?.revisionID && approval.technicalID !== (impl.technicalDesignRevisionID ?? null))
+    throw new CommandError("conflict", "This Ticket keeps its approved technical design.");
+  if (!approval?.revisionID)
+    await tx
+      .update(ticketTable)
+      .set({
+        approvedRequirementRevisionId: impl.revisionID,
+        approvedTechnicalDesignRevisionId: impl.technicalDesignRevisionID ?? null,
+        requirementApprovedBy: userID,
+        requirementApprovedAt: query`now()`,
+      })
+      .where(and(eq(ticketTable.id, ticketID), isNull(ticketTable.approvedRequirementRevisionId)));
+  if (busy)
+    throw new CommandError("conflict", "Wait for the Requirements response before implementing.");
+  await tx
+    .update(ticketConversation)
+    .set({
+      mode: "build",
+      version: query`${ticketConversation.version} + 1`,
+      updatedAt: query`now()`,
+    })
+    .where(and(eq(ticketConversation.ticketId, ticketID), ne(ticketConversation.mode, "build")));
+  await notifyTicketIn(tx, projectID, ticketID);
 }
 
 export function createChangeController(
@@ -168,125 +250,148 @@ export function createChangeController(
   protectNewBranch: ((changeID: string) => Promise<void>) | undefined,
   forge: ReturnType<typeof createForgejoClient>,
 ) {
-  const { KABIRO_FORGEJO_API_URL, KABIRO_FORGEJO_PUBLIC_URL, KABIRO_FORGEJO_OWNER } = process.env;
-  if (!KABIRO_FORGEJO_API_URL || !KABIRO_FORGEJO_OWNER)
+  if (!process.env["KABIRO_FORGEJO_API_URL"] || !process.env["KABIRO_FORGEJO_OWNER"])
     throw new Error("Forgejo configuration is required");
-  const running = new Set<string>();
   let closed = false;
 
-  async function settleCancellation(changeID: string) {
-    const [current] = await database.db
-      .select({
-        state: changeTable.state,
-        runtimeState: runtimeAttempt.state,
-        failure: runtimeAttempt.failure,
-      })
-      .from(changeTable)
-      .leftJoin(runtimeAttempt, eq(runtimeAttempt.id, changeTable.runtimeAttemptId))
-      .where(eq(changeTable.id, changeID));
-    if (current?.state !== "cancelling") return;
-    const values =
-      current.runtimeState === null || current.runtimeState === "stopped"
-        ? { state: "cancelled" as const, cancelledAt: query`now()` }
-        : {
-            state: "failed" as const,
-            failure:
-              current.runtimeState === "failed"
-                ? (current.failure ?? "Runtime cleanup failed")
-                : "Change cancellation did not settle",
-          };
-    const [updated] = await database.db
-      .update(changeTable)
-      .set({ ...values, version: query`${changeTable.version} + 1` })
-      .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "cancelling")))
-      .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
-    if (updated) await notifyChangeIn(database.db, updated.projectId, changeID, updated.ticketId);
-  }
-
-  async function finishCancellation(changeID: string, attemptID: string | null) {
-    if (attemptID) await stopChangeWork([runtime.stop(attemptID)]);
-    await settleCancellation(changeID);
-  }
-
-  async function ensureProtectedBranch(
-    changeID: string,
-    repositoryURL: string,
-    branchName: string,
-    baseSha: string,
-    defaultBranch?: { name: string; headSha: string },
-  ) {
-    const repository = forgeRepositoryFromURL(repositoryURL);
-    if (!defaultBranch) {
-      let existing: Awaited<ReturnType<typeof forge.getBranch>>;
-      try {
-        existing = await forge.getBranch(repository, branchName);
-      } catch (cause) {
-        if (cause instanceof ForgeConflictError) throw cause;
-        throw new ForgeAmbiguousWriteError("Change branch observation is not confirmed");
-      }
+  async function commissionChange(
+    ticketID: string,
+    userID: string,
+    impl: ImplementationAdmission,
+  ): Promise<{ changeID: string; defaultBranch?: { name: string; headSha: string } }> {
+    if (!impl)
+      throw new CommandError(
+        "invalid",
+        "Use Implement with an exact saved Requirement Revision and command identity.",
+      );
+    const meta = await ticketProjectRow(database.db, ticketID);
+    await projectAuthorityIn(database.db, userID, meta.projectID);
+    let defaultBranch: { name: string; headSha: string } | undefined;
+    if (!(await findActiveChange(database.db, ticketID))) {
+      await requireDeliveredPrerequisites(database.db, meta.projectID, ticketID);
+      const repo = forgeRepositoryFromURL(
+        meta.repositoryURL,
+        () => new Error("Project repository is not on the configured Forge"),
+      );
+      const resolved = await forge.getDefaultBranch(repo);
+      if (resolved.name !== meta.defaultBranch)
+        throw new Error("Project default branch does not match Forge");
+      if (impl.expectedBaseSHA && resolved.headSha !== impl.expectedBaseSHA)
+        throw new CommandError(
+          "conflict",
+          "The default branch changed after monitoring diagnosis. Review the incident against the current source.",
+        );
+      defaultBranch = resolved;
+    }
+    return database.db.transaction(async (tx) => {
+      const locked = await ticketProjectRow(tx, ticketID);
+      await ensureImplementationApprovalIn(tx, ticketID, locked.projectID, userID, impl);
+      const existing = await findActiveChange(tx, ticketID);
       if (existing) {
-        if (existing.headSha !== baseSha)
-          throw new ForgeConflictError(
-            `Branch ${branchName} exists at ${existing.headSha}, expected ${baseSha}`,
-          );
-        return;
+        await impl.admitBuild(tx, existing.id);
+        return { changeID: existing.id, ...(defaultBranch ? { defaultBranch } : {}) };
       }
-    }
-    try {
-      await protectNewBranch?.(changeID);
-    } catch {
-      throw new ForgeAmbiguousWriteError("Change branch protection is not confirmed");
-    }
-    const baseMoved = defaultBranch
-      ? defaultBranch.headSha !== baseSha && !(await forge.getBranch(repository, branchName))
-      : (await forge.getDefaultBranch(repository)).headSha !== baseSha;
-    if (baseMoved)
-      throw new ForgeConflictError("Project default branch moved before Change branch creation");
-    await forge.ensureBranch(repository, branchName, baseSha);
+      if (
+        !defaultBranch ||
+        locked.repositoryURL !== meta.repositoryURL ||
+        locked.defaultBranch !== meta.defaultBranch
+      )
+        throw new CommandError(
+          "conflict",
+          "Project repository changed during Change commissioning",
+        );
+      const identity = changeIdentity(ticketID, impl.revisionID);
+      await tx.insert(changeTable).values({
+        id: identity.changeID,
+        projectId: locked.projectID,
+        ticketId: ticketID,
+        approvedRequirementRevisionId: impl.revisionID,
+        branchName: identity.branchName,
+        baseSha: defaultBranch.headSha,
+        state: "starting",
+        createdBy: userID,
+      });
+      await tx
+        .update(ticketTable)
+        .set({
+          state: "in-progress",
+          version: query`${ticketTable.version} + 1`,
+          updatedAt: query`now()`,
+        })
+        .where(
+          and(
+            eq(ticketTable.id, ticketID),
+            inArray(ticketTable.state, ["inbox", "backlog", "ready"]),
+          ),
+        );
+      await notifyInvalidation(tx, [
+        ...changeInvalidationEvents({
+          projectId: locked.projectID,
+          changeId: identity.changeID,
+          ticketId: ticketID,
+        }),
+        ...ticketInvalidationEvents({
+          projectId: locked.projectID,
+          ticketId: ticketID,
+          planning: true,
+          conversation: true,
+        }),
+      ]);
+      await impl.admitBuild(tx, identity.changeID);
+      return { changeID: identity.changeID, defaultBranch };
+    });
   }
 
   async function ensureChangeBranch(
     changeID: string,
+    row: { repositoryURL: string; branchName: string; baseSha: string },
+    defaultBranch?: { name: string; headSha: string },
+  ) {
+    const repository = forgeRepositoryFromURL(row.repositoryURL);
+    const existing = defaultBranch ? null : await forge.getBranch(repository, row.branchName);
+    if (existing) {
+      if (existing.headSha !== row.baseSha)
+        throw new ForgeConflictError(
+          `Branch ${row.branchName} exists at ${existing.headSha}, expected ${row.baseSha}`,
+        );
+      return;
+    }
+    await protectNewBranch?.(changeID);
+    const headSha = defaultBranch?.headSha ?? (await forge.getDefaultBranch(repository)).headSha;
+    if (headSha !== row.baseSha && !(await forge.getBranch(repository, row.branchName)))
+      throw new ForgeConflictError("Project default branch moved before Change branch creation");
+    await forge.ensureBranch(repository, row.branchName, row.baseSha);
+  }
+
+  async function activateBranch(
+    changeID: string,
     defaultBranch?: { name: string; headSha: string },
   ): Promise<boolean> {
-    if (closed || running.has(changeID)) return false;
-    running.add(changeID);
+    if (closed) return false;
+    const [row] = await database.db
+      .select({
+        state: changeTable.state,
+        branchName: changeTable.branchName,
+        baseSha: changeTable.baseSha,
+        runtimeAttemptID: changeTable.runtimeAttemptId,
+        repositoryURL: project.repositoryUrl,
+      })
+      .from(changeTable)
+      .innerJoin(project, eq(project.id, changeTable.projectId))
+      .where(eq(changeTable.id, changeID));
+    if (row?.state !== "starting" || row.runtimeAttemptID) return false;
     try {
-      const [row] = await database.db
-        .select({
-          state: changeTable.state,
-          branchName: changeTable.branchName,
-          baseSha: changeTable.baseSha,
-          runtimeAttemptID: changeTable.runtimeAttemptId,
-          repositoryURL: project.repositoryUrl,
-        })
-        .from(changeTable)
-        .innerJoin(project, eq(project.id, changeTable.projectId))
-        .where(eq(changeTable.id, changeID));
-      if (row?.state !== "starting" || row.runtimeAttemptID) return false;
-      await ensureProtectedBranch(
-        changeID,
-        row.repositoryURL,
-        row.branchName,
-        row.baseSha,
-        defaultBranch,
-      );
+      await ensureChangeBranch(changeID, row, defaultBranch);
       const [activated] = await database.db
         .update(changeTable)
         .set({ state: "active", version: query`${changeTable.version} + 1` })
-        .where(
-          and(
-            eq(changeTable.id, changeID),
-            eq(changeTable.state, "starting"),
-            isNull(changeTable.runtimeAttemptId),
-          ),
-        )
+        .where(and(eq(changeTable.id, changeID), eq(changeTable.state, "starting")))
         .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
       if (activated)
         await notifyChangeIn(database.db, activated.projectId, changeID, activated.ticketId);
       return Boolean(activated);
     } catch (cause) {
-      if (cause instanceof ForgeAmbiguousWriteError) return false;
+      if (isTransientForgeError(cause)) return false;
       const message = cause instanceof Error ? cause.message : "branch creation failed";
       const [failed] = await database.db
         .update(changeTable)
@@ -295,14 +400,37 @@ export function createChangeController(
         .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
       if (failed) await notifyChangeIn(database.db, failed.projectId, changeID, failed.ticketId);
       return false;
-    } finally {
-      running.delete(changeID);
     }
+  }
+
+  async function stopAndMarkCancelled(changeID: string, attemptID: string | null) {
+    let stopError: string | null = null;
+    if (attemptID) {
+      try {
+        await stopChangeWork([runtime.stop(attemptID)]);
+      } catch (cause) {
+        stopError = cause instanceof Error ? cause.message : "Runtime cleanup failed";
+      }
+    }
+    const [updated] = await database.db
+      .update(changeTable)
+      .set(
+        stopError
+          ? { state: "failed", failure: stopError, version: query`${changeTable.version} + 1` }
+          : {
+              state: "cancelled",
+              cancelledAt: query`now()`,
+              version: query`${changeTable.version} + 1`,
+            },
+      )
+      .where(and(eq(changeTable.id, changeID), isNotNull(changeTable.cancelRequestedAt)))
+      .returning({ projectId: changeTable.projectId, ticketId: changeTable.ticketId });
+    if (updated) await notifyChangeIn(database.db, updated.projectId, changeID, updated.ticketId);
   }
 
   return {
     async recover() {
-      const changes = await database.db
+      const pending = await database.db
         .select({
           id: changeTable.id,
           state: changeTable.state,
@@ -310,34 +438,21 @@ export function createChangeController(
         })
         .from(changeTable)
         .where(inArray(changeTable.state, ["starting", "cancelling"]));
-      for (const change of changes) {
-        if (change.state === "starting" && !change.runtimeAttemptID) {
-          void ensureChangeBranch(change.id)
-            .then((activated) => (activated && !closed ? onReady?.(change.id) : undefined))
+      for (const c of pending) {
+        if (c.state === "starting" && !c.runtimeAttemptID)
+          void activateBranch(c.id)
+            .then((ok) => (ok && !closed ? onReady?.(c.id) : undefined))
             .catch(reportFailure("Change branch recovery"));
-        }
-        if (change.state === "cancelling") {
-          void finishCancellation(change.id, change.runtimeAttemptID).catch(
+        else if (c.state === "cancelling")
+          void stopAndMarkCancelled(c.id, c.runtimeAttemptID).catch(
             reportFailure("Cancelled change settlement"),
           );
-        }
       }
-      return changes.length > 0;
+      return pending.length > 0;
     },
     async start(ticketID: string, userID: string, implementation: ImplementationAdmission) {
-      const { changeID, defaultBranch } = await commissionChangeIn(
-        database,
-        ticketID,
-        userID,
-        implementation,
-        {
-          forge,
-          apiURL: KABIRO_FORGEJO_API_URL,
-          publicURL: KABIRO_FORGEJO_PUBLIC_URL,
-          forgeOwner: KABIRO_FORGEJO_OWNER,
-        },
-      );
-      await ensureChangeBranch(changeID, defaultBranch);
+      const { changeID, defaultBranch } = await commissionChange(ticketID, userID, implementation);
+      await activateBranch(changeID, defaultBranch);
       const change = await this.get(changeID);
       if (change?.state === "active") await onReady?.(changeID);
       return change;
@@ -345,26 +460,15 @@ export function createChangeController(
     async cancel(changeID: string) {
       const [cancelled] = await database.db
         .update(changeTable)
-        .set({
-          state: "cancelling",
-          cancelRequestedAt: query`now()`,
-          version: query`${changeTable.version} + 1`,
-        })
+        .set({ cancelRequestedAt: query`now()`, version: query`${changeTable.version} + 1` })
         .where(
           and(
             eq(changeTable.id, changeID),
-            inArray(changeTable.state, ["starting", "active", "failed"]),
+            inArray(changeTable.state, ["starting", "active", "failed", "cancelling"]),
           ),
         )
-        .returning({
-          attemptID: changeTable.runtimeAttemptId,
-          projectId: changeTable.projectId,
-          ticketId: changeTable.ticketId,
-        });
-      if (cancelled) {
-        await notifyChangeIn(database.db, cancelled.projectId, changeID, cancelled.ticketId);
-        await finishCancellation(changeID, cancelled.attemptID);
-      }
+        .returning({ attemptID: changeTable.runtimeAttemptId });
+      if (cancelled) await stopAndMarkCancelled(changeID, cancelled.attemptID);
       return this.get(changeID);
     },
     get: async (changeID: string): Promise<ChangeView | null> =>

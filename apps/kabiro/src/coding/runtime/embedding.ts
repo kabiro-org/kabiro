@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { Readable, type Transform } from "node:stream";
+import { Readable } from "node:stream";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { json } from "../../platform/server/http";
 import { previewBridge } from "../review/api";
@@ -7,6 +7,15 @@ import { runtimeDocumentRequest } from "./demand";
 
 const APP_REQUEST_PATH_RE =
   /^\/runtime\/[0-9a-f-]{36}\/(?:app|preview\/app(?:-[a-z][a-z0-9-]{0,26})?)(?:\/|$)/;
+const BRIDGE_PATH_PATTERN =
+  /^\/runtime\/[a-f0-9-]+\/(?:app|preview\/app(?:-[a-z][a-z0-9-]*)?)\/__kabiro\/review-bridge\.js$/;
+const DECODABLE_ENCODINGS = new Set(["identity", "gzip", "deflate", "br"]);
+
+const assertHttpOrigin = (kabiroOrigin: string, message: string) => {
+  const origin = new URL(kabiroOrigin);
+  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== kabiroOrigin)
+    throw new Error(message);
+};
 
 export function appRequestFailureResponse(request: Request, cause: unknown) {
   if (
@@ -30,8 +39,6 @@ export function appRequestFailureResponse(request: Request, cause: unknown) {
   );
 }
 
-// Only Kabiro's own failed App navigation is replaced. App responses, JSON
-// API calls and mutations keep their native status/body and are never replayed.
 export function previewAttachmentFailure(
   request: Request,
   kabiroOrigin: string,
@@ -43,14 +50,11 @@ export function previewAttachmentFailure(
     !APP_REQUEST_PATH_RE.test(new URL(request.url).pathname)
   )
     return response;
-  const origin = new URL(kabiroOrigin);
-  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== kabiroOrigin)
-    throw new Error("Preview attachment requires its configured Kabiro origin");
-  const message = {
+  assertHttpOrigin(kabiroOrigin, "Preview attachment requires its configured Kabiro origin");
+  const script = `window.parent.postMessage(${JSON.stringify({
     type: "kabiro-preview-document-failed",
-    retryable: response.status === 502 || response.status === 503 || response.status === 504,
-  };
-  const script = `window.parent.postMessage(${JSON.stringify(message)},${JSON.stringify(kabiroOrigin)})`;
+    retryable: [502, 503, 504].includes(response.status),
+  })},${JSON.stringify(kabiroOrigin)})`;
   const hash = createHash("sha256").update(script).digest("base64");
   return new Response(
     `<!doctype html><meta charset="utf-8"><title>Preview connection unavailable</title><p>Could not open Preview. Reload this view to retry.</p><script>${script}</script>`,
@@ -68,65 +72,21 @@ export function previewAttachmentFailure(
   );
 }
 
-const BRIDGE_PATH_PATTERN =
-  /^\/runtime\/[a-f0-9-]+\/(?:app|preview\/app(?:-[a-z][a-z0-9-]*)?)\/__kabiro\/review-bridge\.js$/;
-const DECODABLE_ENCODINGS = new Set(["identity", "gzip", "deflate", "br"]);
-
-const pipeWebStream = (body: NonNullable<Response["body"]>, transform: Transform) =>
-  Readable.toWeb(
-    Readable.fromWeb(body as unknown as Parameters<typeof Readable.fromWeb>[0]).pipe(transform),
-  ) as unknown as NonNullable<Response["body"]>;
-
-export function previewBridgeResponse(kabiroOrigin: string) {
-  return new Response(previewBridge(kabiroOrigin), {
+export const previewBridgeResponse = (kabiroOrigin: string) =>
+  new Response(previewBridge(kabiroOrigin), {
     headers: {
       "content-type": "text/javascript; charset=utf-8",
       "cache-control": "public, max-age=86400",
       "x-content-type-options": "nosniff",
     },
   });
-}
-
-function transformHTMLWithBridge(
-  body: NonNullable<Response["body"]>,
-  headers: Headers,
-  bridgePath: string,
-  encoding: string | undefined,
-): Response["body"] {
-  if (!BRIDGE_PATH_PATTERN.test(bridgePath))
-    throw new Error("Preview bridge needs its fixed runtime path");
-  // Do not weaken the App's script CSP. General feedback remains available without scripting.
-  headers.delete("content-length");
-  headers.delete("etag");
-  let decoded = body;
-  if (encoding && encoding !== "identity") {
-    headers.delete("content-encoding");
-    decoded = pipeWebStream(
-      body,
-      encoding === "br"
-        ? createBrotliDecompress()
-        : encoding === "gzip"
-          ? createGunzip()
-          : createInflate(),
-    );
-  }
-  return new HTMLRewriter()
-    .onDocument({
-      end(doc) {
-        doc.append(`<script defer src="${bridgePath}"></script>`, { html: true });
-      },
-    })
-    .transform(new Response(decoded)).body;
-}
 
 export function scopeRuntimeEmbedding(
   response: Response,
   kabiroOrigin: string,
   bridgePath?: string,
 ) {
-  const origin = new URL(kabiroOrigin);
-  if (!["http:", "https:"].includes(origin.protocol) || origin.origin !== kabiroOrigin)
-    throw new Error("Kabiro embedding requires its configured HTTP origin");
+  assertHttpOrigin(kabiroOrigin, "Kabiro embedding requires its configured HTTP origin");
   const headers = new Headers(response.headers);
   const ancestors = `frame-ancestors 'self' ${kabiroOrigin}`;
   const directive = /(^|[;,])\s*frame-ancestors(?:\s+[^;,]*)?/gi;
@@ -155,7 +115,30 @@ export function scopeRuntimeEmbedding(
     headers.get("content-type")?.includes("text/html") &&
     (!encoding || DECODABLE_ENCODINGS.has(encoding))
   ) {
-    body = transformHTMLWithBridge(body, headers, bridgePath, encoding);
+    if (!BRIDGE_PATH_PATTERN.test(bridgePath))
+      throw new Error("Preview bridge needs its fixed runtime path");
+    headers.delete("content-length");
+    headers.delete("etag");
+    let decoded = body;
+    if (encoding && encoding !== "identity") {
+      headers.delete("content-encoding");
+      const transform =
+        encoding === "br"
+          ? createBrotliDecompress()
+          : encoding === "gzip"
+            ? createGunzip()
+            : createInflate();
+      decoded = Readable.toWeb(
+        Readable.fromWeb(body as unknown as Parameters<typeof Readable.fromWeb>[0]).pipe(transform),
+      ) as unknown as NonNullable<Response["body"]>;
+    }
+    body = new HTMLRewriter()
+      .onDocument({
+        end(doc) {
+          doc.append(`<script defer src="${bridgePath}"></script>`, { html: true });
+        },
+      })
+      .transform(new Response(decoded)).body;
   }
   return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }

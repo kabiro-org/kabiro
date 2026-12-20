@@ -1,11 +1,10 @@
-import { and, count, eq, exists, isNotNull, or } from "drizzle-orm";
 import type { DbExecutor } from "#db/client";
 import {
   type InvalidationEvent,
   notifyInvalidation,
   projectCreatedInvalidationEvents,
 } from "#db/invalidation";
-import { authUser, project, projectMembership } from "#db/schema";
+import { project } from "#db/schema";
 import { desktopBackgroundKeys } from "#domain/interface";
 import { commitProjectRegistrationIn } from "../../platform/access/api";
 
@@ -25,39 +24,9 @@ export type CreateProjectInInput = Pick<
   "id" | "slug" | "name" | "repositoryUrl" | "defaultBranch" | "actorTemplatePath" | "createdBy"
 >;
 
-type ProjectVisibilityDB = Pick<DbExecutor, "select">;
-
-function visibleProjectsWhere(db: ProjectVisibilityDB, userID: string) {
-  return or(
-    exists(
-      db
-        .select({ userId: authUser.id })
-        .from(authUser)
-        .where(and(eq(authUser.id, userID), isNotNull(authUser.administratorSince))),
-    ),
-    exists(
-      db
-        .select({ projectId: projectMembership.projectId })
-        .from(projectMembership)
-        .where(
-          and(eq(projectMembership.projectId, project.id), eq(projectMembership.userId, userID)),
-        ),
-    ),
-  );
-}
-
-// Both registration paths allocate the shared background in their creation transaction.
-// Direct database fixtures use the schema's fixed default, not product selection policy.
 export async function createProjectIn(db: DbExecutor, input: CreateProjectInInput) {
-  const used = await db
-    .select({ key: project.desktopBackgroundKey, count: count() })
-    .from(project)
-    .where(visibleProjectsWhere(db, input.createdBy))
-    .groupBy(project.desktopBackgroundKey);
-  const counts = new Map(used.map((row) => [row.key, row.count]));
-  const least = Math.min(...desktopBackgroundKeys.map((key) => counts.get(key) ?? 0));
-  const available = desktopBackgroundKeys.filter((key) => (counts.get(key) ?? 0) === least);
-  const background = available[Math.floor(Math.random() * available.length)];
+  const background =
+    desktopBackgroundKeys[Math.floor(Math.random() * desktopBackgroundKeys.length)];
   if (!background) throw new Error("Project background catalogue is empty");
   const rows = await db
     .insert(project)

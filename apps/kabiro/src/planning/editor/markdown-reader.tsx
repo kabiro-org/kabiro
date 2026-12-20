@@ -21,12 +21,11 @@ export function MarkdownReader(props: {
     () => props.html ?? markdownHTML(props.value, true, [], props.wikiPages),
   );
   let activeCopyButton: HTMLButtonElement | undefined;
-  const clipboard = createClipboardFeedback(scope, (next) => {
-    if (activeCopyButton) setCopyButtonState(activeCopyButton, next);
-  });
-  onCleanup(() => {
-    if (activeCopyButton) setCopyButtonState(activeCopyButton, "idle");
-  });
+  const clipboard = createClipboardFeedback(
+    scope,
+    (next) => activeCopyButton && setCopyButtonState(activeCopyButton, next),
+  );
+  onCleanup(() => activeCopyButton && setCopyButtonState(activeCopyButton, "idle"));
   return (
     <>
       <article
@@ -40,8 +39,8 @@ export function MarkdownReader(props: {
           if (!(target instanceof HTMLElement)) return;
           const citation = target.closest<HTMLButtonElement>("button[data-citation]");
           if (citation && event.currentTarget.contains(citation)) {
-            const reference = Number(citation.dataset["citation"]);
-            if (Number.isFinite(reference)) props.onCitation?.(reference);
+            const ref = Number(citation.dataset["citation"]);
+            if (Number.isFinite(ref)) props.onCitation?.(ref);
             return;
           }
           const link = target.closest<HTMLAnchorElement>("a");
@@ -52,10 +51,8 @@ export function MarkdownReader(props: {
             !event.shiftKey &&
             !event.altKey &&
             props.onNavigate?.(link.getAttribute("href") ?? "")
-          ) {
-            event.preventDefault();
-            return;
-          }
+          )
+            return event.preventDefault();
           const button = target.closest<HTMLButtonElement>('button[aria-label="Copy code"]');
           if (button) {
             if (clipboard.state() === "pending") return;

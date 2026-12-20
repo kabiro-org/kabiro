@@ -1,6 +1,7 @@
 import { and, eq, isNotNull, sql } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
-import { agentTurn, change, conversationContext } from "#db/schema";
+import type { createDatabase, DbExecutor } from "#db/client";
+import { agentTurn, change, conversationContext, ticketConversation } from "#db/schema";
+import { archiveContextIn, ensureConversationIn, insertContextIn } from "../conversations/api";
 import { asRecord } from "../models/inference-contracts";
 import { agentMessageSchema } from "./contracts";
 import { type AgentProjectedMessage, projectMessages } from "./message-projection";
@@ -16,35 +17,7 @@ export type CurrentTranscript = {
   sessionID: string;
 };
 
-export type ArchivedSessionFields = {
-  opencodeSessionID: string | null;
-  runtimeAttemptID: string | null;
-  activeTurnID: string | null;
-  confirmed: boolean;
-};
-
 const MAX_RETAINED_MESSAGES = 100;
-
-function normalizeActivity(
-  activity: NonNullable<ReturnType<typeof agentMessageSchema.parse>["activity"]>,
-): NonNullable<AgentProjectedMessage["activity"]> {
-  const nav = activity.navigation;
-  return {
-    name: activity.name,
-    status: activity.status,
-    ...(typeof activity.detail === "string" ? { detail: activity.detail } : {}),
-    ...(activity.truncated !== undefined ? { truncated: activity.truncated } : {}),
-    ...(nav
-      ? {
-          navigation: {
-            path: nav.path,
-            ...(nav.diff !== undefined ? { diff: nav.diff } : {}),
-            ...(nav.truncated !== undefined ? { truncated: nav.truncated } : {}),
-          },
-        }
-      : {}),
-  };
-}
 
 export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
   const envelope = asRecord(raw);
@@ -53,32 +26,75 @@ export function parseRetainedMessages(raw: unknown): AgentProjectedMessage[] {
     : Array.isArray(envelope?.["messages"])
       ? envelope["messages"]
       : [];
-  const messages: AgentProjectedMessage[] = [];
-  for (const item of list.slice(-MAX_RETAINED_MESSAGES)) {
+  return list.slice(-MAX_RETAINED_MESSAGES).flatMap((item) => {
     const parsed = agentMessageSchema.safeParse(item);
-    if (!parsed.success) continue;
-    const { id, role, text, at, truncated, activity } = parsed.data;
-    messages.push({
-      id,
-      role,
-      text,
-      at,
-      ...(truncated !== undefined ? { truncated } : {}),
-      ...(activity ? { activity: normalizeActivity(activity) } : {}),
-    });
-  }
-  return messages;
+    return parsed.success ? [parsed.data as AgentProjectedMessage] : [];
+  });
 }
 
-export function parseArchivedSessionFields(raw: unknown): ArchivedSessionFields {
-  const archived = asRecord(raw);
-  const str = (key: string) => (typeof archived?.[key] === "string" ? archived[key] : null);
-  return {
-    opencodeSessionID: str("opencodeSessionID"),
-    runtimeAttemptID: str("runtimeAttemptID"),
-    activeTurnID: str("activeTurnID"),
-    confirmed: archived?.["confirmed"] === true,
-  };
+export async function upsertCodingContextArchiveIn(
+  tx: DbExecutor,
+  params: {
+    conversationID: string;
+    contextID: string | null;
+    changeID: string;
+    createdBy: string;
+    nativeSessionID: string | null;
+    session?: unknown;
+    transcript: Record<string, unknown>;
+    mergeExisting?: (existing: unknown) => Record<string, unknown>;
+  },
+) {
+  const [existing] = await tx
+    .select({ id: conversationContext.id, transcript: conversationContext.transcript })
+    .from(conversationContext)
+    .where(
+      and(
+        eq(conversationContext.conversationId, params.conversationID),
+        eq(conversationContext.kind, "coding"),
+        params.contextID
+          ? eq(conversationContext.id, params.contextID)
+          : eq(conversationContext.original, true),
+      ),
+    )
+    .limit(1);
+  const transcript = params.mergeExisting
+    ? params.mergeExisting(existing?.transcript)
+    : params.transcript;
+  if (existing) {
+    if (params.session !== undefined) {
+      await archiveContextIn(tx, params.conversationID, existing.id, {
+        session: params.session,
+        transcript,
+      });
+    } else {
+      await tx
+        .update(conversationContext)
+        .set({
+          transcript,
+          ...(params.nativeSessionID
+            ? {
+                nativeSessionId: sql`COALESCE(${conversationContext.nativeSessionId}, ${params.nativeSessionID}::text)`,
+              }
+            : {}),
+        })
+        .where(eq(conversationContext.id, existing.id));
+    }
+    return;
+  }
+  await insertContextIn(tx, {
+    id: crypto.randomUUID(),
+    conversationID: params.conversationID,
+    commandID: crypto.randomUUID(),
+    kind: "coding",
+    title: "Original Coding conversation",
+    createdBy: params.createdBy,
+    changeID: params.changeID,
+    nativeSessionID: params.nativeSessionID,
+    original: true,
+    archive: { session: params.session ?? null, transcript },
+    mode: "build",
+  });
 }
 
 export async function readTurnPromptInputs(
@@ -131,90 +147,36 @@ export async function listOpenCodeSessionMessages(
 }
 
 export function createSessionArchives(database: Database, client: (attemptID: string) => Client) {
-  async function retainMessages(
-    target: CurrentTranscript,
-    messages: readonly AgentProjectedMessage[],
-  ) {
-    const compact = messages.slice(-MAX_RETAINED_MESSAGES);
-    const payload = JSON.stringify({
-      sessionID: target.sessionID,
-      runtimeAttemptID: target.runtimeAttemptID,
-      messages: compact,
-      ...(compact.length === 0 ? { empty: true } : {}),
-    });
-    await database.db
-      .update(agentTurn)
-      .set({
-        meta: sql`${agentTurn.meta} || jsonb_build_object('retainedTranscript', ${payload}::text::jsonb)`,
-      })
-      .where(
-        and(
-          eq(agentTurn.id, target.turnID),
-          eq(agentTurn.changeId, target.changeID),
-          eq(agentTurn.codingSessionId, target.sessionID),
-        ),
-      );
-  }
-
-  async function readTurnTranscript(target: CurrentTranscript) {
-    const [row] = await database.db
-      .select({ retained: sql<unknown>`${agentTurn.meta}->'retainedTranscript'` })
-      .from(agentTurn)
-      .where(
-        and(
-          eq(agentTurn.id, target.turnID),
-          eq(agentTurn.changeId, target.changeID),
-          eq(agentTurn.state, "completed"),
-          eq(agentTurn.codingSessionId, target.sessionID),
-          eq(agentTurn.codingRuntimeAttemptId, target.runtimeAttemptID),
-          sql<boolean>`${agentTurn.meta} ? 'retainedTranscript'`,
-        ),
-      )
-      .limit(1);
-    const rec = asRecord(row?.retained);
-    if (
-      rec?.["sessionID"] !== target.sessionID ||
-      rec["runtimeAttemptID"] !== target.runtimeAttemptID
-    ) {
-      return undefined;
-    }
-    if (rec["empty"] === true) return { messages: [], messagesAvailable: true };
-    return { messages: parseRetainedMessages(rec["messages"]), messagesAvailable: true };
-  }
-
   return {
     async retainedMessages(target: string | CurrentTranscript) {
       if (typeof target === "string") {
         const [ctx] = await database.db
-          .select()
+          .select({ transcript: conversationContext.transcript })
           .from(conversationContext)
-          .where(
-            and(
-              eq(conversationContext.id, target),
-              eq(conversationContext.kind, "coding"),
-              isNotNull(conversationContext.archivedSession),
-            ),
-          )
+          .where(and(eq(conversationContext.id, target), eq(conversationContext.kind, "coding")))
           .limit(1);
-        if (!ctx) return undefined;
-        const transcript = ctx.transcript;
-        const messages = parseRetainedMessages(transcript);
-        if (messages.length > 0 || asRecord(transcript)?.["messagesAvailable"] === true) {
-          return { messages, messagesAvailable: true };
-        }
-        if (!ctx.changeId || !ctx.nativeSessionId) return undefined;
-        const archived = parseArchivedSessionFields(ctx.archivedSession);
-        if (!archived.activeTurnID || !archived.runtimeAttemptID) return undefined;
-        return readTurnTranscript({
-          changeID: ctx.changeId,
-          turnID: archived.activeTurnID,
-          runtimeAttemptID: archived.runtimeAttemptID,
-          sessionID: ctx.nativeSessionId,
-        });
+        const rec = asRecord(ctx?.transcript);
+        if (!rec) return undefined;
+        const messages = parseRetainedMessages(rec);
+        return messages.length > 0 || rec["messagesAvailable"] === true
+          ? { messages, messagesAvailable: true }
+          : undefined;
       }
-      const [active] = await database.db
-        .select({ id: change.id })
+      const [row] = await database.db
+        .select({ transcript: conversationContext.transcript })
         .from(change)
+        .innerJoin(ticketConversation, eq(ticketConversation.ticketId, change.ticketId))
+        .innerJoin(
+          conversationContext,
+          and(
+            eq(conversationContext.conversationId, ticketConversation.id),
+            eq(conversationContext.kind, "coding"),
+            sql<boolean>`CASE
+              WHEN ${ticketConversation.activeCodingContextId} IS NULL THEN ${conversationContext.original}
+              ELSE ${conversationContext.id} = ${ticketConversation.activeCodingContextId}
+            END`,
+          ),
+        )
         .where(
           and(
             eq(change.id, target.changeID),
@@ -224,7 +186,16 @@ export function createSessionArchives(database: Database, client: (attemptID: st
           ),
         )
         .limit(1);
-      return active ? readTurnTranscript(target) : undefined;
+      const rec = asRecord(row?.transcript);
+      if (
+        !rec ||
+        rec["sessionID"] !== target.sessionID ||
+        rec["runtimeAttemptID"] !== target.runtimeAttemptID ||
+        rec["turnID"] !== target.turnID ||
+        rec["messagesAvailable"] !== true
+      )
+        return undefined;
+      return { messages: parseRetainedMessages(rec), messagesAvailable: true };
     },
 
     async snapshotTurn(target: CurrentTranscript, contextID: string | null = null) {
@@ -240,7 +211,52 @@ export function createSessionArchives(database: Database, client: (attemptID: st
           inputs,
           { timeoutMS: 5_000 },
         );
-        await retainMessages(target, messages);
+        const transcript: Record<string, unknown> = {
+          sessionID: target.sessionID,
+          runtimeAttemptID: target.runtimeAttemptID,
+          turnID: target.turnID,
+          messages: messages.slice(-MAX_RETAINED_MESSAGES),
+          messagesAvailable: true,
+        };
+        await database.db.transaction(async (tx) => {
+          if (contextID) {
+            await tx
+              .update(conversationContext)
+              .set({ transcript })
+              .where(
+                and(
+                  eq(conversationContext.id, contextID),
+                  eq(conversationContext.changeId, target.changeID),
+                  eq(conversationContext.kind, "coding"),
+                ),
+              );
+            return;
+          }
+          const [ch] = await tx
+            .select({
+              projectId: change.projectId,
+              ticketId: change.ticketId,
+              createdBy: change.createdBy,
+            })
+            .from(change)
+            .where(eq(change.id, target.changeID))
+            .limit(1);
+          if (!ch) return;
+          const conversation = await ensureConversationIn(
+            tx,
+            ch.projectId,
+            ch.ticketId,
+            ch.createdBy,
+          );
+          await upsertCodingContextArchiveIn(tx, {
+            conversationID: conversation.id,
+            contextID: null,
+            changeID: target.changeID,
+            createdBy: ch.createdBy,
+            nativeSessionID: target.sessionID,
+            transcript,
+          });
+        });
       } catch {
         // Best-effort offline transcript projection; live OpenCode SQLite remains authoritative.
       }

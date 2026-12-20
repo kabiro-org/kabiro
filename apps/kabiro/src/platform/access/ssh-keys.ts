@@ -1,5 +1,5 @@
-import { and, desc, eq } from "drizzle-orm";
-import type { createDatabase } from "#db/client";
+import { and, desc, eq, isNull, or } from "drizzle-orm";
+import { type createDatabase, isUniqueViolation } from "#db/client";
 import { authUser, userSSHKey } from "#db/schema";
 import {
   computeOpenSSHFingerprint,
@@ -12,9 +12,10 @@ const MAX_SSH_KEYS_PER_USER = 25;
 export type { UserSSHKeyView };
 
 export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
+  const { db } = database;
   return {
     async list(userID: string): Promise<UserSSHKeyView[]> {
-      const rows = await database.db
+      const rows = await db
         .select({
           id: userSSHKey.id,
           title: userSSHKey.title,
@@ -29,7 +30,7 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
       return rows.map((r) => ({
         ...r,
         createdAt: r.createdAt.toISOString(),
-        lastUsedAt: r.lastUsedAt ? r.lastUsedAt.toISOString() : null,
+        lastUsedAt: r.lastUsedAt?.toISOString() ?? null,
       }));
     },
 
@@ -48,35 +49,40 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
       }
       const fingerprint = await computeOpenSSHFingerprint(parsed.wireBytes);
       const title = (input.title?.trim() || parsed.comment || parsed.keyType).slice(0, 80);
-      const existing = await this.list(userID);
-      if (existing.some((item) => item.fingerprint === fingerprint))
+      const existing = await db
+        .select({ userId: userSSHKey.userId, fingerprint: userSSHKey.fingerprint })
+        .from(userSSHKey)
+        .where(or(eq(userSSHKey.userId, userID), eq(userSSHKey.fingerprint, fingerprint)));
+      const own = existing.filter((item) => item.userId === userID);
+      if (own.some((item) => item.fingerprint === fingerprint))
         throw new CommandError("conflict", "This SSH public key is already added to your account.");
-      if (existing.length >= MAX_SSH_KEYS_PER_USER)
+      if (own.length >= MAX_SSH_KEYS_PER_USER)
         throw new CommandError(
           "invalid",
           `You can store up to ${MAX_SSH_KEYS_PER_USER} SSH keys. Remove an unused key first.`,
         );
-      const [duplicate] = await database.db
-        .select({ id: userSSHKey.id })
-        .from(userSSHKey)
-        .where(eq(userSSHKey.fingerprint, fingerprint))
-        .limit(1);
-      if (duplicate)
+      if (existing.some((item) => item.fingerprint === fingerprint))
         throw new CommandError(
           "conflict",
           "This SSH public key is already registered on another account.",
         );
       const id = crypto.randomUUID();
       const now = new Date();
-      await database.db.insert(userSSHKey).values({
-        id,
-        userId: userID,
-        title,
-        keyType: parsed.keyType,
-        fingerprint,
-        lastUsedAt: null,
-        createdAt: now,
-      });
+      try {
+        await db.insert(userSSHKey).values({
+          id,
+          userId: userID,
+          title,
+          keyType: parsed.keyType,
+          fingerprint,
+          lastUsedAt: null,
+          createdAt: now,
+        });
+      } catch (cause) {
+        if (isUniqueViolation(cause))
+          throw new CommandError("conflict", "This SSH public key is already registered.");
+        throw cause;
+      }
       return {
         id,
         title,
@@ -88,7 +94,7 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
     },
 
     async remove(userID: string, keyID: string): Promise<{ removed: boolean }> {
-      const deleted = await database.db
+      const deleted = await db
         .delete(userSSHKey)
         .where(and(eq(userSSHKey.id, keyID), eq(userSSHKey.userId, userID)))
         .returning({ id: userSSHKey.id });
@@ -101,14 +107,14 @@ export function createUserSSHKeys(database: ReturnType<typeof createDatabase>) {
     ): Promise<{ userID: string; keyID: string } | null> {
       const trimmed = fingerprint.trim();
       if (!trimmed.startsWith("SHA256:")) return null;
-      const [row] = await database.db
+      const [row] = await db
         .select({ id: userSSHKey.id, userId: userSSHKey.userId })
         .from(userSSHKey)
         .innerJoin(authUser, eq(authUser.id, userSSHKey.userId))
-        .where(eq(userSSHKey.fingerprint, trimmed))
+        .where(and(eq(userSSHKey.fingerprint, trimmed), isNull(authUser.disabledAt)))
         .limit(1);
       if (!row) return null;
-      void database.db
+      void db
         .update(userSSHKey)
         .set({ lastUsedAt: new Date() })
         .where(eq(userSSHKey.id, row.id))

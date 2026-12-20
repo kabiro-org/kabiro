@@ -3,7 +3,6 @@ import { createSignal, For, Show } from "solid-js";
 import type { SetupInspectionView, SetupTask, SetupTaskView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
 import { createLiveQuery } from "../../app/realtime/reads";
-import { Checkbox } from "../../app/ui/checkbox";
 import { SetupEnvironmentEditor } from "../../coding/environments/setup-env-editor";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
@@ -18,6 +17,7 @@ import {
 } from "../server-functions/platform";
 
 type SetupProposal = Awaited<ReturnType<typeof proposeProjectSetup>>;
+export type SetupConfigurationState = "loading" | "needs-setup" | "ready";
 
 const taskLabelKeys: Record<SetupTask, TranslationKey> = {
   configuration: "settingsCore.setupTaskConfiguration",
@@ -28,7 +28,6 @@ const taskLabelKeys: Record<SetupTask, TranslationKey> = {
   wiki: "settingsCore.setupTaskWiki",
   "main-preview": "settingsCore.setupTaskMainPreview",
 };
-
 const taskStateKeys: Record<SetupTaskView["state"], TranslationKey> = {
   pending: "common.statePending",
   running: "settingsCore.setupTaskStateRunning",
@@ -36,7 +35,99 @@ const taskStateKeys: Record<SetupTaskView["state"], TranslationKey> = {
   failed: "common.stateFailed",
 };
 
-export type SetupConfigurationState = "loading" | "needs-setup" | "ready";
+function SpinnerNotice(props: { text: string; boxed?: boolean }) {
+  return (
+    <div
+      class={`flex items-center gap-2.5 text-xs text-ink-muted${props.boxed ? " rounded-sm border border-line-subtle bg-subpane px-4 py-3" : ""}`}
+      aria-live="polite"
+    >
+      <span
+        class="size-3.5 flex-none animate-spin rounded-full border border-line-default border-t-river-deep motion-reduce:animate-none"
+        aria-hidden="true"
+      />
+      <span>{props.text}</span>
+    </div>
+  );
+}
+
+function ActionButton(props: {
+  label: string;
+  primary?: boolean;
+  disabled: boolean;
+  onClick(): void;
+}) {
+  return (
+    <button
+      class={props.primary ? "primary-button" : "quiet-button"}
+      type="button"
+      disabled={props.disabled}
+      onClick={() => props.onClick()}
+    >
+      {props.label}
+    </button>
+  );
+}
+
+function setupLiveQuery<T>(
+  key: string,
+  scope: () => string | undefined,
+  fetchFn: (opts: { data: string; signal?: AbortSignal }) => Promise<T>,
+  errorKey: TranslationKey,
+  onSuccess?: () => void,
+) {
+  const errMsg = () => t(errorKey);
+  return createLiveQuery<T>({
+    scope,
+    readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
+    staleCacheKey: (s) => `setup:${key}:${s}`,
+    fetch: (projectID, signal) => fetchFn({ data: projectID, ...(signal ? { signal } : {}) }),
+    fallbackError: errMsg(),
+    formatError: errMsg,
+    ...(onSuccess ? { onSuccess } : {}),
+  });
+}
+
+async function saveEnteredEnvVars(
+  projectID: string,
+  current: SetupProposal,
+  drafts: Record<string, string>,
+) {
+  const combined = new Map<string, string>();
+  for (const h of current.envVars) {
+    const val = (Object.hasOwn(drafts, h.name) ? (drafts[h.name] ?? "") : h.defaultValue).trim();
+    if (val) combined.set(h.name, val);
+  }
+  for (const [k, raw] of Object.entries(drafts)) if (raw.trim()) combined.set(k, raw.trim());
+  const entries = [...combined.entries()].map(([name, value]) => ({ name, value }));
+  if (!entries.length) return;
+  for (const environment of ["development", "main-preview"] as const) {
+    const existing = await getEnvironment({ data: { id: projectID, input: environment } }).catch(
+      () => null,
+    );
+    if (!existing) continue;
+    const names = new Set(existing.variables.map((v) => v.name));
+    const additions = entries.filter((e) => !names.has(e.name));
+    if (!additions.length) continue;
+    await saveEnvironment({
+      data: {
+        projectId: projectID,
+        environment,
+        input: {
+          commandID: crypto.randomUUID(),
+          version: existing.version,
+          variables: [
+            ...existing.variables.map(({ name, runtime, verification }) => ({
+              name,
+              runtime,
+              verification,
+            })),
+            ...additions.map((a) => ({ ...a, runtime: true, verification: true })),
+          ],
+        },
+      },
+    });
+  }
+}
 
 export function SetupConfigurationStatus(props: {
   active?: boolean | undefined;
@@ -44,97 +135,35 @@ export function SetupConfigurationStatus(props: {
   expectInspection?: boolean | undefined;
   children?: ((state: () => SetupConfigurationState) => JSX.Element) | undefined;
 }) {
-  const check = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
-  const commitAction = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
-  const [prState, setPrState] = createSignal<{ projectID: string; url: string }>({
-    projectID: "",
-    url: "",
-  });
-  const [envDrafts, setEnvDrafts] = createSignal<Record<string, string>>({});
-  const [includeWorkImage, setIncludeWorkImage] = createSignal(false);
-  const prUrl = () => (prState().projectID === props.projectID ? prState().url : "");
+  const actionOpts = { fallbackError: t("settingsCore.setupUnavailable") };
+  const check = createSettingsAction(actionOpts);
+  const commitAction = createSettingsAction(actionOpts);
+  const [pr, setPr] = createSignal<[string, string]>(["", ""]);
+  const [envDraftState, setEnvDraftState] = createSignal<[string, Record<string, string>]>([
+    "",
+    {},
+  ]);
+  const envDrafts = () => (envDraftState()[0] === props.projectID ? envDraftState()[1] : {});
+  const updateEnvDrafts = (fn: (prev: Record<string, string>) => Record<string, string>) => {
+    const pid = props.projectID;
+    setEnvDraftState((prev) => [pid, fn(prev[0] === pid ? prev[1] : {})]);
+  };
+  const prUrl = () => (pr()[0] === props.projectID ? pr()[1] : "");
+  const activeScope = () =>
+    props.projectID && props.active !== false ? props.projectID : undefined;
 
-  const envValueFor = (name: string, fallback: string) =>
-    Object.hasOwn(envDrafts(), name) ? (envDrafts()[name] ?? "") : fallback;
-
-  const setEnvValue = (name: string, value: string) =>
-    setEnvDrafts((prev) => ({ ...prev, [name]: value }));
-
-  const mergeEnvEntries = (entries: readonly { name: string; value: string }[]) =>
-    setEnvDrafts((prev) => {
-      const next = { ...prev };
-      for (const entry of entries) next[entry.name] = entry.value;
-      return next;
-    });
-
-  async function saveEnteredEnvVars(projectID: string, current: SetupProposal) {
-    const combined = new Map<string, string>();
-    for (const hint of current.envVars) {
-      const val = envValueFor(hint.name, hint.defaultValue).trim();
-      if (val.length > 0) combined.set(hint.name, val);
-    }
-    for (const [name, raw] of Object.entries(envDrafts())) {
-      const val = raw.trim();
-      if (val.length > 0) combined.set(name, val);
-    }
-    const entries = [...combined.entries()].map(([name, value]) => ({ name, value }));
-    if (entries.length === 0) return;
-    for (const targetEnv of ["development", "main-preview"] as const) {
-      const existing = await getEnvironment({ data: { id: projectID, input: targetEnv } }).catch(
-        () => null,
-      );
-      if (!existing) continue;
-      const existingNames = new Set(existing.variables.map((v) => v.name));
-      const additions = entries.filter((e) => !existingNames.has(e.name));
-      if (additions.length === 0) continue;
-      await saveEnvironment({
-        data: {
-          projectId: projectID,
-          environment: targetEnv,
-          input: {
-            commandID: crypto.randomUUID(),
-            version: existing.version,
-            variables: [
-              ...existing.variables.map((v) => ({
-                name: v.name,
-                runtime: v.runtime,
-                verification: v.verification,
-              })),
-              ...additions.map((a) => ({
-                name: a.name,
-                value: a.value,
-                runtime: true,
-                verification: true,
-              })),
-            ],
-          },
-        },
-      }).catch(() => {});
-    }
-  }
-
-  const inspection = createLiveQuery<SetupInspectionView | null>({
-    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
-    readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    staleCacheKey: (scope) => `setup:inspection:${scope}`,
-    fetch: (projectID, signal) =>
-      getSetupInspection({ data: projectID, ...(signal ? { signal } : {}) }),
-    fallbackError: t("settingsCore.setupInspectionUnavailable"),
-    formatError: () => t("settingsCore.setupInspectionUnavailable"),
-  });
-
-  const proposal = createLiveQuery<SetupProposal | null>({
-    scope: () =>
-      props.projectID && props.active !== false && inspection.data()?.state === "failed"
-        ? props.projectID
-        : undefined,
-    readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    staleCacheKey: (scope) => `setup:proposal:${scope}`,
-    fetch: (projectID, signal) =>
-      proposeProjectSetup({ data: projectID, ...(signal ? { signal } : {}) }),
-    fallbackError: t("settingsCore.setupInspectionUnavailable"),
-    formatError: () => t("settingsCore.setupInspectionUnavailable"),
-  });
+  const inspection = setupLiveQuery<SetupInspectionView | null>(
+    "inspection",
+    activeScope,
+    getSetupInspection,
+    "settingsCore.setupInspectionUnavailable",
+  );
+  const proposal = setupLiveQuery<SetupProposal | null>(
+    "proposal",
+    () => (inspection.data()?.state === "failed" ? activeScope() : undefined),
+    proposeProjectSetup,
+    "settingsCore.setupInspectionUnavailable",
+  );
 
   async function recheck() {
     const projectID = props.projectID;
@@ -148,31 +177,26 @@ export function SetupConfigurationStatus(props: {
     const projectID = props.projectID;
     const current = proposal.data();
     if (!current) return;
-    setPrState({ projectID, url: "" });
+    setPr([projectID, ""]);
     await commitAction.run(async () => {
-      await saveEnteredEnvVars(projectID, current);
-      const allFiles = [
-        ...current.files,
-        ...(includeWorkImage() ? (current.optionalWorkImageFiles ?? []) : []),
-      ];
-      const files = allFiles
+      await saveEnteredEnvVars(projectID, current, envDrafts());
+      const files = current.files
         .filter((f) => f.action === "create")
         .map(({ path, content }) => ({ path, content }));
       const outcome = await commitProjectSetup({
         data: { id: projectID, input: { mode, ...(files.length > 0 ? { files } : {}) } },
       });
       if (props.projectID !== projectID) return;
-      if (outcome.prUrl) setPrState({ projectID, url: outcome.prUrl });
+      setEnvDraftState(["", {}]);
+      if (outcome.prUrl) setPr([projectID, outcome.prUrl]);
       if (outcome.inspection) inspection.mutate(outcome.inspection);
     });
   }
 
   const configState = (): SetupConfigurationState => {
-    const data = inspection.data();
-    if (data?.state === "complete") return "ready";
-    if (data?.state === "failed" || check.error()) return "needs-setup";
-    if (inspection.error()) return "needs-setup";
-    return "loading";
+    const state = inspection.data()?.state;
+    if (state === "complete") return "ready";
+    return state === "failed" || check.error() || inspection.error() ? "needs-setup" : "loading";
   };
 
   return (
@@ -180,29 +204,14 @@ export function SetupConfigurationStatus(props: {
       <Show
         when={props.expectInspection && !inspection.data() && !inspection.error() && !check.error()}
       >
-        <div
-          class="flex items-center gap-2.5 rounded-md border border-line-default bg-panel px-4 py-3 text-xs text-ink-muted"
-          aria-live="polite"
-        >
-          <span
-            class="size-3.5 flex-none animate-spin rounded-full border border-line-default border-t-river-deep motion-reduce:animate-none"
-            aria-hidden="true"
-          />
-          <span>{t("settingsCore.setupInspectingRepository")}</span>
-        </div>
+        <SpinnerNotice text={t("settingsCore.setupInspectingRepository")} boxed />
       </Show>
-      <Show when={inspection.data()?.state === "failed" || check.error()}>
-        <div class="grid gap-3 rounded-md border border-line-default bg-panel p-4 text-sm">
+      <Show when={inspection.data()?.state === "failed" || check.error() || inspection.error()}>
+        <div class="grid gap-3 border-y border-line-subtle py-4 text-sm">
           <Show
             when={!proposal.data() && proposal.loading() && inspection.data()?.state === "failed"}
           >
-            <div class="flex items-center gap-2.5 text-xs text-ink-muted" aria-live="polite">
-              <span
-                class="size-3.5 flex-none animate-spin rounded-full border border-line-default border-t-river-deep motion-reduce:animate-none"
-                aria-hidden="true"
-              />
-              <span>{t("settingsCore.setupGeneratingProposal")}</span>
-            </div>
+            <SpinnerNotice text={t("settingsCore.setupGeneratingProposal")} />
           </Show>
           <Show
             when={
@@ -216,10 +225,9 @@ export function SetupConfigurationStatus(props: {
                 : plainErrorMessage(inspection.data()?.failure ?? "")}
             </p>
           </Show>
-
           <Show when={proposal.data()}>
             {(p) => (
-              <div class="grid gap-2.5 rounded-sm border border-line-subtle bg-surface p-3 text-xs">
+              <div class="grid gap-2.5 rounded-sm border border-line-subtle bg-subpane p-3.5 text-xs">
                 <strong class="text-sm text-ink">{t("settingsCore.setupAutoProposalTitle")}</strong>
                 <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
                   <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalStack")}</dt>
@@ -232,42 +240,25 @@ export function SetupConfigurationStatus(props: {
                         .join(", ")}
                     </dd>
                   </Show>
-                  <Show when={p().services.length > 0}>
-                    <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalServices")}</dt>
-                    <dd class="m-0 font-mono text-ink">
-                      {p()
-                        .services.map((s) => `${s.name} (:${s.port})`)
-                        .join(", ")}
-                    </dd>
-                  </Show>
                 </dl>
                 <SetupEnvironmentEditor
                   hints={p().envVars}
                   values={envDrafts()}
                   disabled={commitAction.busy() || check.busy()}
-                  onChange={setEnvValue}
-                  onMergeEntries={mergeEnvEntries}
+                  onChange={(name, value) =>
+                    updateEnvDrafts((prev) => ({ ...prev, [name]: value }))
+                  }
+                  onMergeEntries={(entries) =>
+                    updateEnvDrafts((prev) => ({
+                      ...prev,
+                      ...Object.fromEntries(entries.map((e) => [e.name, e.value])),
+                    }))
+                  }
                 />
-                <Show when={(p().optionalWorkImageFiles?.length ?? 0) > 0}>
-                  <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-ink">
-                    <Checkbox
-                      checked={includeWorkImage()}
-                      disabled={commitAction.busy() || check.busy()}
-                      onCheckedChange={(next) => setIncludeWorkImage(Boolean(next))}
-                    />
-                    <span>{t("settingsCore.setupAutoProposalWorkImage")}</span>
-                  </label>
-                </Show>
                 <div class="grid gap-1">
-                  <For
-                    each={[
-                      ...p().files,
-                      ...(includeWorkImage() ? (p().optionalWorkImageFiles ?? []) : []),
-                    ]}
-                    keyed={(f) => f.path}
-                  >
+                  <For each={p().files} keyed={(f) => f.path}>
                     {(file) => (
-                      <details class="rounded-xs border border-line-subtle bg-panel px-2.5 py-1.5">
+                      <details class="rounded-xs border border-line-subtle bg-transparent px-2.5 py-1.5">
                         <summary class="cursor-pointer font-mono text-xs text-ink">
                           {file().path}{" "}
                           <span class="text-ink-muted">
@@ -282,31 +273,25 @@ export function SetupConfigurationStatus(props: {
                   </For>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 pt-1">
-                  <button
-                    class="primary-button"
-                    type="button"
+                  <ActionButton
+                    primary
                     disabled={commitAction.busy() || check.busy()}
-                    onClick={() => void applySetup("main")}
-                  >
-                    {t(
+                    label={t(
                       commitAction.busy()
                         ? "settingsCore.setupCommitting"
                         : "settingsCore.setupCommitMain",
                     )}
-                  </button>
-                  <button
-                    class="quiet-button"
-                    type="button"
+                    onClick={() => void applySetup("main")}
+                  />
+                  <ActionButton
                     disabled={commitAction.busy() || check.busy()}
+                    label={t("settingsCore.setupCommitPr")}
                     onClick={() => void applySetup("pr")}
-                  >
-                    {t("settingsCore.setupCommitPr")}
-                  </button>
+                  />
                 </div>
               </div>
             )}
           </Show>
-
           <Show when={prUrl()}>
             <p class="m-0 text-xs text-ink">
               {t("settingsCore.setupPrOpened")}{" "}
@@ -315,22 +300,21 @@ export function SetupConfigurationStatus(props: {
               </a>
             </p>
           </Show>
-          <Show when={check.error() || commitAction.error()}>
+          <Show
+            when={check.error() || commitAction.error() || inspection.error() || proposal.error()}
+          >
             <p class="form-error m-0" role="alert">
-              {check.error() || commitAction.error()}
+              {check.error() || commitAction.error() || inspection.error() || proposal.error()}
             </p>
           </Show>
           <div class="flex flex-wrap items-center gap-2">
-            <button
-              class="quiet-button"
-              type="button"
+            <ActionButton
               disabled={check.busy()}
-              onClick={() => void recheck()}
-            >
-              {t(
+              label={t(
                 check.busy() ? "settingsCore.setupInspecting" : "settingsCore.setupInspectProject",
               )}
-            </button>
+              onClick={() => void recheck()}
+            />
           </div>
         </div>
       </Show>
@@ -346,17 +330,13 @@ export function SetupReadiness(props: {
 }) {
   const [retryError, setRetryError] = createSignal("");
   const [retrying, setRetrying] = createSignal<SetupTask>();
-
-  const readiness = createLiveQuery<SetupTaskView[]>({
-    scope: () => (props.projectID && props.active !== false ? props.projectID : undefined),
-    readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    staleCacheKey: (scope) => `setup:readiness:${scope}`,
-    fetch: (projectID, signal) =>
-      getSetupReadiness({ data: projectID, ...(signal ? { signal } : {}) }),
-    fallbackError: t("settingsCore.setupReadinessUnavailable"),
-    formatError: () => t("settingsCore.setupReadinessUnavailable"),
-    onSuccess: () => setRetryError(""),
-  });
+  const readiness = setupLiveQuery<SetupTaskView[]>(
+    "readiness",
+    () => (props.projectID && props.active !== false ? props.projectID : undefined),
+    getSetupReadiness,
+    "settingsCore.setupReadinessUnavailable",
+    () => setRetryError(""),
+  );
   const rows = () => readiness.data() ?? [];
   const error = () => retryError() || readiness.error();
 
@@ -407,14 +387,13 @@ export function SetupReadiness(props: {
                 </Show>
               </span>
               <Show when={row().state === "failed" && props.canRetry !== false}>
-                <button
-                  class="quiet-button"
-                  type="button"
+                <ActionButton
                   disabled={Boolean(retrying())}
+                  label={t(
+                    retrying() === row().task ? "settingsCore.setupRetrying" : "common.retry",
+                  )}
                   onClick={() => void retry(row().task)}
-                >
-                  {t(retrying() === row().task ? "settingsCore.setupRetrying" : "common.retry")}
-                </button>
+                />
               </Show>
             </li>
           )}
@@ -425,21 +404,18 @@ export function SetupReadiness(props: {
           <p class="form-error" role="alert">
             {error()}
           </p>
-          <button
-            class="quiet-button"
-            type="button"
+          <ActionButton
             disabled={readiness.loading()}
-            onClick={() => {
-              setRetryError("");
-              void readiness.reload();
-            }}
-          >
-            {t(
+            label={t(
               readiness.loading()
                 ? "settingsCore.setupReadinessChecking"
                 : "settingsCore.setupReadinessRetryStatus",
             )}
-          </button>
+            onClick={() => {
+              setRetryError("");
+              void readiness.reload();
+            }}
+          />
         </div>
       </Show>
     </section>

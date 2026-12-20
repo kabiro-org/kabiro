@@ -1,4 +1,3 @@
-import { z } from "zod";
 import { configuredAttachmentLimits } from "../../planning/attachments/api";
 import type {
   PlanningProjectBoardSnapshot,
@@ -6,6 +5,7 @@ import type {
 } from "../../planning/board/contracts";
 import { sessionSchema } from "../../platform/access/contracts";
 import { objectStorageConfigured } from "../../platform/storage/objects";
+import { parseProjectIDFromPath } from "../navigation/params";
 import {
   type Bootstrap,
   type BootstrapInitialBoard,
@@ -18,29 +18,14 @@ export interface InitialPlanningBootstrap {
   readonly initialBoard?: BootstrapInitialBoard | undefined;
 }
 
-const SKIP_BOARD_PATH_PATTERN = /^\/(?:settings|inbox)(?:\/|$)/;
-const PROJECT_PATH_PATTERN = /^\/projects\/([^/?#]+)/;
+const SKIP_BOARD_PATH_PATTERN = /^\/settings(?:\/|$)/;
 
 function parseBootstrapRoute(pathname?: string): BootstrapRouteContext {
   if (!pathname) return {};
   const cleanPath = pathname.split(/[?#]/, 1)[0] ?? "";
-  if (SKIP_BOARD_PATH_PATTERN.test(cleanPath)) {
-    return { pathname: cleanPath, skipBoard: true };
-  }
-  const match = PROJECT_PATH_PATTERN.exec(cleanPath);
-  if (match?.[1]) {
-    let candidate = match[1];
-    try {
-      candidate = decodeURIComponent(candidate);
-    } catch {
-      return { pathname: cleanPath };
-    }
-    const parsed = z.uuid().safeParse(candidate);
-    if (parsed.success) {
-      return { pathname: cleanPath, projectId: parsed.data };
-    }
-  }
-  return { pathname: cleanPath };
+  if (SKIP_BOARD_PATH_PATTERN.test(cleanPath)) return { pathname: cleanPath, skipBoard: true };
+  const projectId = parseProjectIDFromPath(cleanPath, true);
+  return projectId ? { pathname: cleanPath, projectId } : { pathname: cleanPath };
 }
 
 export function createInitialPlanningReader(planning: {
@@ -48,31 +33,28 @@ export function createInitialPlanningReader(planning: {
   getProjectBoard(userID: string, projectID: string): Promise<PlanningProjectBoardSnapshot>;
 }): (userID: string, route?: BootstrapRouteContext) => Promise<InitialPlanningBootstrap> {
   return async (userID, route) => {
-    if (route?.skipBoard) {
-      const initialProjects = await planning.listProjects(userID);
-      return { initialProjects };
-    }
+    if (route?.skipBoard) return { initialProjects: await planning.listProjects(userID) };
     if (route?.projectId) {
-      const targetProjectId = route.projectId;
+      const targetId = route.projectId;
       const [initialProjects, board] = await Promise.all([
         planning.listProjects(userID),
-        planning.getProjectBoard(userID, targetProjectId).catch(() => undefined),
+        planning.getProjectBoard(userID, targetId).catch(() => undefined),
       ]);
       return {
         initialProjects,
-        ...(board && initialProjects.projects.some((project) => project.id === targetProjectId)
-          ? { initialBoard: { projectId: targetProjectId, board } }
+        ...(board && initialProjects.projects.some((p) => p.id === targetId)
+          ? { initialBoard: { projectId: targetId, board } }
           : {}),
       };
     }
     const initialProjects = await planning.listProjects(userID);
-    const primaryProject = initialProjects.projects[0];
-    const board = primaryProject
-      ? await planning.getProjectBoard(userID, primaryProject.id).catch(() => undefined)
+    const primary = initialProjects.projects[0];
+    const board = primary
+      ? await planning.getProjectBoard(userID, primary.id).catch(() => undefined)
       : undefined;
     return {
       initialProjects,
-      ...(primaryProject && board ? { initialBoard: { projectId: primaryProject.id, board } } : {}),
+      ...(primary && board ? { initialBoard: { projectId: primary.id, board } } : {}),
     };
   };
 }
@@ -85,15 +67,10 @@ export function createBootstrapService(options: {
     userID: string,
     route?: BootstrapRouteContext,
   ): Promise<InitialPlanningBootstrap | undefined>;
-}): {
-  modelAvailability(): Promise<boolean>;
-  get(rawSession: unknown, route?: BootstrapRouteContext): Promise<Bootstrap>;
-} {
+}) {
   return {
     modelAvailability: options.modelAvailability,
     async get(rawSession: unknown, route?: BootstrapRouteContext): Promise<Bootstrap> {
-      // Auth's internal session contains tokens and expiry metadata. The UI
-      // receives only this public projection, not the auth SDK's native object.
       const session = sessionSchema.nullable().parse(rawSession);
       const resolvedRoute: BootstrapRouteContext | undefined = route
         ? {

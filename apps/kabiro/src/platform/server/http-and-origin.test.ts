@@ -23,13 +23,28 @@ import {
   runtimeAppOriginRoute,
 } from "../../shared/runtime-origins";
 import { kabiroBuildDirectory } from "./build-directory";
+import { compressResponse, isCompressibleContentType, negotiateEncoding } from "./compression";
 import { type LogContext, logFailure, reportFailure } from "./failure-log";
-import { kabiroRequestURL, readBoundedJSON, requireKabiroOrigin } from "./http";
+import {
+  kabiroRequestURL,
+  readBoundedJSON,
+  readBoundedRequestBody,
+  requireKabiroOrigin,
+} from "./http";
 import { createStaticAssets } from "./static-assets";
 import { startKabiroTransport } from "./transport";
 
 const ID = "01994a7d-0000-7000-8000-000000000001";
 const KABIRO_ORIGIN = "https://kabiro.example.com";
+
+const expectContains = (
+  text: string,
+  present: readonly string[],
+  absent: readonly string[] = [],
+) => {
+  for (const s of present) expect(text).toContain(s);
+  for (const s of absent) expect(text).not.toContain(s);
+};
 
 describe("command-error", () => {
   const reload = "This request no longer matches what was saved. Reload and try again.";
@@ -60,33 +75,44 @@ describe("command-error", () => {
     unreachable: unreachableMessage,
   };
 
-  test("plainErrorMessage maps transport, bookkeeping, passthrough, and provider failures", () => {
-    for (const raw of [
-      "Server function call failed with status 500",
-      "TypeError: x is undefined",
-      "a is not a function",
-      "Cannot read properties of undefined (reading 'id')",
-      "Request failed with 502",
-    ])
-      expect(plainErrorMessage(raw)).toBe(genericFailure);
-    for (const raw of [
-      "Release command identity was already used",
-      "The implementation command identity was reused with different input",
-      "This save command belongs to another document",
-      "Policy command changed input",
-      "Checks retry changed target",
-      "This editing request identity has different input.",
-      "Media identity changed its original content",
-      "This action key already created a different Ticket.",
-    ])
-      expect(plainErrorMessage(raw)).toBe(reload);
-    for (const raw of [
-      "Build authority changed before dispatch",
-      "Agent turn ownership expired before settlement",
-      "Browser no longer owns this Build execution",
-      "Monitoring diagnosis lost execution ownership",
-    ])
-      expect(plainErrorMessage(raw)).toBe(changed);
+  test("plainErrorMessage & plainFailureMessage map transport, bookkeeping, SQL, passthrough, and provider failures", () => {
+    const groups: ReadonlyArray<readonly [readonly string[], string]> = [
+      [
+        [
+          "Server function call failed with status 500",
+          "TypeError: x is undefined",
+          "a is not a function",
+          "Cannot read properties of undefined (reading 'id')",
+          "Request failed with 502",
+        ],
+        genericFailure,
+      ],
+      [
+        [
+          "Release command identity was already used",
+          "The implementation command identity was reused with different input",
+          "This save command belongs to another document",
+          "Policy command changed input",
+          "Checks retry changed target",
+          "This editing request identity has different input.",
+          "Media identity changed its original content",
+          "This action key already created a different Ticket.",
+        ],
+        reload,
+      ],
+      [
+        [
+          "Build authority changed before dispatch",
+          "Agent turn ownership expired before settlement",
+          "Browser no longer owns this Build execution",
+          "Monitoring diagnosis lost execution ownership",
+        ],
+        changed,
+      ],
+    ];
+    for (const [inputs, expected] of groups)
+      for (const raw of inputs) expect(plainErrorMessage(raw)).toBe(expected);
+
     for (const keep of [
       "Name is already used in this Project.",
       "Prerequisites must be delivered before implementation: Fix network error 429 overloaded",
@@ -102,20 +128,16 @@ describe("command-error", () => {
     expect(plainErrorMessage("This Runtime Attempt is not connected.")).toBe(
       "This workspace is not connected.",
     );
-  });
-
-  test("plainErrorMessage & plainFailureMessage handle transport, SQL, namespace, and provider codes", () => {
     for (const msg of ["Failed to fetch", "NetworkError when attempting to fetch resource."])
       expect(plainErrorMessage(msg)).toContain("could not reach the server");
     expect(plainErrorMessage("MCP tool namespace collision")).toContain("same name");
     const rawSql =
       'Failed query: select "secret_token" from "kabiro"."agent_turn" where "secret_token" = $1\nparams: private-lease-529,private-key';
-    expect(plainErrorMessage(rawSql)).toBe(dbMsg);
-    expect(plainFailureMessage(rawSql)).toBe(dbMsg);
-    const rateRaw =
-      "rate_limit_exceeded: Your requests to gpt-5.6-terra in swedencentral have exceeded token rate limit.";
-    expect(plainFailureMessage(rateRaw)).toContain("limiting requests");
-    expect(plainFailureMessage(rateRaw)).not.toContain("rate_limit_exceeded");
+    expect([plainErrorMessage(rawSql), plainFailureMessage(rawSql)]).toEqual([dbMsg, dbMsg]);
+    const rateOut = plainFailureMessage(
+      "rate_limit_exceeded: Your requests to gpt-5.6-terra in swedencentral have exceeded token rate limit.",
+    );
+    expectContains(rateOut, ["limiting requests"], ["rate_limit_exceeded"]);
     expect(
       plainFailureMessage(
         "Kabiro Coding allowance paused subsequent inference. Existing code is retained; resume explicitly after reset or an allowance increase.",
@@ -126,7 +148,7 @@ describe("command-error", () => {
     );
   });
 
-  test("CommandError construction, reasons, reachability, and plainErrorFor fallbacks", async () => {
+  test("CommandError construction, reasons, reachability, and plainErrorFor fallbacks", () => {
     for (const [code, status] of [
       ["invalid", 400],
       ["conflict", 409],
@@ -153,39 +175,40 @@ describe("command-error", () => {
         cause: undefined,
       });
     }
-
     const inner = new Error("socket closed");
     const withMeta = new CommandError("unavailable", "upstream disconnected", {
       reason: "provider-network",
       cause: inner,
     });
-    expect(withMeta.status).toBe(503);
-    expect(withMeta.reason).toBe("provider-network");
-    expect(withMeta.cause).toBe(inner);
-
-    const unreachable = new CommandError("unavailable", "gateway timeout", {
-      reason: "unreachable",
-    });
-    expect(isUnreachable(unreachable)).toBe(true);
+    expect([withMeta.status, withMeta.reason, withMeta.cause]).toEqual([
+      503,
+      "provider-network",
+      inner,
+    ]);
+    expect(
+      isUnreachable(new CommandError("unavailable", "gateway timeout", { reason: "unreachable" })),
+    ).toBe(true);
     expect(
       isUnreachable(new CommandError("unavailable", "rate limit", { reason: "rate-limited" })),
     ).toBe(false);
 
-    for (const reason of Object.keys(expectedByReason) as CommandErrorReason[]) {
-      const expected = expectedByReason[reason];
-      const conflictingRaw =
+    for (const [reason, expected] of Object.entries(expectedByReason) as [
+      CommandErrorReason,
+      string,
+    ][]) {
+      const raw =
         reason === "database-state"
           ? "Failed to fetch"
           : 'Failed query: select "secret" from "tokens"';
-      const err = new CommandError("unavailable", conflictingRaw, { reason });
-      expect(plainErrorFor(err)).toBe(expected);
-      expect(plainErrorMessage(conflictingRaw, reason)).toBe(expected);
-      expect(plainFailureMessage(conflictingRaw, reason)).toBe(expected);
+      expect(plainErrorFor(new CommandError("unavailable", raw, { reason }))).toBe(expected);
+      expect([plainErrorMessage(raw, reason), plainFailureMessage(raw, reason)]).toEqual([
+        expected,
+        expected,
+      ]);
     }
-
     const quoted =
       "Prerequisites must be delivered before implementation: Fix network error 429 overloaded";
-    for (const [value, expected] of [
+    const cases: ReadonlyArray<readonly [unknown, string]> = [
       [new CommandError("conflict", "Build authority changed before dispatch"), changed],
       [
         new CommandError("invalid", "Name is already used in this Project."),
@@ -200,9 +223,8 @@ describe("command-error", () => {
       [new Error("This Runtime Attempt is not connected."), "This workspace is not connected."],
       ["Failed to fetch", unreachableMessage],
       ["Name is already used.", "Name is already used."],
-    ] as const) {
-      expect(plainErrorFor(value)).toBe(expected);
-    }
+    ];
+    for (const [value, expected] of cases) expect(plainErrorFor(value)).toBe(expected);
     for (const blank of [
       new CommandError("unavailable", ""),
       new CommandError("unavailable", "   "),
@@ -213,17 +235,13 @@ describe("command-error", () => {
       undefined,
       42,
       { message: "ignored object" },
-    ]) {
+    ])
       expect(plainErrorFor(blank)).toBe(genericFailure);
-    }
   });
 });
 
 describe("failure-log", () => {
-  const withLogFormat = (value: string | undefined, fn: () => void) =>
-    withEnvSync({ KABIRO_LOG_FORMAT: value }, fn);
-
-  test("logFailure preserves causes/SQLSTATE while stripping credentials and sensitive headers", () => {
+  test("logFailure redacts secrets/SQLSTATE and formats human & JSON output", () => {
     const errorLog = spyOn(console, "error").mockImplementation(() => {});
     const capture = (cause: unknown) => {
       errorLog.mockClear();
@@ -231,75 +249,61 @@ describe("failure-log", () => {
       return String(errorLog.mock.calls[0]?.[0]);
     };
     try {
-      const cause = new Error("upstream said no", {
-        cause: new Error("GET https://u:hunter2@forge/x?kabiro-grant=abc123&ok=1"),
-      });
-      const text = capture(cause);
-      expect(text).toContain("upstream said no");
-      expect(text).toContain("caused by Error");
-      expect(text).not.toContain("hunter2");
-      expect(text).not.toContain("abc123");
-      expect(text).toContain("ok=1");
+      expectContains(
+        capture(
+          new Error("upstream said no", {
+            cause: new Error("GET https://u:hunter2@forge/x?kabiro-grant=abc123&ok=1"),
+          }),
+        ),
+        ["upstream said no", "caused by Error", "ok=1"],
+        ["hunter2", "abc123"],
+      );
       expect(capture("Authorization: Bearer abcdefghijklmnopqrstuvwxyz")).not.toContain(
         "abcdefghij",
       );
       expect(capture("x".repeat(5000)).length).toBeLessThan(2100);
 
-      const dbErr = new DrizzleQueryError(
-        'select "secret_token" from "kabiro"."agent_turn" where "secret_token" = $1',
-        ["private-lease", "private-provider-key"],
-        Object.assign(new Error("private-error-detail"), { code: "40P01" }),
+      expectContains(
+        capture(
+          new DrizzleQueryError(
+            'select "secret_token" from "kabiro"."agent_turn" where "secret_token" = $1',
+            ["private-lease", "private-provider-key"],
+            Object.assign(new Error("private-error-detail"), { code: "40P01" }),
+          ),
+        ),
+        ["40P01", "at "],
+        ["private-", "secret_token"],
       );
-      const dbText = capture(dbErr);
-      expect(dbText).toContain("40P01");
-      expect(dbText).toContain("at ");
-      expect(dbText).not.toContain("private-");
-      expect(dbText).not.toContain("secret_token");
 
-      const plain = [
-        "X-API-Key: sk-live-secret-999",
-        "Cookie: __Host-session=sess-secret-123; theme=dark",
-        "Set-Cookie: __Host-session=new-secret-456; Path=/; HttpOnly; Secure",
-        "X-Request-Id: req-visible",
-      ].join("\n");
-      const redactedPlain = capture(plain);
-      for (const secret of ["sk-live-secret-999", "sess-secret-123", "new-secret-456"])
-        expect(redactedPlain).not.toContain(secret);
-      for (const expected of [
-        "X-API-Key: [redacted]",
-        "Cookie: [redacted]",
-        "Set-Cookie: [redacted]",
-        "X-Request-Id: req-visible",
-      ])
-        expect(redactedPlain).toContain(expected);
-
-      const redactedJson = capture(
-        JSON.stringify({
-          "x-api-key": "sk-json-secret",
-          cookie: "sid=json-cookie-secret; note=it's",
-          "set-cookie": ["sid=array-secret; HttpOnly", "csrf=array-csrf"],
-          authorization: "Basic dXNlcjpwYXNz",
-          requestId: "req-json-visible",
-        }),
+      expectContains(
+        capture(
+          "X-API-Key: sk-live-secret-999\nCookie: __Host-session=sess-secret-123; theme=dark\nSet-Cookie: __Host-session=new-secret-456; Path=/; HttpOnly; Secure\nX-Request-Id: req-visible",
+        ),
+        [
+          "X-API-Key: [redacted]",
+          "Cookie: [redacted]",
+          "Set-Cookie: [redacted]",
+          "X-Request-Id: req-visible",
+        ],
+        ["sk-live-secret-999", "sess-secret-123", "new-secret-456"],
       );
-      for (const secret of [
-        "sk-json-secret",
-        "json-cookie-secret",
-        "array-secret",
-        "array-csrf",
-        "dXNlcjpwYXNz",
-      ])
-        expect(redactedJson).not.toContain(secret);
-      expect(redactedJson).toContain('"requestId":"req-json-visible"');
-    } finally {
-      errorLog.mockRestore();
-    }
-  });
 
-  test("logFailure and reportFailure format human-readable and redacted JSON logs", () => {
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      withLogFormat(undefined, () => {
+      expectContains(
+        capture(
+          JSON.stringify({
+            "x-api-key": "sk-json-secret",
+            cookie: "sid=json-cookie-secret; note=it's",
+            "set-cookie": ["sid=array-secret; HttpOnly", "csrf=array-csrf"],
+            authorization: "Basic dXNlcjpwYXNz",
+            requestId: "req-json-visible",
+          }),
+        ),
+        ['"requestId":"req-json-visible"'],
+        ["sk-json-secret", "json-cookie-secret", "array-secret", "array-csrf", "dXNlcjpwYXNz"],
+      );
+
+      errorLog.mockClear();
+      withEnvSync({ KABIRO_LOG_FORMAT: undefined }, () => {
         reportFailure("release reconcile")(new Error("boom"));
         const meta: LogContext = {
           requestId: "req-1",
@@ -318,23 +322,23 @@ describe("failure-log", () => {
         );
         logFailure("verification.failed", new Error("exit code 1"), { changeId: "chg-8" });
       });
-
       expect(String(errorLog.mock.calls[0]?.[0])).toContain("release reconcile: Error: boom");
       const first = String(errorLog.mock.calls[1]?.[0]);
       expect(first).toStartWith("[kabiro] workspace resume ");
-      for (const token of [
-        "requestId=req-1",
-        "attemptId=att-2",
-        "changeId=chg-3",
-        "workspaceId=ws-4",
-        "projectId=proj-5",
-        "userId=usr-6",
-        'component="runtime controller"',
-        ": Error: actor unreachable",
-      ])
-        expect(first).toContain(token);
-      expect(first).not.toContain("actorId");
-      expect(first).not.toContain("releaseId");
+      expectContains(
+        first,
+        [
+          "requestId=req-1",
+          "attemptId=att-2",
+          "changeId=chg-3",
+          "workspaceId=ws-4",
+          "projectId=proj-5",
+          "userId=usr-6",
+          'component="runtime controller"',
+          ": Error: actor unreachable",
+        ],
+        ["actorId", "releaseId"],
+      );
       expect(String(errorLog.mock.calls[2]?.[0])).toContain(
         "[kabiro] release sync projectId=proj-9 requestId=req-9: Error: sync timeout",
       );
@@ -343,7 +347,7 @@ describe("failure-log", () => {
       );
 
       errorLog.mockClear();
-      withLogFormat("json", () => {
+      withEnvSync({ KABIRO_LOG_FORMAT: "json" }, () => {
         logFailure("http.request GET /hook?token=event-secret-1", undefined, {
           requestId: "req-json-1",
           projectId: "proj-json-2",
@@ -374,19 +378,22 @@ describe("failure-log", () => {
         })(nested);
       });
 
-      const firstJsonLine = String(errorLog.mock.calls[0]?.[0]);
-      expect(firstJsonLine).not.toContain("\n");
-      for (const secret of [
-        "event-secret-1",
-        "path-secret-2",
-        "hdr-secret-3",
-        "cookie-secret-4",
-        "direct-cookie-secret-5",
-      ])
-        expect(firstJsonLine).not.toContain(secret);
-      const parsedFirst = JSON.parse(firstJsonLine) as Record<string, unknown>;
-      expect(typeof parsedFirst["timestamp"]).toBe("string");
-      expect(parsedFirst).toMatchObject({
+      const line0 = String(errorLog.mock.calls[0]?.[0]);
+      expectContains(
+        line0,
+        [],
+        [
+          "\n",
+          "event-secret-1",
+          "path-secret-2",
+          "hdr-secret-3",
+          "cookie-secret-4",
+          "direct-cookie-secret-5",
+        ],
+      );
+      const p0 = JSON.parse(line0) as Record<string, unknown>;
+      expect(typeof p0["timestamp"]).toBe("string");
+      expect(p0).toMatchObject({
         level: "error",
         event: "http.request GET /hook?token=[redacted]",
         requestId: "req-json-1",
@@ -397,33 +404,35 @@ describe("failure-log", () => {
         headerPreview: "X-Api-Key: [redacted] Cookie: [redacted] Host: kabiro.local",
         cookie: "[redacted]",
       });
-      expect(String(parsedFirst["longField"]).length).toBeLessThanOrEqual(257);
-      expect(parsedFirst["cause"]).toBeUndefined();
+      expect(String(p0["longField"]).length).toBeLessThanOrEqual(257);
+      expect(p0["cause"]).toBeUndefined();
 
-      const errorLine = String(errorLog.mock.calls[1]?.[0]);
-      expect(errorLine).not.toContain("\n");
-      for (const secret of [
-        "nested-cookie-secret-6",
-        "nested-api-secret-7",
-        "deep-cookie-secret-8",
-        "deep-key-secret-9",
-      ])
-        expect(errorLine).not.toContain(secret);
-      const parsedError = JSON.parse(errorLine) as Record<string, unknown>;
-      expect(parsedError).toMatchObject({
+      const line1 = String(errorLog.mock.calls[1]?.[0]);
+      expectContains(
+        line1,
+        [],
+        [
+          "\n",
+          "nested-cookie-secret-6",
+          "nested-api-secret-7",
+          "deep-cookie-secret-8",
+          "deep-key-secret-9",
+        ],
+      );
+      const p1 = JSON.parse(line1) as Record<string, unknown>;
+      expect(p1).toMatchObject({
         level: "error",
         event: "upstream call",
         requestId: "req-json-2",
         workspaceId: "ws-json-3",
         userId: "usr-json-4",
       });
-      for (const fragment of [
+      expectContains(String(p1["cause"]), [
         "outer failed with Set-Cookie: [redacted]",
         "inner failed with X-Api-Key: [redacted]",
         '"cookie":"[redacted]"',
         '"x-api-key":"[redacted]"',
-      ])
-        expect(String(parsedError["cause"])).toContain(fragment);
+      ]);
     } finally {
       errorLog.mockRestore();
     }
@@ -438,33 +447,29 @@ describe("api-client", () => {
       method = "";
       path = "";
       headers: Record<string, string> = {};
-      body: ArrayBuffer | undefined;
+      body?: ArrayBuffer;
       status = 0;
       responseText = "";
       upload: {
-        onprogress?: (event: { lengthComputable: boolean; loaded: number; total: number }) => void;
+        onprogress?: (e: { lengthComputable: boolean; loaded: number; total: number }) => void;
         onload?: () => void;
       } = {};
       onload?: () => void;
       onerror?: () => void;
-      onabort?: () => void;
-      ontimeout?: () => void;
       constructor() {
         requests.push(this);
       }
-      open(method: string, path: string) {
-        this.method = method;
-        this.path = path;
+      open(m: string, p: string) {
+        [this.method, this.path] = [m, p];
       }
-      setRequestHeader(name: string, value: string) {
-        this.headers[name] = value;
+      setRequestHeader(k: string, v: string) {
+        this.headers[k] = v;
       }
-      send(body: ArrayBuffer) {
-        this.body = body;
+      send(b: ArrayBuffer) {
+        this.body = b;
       }
       complete(status: number, value: unknown) {
-        this.status = status;
-        this.responseText = JSON.stringify(value);
+        [this.status, this.responseText] = [status, JSON.stringify(value)];
         this.onload?.();
       }
     }
@@ -474,10 +479,10 @@ describe("api-client", () => {
     });
     return {
       requests,
-      restore() {
-        if (original) Object.defineProperty(globalThis, "XMLHttpRequest", original);
-        else Reflect.deleteProperty(globalThis, "XMLHttpRequest");
-      },
+      restore: () =>
+        original
+          ? Object.defineProperty(globalThis, "XMLHttpRequest", original)
+          : Reflect.deleteProperty(globalThis, "XMLHttpRequest"),
     };
   }
 
@@ -489,7 +494,7 @@ describe("api-client", () => {
       .mockResolvedValueOnce(Response.json({ id: "revision" }));
     try {
       await expect(protocolRequest(schema, "/api/auth/sign-in/sso")).rejects.toThrow(
-        "Kabiro returned an unexpected response. Retry, or reload Kabiro if this continues.",
+        "Kabiro returned an unexpected response.",
       );
       await expect(protocolRequest(schema, "/api/auth/sign-in/sso")).rejects.toMatchObject({
         message: "Revision is immutable",
@@ -501,8 +506,7 @@ describe("api-client", () => {
     } finally {
       fetchSpy.mockRestore();
     }
-
-    const blockedFetch = spyOn(globalThis, "fetch").mockRejectedValue(
+    const blocked = spyOn(globalThis, "fetch").mockRejectedValue(
       new Error("Must not reach network"),
     );
     try {
@@ -523,13 +527,13 @@ describe("api-client", () => {
           }),
         ).rejects.toThrow("Only raw Attachment uploads");
       }
-      expect(blockedFetch).not.toHaveBeenCalled();
+      expect(blocked).not.toHaveBeenCalled();
     } finally {
-      blockedFetch.mockRestore();
+      blocked.mockRestore();
     }
   });
 
-  test("apiUpload reports measured progress, preserves server errors, and requires explicit recovery on lost/malformed outcomes", async () => {
+  test("apiUpload reports progress, preserves errors, and rejects lost/malformed outcomes", async () => {
     const fixture = uploadFixture();
     const schema = z.object({ id: z.string() });
     const startUpload = (opts: Partial<Parameters<typeof apiUpload>[2]> = {}) =>
@@ -546,7 +550,7 @@ describe("api-client", () => {
       const body = new ArrayBuffer(4);
       const promise = startUpload({
         body,
-        onProgress: (loaded, total) => progress.push([loaded, total]),
+        onProgress: (l, tot) => progress.push([l, tot]),
         onTransferred: () => {
           transferred = true;
         },
@@ -554,8 +558,8 @@ describe("api-client", () => {
         settled = true;
         return v;
       });
-      const req = fixtureValue(fixture.requests[0], "fixture.requests[0]");
-      expect({ method: req.method, path: req.path, headers: req.headers, body: req.body }).toEqual({
+      const req = fixtureValue(fixture.requests[0], "requests[0]");
+      expect(req).toMatchObject({
         method: "PUT",
         path: "/api/attachments/owned",
         headers: { "content-type": "text/plain" },
@@ -571,7 +575,7 @@ describe("api-client", () => {
       await expect(promise).resolves.toEqual({ id: "owned" });
 
       const conflict = startUpload();
-      fixtureValue(fixture.requests[1], "fixture.requests[1]").complete(409, {
+      fixtureValue(fixture.requests[1], "requests[1]").complete(409, {
         error: "Upload identity changed",
       });
       await expect(conflict).rejects.toMatchObject({
@@ -579,16 +583,15 @@ describe("api-client", () => {
         message: "This request no longer matches what was saved. Reload and try again.",
       });
 
-      for (const outcome of ["network", "invalid"] as const) {
-        const reqPromise = startUpload();
-        const current = fixtureValue(fixture.requests.at(-1), "fixture.requests.at(-1)");
-        if (outcome === "network") current.onerror?.();
-        else current.complete(200, {});
-        await expect(reqPromise).rejects.toThrow(
-          outcome === "network"
-            ? "Upload confirmation was lost. Retry the same file request."
-            : "Kabiro returned an unexpected response.",
-        );
+      for (const [kind, msg] of [
+        ["network", "Upload confirmation was lost. Retry the same file request."],
+        ["invalid", "Kabiro returned an unexpected response."],
+      ] as const) {
+        const p = startUpload();
+        const cur = fixtureValue(fixture.requests.at(-1), "requests.at(-1)");
+        if (kind === "network") cur.onerror?.();
+        else cur.complete(200, {});
+        await expect(p).rejects.toThrow(msg);
       }
       expect(fixture.requests).toHaveLength(4);
     } finally {
@@ -598,7 +601,7 @@ describe("api-client", () => {
 });
 
 describe("static-assets and build-directory", () => {
-  test("built assets negotiate compression, ETags, artwork caching, and Start shell fallback without exposing private/missing paths", () =>
+  test("built assets negotiate compression, ETags, artwork caching, and Start shell fallback", () =>
     withTempDir("kabiro-static-", async (root) => {
       await Promise.all([mkdir(`${root}/assets`), mkdir(`${root}/.vite`), mkdir(`${root}/art`)]);
       const code = "console.log('owned asset');".repeat(100);
@@ -624,10 +627,12 @@ describe("static-assets and build-directory", () => {
         );
 
       const br = await get(asset, { "accept-encoding": "br, gzip" });
-      expect(br.headers.get("content-encoding")).toBe("br");
+      expect([br.headers.get("content-encoding"), br.headers.get("vary")]).toEqual([
+        "br",
+        "Accept-Encoding",
+      ]);
       expect(br.headers.get("content-type")).toContain("javascript");
       expect(br.headers.get("cache-control")).toContain("immutable");
-      expect(br.headers.get("vary")).toBe("Accept-Encoding");
       expect(brotliDecompressSync(await br.arrayBuffer()).toString()).toBe(code);
 
       const gzip = await get(asset, { "accept-encoding": "br;q=0, gzip;q=1" });
@@ -638,11 +643,8 @@ describe("static-assets and build-directory", () => {
       expect(plain.headers.has("content-encoding")).toBe(false);
       expect(await plain.text()).toBe(code);
       expect(
-        (
-          await get(asset, {
-            "if-none-match": fixtureValue(plain.headers.get("etag"), "etag"),
-          })
-        ).status,
+        (await get(asset, { "if-none-match": fixtureValue(plain.headers.get("etag"), "etag") }))
+          .status,
       ).toBe(304);
       expect((await get(asset, undefined, "HEAD")).body).toBeNull();
       expect((await get(asset, undefined, "POST")).status).toBe(405);
@@ -663,8 +665,10 @@ describe("static-assets and build-directory", () => {
       fallbackPaths.length = 0;
       for (const path of ["", "settings", "projects/owned/tickets/owned", "missing"]) {
         const res = await get(path, { accept: "text/html" });
-        expect(await res.text()).toBe("Start document");
-        expect(res.headers.get("cache-control")).toBe("no-store");
+        expect([await res.text(), res.headers.get("cache-control")]).toEqual([
+          "Start document",
+          "no-store",
+        ]);
       }
       expect(fallbackPaths).toHaveLength(4);
       for (const path of [
@@ -678,9 +682,8 @@ describe("static-assets and build-directory", () => {
         "src/missing",
         "assets/missing",
         "assets/old.js",
-      ]) {
+      ])
         expect((await get(path, { accept: "text/html" })).status).toBe(404);
-      }
       expect(fallbackPaths).toHaveLength(4);
       expect((await get("projects/owned", undefined, "POST")).status).toBe(405);
       expect((await get("projects/owned")).status).toBe(404);
@@ -696,79 +699,69 @@ describe("static-assets and build-directory", () => {
 
 describe("request-origin, runtime-origins, http, and http-listener", () => {
   test("kabiroRequestURL preserves configured public origins without trusting forwarded headers", () => {
-    for (const publicOrigin of [
+    for (const pub of [
       KABIRO_ORIGIN,
       appRuntimeOrigin(KABIRO_ORIGIN, ID, "app"),
       developerIDEOrigin(KABIRO_ORIGIN, ID, 1),
     ]) {
-      const incoming = new URL("/runtime/path?version=1", publicOrigin);
-      incoming.protocol = "http:";
-      const req = new Request(incoming, {
+      const inc = new URL("/runtime/path?version=1", pub);
+      inc.protocol = "http:";
+      const req = new Request(inc, {
         headers: { "x-forwarded-proto": "http", "x-forwarded-host": "other.example" },
       });
-      expect(kabiroRequestURL(req, KABIRO_ORIGIN).href).toBe(
-        `${publicOrigin}/runtime/path?version=1`,
-      );
+      expect(kabiroRequestURL(req, KABIRO_ORIGIN).href).toBe(`${pub}/runtime/path?version=1`);
     }
-
-    for (const incoming of [
+    const spoof = {
+      "x-forwarded-proto": "https",
+      "x-forwarded-host": "kabiro.example.com",
+      forwarded: "proto=https;host=kabiro.example.com",
+    };
+    for (const inc of [
       "http://kabiro-internal.kabiro.svc:3000/path",
       "http://unrelated.example/path",
       "http://kabiro.example.com.unrelated.example/path",
       "http://one.two.runtime.kabiro.example.com/path",
       "http://kabiro.example.com:8443/path",
       "http://one.runtime.kabiro.example.com:8443/path",
-    ]) {
-      const req = new Request(incoming, {
-        headers: {
-          "x-forwarded-proto": "https",
-          "x-forwarded-host": "kabiro.example.com",
-          forwarded: "proto=https;host=kabiro.example.com",
-        },
-      });
-      expect(kabiroRequestURL(req, KABIRO_ORIGIN).href).toBe(incoming);
-    }
+    ])
+      expect(kabiroRequestURL(new Request(inc, { headers: spoof }), KABIRO_ORIGIN).href).toBe(inc);
 
     const local = new Request("http://127.0.0.1:58000/path", {
       headers: { "x-forwarded-proto": "https" },
     });
-    expect(kabiroRequestURL(local, "http://127.0.0.1:58000").href).toBe(local.url);
-    expect(kabiroRequestURL(local).href).toBe(local.url);
-
-    for (const publicKabiro of ["https://kabiro.example.com:8443", "https://127.0.0.1:58000"]) {
-      const publicEditor = developerIDEOrigin(publicKabiro, ID, 1);
-      const incoming = new URL("/editor/route", publicEditor);
-      incoming.protocol = "http:";
-      expect(kabiroRequestURL(new Request(incoming), publicKabiro).href).toBe(
-        `${publicEditor}/editor/route`,
-      );
-      incoming.port = "58001";
-      expect(kabiroRequestURL(new Request(incoming), publicKabiro).href).toBe(incoming.href);
+    expect([
+      kabiroRequestURL(local, "http://127.0.0.1:58000").href,
+      kabiroRequestURL(local).href,
+    ]).toEqual([local.url, local.url]);
+    for (const pub of ["https://kabiro.example.com:8443", "https://127.0.0.1:58000"]) {
+      const ed = developerIDEOrigin(pub, ID, 1);
+      const inc = new URL("/editor/route", ed);
+      inc.protocol = "http:";
+      expect(kabiroRequestURL(new Request(inc), pub).href).toBe(`${ed}/editor/route`);
+      inc.port = "58001";
+      expect(kabiroRequestURL(new Request(inc), pub).href).toBe(inc.href);
     }
   });
 
-  test("runtime origins obey single-label DNS bounds, loopback isolation, and route parsing", () => {
+  test("runtime origins obey DNS bounds, loopback isolation, and route parsing", () => {
     expect(appRuntimeOrigin(KABIRO_ORIGIN, ID, "app")).toBe(
       "https://01994a7d000070008000000000000001-app.runtime.kabiro.example.com",
     );
     expect(developerIDEOrigin(KABIRO_ORIGIN, ID, 1)).toBe(
       "https://01994a7d000070008000000000000001-1-editor.runtime.kabiro.example.com",
     );
-    for (const value of [
+    for (const v of [
       appRuntimeOrigin(KABIRO_ORIGIN, ID, "app"),
       developerIDEOrigin(KABIRO_ORIGIN, ID, Number.MAX_SAFE_INTEGER),
     ]) {
-      const hostname = new URL(value).hostname;
-      expect(hostname.endsWith(".runtime.kabiro.example.com")).toBe(true);
-      expect(hostname.slice(0, -".runtime.kabiro.example.com".length)).not.toContain(".");
-      expect(hostname.split(".")[0]?.length).toBeLessThanOrEqual(63);
+      const host = new URL(v).hostname;
+      expect(host.endsWith(".runtime.kabiro.example.com")).toBe(true);
+      expect(host.slice(0, -".runtime.kabiro.example.com".length)).not.toContain(".");
+      expect(host.split(".")[0]?.length).toBeLessThanOrEqual(63);
     }
-
     expect(appRuntimeOrigin("http://127.0.0.1:58000", ID, "app")).toBe(
       "http://01994a7d000070008000000000000001-app.runtime.localhost:58000",
     );
-    // RFC 6761 named *.localhost subdomains preserve runtime.<host> so they align with
-    // Helm TLS wildcard SANs (*.runtime.kabiro.localhost) and Traefik HostRegexp offline.
     expect(appRuntimeOrigin("https://kabiro.localhost", ID, "app")).toBe(
       "https://01994a7d000070008000000000000001-app.runtime.kabiro.localhost",
     );
@@ -788,10 +781,12 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
       expect(runtimeAppOriginRoute(kabiro, url)).toEqual({ attemptID: ID, channel });
       const otherPort = new URL(url);
       otherPort.port = "9443";
-      expect(runtimeAppOriginRoute(kabiro, otherPort)).toBeUndefined();
       const foreign = new URL(url);
       foreign.hostname += ".foreign.example";
-      expect(runtimeAppOriginRoute(kabiro, foreign)).toBeUndefined();
+      expect([
+        runtimeAppOriginRoute(kabiro, otherPort),
+        runtimeAppOriginRoute(kabiro, foreign),
+      ]).toEqual([undefined, undefined]);
     }
     expect(appRuntimeOrigin(kabiro, ID, "app-forms-api")).not.toBe(
       appRuntimeOrigin(kabiro, ID, "app-forms-admin"),
@@ -800,14 +795,13 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
     expect(() => appRuntimeOrigin(kabiro, "not-an-attempt", "app")).toThrow();
   });
 
-  test("requireKabiroOrigin accepts only exact origin and rejects malformed values without throwing", () =>
+  test("requireKabiroOrigin accepts only exact origin and rejects malformed values", () =>
     withEnvSync({ KABIRO_BASE_URL: "https://kabiro.example.com/" }, () => {
       const req = (origin?: string) =>
         new Request("https://kabiro.example.com/x", origin ? { headers: { origin } } : {});
       expect(requireKabiroOrigin(req(KABIRO_ORIGIN))).toBeUndefined();
-      expect(requireKabiroOrigin(req("https://evil.example.com"))?.status).toBe(403);
-      expect(requireKabiroOrigin(req("null"))?.status).toBe(403);
-      expect(requireKabiroOrigin(req())?.status).toBe(403);
+      for (const bad of ["https://evil.example.com", "null", undefined])
+        expect(requireKabiroOrigin(req(bad))?.status).toBe(403);
       expect(
         requireKabiroOrigin(req("https://injected.example.com"), "https://injected.example.com"),
       ).toBeUndefined();
@@ -849,6 +843,23 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
     expect(await readBoundedJSON(req, { maxBytes })).toEqual(expected);
   });
 
+  test("readBoundedRequestBody enforces timeout and abort signal on stalled streams", async () => {
+    const stalled = () =>
+      new Request("https://kabiro.example.com/api", {
+        method: "POST",
+        body: new ReadableStream({ start() {} }),
+      });
+    expect(await readBoundedRequestBody(stalled(), { maxBytes: 64, timeoutMs: 25 })).toEqual({
+      ok: false,
+      reason: "timeout",
+    });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(new Error("client cancelled")), 20);
+    await expect(
+      readBoundedRequestBody(stalled(), { maxBytes: 64, signal: ac.signal }),
+    ).rejects.toThrow("client cancelled");
+  });
+
   test.each(["127.0.0.1", "0.0.0.0"])(
     "startKabiroTransport(%s) serves local runtime origins over IPv4 and IPv6 loopback",
     async (hostname) => {
@@ -863,10 +874,132 @@ describe("request-origin, runtime-origins, http, and http-listener", () => {
         if (port === undefined) throw new Error("Missing Kabiro TCP listener");
         expect(await (await fetch(`http://127.0.0.1:${port}/probe`)).text()).toBe("/probe");
         expect(await (await fetch(`http://[::1]:${port}/probe`)).text()).toBe("/probe");
-        expect(listeners.map((listener) => listener.hostname)).toEqual([hostname, "::1"]);
+        expect(listeners.map((l) => l.hostname)).toEqual([hostname, "::1"]);
       } finally {
-        await Promise.all(listeners.map((listener) => listener.stop(true)));
+        await Promise.all(listeners.map((l) => l.stop(true)));
       }
     },
   );
+
+  test.each([
+    [
+      "zstd, br, gzip",
+      "application/json",
+      "zstd",
+      (b: ArrayBuffer) => Buffer.from(Bun.zstdDecompressSync(new Uint8Array(b))).toString(),
+    ],
+    ["br, gzip", "application/json", "br", (b: ArrayBuffer) => brotliDecompressSync(b).toString()],
+    [
+      "br;q=0, gzip;q=1",
+      "text/html; charset=utf-8",
+      "gzip",
+      (b: ArrayBuffer) => gunzipSync(b).toString(),
+    ],
+  ] as const)(
+    "compressResponse negotiates %s on %s with >80% wire reduction",
+    async (acceptEncoding, contentType, expectedEnc, decode) => {
+      const payload = JSON.stringify({
+        items: Array.from({ length: 60 }, (_, i) => ({
+          id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+          title: `Ticket item ${i}`,
+          state: "in-progress",
+          description: "Repeated structured payload representing board and ticket responses.",
+        })),
+      });
+      const res = await compressResponse(
+        new Request("https://kabiro.example.com/_server/read", {
+          method: "POST",
+          headers: { "accept-encoding": acceptEncoding },
+        }),
+        new Response(payload, { headers: { "content-type": contentType, etag: '"strong-1"' } }),
+      );
+      expect(res.headers.get("content-encoding")).toBe(expectedEnc);
+      expect(res.headers.get("vary")).toContain("Accept-Encoding");
+      expect(res.headers.get("etag")).toBe('W/"strong-1"');
+      const wire = await res.arrayBuffer();
+      expect(wire.byteLength).toBeLessThan(Buffer.byteLength(payload) * 0.2);
+      expect(decode(wire)).toBe(payload);
+    },
+  );
+
+  test.each([
+    ["tiny body", "GET", "br, gzip", "application/json", "{}", 200, {}],
+    ["HEAD request", "HEAD", "br, gzip", "application/json", "x".repeat(4096), 200, {}],
+    ["SSE stream", "GET", "br, gzip", "text/event-stream", "data: ok\n\n".repeat(300), 200, {}],
+    ["binary image", "GET", "br, gzip", "image/jpeg", "x".repeat(4096), 200, {}],
+    [
+      "already encoded",
+      "GET",
+      "br, gzip",
+      "application/json",
+      "x".repeat(4096),
+      200,
+      { "content-encoding": "br" },
+    ],
+    ["opt-out q=0", "GET", "br;q=0, gzip;q=0", "application/json", "x".repeat(4096), 200, {}],
+    ["206 partial", "GET", "br, gzip", "text/plain", "x".repeat(4096), 206, {}],
+  ] as const)(
+    "compressResponse skips %s",
+    async (_label, method, ae, contentType, body, status, extra) => {
+      const res = await compressResponse(
+        new Request("https://kabiro.example.com/api/test", {
+          method,
+          headers: { "accept-encoding": ae },
+        }),
+        new Response(method === "HEAD" ? null : body, {
+          status,
+          headers: { "content-type": contentType, ...extra },
+        }),
+      );
+      expect(res.headers.get("content-encoding")).toBe(
+        (extra as Record<string, string>)["content-encoding"] ?? null,
+      );
+      if (method !== "HEAD") expect(await res.text()).toBe(body);
+    },
+  );
+
+  test("compressResponse flushes streaming responses incrementally without buffering", async () => {
+    expect([
+      negotiateEncoding("gzip, deflate"),
+      isCompressibleContentType("application/problem+json"),
+      isCompressibleContentType("text/event-stream; charset=utf-8"),
+    ]).toEqual(["gzip", true, false]);
+
+    let ctrl: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const enc = new TextEncoder();
+    const source = new ReadableStream<Uint8Array>({
+      start(c) {
+        ctrl = c;
+        c.enqueue(enc.encode(`first:${"a".repeat(2048)}\n`));
+      },
+    });
+    const res = await compressResponse(
+      new Request("https://kabiro.example.com/_server/stream", {
+        method: "POST",
+        headers: { "accept-encoding": "gzip" },
+      }),
+      new Response(source, {
+        headers: { "content-type": "text/plain", "x-server-function-format": "0" },
+      }),
+    );
+    expect(res.headers.get("content-encoding")).toBe("gzip");
+    expect(res.headers.has("content-length")).toBe(false);
+    const reader = res.body?.getReader();
+    const firstChunk = await reader?.read();
+    expect(firstChunk?.done).toBe(false);
+    expect((firstChunk?.value?.byteLength ?? 0) > 0).toBe(true);
+    ctrl?.enqueue(enc.encode(`second:${"b".repeat(2048)}\n`));
+    ctrl?.close();
+    const chunks: Uint8Array[] = firstChunk?.value ? [firstChunk.value] : [];
+    for (;;) {
+      const next = await reader?.read();
+      if (!next || next.done) break;
+      chunks.push(next.value);
+    }
+    const wire = Buffer.concat(chunks);
+    expect(wire.byteLength).toBeLessThan(512);
+    expect(gunzipSync(wire).toString()).toBe(
+      `first:${"a".repeat(2048)}\nsecond:${"b".repeat(2048)}\n`,
+    );
+  });
 });

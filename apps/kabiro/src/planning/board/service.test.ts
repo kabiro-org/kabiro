@@ -26,55 +26,15 @@ test.each([
   ["empty string", "", []],
   ["whitespace only", "   \t  ", []],
   ["bare TCK prefix ignored", "TCK tck- invoice", [{ pattern: "%invoice%" }]],
+  ["6-hex TCK prefix", "TCK-FFFFFF", [{ pattern: "%TCK-FFFFFF%", idPrefix: "ffffff" }]],
+  ["4-hex TCK prefix", "TCK-FFFF", [{ pattern: "%TCK-FFFF%", idPrefix: "ffff" }]],
   [
-    "6-hex TCK overflow omits maxExclusive",
-    "TCK-FFFFFF",
-    [{ pattern: "%TCK-FFFFFF%", idRange: { min: "ffffff00-0000-0000-0000-000000000000" } }],
-  ],
-  [
-    "4-hex TCK overflow omits maxExclusive",
-    "TCK-FFFF",
-    [{ pattern: "%TCK-FFFF%", idRange: { min: "ffff0000-0000-0000-0000-000000000000" } }],
-  ],
-  [
-    "leading-zero 6-hex TCK range",
+    "leading-zero 6-hex TCK prefix",
     "TCK-000001",
-    [
-      {
-        pattern: "%TCK-000001%",
-        idRange: {
-          min: "00000100-0000-0000-0000-000000000000",
-          maxExclusive: "00000200-0000-0000-0000-000000000000",
-        },
-      },
-    ],
+    [{ pattern: "%TCK-000001%", idPrefix: "000001" }],
   ],
-  [
-    "short hex TCK prefix",
-    "tck-ab",
-    [
-      {
-        pattern: "%tck-ab%",
-        idRange: {
-          min: "ab000000-0000-0000-0000-000000000000",
-          maxExclusive: "ac000000-0000-0000-0000-000000000000",
-        },
-      },
-    ],
-  ],
-  [
-    "bare 6-hex token matches UUID range",
-    "00a1b2",
-    [
-      {
-        pattern: "%00a1b2%",
-        idRange: {
-          min: "00a1b200-0000-0000-0000-000000000000",
-          maxExclusive: "00a1b300-0000-0000-0000-000000000000",
-        },
-      },
-    ],
-  ],
+  ["short hex TCK prefix", "tck-ab", [{ pattern: "%tck-ab%", idPrefix: "ab" }]],
+  ["bare 6-hex token matches UUID prefix", "00a1b2", [{ pattern: "%00a1b2%", idPrefix: "00a1b2" }]],
   ["bare 5-hex token stays title-only", "00a1b", [{ pattern: "%00a1b%" }]],
   [
     "escapes ILIKE wildcards and backslash",

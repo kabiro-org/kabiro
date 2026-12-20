@@ -1,2 +1,9 @@
 export type { createChangeController } from "./controller";
-export { requireDeliveredPrerequisites } from "./dependencies";
+export {
+  deliveryApprovedAtSql,
+  isFailedVerificationRuntime,
+  isoOpt,
+  latestChangeLaterals,
+  prNum,
+  requireDeliveredPrerequisites,
+} from "./dependencies";

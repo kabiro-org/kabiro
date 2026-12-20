@@ -7,12 +7,11 @@ import {
   createSignal,
   onCleanup,
   onSettled,
-  reconcile,
   refresh,
   untrack,
   useContext,
 } from "solid-js";
-import { createChangeEffect } from "../../shared/change-effect";
+import { createChangeEffect, shallowEqual } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import { t } from "../i18n/client";
 import { createLiveQueryCache, type LiveQueryCache } from "./cache";
@@ -27,13 +26,12 @@ export function createInvalidatedRead(options: {
 }) {
   let pending: Promise<void> | undefined;
   let controller: AbortController | undefined;
-  let dirty = false;
-  let stopped = false;
-  function refresh(): Promise<void> {
+  let [dirty, stopped] = [false, false];
+
+  function run(): Promise<void> {
     if (stopped) return Promise.resolve();
     dirty = true;
-    if (pending) return pending;
-    if (!options.visible()) return Promise.resolve();
+    if (pending || !options.visible()) return pending ?? Promise.resolve();
     pending = (async () => {
       do {
         dirty = false;
@@ -45,14 +43,14 @@ export function createInvalidatedRead(options: {
         }
       } while (dirty && !stopped && options.visible());
     })().finally(() => {
-      pending = undefined;
-      controller = undefined;
-      if (dirty && !stopped && options.visible()) void refresh();
+      pending = controller = undefined;
+      if (dirty && !stopped && options.visible()) void run();
     });
     return pending;
   }
+
   return {
-    refresh,
+    refresh: run,
     stop() {
       stopped = true;
       dirty = false;
@@ -68,7 +66,6 @@ const RECONNECT_MAX_MS = 15_000;
 export type ReadConnectionState =
   | { readonly name: "connecting" | "connected" | "needs-auth" }
   | { readonly name: "disconnected" | "error"; readonly reason: string };
-
 export type ReadScope = {
   projectId: string;
   scope:
@@ -96,7 +93,6 @@ export type KabiroReadsContextValue = {
     source: Accessor<ReadSource>,
     read: (signal: AbortSignal) => Promise<void>,
     onError?: (cause: unknown) => void,
-    initial?: boolean,
   ): () => void;
   errors: Accessor<readonly string[]>;
   retry(): void;
@@ -117,13 +113,6 @@ export function nextReconnectDelayMs(currentMs: number, random: () => number = M
   };
 }
 
-const readSourceKey = (source: ReadSource): string =>
-  !source
-    ? ""
-    : source === "inbox"
-      ? "inbox"
-      : `${source.projectId}\0${source.scope}\0${source.resourceId}`;
-
 export function matchesSource(current: ReadSource, payload: InvalidationPayload): boolean {
   if (!current) return false;
   if (current === "inbox") return payload.scope === "inbox";
@@ -133,12 +122,13 @@ export function matchesSource(current: ReadSource, payload: InvalidationPayload)
   return current.projectId === payload.projectId && current.resourceId === payload.resourceId;
 }
 
-function isUnauthorizedError(cause: unknown): boolean {
-  if (typeof cause !== "object" || cause === null) return false;
-  const r = cause as { status?: unknown; code?: unknown };
-  return r.status === 401 || r.code === "unauthenticated";
-}
-
+const isUnauthorizedError = (cause: unknown): boolean => {
+  const r =
+    typeof cause === "object" && cause !== null
+      ? (cause as { status?: unknown; code?: unknown })
+      : undefined;
+  return r?.status === 401 || r?.code === "unauthenticated";
+};
 const readNavigatorOnline = () => typeof navigator === "undefined" || navigator.onLine !== false;
 const isOffline = () => !readNavigatorOnline();
 
@@ -188,16 +178,13 @@ function attachInvalidationStream(options: {
   let stream: EventSource | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let authProbe: AbortController | undefined;
-  let delayMs = RECONNECT_MIN_MS;
-  let closed = false;
-  let everConnected = false;
-  let lastWakeAt = 0;
+  let [delayMs, closed, everConnected, lastWakeAt] = [RECONNECT_MIN_MS, false, false, 0];
 
   const open = () => typeof EventSource !== "undefined" && stream?.readyState === EventSource.OPEN;
   const active = (s?: EventSource) =>
     !closed && !options.isNeedsAuth() && (s === undefined || stream === s);
   const clearTimers = () => {
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimeout(timer);
     timer = undefined;
     authProbe?.abort();
     authProbe = undefined;
@@ -210,7 +197,7 @@ function attachInvalidationStream(options: {
     if (!active() || document.hidden || isOffline()) return;
     const next = nextReconnectDelayMs(delayMs);
     delayMs = next.nextBaseMs;
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimeout(timer);
     timer = setTimeout(connect, next.delayMs);
   };
 
@@ -252,16 +239,28 @@ function attachInvalidationStream(options: {
     const cur = new EventSource("/api/events/invalidation", { withCredentials: true });
     stream = cur;
     let skipConnectResync = false;
-    cur.addEventListener("ready", () => {
+    let openedOnThisStream = false;
+    let sawEventIdOnStream = false;
+    cur.addEventListener("ready", (ev) => {
       if (!active(cur)) return;
       delayMs = RECONNECT_MIN_MS;
       options.onConnectionChange({ name: "connected" });
-      skipConnectResync = everConnected;
+      const evId = (ev as { lastEventId?: unknown }).lastEventId;
+      const hasEventId = typeof evId === "string" && evId.length > 0;
+      // Native EventSource auto-reconnect sends Last-Event-ID, so trust the server's
+      // `resync` event; force a full resync when a fresh EventSource opens or if a
+      // reconnect happened without any prior event ID.
+      const needsFreshResync = everConnected && (!openedOnThisStream || !sawEventIdOnStream);
+      if (hasEventId) sawEventIdOnStream = true;
+      skipConnectResync = needsFreshResync;
+      openedOnThisStream = true;
       everConnected = true;
-      if (skipConnectResync) options.resyncAll();
+      if (needsFreshResync) options.resyncAll();
     });
     cur.addEventListener("resync", (ev) => {
       if (!active(cur)) return;
+      const evId = (ev as { lastEventId?: unknown }).lastEventId;
+      if (typeof evId === "string" && evId.length > 0) sawEventIdOnStream = true;
       const skip =
         skipConnectResync &&
         parseJsonObject((ev as { data?: unknown }).data)?.["reason"] === "connect";
@@ -270,17 +269,12 @@ function attachInvalidationStream(options: {
     });
     cur.addEventListener("invalidate", (ev) => {
       if (!active(cur) || !(ev instanceof MessageEvent)) return;
+      if (ev.lastEventId) sawEventIdOnStream = true;
       skipConnectResync = false;
       const payload = parseJsonObject(ev.data) as InvalidationPayload | undefined;
       if (!payload) return;
-      let matched = false;
       for (const obs of options.observers) {
-        if (!obs.matches(payload)) continue;
-        if (!matched) {
-          matched = true;
-          options.cache.clearInFlight();
-        }
-        obs.invalidate();
+        if (obs.matches(payload)) obs.invalidate();
       }
     });
     cur.onerror = () => onError(cur);
@@ -297,29 +291,37 @@ function attachInvalidationStream(options: {
     }
     options.resyncAll();
   };
-  const onOnline = () => {
-    options.onOnlineChange(true);
-    if (active() && !document.hidden) reconnectOrResync();
-  };
-  const onOffline = () => {
-    options.onOnlineChange(false);
-    if (!active()) return;
-    clearTimers();
-    options.onConnectionChange({ name: "disconnected", reason: "offline" });
-  };
   const wake = () => {
     if (!active() || document.hidden || open() || Date.now() - lastWakeAt < 2_000) return;
     lastWakeAt = Date.now();
     reconnectOrResync();
   };
-  const onVisibility = () => (document.hidden ? clearTimers() : wake());
-
+  const ac = new AbortController();
+  const { signal } = ac;
   options.onOnlineChange(readNavigatorOnline());
   connect();
-  window.addEventListener("online", onOnline);
-  window.addEventListener("offline", onOffline);
-  window.addEventListener("focus", wake);
-  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener(
+    "online",
+    () => {
+      options.onOnlineChange(true);
+      if (active() && !document.hidden) reconnectOrResync();
+    },
+    { signal },
+  );
+  window.addEventListener(
+    "offline",
+    () => {
+      options.onOnlineChange(false);
+      if (!active()) return;
+      clearTimers();
+      options.onConnectionChange({ name: "disconnected", reason: "offline" });
+    },
+    { signal },
+  );
+  window.addEventListener("focus", wake, { signal });
+  document.addEventListener("visibilitychange", () => (document.hidden ? clearTimers() : wake()), {
+    signal,
+  });
 
   return {
     reconnectNow: () => active() && reconnectFresh(),
@@ -330,18 +332,15 @@ function attachInvalidationStream(options: {
     dispose() {
       if (closed) return;
       closed = true;
+      ac.abort();
       clearTimers();
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
-      window.removeEventListener("focus", wake);
-      document.removeEventListener("visibilitychange", onVisibility);
       closeStream();
     },
   };
 }
 
 export function createKabiroReadsContext(options: {
-  userId?: Accessor<string | undefined>;
+  userId?: string | Accessor<string | undefined>;
   cache?: LiveQueryCache;
 }): KabiroReadsContextValue {
   const cache = options.cache ?? createLiveQueryCache();
@@ -349,7 +348,8 @@ export function createKabiroReadsContext(options: {
   const [connection, setConnection] = createSignal<ReadConnectionState>({ name: "connecting" });
   const [online, setOnline] = createSignal(readNavigatorOnline());
   const observers = new Set<Observer>();
-  let activeAuthIdentity: string | undefined;
+  let activeAuthIdentity =
+    typeof options.userId === "function" ? untrack(options.userId) : options.userId;
   let needsAuth = false;
   let controls: ReturnType<typeof attachInvalidationStream> | undefined;
 
@@ -358,27 +358,12 @@ export function createKabiroReadsContext(options: {
     cache.clearInFlight();
     for (const obs of observers) obs.resync();
   };
-  const syncAuthIdentity = (userId: string | undefined) => {
-    if (!userId) return;
-    if (activeAuthIdentity !== undefined && activeAuthIdentity !== userId) {
-      cache.clear();
-      resyncAll();
-    }
-    activeAuthIdentity = userId;
-  };
-  if (options.userId) createChangeEffect(options.userId, syncAuthIdentity);
-
   const markNeedsAuth = () => {
     needsAuth = true;
     activeAuthIdentity = undefined;
     cache.clear();
     controls?.stopForNeedsAuth();
     setConnection({ name: "needs-auth" });
-  };
-  const reconnectNow = () => {
-    if (needsAuth) return;
-    controls?.reconnectNow();
-    resyncAll();
   };
 
   onSettled(() => {
@@ -391,7 +376,13 @@ export function createKabiroReadsContext(options: {
       onConnectionChange: setConnection,
       isNeedsAuth: () => needsAuth,
       onNeedsAuth: markNeedsAuth,
-      onAuthIdentity: syncAuthIdentity,
+      onAuthIdentity: (userId) => {
+        if (activeAuthIdentity !== undefined && activeAuthIdentity !== userId) {
+          cache.clear();
+          resyncAll();
+        }
+        activeAuthIdentity = userId;
+      },
     });
     controls = next;
     return () => {
@@ -400,15 +391,15 @@ export function createKabiroReadsContext(options: {
     };
   });
 
-  const observe: KabiroReadsContextValue["observe"] = (source, read, onError, initial = true) => {
+  const observe: KabiroReadsContextValue["observe"] = (source, read, onError) => {
     const key = `${crypto.randomUUID()}:read`;
     const clearError = () =>
       setErrors((prev) => {
         if (!(key in prev)) return prev;
-        const { [key]: _removed, ...rest } = prev;
+        const { [key]: _, ...rest } = prev;
         return rest;
       });
-    const refresh = createInvalidatedRead({
+    const reader = createInvalidatedRead({
       read: async (signal) => {
         await untrack(() => read(signal));
         clearError();
@@ -420,7 +411,7 @@ export function createKabiroReadsContext(options: {
         onError?.(cause);
       },
     });
-    const trigger = () => !needsAuth && void refresh.refresh();
+    const trigger = () => !needsAuth && void reader.refresh();
     const reg: Observer = {
       matches: (payload) => untrack(() => matchesSource(source(), payload)),
       invalidate: trigger,
@@ -429,25 +420,16 @@ export function createKabiroReadsContext(options: {
     observers.add(reg);
     onCleanup(() => {
       observers.delete(reg);
-      refresh.stop();
+      reader.stop();
       clearError();
     });
-    if (initial) {
-      createChangeEffect(
-        () => readSourceKey(source()),
-        (val) => {
-          clearError();
-          if (val !== "") trigger();
-        },
-      );
-    }
     return clearError;
   };
 
   return {
     observe,
     errors: () => Object.values(errors()),
-    retry: () => {
+    retry() {
       if (needsAuth) return;
       cache.clearInFlight();
       for (const obs of observers) obs.invalidate();
@@ -456,18 +438,12 @@ export function createKabiroReadsContext(options: {
     online,
     cache,
     markNeedsAuth,
-    reconnectNow,
+    reconnectNow() {
+      if (needsAuth) return;
+      controls?.reconnectNow();
+      resyncAll();
+    },
   };
-}
-
-export function observeKabiroRead(
-  source: Accessor<ReadSource>,
-  read: (signal: AbortSignal) => Promise<void>,
-  onError?: (cause: unknown) => void,
-) {
-  const owner = useContext(KabiroReads);
-  owner?.observe(source, read, onError);
-  return Boolean(owner);
 }
 
 export const useKabiroReadStatus = () => useContext(KabiroReads);
@@ -531,31 +507,9 @@ export type LiveQuery<T, Scope = string> = {
   ) => () => void;
 };
 
-function sameScope<Scope>(a: Scope, b: Scope): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((item, idx) => sameScope(item, b[idx]))
-    );
-  }
-  const aObj = a as Record<string, unknown>;
-  const bObj = b as Record<string, unknown>;
-  const aKeys = Object.keys(aObj);
-  if (aKeys.length !== Object.keys(bObj).length) return false;
-  return aKeys.every((key) => Object.hasOwn(bObj, key) && sameScope(aObj[key], bObj[key]));
-}
-
-export function createKeyedListProjection<T extends { readonly id: string }>(
+export const createKeyedListProjection = <T extends { readonly id: string }>(
   source: Accessor<readonly T[]>,
-): T[] {
-  return createProjection<T[]>((draft) => {
-    reconcile(source(), "id")(draft);
-  }, []);
-}
+): T[] => createProjection<T[]>(() => [...source()], [], { key: "id" });
 
 export function createAsyncRead<T>(options: {
   readSource?: Accessor<ReadSource>;
@@ -567,19 +521,10 @@ export function createAsyncRead<T>(options: {
     onCleanup(() => controller.abort());
     return options.fetch(controller.signal);
   });
-  if (options.readSource) {
-    owner?.observe(
-      options.readSource,
-      async () => {
-        refresh(value);
-      },
-      undefined,
-      false,
-    );
-  }
+  if (options.readSource) owner?.observe(options.readSource, async () => void refresh(value));
   return {
     value,
-    reload: () => {
+    reload() {
       affects(value);
       refresh(value);
     },
@@ -592,8 +537,10 @@ export function createLiveQuery<T, Scope = string>(
   const owner = useKabiroReadStatus();
   const cache = owner?.cache ?? createLiveQueryCache();
   const cachedEntry = (scope: Scope | undefined) => {
-    const key = scope !== undefined ? options.staleCacheKey?.(scope) : undefined;
-    const hit = key ? cache.get(key) : undefined;
+    const hit =
+      scope !== undefined && options.staleCacheKey?.(scope)
+        ? cache.get(options.staleCacheKey(scope) ?? "")
+        : undefined;
     return scope !== undefined && hit
       ? { scope, value: hit.value as T, stale: true as const }
       : undefined;
@@ -608,16 +555,14 @@ export function createLiveQuery<T, Scope = string>(
     onError?: ((cause: unknown, scope: Scope) => void) | undefined;
   }>();
 
-  let gen = 0;
+  let [gen, disposed] = [0, false];
   let controller: AbortController | undefined;
   let activeRun: { target: Scope; promise: Promise<T | undefined> } | undefined;
-  let disposed = false;
 
   const cancelInFlight = () => {
     gen++;
     controller?.abort();
-    controller = undefined;
-    activeRun = undefined;
+    controller = activeRun = undefined;
   };
   const reset = () => {
     if (disposed) return;
@@ -627,7 +572,7 @@ export function createLiveQuery<T, Scope = string>(
   };
   const warmFromCache = (target: Scope): boolean => {
     const cur = untrack(entry);
-    if (cur !== undefined && sameScope(cur.scope, target)) return true;
+    if (cur !== undefined && shallowEqual(cur.scope, target)) return true;
     const hit = cachedEntry(target);
     if (!hit) return false;
     setEntry(hit);
@@ -643,16 +588,15 @@ export function createLiveQuery<T, Scope = string>(
     setError("");
     setLoading(false);
   };
-
-  const formatRunError = (cause: unknown) =>
-    options.formatError
-      ? options.formatError(cause)
-      : cause instanceof Error
-        ? plainErrorMessage(cause.message)
-        : options.fallbackError;
   const handleRunError = (cause: unknown, target: Scope) => {
     if (isUnauthorizedError(cause)) owner?.markNeedsAuth();
-    setError(formatRunError(cause));
+    setError(
+      options.formatError
+        ? options.formatError(cause)
+        : cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : options.fallbackError,
+    );
     options.onError?.(cause, target);
     for (const sub of subscribers) sub.onError?.(cause, target);
   };
@@ -664,7 +608,7 @@ export function createLiveQuery<T, Scope = string>(
   ): Promise<T | undefined> {
     if (disposed || externalSignal?.aborted || owner?.connection().name === "needs-auth")
       return Promise.resolve(undefined);
-    if (allowFresh && activeRun && sameScope(activeRun.target, target)) return activeRun.promise;
+    if (allowFresh && activeRun && shallowEqual(activeRun.target, target)) return activeRun.promise;
     controller?.abort();
     controller = undefined;
     const reqGen = ++gen;
@@ -684,7 +628,7 @@ export function createLiveQuery<T, Scope = string>(
       !disposed &&
       reqGen === gen &&
       !local.signal.aborted &&
-      sameScope(untrack(options.scope), target);
+      shallowEqual(untrack(options.scope), target);
     let currentRun: { target: Scope; promise: Promise<T | undefined> } | undefined;
     const promise = (async (): Promise<T | undefined> => {
       let fetched: { value: T } | undefined;
@@ -727,8 +671,6 @@ export function createLiveQuery<T, Scope = string>(
       const cur = untrack(options.scope);
       return cur !== undefined ? run(cur, signal, false).then(() => undefined) : Promise.resolve();
     },
-    undefined,
-    false,
   );
 
   createChangeEffect(options.scope, (curScope) => {
@@ -739,13 +681,6 @@ export function createLiveQuery<T, Scope = string>(
     if (!options.shouldRefresh || options.shouldRefresh()) void run(curScope, undefined, true);
   });
 
-  const data: Accessor<T | undefined> = createMemo(() => {
-    if (owner?.connection().name === "needs-auth") return undefined;
-    const cur = options.scope();
-    const stored = entry();
-    return cur !== undefined && stored && sameScope(stored.scope, cur) ? stored.value : undefined;
-  });
-
   const fetchLatest = async (
     overrideScope?: Scope,
     reloadOptions?: { followInFlight?: boolean },
@@ -753,16 +688,20 @@ export function createLiveQuery<T, Scope = string>(
     const target = overrideScope !== undefined ? overrideScope : untrack(options.scope);
     if (target === undefined) return undefined;
     let result = await run(target);
-    if (reloadOptions?.followInFlight) {
-      while (result === undefined && activeRun && sameScope(activeRun.target, target)) {
+    if (reloadOptions?.followInFlight)
+      while (result === undefined && activeRun && shallowEqual(activeRun.target, target))
         result = await activeRun.promise;
-      }
-    }
     return result;
   };
 
   return {
-    data,
+    data: createMemo(() => {
+      if (owner?.connection().name === "needs-auth") return undefined;
+      const [cur, stored] = [options.scope(), entry()];
+      return cur !== undefined && stored && shallowEqual(stored.scope, cur)
+        ? stored.value
+        : undefined;
+    }),
     loading,
     error,
     reload: async (overrideScope?: Scope) => {
@@ -785,17 +724,15 @@ export function createLiveQuery<T, Scope = string>(
     subscribe(listener, subscribeOptions) {
       const sub = { onValue: listener, onError: subscribeOptions?.onError };
       subscribers.add(sub);
-      const cur = untrack(entry);
-      const activeScope = untrack(options.scope);
+      const [cur, activeScope] = [untrack(entry), untrack(options.scope)];
       if (
         cur !== undefined &&
         (!cur.stale || subscribeOptions?.replayStale) &&
         untrack(() => owner?.connection().name) !== "needs-auth" &&
         activeScope !== undefined &&
-        sameScope(cur.scope, activeScope)
-      ) {
+        shallowEqual(cur.scope, activeScope)
+      )
         listener(cur.value, cur.scope);
-      }
       return () => {
         subscribers.delete(sub);
       };

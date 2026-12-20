@@ -7,9 +7,6 @@
   --font-display: "Sansita", Georgia, serif;
   --font-interface: "Inter Variable", Inter, system-ui, sans-serif;
   --font-technical: "IBM Plex Mono", ui-monospace, monospace;
-  --weight-regular: 400;
-  --weight-medium: 500;
-  --weight-semibold: 600;
   --touch-target: 44px;
 
   --color-ink: light-dark(#1d211d, #f3f5f1);
@@ -50,6 +47,10 @@
   --glass-border-strong: light-dark(rgb(255 255 255 / 72%), rgb(255 255 255 / 26%));
   --glass-specular-top: light-dark(rgb(255 255 255 / 82%), rgb(255 255 255 / 22%));
   --glass-specular-inner: light-dark(rgb(255 255 255 / 42%), rgb(255 255 255 / 8%));
+  --glass-specular-glow: light-dark(rgb(255 255 255 / 26%), rgb(255 255 255 / 11%));
+  --glass-specular-glow-strong: light-dark(rgb(255 255 255 / 46%), rgb(255 255 255 / 20%));
+  --glass-edge:
+    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
   --glass-sheen: linear-gradient(
     180deg,
     light-dark(rgb(255 255 255 / 34%), rgb(255 255 255 / 11%)) 0%,
@@ -58,7 +59,7 @@
   );
   --glass-sheen-hover: linear-gradient(
     180deg,
-    light-dark(rgb(255 255 255 / 44%), rgb(255 255 255 / 16%)) 0%,
+    light-dark(rgb(255 255 255 / 46%), rgb(255 255 255 / 17%)) 0%,
     light-dark(rgb(255 255 255 / 14%), rgb(255 255 255 / 6%)) 46%,
     light-dark(rgb(255 255 255 / 2%), rgb(255 255 255 / 1%)) 100%
   );
@@ -73,8 +74,10 @@
   --material-popover: rgb(var(--surface-rgb) / 78%);
   --material-document-popover: rgb(var(--surface-rgb) / 84%);
   --material-panel: rgb(var(--surface-rgb) / 58%);
-  --material-card: light-dark(rgb(var(--surface-rgb) / 58%), rgb(var(--surface-rgb) / 56%));
-  --material-card-hover: light-dark(rgb(var(--surface-rgb) / 76%), rgb(var(--surface-rgb) / 72%));
+  --material-subpane: light-dark(rgb(29 33 29 / 2.6%), rgb(255 255 255 / 3%));
+  --material-row-hover: light-dark(rgb(29 33 29 / 3.8%), rgb(255 255 255 / 4.8%));
+  --material-card: var(--material-chrome);
+  --material-card-hover: var(--material-chrome-hover);
   --material-board-card: light-dark(rgb(var(--surface-rgb) / 82%), rgb(var(--surface-rgb) / 78%));
   --material-board-card-hover: light-dark(
     rgb(var(--surface-rgb) / 92%),
@@ -110,7 +113,6 @@
   --material-danger: light-dark(rgb(255 245 242 / 72%), rgb(92 36 32 / 54%));
   --material-metadata: light-dark(rgb(var(--surface-rgb) / 48%), rgb(255 255 255 / 7%));
   --material-backdrop: light-dark(rgb(29 33 29 / 16%), rgb(5 8 7 / 46%));
-  --material-menu-backdrop: light-dark(rgb(29 33 29 / 9%), rgb(5 8 7 / 24%));
   --auth-brand-scrim-opacity: 0.78;
   --material-auth-veil: light-dark(
     rgb(247 245 239 / var(--auth-brand-scrim-opacity)),
@@ -122,52 +124,27 @@
     light-dark(rgb(247 245 239 / 26%), rgb(14 19 17 / 28%)) 100%
   );
 
-  --frost-saturation-chrome: 1.72;
-  --frost-saturation-popover: 1.85;
-  --frost-saturation-window: 1.48;
-  --frost-brightness-chrome: 1.04;
-  --frost-brightness-window: 1.02;
+  --backdrop-control: blur(16px) saturate(1.72) brightness(1.04);
+  --backdrop-chrome: blur(24px) saturate(1.72) brightness(1.04);
+  --backdrop-popover: blur(32px) saturate(1.85) brightness(1.04);
+  --backdrop-window: blur(28px) saturate(1.48) brightness(1.02);
+  --backdrop-backdrop: blur(8px);
 
-  --blur-control: 16px;
-  --blur-chrome: 24px;
-  --blur-window: 28px;
-  --blur-popover: 32px;
-  --blur-backdrop: 8px;
-  --blur-obscured: 1px;
-  --blur-menu-backdrop: 3px;
-  --saturation-menu-backdrop: 0.92;
-
-  --backdrop-control: blur(var(--blur-control)) saturate(var(--frost-saturation-chrome))
-    brightness(var(--frost-brightness-chrome));
-  --backdrop-chrome: blur(var(--blur-chrome)) saturate(var(--frost-saturation-chrome))
-    brightness(var(--frost-brightness-chrome));
-  --backdrop-popover: blur(var(--blur-popover)) saturate(var(--frost-saturation-popover))
-    brightness(var(--frost-brightness-chrome));
-  --backdrop-window: blur(var(--blur-window)) saturate(var(--frost-saturation-window))
-    brightness(var(--frost-brightness-window));
-  --backdrop-backdrop: blur(var(--blur-backdrop));
-  --backdrop-menu-backdrop: blur(var(--blur-menu-backdrop))
-    saturate(var(--saturation-menu-backdrop));
-
-  --shadow-control:
-    0 6px 22px rgb(25 32 27 / 9%), 0 1px 2px rgb(25 32 27 / 6%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
+  --shadow-control: 0 6px 22px rgb(25 32 27 / 9%), 0 1px 2px rgb(25 32 27 / 6%), var(--glass-edge);
+  --shadow-control-hover:
+    0 12px 28px rgb(25 32 27 / 14%), 0 3px 8px rgb(25 32 27 / 8%),
+    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-border-strong);
   --shadow-control-active: 0 3px 12px rgb(25 32 27 / 11%), inset 0 1px 0 var(--glass-specular-top);
   --shadow-primary:
     0 6px 18px color-mix(in srgb, var(--color-river-deep) 24%, transparent),
     inset 0 1px 0 rgb(255 255 255 / 34%), inset 0 -1px 0 rgb(0 0 0 / 12%);
-  --shadow-card:
-    0 6px 20px rgb(20 26 22 / 9%), 0 1px 2px rgb(20 26 22 / 5%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
+  --shadow-card: 0 6px 20px rgb(20 26 22 / 9%), 0 1px 2px rgb(20 26 22 / 5%), var(--glass-edge);
   --shadow-card-hover:
     0 12px 30px rgb(20 26 22 / 13%), 0 2px 4px rgb(20 26 22 / 6%),
     inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-border);
-  --shadow-float:
-    0 18px 50px rgb(25 32 27 / 16%), 0 2px 6px rgb(25 32 27 / 7%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
+  --shadow-float: 0 18px 50px rgb(25 32 27 / 16%), 0 2px 6px rgb(25 32 27 / 7%), var(--glass-edge);
   --shadow-window:
-    0 26px 84px rgb(25 32 27 / 19%), 0 4px 12px rgb(25 32 27 / 7%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
+    0 26px 84px rgb(25 32 27 / 19%), 0 4px 12px rgb(25 32 27 / 7%), var(--glass-edge);
   --shadow-focus: 0 0 0 3px var(--color-river-soft);
   --shadow-selection-ring: var(--shadow-focus);
   --shadow-success-ring: 0 0 0 3px light-dark(rgb(71 115 93 / 14%), rgb(121 201 158 / 22%));
@@ -184,7 +161,6 @@
   --control-height: 32px;
   --control-icon-size: 16px;
 
-  /* Concentric Popover & Menu geometry (R_inner = R_outer - padding) */
   --popover-radius: var(--radius-lg);
   --popover-padding: var(--space-3);
   --popover-item-radius: calc(var(--popover-radius) - var(--popover-padding));
@@ -232,13 +208,8 @@
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-pop: cubic-bezier(0.34, 1.3, 0.64, 1);
   --ease-glass-spring: cubic-bezier(0.22, 1.24, 0.36, 1);
-  --glass-lift-scale: 1.02;
+  --glass-lift-scale: 1.024;
   --glass-press-scale: 0.965;
-  --motion-enter-x: -12px;
-  --motion-window-y: 10px;
-  --motion-window-scale: 0.985;
-  --motion-menu-scale: 0.96;
-  --motion-activity-opacity: 0.35;
 
   --window-control-size: 28px;
   --window-control-icon-size: 14px;
@@ -258,7 +229,6 @@
   --layer-modal: 80;
   --layer-toast: 90;
 
-  /* Richer, livelier paintings behind Liquid Glass (default: seaport-at-sunrise) */
   --desktop-art: url("/art/seaport-at-sunrise.jpg");
   --desktop-art-position: center 48%;
   --desktop-art-filter: saturate(0.88) brightness(1.04) contrast(0.95);
@@ -280,33 +250,28 @@
     light-dark(rgb(241 237 226 / 20%), rgb(15 12 9 / 58%))
   );
 }
-
 [data-background="vesuvius-from-portici"] {
   --color-river: light-dark(#7b7a8d, #9c9ab8);
   --color-river-deep: #59596e;
   --surface-rgb: 248 249 252;
   --desktop-art: url("/art/vesuvius-from-portici.jpg");
-  --desktop-art-position: center 48%;
   --desktop-art-filter: saturate(0.86) brightness(1.08) contrast(0.92);
   --desktop-art-scrim: linear-gradient(
     light-dark(rgb(239 239 232 / 26%), rgb(14 15 22 / 40%)),
     light-dark(rgb(227 232 225 / 18%), rgb(11 12 19 / 52%))
   );
 }
-
 [data-background="gulf-of-marseille"] {
   --color-river: light-dark(#597994, #70a0c4);
   --color-river-deep: #355978;
   --surface-rgb: 244 249 252;
   --desktop-art: url("/art/gulf-of-marseille.jpg");
-  --desktop-art-position: center 48%;
   --desktop-art-filter: saturate(0.92) brightness(1.04) contrast(0.95);
   --desktop-art-scrim: linear-gradient(
     light-dark(rgb(237 244 248 / 28%), rgb(10 17 24 / 42%)),
     light-dark(rgb(224 236 245 / 18%), rgb(9 15 22 / 54%))
   );
 }
-
 [data-background="grand-canal-venice"] {
   --color-river: light-dark(#6c8286, #79aeb3);
   --color-river-deep: #405e65;
@@ -319,7 +284,6 @@
     light-dark(rgb(231 240 241 / 14%), rgb(10 17 20 / 58%))
   );
 }
-
 [data-background="keelmen-by-moonlight"] {
   --color-river: light-dark(#85718a, #ad93b8);
   --color-river-deep: #624b69;
@@ -333,104 +297,83 @@
   );
 }
 
-/* ==========================================================================
-   Dark Mode — color-scheme + non-color/JS-read token overrides
-   ========================================================================== */
 :root[data-theme="dark"] {
   color-scheme: dark;
 }
-
 :root[data-theme="dark"],
 :root[data-theme="dark"] [data-background] {
   --color-ink-inverse: #0e1413;
   --color-river-deep: #7ec4cc;
   --surface-rgb: 20 27 25;
   --auth-brand-scrim-opacity: 0.72;
-  --frost-saturation-chrome: 1.85;
-  --frost-saturation-popover: 1.95;
-  --frost-saturation-window: 1.6;
-  --frost-brightness-chrome: 1.08;
-  --frost-brightness-window: 1.04;
+  --backdrop-control: blur(16px) saturate(1.85) brightness(1.08);
+  --backdrop-chrome: blur(24px) saturate(1.85) brightness(1.08);
+  --backdrop-popover: blur(32px) saturate(1.95) brightness(1.08);
+  --backdrop-window: blur(28px) saturate(1.6) brightness(1.04);
   --shadow-segment-active:
     0 2px 8px rgb(0 0 0 / 32%), inset 0 1px 0 rgb(255 255 255 / 24%),
     inset 0 0 0 0.5px rgb(255 255 255 / 12%);
-  --shadow-control:
-    0 8px 28px rgb(0 0 0 / 34%), 0 1px 2px rgb(0 0 0 / 28%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
+  --shadow-control: 0 8px 28px rgb(0 0 0 / 34%), 0 1px 2px rgb(0 0 0 / 28%), var(--glass-edge);
+  --shadow-control-hover:
+    0 14px 36px rgb(0 0 0 / 46%), 0 3px 8px rgb(0 0 0 / 34%), inset 0 1px 0 rgb(255 255 255 / 30%),
+    inset 0 0 0 0.5px var(--glass-border-strong);
   --shadow-control-active: 0 4px 14px rgb(0 0 0 / 38%), inset 0 1px 0 var(--glass-specular-top);
   --shadow-primary:
     0 6px 20px color-mix(in srgb, var(--color-river-deep) 28%, rgb(0 0 0 / 40%)),
     inset 0 1px 0 rgb(255 255 255 / 44%), inset 0 -1px 0 rgb(0 0 0 / 16%);
-  --shadow-card:
-    0 8px 26px rgb(0 0 0 / 32%), 0 1px 2px rgb(0 0 0 / 24%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
+  --shadow-card: 0 8px 26px rgb(0 0 0 / 32%), 0 1px 2px rgb(0 0 0 / 24%), var(--glass-edge);
   --shadow-card-hover:
     0 14px 36px rgb(0 0 0 / 42%), 0 2px 6px rgb(0 0 0 / 28%), inset 0 1px 0 rgb(255 255 255 / 28%),
     inset 0 0 0 0.5px var(--glass-border);
-  --shadow-float:
-    0 22px 58px rgb(0 0 0 / 50%), 0 4px 10px rgb(0 0 0 / 32%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
-  --shadow-window:
-    0 28px 90px rgb(0 0 0 / 54%), 0 6px 16px rgb(0 0 0 / 32%),
-    inset 0 1px 0 var(--glass-specular-top), inset 0 0 0 0.5px var(--glass-specular-inner);
+  --shadow-float: 0 22px 58px rgb(0 0 0 / 50%), 0 4px 10px rgb(0 0 0 / 32%), var(--glass-edge);
+  --shadow-window: 0 28px 90px rgb(0 0 0 / 54%), 0 6px 16px rgb(0 0 0 / 32%), var(--glass-edge);
   --desktop-art-filter: saturate(1.12) brightness(0.58) contrast(1.06);
 }
-
 :root[data-theme="dark"] [data-background="the-harvesters"] {
   --color-river-deep: #dfbd7e;
   --surface-rgb: 29 24 18;
   --desktop-art-filter: saturate(1.14) brightness(0.54) contrast(1.06);
 }
-
 :root[data-theme="dark"] [data-background="vesuvius-from-portici"] {
   --color-river-deep: #bab8e6;
   --surface-rgb: 22 23 32;
   --desktop-art-filter: saturate(1.08) brightness(0.64) contrast(1.04);
 }
-
 :root[data-theme="dark"] [data-background="gulf-of-marseille"] {
   --color-river-deep: #85c0eb;
   --surface-rgb: 17 24 32;
   --desktop-art-filter: saturate(1.16) brightness(0.58) contrast(1.06);
 }
-
 :root[data-theme="dark"] [data-background="grand-canal-venice"] {
   --color-river-deep: #8acbd1;
   --surface-rgb: 18 26 29;
   --desktop-art-filter: saturate(1.08) brightness(0.54) contrast(1.06);
 }
-
 :root[data-theme="dark"] [data-background="keelmen-by-moonlight"] {
   --color-river-deep: #cca8dc;
   --surface-rgb: 26 20 31;
   --desktop-art-filter: saturate(1.12) brightness(0.62) contrast(1.05);
 }
 
-/* ==========================================================================
-   Accessibility & Capability Fallbacks (Light + Dark)
-   ========================================================================== */
 @media (prefers-reduced-transparency: reduce) {
   :root,
   [data-background] {
     --material-chrome: rgb(var(--surface-rgb));
-    --material-chrome-hover: rgb(var(--surface-rgb));
-    --material-window: rgb(var(--surface-rgb));
-    --material-document: rgb(var(--surface-rgb));
-    --material-popover: rgb(var(--surface-rgb));
-    --material-document-popover: rgb(var(--surface-rgb));
-    --material-panel: rgb(var(--surface-rgb));
-    --material-card: rgb(var(--surface-rgb));
-    --material-card-hover: rgb(var(--surface-rgb));
-    --material-board-card: rgb(var(--surface-rgb));
-    --material-board-card-hover: rgb(var(--surface-rgb));
-    --material-tooltip: rgb(var(--surface-rgb));
-    --glass-subtle: rgb(var(--surface-rgb));
+    --material-chrome-hover: var(--material-chrome);
+    --material-window: var(--material-chrome);
+    --material-document: var(--material-chrome);
+    --material-popover: var(--material-chrome);
+    --material-document-popover: var(--material-chrome);
+    --material-panel: var(--material-chrome);
+    --material-board-card: var(--material-chrome);
+    --material-board-card-hover: var(--material-chrome);
+    --material-tooltip: var(--material-chrome);
+    --glass-subtle: var(--material-chrome);
     --backdrop-control: none;
     --backdrop-chrome: none;
     --backdrop-popover: none;
     --backdrop-window: none;
     --backdrop-backdrop: none;
-    --backdrop-menu-backdrop: none;
   }
 }
 

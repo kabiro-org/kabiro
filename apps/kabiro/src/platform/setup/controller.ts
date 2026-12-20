@@ -11,7 +11,7 @@ import {
 import { formatUuidV5 } from "#domain/schema-primitives";
 import { type createForgejoClient, ForgeConflictError } from "#forge/forge";
 import { CommandError } from "../../shared/command-error";
-import { commitProjectRegistrationIn, createAccessController } from "../access/api";
+import { commitProjectRegistrationIn, requireSystemManagerIn } from "../access/api";
 import { logFailure } from "../server/failure-log";
 import { starterFiles } from "./starter";
 
@@ -37,25 +37,20 @@ function formatSetupFailure(error: unknown, kind: "starter" | "import"): string 
   if (error instanceof CommandError) return error.message;
   if (error instanceof ForgeConflictError)
     return "A repository with that name already exists in Forge.";
+  const msg = error instanceof Error ? error.message : "";
   const status = error instanceof Error ? (error as { status?: unknown }).status : null;
   if (status === 401 || status === 403)
     return "Repository authentication failed. Check your access token and repository permissions.";
   if (status === 404)
     return "The source repository could not be found. Check the Git URL and access token.";
   if (status === 422) {
-    if (
-      error instanceof Error &&
-      /authentication failed|could not read username/i.test(error.message)
-    )
+    if (/authentication failed|could not read username/i.test(msg))
       return "Repository authentication failed. Enter an access token for private repositories.";
     return kind === "import"
       ? "The repository could not be imported. Check the Git URL, access token, and repository name."
       : "The repository could not be created. Check the repository name and try again.";
   }
-  if (
-    error instanceof Error &&
-    /KABIRO_STARTER_IMAGES|Starter images|Starter creation requires/.test(error.message)
-  )
+  if (/KABIRO_STARTER_IMAGES|Starter images|Starter creation requires/.test(msg))
     return "Starter project images are not configured for this installation. Contact an administrator.";
   return kind === "import"
     ? "Repository import could not finish. Check the Git URL and access token."
@@ -82,14 +77,12 @@ export function createProjectSetupController(options: {
   forgeOwner: string;
   forgeOrigin: string;
   importOrigins: readonly string[];
-  access?: Pick<ReturnType<typeof createAccessController>, "requireSystemManager">;
   createProjectIn: SetupCreateProjectIn;
   onCreated(projectID: string, userID: string): Promise<void>;
 }) {
   const { db } = options.database;
-  const access = options.access ?? createAccessController(options.database);
 
-  async function createOrImportRepository(
+  async function createOrImportRepo(
     repository: { owner: string; name: string },
     input: { setupID: string; kind: "starter" | "import"; sourceURL: string },
     importToken?: string,
@@ -103,12 +96,9 @@ export function createProjectSetupController(options: {
       });
     } catch (cause) {
       if (input.kind === "import") {
-        const leftover = await options.forge
-          .setupRepository(repository, input.setupID)
-          .catch(() => null);
-        if (leftover?.empty) {
+        const leftover = await options.forge.setupRepository(repository).catch(() => null);
+        if (leftover?.empty)
           await options.forge.deleteRepository(repository).catch(() => undefined);
-        }
       }
       throw cause;
     }
@@ -119,23 +109,23 @@ export function createProjectSetupController(options: {
     importToken?: string,
   ) {
     const repository = { owner: options.forgeOwner, name: input.slug };
-    let observed = await options.forge.setupRepository(repository, input.setupID);
-    // Forgejo leaves an empty placeholder repository behind when an earlier import
-    // fails (e.g. missing token on a private repo). Clear it so retries succeed cleanly.
+    const expectedDesc = `Kabiro Project setup ${input.setupID}`;
+    let observed = await options.forge.setupRepository(repository);
+    if (observed?.description && observed.description !== expectedDesc)
+      throw new ForgeConflictError("A repository with that name already exists in Forge.");
     if (input.kind === "import" && observed?.empty) {
       await options.forge.deleteRepository(repository).catch(() => undefined);
       observed = null;
     }
-    observed ??= await createOrImportRepository(repository, input, importToken);
+    observed ??= await createOrImportRepo(repository, input, importToken);
     if (isStarterProjectKind(input.kind)) {
-      if (!(await options.forge.getBranch(repository, observed.defaultBranch || "main"))) {
+      if (!(await options.forge.getBranch(repository, observed.defaultBranch || "main")))
         await options.forge.createSetupFiles({
           repository,
           branch: "main",
           files: await starterFiles(),
           setupID: input.setupID,
         });
-      }
       return "main";
     }
     if (observed.empty)
@@ -163,67 +153,6 @@ export function createProjectSetupController(options: {
       .where(eq(project.id, projectID))
       .limit(1);
 
-  async function commitCreatedProject(input: {
-    userID: string;
-    setupID: string;
-    projectID: string;
-    name: string;
-    slug: string;
-    kind: "starter" | "import";
-    branch: string;
-  }) {
-    let committedRow: { id: string; name: string; slug: string; kind: string | null } | undefined;
-    await db.transaction(async (tx) => {
-      const [manager] = await tx
-        .select({ userID: authUser.id })
-        .from(authUser)
-        .where(and(eq(authUser.id, input.userID), isNotNull(authUser.administratorSince)));
-      if (!manager) throw new CommandError("forbidden", "System Manager access required");
-
-      const [existing] = await selectCommitted(tx, input.projectID);
-      if (existing) {
-        committedRow = existing;
-        return;
-      }
-
-      const repositoryUrl = new URL(
-        `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(input.slug)}`,
-        `${options.forgeOrigin}/`,
-      ).toString();
-      const intent = {
-        kind: input.kind,
-        state: "committed" as const,
-        userID: input.userID,
-        setupID: input.setupID,
-      };
-      await commitProjectRegistrationIn(
-        tx,
-        { id: input.projectID, createdBy: input.userID },
-        {
-          createProject: () =>
-            options.createProjectIn(tx, {
-              id: input.projectID,
-              slug: input.slug,
-              name: input.name,
-              repositoryUrl,
-              defaultBranch: input.branch,
-              actorTemplatePath: ".kabiro/actor-template.json",
-              createdBy: input.userID,
-            }),
-          afterAccessEnqueued: async (commitTx) => {
-            await commitTx
-              .update(project)
-              .set({
-                setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${JSON.stringify(intent)}::text::jsonb)`,
-              })
-              .where(eq(project.id, input.projectID));
-          },
-        },
-      );
-    });
-    return committedRow;
-  }
-
   const toView = (
     row: { id: string; name: string; slug: string; kind: string | null },
     fallbackKind: "starter" | "import",
@@ -243,8 +172,61 @@ export function createProjectSetupController(options: {
     if (taken) throw new CommandError("conflict", "A Project with that slug already exists.");
   }
 
+  async function commitCreatedProject(input: {
+    userID: string;
+    projectID: string;
+    name: string;
+    slug: string;
+    kind: "starter" | "import";
+    branch: string;
+  }) {
+    let committed: { id: string; name: string; slug: string; kind: string | null } | undefined;
+    await db.transaction(async (tx) => {
+      const [manager] = await tx
+        .select({ userID: authUser.id })
+        .from(authUser)
+        .where(and(eq(authUser.id, input.userID), isNotNull(authUser.administratorSince)));
+      if (!manager) throw new CommandError("forbidden", "System Manager access required");
+      const [existing] = await selectCommitted(tx, input.projectID);
+      if (existing) {
+        committed = existing;
+        return;
+      }
+      const repositoryUrl = new URL(
+        `${encodeURIComponent(options.forgeOwner)}/${encodeURIComponent(input.slug)}`,
+        `${options.forgeOrigin}/`,
+      ).toString();
+      const intent = JSON.stringify({ kind: input.kind, state: "committed" });
+      await commitProjectRegistrationIn(
+        tx,
+        { id: input.projectID, createdBy: input.userID },
+        {
+          createProject: () =>
+            options.createProjectIn(tx, {
+              id: input.projectID,
+              slug: input.slug,
+              name: input.name,
+              repositoryUrl,
+              defaultBranch: input.branch,
+              actorTemplatePath: ".kabiro/actor-template.json",
+              createdBy: input.userID,
+            }),
+          afterAccessEnqueued: async (commitTx) => {
+            await commitTx
+              .update(project)
+              .set({
+                setupState: expression`${project.setupState} || jsonb_build_object('repositoryIntent', ${intent}::text::jsonb)`,
+              })
+              .where(eq(project.id, input.projectID));
+          },
+        },
+      );
+    });
+    return committed;
+  }
+
   async function create(userID: string, input: unknown): Promise<ProjectSetupView> {
-    await access.requireSystemManager(userID);
+    await requireSystemManagerIn(db, userID);
     const value = projectSetupCreate.parse(input);
     const sourceURL = resolveSourceURL(value, options.importOrigins);
     if (value.importToken && value.kind !== "import")
@@ -261,16 +243,15 @@ export function createProjectSetupController(options: {
         { setupID, slug: value.slug, kind: value.kind, sourceURL },
         value.importToken,
       );
-      const committedRow = await commitCreatedProject({
+      const committed = await commitCreatedProject({
         userID,
-        setupID,
         projectID,
         name: value.name,
         slug: value.slug,
         kind: value.kind,
         branch,
       });
-      if (committedRow) return toView(committedRow, value.kind);
+      if (committed) return toView(committed, value.kind);
       await options.onCreated(projectID, userID);
       return toView(
         { id: projectID, name: value.name, slug: value.slug, kind: value.kind },
@@ -290,8 +271,10 @@ export function createProjectSetupController(options: {
         kind: value.kind,
       });
       if (error instanceof CommandError) throw error;
-      const code = error instanceof ForgeConflictError ? "conflict" : "unavailable";
-      throw new CommandError(code, formatSetupFailure(error, value.kind));
+      throw new CommandError(
+        error instanceof ForgeConflictError ? "conflict" : "unavailable",
+        formatSetupFailure(error, value.kind),
+      );
     }
   }
 

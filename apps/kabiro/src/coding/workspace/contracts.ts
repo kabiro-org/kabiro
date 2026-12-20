@@ -1,5 +1,3 @@
-import { z } from "zod";
-
 export type PersonalCodingMessage = {
   id: string;
   role: "user" | "assistant";
@@ -20,7 +18,7 @@ export type PersonalCodingDirtyFile = {
   status: string;
 };
 
-export type PersonalCodingFormOption = {
+type PersonalCodingFormOption = {
   value: string;
   label: string;
   description?: string;
@@ -61,11 +59,8 @@ export type PersonalCodingView = {
   canUndoLast: boolean;
 };
 
-const sourceWorkspaceViewSchema = z.object({
-  workspaceID: z.uuid(),
-  serviceID: z.string(),
-  epoch: z.number().int().positive(),
-  state: z.enum(["preparing", "ready", "paused", "failed", "stopped"]),
-  failure: z.string().nullable(),
-});
-export type WorkspaceSourceView = z.infer<typeof sourceWorkspaceViewSchema>;
+export type WorkspaceSourceView = {
+  workspaceID: string;
+  state: "preparing" | "ready" | "paused" | "failed" | "stopped";
+  failure: string | null;
+};

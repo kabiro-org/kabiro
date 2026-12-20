@@ -1,15 +1,17 @@
-import { createContext, createSignal, useContext } from "solid-js";
-import type { InterviewQuestion } from "#domain/conversation";
+import { type Accessor, createContext, createStore, useContext } from "solid-js";
+import type { EpicProposal, InterviewQuestion } from "#domain/conversation";
 import type { Change, PersonalTicketDraft, Ticket } from "../../coding/change/contracts";
 import type { RuntimeAttempt } from "../../coding/runtime/contracts";
 import { deriveWorkspaceID } from "../../coding/workspace/client";
+import type { ActivityNavigationRequest } from "../../coding/workspace/ide-messages";
 import { ticketReference } from "../../planning/projects/contracts";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import { type TranslationKey, t } from "../i18n/client";
 import type { IconName } from "../ui/icon";
 import type { ThemePreference } from "../ui/theme";
+import type { StudioWindowChrome } from "../ui/workspace-chrome";
 import type { DesktopContext } from "./kabiro";
-import type { ComposerRequest } from "./kabiro-workspace-commands";
+import type { ComposerRequest, PendingInterviewAnswerState } from "./kabiro-workspace-commands";
 import type { DockDragPayload, OpenTicketPill } from "./top-dock";
 
 export type { ComposerRequest };
@@ -24,8 +26,7 @@ export type DesktopSpaceKind =
   | "settings"
   | "ticket-draft"
   | "epic-proposal"
-  | "trash"
-  | "inbox";
+  | "trash";
 export type ChatTarget =
   | { readonly kind: "orchestrator" }
   | { readonly kind: "ticket"; readonly ticketID: string }
@@ -35,6 +36,42 @@ export type StagePaneSlot = Exclude<SplitPaneSlot, "chat">;
 export type SplitDropSide = "left" | "right";
 export type TicketNarrativeStage = "Planning" | "Implementation" | "Review & revisions";
 export type RuntimeContextStatusTone = "success" | "warning" | "danger";
+
+export interface DesktopWorkspaceStore {
+  selectedProjectID: string | undefined;
+  selectedTicketID: string | undefined;
+  chatTarget: ChatTarget;
+  chatHistory: ChatTarget[];
+  crossProjectReturn:
+    | { readonly projectID: string; readonly projectName: string; readonly target: ChatTarget }
+    | undefined;
+  epicProposals: Record<string, EpicProposal>;
+  ideNavigation: ActivityNavigationRequest | undefined;
+  activeIDEFile: { readonly workspaceID: string; readonly path: string } | undefined;
+  pendingInterviewAnswer: PendingInterviewAnswerState | undefined;
+  syncError: string;
+  projectSearchQuery: string;
+  boardHistoryOpen: boolean;
+}
+
+export const createDesktopWorkspaceStore = (initial?: {
+  projectID?: string | undefined;
+  ticketID?: string | undefined;
+}) =>
+  createStore<DesktopWorkspaceStore>({
+    selectedProjectID: initial?.projectID,
+    selectedTicketID: initial?.ticketID,
+    chatTarget: { kind: "orchestrator" },
+    chatHistory: [],
+    crossProjectReturn: undefined,
+    epicProposals: {},
+    ideNavigation: undefined,
+    activeIDEFile: undefined,
+    pendingInterviewAnswer: undefined,
+    syncError: "",
+    projectSearchQuery: "",
+    boardHistoryOpen: false,
+  });
 
 export interface RuntimePickerItem {
   readonly id: string;
@@ -84,75 +121,27 @@ export type LayoutOptions = {
   workspaceVisible?: boolean | undefined;
   narrowPane?: "primary" | "secondary" | undefined;
 };
+export type OpenSlotMode =
+  | "solo"
+  | "stage"
+  | { readonly beside: SplitPaneSlot | null; readonly left?: SplitPaneSlot | undefined };
 
-export interface DesktopSessionContextValue {
-  readonly bootstrap: DesktopContext["bootstrap"];
-  readonly userProfile: DesktopContext["userProfile"];
-  readonly onProfileSaved: DesktopContext["onProfileSaved"];
-  readonly modelRelayConfigured: DesktopContext["modelRelayConfigured"];
-  readonly refreshModelAvailability: DesktopContext["refreshModelAvailability"];
-  readonly browserRepository: DesktopContext["browserRepository"];
-  readonly userID: DesktopContext["core"]["userID"];
-  readonly systemManager: DesktopContext["core"]["systemManager"];
-  readonly permissions: DesktopContext["core"]["permissions"];
-}
+export type DesktopShellContextValue = DesktopContext["shell"];
+export type DesktopAssistantContextValue = DesktopContext["assistant"];
 
-export interface DesktopProjectContextValue {
-  readonly signals: DesktopContext["core"]["signals"];
-  readonly planning: DesktopContext["core"]["planning"];
-  readonly board: DesktopContext["core"]["board"];
-  readonly trashTickets: DesktopContext["trashTickets"];
-  readonly studio: DesktopContext["core"]["studio"];
-  readonly lifecycle: DesktopContext["core"]["lifecycle"];
-  readonly projectSetup: DesktopContext["core"]["projectSetup"];
-  readonly setupVisible: DesktopContext["core"]["setupVisible"];
-  readonly lifecycleQuery: DesktopContext["core"]["lifecycleQuery"];
-  readonly ticketDetailQuery: DesktopContext["core"]["ticketDetailQuery"];
-  readonly deliveryQuery: DesktopContext["core"]["deliveryQuery"];
-}
-
-export interface DesktopLayoutContextValue {
-  readonly windowState: DesktopContext["core"]["windowState"];
-  readonly workspaces: DesktopContext["core"]["workspaces"];
-  readonly navigation: DesktopContext["core"]["navigation"];
-}
-
-export interface DesktopAssistantContextValue {
-  readonly conversationSelection: DesktopContext["core"]["conversationSelection"];
-  readonly conversationState: DesktopContext["core"]["conversationState"];
-  readonly agentState: DesktopContext["agentState"];
-  readonly presentation: DesktopContext["presentation"];
-  readonly assistantContextLoading: DesktopContext["core"]["assistantContextLoading"];
-  readonly assistantPending: DesktopContext["core"]["assistantPending"];
-}
-
-export interface DesktopActionsContextValue {
-  readonly commands: DesktopContext["commands"];
-  readonly controllers: DesktopContext["controllers"];
-  readonly derived: DesktopContext["derived"];
-  readonly error: DesktopContext["core"]["error"];
-  readonly setError: DesktopContext["core"]["setError"];
-  readonly pending: DesktopContext["core"]["pending"];
-  readonly mutate: DesktopContext["core"]["mutate"];
-}
-
-export const DesktopSessionContext = createContext<DesktopSessionContextValue>();
-export const DesktopProjectContext = createContext<DesktopProjectContextValue>();
-export const DesktopLayoutContext = createContext<DesktopLayoutContextValue>();
+export const DesktopShellContext = createContext<DesktopShellContextValue>();
 export const DesktopAssistantContext = createContext<DesktopAssistantContextValue>();
-export const DesktopActionsContext = createContext<DesktopActionsContextValue>();
+export const StudioWindowChromeContext = createContext<Accessor<StudioWindowChrome> | null>(null);
 
-export const useDesktopSession = (): DesktopSessionContextValue =>
-  useContext(DesktopSessionContext);
-export const useDesktopProject = (): DesktopProjectContextValue =>
-  useContext(DesktopProjectContext);
-export const useDesktopLayout = (): DesktopLayoutContextValue => useContext(DesktopLayoutContext);
+export const useDesktopShell = (): DesktopShellContextValue => useContext(DesktopShellContext);
 export const useDesktopAssistant = (): DesktopAssistantContextValue =>
   useContext(DesktopAssistantContext);
-export const useDesktopActions = (): DesktopActionsContextValue =>
-  useContext(DesktopActionsContext);
+export const useStudioWindowChrome = (): Accessor<StudioWindowChrome | undefined> => {
+  const read = useContext(StudioWindowChromeContext);
+  return () => read?.();
+};
+
 export const MIN_SPLIT_PANE_PX = 320;
-const SPLIT_DIVIDER_PX = 10;
 
 const STATIC_SPACE_LABELS = {
   board: "desktop.home",
@@ -163,7 +152,6 @@ const STATIC_SPACE_LABELS = {
   "epic-proposal": "desktop.epicProposal",
   settings: "common.settings",
   trash: "common.trash",
-  inbox: "common.inbox",
 } as const;
 
 export const desktopSpaceLabel = (
@@ -187,6 +175,34 @@ const paneLabel = (slot: SplitPaneSlot, space: DesktopSpaceKind, ticketLabel?: s
           ? t(space === "ticket" ? "desktop.branchIde" : "desktop.ide")
           : t(space === "ticket" ? "desktop.branchPreview" : "common.preview");
 
+export function resolveSmartFollowTarget(input: {
+  readonly splitChatOpen: boolean;
+  readonly space: DesktopSpaceKind;
+  readonly selectedTicketID: string | undefined;
+  readonly ideIsTicketWorkspace: boolean;
+  readonly canDevelop: boolean;
+  readonly currentTarget: ChatTarget;
+  readonly hasUnsentDraft: boolean;
+  readonly hasActiveReply: boolean;
+  readonly hasActiveStream: boolean;
+}): ChatTarget | undefined {
+  if (!input.splitChatOpen) return undefined;
+  if (input.hasUnsentDraft || input.hasActiveReply || input.hasActiveStream) return undefined;
+  let desired: ChatTarget | undefined;
+  if (input.space === "board") desired = { kind: "orchestrator" };
+  else if (input.space === "ticket" && input.selectedTicketID)
+    desired = { kind: "ticket", ticketID: input.selectedTicketID };
+  else if (input.space === "my-ide" && input.canDevelop && !input.ideIsTicketWorkspace)
+    desired = { kind: "coding" };
+  if (!desired) return undefined;
+  if (desired.kind === input.currentTarget.kind) {
+    if (desired.kind !== "ticket") return undefined;
+    if (input.currentTarget.kind === "ticket" && input.currentTarget.ticketID === desired.ticketID)
+      return undefined;
+  }
+  return desired;
+}
+
 export const isSplitSwappable = (layout: Pick<SplitLayout, "primary" | "secondary">): boolean =>
   layout.secondary !== null && layout.primary !== "chat" && layout.secondary !== "chat";
 
@@ -200,7 +216,6 @@ const TAB_VIEW_TO_SPACE: Record<WorkspaceTab["view"], DesktopSpaceKind> = {
   "ticket-draft": "ticket-draft",
   "epic-proposal": "epic-proposal",
   trash: "trash",
-  inbox: "inbox",
 };
 
 export const resolveDesktopSpace = (
@@ -225,43 +240,59 @@ export const createInitialDesktopLayout = (): DesktopLayoutState => ({
   narrowPane: "primary",
 });
 
-export function openSolo(
+/** Declarative 2-slot layout transition: open solo, stage-preserving, or beside a companion slot. */
+export function openLayout(
   state: DesktopLayoutState,
   slot: SplitPaneSlot,
+  mode: OpenSlotMode = "solo",
   options?: LayoutOptions,
 ): DesktopLayoutState {
   const workspaceVisible = options?.workspaceVisible ?? state.workspaceVisible;
   const narrowPane = options?.narrowPane ?? "primary";
-  if (slot !== "chat") return { workspaceVisible, primary: slot, secondary: null, narrowPane };
-  const remembered: StagePaneSlot | undefined =
-    state.secondary && state.secondary !== "chat"
-      ? state.secondary
-      : state.primary !== "chat"
-        ? state.primary
-        : state.returnSlot;
-  return {
-    workspaceVisible,
-    primary: "chat",
-    secondary: null,
-    narrowPane,
-    ...(remembered ? { returnSlot: remembered } : {}),
-  };
-}
-
-export function openBeside(
-  state: DesktopLayoutState,
-  left: SplitPaneSlot,
-  right: SplitPaneSlot | null,
-  options?: LayoutOptions,
-): DesktopLayoutState {
-  if (!right || left === right) return openSolo(state, left, options);
-  const workspaceVisible = options?.workspaceVisible ?? state.workspaceVisible;
-  const narrowPane = options?.narrowPane ?? "primary";
+  if (mode === "stage")
+    return {
+      workspaceVisible,
+      primary: state.primary === "chat" ? "chat" : slot,
+      secondary: state.primary === "chat" && slot !== "chat" ? slot : null,
+      narrowPane,
+    };
+  if (mode === "solo") {
+    if (slot !== "chat") return { workspaceVisible, primary: slot, secondary: null, narrowPane };
+    const remembered: StagePaneSlot | undefined =
+      state.secondary && state.secondary !== "chat"
+        ? state.secondary
+        : state.primary !== "chat"
+          ? state.primary
+          : state.returnSlot;
+    return {
+      workspaceVisible,
+      primary: "chat",
+      secondary: null,
+      narrowPane,
+      ...(remembered ? { returnSlot: remembered } : {}),
+    };
+  }
+  const companion = mode.beside;
+  if (!companion || companion === slot) return openLayout(state, slot, "solo", options);
+  const [left, right] = mode.left === companion ? [companion, slot] : [slot, companion];
   return right === "chat"
     ? { workspaceVisible, primary: "chat", secondary: left, narrowPane }
     : { workspaceVisible, primary: left, secondary: right, narrowPane };
 }
 
+export const openSolo = (state: DesktopLayoutState, slot: SplitPaneSlot, options?: LayoutOptions) =>
+  openLayout(state, slot, "solo", options);
+export const openBeside = (
+  state: DesktopLayoutState,
+  left: SplitPaneSlot,
+  right: SplitPaneSlot | null,
+  options?: LayoutOptions,
+) => openLayout(state, left, { beside: right }, options);
+export const openStageSpace = (
+  state: DesktopLayoutState,
+  stageSlot: StagePaneSlot,
+  workspaceVisible: boolean,
+) => openLayout(state, stageSlot, "stage", { workspaceVisible });
 export const swapPanes = (state: DesktopLayoutState): DesktopLayoutState =>
   isSplitSwappable(state) && state.secondary
     ? {
@@ -296,17 +327,6 @@ export function dockChat(
   };
 }
 
-export const openStageSpace = (
-  state: DesktopLayoutState,
-  stageSlot: StagePaneSlot,
-  workspaceVisible: boolean,
-): DesktopLayoutState => ({
-  workspaceVisible,
-  primary: state.primary === "chat" ? "chat" : stageSlot,
-  secondary: state.primary === "chat" ? stageSlot : null,
-  narrowPane: "primary",
-});
-
 export function closePane(
   state: DesktopLayoutState,
   slot: SplitPaneSlot,
@@ -339,7 +359,7 @@ const chatSplitRatio = (
   secondary: SplitPaneSlot,
   space: DesktopSpaceKind,
   sparseInterview: boolean,
-): number => (secondary === "board" ? 32 : space === "ticket" ? (sparseInterview ? 58 : 36) : 34);
+) => (secondary === "board" ? 32 : space === "ticket" ? (sparseInterview ? 58 : 36) : 34);
 
 function defaultSplitRatio(
   primary: SplitPaneSlot,
@@ -386,11 +406,9 @@ export function resolvePaneLayout(
   };
 }
 
-const sameChatTarget = (a: ChatTarget, b: ChatTarget): boolean =>
+const sameChatTarget = (a: ChatTarget, b: ChatTarget) =>
   a.kind === b.kind &&
-  (a.kind === "ticket"
-    ? a.ticketID === (b as Extract<ChatTarget, { kind: "ticket" }>).ticketID
-    : true);
+  (a.kind !== "ticket" || a.ticketID === (b as Extract<ChatTarget, { kind: "ticket" }>).ticketID);
 
 export function pushChatHistory(
   history: readonly ChatTarget[],
@@ -417,8 +435,7 @@ export function resolvePersonalDraftOpen(input: {
   readonly stage?: "inbox" | "ready" | undefined;
 }) {
   const primaryTabID = `ticket-draft:${input.projectID}`;
-  const hasDirty =
-    input.retained.title.trim().length > 0 || input.retained.description.trim().length > 0;
+  const hasDirty = Boolean(input.retained.title.trim() || input.retained.description.trim());
   const keepPrimaryIntact = Boolean(
     input.proposed && hasDirty && input.retained.id !== input.proposed.id,
   );
@@ -484,18 +501,6 @@ export function planSplitDrop(
       };
 }
 
-export function clampSplitRatio(
-  requestedPercent: number,
-  containerWidthPx: number,
-  minPanePx = MIN_SPLIT_PANE_PX,
-  dividerPx = SPLIT_DIVIDER_PX,
-): number {
-  const usable = Math.max(1, containerWidthPx - dividerPx);
-  if (usable <= minPanePx * 2) return 50;
-  const minPercent = (minPanePx / usable) * 100;
-  return Math.max(minPercent, Math.min(100 - minPercent, Math.round(requestedPercent * 10) / 10));
-}
-
 export const resolveTimelineItemChapter = (
   item: {
     kind: "conversation" | "change-agent" | "activity-group";
@@ -509,30 +514,11 @@ export const resolveTimelineItemChapter = (
       ? "Review & revisions"
       : "Planning";
 
-type ActiveIDEFile = { readonly workspaceID: string; readonly path: string } | undefined;
-let activeIDEFileSignal: ReturnType<typeof createSignal<ActiveIDEFile>> | undefined;
-
-function getActiveIDEFileSignal() {
-  activeIDEFileSignal ??= createSignal<ActiveIDEFile>(undefined);
-  return activeIDEFileSignal;
-}
-
-export function activeIDEFile(): ActiveIDEFile {
-  if (typeof window === "undefined" && !activeIDEFileSignal) return undefined;
-  return getActiveIDEFileSignal()[0]();
-}
-
-export function setActiveIDEFile(
-  next: ActiveIDEFile | ((prev: ActiveIDEFile) => ActiveIDEFile),
-): void {
-  getActiveIDEFileSignal()[1](next as never);
-}
-
 export function resolvePickerSelection(
   sections: readonly RuntimePickerSection[],
   selectedID: string,
   hasFallback: boolean,
-): { item: RuntimePickerItem | undefined; choiceCount: number } {
+) {
   let choiceCount = 0;
   let first: RuntimePickerItem | undefined;
   let exact: RuntimePickerItem | undefined;
@@ -632,13 +618,6 @@ export function selectOpenTicketPills(params: {
     );
 }
 
-interface DesktopSpaceDeps {
-  readonly session: DesktopSessionContextValue;
-  readonly project: DesktopProjectContextValue;
-  readonly layout: DesktopLayoutContextValue;
-  readonly actions: DesktopActionsContextValue;
-}
-
 export type DesktopSpaceDescriptor = {
   readonly id: "home" | "system" | "wiki" | "ide" | "preview";
   readonly paletteId: string;
@@ -650,12 +629,13 @@ export type DesktopSpaceDescriptor = {
   readonly kbd: string;
   readonly icon: IconName;
   readonly drag?: DockDragPayload;
-  readonly isActive: (d: DesktopSpaceDeps) => boolean;
-  readonly isAvailable: (d: DesktopSpaceDeps) => boolean;
-  readonly open: (d: DesktopSpaceDeps, beside: boolean) => void;
+  readonly isActive: (shell: DesktopShellContextValue) => boolean;
+  readonly isAvailable: (shell: DesktopShellContextValue) => boolean;
+  readonly isVisible?: ((shell: DesktopShellContextValue) => boolean) | undefined;
+  readonly open: (shell: DesktopShellContextValue, beside: boolean) => void;
 };
 
-const hasProject = (d: DesktopSpaceDeps) => Boolean(d.project.board.selectedProject());
+const hasProject = (shell: DesktopShellContextValue) => Boolean(shell.board.selectedProject());
 
 export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
   {
@@ -668,9 +648,9 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     chordKey: "h",
     kbd: "G,H",
     icon: "home",
-    isActive: (d) => d.layout.windowState.desktopSpace() === "board",
+    isActive: (s) => s.windowState.desktopSpace() === "board",
     isAvailable: () => true,
-    open: (d) => d.actions.commands.spaceActions.openHome(),
+    open: (s) => s.commands.spaceActions.openHome(),
   },
   {
     id: "system",
@@ -683,11 +663,11 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,S",
     icon: "system",
     drag: { kind: "system" },
-    isActive: (d) => d.layout.windowState.desktopSpace() === "system",
-    isAvailable: (d) =>
-      hasProject(d) &&
-      (d.session.permissions.canDevelopProject() || d.session.permissions.canManageProject()),
-    open: (d, b) => d.actions.derived.openSystemSpace(b),
+    isActive: (s) => s.windowState.desktopSpace() === "system",
+    isVisible: (s) => s.permissions.canDevelopProject() || s.permissions.canManageProject(),
+    isAvailable: (s) =>
+      hasProject(s) && (s.permissions.canDevelopProject() || s.permissions.canManageProject()),
+    open: (s, b) => s.derived.openSystemSpace(b),
   },
   {
     id: "wiki",
@@ -700,9 +680,9 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,W",
     icon: "knowledge",
     drag: { kind: "wiki" },
-    isActive: (d) => d.layout.windowState.desktopSpace() === "wiki",
+    isActive: (s) => s.windowState.desktopSpace() === "wiki",
     isAvailable: hasProject,
-    open: (d, b) => void d.actions.commands.openWikiSpace(b),
+    open: (s, b) => void s.commands.openWikiSpace(b),
   },
   {
     id: "ide",
@@ -715,9 +695,10 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,I",
     icon: "ide",
     drag: { kind: "ide" },
-    isActive: (d) => d.layout.windowState.hasPane("ide"),
-    isAvailable: (d) => hasProject(d) && d.session.permissions.canDevelopProject(),
-    open: (d, b) => void d.actions.commands.spaceActions.openPersonalIDE(b),
+    isActive: (s) => s.windowState.hasPane("ide"),
+    isVisible: (s) => s.permissions.canDevelopProject(),
+    isAvailable: (s) => hasProject(s) && s.permissions.canDevelopProject(),
+    open: (s, b) => void s.commands.spaceActions.openPersonalIDE(b),
   },
   {
     id: "preview",
@@ -730,10 +711,9 @@ export const DESKTOP_SPACES: readonly DesktopSpaceDescriptor[] = [
     kbd: "G,P",
     icon: "preview",
     drag: { kind: "preview" },
-    isActive: (d) => d.layout.windowState.hasPane("preview"),
-    isAvailable: (d) =>
-      hasProject(d) && Boolean(d.actions.commands.spaceActions.mainPreviewTarget()),
-    open: (d, b) => void d.actions.commands.spaceActions.openLiveApp(b),
+    isActive: (s) => s.windowState.hasPane("preview"),
+    isAvailable: (s) => hasProject(s) && Boolean(s.commands.spaceActions.mainPreviewTarget()),
+    open: (s, b) => void s.commands.spaceActions.openLiveApp(b),
   },
 ];
 

@@ -22,12 +22,7 @@ export function EpicEditor(props: {
   const excluded = () =>
     props.current ? epicFamilyIds(props.epics, props.current.id) : new Set<string>();
   return (
-    <Dialog
-      open={true}
-      onOpenChange={(next) => {
-        if (!next) props.onClose();
-      }}
-    >
+    <Dialog open={true} onOpenChange={(next) => !next && props.onClose()}>
       <DialogBackdrop />
       <DialogContent
         class="ticket-create-dialog epic-editor max-h-[calc(100dvh-var(--space-8))] w-[min(30rem,calc(100vw-var(--space-8)))] max-w-[calc(100vw-var(--space-8))] overflow-auto border border-line-subtle p-0 text-ink"
@@ -36,7 +31,7 @@ export function EpicEditor(props: {
       >
         <WindowHeading
           eyebrow={t("common.planning")}
-          title={props.current ? t("tickets.epicEditorEditTitle") : t("tickets.epicEditorNewTitle")}
+          title={t(props.current ? "tickets.epicEditorEditTitle" : "tickets.epicEditorNewTitle")}
           titleID="epic-editor-title"
           onClose={props.onClose}
         />

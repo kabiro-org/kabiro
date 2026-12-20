@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createTwoFilesPatch } from "diff";
 import { and, eq, isNull, sql as query } from "drizzle-orm";
-import type { DbExecutor } from "#db/client";
+import type { createDatabase, DbExecutor } from "#db/client";
 import { notifyChangeById } from "#db/invalidation";
 import { candidateReview } from "#db/schema";
 import type { BuildBrowserCall, BuildBrowserResult } from "#domain/agent-execution";
@@ -8,149 +8,377 @@ import {
   type CandidateReviewResult,
   candidateReviewCallInput,
   candidateReviewToolCatalogue,
-  reviewNeedsBrowser,
 } from "#domain/review";
+import type { createForgejoClient } from "#forge/forge";
+import { forgeRepositoryFromURL } from "#forge/repository";
 import { CommandError } from "../../shared/command-error";
+import { runBounded } from "../../shared/run-bounded";
 import { createAgentTurnStore } from "../turn-authority/api";
-import {
-  actualAppObservation,
-  createEnvForgeClient,
-  createReviewSourceReader,
-  type Database,
-  executeReviewSourceTool,
-  formatReviewTextResult,
-  type Inventory,
-  isCandidateSourceObservation,
-  type ReviewCall,
-  type ReviewForgeClient,
-  type ReviewScope,
-  readForgeEnvBinding,
-} from "./candidate-review-tools";
 
-type ReviewRowArray = Array<Record<string, unknown>>;
+type ReviewForgeClient = ReturnType<typeof createForgejoClient>;
+type Inventory = Array<{ path: string; sha: string; size: number }>;
+type ReviewScope = {
+  id: string;
+  changeID: string;
+  commitSHA: string;
+  baseSHA: string;
+  repositoryURL: string;
+  criteria: number;
+  result: unknown;
+  previousSHA: string | null;
+  attemptID: string;
+};
+type ReviewCall = ReturnType<typeof candidateReviewCallInput.parse>;
+type ReviewScenarioRow = Record<string, unknown>;
 
-const asRowArray = (value: unknown): ReviewRowArray =>
-  Array.isArray(value) ? (value as ReviewRowArray) : [];
+const MAX_REVIEW_FILE_BYTES = 1_048_576;
+const asScenarioRows = (value: unknown): ReviewScenarioRow[] =>
+  Array.isArray(value) ? (value as ReviewScenarioRow[]) : [];
 
-function assertReportMutable(scope: ReviewScope) {
-  if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
-}
-
-async function loadMutableReviewScenariosIn(
-  db: DbExecutor,
-  reviewID: string,
-): Promise<ReviewRowArray> {
-  const [review] = await db
-    .select({
-      state: candidateReview.state,
-      result: candidateReview.result,
-      scenarios: candidateReview.scenarios,
-    })
-    .from(candidateReview)
-    .where(eq(candidateReview.id, reviewID));
-  if (!review || review.result !== null || !["pending", "running"].includes(review.state)) {
-    throw new CommandError(
-      "conflict",
-      "Review scenario intent and completed outcome are immutable",
-    );
-  }
-  return asRowArray(review.scenarios);
-}
-
-function extractScenarioMediaWindow(
-  evidence: ReviewRowArray,
-  scenarioID: string,
-  kind: "app" | "source",
-) {
-  const positions = evidence.flatMap((item) => {
-    const ctx = item["context"];
-    if (
-      kind !== "app" ||
-      item["scenarioId"] !== scenarioID ||
-      !actualAppObservation(item) ||
-      !ctx ||
-      typeof ctx !== "object"
-    ) {
-      return [];
-    }
-    const v = ctx as Record<string, unknown>;
-    return typeof v["recordingTimeMs"] === "number" &&
-      Number.isSafeInteger(v["recordingTimeMs"]) &&
-      v["recordingTimeMs"] >= 0 &&
-      typeof v["sessionId"] === "string"
-      ? [{ time: v["recordingTimeMs"], session: v["sessionId"] }]
-      : [];
-  });
-  const mediaSession = positions.at(-1)?.session;
-  const times = positions.filter((p) => p.session === mediaSession).map((p) => p.time);
+function formatReviewTextResult(value: unknown): BuildBrowserResult {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  const bytes = Buffer.from(text);
+  let end = 32_000;
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) end--;
   return {
-    mediaStartedMs: times.length ? Math.min(...times) : null,
-    mediaSessionId: mediaSession ?? null,
+    content: [
+      {
+        type: "text",
+        text:
+          bytes.length <= 32_000
+            ? text
+            : `${bytes.subarray(0, end).toString()}\n[Truncated. Read a smaller line range.]`,
+      },
+    ],
   };
 }
 
-function computeReviewUiRequired(
+function createReviewSourceReader(forge: ReviewForgeClient | undefined) {
+  const inventoryCache = new Map<string, Promise<Inventory>>();
+  const indexCache = new WeakMap<Inventory, ReadonlyMap<string, Inventory[number]>>();
+  const requireForge = () => {
+    if (!forge) throw new CommandError("unavailable", "Review repository reader is not configured");
+    return forge;
+  };
+  const indexOf = (files: Inventory) => {
+    let map = indexCache.get(files);
+    if (!map) {
+      map = new Map(files.map((item) => [item.path, item]));
+      indexCache.set(files, map);
+    }
+    return map;
+  };
+  const repoFor = (scope: ReviewScope) =>
+    forgeRepositoryFromURL(
+      scope.repositoryURL,
+      () => new Error("Review repository is not the configured Project forge"),
+    );
+  const listRef = (scope: ReviewScope, sha: string): Promise<Inventory> => {
+    const key = `${scope.repositoryURL}:${sha}`;
+    const cached = inventoryCache.get(key);
+    if (cached) return cached;
+    if (inventoryCache.size >= 64) {
+      const oldest = inventoryCache.keys().next().value;
+      if (oldest !== undefined) inventoryCache.delete(oldest);
+    }
+    const pending = requireForge()
+      .listFiles(repoFor(scope), sha)
+      .catch((cause) => {
+        inventoryCache.delete(key);
+        throw cause;
+      });
+    inventoryCache.set(key, pending);
+    return pending;
+  };
+  const readRawFile = (scope: ReviewScope, path: string, ref: string) =>
+    requireForge().getFile(repoFor(scope), path, ref);
+
+  return {
+    indexOf,
+    readRawFile,
+    async inventories(scope: ReviewScope) {
+      const [base, candidate] = await Promise.all([
+        listRef(scope, scope.baseSHA),
+        listRef(scope, scope.commitSHA),
+      ]);
+      return { base, candidate };
+    },
+    async revisionFiles(
+      scope: ReviewScope,
+      inventory: { base: Inventory; candidate: Inventory },
+      revision: string,
+    ) {
+      if (revision === "candidate" || revision === "base") {
+        const files = inventory[revision];
+        return {
+          files,
+          byPath: indexOf(files),
+          sha: revision === "base" ? scope.baseSHA : scope.commitSHA,
+        };
+      }
+      const sha = revision === "previous" ? scope.previousSHA : revision;
+      if (!sha) throw new CommandError("conflict", "This review has no previous candidate");
+      const files = await listRef(scope, sha);
+      return { sha, files, byPath: indexOf(files) };
+    },
+    async readSource(scope: ReviewScope, files: Inventory, path: string, ref: string) {
+      const file = indexOf(files).get(path);
+      if (!file) throw new CommandError("not-found", "File is absent from this exact revision");
+      if (file.size > MAX_REVIEW_FILE_BYTES)
+        throw new CommandError("conflict", "Review file exceeds the 1 MiB text limit");
+      const content = await readRawFile(scope, path, ref);
+      if (Buffer.byteLength(content) > MAX_REVIEW_FILE_BYTES || content.includes("\0"))
+        throw new CommandError("conflict", "Review requires a bounded text file");
+      return content;
+    },
+  };
+}
+
+type SourceReader = ReturnType<typeof createReviewSourceReader>;
+
+function collectFileMatches(
+  path: string,
+  content: string,
+  queryText: string,
+  firstLine: number,
+  matches: Array<{ path: string; line: number; text: string }>,
+  consume: (item: unknown) => boolean,
+): number | null {
+  const lines = content.split("\n");
+  for (let line = firstLine; line < lines.length; line++) {
+    const text = lines[line];
+    const pos = text ? text.indexOf(queryText) : -1;
+    if (pos < 0 || !text) continue;
+    const start = Math.max(0, pos - 200);
+    const match = { path, line: line + 1, text: text.slice(start, start + 1_000) };
+    if (!consume(match)) return line + 1;
+    matches.push(match);
+  }
+  return null;
+}
+
+async function executeReviewSearch(
   scope: ReviewScope,
-  before: Inventory,
-  candidate: Inventory,
-): boolean {
-  const oldFiles = new Map(before.map((f) => [f.path, f.sha]));
-  const newFiles = new Map(candidate.map((f) => [f.path, f.sha]));
-  return (
-    scope.focusNeedsApp ||
-    reviewNeedsBrowser(
-      [...new Set([...oldFiles.keys(), ...newFiles.keys()])].filter(
-        (path) => oldFiles.get(path) !== newFiles.get(path),
-      ),
-    )
+  args: Extract<ReviewCall, { name: "review_search" }>["arguments"],
+  inventory: { base: Inventory; candidate: Inventory },
+  reader: SourceReader,
+) {
+  const selected = await reader.revisionFiles(scope, inventory, args.revision);
+  const files = selected.files
+    .filter((f) => f.path.startsWith(args.pathPrefix))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const batch: Array<{ index: number; file: Inventory[number] }> = [];
+  let plannedBytes = 0;
+  let scanEnd = args.offset;
+  for (let i = args.offset; i < Math.min(files.length, args.offset + 200); i++) {
+    const file = files[i];
+    if (!file) break;
+    if (file.size <= MAX_REVIEW_FILE_BYTES) {
+      if (plannedBytes + file.size > MAX_REVIEW_FILE_BYTES && i > args.offset) break;
+      plannedBytes += file.size;
+      batch.push({ index: i, file });
+    }
+    scanEnd = i + 1;
+  }
+  const contents = new Map<number, string>();
+  await runBounded(batch, 16, async ({ index, file }) => {
+    contents.set(index, await reader.readRawFile(scope, file.path, selected.sha));
+  });
+  const matches: Array<{ path: string; line: number; text: string }> = [];
+  const skipped: string[] = [];
+  let bytes = 0;
+  let nextOffset: number | null = null;
+  let nextLine = 1;
+  const consume = (item: unknown) => {
+    const size = Buffer.byteLength(JSON.stringify(item));
+    if (bytes + size > 24_000) {
+      if (!bytes) throw new CommandError("conflict", "Search contains an oversized path");
+      return false;
+    }
+    bytes += size;
+    return true;
+  };
+  let index = args.offset;
+  for (; index < scanEnd; index++) {
+    const file = files[index];
+    if (!file) break;
+    const content = contents.get(index);
+    if (
+      content === undefined ||
+      file.size > MAX_REVIEW_FILE_BYTES ||
+      content.includes("\0") ||
+      Buffer.byteLength(content) > MAX_REVIEW_FILE_BYTES
+    ) {
+      if (!consume(file.path)) break;
+      skipped.push(file.path);
+      continue;
+    }
+    const stopLine = collectFileMatches(
+      file.path,
+      content,
+      args.query,
+      index === args.offset ? args.startLine - 1 : 0,
+      matches,
+      consume,
+    );
+    if (stopLine !== null) {
+      nextOffset = index;
+      nextLine = stopLine;
+      break;
+    }
+  }
+  if (nextOffset === null && index < files.length) nextOffset = index;
+  return { revision: args.revision, commit: selected.sha, matches, skipped, nextOffset, nextLine };
+}
+
+async function executeReviewSourceTool(
+  scope: ReviewScope,
+  call: Extract<
+    ReviewCall,
+    { name: "review_files" | "review_search" | "review_read" | "review_diff" }
+  >,
+  inventory: { base: Inventory; candidate: Inventory },
+  reader: SourceReader,
+): Promise<unknown> {
+  if (call.name === "review_search")
+    return executeReviewSearch(scope, call.arguments, inventory, reader);
+  if (call.name === "review_files") {
+    const comparison = await reader.revisionFiles(scope, inventory, call.arguments.comparison);
+    const after = reader.indexOf(inventory.candidate);
+    const files = [...new Set([...comparison.byPath.keys(), ...after.keys()])]
+      .sort()
+      .map((path) => ({
+        path,
+        base: comparison.byPath.get(path) ?? null,
+        candidate: after.get(path) ?? null,
+        changed: comparison.byPath.get(path)?.sha !== after.get(path)?.sha,
+      }))
+      .filter((f) => !call.arguments.changedOnly || f.changed);
+    const page: typeof files = [];
+    let bytes = 256;
+    for (const file of files.slice(call.arguments.offset, call.arguments.offset + 200)) {
+      const size = Buffer.byteLength(JSON.stringify(file)) + 1;
+      if (bytes + size > 30_000) {
+        if (!page.length)
+          throw new CommandError("conflict", "Review inventory contains an oversized path");
+        break;
+      }
+      page.push(file);
+      bytes += size;
+    }
+    return {
+      commit: scope.commitSHA,
+      base: comparison.sha,
+      files: page,
+      nextOffset:
+        call.arguments.offset + page.length < files.length
+          ? call.arguments.offset + page.length
+          : null,
+    };
+  }
+  if (call.name === "review_read") {
+    const { path, revision, startLine, lines } = call.arguments;
+    const selected = await reader.revisionFiles(scope, inventory, revision);
+    const all = (await reader.readSource(scope, selected.files, path, selected.sha)).split("\n");
+    return {
+      path,
+      revision,
+      commit: selected.sha,
+      totalLines: all.length,
+      text: all
+        .slice(startLine - 1, startLine - 1 + lines)
+        .map((line, idx) => `${startLine + idx}: ${line}`)
+        .join("\n"),
+    };
+  }
+  const { path, comparison } = call.arguments;
+  const beforeRev = await reader.revisionFiles(scope, inventory, comparison);
+  const beforeFile = beforeRev.byPath.get(path);
+  const candidateFile = reader.indexOf(inventory.candidate).get(path);
+  if (!beforeFile && !candidateFile)
+    throw new CommandError("not-found", "File is absent from the review");
+  const [before, after] = await Promise.all([
+    beforeFile ? reader.readSource(scope, beforeRev.files, path, beforeRev.sha) : "",
+    candidateFile ? reader.readSource(scope, inventory.candidate, path, scope.commitSHA) : "",
+  ]);
+  return createTwoFilesPatch(
+    `base/${path}`,
+    `candidate/${path}`,
+    before,
+    after,
+    beforeRev.sha,
+    scope.commitSHA,
+    {
+      context: 4,
+    },
   );
 }
 
-function validatePrimaryReviewEvidence(
-  decodedEvidence: ReviewRowArray,
-  result: CandidateReviewResult,
-  uiRequired: boolean,
-) {
-  if (result.verdict === "incomplete") return;
-  if (!decodedEvidence.some(isCandidateSourceObservation)) {
-    throw new CommandError("conflict", "Review needs observed source evidence");
+function applyScenarioCall(
+  scenarios: ReviewScenarioRow[],
+  call: Extract<ReviewCall, { name: "review_scenario" | "review_scenario_result" }>,
+  maxCriteria: number,
+  now: string,
+): ReviewScenarioRow[] {
+  if (call.name === "review_scenario") {
+    const args = call.arguments;
+    if (scenarios.length >= 64 || args.criterion > maxCriteria)
+      throw new CommandError("conflict", "Use an approved criterion and at most 64 cases");
+    if (scenarios.some((item) => item["id"] === args.id))
+      throw new CommandError("conflict", "Case ID is already used in this review");
+    return [
+      ...scenarios,
+      {
+        id: args.id,
+        ordinal: scenarios.length + 1,
+        title: args.title,
+        category: args.category,
+        observationKind: args.observationKind,
+        criterion: args.criterion,
+        expected: args.expected,
+        state: "active",
+        status: null,
+        observed: null,
+        startedAt: now,
+        endedAt: null,
+        mediaStartedMs: null,
+        mediaEndedMs: null,
+        mediaSessionId: null,
+      },
+    ];
   }
-  if (result.ui === "checked" && !decodedEvidence.some((item) => item["screenshotSHA256"])) {
-    throw new CommandError("conflict", "App review needs an exact-candidate screenshot");
-  }
-  if (
-    result.verdict === "passed" &&
-    uiRequired &&
-    (result.ui !== "checked" || !decodedEvidence.some(actualAppObservation))
-  ) {
-    throw new CommandError("conflict", "User-facing changes need actual App review");
-  }
+  const index = scenarios.findIndex((item) => item["id"] === call.arguments.id);
+  const scenario = index === -1 ? undefined : scenarios[index];
+  if (!scenario || scenario["endedAt"] != null || scenario["state"] !== "active")
+    throw new CommandError("conflict", "Case is not currently active");
+  return scenarios.map((item, pos) =>
+    pos === index
+      ? {
+          ...item,
+          state: "completed",
+          status: call.arguments.status,
+          endedAt: now,
+          observed: call.arguments.observed,
+        }
+      : item,
+  );
 }
 
 export function createCandidateReviewController(
-  database: Database,
+  database: ReturnType<typeof createDatabase>,
   forgeOrOptions?: ReviewForgeClient | { forge?: ReviewForgeClient },
 ) {
   const turns = createAgentTurnStore(database);
-  const binding = readForgeEnvBinding();
-  const forgeOverride =
+  const forge =
     forgeOrOptions && "listFiles" in forgeOrOptions ? forgeOrOptions : forgeOrOptions?.forge;
-  const forge = forgeOverride ?? createEnvForgeClient(binding);
-  const sourceReader = createReviewSourceReader(forge, binding);
+  const sourceReader = createReviewSourceReader(forge);
 
-  async function authorized<T>(
-    turnID: string,
-    use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>,
-  ) {
-    return database.db.transaction(async (tx) => {
+  const authorized = <T>(turnID: string, use: (tx: DbExecutor, scope: ReviewScope) => Promise<T>) =>
+    database.db.transaction(async (tx) => {
       const [row] = await tx.execute<ReviewScope>(query`
         SELECT review.id,review.change_id AS "changeID",review.commit_sha AS "commitSHA",
-          review.base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.result,review.evidence,
+          review.base_sha AS "baseSHA",project.repository_url AS "repositoryURL",review.result,
           turn.coding_runtime_attempt_id AS "attemptID", focus.commit_sha AS "previousSHA",
-          (COALESCE(focus.result->>'ui'='unverified',false) OR EXISTS(
-            SELECT 1 FROM LATERAL jsonb_array_elements(COALESCE(focus.scenarios, '[]'::jsonb)) AS scenario
-            WHERE scenario->>'observationKind'='app' AND scenario->>'status' IN ('failed','unverified')
-          )) AS "focusNeedsApp",
           jsonb_array_length(revision.canonical_content::jsonb->'acceptanceCriteria') AS criteria
         FROM kabiro.candidate_review review
         JOIN kabiro.change change ON change.id=review.change_id
@@ -165,194 +393,48 @@ export function createCandidateReviewController(
       if (!row) throw new CommandError("conflict", "Independent review authority changed");
       return use(tx, row);
     });
-  }
 
-  async function record(turnID: string, observation: Record<string, unknown>) {
-    await authorized(turnID, async (tx, scope) => {
-      assertReportMutable(scope);
-      const [reviewRow] = await tx
-        .select({ scenarios: candidateReview.scenarios })
-        .from(candidateReview)
-        .where(eq(candidateReview.id, scope.id));
-      const active = asRowArray(reviewRow?.scenarios).find((item) => item["endedAt"] == null);
-      const current = asRowArray(scope.evidence);
-      if (current.some((item) => item["id"] === observation["id"])) return;
-      if (current.length >= 256)
-        throw new CommandError("conflict", "Review evidence limit reached");
-      await tx
-        .update(candidateReview)
-        .set({
-          evidence: [
-            ...current,
-            { ...observation, ...(active ? { scenarioId: String(active["id"]) } : {}) },
-          ],
-        })
-        .where(eq(candidateReview.id, scope.id));
-    });
-  }
-
-  async function mutateScenario(
-    turnID: string,
-    call: Extract<ReviewCall, { name: "review_scenario" | "review_scenario_result" }>,
-  ) {
-    await authorized(turnID, async (tx, current) => {
-      assertReportMutable(current);
-      const scenarios = await loadMutableReviewScenariosIn(tx, current.id);
-      const [ts] = await tx.execute<{ now: string }>(query`SELECT clock_timestamp()::text AS now`);
-      const now = ts?.now ?? new Date().toISOString();
-      const next =
-        call.name === "review_scenario"
-          ? startScenarioEntry(scenarios, current, call.arguments, now)
-          : completeScenarioEntry(scenarios, current, call.arguments, now);
-      await tx
-        .update(candidateReview)
-        .set({ scenarios: next })
-        .where(eq(candidateReview.id, current.id));
-    });
-  }
-
-  function startScenarioEntry(
-    scenarios: ReviewRowArray,
-    current: ReviewScope,
-    args: Extract<ReviewCall, { name: "review_scenario" }>["arguments"],
-    now: string,
-  ): ReviewRowArray {
-    if (
-      scenarios.some((item) => item["endedAt"] == null) ||
-      scenarios.length >= 64 ||
-      args.criterion > current.criteria
-    ) {
-      throw new CommandError(
-        "conflict",
-        "Finish the current case; use an approved criterion and at most 64 cases",
-      );
-    }
-    if (scenarios.some((item) => item["id"] === args.id)) {
-      throw new CommandError("conflict", "Case ID is already used in this review");
-    }
-    return [
-      ...scenarios,
-      {
-        reviewId: current.id,
-        ...args,
-        state: "active",
-        startedAt: now,
-        endedAt: null,
-        observed: null,
-        mediaStartedMs: null,
-        mediaSessionId: null,
-        status: null,
-      },
-    ];
-  }
-
-  function completeScenarioEntry(
-    scenarios: ReviewRowArray,
-    current: ReviewScope,
-    args: Extract<ReviewCall, { name: "review_scenario_result" }>["arguments"],
-    now: string,
-  ): ReviewRowArray {
-    const index = scenarios.findIndex((item) => item["id"] === args.id);
-    const scenario = index === -1 ? undefined : scenarios[index];
-    if (!scenario || scenario["endedAt"] != null || scenario["state"] !== "active") {
-      throw new CommandError("conflict", "Case is not currently active");
-    }
-    const kind = (scenario["observationKind"] as "app" | "source" | undefined) ?? "app";
-    const evidence = asRowArray(current.evidence);
-    const hasEvidence =
-      kind === "app"
-        ? evidence.some(actualAppObservation)
-        : evidence.some(isCandidateSourceObservation);
-    if (args.status === "passed" && !hasEvidence) {
-      throw new CommandError(
-        "conflict",
-        kind === "app"
-          ? `App case ${args.id} needs an actual App observation before passing. Inspect the App; do not replay an unconfirmed mutation.`
-          : `Source case ${args.id} needs an immutable candidate source read or diff before passing.`,
-      );
-    }
-    const window = extractScenarioMediaWindow(evidence, args.id, kind);
-    return scenarios.map((item, pos) =>
-      pos === index
-        ? {
-            ...item,
-            state: "completed",
-            status: args.status,
-            endedAt: now,
-            observed: args.observed,
-            ...window,
-          }
-        : item,
-    );
-  }
-
-  async function savePrimaryReportIn(
-    db: DbExecutor,
-    current: ReviewScope,
-    decodedEvidence: ReviewRowArray,
-    result: CandidateReviewResult,
-    uiRequired: boolean,
-  ) {
-    if (current.result) {
-      if (JSON.stringify(current.result) !== JSON.stringify(result)) {
-        const [same] = await db
-          .select({ id: candidateReview.id })
-          .from(candidateReview)
-          .where(
-            and(
-              eq(candidateReview.id, current.id),
-              query`${candidateReview.result}=${JSON.stringify(result)}::text::jsonb`,
-            ),
-          );
-        if (!same) throw new CommandError("conflict", "The immutable review report changed");
-      }
-      return;
-    }
-    validatePrimaryReviewEvidence(decodedEvidence, result, uiRequired);
-    const [saved] = await db
-      .update(candidateReview)
-      .set({ result })
-      .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
-      .returning({ changeId: candidateReview.changeId });
-    if (saved) await notifyChangeById(db, saved.changeId);
-  }
-
-  async function submitReviewReport(
-    turnID: string,
-    scope: ReviewScope,
-    inventory: Awaited<ReturnType<typeof sourceReader.inventories>>,
-    result: CandidateReviewResult,
-  ) {
+  async function saveReport(turnID: string, scope: ReviewScope, result: CandidateReviewResult) {
     if (
       result.criteria.length !== scope.criteria ||
       result.criteria.some((item) => item.criterion > scope.criteria)
-    ) {
+    )
       throw new CommandError(
         "conflict",
         "Review must cover every approved acceptance criterion exactly once",
       );
-    }
-    const before = scope.previousSHA
-      ? (await sourceReader.revisionFiles(scope, inventory, "previous")).files
-      : inventory.base;
-    const uiRequired = computeReviewUiRequired(scope, before, inventory.candidate);
-    await authorized(turnID, async (sql, current) => {
-      await savePrimaryReportIn(sql, current, asRowArray(current.evidence), result, uiRequired);
+    await authorized(turnID, async (db, current) => {
+      if (current.result) {
+        if (JSON.stringify(current.result) !== JSON.stringify(result)) {
+          const [same] = await db
+            .select({ id: candidateReview.id })
+            .from(candidateReview)
+            .where(
+              and(
+                eq(candidateReview.id, current.id),
+                query`${candidateReview.result}=${JSON.stringify(result)}::text::jsonb`,
+              ),
+            );
+          if (!same) throw new CommandError("conflict", "The immutable review report changed");
+        }
+        return;
+      }
+      const [saved] = await db
+        .update(candidateReview)
+        .set({ result })
+        .where(and(eq(candidateReview.id, current.id), isNull(candidateReview.result)))
+        .returning({ changeId: candidateReview.changeId });
+      if (saved) await notifyChangeById(db, saved.changeId);
     });
   }
 
   return {
-    async tools(turnID: string) {
-      const turn = await turns.get(turnID);
-      return turn?.command.kind === "change-review" ? candidateReviewToolCatalogue : [];
-    },
+    tools: async (turnID: string) =>
+      (await turns.get(turnID))?.command.kind === "change-review"
+        ? candidateReviewToolCatalogue
+        : [],
 
-    async observeBrowser(
-      turnID: string,
-      call: BuildBrowserCall,
-      requestID: string | number,
-      result: BuildBrowserResult,
-    ) {
+    async observeBrowser(turnID: string, _call: BuildBrowserCall, result: BuildBrowserResult) {
       const turn = await turns.get(turnID);
       if (turn?.authority.mode !== "build" || !turn.authority.review || result.isError) return;
       const context = result.structuredContent;
@@ -360,69 +442,92 @@ export function createCandidateReviewController(
         !context ||
         context.headCommit !== turn.authority.review.commitSha ||
         context.workingTreeModified
-      ) {
+      )
         throw new CommandError(
           "conflict",
           "App observation does not match the clean reviewed commit. This review remains unverified.",
         );
-      }
-      const image = result.content.find((part) => part.type === "image");
-      const evidenceId = `browser:${typeof requestID}:${requestID}`;
-      await record(turnID, {
-        id: evidenceId,
-        kind: "browser",
-        call: call.name,
-        context,
-        ...(image?.type === "image"
-          ? {
-              screenshotSHA256: createHash("sha256")
-                .update(Buffer.from(image.data, "base64"))
-                .digest("hex"),
-            }
-          : {}),
+      const offsetMs = context.recordingTimeMs;
+      if (typeof offsetMs !== "number" || !Number.isFinite(offsetMs) || !context.sessionId) return;
+      await authorized(turnID, async (tx, current) => {
+        const [review] = await tx
+          .select({ scenarios: candidateReview.scenarios })
+          .from(candidateReview)
+          .where(eq(candidateReview.id, current.id));
+        const rows = asScenarioRows(review?.scenarios);
+        const activeIdx = rows.findIndex(
+          (item) => item["state"] === "active" && item["mediaStartedMs"] == null,
+        );
+        if (activeIdx === -1) return;
+        await tx
+          .update(candidateReview)
+          .set({
+            scenarios: rows.map((item, pos) =>
+              pos === activeIdx
+                ? {
+                    ...item,
+                    mediaStartedMs: Math.max(0, Math.round(offsetMs)),
+                    mediaSessionId: context.sessionId,
+                  }
+                : item,
+            ),
+          })
+          .where(eq(candidateReview.id, current.id));
       });
-      const reference = `\nReview evidence ID: ${evidenceId}`;
-      const text = result.content.find((part) => part.type === "text");
-      if (text?.type === "text") {
-        text.text = text.text.slice(0, 32_768 - reference.length) + reference;
-      } else if (result.content.length < 16) {
-        result.content.push({ type: "text", text: reference });
-      }
     },
 
-    async call(
-      turnID: string,
-      raw: unknown,
-      requestID: string | number,
-    ): Promise<BuildBrowserResult> {
+    async call(turnID: string, raw: unknown): Promise<BuildBrowserResult> {
       const call = candidateReviewCallInput.parse(raw);
       if (call.name === "review_scenario" || call.name === "review_scenario_result") {
-        await mutateScenario(turnID, call);
+        await authorized(turnID, async (tx, current) => {
+          if (current.result)
+            throw new CommandError("conflict", "Review report is already recorded");
+          const [review] = await tx
+            .select({
+              state: candidateReview.state,
+              result: candidateReview.result,
+              scenarios: candidateReview.scenarios,
+            })
+            .from(candidateReview)
+            .where(eq(candidateReview.id, current.id));
+          if (!review || review.result !== null || !["pending", "running"].includes(review.state))
+            throw new CommandError(
+              "conflict",
+              "Review scenario intent and completed outcome are immutable",
+            );
+          await tx
+            .update(candidateReview)
+            .set({
+              scenarios: applyScenarioCall(
+                asScenarioRows(review.scenarios),
+                call,
+                current.criteria,
+                new Date().toISOString(),
+              ),
+            })
+            .where(eq(candidateReview.id, current.id));
+          await notifyChangeById(tx, current.changeID);
+        });
         return formatReviewTextResult(
           "Case recorded. Continue with the actual observations; do not replay App actions.",
         );
       }
       const scope = await authorized(turnID, async (_sql, current) => current);
-      if (call.name !== "review_report") assertReportMutable(scope);
-      const inventory = await sourceReader.inventories(scope);
       if (call.name === "review_report") {
-        await submitReviewReport(turnID, scope, inventory, call.arguments);
+        await saveReport(turnID, scope, call.arguments);
         return formatReviewTextResult(
           "Review report recorded. End with a brief ordinary summary. Kabiro still requires native settlement, exact checks and human Delivery approval.",
         );
       }
-      const { output, observation } = await executeReviewSourceTool(
-        scope,
-        call,
-        inventory,
-        sourceReader,
+      if (scope.result) throw new CommandError("conflict", "Review report is already recorded");
+      return formatReviewTextResult(
+        await executeReviewSourceTool(
+          scope,
+          call,
+          await sourceReader.inventories(scope),
+          sourceReader,
+        ),
       );
-      const evidenceId = `source:${typeof requestID}:${requestID}`;
-      await record(turnID, { ...observation, id: evidenceId, commit: scope.commitSHA });
-      return formatReviewTextResult({
-        evidenceId,
-        ...(typeof output === "object" && output ? output : { text: output }),
-      });
     },
   };
 }

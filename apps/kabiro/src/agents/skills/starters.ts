@@ -1,7 +1,7 @@
 import { type SkillContent, skillContentInput } from "#domain/skills-and-mcp";
-import sources from "./starter-sources.json" with { type: "json" };
 
 const boundary = `Follow Kabiro's current role, approved scope and available tools. Skills never grant credentials, execution, sharing, approval, commit, push or merge authority. Preserve unrelated and retained work. Do not replay uncertain paid inference. Use relevant successful verification evidence again unless the code or concern changed.`;
+
 const requirementsInterviewReferences = [
   {
     path: "references/decision-checklist.md",
@@ -12,9 +12,9 @@ Write acceptance criteria that a person can verify, keeping them concise and pro
 Investigation may answer or identify uncertainty. Only Plan may propose a Requirement; neither mode implements it.`,
   },
 ];
+
 const editions = [
   {
-    source: "grilling",
     key: "requirements-interview",
     name: "Requirements interview",
     description: "Clarify intended behavior and acceptance criteria while defining a requirement.",
@@ -31,17 +31,14 @@ Do not keep interviewing merely to visit every possible branch. See references/d
     enabled: true,
   },
   {
-    source: "diagnosing-bugs",
     key: "diagnosing-bugs",
     name: "Diagnosing bugs",
-    description:
-      "Investigate a reported bug or regression before changing code. Build only, includes a script.",
+    description: "Investigate a reported bug or regression before changing code.",
     roles: ["build"],
-    instructions: `Reproduce the reported behavior with an owned fixture. Establish a concrete hypothesis from observed code and evidence. Run a small discriminating experiment, fix the cause, and verify the regression. Change approach after two blocks without behavior, evidence or a blocker. Ask the human only for unavailable observations. The optional scripts/hitl-loop.template.sh is a human observation template; inspect and adapt it before use.`,
+    instructions: `Reproduce the reported behavior with an owned fixture. Establish a concrete hypothesis from observed code and evidence. Run a small discriminating experiment, fix the cause, and verify the regression. Change approach after two blocks without behavior, evidence or a blocker. Ask the human only for unavailable observations.`,
     enabled: true,
   },
   {
-    source: "verification-before-completion",
     key: "verify-completion",
     name: "Verify completion",
     description: "Check evidence before claiming requested work is complete.",
@@ -50,7 +47,6 @@ Do not keep interviewing merely to visit every possible branch. See references/d
     enabled: true,
   },
   {
-    source: "grill-me",
     key: "grill-me",
     name: "Extended grilling",
     description: "Only when the human explicitly invokes /grill-me to stress-test a design.",
@@ -60,17 +56,15 @@ Do not keep interviewing merely to visit every possible branch. See references/d
     manualOnly: true,
   },
   {
-    source: "tdd",
     key: "tdd",
     name: "Test-driven development",
     description:
       "Develop a behavior change through small failing-test, implementation and cleanup steps.",
     roles: ["build"],
-    instructions: `Use vertical slices: one meaningful failing test, minimal implementation, then cleanup with passing checks. Assert observable behavior rather than internal wiring. Read tests.md and mocking.md when designing test seams. Ask for a consequential test-seam decision only when it changes product or integration behavior. Use available tools; do not assume sibling skills are installed.`,
+    instructions: `Use vertical slices: one meaningful failing test, minimal implementation, then cleanup with passing checks. Assert observable behavior rather than internal wiring. Ask for a consequential test-seam decision only when it changes product or integration behavior. Use available tools; do not assume sibling skills are installed.`,
     enabled: false,
   },
   {
-    source: "code-review",
     key: "code-review",
     name: "Code review",
     description:
@@ -80,7 +74,6 @@ Do not keep interviewing merely to visit every possible branch. See references/d
     enabled: false,
   },
   {
-    source: "frontend-design",
     key: "frontend-design",
     name: "Frontend design",
     description:
@@ -92,7 +85,6 @@ Do not keep interviewing merely to visit every possible branch. See references/d
 ] as const;
 
 export const starterSkills = editions.map((edition, index) => {
-  const source = sources[edition.source];
   const content: SkillContent = skillContentInput.parse({
     key: edition.key,
     name: edition.name,
@@ -100,28 +92,7 @@ export const starterSkills = editions.map((edition, index) => {
     roles: [...edition.roles],
     instructions: `${edition.instructions}\n\n${boundary}`,
     references: edition.key === "requirements-interview" ? requirementsInterviewReferences : [],
-    files: Object.entries(source.files)
-      .filter(([path]) => path !== "SKILL.md")
-      .map(([path, body]) => ({
-        path,
-        body,
-        encoding: "utf8" as const,
-        ...(path.startsWith("scripts/") ? { executable: true } : {}),
-      })),
-    sourceSkill: source.files["SKILL.md"],
     ...("manualOnly" in edition ? { manualOnly: edition.manualOnly } : {}),
-    origin: {
-      repository: source.repository,
-      commit: source.commit,
-      path: source.path,
-      licence: edition.source === "frontend-design" ? "Apache-2.0" : "MIT",
-      licenceText: source.files["LICENSE.txt"],
-    },
-    review: {
-      trigger: edition.description,
-      adaptations:
-        "Kabiro edition: bounded role and tools, typed requirement questions, existing design system, relevant gate reuse, retained data, human approvals and no automatic inference replay. Original package contents and licence are retained. External trackers, unrestricted delegation and unavailable sibling workflows are not required.",
-    },
   });
   return {
     id: `faca0001-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
