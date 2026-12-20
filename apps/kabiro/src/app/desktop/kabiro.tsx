@@ -13,16 +13,16 @@ import type { UserProfileSnapshot } from "../../platform/access/profile-settings
 import { startPersonalWorkspace } from "../../platform/server-functions/coding";
 import { getPlanningTrash } from "../../platform/server-functions/planning";
 import { getModelAvailability } from "../../platform/server-functions/platform";
-import { createProjectSetupInteraction } from "../../platform/setup/panel";
+import { createProjectSetupInteraction } from "../../platform/setup/interaction";
 import { plainErrorFor } from "../../shared/command-error";
 import type { Bootstrap, BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import {
   optimisticSetProjectBackground,
-  seedBootstrapPlanningCache,
+  seedBootstrapPlanningPreloads,
 } from "../realtime/planning-queries";
 import { KabiroReadProvider } from "../realtime/read-provider";
-import { createLiveQuery, createLiveQueryCache, toPlanningResult } from "../realtime/reads";
+import { createAsyncRead, createPreloadStore, toPlanningResult } from "../realtime/reads";
 import { notify } from "../ui/toast";
 import { createAssistantPresentation } from "./assistant-presentation";
 import { createBoardProjection } from "./board-projection";
@@ -79,7 +79,7 @@ export function createKabiroStudioState(dependencies: {
   };
   onCleanup(clearWakeRetry);
 
-  const workspaceQuery = createLiveQuery<string | undefined, string>({
+  const workspaceQuery = createAsyncRead<string | undefined, string>({
     scope: () => {
       const projectID = selectedProjectID();
       if (!projectID || !canDevelopProject()) return undefined;
@@ -88,8 +88,6 @@ export function createKabiroStudioState(dependencies: {
         ? projectID
         : undefined;
     },
-    readSource: () => null,
-    staleCacheKey: () => undefined,
     fallbackError: "",
     fetch: async (projectID, signal) => {
       const ws =
@@ -420,7 +418,7 @@ function buildDesktopContext(
     if (!Object.is(prev, projectID)) hydrateProjectDesktopState(projectID);
   };
 
-  const trashQuery = createLiveQuery({
+  const trashQuery = createAsyncRead({
     scope: () => {
       const projectId = store.selectedProjectID;
       return projectId && windowState.workspaceView() === "trash" && windowState.hasPane("document")
@@ -429,7 +427,6 @@ function buildDesktopContext(
     },
     readSource: (tr) => ({ projectId: tr.projectId, scope: "planning", resourceId: tr.projectId }),
     fetch: (tr, signal) => getPlanningTrash({ ...(signal ? { signal } : {}), data: tr }),
-    staleCacheKey: () => undefined,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -591,31 +588,31 @@ function buildDesktopContext(
 
 export type DesktopContext = ReturnType<typeof buildDesktopContext>;
 
-function sharedRouterQueryCache(userId: string) {
+function sharedRouterPreloads(userId: string) {
   try {
     const ctx = useRouter({ warn: false })?.options.context;
-    if (ctx && "queryCache" in ctx) {
+    if (ctx && "preloads" in ctx) {
       ctx.sessionUserId = userId;
-      return ctx.queryCache;
+      return ctx.preloads;
     }
   } catch {
     /* Isolated non-routed fixture mount. */
   }
-  return createLiveQueryCache();
+  return createPreloadStore();
 }
 
 export function AuthenticatedKabiro(props: Bootstrap & { session: Session }) {
   const userId = untrack(() => props.session.user.id);
-  const cache = sharedRouterQueryCache(userId);
-  seedBootstrapPlanningCache(
-    cache,
+  const preloads = sharedRouterPreloads(userId);
+  seedBootstrapPlanningPreloads(
+    preloads,
     userId,
     untrack(() => props.initialProjects),
     untrack(() => props.initialBoard),
     { onlyIfMissing: true },
   );
   return (
-    <KabiroReadProvider userId={props.session.user.id} cache={cache}>
+    <KabiroReadProvider userId={props.session.user.id} preloads={preloads}>
       <KabiroWorkspace
         session={props.session}
         modelRelayConfigured={props.modelRelayConfigured}

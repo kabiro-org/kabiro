@@ -1,5 +1,5 @@
 import { formatShortcut, useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createSignal, For, Loading, onCleanup, onSettled, Show, untrack } from "solid-js";
+import { createSignal, For, Loading, onCleanup, Show, untrack } from "solid-js";
 import { localAgentPrompt } from "#domain/workspace";
 import {
   closeLocalConnect,
@@ -10,7 +10,7 @@ import { AttachmentProvider } from "../../planning/attachments/ui";
 import type { InboxItem } from "../../planning/inbox/contracts";
 import { MentionSupport } from "../../planning/inbox/mentions";
 import { ticketReference } from "../../planning/projects/contracts";
-import { ProjectSetupPanel } from "../../platform/setup/panel";
+import { createChangeEffect } from "../../shared/change-effect";
 import type { BootstrapAttachmentLimits } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { PlanningSyncStatus } from "../realtime/sync-status";
@@ -34,6 +34,9 @@ const SettingsDialog = definePanel(
   async () => (await import("../ui/settings-dialog")).SettingsDialog,
 );
 const CommandPalette = definePanel(async () => (await import("./command-palette")).CommandPalette);
+const ProjectSetupPanel = definePanel(
+  async () => (await import("../../platform/setup/panel")).ProjectSetupPanel,
+);
 
 function focusBoard(root: ParentNode = document) {
   const board = root.querySelector<HTMLElement>(".kanban-desktop");
@@ -112,7 +115,10 @@ function KeyboardShortcutsDialog(props: { open: () => boolean; onClose: () => vo
         [t("desktop.shortcutOpenFocusedCard"), ["Enter"]],
         [t("desktop.shortcutOpenBeside"), ["⌥", t("desktop.keyClick")]],
         [t("desktop.shortcutInsertOrVoice"), ["/"]],
+        [t("desktop.shortcutMentionTicket"), ["#"]],
         [t("desktop.shortcutSendOrQueue"), ["Enter"]],
+        [t("desktop.shortcutQueueWhileRunning"), ["⌥", "Enter"]],
+        [t("desktop.shortcutToggleBuildPlan"), ["Shift", "Tab"]],
         [t("desktop.shortcutNewLine"), ["Shift", "Enter"]],
       ] as const,
     },
@@ -207,26 +213,25 @@ export function KabiroDesktopShell(props: {
 
   let baselinePrimed = false;
   const seenInboxKeys = new Set<string>();
-  onSettled(() =>
-    inboxState.inbox.onLoaded((inboxView) => {
-      const items = inboxView.items.filter((i) => i.needsAction && i.target !== "inputs");
-      if (!baselinePrimed) {
-        for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
-        baselinePrimed = true;
-        return;
-      }
-      const pid = untrack(() => store.selectedProjectID);
-      const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
-        chatOpen: untrack(windowState.agentOpen),
-        assistantTicketID: untrack(assistantTicketID),
-        selectedProjectID: pid,
-        chatTargetKind: untrack(() => store.chatTarget.kind),
-      });
+  createChangeEffect(inboxState.inbox.view, (inboxView) => {
+    if (!inboxView) return;
+    const items = inboxView.items.filter((i) => i.needsAction && i.target !== "inputs");
+    if (!baselinePrimed) {
       for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
-      for (const i of fresh.slice(0, 3))
-        showInboxToast(i, pid, (next) => derived.openCrossProjectInboxItem(next));
-    }),
-  );
+      baselinePrimed = true;
+      return;
+    }
+    const pid = untrack(() => store.selectedProjectID);
+    const fresh = selectNewInboxNotifications(items, seenInboxKeys, {
+      chatOpen: untrack(windowState.agentOpen),
+      assistantTicketID: untrack(assistantTicketID),
+      selectedProjectID: pid,
+      chatTargetKind: untrack(() => store.chatTarget.kind),
+    });
+    for (const i of items) seenInboxKeys.add(`${i.id}:${i.eventId}`);
+    for (const i of fresh.slice(0, 3))
+      showInboxToast(i, pid, (next) => derived.openCrossProjectInboxItem(next));
+  });
 
   const resolveLocalContext = () => {
     const activeTicket = windowState.workspaceView() === "ticket" ? detail()?.ticket : undefined;
@@ -248,28 +253,41 @@ export function KabiroDesktopShell(props: {
   };
   onCleanup(clearChord);
 
-  const navShortcutsEnabled = () =>
-    !commandPaletteOpen() &&
-    !shortcutsOpen() &&
-    windowState.activeMenu() === "none" &&
-    !hasOpenDialog();
+  const anyModalOpen = () =>
+    commandPaletteOpen() ||
+    shortcutsOpen() ||
+    setupVisible() ||
+    localConnectState().open ||
+    hasOpenDialog();
 
-  const bindGlobal = (keys: string, run: () => void) =>
+  const navShortcutsEnabled = () => windowState.activeMenu() === "none" && !anyModalOpen();
+
+  const bindGlobal = (keys: string, run: () => void, when?: () => boolean) =>
     useShortcut(
       keys,
       () => {
         clearChord();
         run();
       },
-      { allowInInput: true },
+      { allowInInput: true, ...(when ? { when } : {}) },
     );
   bindGlobal("mod+k ctrl+k", () => {
     windowState.closeMenus();
     setShortcutsOpen(false);
+    if (setupVisible()) closeSetup();
+    if (localConnectState().open) closeLocalConnect();
     setCommandPaletteOpen((o) => !o);
   });
-  bindGlobal("mod+j ctrl+j", () => void spaceActions.openOrchestrator(true, { toggle: true }));
-  bindGlobal("mod+, ctrl+,", () => workspaceActions.openSettings());
+  bindGlobal(
+    "mod+j ctrl+j",
+    () => void spaceActions.openOrchestrator(true, { toggle: true }),
+    () => !anyModalOpen(),
+  );
+  bindGlobal(
+    "mod+, ctrl+,",
+    () => workspaceActions.openSettings(),
+    () => !anyModalOpen(),
+  );
   useShortcut(
     "?",
     () => {
@@ -377,6 +395,7 @@ export function KabiroDesktopShell(props: {
                 >
                   <ProjectSetupPanel
                     setup={setup()}
+                    onCancel={closeSetup}
                     onSettings={() => {
                       workspaceActions.openSettings();
                       closeSetup();

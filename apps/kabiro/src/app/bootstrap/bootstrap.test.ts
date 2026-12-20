@@ -146,11 +146,11 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
       `
         import assert from "node:assert/strict";
         import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
-        import { seedBootstrapPlanningCache } from ${JSON.stringify(planningQueriesPath)};
+        import { seedBootstrapPlanningPreloads } from ${JSON.stringify(planningQueriesPath)};
         import {
+          createAsyncRead,
           createKabiroReadsContext,
-          createLiveQuery,
-          createLiveQueryCache,
+          createPreloadStore,
           KabiroReads,
           SYSTEM_SCOPE_PROJECT_ID,
           toPlanningResult,
@@ -193,26 +193,26 @@ test("seedBootstrapPlanningCache hydrates planning queries synchronously without
 
         let projectFetches = 0;
         let boardFetches = 0;
-        const cache = createLiveQueryCache();
-        seedBootstrapPlanningCache(cache, USER, initialProjects, initialBoard);
+        const preloads = createPreloadStore();
+        seedBootstrapPlanningPreloads(preloads, USER, initialProjects, initialBoard);
 
         let ctx;
         const dispose = createRoot((end) => {
           const [projectId, setProjectId] = createSignal(undefined);
           const provided = KabiroReads({
-            value: createKabiroReadsContext({ userId: () => USER, cache }),
+            value: createKabiroReadsContext({ userId: () => USER, preloads }),
             get children() {
-              const pq = createLiveQuery({
+              const pq = createAsyncRead({
                 scope: () => SYSTEM_SCOPE_PROJECT_ID,
                 readSource: () => ({ projectId: SYSTEM_SCOPE_PROJECT_ID, scope: "projects", resourceId: SYSTEM_SCOPE_PROJECT_ID }),
-                staleCacheKey: () => "planning:projects:" + USER,
+                preloadKey: () => "planning:projects:" + USER,
                 fetch: async () => { projectFetches++; return initialProjects; },
                 fallbackError: "err",
               });
-              const bq = createLiveQuery({
+              const bq = createAsyncRead({
                 scope: () => (projectId() ? { projectId: projectId(), activeLimit: 201, historyLimit: 51 } : undefined),
                 readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
-                staleCacheKey: (t) => "planning:board:" + USER + ":" + t.projectId,
+                preloadKey: (t) => "planning:board:" + USER + ":" + t.projectId,
                 fetch: async () => { boardFetches++; return initialBoard.board; },
                 fallbackError: "err",
               });

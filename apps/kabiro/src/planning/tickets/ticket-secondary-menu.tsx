@@ -181,9 +181,6 @@ export function TicketSecondaryActions(props: {
   historyAvailable: boolean;
   historyOpen: boolean;
   onHistory(): void;
-  technicalAvailable?: boolean | undefined;
-  technicalOpen?: boolean | undefined;
-  onTechnicalNotes?: (() => void) | undefined;
   converted: boolean;
   requestDetails?: JSX.Element;
   people?: JSX.Element;
@@ -212,13 +209,7 @@ export function TicketSecondaryActions(props: {
       ? forgejoSsoURL(props.reviewSourceURL ?? props.pullRequestUrl)
       : undefined;
   const showDiag = () => Boolean(!props.converted && (props.failure || props.cleanupError));
-  const hasContext = () =>
-    Boolean(
-      (props.technicalAvailable && props.onTechnicalNotes) ||
-        props.historyAvailable ||
-        props.requestDetails ||
-        showDiag(),
-    );
+  const hasContext = () => Boolean(props.historyAvailable || props.requestDetails || showDiag());
   const showAgent = () =>
     Boolean(props.canDevelop && props.onConnectLocalAgent && !props.trashed && !props.converted);
 
@@ -307,15 +298,6 @@ export function TicketSecondaryActions(props: {
             </Show>
             <MenuGroup>
               <MenuGroupLabel>{t("tickets.menuGroupContext")}</MenuGroupLabel>
-              <Show when={props.technicalAvailable && props.onTechnicalNotes}>
-                <IconMenuItem
-                  value="technical"
-                  icon="file"
-                  label={t("tickets.chapterTechnicalDesign")}
-                  expanded={Boolean(props.technicalOpen)}
-                  onSelect={() => props.onTechnicalNotes?.()}
-                />
-              </Show>
               <Show when={props.historyAvailable}>
                 <IconMenuItem
                   value="history"

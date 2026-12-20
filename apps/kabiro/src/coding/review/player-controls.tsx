@@ -474,7 +474,7 @@ export function RecordingScenarioSummary(props: {
         <Show when={activeNote()}>
           {(note) => (
             <p
-              class={`review-chapter-note is-${activeScenario()?.status ?? "unverified"} m-0 px-2.5 py-1.5 rounded-sm bg-panel text-ink-muted font-sans text-xs font-normal leading-[1.4]`}
+              class={`review-chapter-note is-${activeScenario()?.status ?? "unverified"} m-0 px-2.5 py-1.5 rounded-sm bg-subpane text-ink-muted font-sans text-xs font-normal leading-[1.4]`}
               role="note"
             >
               <strong

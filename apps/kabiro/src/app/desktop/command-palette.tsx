@@ -170,15 +170,6 @@ function buildProjectEntries(
         () => props.onCopyAgentPrompt?.(),
         project.name,
       ],
-    props.onOpenShortcuts && [
-      "action:shortcuts",
-      t("desktop.keyboardShortcuts"),
-      "search",
-      t("desktop.paletteKeywordsShortcuts"),
-      props.onOpenShortcuts,
-      t("desktop.paletteMetaHelp"),
-      "?",
-    ],
   ];
   return [
     ...rows
@@ -195,6 +186,7 @@ function buildProjectEntries(
         t(s.keywords),
         () => s.open(shell, false),
         project.name,
+        `G ${s.chordKey.toUpperCase()}`,
       ),
     ),
   ];
@@ -205,9 +197,41 @@ function buildPaletteEntries(
   shell: DesktopShellContextValue,
   assistantShortcut: string,
 ): CommandPaletteEntry[] {
-  const { board, planning, controllers } = shell;
+  const { board, planning, projectSetup, windowState, controllers } = shell;
   const { workspaceActions } = controllers;
   const project = board.selectedProject();
+  const globalActions: CommandPaletteEntry[] = [
+    ...(projectSetup
+      ? [
+          entry(
+            "action:new-project",
+            "Actions",
+            t("common.createProject"),
+            "plus",
+            "project projekt create new neu",
+            () => {
+              windowState.closeMenus();
+              projectSetup.open();
+            },
+            t("common.projects"),
+          ),
+        ]
+      : []),
+    ...(props.onOpenShortcuts
+      ? [
+          entry(
+            "action:shortcuts",
+            "Actions",
+            t("desktop.keyboardShortcuts"),
+            "info",
+            t("desktop.paletteKeywordsShortcuts"),
+            props.onOpenShortcuts,
+            t("desktop.paletteMetaHelp"),
+            "?",
+          ),
+        ]
+      : []),
+  ];
   const prefs = [
     ...DESKTOP_THEME_OPTIONS.map((o) =>
       entry(
@@ -234,6 +258,7 @@ function buildPaletteEntries(
   ];
   return [
     ...(project ? buildProjectEntries(props, shell, project, assistantShortcut) : []),
+    ...globalActions,
     ...prefs,
     entry(
       "space:settings",
@@ -243,6 +268,7 @@ function buildPaletteEntries(
       t("desktop.paletteKeywordsSettings"),
       () => workspaceActions.openSettings(),
       t("desktop.paletteMetaSettings"),
+      formatShortcut("mod+,"),
     ),
     ...board
       .scopedTickets()

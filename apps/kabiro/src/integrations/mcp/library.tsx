@@ -19,7 +19,7 @@ import {
   libraryChoiceOptions,
 } from "../../agents/skills/library-ui";
 import { formatPlural, t } from "../../app/i18n/client";
-import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
+import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
@@ -323,7 +323,7 @@ function MCPDetailView(props: {
 
       <Show when={props.item.editable && isReady() && Boolean(conn()?.tools.length)}>
         <details class="mcp-tool-review mx-auto mt-5 w-full max-w-[65ch]">
-          <summary class="cursor-pointer py-2 text-sm font-medium text-ink">
+          <summary class="cursor-pointer py-2 text-sm font-medium tabular-nums text-ink">
             {t("settingsOps.mcpToolsTitle")} ({props.detail.allowed.length}/{conn()?.tools.length})
           </summary>
           <div class="mt-2 grid gap-2">
@@ -398,7 +398,7 @@ export function MCPLibrary(props: {
   const action = createSettingsAction({ fallbackError: "The MCP action failed. Try again." });
 
   let lastSyncedView: MCPLibraryView | undefined;
-  const libraryQuery = createLiveQuery<MCPLibraryView, string | null>({
+  const libraryQuery = createAsyncRead<MCPLibraryView, string | null>({
     scope: createMemo(() => (props.active === false ? undefined : (props.projectId ?? null))),
     readSource: (projectId) => {
       const resourceId = projectId ?? SYSTEM_SCOPE_PROJECT_ID;
@@ -407,7 +407,6 @@ export function MCPLibrary(props: {
     fetch: (projectId, signal) =>
       getMCPLibrary({ data: projectId ? { projectId } : undefined, ...(signal ? { signal } : {}) }),
     fallbackError: "Could not load connections.",
-    staleCacheKey: (projectId) => `mcp:library:${projectId ?? "system"}`,
     shouldRefresh: () => !untrack(() => action.busy() || Boolean(action.error())),
     onSuccess: (result) => {
       const id = untrack(selected);

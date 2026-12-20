@@ -328,7 +328,7 @@ export const LibraryHeader = (props: {
     hidden={props.hidden}
   >
     <div class="skill-library-title workspace-heading-title flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-      <h2 class="leading-[var(--leading-label)] @max-[760px]/skill-library:text-[24px]">
+      <h2 class="leading-[var(--leading-label)] @max-[760px]/skill-library:text-lg">
         {props.title}
       </h2>
       <span
@@ -459,13 +459,28 @@ export const LibraryDetailShell = (props: {
     class="skill-gallery-detail min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-1 [overflow-wrap:anywhere] [scrollbar-color:var(--line-strong)_transparent] [scrollbar-width:thin] animate-[window-in_var(--duration-normal)_var(--ease-enter)] motion-reduce:animate-none"
     aria-label={props.ariaLabel}
     onKeyDown={(e) => {
-      if (e.key === "Escape" && !(e.target instanceof HTMLSelectElement)) {
+      if (
+        e.key === "Escape" &&
+        !e.defaultPrevented &&
+        !(e.target instanceof HTMLSelectElement) &&
+        !document.querySelector('[role="listbox"], [role="menu"]')
+      ) {
         e.preventDefault();
         e.stopPropagation();
         props.onClose();
       }
     }}
   >
+    <div class="mb-3 flex items-center">
+      <button
+        type="button"
+        class="inline-flex min-h-7 items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
+        onClick={() => props.onClose()}
+      >
+        <Icon name="chevron-left" />
+        <span>{t("settingsOps.backToLibrary")}</span>
+      </button>
+    </div>
     <header
       class={
         props.variant === "mcp"
@@ -477,16 +492,13 @@ export const LibraryDetailShell = (props: {
       <div class="skill-detail-introduction [&>p]:mt-3 [&>p]:max-w-[48ch] [&>p]:text-md @max-[440px]/skill-library:[&>p]:text-sm">
         <div class="workspace-heading">
           <h3
-            class="workspace-heading-title w-fit max-w-full text-[32px]! leading-[var(--leading-label)] tracking-[var(--tracking-tight)] @max-[440px]/skill-library:text-2xl!"
+            class="workspace-heading-title w-fit max-w-full text-2xl! leading-[var(--leading-label)] tracking-[var(--tracking-tight)] @max-[440px]/skill-library:text-xl!"
             tabindex="-1"
             ref={(el) => el.focus({ preventScroll: true })}
           >
             {props.title}
           </h3>
           <WorkspaceActionBar label={props.actionsLabel}>
-            <button type="button" class="workspace-action" onClick={() => props.onClose()}>
-              {t("settingsOps.backToLibrary")}
-            </button>
             <Show when={props.canEdit && props.editLabel && props.onEdit}>
               <button
                 type="button"

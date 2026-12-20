@@ -12,7 +12,6 @@ import {
 import { latestAgentToolActivity } from "../app/desktop/kabiro-agent-state";
 import { t } from "../app/i18n/client";
 import { isUuid } from "../app/navigation/params";
-import { prefetchIntoCache } from "../app/realtime/cache";
 import { queryKeys } from "../app/realtime/query-keys";
 import { Button } from "../app/ui/button";
 import { definePanel } from "../app/ui/feedback";
@@ -310,8 +309,7 @@ export const Route = createFileRoute("/projects/$projectId/tickets/$ticketId")({
   }),
   loader: ({ context, params }) => {
     if (!context.sessionUserId || !isUuid(params.projectId) || !isUuid(params.ticketId)) return;
-    void prefetchIntoCache(
-      context.queryCache,
+    void context.preloads.preload(
       queryKeys.ticketDetail(params.projectId, params.ticketId),
       (signal) => getTicketDetail({ signal, data: params.ticketId }),
     );

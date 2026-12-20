@@ -14,6 +14,8 @@ export type PostedCodeComment = {
   readonly filename: string;
   readonly line?: number | undefined;
   readonly body: string;
+  readonly author?: string | undefined;
+  readonly resolved?: boolean | undefined;
 };
 
 export const CODE_STATUS_BADGE: Record<
@@ -67,9 +69,11 @@ function CodeFindingCard(props: {
 }) {
   const [promoting, setPromoting] = createSignal(false);
   const [promoted, setPromoted] = createSignal(false);
+  const [promoteError, setPromoteError] = createSignal("");
   async function promote() {
     if (promoting() || promoted()) return;
     setPromoting(true);
+    setPromoteError("");
     try {
       if (
         await props.onPromote(
@@ -79,6 +83,13 @@ function CodeFindingCard(props: {
         )
       )
         setPromoted(true);
+      else setPromoteError(t("workspace.reviewSaveFailedRetry"));
+    } catch (cause) {
+      setPromoteError(
+        cause instanceof Error
+          ? plainErrorMessage(cause.message)
+          : t("workspace.reviewSaveFailedRetry"),
+      );
     } finally {
       setPromoting(false);
     }
@@ -105,7 +116,9 @@ function CodeFindingCard(props: {
           </span>
           <strong class="font-medium text-ink">{props.finding.title}</strong>
           <Show when={props.finding.line}>
-            {(line) => <span class="font-mono text-[11px] text-ink-faint">L{line()}</span>}
+            {(line) => (
+              <span class="font-mono text-[11px] tabular-nums text-ink-faint">L{line()}</span>
+            )}
           </Show>
         </div>
         <Show when={!props.readOnly}>
@@ -127,6 +140,13 @@ function CodeFindingCard(props: {
         </Show>
       </div>
       <p class="m-0 leading-[1.5] text-ink-muted">{props.finding.explanation}</p>
+      <Show when={promoteError()}>
+        {(err) => (
+          <p class="m-0 text-xs text-danger" role="alert">
+            {err()}
+          </p>
+        )}
+      </Show>
     </div>
   );
 }
@@ -166,10 +186,21 @@ const CommentList = (props: {
           <div class={CARD_CLS}>
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="inline-flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
-                <span class="size-1.5 rounded-full bg-river-deep" aria-hidden="true" />
-                <span>{t("workspace.codeCommentSaved")}</span>
+                <span
+                  class={`size-1.5 rounded-full ${comment().resolved ? "bg-success" : "bg-river-deep"}`}
+                  aria-hidden="true"
+                />
+                <span>
+                  {comment().author ||
+                    t(comment().resolved ? "common.resolved" : "workspace.codeCommentSaved")}
+                </span>
+                <Show when={comment().resolved}>
+                  <span class="rounded-pill bg-success-soft px-1.5 py-0 text-[10px] font-medium text-[var(--color-success)]">
+                    {t("common.resolved")}
+                  </span>
+                </Show>
                 <Show when={comment().line}>
-                  {(line) => <span class="font-mono text-ink-faint">· L{line()}</span>}
+                  {(line) => <span class="font-mono tabular-nums text-ink-faint">· L{line()}</span>}
                 </Show>
               </span>
               <Show when={props.onOpenReview}>
@@ -440,11 +471,11 @@ export function CodeDiffFileBlock(props: {
                               <Show when={!props.readOnly && targetLine() !== undefined}>
                                 <button
                                   type="button"
-                                  class="absolute inset-y-0 start-0.5 my-auto inline-grid size-4 cursor-pointer place-items-center rounded-pill border-0 bg-river-deep p-0 font-sans text-[11px] font-semibold leading-none text-ink-inverse opacity-0 shadow-none transition-opacity group-hover/line:opacity-100 focus-visible:opacity-100"
+                                  class="absolute inset-y-0 start-0.5 my-auto inline-grid size-4 cursor-pointer place-items-center rounded-pill border-0 bg-river-deep p-0 font-sans text-[11px] font-semibold leading-none text-ink-inverse opacity-0 shadow-none transition-opacity group-hover/line:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                                   aria-label={t("workspace.codeCommentLineAria", {
                                     line: targetLine() ?? 0,
                                   })}
-                                  title={t("workspace.codeCommentLineAria", {
+                                  data-tip={t("workspace.codeCommentLineAria", {
                                     line: targetLine() ?? 0,
                                   })}
                                   onClick={() =>

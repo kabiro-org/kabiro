@@ -293,8 +293,9 @@ export function AssistantComposer(props: { session: ChatSessionAdapter }) {
                         <span>@{name()}</span>
                         <button
                           type="button"
-                          class="inline-grid place-items-center size-4 border-0 bg-transparent text-ink-faint hover:text-ink cursor-pointer"
+                          class="inline-grid place-items-center size-4 border-0 bg-transparent text-ink-faint hover:text-ink cursor-pointer pointer-coarse:size-8 pointer-coarse:min-h-8 pointer-coarse:min-w-8"
                           aria-label={t("desktop.removeFileContextAria", { file: name() })}
+                          data-tip={t("desktop.removeFileContextAria", { file: name() })}
                           onClick={() => props.session.dismissIdeFile(file().path)}
                         >
                           ×

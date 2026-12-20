@@ -1,6 +1,6 @@
 import { createSignal, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { navigatePopoverList, Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
 import {
@@ -26,9 +26,8 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
   const [query, setQuery] = createSignal("");
   let contentEl: HTMLElement | undefined;
 
-  const attention = createLiveQuery<TicketAttention>({
+  const attention = createAsyncRead<TicketAttention>({
     scope: () => props.ticketID || undefined,
-    staleCacheKey: (id) => `ticket:attention:${id}`,
     readSource: (ticketID) =>
       props.projectID
         ? { projectId: props.projectID, scope: "ticket", resourceId: ticketID }
@@ -45,7 +44,7 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
     if (busy()) return;
     const ticketID = props.ticketID;
     setBusy(true);
-    attention.reset();
+    setActionError("");
     try {
       const result = await run();
       if (props.ticketID === ticketID) {
@@ -152,6 +151,16 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
                   )}
                   footer={
                     <div class="ticket-person-follow mt-0.5 border-t border-line-subtle pt-1">
+                      <Show when={actionError()}>
+                        {(msg) => (
+                          <p
+                            class="m-0 mb-1 px-2 py-1 text-xs leading-[1.35] text-danger"
+                            role="alert"
+                          >
+                            {msg()}
+                          </p>
+                        )}
+                      </Show>
                       <button
                         type="button"
                         class={FOLLOW_BTN_CLASS}
@@ -190,15 +199,19 @@ export function TicketAttentionControls(props: { ticketID: string; projectID?: s
           );
         }}
       </Show>
-      <Show when={error()}>
-        <button
-          type="button"
-          class="quiet-button text-xs text-danger"
-          title={error()}
-          onClick={() => void attention.reload()}
-        >
-          {t("knowledge.inboxReloadPeople")}
-        </button>
+      <Show when={!attention.data() && error()}>
+        <div class="inline-flex items-center gap-1.5" role="alert">
+          <span class="max-w-[16rem] truncate text-xs text-danger" data-tip={error()}>
+            {error()}
+          </span>
+          <button
+            type="button"
+            class="quiet-button h-7 min-h-7 px-2 py-0 text-xs text-danger"
+            onClick={() => void attention.reload()}
+          >
+            {t("knowledge.inboxReloadPeople")}
+          </button>
+        </div>
       </Show>
     </div>
   );

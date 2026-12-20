@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createChangeEffect, createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead, createChangeEffect } from "../../app/realtime/reads";
 import { resolvedTheme } from "../../app/ui/theme";
 import { createWaitElapsed, waitLabel } from "../../app/ui/wait-elapsed";
 import {
@@ -72,7 +72,7 @@ export function DeveloperIDEWorkspace(props: {
   let reloadTimer: ReturnType<typeof setTimeout> | undefined;
   const preparedProjects = new Set<string>();
 
-  const sourceQuery = createLiveQuery<
+  const sourceQuery = createAsyncRead<
     WorkspaceSourceView,
     { projectID: string; workspaceID: string }
   >({
@@ -88,7 +88,6 @@ export function DeveloperIDEWorkspace(props: {
       scope: "lifecycle",
       resourceId: projectID,
     }),
-    staleCacheKey: ({ workspaceID }) => `workspace-source:${workspaceID}`,
     fetch: async ({ workspaceID }, signal) => {
       const source = await getWorkspaceSource({ ...(signal ? { signal } : {}), data: workspaceID });
       if (source.workspaceID !== workspaceID)
@@ -437,7 +436,7 @@ export function DeveloperIDEWorkspace(props: {
               />
               <Show when={!ready() || !props.workspaceID || selected() !== props.workspaceID}>
                 <div
-                  class="runtime-frame-state empty-workspace absolute inset-0 bg-document-popover text-ink-muted p-6"
+                  class="runtime-frame-state empty-workspace absolute inset-0 bg-subpane text-ink-muted [backdrop-filter:var(--backdrop-window)] p-6"
                   role="status"
                 >
                   <p>
@@ -480,7 +479,7 @@ export function DeveloperIDEWorkspace(props: {
           >
             {t("workspace.ideOpeningWorkspace")}
             <Show when={filesWaited() >= 5_000}>
-              <small aria-live="off">
+              <small class="tabular-nums" aria-live="off">
                 {" "}
                 {t("workspace.ideWaitInStep", {
                   detail: sourceWaitDetailMessage(sourceState()),
@@ -492,7 +491,7 @@ export function DeveloperIDEWorkspace(props: {
         </Show>
         <Show when={sourceState() === "paused" && availableSource() === props.workspaceID}>
           <div
-            class="editor-source-status editor-paused-status static flex-none px-3 py-2 rounded-none bg-document-popover text-ink-muted text-sm max-w-none"
+            class="editor-paused-status static flex-none border-t border-line-subtle bg-subpane px-3 py-2 text-sm text-ink-muted"
             role="status"
           >
             {t("workspace.idePausedNotice")}

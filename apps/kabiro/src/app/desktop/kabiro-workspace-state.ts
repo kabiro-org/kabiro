@@ -1,6 +1,6 @@
 import { useMatches, useNavigate, useRouter } from "@tanstack/solid-router";
 import type { Accessor, Setter, SourceAccessor } from "solid-js";
-import { createMemo, createStore, onCleanup, onSettled, type StoreSetter, untrack } from "solid-js";
+import { createMemo, createStore, onCleanup, type StoreSetter, untrack } from "solid-js";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import type {
   Change,
@@ -24,14 +24,14 @@ import { createKnowledgeState } from "../../planning/knowledge/state";
 import type { ProjectSummary } from "../../planning/projects/contracts";
 import type { createProjectPlanning } from "../../planning/projects/planning";
 import type { Session } from "../../platform/access/contracts";
-import type { createProjectSetupInteraction } from "../../platform/setup/panel";
+import type { createProjectSetupInteraction } from "../../platform/setup/interaction";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorMessage } from "../../shared/command-error";
 import type { WorkspaceTab } from "../../shared/workspace-tabs";
 import type { Bootstrap } from "../bootstrap/contracts";
 import { t } from "../i18n/client";
 import { isUuid, type KabiroRouteView } from "../navigation/params";
-import type { LiveQuery } from "../realtime/reads";
+import type { AsyncRead } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import type { createBoardProjection } from "./board-projection";
 import type { createConversationState } from "./conversation-state";
@@ -116,7 +116,7 @@ export interface DesktopCore {
   readonly ticketDrafts: Map<string, TicketDraft>;
   readonly personalDrafts: Map<string, PersonalTicketDraft>;
   readonly lifecycleQuery: PrimaryDesktopQueries["lifecycleQuery"];
-  readonly ticketDetailQuery: LiveQuery<TicketDetail, { projectId: string; ticketId: string }>;
+  readonly ticketDetailQuery: AsyncRead<TicketDetail>;
   readonly deliveryQuery: PrimaryDesktopQueries["deliveryQuery"];
   readonly permissions: ReturnType<typeof createKabiroProjectPermissions>;
   readonly board: ReturnType<typeof createBoardProjection>;
@@ -381,35 +381,31 @@ export function createKabiroWorkspaceControllers(
   }
 
   let selectionClearedByRemoval = false;
-  onSettled(() =>
-    planning.projectsQuery.subscribe(
-      (snapshot) => {
-        const list = snapshot.projects;
-        const selected = untrack(() => store.selectedProjectID);
-        if (selected && !list.some((p) => p.id === selected)) {
-          selectionClearedByRemoval = true;
-          conversationState.invalidate();
-          setSelectedProjectID(undefined);
-          setStore((s) => {
-            s.selectedTicketID = undefined;
-            s.syncError = "";
-          });
-          conversationState.replace(undefined);
-          agentState.resetAgentView();
-          const view = untrack(windowState.workspaceView);
-          if (view !== "settings") windowState.setWorkspaceVisible(false);
-        } else if (selected) {
-          selectionClearedByRemoval = false;
-          windowState.syncBackground(list.find((p) => p.id === selected));
-        }
-        const isHome = untrack(() => !router || router.view() === "home");
-        const kabiroTabs = untrack(() => Boolean(workspaces.states()["kabiro"]?.tabs.length));
-        if (isHome && !selected && !selectionClearedByRemoval && !kabiroTabs && list[0])
-          setSelectedProjectID(list[0].id);
-      },
-      { replayStale: true },
-    ),
-  );
+  createChangeEffect(planning.projectsQuery.data, (snapshot) => {
+    if (!snapshot) return;
+    const list = snapshot.projects;
+    const selected = untrack(() => store.selectedProjectID);
+    if (selected && !list.some((p) => p.id === selected)) {
+      selectionClearedByRemoval = true;
+      conversationState.invalidate();
+      setSelectedProjectID(undefined);
+      setStore((s) => {
+        s.selectedTicketID = undefined;
+        s.syncError = "";
+      });
+      conversationState.replace(undefined);
+      agentState.resetAgentView();
+      const view = untrack(windowState.workspaceView);
+      if (view !== "settings") windowState.setWorkspaceVisible(false);
+    } else if (selected) {
+      selectionClearedByRemoval = false;
+      windowState.syncBackground(list.find((p) => p.id === selected));
+    }
+    const isHome = untrack(() => !router || router.view() === "home");
+    const kabiroTabs = untrack(() => Boolean(workspaces.states()["kabiro"]?.tabs.length));
+    if (isHome && !selected && !selectionClearedByRemoval && !kabiroTabs && list[0])
+      setSelectedProjectID(list[0].id);
+  });
 
   const settingsTabFor = (pid: string | undefined): WorkspaceTab => {
     const project = pid

@@ -9,7 +9,7 @@ import {
 } from "#domain/monitoring";
 import type { MCPLibraryView } from "#domain/skills-and-mcp";
 import { formatDateTime, formatPlural, type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { CopyButton } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
@@ -69,20 +69,18 @@ export function MonitoringSettings(props: {
     | undefined;
 }) {
   const scope = createMemo(() => (props.active ? props.project?.id : undefined));
-  const inputs = createLiveQuery<MonitoringView>({
+  const inputs = createAsyncRead<MonitoringView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
     fetch: (id, signal) => getProjectMonitoring({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: "Inputs could not load.",
-    staleCacheKey: (id) => `monitoring:inputs:${id}`,
   });
-  const mcpSources = createLiveQuery<MCPLibraryView>({
+  const mcpSources = createAsyncRead<MCPLibraryView>({
     scope,
     readSource: (id) => ({ projectId: id, scope: "sources", resourceId: id }),
     fetch: (id, signal) =>
       getMCPLibrary({ data: { projectId: id }, ...(signal ? { signal } : {}) }),
     fallbackError: "Sources could not load.",
-    staleCacheKey: (id) => `mcp:library:${id}`,
   });
   const [draft, setDraft] = createSignal<MonitoringDraft | null>(null);
   const [secret, setSecret] = createSignal<{
@@ -98,7 +96,7 @@ export function MonitoringSettings(props: {
   });
 
   const load = async (id = untrack(scope)) => {
-    if (id) await Promise.all([inputs.reload(id), mcpSources.reload(id)]);
+    if (id) await Promise.all([inputs.reload(), mcpSources.reload()]);
   };
   const activeSecret = () => {
     const cur = secret();
@@ -194,52 +192,72 @@ export function MonitoringSettings(props: {
       aria-label={t("settingsOps.monitoringSectionAria")}
       aria-busy={loading() || action.busy() ? "true" : "false"}
     >
-      <WindowChromeBar
-        draggable={props.windowChrome?.draggable}
-        onDragStart={props.windowChrome?.onDragStart}
-        onContextMenu={props.windowChrome?.onContextMenu}
-        start={
-          <Show
-            when={props.headerNav}
-            fallback={
-              <div class="flex items-center gap-2">
-                {props.navigation}
-                <h2 class="m-0 text-sm font-semibold text-ink">
-                  {t("common.inputsAndPublishing")}
-                </h2>
-              </div>
-            }
-          >
-            {props.headerNav}
-            <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
-          </Show>
-        }
-        actions={
-          <Show when={inputs.data()?.canManage}>
-            <button
-              type="button"
-              class="primary-button h-7 min-h-7 px-2.5 py-0 text-xs"
-              disabled={action.busy()}
-              onClick={() => openEditor()}
+      <Show when={props.windowChrome || props.headerNav}>
+        <WindowChromeBar
+          draggable={props.windowChrome?.draggable}
+          onDragStart={props.windowChrome?.onDragStart}
+          onContextMenu={props.windowChrome?.onContextMenu}
+          start={
+            <Show
+              when={props.headerNav}
+              fallback={
+                <div class="flex items-center gap-2">
+                  {props.navigation}
+                  <h2 class="m-0 text-sm font-semibold text-ink">
+                    {t("common.inputsAndPublishing")}
+                  </h2>
+                </div>
+              }
             >
-              {t("settingsOps.monitoringAddInputBtn")}
-            </button>
-          </Show>
-        }
-        windowControls={
-          props.windowChrome ? (
-            <WindowControlCluster
-              hasActions={Boolean(inputs.data()?.canManage)}
-              onSwap={props.windowChrome.onSwap}
-              onClose={props.windowChrome.onClose}
-              closeLabel={props.windowChrome.closeLabel}
-            />
-          ) : undefined
-        }
-      />
+              {props.headerNav}
+              <h2 class="sr-only">{t("common.inputsAndPublishing")}</h2>
+            </Show>
+          }
+          actions={
+            <Show when={inputs.data()?.canManage}>
+              <button
+                type="button"
+                class="primary-button h-7 min-h-7 px-2.5 py-0 text-xs"
+                disabled={action.busy()}
+                onClick={() => openEditor()}
+              >
+                {t("settingsOps.monitoringAddInputBtn")}
+              </button>
+            </Show>
+          }
+          windowControls={
+            props.windowChrome ? (
+              <WindowControlCluster
+                hasActions={Boolean(inputs.data()?.canManage)}
+                onSwap={props.windowChrome.onSwap}
+                onClose={props.windowChrome.onClose}
+                closeLabel={props.windowChrome.closeLabel}
+              />
+            ) : undefined
+          }
+        />
+      </Show>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <div
+        class={
+          props.windowChrome || props.headerNav
+            ? "min-h-0 flex-1 overflow-y-auto px-6 py-5"
+            : "min-h-0 flex-1 px-[var(--settings-canvas-inline)] pt-2 pb-8 @max-[760px]/workspace:px-4"
+        }
+      >
         <div class="mx-auto w-full max-w-[var(--settings-canvas-max,52rem)]">
+          <Show when={!props.windowChrome && !props.headerNav && inputs.data()?.canManage}>
+            <div class="mb-4 flex justify-end">
+              <button
+                type="button"
+                class="primary-button h-8 min-h-8 px-3 py-0 text-xs"
+                disabled={action.busy()}
+                onClick={() => openEditor()}
+              >
+                {t("settingsOps.monitoringAddInputBtn")}
+              </button>
+            </div>
+          </Show>
           <Show when={readError()}>
             <div class="mb-3 text-danger" role="alert">
               <p class="m-0">{readError()}</p>

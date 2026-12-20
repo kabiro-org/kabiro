@@ -1,4 +1,4 @@
-import { type Accessor, untrack } from "solid-js";
+import { action, untrack } from "solid-js";
 import type { z } from "zod";
 import {
   type knowledgePageIconInput,
@@ -36,59 +36,50 @@ import {
 } from "../../platform/server-functions/planning";
 import type { BootstrapInitialBoard } from "../bootstrap/contracts";
 import { queryKeys } from "./query-keys";
-import type { LiveQueryCache } from "./reads";
+import type { AsyncRead, PreloadStore } from "./reads";
 
 const FRESH_MS = 10_000;
-type QueryCell<T> = {
-  readonly data: Accessor<T | undefined>;
-  readonly mutate: (next: T | undefined) => void;
-  readonly reload?: () => Promise<void>;
-};
 
-const patchCell = <T>(cell: QueryCell<T>, update: (cur: T) => T) => {
-  const cur = untrack(cell.data);
-  if (cur !== undefined) cell.mutate(update(cur));
-};
-const rollbackCell = <T>(cell: QueryCell<T>, prev: T | undefined, applied: T | undefined) => {
-  if (applied === undefined || prev === undefined) return;
-  if (Object.is(untrack(cell.data), applied)) cell.mutate(prev);
-  else void cell.reload?.();
-};
-
-async function runOptimistic<TState, TResult>(
-  cell: QueryCell<TState>,
-  optimistic: (prev: TState) => TState | undefined,
-  execute: () => Promise<TResult>,
-  commit: (cur: TState, result: TResult) => TState,
-): Promise<TResult> {
-  const prev = untrack(cell.data);
-  const next = prev !== undefined ? optimistic(prev) : undefined;
-  if (next !== undefined) cell.mutate(next);
-  try {
-    const result = await execute();
-    patchCell(cell, (cur) => commit(cur, result));
-    return result;
-  } catch (cause) {
-    rollbackCell(cell, prev, next);
-    throw cause;
-  }
-}
-
-export function seedBootstrapPlanningCache(
-  cache: LiveQueryCache,
+export function seedBootstrapPlanningPreloads(
+  preloads: PreloadStore,
   userId: string,
   projects?: PlanningProjectsSnapshot,
   board?: BootstrapInitialBoard,
   options?: { readonly onlyIfMissing?: boolean },
 ): void {
   const seed = (key: string, value: unknown) => {
-    if (!options?.onlyIfMissing || !cache.get(key)) cache.seed(key, value, { freshMs: FRESH_MS });
+    if (!options?.onlyIfMissing || !preloads.has(key)) preloads.seed(key, value, FRESH_MS);
   };
   if (projects) seed(queryKeys.planningProjects(userId), projects);
   if (board) seed(queryKeys.planningBoard(userId, board.projectId), board.board);
 }
 
-export function upsertBoardTicket(
+type OptimisticCell<T> = Pick<AsyncRead<T>, "data" | "mutate" | "optimistic"> & {
+  reload?: () => Promise<void>;
+};
+
+const patchCell = <T>(cell: OptimisticCell<T>, update: (cur: T) => T) => {
+  const cur = untrack(cell.data);
+  if (cur !== undefined) cell.mutate(update(cur));
+};
+
+const runOptimistic = <T, R>(
+  cell: OptimisticCell<T>,
+  preview: (cur: T) => T | undefined,
+  run: () => Promise<R>,
+  reconcile: (cur: T, result: R) => T,
+): Promise<R> =>
+  action(async function* () {
+    const cur = untrack(cell.data);
+    const next = cur !== undefined ? preview(cur) : undefined;
+    if (next !== undefined) cell.optimistic(next);
+    const result = await run();
+    yield;
+    patchCell(cell, (latest) => reconcile(latest, result));
+    return result;
+  })();
+
+function upsertBoardTicket(
   board: PlanningProjectBoardSnapshot,
   ticket: PlanningTicket,
 ): PlanningProjectBoardSnapshot {
@@ -123,7 +114,7 @@ const bumpTicketVersion = (
 };
 
 export const optimisticSetProjectBackground = (
-  projectsQuery: QueryCell<PlanningProjectsSnapshot>,
+  projectsQuery: OptimisticCell<PlanningProjectsSnapshot>,
   args: z.input<typeof projectBackgroundInput>,
   run = (input: z.input<typeof projectBackgroundInput>) => setProjectBackground({ data: input }),
 ) =>
@@ -143,7 +134,7 @@ export const optimisticSetProjectBackground = (
   );
 
 export const optimisticMoveTicket = (
-  boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
+  boardQuery: OptimisticCell<PlanningProjectBoardSnapshot>,
   args: z.input<typeof moveTicketInput>,
   run = (input: z.input<typeof moveTicketInput>) => movePlanningTicket({ data: input }),
 ) =>
@@ -167,7 +158,7 @@ export const optimisticMoveTicket = (
   );
 
 const mutateBoardTicket = async (
-  boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
+  boardQuery: OptimisticCell<PlanningProjectBoardSnapshot>,
   run: () => Promise<PlanningTicket>,
 ) => {
   const ticket = await run();
@@ -176,17 +167,17 @@ const mutateBoardTicket = async (
 };
 
 export const createBoardTicket = (
-  boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
+  boardQuery: OptimisticCell<PlanningProjectBoardSnapshot>,
   args: z.input<typeof createTicketInput>,
 ) => mutateBoardTicket(boardQuery, () => createPlanningTicket({ data: args }));
 
 export const assignBoardTicketEpic = (
-  boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
+  boardQuery: OptimisticCell<PlanningProjectBoardSnapshot>,
   args: z.input<typeof assignTicketEpicInput>,
 ) => mutateBoardTicket(boardQuery, () => assignPlanningTicketEpic({ data: args }));
 
 export async function saveBoardEpic(
-  boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
+  boardQuery: OptimisticCell<PlanningProjectBoardSnapshot>,
   kind: "create" | "update",
   args: z.input<typeof createEpicInput> | z.input<typeof updateEpicInput>,
 ) {
@@ -204,7 +195,7 @@ export async function saveBoardEpic(
 }
 
 export async function mutateBoardDependency(
-  boardQuery: QueryCell<PlanningProjectBoardSnapshot>,
+  boardQuery: OptimisticCell<PlanningProjectBoardSnapshot>,
   kind: "add" | "remove",
   args: z.input<typeof ticketDependencyInput>,
   runners?: {
@@ -250,57 +241,50 @@ export async function mutateBoardDependency(
   return result;
 }
 
-export async function optimisticMoveKnowledgePage(
-  outlineQuery: QueryCell<PlanningKnowledgeOutlineSnapshot>,
-  pageQuery: QueryCell<PlanningKnowledgePage | null>,
+export const optimisticMoveKnowledgePage = (
+  outlineQuery: OptimisticCell<PlanningKnowledgeOutlineSnapshot>,
+  pageQuery: OptimisticCell<PlanningKnowledgePage | null>,
   args: z.input<typeof moveKnowledgePageInput>,
   run = (input: z.input<typeof moveKnowledgePageInput>) =>
     movePlanningKnowledgePage({ data: input }),
-) {
-  const prevPage = untrack(pageQuery.data);
-  let nextPage: PlanningKnowledgePage | null | undefined;
-  try {
-    const result = await runOptimistic(
-      outlineQuery,
-      (prevOutline) => {
-        const order = new Map(
-          movePageOrder(prevOutline.pages, args.pageId, args.parentId, args.beforeId).map(
-            (id, i) => [id, i],
-          ),
-        );
-        const nextOrder = prevPage ? order.get(prevPage.id) : undefined;
-        if (prevPage && nextOrder !== undefined) {
-          nextPage = { ...prevPage, parentId: args.parentId, sortOrder: nextOrder };
-          pageQuery.mutate(nextPage);
-        }
-        return {
-          pages: prevOutline.pages.map((p) => {
-            const sortOrder = order.get(p.id);
-            return sortOrder !== undefined ? { ...p, parentId: args.parentId, sortOrder } : p;
-          }),
-        };
-      },
-      () => run(args),
-      (cur, res) => ({
-        pages: cur.pages.map((p) =>
-          p.id === res.pageId ? { ...p, parentId: res.parentId, version: res.version } : p,
-        ),
-      }),
-    );
+) =>
+  action(async function* () {
+    const prevOutline = untrack(outlineQuery.data);
+    const prevPage = untrack(pageQuery.data);
+    if (prevOutline) {
+      const order = new Map(
+        movePageOrder(prevOutline.pages, args.pageId, args.parentId, args.beforeId).map((id, i) => [
+          id,
+          i,
+        ]),
+      );
+      outlineQuery.optimistic({
+        pages: prevOutline.pages.map((p) => {
+          const sortOrder = order.get(p.id);
+          return sortOrder !== undefined ? { ...p, parentId: args.parentId, sortOrder } : p;
+        }),
+      });
+      const nextOrder = prevPage ? order.get(prevPage.id) : undefined;
+      if (prevPage && nextOrder !== undefined)
+        pageQuery.optimistic({ ...prevPage, parentId: args.parentId, sortOrder: nextOrder });
+    }
+    const result = await run(args);
+    yield;
+    patchCell(outlineQuery, (cur) => ({
+      pages: cur.pages.map((p) =>
+        p.id === result.pageId ? { ...p, parentId: result.parentId, version: result.version } : p,
+      ),
+    }));
     const curPage = untrack(pageQuery.data);
     if (curPage?.id === result.pageId)
       pageQuery.mutate({ ...curPage, parentId: result.parentId, version: result.version });
     void outlineQuery.reload?.();
     return result;
-  } catch (cause) {
-    rollbackCell(pageQuery, prevPage, nextPage);
-    throw cause;
-  }
-}
+  })();
 
 export async function updateKnowledgePageIcon(
-  outlineQuery: QueryCell<PlanningKnowledgeOutlineSnapshot>,
-  pageQuery: QueryCell<PlanningKnowledgePage | null>,
+  outlineQuery: OptimisticCell<PlanningKnowledgeOutlineSnapshot>,
+  pageQuery: OptimisticCell<PlanningKnowledgePage | null>,
   args: z.input<typeof knowledgePageIconInput>,
 ) {
   const result = await setPlanningKnowledgePageIcon({ data: args });

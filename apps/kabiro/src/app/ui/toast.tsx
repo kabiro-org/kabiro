@@ -146,7 +146,7 @@ export function KabiroToastHost() {
             <Show when={toastItem.action || toastItem.dismissible !== false}>
               <div class="ml-0.5 inline-flex flex-none items-center gap-1">
                 <Show when={toastItem.action}>
-                  <ToastAction class="inline-flex h-[26px] min-h-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-pill border border-line-default bg-chrome px-2.5 font-sans text-xs font-medium leading-none text-ink transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-strong hover:not-disabled:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus" />
+                  <ToastAction class="inline-flex h-[26px] min-h-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-pill border border-line-default bg-chrome px-2.5 font-sans text-xs font-medium leading-none text-ink transition-[background-color,border-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:border-line-strong hover:not-disabled:bg-chrome-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus pointer-coarse:h-auto pointer-coarse:min-h-11 pointer-coarse:px-3.5" />
                 </Show>
                 <Show when={toastItem.dismissible !== false}>
                   <ToastClose

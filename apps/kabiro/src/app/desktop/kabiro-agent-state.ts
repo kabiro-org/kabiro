@@ -1,5 +1,5 @@
 import { createStickToBottom } from "@ui-sdk/core";
-import { createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { deliveryBlocker } from "#domain/interface";
 import type { AgentView } from "../../agents/agent/contracts";
 import { createAgentFollower } from "../../agents/agent/follow-agent";
@@ -12,6 +12,7 @@ import {
 } from "../../planning/attachments/composer";
 import { readSessionText, removeSessionText, writeSessionText } from "../../planning/local-draft";
 import { ticketReference } from "../../planning/projects/contracts";
+import { createChangeEffect } from "../../shared/change-effect";
 import { type TranslationKey, t } from "../i18n/client";
 import { resizeComposer } from "../ui/client";
 import { TERMINAL_CHANGE_STATES } from "./desktop-space-state";
@@ -403,21 +404,20 @@ export function createKabiroAgentState(dependencies: {
     return targets.length ? targets : [defaultStagingTarget(project.id)];
   });
 
-  onSettled(() =>
-    ticketDetailQuery.subscribe((detail) => {
-      const key = untrack(conversationSelection.key);
-      if (!clarificationOrigins.has(key) || detail.ticket.id !== untrack(assistantTicketID)) return;
-      const proposal = detail.proposal?.id;
-      if (
-        proposal &&
-        proposal !== clarificationOrigins.get(key) &&
-        untrack(windowState.workspaceView) === "ticket"
-      ) {
-        windowState.setAgentOpen(false);
-        clarificationOrigins.delete(key);
-      }
-    }),
-  );
+  createChangeEffect(ticketDetailQuery.data, (detail) => {
+    if (!detail) return;
+    const key = untrack(conversationSelection.key);
+    if (!clarificationOrigins.has(key) || detail.ticket.id !== untrack(assistantTicketID)) return;
+    const proposal = detail.proposal?.id;
+    if (
+      proposal &&
+      proposal !== clarificationOrigins.get(key) &&
+      untrack(windowState.workspaceView) === "ticket"
+    ) {
+      windowState.setAgentOpen(false);
+      clarificationOrigins.delete(key);
+    }
+  });
 
   return {
     agent,

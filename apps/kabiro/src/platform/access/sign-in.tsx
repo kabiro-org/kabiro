@@ -49,8 +49,8 @@ export function SignIn(props: {
       class="signin relative isolate grid min-h-screen grid-cols-[minmax(0,1fr)_minmax(320px,440px)] items-end gap-[var(--auth-layout-gap)] overflow-hidden p-[var(--auth-layout-padding)] max-[760px]:grid-cols-1 max-[760px]:items-center max-[760px]:gap-6 max-[760px]:overflow-auto"
       data-background={props.background}
     >
-      <section class="signin-brand flex min-h-[70vh] flex-col justify-end pb-4 max-[760px]:min-h-[42vh]">
-        <p class="brand-mark absolute top-[clamp(28px,5vw,72px)] left-[clamp(28px,5vw,72px)] m-0 font-display text-xl font-normal italic">
+      <section class="signin-brand flex min-h-[70vh] flex-col justify-end pb-4 max-[760px]:min-h-0 max-[760px]:gap-3 max-[760px]:pt-2">
+        <p class="brand-mark absolute top-[clamp(28px,5vw,72px)] left-[clamp(28px,5vw,72px)] m-0 font-display text-xl font-normal italic max-[760px]:static">
           {t("common.brandName")}
         </p>
         <h1 class="m-0 mb-6 max-w-[16ch] font-display text-[length:var(--text-display)] leading-[0.98] font-normal tracking-[var(--tracking-tight)] italic max-[760px]:text-[length:var(--text-title-mobile)]">
@@ -116,12 +116,24 @@ export function SignIn(props: {
               name="password"
               type="password"
               autocomplete="current-password"
-              minlength={12}
               required
             />
             <button type="submit" class="primary-button mt-3" disabled={pending()}>
               {t(pending() ? "common.signingIn" : "common.signIn")}
             </button>
+            <Show when={props.companySignIn && emergency()}>
+              <button
+                type="button"
+                class="quiet-button mt-1"
+                disabled={pending()}
+                onClick={() => {
+                  props.setError("");
+                  setEmergency(false);
+                }}
+              >
+                {t("common.signInCompanyContinue")}
+              </button>
+            </Show>
           </div>
           <Show keyed when={props.error}>
             {(error) => (

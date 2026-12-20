@@ -1,6 +1,7 @@
 import { createSignal, Show } from "solid-js";
 import { epicFamilyIds } from "#domain/ticket";
 import { t } from "../../app/i18n/client";
+import { Button } from "../../app/ui/button";
 import { Dialog, DialogBackdrop, DialogContent } from "../../app/ui/dialog";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -96,9 +97,20 @@ export function EpicEditor(props: {
               onChange={setParentId}
             />
           </div>
-          <button type="submit" class="primary-button justify-self-end" disabled={props.pending}>
-            {t("tickets.epicSaveButton")}
-          </button>
+          <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="quiet"
+              size="md"
+              disabled={props.pending}
+              onClick={props.onClose}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button type="submit" variant="primary" size="md" disabled={props.pending}>
+              {t("tickets.epicSaveButton")}
+            </Button>
+          </div>
         </form>
       </DialogContent>
     </Dialog>

@@ -255,12 +255,12 @@ export function EnvironmentEditor(props: EnvironmentEditorProps) {
           return (
             <div class="environment-variable">
               <article
-                class="environment-variable data-[editing=true]:bg-document"
+                class="environment-variable data-[editing=true]:bg-subpane"
                 aria-label={displayName()}
                 data-editing={isEditing() ? "true" : undefined}
               >
-                <div class="environment-variable-summary grid min-h-10 grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.5fr)_var(--space-8)] items-center gap-x-3 gap-y-2 px-4 py-2 text-sm max-[1100px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_var(--space-8)] max-[600px]:grid-cols-[minmax(0,1fr)_var(--touch-target)] max-[600px]:gap-x-2 max-[600px]:gap-y-1 max-[600px]:py-4">
-                  <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 max-[600px]:col-[1] max-[600px]:row-[1]">
+                <div class="environment-variable-summary grid min-h-10 grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.5fr)_var(--space-8)] items-center gap-x-3 gap-y-2 px-4 py-2 text-sm @max-[900px]/workspace:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_var(--space-8)] @max-[560px]/workspace:grid-cols-[minmax(0,1fr)_var(--touch-target)] @max-[560px]/workspace:gap-x-2 @max-[560px]/workspace:gap-y-1 @max-[560px]/workspace:py-4">
+                  <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 @max-[560px]/workspace:col-[1] @max-[560px]/workspace:row-[1]">
                     <Show
                       when={props.current.canManage}
                       fallback={
@@ -338,13 +338,13 @@ export function EnvironmentEditor(props: EnvironmentEditorProps) {
                 </div>
               </article>
               <Show when={isEditing()}>
-                <div class="border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_42%,transparent)] px-4 py-3.5">
+                <div class="border-t border-line-subtle bg-subpane px-4 py-3.5">
                   <fieldset
                     class="m-0 grid min-w-0 gap-3 border-0 p-0"
                     disabled={!props.canEditDraft}
                     aria-label={t("settingsCore.envEditVariable")}
                   >
-                    <div class="grid grid-cols-2 gap-3 max-[640px]:grid-cols-1">
+                    <div class="grid grid-cols-2 gap-3 @max-[580px]/workspace:grid-cols-1">
                       <label class="control-field grid min-w-0 gap-1.5 text-xs">
                         {t("common.name")}
                         <Input

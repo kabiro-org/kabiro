@@ -1,7 +1,7 @@
 import { createMemo, createSignal, untrack } from "solid-js";
 import { type ReleaseSettingsView, releaseVersion } from "#domain/project";
 import { formatDate, type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import {
   createReleaseAccess,
   endProjectPublication,
@@ -73,14 +73,13 @@ export function createReleaseSettingsState(props: {
       ? { projectID: props.projectID, refreshTick: props.refreshTick ?? 0 }
       : undefined,
   );
-  const releases = createLiveQuery<ReleaseSettingsView, ReleaseScope>({
+  const releases = createAsyncRead<ReleaseSettingsView, ReleaseScope>({
     scope: queryScope,
     readSource: ({ projectID }) => ({
       projectId: projectID,
       scope: "releases",
       resourceId: projectID,
     }),
-    staleCacheKey: ({ projectID }) => `releases:project:${projectID}`,
     fetch: ({ projectID }, signal) =>
       getProjectReleases({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.releaseDetailsUnavailable"),
@@ -124,9 +123,9 @@ export function createReleaseSettingsState(props: {
   );
   const versionError = createMemo(() =>
     version() && !releaseVersion.safeParse(version()).success
-      ? "Use a stable version such as 1.4.0, without a v prefix."
+      ? t("settingsOps.releaseVersionInvalid")
       : view()?.releases.some((r) => r.version === version())
-        ? "This version is already reserved. Choose a new version."
+        ? t("settingsOps.releaseVersionReserved")
         : "",
   );
   const publishReady = createMemo(() => {
@@ -152,6 +151,7 @@ export function createReleaseSettingsState(props: {
     scope,
     setScope,
     loadError: releases.error,
+    reload: () => void releases.reload(),
     confirm,
     setConfirm,
     credential,
@@ -185,14 +185,14 @@ export function createReleaseSettingsState(props: {
           setVersion("");
           setNotes("");
           onPublished();
-          return "Publication requested. Check Release history for its outcome.";
+          return t("settingsOps.releasePublicationRequested");
         },
       );
     },
     reconcileRelease: (id: string) =>
       run(async () => {
         await reconcileProjectRelease({ data: { projectId: props.projectID, id } });
-        return t("settingsOps.releaseCheckOutcomeBtn");
+        return t("settingsOps.releaseOutcomeChecked");
       }),
     requestEndAttempt: (id: string) =>
       confirmAndRun(

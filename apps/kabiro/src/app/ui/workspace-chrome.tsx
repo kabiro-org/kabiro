@@ -120,30 +120,32 @@ export const DesktopEmpty = (props: {
   onChoose(): void;
   onCreate?: (() => void) | undefined;
 }) => (
-  <div class="desktop-empty grid h-full place-items-center content-center gap-3 text-center text-ink-muted">
-    <p class="m-0 rounded-control bg-chrome px-4 py-2 text-ink [backdrop-filter:var(--backdrop-chrome)]">
-      {props.hasProjects === false
-        ? props.onCreate
-          ? t("common.desktopEmptyNoProjectsAdmin")
-          : t("common.desktopEmptyNoProjectsMember")
-        : t("common.desktopEmptyMessage")}
-    </p>
-    <Show
-      when={props.hasProjects === false && props.onCreate}
-      fallback={
-        <Show when={props.hasProjects !== false}>
-          <button type="button" class="quiet-button" onClick={() => props.onChoose()}>
-            {t("common.desktopEmptyChooseProject")}
+  <div class="desktop-empty grid h-full place-items-center content-center p-6 text-center text-ink-muted">
+    <div class="glass-window grid max-w-[26rem] justify-items-center gap-3 rounded-xl px-6 py-5">
+      <p class="m-0 text-sm leading-[var(--leading-body)] text-ink">
+        {props.hasProjects === false
+          ? props.onCreate
+            ? t("common.desktopEmptyNoProjectsAdmin")
+            : t("common.desktopEmptyNoProjectsMember")
+          : t("common.desktopEmptyMessage")}
+      </p>
+      <Show
+        when={props.hasProjects === false && props.onCreate}
+        fallback={
+          <Show when={props.hasProjects !== false}>
+            <button type="button" class="quiet-button" onClick={() => props.onChoose()}>
+              {t("common.desktopEmptyChooseProject")}
+            </button>
+          </Show>
+        }
+      >
+        {(create) => (
+          <button type="button" class="primary-button" onClick={() => create()()}>
+            {t("common.createProject")}
           </button>
-        </Show>
-      }
-    >
-      {(create) => (
-        <button type="button" class="primary-button" onClick={() => create()()}>
-          {t("common.createProject")}
-        </button>
-      )}
-    </Show>
+        )}
+      </Show>
+    </div>
   </div>
 );
 

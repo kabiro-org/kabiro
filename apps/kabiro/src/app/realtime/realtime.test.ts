@@ -6,13 +6,7 @@ import {
   SYSTEM_SCOPE_PROJECT_ID,
   type UserAuthority,
 } from "../../platform/server/invalidation-hub";
-import { createLiveQueryCache, prefetchIntoCache } from "./cache";
-import {
-  createInvalidatedRead,
-  matchesSource,
-  nextReconnectDelayMs,
-  type ReadScope,
-} from "./reads";
+import { createPreloadStore, matchesSource, nextReconnectDelayMs, type ReadScope } from "./reads";
 
 const makeAuthority = (
   projects: ReadonlyArray<readonly [string, "developer" | "product-contributor"]> = [],
@@ -25,7 +19,14 @@ const makeAuthority = (
 
 async function runBrowserCondition(script: string) {
   const child = Bun.spawn(
-    [process.execPath, "--conditions=browser", "--no-env-file", "-e", script],
+    [
+      process.execPath,
+      "--conditions=development",
+      "--conditions=browser",
+      "--no-env-file",
+      "-e",
+      script,
+    ],
     { stdout: "pipe", stderr: "pipe" },
   );
   const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
@@ -77,42 +78,7 @@ function createHubHarness(
   };
 }
 
-describe("invalidated-read & SSE hub", () => {
-  test("createInvalidatedRead coalesces in-flight refreshes, respects visibility, reports failures once, and aborts on stop", async () => {
-    let visible = true;
-    let calls = 0;
-    const errors: unknown[] = [];
-    const [first, second] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-    const runner = createInvalidatedRead({
-      visible: () => visible,
-      read: async () => {
-        const n = ++calls;
-        if (n === 1) return first.promise;
-        if (n === 2) return second.promise;
-        throw new Error("boom");
-      },
-      onError: (cause) => errors.push(cause),
-    });
-
-    const p1 = runner.refresh();
-    const p2 = runner.refresh();
-    expect(calls).toBe(1);
-    first.resolve();
-    await Bun.sleep(5);
-    expect(calls).toBe(2);
-    second.resolve();
-    await Promise.all([p1, p2]);
-
-    visible = false;
-    await runner.refresh();
-    expect(calls).toBe(2);
-
-    visible = true;
-    await runner.refresh();
-    expect(errors).toHaveLength(1);
-    runner.stop();
-  });
-
+describe("SSE invalidation hub & routing", () => {
   test("ReadInvalidationHub caches authority, routes project & user events, and closes on auth/disable/reconnect", async () => {
     const [projectA, projectB, alice, bob, admin] = [uid(), uid(), uid(), uid(), uid()];
     let authorityLoads = 0;
@@ -230,11 +196,11 @@ const readsPath = new URL("./reads.ts", import.meta.url).pathname;
 const planningQueriesPath = new URL("./planning-queries.ts", import.meta.url).pathname;
 const commandErrorPath = new URL("../../shared/command-error.ts", import.meta.url).pathname;
 
-describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
-  test("optimistic rollback, cycle guard, createLiveQuery scope abort/cache/401, and overlapping deduplication", async () => {
+describe("planning optimistic helpers & Solid 2.0 createAsyncRead lifecycle", () => {
+  test("optimistic rollback, cycle guard, createAsyncRead scope abort/preload/401, and keyed projection", async () => {
     await runBrowserCondition(`
       import assert from "node:assert/strict";
-      import { createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
+      import { createOptimistic, createRenderEffect, createRoot, createSignal, flush, untrack } from "solid-js";
       import { CommandError } from ${JSON.stringify(commandErrorPath)};
       import {
         mutateBoardDependency,
@@ -246,8 +212,7 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         createAsyncRead,
         createKabiroReadsContext,
         createKeyedListProjection,
-        createLiveQuery,
-        createLiveQueryCache,
+        createPreloadStore,
         KabiroReads,
       } from ${JSON.stringify(readsPath)};
 
@@ -255,8 +220,19 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
       globalThis.window = { addEventListener() {}, removeEventListener() {} };
 
       const makeCell = (initial) => {
-        const [data, setData] = createSignal(initial);
-        return { data, mutate: (next) => { setData(() => next); flush(); } };
+        let cell;
+        const dispose = createRoot((end) => {
+          const [raw, setRaw] = createSignal(initial);
+          const [data, setOpt] = createOptimistic(() => raw());
+          cell = {
+            data,
+            mutate: (next) => setRaw(() => next),
+            optimistic: (next) => setOpt(() => next),
+            dispose: end,
+          };
+          return end;
+        });
+        return { ...cell, dispose };
       };
       const [USER, PROJ_A, T1, T2, P1, P2] = [
         "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -275,7 +251,7 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         requirementApprovedAt: null,
       });
 
-      // 1. Optimistic helpers apply immediately, roll back on error, and block dependency cycles.
+      // 1. Solid 2.0 action + createOptimistic apply immediately, roll back on error, and block cycles.
       const projectsCell = makeCell({
         projects: [{
           id: PROJ_A, slug: "coastal", name: "Coastal", repositoryUrl: "https://forge.test/o/c.git",
@@ -289,13 +265,16 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
           projectsCell,
           { projectId: PROJ_A, desktopBackgroundKey: "the-harvesters" },
           async () => {
-            assert.equal(projectsCell.data()?.projects[0]?.desktopBackgroundKey, "the-harvesters");
+            await Bun.sleep(0);
+            assert.equal(untrack(projectsCell.data)?.projects[0]?.desktopBackgroundKey, "the-harvesters");
             throw new CommandError("conflict", "Save rejected");
           },
         ),
         /Save rejected/,
       );
-      assert.equal(projectsCell.data()?.projects[0]?.desktopBackgroundKey, "seaport-at-sunrise");
+      await Bun.sleep(0); flush();
+      assert.equal(untrack(projectsCell.data)?.projects[0]?.desktopBackgroundKey, "seaport-at-sunrise");
+      projectsCell.dispose();
 
       const boardCell = makeCell({
         activeTickets: [makeTicket(T1, "inbox", 1), makeTicket(T2, "ready", 1)],
@@ -306,13 +285,15 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
           boardCell,
           { projectId: PROJ_A, ticketId: T1, expectedVersion: 1, state: "ready" },
           async () => {
-            assert.equal(boardCell.data()?.activeTickets.find((t) => t.id === T1)?.state, "ready");
+            await Bun.sleep(0);
+            assert.equal(untrack(boardCell.data)?.activeTickets.find((t) => t.id === T1)?.state, "ready");
             throw new CommandError("conflict", "Version conflict");
           },
         ),
         /Version conflict/,
       );
-      assert.equal(boardCell.data()?.activeTickets.find((t) => t.id === T1)?.state, "inbox");
+      await Bun.sleep(0); flush();
+      assert.equal(untrack(boardCell.data)?.activeTickets.find((t) => t.id === T1)?.state, "inbox");
 
       await mutateBoardDependency(
         boardCell,
@@ -328,12 +309,14 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
           }),
         },
       );
+      flush();
       await assert.rejects(
         mutateBoardDependency(boardCell, "add", {
           projectId: PROJ_A, ticketId: T2, prerequisiteId: T1, expectedVersion: 1,
         }),
         /cycle/,
       );
+      boardCell.dispose();
 
       const outlineCell = makeCell({
         pages: [
@@ -341,42 +324,47 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
           { id: P2, projectId: PROJ_A, parentId: null, title: "Two", icon: null, sortOrder: 1, version: 1 },
         ],
       });
+      const pageCell = makeCell(null);
       await assert.rejects(
         optimisticMoveKnowledgePage(
           outlineCell,
-          makeCell(null),
+          pageCell,
           { projectId: PROJ_A, pageId: P2, parentId: null, beforeId: P1, expectedVersion: 1 },
           async () => {
-            assert.equal(outlineCell.data()?.pages.find((p) => p.id === P2)?.sortOrder, 0);
+            await Bun.sleep(0);
+            assert.equal(untrack(outlineCell.data)?.pages.find((p) => p.id === P2)?.sortOrder, 0);
             throw new Error("Move failed");
           },
         ),
         /Move failed/,
       );
-      assert.equal(outlineCell.data()?.pages.find((p) => p.id === P2)?.sortOrder, 1);
+      await Bun.sleep(0); flush();
+      assert.equal(untrack(outlineCell.data)?.pages.find((p) => p.id === P2)?.sortOrder, 1);
+      outlineCell.dispose();
+      pageCell.dispose();
 
-      const mountWithProvider = (build, cache) =>
+      const mountWithProvider = (build, preloads) =>
         createRoot((end) => {
           const provided = KabiroReads({
-            value: createKabiroReadsContext({ userId: () => "u1", cache }),
+            value: createKabiroReadsContext({ userId: () => "u1", preloads }),
             get children() { build(); return null; },
           });
           createRenderEffect(() => (typeof provided === "function" ? provided() : provided), () => {});
           return end;
         });
 
-      // 2. createLiveQuery lifecycle: cache warm, scope abort, reload, error, mutate, 401 clear.
-      const cache1 = createLiveQueryCache();
-      cache1.seed("k:a", { id: "a", cached: true });
+      // 2. Solid 2.0 createAsyncRead lifecycle: preload seed, scope abort, reload, error, mutate, 401 clear.
+      const preloads1 = createPreloadStore();
+      preloads1.seed("k:a", { id: "a", cached: true });
       const gates = new Map();
       const signals = [];
       let calls = 0, mode = "gate", query, setScope;
       const dispose1 = mountWithProvider(() => {
         const [scope, updateScope] = createSignal("a");
         setScope = updateScope;
-        query = createLiveQuery({
+        query = createAsyncRead({
           scope,
-          staleCacheKey: (id) => "k:" + id,
+          preloadKey: (id) => "k:" + id,
           readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
           fetch: async (id, signal) => {
             const n = ++calls;
@@ -391,18 +379,25 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
           },
           fallbackError: "Fallback.",
         });
-      }, cache1);
+      }, preloads1);
       flush();
       try {
+        // Seeded preload is available synchronously on first render with 0 network calls!
         assert.deepEqual(untrack(query.data), { id: "a", cached: true });
-        assert.equal(signals[0].signal.aborted, false);
+        assert.equal(calls, 0);
         setScope("b"); flush();
-        assert.equal(signals[0].signal.aborted, true);
         await Bun.sleep(5); flush();
+        assert.equal(signals.length, 1);
+        assert.equal(signals[0].id, "b");
+        assert.equal(signals[0].signal.aborted, false);
         assert.equal(untrack(query.loading), true);
-        gates.get("b:2").resolve({ id: "b", n: 2 });
+        // Switching scope aborts the in-flight AbortController via Solid 2.0 onCleanup!
+        setScope("c"); flush();
+        await Bun.sleep(5); flush();
+        assert.equal(signals[0].signal.aborted, true);
+        gates.get("c:2").resolve({ id: "c", n: 2 });
         await Bun.sleep(10); flush();
-        assert.deepEqual(untrack(query.data), { id: "b", n: 2 });
+        assert.deepEqual(untrack(query.data), { id: "c", n: 2 });
         assert.equal(untrack(query.loading), false);
         mode = "error";
         await query.reload(); flush();
@@ -410,9 +405,9 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         mode = "direct";
         await query.reload(); flush();
         assert.equal(untrack(query.error), "");
-        assert.deepEqual(untrack(query.data), { id: "b", n: 4 });
-        query.mutate({ id: "b", n: 99 }); flush();
-        assert.deepEqual(untrack(query.data), { id: "b", n: 99 });
+        assert.deepEqual(untrack(query.data), { id: "c", n: 4 });
+        query.mutate({ id: "c", n: 99 }); flush();
+        assert.deepEqual(untrack(query.data), { id: "c", n: 99 });
         mode = "401";
         await query.reload(); flush();
         assert.equal(untrack(query.data), undefined);
@@ -420,63 +415,10 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         assert.equal(untrack(query.data), undefined);
       } finally {
         dispose1();
-        cache1.clear();
+        preloads1.clear();
       }
 
-      // 3. Overlapping reads deduplicate and caller scope switch doesn't abort sibling.
-      const cache2 = createLiveQueryCache();
-      const gates2 = new Map();
-      const started = [];
-      let q1, q2, setScope1;
-      const dispose2 = mountWithProvider(() => {
-        const [scope1, updateScope1] = createSignal("t1");
-        const [scope2] = createSignal("t1");
-        setScope1 = updateScope1;
-        const makeFetch = () => async (id, signal) => {
-          const gate = Promise.withResolvers();
-          started.push({ id, signal });
-          signal?.addEventListener("abort", () => gate.reject(new DOMException("Aborted", "AbortError")), { once: true });
-          gates2.set(id + ":" + started.length, gate);
-          return await gate.promise;
-        };
-        const mkQ = (scope) =>
-          createLiveQuery({
-            scope,
-            staleCacheKey: (id) => "shared:" + id,
-            readSource: (id) => ({ projectId: id, scope: "inputs", resourceId: id }),
-            fetch: makeFetch(),
-            fallbackError: "Fallback.",
-          });
-        q1 = mkQ(scope1);
-        q2 = mkQ(scope2);
-      }, cache2);
-      flush();
-      try {
-        assert.equal(started.length, 1);
-        assert.equal(started[0].signal.aborted, false);
-        setScope1("t2"); flush();
-        await Bun.sleep(10); flush();
-        assert.equal(started[0].signal.aborted, false);
-        assert.equal(started.length, 2);
-        assert.equal(started[1].id, "t2");
-        gates2.get("t2:2").resolve({ id: "t2" });
-        gates2.get("t1:1").resolve({ id: "t1" });
-        await Bun.sleep(15); flush();
-        assert.deepEqual(untrack(q1.data), { id: "t2" });
-        assert.deepEqual(untrack(q2.data), { id: "t1" });
-        cache2.delete("shared:t1");
-        const reloading = q2.reload();
-        await Bun.sleep(5);
-        assert.equal(started.length, 3);
-        gates2.get("t1:3").resolve({ id: "t1", fresh: true });
-        await reloading; flush();
-        assert.deepEqual(untrack(q2.data), { id: "t1", fresh: true });
-      } finally {
-        dispose2();
-        cache2.clear();
-      }
-
-      // 4. Solid 2.0 createKeyedListProjection preserves item identity and createAsyncRead refreshes.
+      // 3. Solid 2.0 createKeyedListProjection preserves item identity and createAsyncRead refreshes.
       let asyncCalls = 0;
       let projected, setRows, asyncRead;
       const dispose3 = mountWithProvider(() => {
@@ -487,9 +429,11 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         setRows = updateRows;
         projected = createKeyedListProjection(rows);
         asyncRead = createAsyncRead({
+          scope: () => "singleton",
           fetch: async () => ({ n: ++asyncCalls }),
+          fallbackError: "err",
         });
-      }, createLiveQueryCache());
+      }, createPreloadStore());
       flush();
       try {
         const ref0 = untrack(() => projected[0]);
@@ -503,37 +447,35 @@ describe("planning optimistic helpers & createLiveQuery lifecycle", () => {
         assert.equal(untrack(() => projected[1]), ref1);
         assert.equal(untrack(() => projected[1].title), "Beta updated");
         await Bun.sleep(10); flush();
-        assert.deepEqual(untrack(asyncRead.value), { n: 1 });
-        asyncRead.reload();
-        await Bun.sleep(10); flush();
-        assert.deepEqual(untrack(asyncRead.value), { n: 2 });
+        assert.deepEqual(untrack(asyncRead.data), { n: 1 });
+        await asyncRead.reload(); flush();
+        assert.deepEqual(untrack(asyncRead.data), { n: 2 });
       } finally {
         dispose3();
       }
     `);
   });
 
-  test("prefetchIntoCache warms fresh cache, skips fresh hits, and swallows loader errors", async () => {
+  test("createPreloadStore hands off once, deduplicates active preloads, and swallows loader errors", async () => {
     const prevWindow = globalThis.window;
     Object.defineProperty(globalThis, "window", { value: {}, configurable: true, writable: true });
     try {
-      const cache = createLiveQueryCache();
+      const store = createPreloadStore();
       let calls = 0;
-      await prefetchIntoCache(cache, "inbox:main", async () => ({ n: ++calls }));
+      await store.preload("inbox:main", async () => ({ n: ++calls }));
       expect(calls).toBe(1);
-      expect(cache.get("inbox:main")?.value).toEqual({ n: 1 });
-      // Fresh hit skips duplicate fetch
-      await prefetchIntoCache(cache, "inbox:main", async () => ({ n: ++calls }));
+      expect(store.has("inbox:main")).toBe(true);
+      // Warm preload skips duplicate fetch
+      await store.preload("inbox:main", async () => ({ n: ++calls }));
       expect(calls).toBe(1);
-      // Consuming fresh returns value once, and subsequent route prefetches skip the warm cache entry
-      expect(cache.consumeFresh("inbox:main", true)).toEqual({ n: 1 });
-      await prefetchIntoCache(cache, "inbox:main", async () => ({ n: ++calls }));
-      expect(calls).toBe(1);
+      // One-shot take consumes the entry cleanly
+      expect(store.takeSync("inbox:main")).toEqual({ n: 1 });
+      expect(store.has("inbox:main")).toBe(false);
       // Errors are swallowed gracefully for non-blocking route preloads
-      await prefetchIntoCache(cache, "broken:key", async () => {
+      await store.preload("broken:key", async () => {
         throw new Error("404");
       });
-      expect(cache.get("broken:key")).toBeUndefined();
+      expect(store.has("broken:key")).toBe(false);
     } finally {
       Object.defineProperty(globalThis, "window", {
         value: prevWindow,

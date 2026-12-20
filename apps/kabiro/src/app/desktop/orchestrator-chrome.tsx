@@ -245,7 +245,7 @@ function ChatThreadRow(props: { item: ThreadRow }) {
           <span class="min-w-0 flex-1 truncate">{props.item.title}</span>
         </strong>
         <Show when={props.item.subtitle}>
-          {(sub) => <small class={props.item.shimmer ? "text-shimmer!" : undefined}>{sub()}</small>}
+          {(sub) => <small class={props.item.shimmer ? "text-shimmer" : undefined}>{sub()}</small>}
         </Show>
       </span>
       <Show when={props.item.working || props.item.stamp || props.item.active}>

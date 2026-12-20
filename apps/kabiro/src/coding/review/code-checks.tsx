@@ -189,7 +189,10 @@ function VerificationJobRow(props: { job: VerificationJobView }) {
   );
 }
 
-function ReviewFindingsList(props: { findings: CandidateReviewResult["findings"] }) {
+function ReviewFindingsList(props: {
+  findings: CandidateReviewResult["findings"];
+  canDevelop?: boolean | undefined;
+}) {
   const [filter, setFilter] = createSignal<FindingFilter>("all");
   const scope = createMemo(() => summarizeFindingsScope(props.findings));
   const filtered = createMemo(() => filterReviewFindings(props.findings, filter()));
@@ -205,7 +208,7 @@ function ReviewFindingsList(props: { findings: CandidateReviewResult["findings"]
   return (
     <div class="grid gap-2">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="font-sans text-xs font-semibold leading-[1.3] text-ink-muted">
+        <span class="font-sans text-xs font-semibold leading-[1.3] tabular-nums text-ink-muted">
           {t("workspace.guideFindingsHeading", { count: filtered().length })}
         </span>
         <fieldset
@@ -216,7 +219,7 @@ function ReviewFindingsList(props: { findings: CandidateReviewResult["findings"]
             {(opt) => (
               <button
                 type="button"
-                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-0.5 font-sans text-xs font-medium leading-[1.3] text-ink-muted shadow-none hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink"
+                class="cursor-pointer rounded-xs border-0 bg-transparent px-2 py-0.5 font-sans text-xs font-medium leading-[1.3] tabular-nums text-ink-muted shadow-none hover:text-ink aria-pressed:bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] aria-pressed:text-ink"
                 aria-pressed={filter() === opt()[0] ? "true" : "false"}
                 onClick={() => setFilter(opt()[0])}
               >
@@ -246,10 +249,10 @@ function ReviewFindingsList(props: { findings: CandidateReviewResult["findings"]
                     )}
                   </span>
                   <strong class="min-w-0 flex-1 font-medium text-ink">{finding().title}</strong>
-                  <Show when={finding().path}>
+                  <Show when={props.canDevelop !== false ? finding().path : undefined}>
                     {(path) => (
                       <span
-                        class="font-mono text-[11px] font-normal leading-[1.2] text-ink-faint"
+                        class="font-mono text-[11px] font-normal leading-[1.2] tabular-nums text-ink-faint"
                         data-category={classifyReviewPath(path())}
                       >
                         {path()}
@@ -281,6 +284,7 @@ function ChecksContent(props: {
   criteria: readonly ReviewCriterionItem[];
   showHeader?: boolean;
   showFindings?: boolean;
+  canDevelop?: boolean | undefined;
 }) {
   const jobs = () => props.delivery?.verificationJobs ?? [];
   const findings = () => props.delivery?.reviewFindings ?? [];
@@ -295,11 +299,13 @@ function ChecksContent(props: {
                 <StatusDot tone={badge().tone} />
                 <span>{badge().label}</span>
               </span>
-              <ExternalLinkChip
-                url={forgejoSsoURL(props.delivery?.actionRunUrl)}
-                label={t("common.viewCiLogs")}
-                class="px-1.5"
-              />
+              <Show when={props.canDevelop !== false}>
+                <ExternalLinkChip
+                  url={forgejoSsoURL(props.delivery?.actionRunUrl)}
+                  label={t("common.viewCiLogs")}
+                  class="px-1.5"
+                />
+              </Show>
             </div>
           </Show>
           <Show when={jobs().length > 0}>
@@ -322,7 +328,7 @@ function ChecksContent(props: {
             )}
           </Show>
           <Show when={props.showFindings && findings().length > 0}>
-            <ReviewFindingsList findings={findings()} />
+            <ReviewFindingsList findings={findings()} canDevelop={props.canDevelop} />
           </Show>
         </div>
       </Match>
@@ -380,6 +386,7 @@ const useCriteria = (props: {
 export function CodeChecksStrip(props: {
   delivery: ChangeGuideDelivery | undefined;
   requirement: RequirementContent | undefined;
+  canDevelop?: boolean | undefined;
   diffMeta?:
     | {
         readonly totalAdditions: number;
@@ -454,7 +461,7 @@ export function CodeChecksStrip(props: {
                   aria-expanded={props.activeDrawer === "criteria" ? "true" : "false"}
                   onClick={() => props.onToggleDrawer?.("criteria")}
                 >
-                  <span class={failedCriteria() > 0 ? "text-danger" : undefined}>
+                  <span class={failedCriteria() > 0 ? "tabular-nums text-danger" : "tabular-nums"}>
                     {t("workspace.guideCriteriaVerified", {
                       passed: passedCriteria(),
                       total: criteria().length,
@@ -483,22 +490,26 @@ export function CodeChecksStrip(props: {
           </div>
           <div class="flex flex-none flex-wrap items-center gap-1.5">
             {props.trailing}
-            <ExternalLinkChip
-              url={
-                hasCiDetail() && props.onToggleDrawer
-                  ? undefined
-                  : forgejoSsoURL(props.delivery?.actionRunUrl)
-              }
-              label={t("common.viewCiLogs")}
-            />
-            <ExternalLinkChip
-              url={forgejoSsoURL(props.delivery?.pullRequestUrl ?? props.diffMeta?.pullRequestUrl)}
-              label={
-                prNumber()
-                  ? t("workspace.guidePullRequestNumber", { number: prNumber() })
-                  : t("workspace.guidePullRequest")
-              }
-            />
+            <Show when={props.canDevelop !== false}>
+              <ExternalLinkChip
+                url={
+                  hasCiDetail() && props.onToggleDrawer
+                    ? undefined
+                    : forgejoSsoURL(props.delivery?.actionRunUrl)
+                }
+                label={t("common.viewCiLogs")}
+              />
+              <ExternalLinkChip
+                url={forgejoSsoURL(
+                  props.delivery?.pullRequestUrl ?? props.diffMeta?.pullRequestUrl,
+                )}
+                label={
+                  prNumber()
+                    ? t("workspace.guidePullRequestNumber", { number: prNumber() })
+                    : t("workspace.guidePullRequest")
+                }
+              />
+            </Show>
           </div>
         </div>
       </section>
@@ -509,6 +520,7 @@ export function CodeChecksStrip(props: {
 export function ReviewChecksDisclosure(props: {
   delivery: ChangeGuideDelivery | undefined;
   requirement: RequirementContent | undefined;
+  canDevelop?: boolean | undefined;
 }) {
   const criteria = useCriteria(props);
   const needsAttention = createMemo(() => {
@@ -532,6 +544,7 @@ export function ReviewChecksDisclosure(props: {
           <CodeChecksStrip
             delivery={delivery()}
             requirement={props.requirement}
+            canDevelop={props.canDevelop}
             activeDrawer={activeTab()}
             onToggleDrawer={(tab) => setManualTab(activeTab() === tab ? null : tab)}
           />
@@ -542,6 +555,7 @@ export function ReviewChecksDisclosure(props: {
                   tab={tab()}
                   delivery={delivery()}
                   criteria={criteria()}
+                  canDevelop={props.canDevelop}
                   showFindings
                 />
               </div>

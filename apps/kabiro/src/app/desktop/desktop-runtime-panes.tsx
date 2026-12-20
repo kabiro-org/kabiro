@@ -502,7 +502,7 @@ function RuntimePaneShell(props: {
                 class="workspace-action"
                 data-icon-only="true"
                 aria-label={t(meta().external)}
-                title={t("desktop.openInNewTab")}
+                data-tip={t("desktop.openInNewTab")}
                 href={url()}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -608,7 +608,7 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
     ),
   );
 
-  // Idle-prewarm the stateless Static Theia IDE shell + TLS connection once a Developer opens a project.
+  // Idle-prewarm the stateless Static Theia IDE shell + TLS connection once the Board has settled.
   createChangeEffect(
     () =>
       typeof window !== "undefined" &&
@@ -619,18 +619,37 @@ export function DesktopRuntimePanes(props: PaneHostProps) {
         : undefined,
     (projectID) => {
       if (!projectID) return;
-      const origin = developerIDEOrigin(window.location.origin, bootstrap.session.user.id);
-      if (!document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`))
-        document.head.append(
-          Object.assign(document.createElement("link"), { rel: "preconnect", href: origin }),
-        );
-      const trigger = () => setIDEForced(true);
-      if (typeof window.requestIdleCallback === "function") {
-        const handle = window.requestIdleCallback(trigger, { timeout: 600 });
-        return () => window.cancelIdleCallback(handle);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let idleHandle: number | undefined;
+      const trigger = () => {
+        const origin = developerIDEOrigin(window.location.origin, bootstrap.session.user.id);
+        if (!document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`))
+          document.head.append(
+            Object.assign(document.createElement("link"), { rel: "preconnect", href: origin }),
+          );
+        setIDEForced(true);
+      };
+      const scheduleIdle = () => {
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (typeof window.requestIdleCallback === "function") {
+            idleHandle = window.requestIdleCallback(trigger, { timeout: 4_000 });
+          } else {
+            trigger();
+          }
+        }, 2_500);
+      };
+      if (document.readyState === "complete") {
+        scheduleIdle();
+      } else {
+        window.addEventListener("load", scheduleIdle, { once: true });
       }
-      const timer = setTimeout(trigger, 250);
-      return () => clearTimeout(timer);
+      return () => {
+        window.removeEventListener("load", scheduleIdle);
+        if (timer !== undefined) clearTimeout(timer);
+        if (idleHandle !== undefined && typeof window.cancelIdleCallback === "function")
+          window.cancelIdleCallback(idleHandle);
+      };
     },
   );
   const previewMounted = createMemo<boolean>((prev) =>

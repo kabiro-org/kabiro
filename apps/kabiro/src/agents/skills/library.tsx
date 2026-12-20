@@ -11,8 +11,9 @@ import {
   skillContentInput,
 } from "#domain/skills-and-mcp";
 import { formatPlural, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
+import { Icon } from "../../app/ui/icon";
 import { Input, Textarea } from "../../app/ui/input";
 import {
   LIBRARY_SCREEN_CLASS,
@@ -229,6 +230,17 @@ function SkillEditor(props: {
       aria-label={t("settingsOps.skillsEditorAria")}
       onSubmit={(e) => void save(e)}
     >
+      <div class="flex items-center">
+        <button
+          type="button"
+          class="inline-flex min-h-7 items-center gap-1 rounded-xs border-0 bg-transparent px-1.5 py-0.5 text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-row-hover hover:text-ink [&_svg]:size-3.5"
+          disabled={saveAction.busy()}
+          onClick={() => props.onCancel()}
+        >
+          <Icon name="chevron-left" />
+          <span>{t("settingsOps.backToLibrary")}</span>
+        </button>
+      </div>
       <h3>{t(props.draft.entry ? "settingsOps.skillsEditSkill" : "settingsOps.skillsNewSkill")}</h3>
       <label>
         {t("common.name")}
@@ -370,16 +382,14 @@ export function SkillLibrary(props: {
   const [editing, setEditing] = createSignal<SkillEditorDraft | undefined>();
   const mutation = createSettingsAction({ fallbackError: t("settingsOps.skillsLoadError") });
 
-  const query = createLiveQuery<SkillLibraryView, string | null>({
+  const query = createAsyncRead<SkillLibraryView, string | null>({
     scope: createMemo(() => (props.active === false ? undefined : (props.projectId ?? null))),
-    readSource: () => null,
     fetch: (projectId, signal) =>
       getSkillLibrary({
         data: projectId ? { projectId } : undefined,
         ...(signal ? { signal } : {}),
       }),
     fallbackError: t("settingsOps.skillsLoadError"),
-    staleCacheKey: (projectId) => `skills:library:${projectId ?? "system"}`,
     onSuccess: (next) => {
       if (!next.canManageProject && !next.canManageSystem) setSelectedScope("personal");
     },

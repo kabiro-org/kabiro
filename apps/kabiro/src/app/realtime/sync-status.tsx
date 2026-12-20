@@ -18,6 +18,7 @@ type SyncToastSnapshot = {
   readonly needsAuth: boolean;
   readonly isProgress: boolean;
   readonly canRetry: boolean;
+  readonly retrying: boolean;
 };
 
 function resolveSyncNoticeText(input: {
@@ -48,13 +49,18 @@ function showSyncToast(snapshot: SyncToastSnapshot, onRetry: () => Promise<void>
         dismiss: false,
       }
     : snapshot.canRetry
-      ? { label: t("common.retry"), onAction: onRetry, dismiss: false }
+      ? {
+          label: snapshot.retrying ? t("settingsOps.syncConnecting") : t("common.retry"),
+          onAction: snapshot.retrying ? () => {} : onRetry,
+          dismiss: false,
+        }
       : undefined;
-  const show = snapshot.isProgress
-    ? notify.loading
-    : snapshot.needsAuth
-      ? notify.error
-      : notify.warning;
+  const show =
+    snapshot.isProgress || snapshot.retrying
+      ? notify.loading
+      : snapshot.needsAuth
+        ? notify.error
+        : notify.warning;
   show(snapshot.text, {
     id: SYNC_TOAST_ID,
     duration: Infinity,
@@ -76,8 +82,7 @@ export function PlanningSyncStatus(props: {
     const s = connectionState();
     return s?.name === "disconnected" && s.reason === "hidden";
   };
-  const hasPartialErrors = () =>
-    props.queries.some((q) => Boolean(q.error())) || Boolean(reads?.errors().length);
+  const hasPartialErrors = () => props.queries.some((q) => Boolean(q.error()));
   const progress = () => {
     const state = connectionState()?.name;
     if (hiddenTabDisconnect()) return "";
@@ -132,6 +137,7 @@ export function PlanningSyncStatus(props: {
           state !== "needs-auth" &&
           online &&
           (Boolean(props.readError) || (hasError() && errorWaited())),
+        retrying: retrying(),
       };
     },
     { equals: shallowEqual },

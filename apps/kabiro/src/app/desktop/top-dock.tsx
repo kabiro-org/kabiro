@@ -329,7 +329,7 @@ function DockWallpaperSection() {
                   })}
                   aria-pressed={selected() ? "true" : "false"}
                   data-selected={selected() ? "true" : "false"}
-                  title={t("desktop.wallpaperTitleWithDate", {
+                  data-tip={t("desktop.wallpaperTitleWithDate", {
                     title: bg.title,
                     artist: bg.artist,
                     date: bg.date,
@@ -507,7 +507,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
             <Show when={props.onOpenShortcuts}>
               {(openShortcuts) => (
                 <DockAccountLink
-                  icon="search"
+                  icon="info"
                   label={t("desktop.keyboardShortcuts")}
                   kbd="?"
                   onClick={() => {
@@ -525,6 +525,7 @@ function DockProfileMenu(props: { onOpenShortcuts?: (() => void) | undefined }) 
             <ToggleGroup
               class="dock-appearance-segmented grid grid-cols-3 gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-1"
               aria-label={t("common.appearance")}
+              deselectable={false}
               value={[themePreference()]}
               onValueChange={([next]) => {
                 if (next && next !== themePreference()) setThemePreference(next as ThemePreference);
@@ -565,7 +566,7 @@ const ClosePillButton = (props: { pill: OpenTicketPill; class?: string; onClose:
     variant="icon"
     size="xs"
     class={joinClass(
-      "size-5 min-h-0 min-w-0 rounded-full text-ink-faint [&_svg]:size-[11px]",
+      "size-5 min-h-0 min-w-0 rounded-full text-ink-faint pointer-coarse:size-11 pointer-coarse:min-h-[var(--touch-target)] pointer-coarse:min-w-[var(--touch-target)] [&_svg]:size-[11px]",
       props.class,
     )}
     aria-label={t("desktop.closeTicketPill", {
@@ -643,7 +644,7 @@ function DockTicketPills() {
                 </Button>
                 <ClosePillButton
                   pill={pill()}
-                  class="dock-ticket-pill-close pointer-coarse:size-8 pointer-coarse:min-h-[32px] pointer-coarse:min-w-[32px]"
+                  class="dock-ticket-pill-close"
                   onClose={() => derived.closeTicketPill(pill().ticketID)}
                 />
               </div>
@@ -716,7 +717,7 @@ export function TopDock(props: {
   const visibleSpaces = () => DESKTOP_SPACES.filter((app) => app.isVisible?.(shell) !== false);
 
   return (
-    <header class="top-dock-bar relative z-[var(--layer-topbar)] grid h-[var(--top-dock-height,44px)] min-h-[var(--top-dock-height,44px)] flex-none grid-cols-[minmax(196px,1fr)_minmax(0,auto)_minmax(196px,1fr)] items-center gap-2 px-0.5 has-[.floating-menu]:z-[calc(var(--layer-modal)+1)] max-[1024px]:grid-cols-[auto_minmax(0,1fr)_auto] max-[640px]:h-10 max-[640px]:min-h-10 max-[640px]:gap-1">
+    <header class="top-dock-bar relative z-[var(--layer-topbar)] grid h-[var(--top-dock-height,44px)] min-h-[var(--top-dock-height,44px)] flex-none grid-cols-[minmax(196px,1fr)_minmax(0,auto)_minmax(196px,1fr)] items-center gap-2 px-0.5 max-[1024px]:grid-cols-[auto_minmax(0,1fr)_auto] max-[640px]:h-10 max-[640px]:min-h-10 max-[640px]:gap-1">
       <div class="top-dock-left relative flex min-w-0 items-center gap-1.5 max-[640px]:gap-1">
         <Button
           class={`dock-icon-pill dock-orchestrator-button glass-lift group relative inline-grid size-9 min-h-0 min-w-0 flex-none place-items-center rounded-full border border-glass-border bg-chrome [background-image:var(--glass-sheen)] p-0 text-ink shadow-control [backdrop-filter:var(--backdrop-chrome)] hover:not-disabled:border-glass-border-strong hover:not-disabled:bg-chrome-hover disabled:opacity-45 data-[active=true]:border-line-accent data-[active=true]:bg-[color-mix(in_srgb,var(--color-river-deep)_16%,var(--material-chrome-hover))] data-[active=true]:text-river-deep data-[active=true]:shadow-[var(--shadow-control-active),var(--shadow-selection-ring)] data-[active=true]:hover:not-disabled:bg-[color-mix(in_srgb,var(--color-river-deep)_22%,var(--material-chrome-hover))] [&_svg]:size-[15px] [&_svg]:flex-none${needsYouCount() > 0 ? " has-attention" : ""}`}

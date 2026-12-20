@@ -126,7 +126,7 @@ export const ContextMenuPopover = (props: {
                 {(action) => (
                   <MenuItem
                     value={action().id}
-                    class="kabiro-context-item px-2 pointer-coarse:min-h-9"
+                    class="kabiro-context-item px-2 pointer-coarse:min-h-11"
                     data-danger={action().danger ? "true" : undefined}
                     destructive={Boolean(action().danger)}
                     disabled={Boolean(action().disabled)}

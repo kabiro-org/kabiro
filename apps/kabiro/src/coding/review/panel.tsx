@@ -12,6 +12,7 @@ import {
 } from "solid-js";
 import { pendingReviewThreads, type ReviewFeedback, type VisualReview } from "#domain/review";
 import { formatPlural, t } from "../../app/i18n/client";
+import { createChangeEffect } from "../../shared/change-effect";
 import { Button } from "../../app/ui/button";
 import { TicketActionBar } from "../../app/ui/ticket-action-bar";
 import { FeedbackItem, ReviewComposer, useReviewFeedback } from "./feedback-item";
@@ -56,6 +57,7 @@ export function ReviewPanel(props: {
   attemptID?: string | undefined;
   userID: string;
   canDevelop: boolean;
+  hideRevisionAction?: boolean | undefined;
   readOnly?: boolean;
   onThreadCount?: (count: number) => void;
   feedbackID?: string | undefined;
@@ -178,16 +180,16 @@ export function ReviewPanel(props: {
     if (props.stageVisible === false) stageHandle?.pause();
   });
 
+  createChangeEffect(review.query.data, (result) => {
+    if (result)
+      props.onThreadCount?.(
+        result.feedback.filter((i) => i.kind === "thread" && i.state !== "resolved").length,
+      );
+  });
+
   onSettled(() => {
     const publish = untrack(() => props.onActions);
     publish?.(actions);
-    const unsubscribe = review.query.subscribe(
-      (result) =>
-        props.onThreadCount?.(
-          result.feedback.filter((i) => i.kind === "thread" && i.state !== "resolved").length,
-        ),
-      { replayStale: true },
-    );
     const onFullscreenChange = () => {
       const active = Boolean(stageShell && document.fullscreenElement === stageShell);
       setStageFullscreen(active);
@@ -210,7 +212,6 @@ export function ReviewPanel(props: {
       visibility?.disconnect();
       document.removeEventListener("fullscreenchange", onFullscreenChange);
       window.removeEventListener("keydown", onKeyDown);
-      unsubscribe();
       publish?.(undefined);
       stageHandle?.pause();
     };
@@ -580,12 +581,17 @@ export function ReviewPanel(props: {
                           {openItems().length}
                         </span>
                       </Show>
+                      <Show when={review.readOnly()}>
+                        <span class="inline-flex items-center rounded-pill border border-line-subtle bg-subpane px-2 py-0.5 text-[11px] font-medium text-ink-faint">
+                          {t("common.readOnly")}
+                        </span>
+                      </Show>
                     </div>
                     <div class="inline-flex items-center gap-3">
                       <Show when={resolvedItems().length > 0}>
                         <button
                           type="button"
-                          class="review-text-action cursor-pointer border-0 bg-transparent p-0 font-sans text-xs font-medium text-ink-muted hover:text-ink"
+                          class="review-text-action cursor-pointer border-0 bg-transparent p-0 font-sans text-xs font-medium tabular-nums text-ink-muted hover:text-ink"
                           aria-expanded={resolvedOpen() ? "true" : "false"}
                           onClick={() => setResolvedOpen((v) => !v)}
                         >
@@ -597,12 +603,12 @@ export function ReviewPanel(props: {
                           )}
                         </button>
                       </Show>
-                      <Show when={revisionAction()}>
+                      <Show when={!props.hideRevisionAction ? revisionAction() : undefined}>
                         {(rev) => (
                           <Button
                             variant="primary"
                             size="sm"
-                            class="whitespace-nowrap"
+                            class="whitespace-nowrap tabular-nums"
                             disabled={rev().disabled}
                             title={rev().disabledReason}
                             onClick={() => rev().request()}

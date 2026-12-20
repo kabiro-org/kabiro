@@ -90,7 +90,7 @@ export const GALLERY_GRID_CLASS = {
 } as const;
 
 export const SETTINGS_BODY_CLASS =
-  "model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-5";
+  "model-settings-body mx-auto w-full max-w-[calc(var(--settings-canvas-max,52rem)+2*var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1))))] px-[var(--settings-canvas-inline,calc(var(--space-6)+var(--space-1)))] pt-4 pb-8 @max-[760px]/workspace:px-4 @max-[760px]/workspace:pt-3 @max-[760px]/workspace:pb-5";
 
 export const SettingsScopeTabs = <T extends string>(props: {
   label: string;
@@ -103,6 +103,7 @@ export const SettingsScopeTabs = <T extends string>(props: {
     <ToggleGroup
       class="settings-segmented m-0 inline-flex! max-w-full min-w-0 flex-row! flex-wrap items-center gap-0.5 rounded-pill border border-line-subtle bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] p-1"
       aria-label={props.label}
+      deselectable={false}
       value={[props.value]}
       disabled={Boolean(props.disabled)}
       onValueChange={([next]) => {

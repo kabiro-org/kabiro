@@ -22,9 +22,9 @@ import { unavailableLink } from "../navigation/params";
 import { queryKeys } from "../realtime/query-keys";
 import {
   createChangeEffect,
-  createLiveQuery,
-  type LiveQuery,
-  type LiveQueryOptions,
+  type AsyncRead,
+  type AsyncReadOptions,
+  createAsyncRead,
 } from "../realtime/reads";
 import type { createAssistantPresentation } from "./assistant-presentation";
 import { conversationScopePayload } from "./conversation-commands";
@@ -51,12 +51,12 @@ function observeVisibleStream(connect: (signal: AbortSignal) => (() => void) | u
   };
 }
 
-const createSyncedQuery = <T, Scope = string>(
+const createSyncedRead = <T, Scope = string>(
   setSyncError: (message: string) => void,
   errorKey: TranslationKey,
-  options: Omit<LiveQueryOptions<T, Scope>, "fallbackError" | "onError">,
-): LiveQuery<T, Scope> =>
-  createLiveQuery<T, Scope>({
+  options: Omit<AsyncReadOptions<T, Scope>, "fallbackError" | "onError">,
+): AsyncRead<T> =>
+  createAsyncRead<T, Scope>({
     ...options,
     fallbackError: t(errorKey),
     fetch: async (scope, signal) => {
@@ -74,12 +74,12 @@ export function createPrimaryDesktopQueries(input: {
   workspaces: ReturnType<typeof createWorkspaceState>;
   setSyncError: (message: string) => void;
 }) {
-  const lifecycleQuery = createSyncedQuery(
+  const lifecycleQuery = createSyncedRead(
     input.setSyncError,
     "desktop.errKabiroUpdatesUnavailable",
     {
       scope: () => input.selectedProjectID() || undefined,
-      staleCacheKey: (projectId) => queryKeys.lifecycle(projectId),
+      preloadKey: (projectId) => queryKeys.lifecycle(projectId),
       readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
       fetch: (projectId, signal) => getProjectLifecycle(withSignal(signal, projectId)),
       onSuccess: (data, projectId) => {
@@ -98,13 +98,15 @@ export function createPrimaryDesktopQueries(input: {
     },
   );
 
-  const ticketDetailQuery: LiveQuery<TicketDetail, { projectId: string; ticketId: string }> =
-    createSyncedQuery(input.setSyncError, "desktop.errTicketUpdatesUnavailable", {
+  const ticketDetailQuery: AsyncRead<TicketDetail> = createSyncedRead(
+    input.setSyncError,
+    "desktop.errTicketUpdatesUnavailable",
+    {
       scope: () => {
         const [projectId, ticketId] = [input.selectedProjectID(), input.selectedTicketID()];
         return projectId && ticketId ? { projectId, ticketId } : undefined;
       },
-      staleCacheKey: ({ projectId, ticketId }) => queryKeys.ticketDetail(projectId, ticketId),
+      preloadKey: ({ projectId, ticketId }) => queryKeys.ticketDetail(projectId, ticketId),
       readSource: ({ projectId, ticketId }) => ({
         projectId,
         scope: "ticket",
@@ -124,9 +126,10 @@ export function createPrimaryDesktopQueries(input: {
           if (tab.view === "ticket" && tab.ticketID === ticketId && tab.label !== body.ticket.title)
             input.workspaces.update({ ...tab, label: body.ticket.title }, projectId);
       },
-    });
+    },
+  );
 
-  const deliveryQuery = createSyncedQuery<
+  const deliveryQuery = createSyncedRead<
     DeliveryView | undefined,
     { projectId: string; changeId: string }
   >(input.setSyncError, "desktop.errSharedUpdatesCouldNotLoad", {
@@ -137,7 +140,7 @@ export function createPrimaryDesktopQueries(input: {
         : undefined;
       return projectId && changeId ? { projectId, changeId } : undefined;
     },
-    staleCacheKey: ({ projectId, changeId }) => queryKeys.delivery(projectId, changeId),
+    preloadKey: ({ projectId, changeId }) => queryKeys.delivery(projectId, changeId),
     readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     fetch: ({ changeId }, signal) => getDelivery(withSignal(signal, changeId)),
   });
@@ -186,19 +189,16 @@ export function createDesktopReads(dependencies: {
       ? { projectId, ticketId, space: "project", selection: conversationSelection.selected() }
       : undefined;
 
-  async function refreshTicketDetail(ticketID = store.selectedTicketID, followInFlight = false) {
+  async function refreshTicketDetail(ticketID = store.selectedTicketID) {
     const projectID = store.selectedProjectID;
     if (!projectID || !ticketID || store.selectedTicketID !== ticketID) return undefined;
-    const fetched = await ticketDetailQuery.fetchLatest(
-      { projectId: projectID, ticketId: ticketID },
-      { followInFlight },
-    );
+    await ticketDetailQuery.reload();
     if (ticketDetailQuery.error()) throw new Error(ticketDetailQuery.error());
-    const loaded = fetched ?? ticketDetailQuery.data();
+    const loaded = ticketDetailQuery.data();
     return loaded?.ticket.id === ticketID ? loaded : undefined;
   }
 
-  const agentSummaryQuery = createSyncedQuery<
+  const agentSummaryQuery = createSyncedRead<
     { view: AgentView; read: ReturnType<typeof agentState.agentReadFence.beginRead> },
     { projectId: string; agentId: string }
   >(setSyncError, "desktop.errSharedUpdatesCouldNotLoad", {
@@ -209,7 +209,6 @@ export function createDesktopReads(dependencies: {
       ];
       return projectId && agentId ? { projectId, agentId } : undefined;
     },
-    staleCacheKey: () => undefined,
     readSource: ({ projectId }) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
     fetch: async ({ agentId }, signal) => ({
       read: agentState.agentReadFence.beginRead(),
@@ -231,12 +230,11 @@ export function createDesktopReads(dependencies: {
     return latest !== before ? latest : (value ?? undefined);
   };
 
-  const conversationQuery = createSyncedQuery<ConversationView | undefined, ConversationScope>(
+  const conversationQuery = createSyncedRead<ConversationView | undefined, ConversationScope>(
     setSyncError,
     "desktop.errConversationUpdatesUnavailable",
     {
       scope: () => (windowState.agentOpen() ? conversationScope() : undefined),
-      staleCacheKey: () => undefined,
       readSource: ({ projectId, ticketId }) => ({
         projectId,
         scope: "conversation",
@@ -256,7 +254,7 @@ export function createDesktopReads(dependencies: {
     const [scope, active] = [conversationScope(projectID, ticketID), conversationScope()];
     if (!scope || !active || !shallowEqual(active, scope)) return;
     if (windowState.agentOpen()) {
-      await conversationQuery.reload(active);
+      await conversationQuery.reload();
       if (conversationQuery.error()) throw new Error(conversationQuery.error());
       return;
     }

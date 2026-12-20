@@ -98,7 +98,7 @@ export type PinnedChatStatus = {
   readonly detail?: string | undefined;
 };
 const COMPOSER_LABELED_SUBMIT_CLASS =
-  "composer-submit inline-flex h-7 min-h-7 flex-none cursor-pointer items-center justify-center gap-1 rounded-pill border-0 bg-river-deep px-2.5 font-sans text-xs font-medium text-ink-inverse shadow-none transition-[background-color,transform] duration-150 ease-standard hover:not-disabled:bg-river active:not-disabled:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3";
+  "composer-submit inline-flex h-7 min-h-7 flex-none cursor-pointer items-center justify-center gap-1 rounded-pill border-0 bg-river-deep [background-image:var(--material-primary-sheen)] px-2.5 font-sans text-xs font-medium text-ink-inverse shadow-none transition-[background-color,filter,transform] duration-150 ease-standard hover:not-disabled:[background-image:var(--material-primary-sheen-hover)] hover:not-disabled:brightness-95 active:not-disabled:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40 [&_svg]:size-3";
 const COMPOSER_STOP_PILL_CLASS =
   "h-7 min-h-7 flex-none rounded-pill border border-line-subtle bg-subpane px-2 text-ink-muted hover:border-line-danger hover:bg-danger-surface hover:text-danger";
 type ControlsSnapshot = {

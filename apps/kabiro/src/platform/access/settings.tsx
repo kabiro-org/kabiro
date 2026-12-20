@@ -1,13 +1,14 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { Menu, MenuContent, MenuItem, MenuItemIcon, MenuTrigger } from "../../app/ui/menu";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
+  SettingsCardSkeleton,
   SettingsConfirmInline,
   SettingsErrorBanner,
   SettingsField,
@@ -152,9 +153,8 @@ export function AccessSettings(props: {
     projectID: props.project?.id,
     systemManager: props.systemManager,
   }));
-  const query = createLiveQuery({
+  const query = createAsyncRead({
     scope,
-    readSource: () => null,
     fetch: async ({ projectID, systemManager }, signal) => {
       const opts = signal ? { signal } : {};
       const [m, u, p] = await Promise.all([
@@ -167,8 +167,6 @@ export function AccessSettings(props: {
       return { members: m.members, users: u.users, companySignIn: p.companySignIn };
     },
     fallbackError: t("settingsCore.accessLoadFailed"),
-    staleCacheKey: ({ projectID, systemManager }) =>
-      projectID ? `access:project:${projectID}` : systemManager ? "access:system" : "access:viewer",
   });
   const settingsAction = createSettingsAction({
     fallbackError: t("settingsCore.accessUpdateFailed"),
@@ -318,76 +316,96 @@ export function AccessSettings(props: {
                 />
               </form>
             </Show>
-            <ul class={LIST_CLASS}>
-              <For each={users()} keyed={(user) => user.id}>
-                {(user) => {
-                  const pendingAction = () => {
-                    const cur = ui();
-                    return cur.kind === "account-action" && cur.id === user().id
-                      ? cur.action
-                      : undefined;
-                  };
-                  return (
-                    <li class={ROW_CLASS}>
-                      <PersonSummary name={user().name} email={user().email} />
-                      <small class="text-ink-muted text-xs">
-                        {t(
-                          user().disabled
-                            ? "common.disabled"
-                            : user().systemManager
-                              ? "settingsCore.accessStatusSystemManager"
-                              : "common.account",
-                        )}
-                      </small>
-                      <Show
-                        when={pendingAction()}
-                        fallback={
-                          <AccountActions
-                            name={user().name}
-                            disabled={user().disabled}
-                            busy={busy()}
-                            protectedReason={
-                              user().id === props.userID
-                                ? t("settingsCore.accessProtectedOwnAccount")
-                                : user().emergency
-                                  ? t("settingsCore.accessProtectedEmergencyAdmin")
-                                  : undefined
-                            }
-                            onSessions={() =>
-                              setUi({ kind: "account-action", id: user().id, action: "sessions" })
-                            }
-                            onDisable={() =>
-                              setUi({ kind: "account-action", id: user().id, action: "disable" })
-                            }
-                            onEnable={() => void runAccountChange(user().id, "access", false)}
-                          />
-                        }
-                      >
-                        {(kind) => (
-                          <SettingsConfirmInline
-                            prompt={t(
-                              kind() === "disable"
-                                ? "settingsCore.accessConfirmDisable"
-                                : "settingsCore.accessConfirmEndSessions",
+            <Show
+              when={!query.loading() || users().length > 0}
+              fallback={<SettingsCardSkeleton rows={3} label={t("common.loading")} />}
+            >
+              <Show
+                when={users().length > 0}
+                fallback={
+                  <p class="model-settings-note m-0">{t("settingsCore.accessNoAccounts")}</p>
+                }
+              >
+                <ul class={LIST_CLASS}>
+                  <For each={users()} keyed={(user) => user.id}>
+                    {(user) => {
+                      const pendingAction = () => {
+                        const cur = ui();
+                        return cur.kind === "account-action" && cur.id === user().id
+                          ? cur.action
+                          : undefined;
+                      };
+                      return (
+                        <li class={ROW_CLASS}>
+                          <PersonSummary name={user().name} email={user().email} />
+                          <small class="text-ink-muted text-xs">
+                            {t(
+                              user().disabled
+                                ? "common.disabled"
+                                : user().systemManager
+                                  ? "settingsCore.accessStatusSystemManager"
+                                  : "common.account",
                             )}
-                            cancelLabel={t("common.keepAccess")}
-                            confirmLabel={t("common.confirm")}
-                            disabled={busy()}
-                            onCancel={() => setUi({ kind: "idle" })}
-                            onConfirm={() =>
-                              void runAccountChange(
-                                user().id,
-                                kind() === "disable" ? "access" : "sessions",
-                              )
+                          </small>
+                          <Show
+                            when={pendingAction()}
+                            fallback={
+                              <AccountActions
+                                name={user().name}
+                                disabled={user().disabled}
+                                busy={busy()}
+                                protectedReason={
+                                  user().id === props.userID
+                                    ? t("settingsCore.accessProtectedOwnAccount")
+                                    : user().emergency
+                                      ? t("settingsCore.accessProtectedEmergencyAdmin")
+                                      : undefined
+                                }
+                                onSessions={() =>
+                                  setUi({
+                                    kind: "account-action",
+                                    id: user().id,
+                                    action: "sessions",
+                                  })
+                                }
+                                onDisable={() =>
+                                  setUi({
+                                    kind: "account-action",
+                                    id: user().id,
+                                    action: "disable",
+                                  })
+                                }
+                                onEnable={() => void runAccountChange(user().id, "access", false)}
+                              />
                             }
-                          />
-                        )}
-                      </Show>
-                    </li>
-                  );
-                }}
-              </For>
-            </ul>
+                          >
+                            {(kind) => (
+                              <SettingsConfirmInline
+                                prompt={t(
+                                  kind() === "disable"
+                                    ? "settingsCore.accessConfirmDisable"
+                                    : "settingsCore.accessConfirmEndSessions",
+                                )}
+                                cancelLabel={t("common.keepAccess")}
+                                confirmLabel={t("common.confirm")}
+                                disabled={busy()}
+                                onCancel={() => setUi({ kind: "idle" })}
+                                onConfirm={() =>
+                                  void runAccountChange(
+                                    user().id,
+                                    kind() === "disable" ? "access" : "sessions",
+                                  )
+                                }
+                              />
+                            )}
+                          </Show>
+                        </li>
+                      );
+                    }}
+                  </For>
+                </ul>
+              </Show>
+            </Show>
           </section>
         </Show>
         <Show when={props.project}>
@@ -468,90 +486,95 @@ export function AccessSettings(props: {
                 </div>
               </form>
             </Show>
-            <ul class={LIST_CLASS}>
-              <For each={members()} keyed={(member) => member.userId}>
-                {(member) => (
-                  <li class={ROW_CLASS}>
-                    <PersonSummary name={member().name} email={member().email} />
-                    <Show
-                      when={
-                        ui().kind === "remove-member" &&
-                        (ui() as { id: string }).id === member().userId
-                      }
-                      fallback={
-                        <>
-                          <ChoiceSelect
-                            aria-label={t("settingsCore.accessRoleForAria", {
-                              name: member().name,
-                            })}
-                            value={member().role}
-                            disabled={busy()}
-                            options={roleOptions()}
-                            onChange={(v) =>
-                              void act(() =>
-                                setMember(
-                                  member().email,
-                                  memberInput.shape.role.parse(v),
-                                  member().manageProject,
-                                ),
-                              )
-                            }
-                          />
-                          <label class="control-check access-permission items-center whitespace-nowrap">
-                            <Checkbox
-                              aria-label={t("settingsCore.accessManageProjectForAria", {
+            <Show
+              when={!query.loading() || members().length > 0}
+              fallback={<SettingsCardSkeleton rows={3} label={t("common.loading")} />}
+            >
+              <ul class={LIST_CLASS}>
+                <For each={members()} keyed={(member) => member.userId}>
+                  {(member) => (
+                    <li class={ROW_CLASS}>
+                      <PersonSummary name={member().name} email={member().email} />
+                      <Show
+                        when={
+                          ui().kind === "remove-member" &&
+                          (ui() as { id: string }).id === member().userId
+                        }
+                        fallback={
+                          <>
+                            <ChoiceSelect
+                              aria-label={t("settingsCore.accessRoleForAria", {
                                 name: member().name,
                               })}
-                              checked={member().manageProject}
+                              value={member().role}
                               disabled={busy()}
-                              onCheckedChange={(next) =>
+                              options={roleOptions()}
+                              onChange={(v) =>
                                 void act(() =>
-                                  setMember(member().email, member().role, next === true),
+                                  setMember(
+                                    member().email,
+                                    memberInput.shape.role.parse(v),
+                                    member().manageProject,
+                                  ),
                                 )
                               }
                             />
-                            {t("settingsCore.accessManageProject")}
-                          </label>
-                          <button
-                            type="button"
-                            class="quiet-button"
-                            aria-label={t("settingsCore.accessRemoveMemberAria", {
-                              name: member().name,
-                            })}
-                            disabled={busy()}
-                            onClick={() => setUi({ kind: "remove-member", id: member().userId })}
-                          >
-                            {t("common.remove")}
-                          </button>
-                        </>
-                      }
-                    >
-                      <SettingsConfirmInline
-                        prompt={t("settingsCore.accessConfirmRemove")}
-                        cancelLabel={t("common.keepAccess")}
-                        confirmLabel={t("common.confirmRemoval")}
-                        disabled={busy()}
-                        onCancel={() => setUi({ kind: "idle" })}
-                        onConfirm={() =>
-                          void act(async () => {
-                            const projectID = props.project?.id;
-                            if (!projectID) return;
-                            const current = member();
-                            await removeProjectMember({
-                              data: { projectId: projectID, id: current.userId },
-                            });
-                            await finishAction(
-                              t("settingsCore.accessMemberRemoved", { name: current.name }),
-                              true,
-                            );
-                          })
+                            <label class="control-check access-permission items-center whitespace-nowrap">
+                              <Checkbox
+                                aria-label={t("settingsCore.accessManageProjectForAria", {
+                                  name: member().name,
+                                })}
+                                checked={member().manageProject}
+                                disabled={busy()}
+                                onCheckedChange={(next) =>
+                                  void act(() =>
+                                    setMember(member().email, member().role, next === true),
+                                  )
+                                }
+                              />
+                              {t("settingsCore.accessManageProject")}
+                            </label>
+                            <button
+                              type="button"
+                              class="quiet-button"
+                              aria-label={t("settingsCore.accessRemoveMemberAria", {
+                                name: member().name,
+                              })}
+                              disabled={busy()}
+                              onClick={() => setUi({ kind: "remove-member", id: member().userId })}
+                            >
+                              {t("common.remove")}
+                            </button>
+                          </>
                         }
-                      />
-                    </Show>
-                  </li>
-                )}
-              </For>
-            </ul>
+                      >
+                        <SettingsConfirmInline
+                          prompt={t("settingsCore.accessConfirmRemove")}
+                          cancelLabel={t("common.keepAccess")}
+                          confirmLabel={t("common.confirmRemoval")}
+                          disabled={busy()}
+                          onCancel={() => setUi({ kind: "idle" })}
+                          onConfirm={() =>
+                            void act(async () => {
+                              const projectID = props.project?.id;
+                              if (!projectID) return;
+                              const current = member();
+                              await removeProjectMember({
+                                data: { projectId: projectID, id: current.userId },
+                              });
+                              await finishAction(
+                                t("settingsCore.accessMemberRemoved", { name: current.name }),
+                                true,
+                              );
+                            })
+                          }
+                        />
+                      </Show>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
             <Show when={query.data() !== undefined && !busy() && members().length === 0}>
               <p class="model-settings-note">{t("settingsCore.accessNoMembers")}</p>
             </Show>

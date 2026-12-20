@@ -164,6 +164,9 @@ function DocumentWindowPanels() {
           tickets={
             (trashTickets.data() as Ticket[] | undefined)?.slice(0, planning.trashLimit()) ?? []
           }
+          loading={trashTickets.loading()}
+          error={trashTickets.error()?.message}
+          onRetry={() => trashTickets.retry()}
           pending={pending()}
           onOpen={workspaceActions.selectTicket}
           onRestore={(id) => void ticketCommands.ticketTrashCommand(id, "restore")}

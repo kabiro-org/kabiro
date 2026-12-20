@@ -322,7 +322,7 @@ function PersonalCodingMessages(props: { c: PersonalCodingController; queuedCoun
     <>
       <Show when={props.c.ui.shippedResult}>
         {(shipped) => (
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-surface px-3 py-1.5 text-xs text-[var(--color-success)]">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-subtle bg-success-soft px-3 py-1.5 text-xs text-[var(--color-success)]">
             <span class="font-medium">
               {t("desktop.workspaceShippedReview")} ({shipped().branch})
             </span>
@@ -777,7 +777,7 @@ export function AssistantThread(props: { session: ChatSessionAdapter }) {
           <Show
             when={!assistantContextLoading()}
             fallback={
-              <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-2 py-5 px-4 text-center opacity-0 animate-[window-in_120ms_150ms_forwards]">
+              <div class="agent-empty compact flex-1 flex! flex-col! items-center! justify-center! gap-2 py-5 px-4 text-center opacity-0 animate-[window-in_120ms_150ms_forwards] motion-reduce:animate-none motion-reduce:opacity-100">
                 <p class="text-shimmer m-0 text-xs font-medium">
                   {t("desktop.loadingConversation")}
                 </p>

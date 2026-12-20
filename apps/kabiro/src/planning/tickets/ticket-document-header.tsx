@@ -3,7 +3,7 @@ import { formatPlural, t } from "../../app/i18n/client";
 import { Button } from "../../app/ui/button";
 import { Icon } from "../../app/ui/icon";
 import type { ReviewActions } from "../../coding/review/panel";
-import { DocumentTitle } from "../editor/markdown-editor";
+import { DocumentTitle } from "../editor/document-title";
 import {
   type BuildLogEntry,
   type BuildStatusView,
@@ -41,7 +41,7 @@ const LOG_ICON: Record<BuildLogEntry["kind"], "file" | "code" | "agent"> = {
 export function TicketBuildStatusCard(props: {
   status: BuildStatusView;
   pending: boolean;
-  onStop: () => void;
+  onStop?: (() => void) | undefined;
 }) {
   const todos = () => props.status.todos ?? [];
   const doneCount = () => todos().filter((item) => item.status === "completed").length;
@@ -95,15 +95,19 @@ export function TicketBuildStatusCard(props: {
               </a>
             )}
           </Show>
-          <button
-            type="button"
-            class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 font-sans text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-danger-surface hover:text-danger disabled:opacity-45 [&_svg]:size-3.5"
-            disabled={props.pending}
-            onClick={() => props.onStop()}
-          >
-            <Icon name="stop" />
-            <span>{t("tickets.stopImplementation")}</span>
-          </button>
+          <Show when={props.onStop}>
+            {(stop) => (
+              <button
+                type="button"
+                class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 font-sans text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-danger-surface hover:text-danger disabled:opacity-45 [&_svg]:size-3.5"
+                disabled={props.pending}
+                onClick={() => stop()()}
+              >
+                <Icon name="stop" />
+                <span>{t("tickets.stopImplementation")}</span>
+              </button>
+            )}
+          </Show>
         </div>
       </div>
 
@@ -484,7 +488,10 @@ export function TicketDocumentHeader(props: {
             class={RELATED_LINK_CLASS}
             onClick={() => props.workspace.onOpenTicket(ticket().id)}
           >
-            {ticket().title}
+            <span class="text-ink-faint" aria-hidden="true">
+              ↳
+            </span>{" "}
+            {t("tickets.followUpLabel", { title: ticket().title })}
           </button>
         )}
       </For>

@@ -408,7 +408,7 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
   return (
     <div
       ref={navigationRoot}
-      class="wiki-workspace-container workspace-navigation-container relative col-span-full flex h-full min-h-0 min-w-0 flex-col max-[760px]:[&_.workspace-navigation-trigger]:inline-flex"
+      class="wiki-workspace-container workspace-navigation-container relative col-span-full flex h-full min-h-0 min-w-0 flex-col @max-[760px]/workspace:[&_.workspace-navigation-trigger]:inline-flex"
     >
       <WikiChromeBar
         workspace={props}
@@ -426,13 +426,13 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
         onInsertTranscript={(text) => bodyEditor?.insertText(text)}
       />
       <div
-        class="knowledge-workspace col-span-full grid min-h-0 min-w-0 flex-1 grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)] max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(0,1fr)] max-[760px]:[&_.workspace-action-leading]:flex"
+        class="knowledge-workspace col-span-full grid min-h-0 min-w-0 flex-1 grid-cols-[var(--wiki-nav-width,14rem)_var(--space-1)_minmax(0,1fr)] @max-[760px]/workspace:grid-cols-[minmax(0,1fr)] @max-[760px]/workspace:grid-rows-[minmax(0,1fr)] @max-[760px]/workspace:[&_.workspace-action-leading]:flex"
         style={{ "--wiki-nav-width": `${navWidth()}px` }}
       >
         <aside
           ref={sidebar}
           id={navigation.id}
-          class="knowledge-navigation flex min-h-0 flex-col border-r border-line-subtle bg-subpane max-[760px]:absolute max-[760px]:top-[var(--navigation-menu-top,var(--space-12))] max-[760px]:left-[var(--navigation-menu-left,var(--space-3))] max-[760px]:z-[var(--layer-menu)] max-[760px]:hidden max-[760px]:max-h-[var(--navigation-menu-height,calc(100%-var(--space-12)))] max-[760px]:w-[min(20rem,calc(100%-var(--space-4)))] max-[760px]:overflow-auto max-[760px]:overscroll-contain max-[760px]:rounded-md max-[760px]:glass-document-popover max-[760px]:[scrollbar-color:var(--line-strong)_transparent] max-[760px]:data-[navigation-open=true]:flex"
+          class="knowledge-navigation flex min-h-0 flex-col border-r border-line-subtle bg-subpane @max-[760px]/workspace:absolute @max-[760px]/workspace:top-[var(--navigation-menu-top,var(--space-12))] @max-[760px]/workspace:left-[var(--navigation-menu-left,var(--space-3))] @max-[760px]/workspace:z-[var(--layer-menu)] @max-[760px]/workspace:hidden @max-[760px]/workspace:max-h-[var(--navigation-menu-height,calc(100%-var(--space-12)))] @max-[760px]/workspace:w-[min(20rem,calc(100%-var(--space-4)))] @max-[760px]/workspace:overflow-auto @max-[760px]/workspace:overscroll-contain @max-[760px]/workspace:rounded-md @max-[760px]/workspace:glass-document-popover @max-[760px]/workspace:[scrollbar-color:var(--line-strong)_transparent] @max-[760px]/workspace:data-[navigation-open=true]:flex"
           aria-label={t("knowledge.wikiNavigation")}
           data-navigation-open={navigation.open() ? "true" : "false"}
         >
@@ -462,7 +462,7 @@ export function KnowledgeWorkspace(props: KnowledgeWorkspaceProps) {
         </aside>
         {/* biome-ignore lint/a11y/useSemanticElements: An adjustable window splitter is not a document rule. */}
         <div
-          class="wiki-navigation-resize cursor-col-resize touch-none bg-transparent hover:bg-river-deep focus-visible:bg-river-deep max-[761px]:hidden"
+          class="wiki-navigation-resize cursor-col-resize touch-none bg-transparent hover:bg-river-deep focus-visible:bg-river-deep @max-[760px]/workspace:hidden"
           role="separator"
           tabindex="0"
           aria-label={t("knowledge.wikiNavigationWidth")}

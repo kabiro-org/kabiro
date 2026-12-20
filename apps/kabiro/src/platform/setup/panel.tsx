@@ -1,10 +1,9 @@
 import { createSignal, For, Show } from "solid-js";
-import type { ProjectSetupFields, ProjectSetupView } from "#domain/project";
+import type { ProjectSetupFields } from "#domain/project";
 import { t } from "../../app/i18n/client";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
-import { createSettingsAction } from "../../shared/settings-action";
-import { createSetupProject } from "../server-functions/platform";
+import type { createProjectSetupInteraction } from "./interaction";
 import { SetupConfigurationStatus, SetupReadiness } from "./settings";
 
 const slugify = (v: string) =>
@@ -22,49 +21,12 @@ const INPUT_CLASS = "w-full p-3 border border-line-default rounded-sm bg-input t
 const LABEL_CLASS = "grid gap-2 text-sm font-sans tracking-normal normal-case";
 const NOTE_CLASS = "setup-note text-ink-muted text-sm leading-[var(--leading-body)]";
 
-export function createProjectSetupInteraction() {
-  const [visible, setVisible] = createSignal(false);
-  const [created, setCreated] = createSignal<ProjectSetupView | undefined>(undefined);
-  const mutation = createSettingsAction({ fallbackError: t("settingsCore.setupUnavailable") });
-  return {
-    created,
-    visible,
-    pending: mutation.busy,
-    error: mutation.error,
-    setError: mutation.setError,
-    show: setVisible,
-    open: () => {
-      setVisible(true);
-      if (!mutation.busy()) mutation.clearError();
-    },
-    clear: () => {
-      setCreated(undefined);
-      mutation.clearError();
-    },
-    async create(fields: ProjectSetupFields, token: string | undefined, commandID: string) {
-      const result = await mutation.run(async () => {
-        const next = await createSetupProject({
-          data: {
-            commandID,
-            name: fields.name,
-            slug: fields.slug,
-            kind: fields.kind,
-            ...(fields.kind === "import" ? { sourceURL: fields.sourceURL } : {}),
-            ...(fields.kind === "import" && token ? { importToken: token } : {}),
-          },
-        });
-        if (!mutation.disposed()) setCreated(next);
-      });
-      return result.ok;
-    },
-  };
-}
-
 export function ProjectSetupPanel(props: {
   setup: ReturnType<typeof createProjectSetupInteraction>;
   onSettings(): void;
   onProject(projectID: string): void;
   onOpenSystem?: ((projectID: string) => void) | undefined;
+  onCancel?: (() => void) | undefined;
 }) {
   const [fields, setFields] = createSignal<ProjectSetupFields>(emptyFields());
   let tokenInput: HTMLInputElement | undefined;
@@ -103,19 +65,16 @@ export function ProjectSetupPanel(props: {
   }
 
   return (
-    <section
-      class="project-setup-panel p-5 overflow-auto flex-1"
-      aria-label={t("common.projectSetup")}
-    >
+    <section class="project-setup-panel flex-1 overflow-auto" aria-label={t("common.projectSetup")}>
       <Show when={props.setup.error()}>
-        <p class="form-error" role="alert">
+        <p class="form-error mb-3" role="alert">
           {props.setup.error()}
         </p>
       </Show>
       <Show
         when={props.setup.created()}
         fallback={
-          <form class="setup-form grid gap-4 mt-5" onSubmit={submit}>
+          <form class="setup-form grid gap-4" onSubmit={submit}>
             <fieldset
               class="setup-choice grid grid-cols-1 sm:grid-cols-2 gap-2 p-0 border-0 m-0"
               aria-label={t("settingsCore.setupProjectSourceAria")}
@@ -210,11 +169,25 @@ export function ProjectSetupPanel(props: {
               </label>
               <p class={NOTE_CLASS}>{t("settingsCore.setupImportNote")}</p>
             </Show>
-            <div class="setup-submit flex justify-end items-center gap-2">
+            <div class="setup-submit flex items-center justify-end gap-2">
+              <Show when={props.onCancel}>
+                {(cancel) => (
+                  <button
+                    class="quiet-button"
+                    type="button"
+                    disabled={props.setup.pending()}
+                    onClick={() => cancel()()}
+                  >
+                    {t("common.cancel")}
+                  </button>
+                )}
+              </Show>
               <button class="primary-button" type="submit" disabled={props.setup.pending()}>
-                {fields().kind === "import"
-                  ? t("settingsCore.setupImportProject")
-                  : t("common.createProject")}
+                {props.setup.pending()
+                  ? t("common.saving")
+                  : fields().kind === "import"
+                    ? t("settingsCore.setupImportProject")
+                    : t("common.createProject")}
               </button>
             </div>
           </form>

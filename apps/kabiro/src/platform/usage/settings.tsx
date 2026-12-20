@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show, snapshot } from "solid-js";
 import { type ComputeTier, isAllowedEgressHostname, type UsageSettingsView } from "#domain/usage";
 import { formatNumber, type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
+import { createAsyncRead, SYSTEM_SCOPE_PROJECT_ID } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -115,7 +115,7 @@ export function UsageSettings(props: {
   const scope = createMemo(() => activeProjectID() ?? null);
   const saveState = createSettingsAction({ scope });
 
-  const usage = createLiveQuery({
+  const usage = createAsyncRead({
     scope: () =>
       props.active !== false
         ? ({ projectID: scope(), month: selectedMonth() } as const)
@@ -130,7 +130,6 @@ export function UsageSettings(props: {
         ...(signal ? { signal } : {}),
       }),
     fallbackError: t("settingsCore.usageUnavailable"),
-    staleCacheKey: (target) => `usage:${target.projectID ?? "system"}:${target.month ?? "current"}`,
   });
 
   const view = usage.data;
@@ -330,7 +329,7 @@ export function UsageSettings(props: {
               <div class="grid gap-4">
                 <fieldset
                   aria-label={t("settingsCore.usageComputeTier")}
-                  class="grid grid-cols-1 sm:grid-cols-3 gap-2 border-0 p-0 m-0"
+                  class="grid grid-cols-1 @min-[520px]/workspace:grid-cols-3 gap-2 border-0 p-0 m-0"
                 >
                   <For each={COMPUTE_TIERS}>
                     {([tier, labelKey, specKey, descKey]) => (
@@ -342,53 +341,57 @@ export function UsageSettings(props: {
                         onClick={() => form.patch({ computeTier: tier })}
                       >
                         <strong class="text-sm text-ink">{t(labelKey)}</strong>
-                        <span class="text-xs font-medium text-river-deep">{t(specKey)}</span>
+                        <span class="text-xs font-medium tabular-nums text-river-deep">
+                          {t(specKey)}
+                        </span>
                         <span class="text-xs text-ink-muted">{t(descKey)}</span>
                       </button>
                     )}
                   </For>
                 </fieldset>
-                <Show when={current().canEdit}>
-                  <div class="grid gap-2">
-                    <span class="text-xs font-medium text-ink">
-                      {t("settingsCore.usageFieldSandboxes")}
-                    </span>
-                    <div class="flex flex-wrap gap-1.5">
-                      <For each={SANDBOX_PRESETS}>
-                        {(preset) => (
-                          <button
-                            type="button"
-                            class={pillClass(form.draft.sandboxes === preset)}
-                            aria-pressed={form.draft.sandboxes === preset ? "true" : "false"}
-                            disabled={disabled()}
-                            onClick={() => form.patch({ sandboxes: preset })}
-                          >
-                            {preset === null ? t("settingsCore.usageCapUnlimited") : String(preset)}
-                          </button>
-                        )}
-                      </For>
-                    </div>
+                <div class="grid gap-2">
+                  <span class="text-xs font-medium text-ink">
+                    {t("settingsCore.usageFieldSandboxes")}
+                  </span>
+                  <div class="flex flex-wrap gap-1.5">
+                    <For each={SANDBOX_PRESETS}>
+                      {(preset) => (
+                        <button
+                          type="button"
+                          class={`${pillClass(form.draft.sandboxes === preset)} tabular-nums`}
+                          aria-pressed={form.draft.sandboxes === preset ? "true" : "false"}
+                          disabled={disabled()}
+                          onClick={() => form.patch({ sandboxes: preset })}
+                        >
+                          {preset === null ? t("settingsCore.usageCapUnlimited") : String(preset)}
+                        </button>
+                      )}
+                    </For>
                   </div>
+                </div>
+                <Show when={current().canEdit || form.draft.egressHosts.length > 0}>
                   <div class="grid gap-2">
                     <span class="text-xs font-medium text-ink">
                       {t("settingsCore.usageEgressHostsLabel")}
                     </span>
-                    <div class="flex gap-2 max-w-md">
-                      <Input
-                        placeholder={t("settingsCore.usageEgressHostsPlaceholder")}
-                        disabled={disabled()}
-                        value={egressInput()}
-                        onValueChange={setEgressInput}
-                      />
-                      <button
-                        type="button"
-                        class="quiet-button shrink-0 whitespace-nowrap"
-                        disabled={disabled()}
-                        onClick={addEgressHost}
-                      >
-                        {t("settingsCore.usageEgressHostsAdd")}
-                      </button>
-                    </div>
+                    <Show when={current().canEdit}>
+                      <div class="flex gap-2 max-w-md">
+                        <Input
+                          placeholder={t("settingsCore.usageEgressHostsPlaceholder")}
+                          disabled={disabled()}
+                          value={egressInput()}
+                          onValueChange={setEgressInput}
+                        />
+                        <button
+                          type="button"
+                          class="quiet-button shrink-0 whitespace-nowrap"
+                          disabled={disabled()}
+                          onClick={addEgressHost}
+                        >
+                          {t("settingsCore.usageEgressHostsAdd")}
+                        </button>
+                      </div>
+                    </Show>
                     <Show when={egressError()}>
                       <p role="alert" class="m-0 text-xs text-danger">
                         {egressError()}
@@ -400,21 +403,25 @@ export function UsageSettings(props: {
                           {(host) => (
                             <span class="inline-flex items-center gap-1.5 rounded-pill border border-line-subtle px-2.5 py-1 text-xs">
                               {host()}
-                              <button
-                                type="button"
-                                aria-label={t("settingsCore.usageEgressHostsRemoveAria", {
-                                  host: host(),
-                                })}
-                                class="border-0 bg-transparent p-0 text-ink-muted cursor-pointer"
-                                disabled={disabled()}
-                                onClick={() =>
-                                  form.patch({
-                                    egressHosts: form.draft.egressHosts.filter((h) => h !== host()),
-                                  })
-                                }
-                              >
-                                ×
-                              </button>
+                              <Show when={current().canEdit}>
+                                <button
+                                  type="button"
+                                  aria-label={t("settingsCore.usageEgressHostsRemoveAria", {
+                                    host: host(),
+                                  })}
+                                  class="border-0 bg-transparent p-0 text-ink-muted cursor-pointer"
+                                  disabled={disabled()}
+                                  onClick={() =>
+                                    form.patch({
+                                      egressHosts: form.draft.egressHosts.filter(
+                                        (h) => h !== host(),
+                                      ),
+                                    })
+                                  }
+                                >
+                                  ×
+                                </button>
+                              </Show>
                             </span>
                           )}
                         </For>
@@ -457,9 +464,7 @@ export function UsageSettings(props: {
               <Show
                 when={current().summary.length > 0}
                 fallback={
-                  <p class="m-0 text-sm text-ink-muted">
-                    {t("settingsCore.usageMonthlyFooterHint")}
-                  </p>
+                  <p class="m-0 text-sm text-ink-muted">{t("settingsCore.usageNoModelUsage")}</p>
                 }
               >
                 <div class="overflow-x-auto">

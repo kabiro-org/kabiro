@@ -470,7 +470,7 @@ function resolveFailureRecovery(
       ...ide,
     };
   if (d?.verificationState === "failed") {
-    const href = forgejoSsoURL(d.actionRunUrl);
+    const href = ws.canDevelop ? forgejoSsoURL(d.actionRunUrl) : undefined;
     return {
       kind: "checks-failed",
       message: msgOr(d.verificationSummary, "tickets.recoveryChecksFailed"),
@@ -690,7 +690,8 @@ function resolveBuildStatusView(
   if (phase.trashed || phase.terminal || !active) return undefined;
   const activePhase = resolveActiveBuildPhase(ws, phase);
   const log = extractBuildLog(ws.buildMessages);
-  const actionRunUrl = activePhase === "checks" ? forgejoSsoURL(d?.actionRunUrl) : undefined;
+  const actionRunUrl =
+    ws.canDevelop && activePhase === "checks" ? forgejoSsoURL(d?.actionRunUrl) : undefined;
   return {
     activePhase,
     activityKey: resolveBuildActivityKey(ws, phase, activePhase),

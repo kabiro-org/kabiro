@@ -2,7 +2,7 @@ import { type JSX, Portal } from "@solidjs/web";
 import { bindLayer } from "@ui-sdk/core";
 import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { type MentionBinder, MentionContext } from "../../app/ui/client";
 import { getAttentionPeople } from "../../platform/server-functions/planning";
 import { chooseMention, mentionEndingAt } from "../attachments/mention-text";
@@ -27,9 +27,8 @@ export function MentionSupport(props: {
   let [start, end] = [0, 0];
   const listID = `mention-options-${createUniqueId()}`;
 
-  const peopleQuery = createLiveQuery<AttentionPerson[], string>({
+  const peopleQuery = createAsyncRead<AttentionPerson[], string>({
     scope: () => (open() ? props.projectID : undefined),
-    readSource: () => null,
     fetch: (id, signal) =>
       props.loadPeople
         ? props.loadPeople(id)

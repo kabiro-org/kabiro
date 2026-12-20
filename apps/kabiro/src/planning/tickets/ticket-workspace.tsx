@@ -302,9 +302,7 @@ function TicketWindowChrome(props: {
                   onClick={() => action().run()}
                 >
                   <Show when={icon()}>{(name) => <Icon name={name()} />}</Show>
-                  <span class={props.chatSplitOpen ? "hidden xl:inline" : "hidden sm:inline"}>
-                    {label()}
-                  </span>
+                  <span class={props.chatSplitOpen ? "hidden" : "hidden sm:inline"}>{label()}</span>
                 </button>
               );
             }}
@@ -316,11 +314,11 @@ function TicketWindowChrome(props: {
                 class="inline-flex h-7 flex-none cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-2 font-sans text-xs font-medium text-ink-muted shadow-none transition-colors hover:bg-danger-surface hover:text-danger disabled:opacity-45 [&_svg]:size-3.5"
                 disabled={stop().disabled}
                 aria-label={t("tickets.stopImplementation")}
-                title={t("tickets.stopImplementation")}
+                data-tip={t("tickets.stopImplementation")}
                 onClick={() => stop().run()}
               >
                 <Icon name="stop" />
-                <span class={props.chatSplitOpen ? "hidden xl:inline" : "hidden sm:inline"}>
+                <span class={props.chatSplitOpen ? "hidden" : "hidden sm:inline"}>
                   {t("tickets.stopImplementation")}
                 </span>
               </button>
@@ -613,11 +611,6 @@ function TicketDocument(props: TicketWorkspaceProps) {
               reviewSourceURL={
                 props.canDevelop ? sourceReviewURL(props.delivery?.pullRequestUrl) : undefined
               }
-              technicalAvailable={showTechnical()}
-              technicalOpen={activeTab() === "technical"}
-              onTechnicalNotes={() =>
-                setSelectedTab((cur) => (cur === "technical" ? defaultTab() : "technical"))
-              }
               converted={Boolean(props.current.ticket.convertedToEpicId)}
               epics={props.epics}
               epicID={props.current.ticket.epicId}
@@ -648,11 +641,11 @@ function TicketDocument(props: TicketWorkspaceProps) {
         }
       />
       <div
-        class={`ticket-layout grid min-h-0 min-w-0 flex-1 ${
+        class={`ticket-layout @container/ticket grid min-h-0 min-w-0 flex-1 ${
           historyOpen()
-            ? "has-inspector grid-cols-[minmax(0,1fr)_var(--history-panel-width)] max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(0,1fr)_minmax(0,var(--history-narrow-height))] max-[760px]:[&>.version-history]:max-h-none"
+            ? "has-inspector grid-cols-[minmax(0,1fr)_var(--history-panel-width)] @max-[820px]/ticket:grid-cols-[minmax(0,1fr)] @max-[820px]/ticket:grid-rows-[minmax(0,1fr)_minmax(0,var(--history-narrow-height))] @max-[820px]/ticket:[&>.version-history]:max-h-none"
             : activeChecksDrawer()
-              ? "has-inspector grid-cols-[minmax(0,1fr)_22rem] max-[760px]:grid-cols-[minmax(0,1fr)] max-[760px]:grid-rows-[minmax(0,1fr)_minmax(0,18rem)]"
+              ? "has-inspector grid-cols-[minmax(0,1fr)_22rem] @max-[860px]/ticket:grid-cols-[minmax(0,1fr)] @max-[860px]/ticket:grid-rows-[minmax(0,1fr)_minmax(0,18rem)]"
               : "grid-cols-[minmax(0,1fr)]"
         }`}
       >
@@ -740,14 +733,14 @@ function TicketDocument(props: TicketWorkspaceProps) {
                       />
                     </TicketTabPanel>
                   </Show>
-                  <Show when={showCodeTab() && activeTab() === "code" ? props.change : undefined}>
+                  <Show when={showCodeTab() ? props.change : undefined}>
                     {(change) => (
-                      <TicketTabPanel id="code" tabbed={tabbed()}>
+                      <TicketTabPanel id="code" tabbed={tabbed()} hidden={activeTab() !== "code"}>
                         <CodeReviewPanel
                           projectID={props.projectID}
                           changeID={change().id}
                           headSha={change().headSha}
-                          active={props.active}
+                          active={props.active && activeTab() === "code"}
                           chatSplitOpen={props.chatSplitOpen}
                           readOnly={["delivering", "delivered", "cancelled"].includes(
                             change().state,
@@ -769,16 +762,16 @@ function TicketDocument(props: TicketWorkspaceProps) {
                   <Show when={activeTab() === "activity" ? status().buildStatus : undefined}>
                     {(bs) => (
                       <TicketTabPanel id="activity" tabbed={tabbed()}>
-                        <TicketBuildStatusCard
-                          status={bs()}
-                          pending={props.pending}
-                          onStop={props.onStopImplementation}
-                        />
+                        <TicketBuildStatusCard status={bs()} pending={props.pending} />
                       </TicketTabPanel>
                     )}
                   </Show>
-                  <Show when={showTechnical() && activeTab() === "technical"}>
-                    <TicketTabPanel id="technical" tabbed={tabbed()}>
+                  <Show when={showTechnical()}>
+                    <TicketTabPanel
+                      id="technical"
+                      tabbed={tabbed()}
+                      hidden={activeTab() !== "technical"}
+                    >
                       <Show when={technical()}>
                         {(rev) => (
                           <TechnicalDesignSections

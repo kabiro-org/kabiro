@@ -303,14 +303,14 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
                 {t("tickets.designEdit")}
               </Button>
             </Show>
-            <Show when={props.editable && !editing() && props.onPlan}>
+            <Show when={props.editable && !editing() && props.onPlan && !stale()}>
               <Button
                 variant="quiet"
                 size="xs"
                 disabled={props.busy || confirmingCurrent()}
                 onClick={() => props.onPlan?.()}
               >
-                {t(stale() ? "tickets.designUpdate" : "tickets.designReplan")}
+                {t("tickets.designReplan")}
               </Button>
             </Show>
           </div>
@@ -331,9 +331,9 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
             <Show when={props.editable && !editing()}>
               <div class="flex flex-none flex-wrap items-center gap-1.5">
                 <Show when={props.onSave}>
-                  <button
-                    type="button"
-                    class="workspace-action"
+                  <Button
+                    variant="quiet"
+                    size="xs"
                     disabled={props.busy || confirmingCurrent()}
                     onClick={() => void confirmStillFits()}
                   >
@@ -342,18 +342,17 @@ function TechnicalDesignDocument(props: TechnicalDesignSectionProps) {
                         ? "tickets.designConfirmingCurrent"
                         : "tickets.designKeepCurrent",
                     )}
-                  </button>
+                  </Button>
                 </Show>
                 <Show when={props.onPlan}>
-                  <button
-                    type="button"
-                    class="workspace-action"
-                    data-primary="true"
+                  <Button
+                    variant="primary"
+                    size="xs"
                     disabled={props.busy || confirmingCurrent()}
                     onClick={() => props.onPlan?.()}
                   >
                     {t("tickets.designUpdate")}
-                  </button>
+                  </Button>
                 </Show>
               </div>
             </Show>

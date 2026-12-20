@@ -4,7 +4,6 @@ import type { ConversationView } from "../../agents/orchestrator/contracts";
 import type { createConversationSelection } from "../../agents/orchestrator/selection";
 import { isActiveTurnState } from "../../planning/tickets/client";
 import { queryKeys } from "../realtime/query-keys";
-import { createLiveQueryCache, type LiveQueryCache, useLiveQueryCache } from "../realtime/reads";
 
 type ProvisionalUserMessage = {
   readonly commandId: string;
@@ -38,11 +37,9 @@ export function createConversationState(input: {
     ReturnType<typeof createConversationSelection>,
     "selected" | "scope" | "key" | "setSelections" | "setReadyKey"
   >;
-  cache?: LiveQueryCache | undefined;
   onEntry(entry: ConversationView["entries"][number]): void;
   onReady?: () => void;
 }) {
-  const cache = input.cache ?? useLiveQueryCache() ?? createLiveQueryCache();
   const [views, setViews] = createSignal<Record<string, ConversationView | null>>({});
   const [answers, setAnswers] = createSignal<Record<string, { turnId: string; text: string }>>({});
   const [progressByScope, setProgressByScope] = createSignal<
@@ -68,17 +65,18 @@ export function createConversationState(input: {
     );
   };
   const setCached = (key: string, value: ConversationView | null) => {
-    cache.set(key, value);
-    setViews((prev) => (prev[key] === value ? prev : { ...prev, [key]: value }));
+    setViews((prev) => {
+      if (prev[key] === value) return prev;
+      const entries = Object.entries(prev).filter(([k]) => k !== key);
+      if (entries.length >= 8) entries.splice(0, entries.length - 7);
+      entries.push([key, value]);
+      return Object.fromEntries(entries);
+    });
   };
   const current = (): ConversationView | undefined => {
     if (disposed) return undefined;
     const key = queryKeys.conversation(input.selection.key());
-    const stored = views()[key];
-    const resolved =
-      stored !== undefined
-        ? stored
-        : (cache.get(key)?.value as ConversationView | null | undefined);
+    const resolved = views()[key];
     return resolved && matchesActiveScope(resolved) ? resolved : undefined;
   };
   const replace = (value: ConversationView | undefined) => {

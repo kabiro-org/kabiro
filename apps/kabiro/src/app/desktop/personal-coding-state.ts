@@ -11,8 +11,7 @@ import {
   undoPersonalCoding,
 } from "../../platform/server-functions/coding";
 import { plainErrorMessage } from "../../shared/command-error";
-import { queryKeys } from "../realtime/query-keys";
-import { createLiveQuery } from "../realtime/reads";
+import { createAsyncRead } from "../realtime/reads";
 import type { DesktopShellContextValue } from "./desktop-space-state";
 import type { CodingComposerMode } from "./window-header";
 
@@ -83,14 +82,13 @@ export function createPersonalCodingController(
     untrack(projectID),
     undefined as string | undefined,
   ];
-  const viewQuery = createLiveQuery<PersonalCodingView, { workspaceID: string }>({
+  const viewQuery = createAsyncRead<PersonalCodingView, { workspaceID: string }>({
     scope: () => {
       const workspaceID = wsID();
       return workspaceID && active() && permissions.canDevelopProject()
         ? { workspaceID }
         : undefined;
     },
-    staleCacheKey: ({ workspaceID }) => queryKeys.personalCoding(workspaceID),
     readSource: ({ workspaceID }) => {
       const pid = projectID();
       return pid && workspaceID
@@ -213,8 +211,7 @@ export function createPersonalCodingController(
     selectSession(sessionId: string) {
       setSelectedSessionID(sessionId);
       patchUi({ actionError: "", queueDrainPaused: false });
-      const ws = wsID();
-      if (ws && active()) void viewQuery.reload({ workspaceID: ws });
+      if (wsID() && active()) void viewQuery.reload();
     },
     newSession: () =>
       runTask(

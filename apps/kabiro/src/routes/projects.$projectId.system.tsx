@@ -6,7 +6,6 @@ import {
 } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
 import { isUuid, systemSearchSchema } from "../app/navigation/params";
-import { prefetchIntoCache } from "../app/realtime/cache";
 import { queryKeys } from "../app/realtime/query-keys";
 import { definePanel } from "../app/ui/feedback";
 import { getProjectSystemTopology } from "../platform/server-functions/coding";
@@ -84,7 +83,7 @@ export const Route = createFileRoute("/projects/$projectId/system")({
   head: () => ({ meta: [{ title: "System · Kabiro" }] }),
   loader: ({ context, params }) => {
     if (!context.sessionUserId || !isUuid(params.projectId)) return;
-    void prefetchIntoCache(context.queryCache, queryKeys.systemStudio(params.projectId), (signal) =>
+    void context.preloads.preload(queryKeys.systemStudio(params.projectId), (signal) =>
       getProjectSystemTopology({ signal, data: { projectId: params.projectId } }),
     );
   },

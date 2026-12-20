@@ -43,11 +43,12 @@ export function createWorkspaceNavigation(options: {
   });
 
   onSettled(() => {
+    const root = options.root();
     const query = matchMedia(`(max-width: ${options.breakpoint}px)`);
     let revealFrame = 0;
-    const measure = () => {
-      setCompact(query.matches);
-      if (query.matches) return;
+    const applyCompact = (isCompact: boolean) => {
+      setCompact(isCompact);
+      if (isCompact) return;
       close();
       cancelAnimationFrame(revealFrame);
       revealFrame = requestAnimationFrame(() =>
@@ -57,10 +58,18 @@ export function createWorkspaceNavigation(options: {
           ?.scrollIntoView({ block: "nearest" }),
       );
     };
+    const measure = () => {
+      const width = root?.clientWidth ?? 0;
+      applyCompact(width > 0 ? width <= options.breakpoint : query.matches);
+    };
+    const observer =
+      root && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : undefined;
+    if (root) observer?.observe(root);
     query.addEventListener("change", measure);
     measure();
     return () => {
       cancelAnimationFrame(revealFrame);
+      observer?.disconnect();
       query.removeEventListener("change", measure);
     };
   });

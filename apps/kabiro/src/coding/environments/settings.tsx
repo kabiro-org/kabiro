@@ -7,7 +7,7 @@ import {
   parseEnvironmentPaste,
 } from "#domain/project";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import {
@@ -43,14 +43,13 @@ export function EnvironmentSettings(props: { projectID: string; navigation?: JSX
   const queryScope = createMemo<EnvironmentScope | undefined>(() =>
     props.projectID ? { projectID: props.projectID, environment: environment() } : undefined,
   );
-  const query = createLiveQuery<EnvironmentSettingsView, EnvironmentScope>({
+  const query = createAsyncRead<EnvironmentSettingsView, EnvironmentScope>({
     scope: queryScope,
     readSource: ({ projectID }) => ({
       projectId: projectID,
       scope: "lifecycle",
       resourceId: projectID,
     }),
-    staleCacheKey: ({ projectID, environment }) => `env:${projectID}:${environment}`,
     fetch: ({ projectID, environment }, signal) =>
       getEnvironment({
         data: { id: projectID, input: environment },

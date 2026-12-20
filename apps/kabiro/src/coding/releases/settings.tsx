@@ -77,10 +77,13 @@ const ExtLink = (props: { url: string | null | undefined; label: TranslationKey 
   </Show>
 );
 
-const RefRow = (props: { value: string; label: string }) => (
+const RefRow = (props: { value: string; display?: string | undefined; label: string }) => (
   <div class="release-reference-row flex min-w-0 items-center gap-3">
-    <code class="release-reference min-w-0 select-all wrap-anywhere font-mono text-sm">
-      {props.value}
+    <code
+      class="release-reference min-w-0 flex-1 truncate select-all font-mono text-sm tabular-nums"
+      title={props.value}
+    >
+      {props.display ?? props.value}
     </code>
     <CopyButton
       value={props.value}
@@ -489,7 +492,7 @@ function ReleasePublishSection(props: {
                           {releaseStatus(release())}
                         </span>
                         <time
-                          class="font-normal text-ink-muted"
+                          class="font-normal tabular-nums text-ink-muted"
                           datetime={release().publishedAt ?? release().createdAt}
                         >
                           {releaseDateLabel(release().publishedAt ?? release().createdAt)}
@@ -506,9 +509,10 @@ function ReleasePublishSection(props: {
                       </ActionBtn>
                     </div>
                     <Show when={isExpanded()}>
-                      <div class="grid min-w-0 gap-3 rounded-sm bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)] p-3.5">
+                      <div class="grid min-w-0 gap-3 rounded-sm border border-line-subtle bg-subpane p-3.5">
                         <RefRow
                           value={release().commitSHA}
+                          display={release().commitSHA.slice(0, 8)}
                           label={t("settingsOps.releaseRefVersionCommit", {
                             version: release().version,
                           })}
@@ -603,13 +607,14 @@ export function ReleaseSettings(props: {
       aria-busy={state.busy() ? "true" : "false"}
     >
       <p class={[NOTE, "pt-1 text-xs"]}>{t("settingsOps.releaseIntro")}</p>
-      {state.loadError() && (
-        <p role="alert" class={ERR}>
-          {state.view()
-            ? t("settingsOps.releaseLoadErrorWithCached", { error: state.loadError() })
-            : state.loadError()}
-        </p>
-      )}
+      <Show when={state.loadError() && state.view()}>
+        <div class="flex flex-wrap items-center gap-3" role="alert">
+          <p class={ERR}>
+            {t("settingsOps.releaseLoadErrorWithCached", { error: state.loadError() })}
+          </p>
+          <ActionBtn onClick={() => state.reload()}>{t("common.retry")}</ActionBtn>
+        </div>
+      </Show>
       {state.error() && (
         <p role="alert" class={ERR}>
           {state.error()}
@@ -620,9 +625,10 @@ export function ReleaseSettings(props: {
         when={state.view()}
         fallback={
           state.loadError() ? (
-            <p role="status" class="m-0 max-w-[72ch] text-sm text-ink-muted">
-              {t("settingsOps.releaseDetailsUnavailable")}
-            </p>
+            <div class="flex flex-wrap items-center gap-3" role="alert">
+              <p class={ERR}>{state.loadError()}</p>
+              <ActionBtn onClick={() => state.reload()}>{t("common.retry")}</ActionBtn>
+            </div>
           ) : (
             <SettingsCardSkeleton rows={3} hasFooter label={t("settingsOps.releaseLoading")} />
           )

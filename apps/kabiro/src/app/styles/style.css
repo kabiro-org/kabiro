@@ -228,16 +228,16 @@
   }
 
   .floating-menu {
-    @apply absolute top-[calc(100%+var(--space-1-5))] z-[var(--layer-menu)] rounded-[var(--popover-radius)] p-[var(--popover-padding)] text-ink animate-[glass-materialize_var(--duration-normal)_var(--ease-enter)];
-    small {
-      @apply font-sans text-xs font-medium tracking-[0.06em] text-ink-muted uppercase;
-    }
+    @apply z-[var(--layer-menu)] rounded-[var(--popover-radius)] p-[var(--popover-padding)] text-ink;
   }
   .workspace-view-body {
-    @apply grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)_13.5rem] focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus;
+    @apply flex min-h-0 min-w-0 flex-1 flex-col focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus;
+  }
+  .empty-workspace {
+    @apply flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-ink-muted;
   }
   .runtime-workspace {
-    @apply col-span-full flex min-h-0 min-w-0 flex-col;
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
   }
   .stage-pane-board.is-tiled-board .kanban-desktop {
     @apply overflow-auto px-3 py-2;
@@ -326,11 +326,13 @@ main.loading[data-background] {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kabiro-desktop *,
-  .kabiro-desktop *::before,
-  .kabiro-desktop *::after {
+  *,
+  *::before,
+  *::after {
     scroll-behavior: auto;
     transition-duration: var(--duration-reduced);
+    animation-duration: var(--duration-reduced);
+    animation-iteration-count: 1;
   }
 }
 
@@ -346,15 +348,15 @@ main.loading[data-background] {
       justify-self: end;
     }
     :is(.model-settings-body, .usage-settings, .repository-mirrors, .setup-settings) {
-      @apply mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] pt-4 pb-8 max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-5;
+      @apply mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] pt-4 pb-8 @max-[760px]/workspace:px-4 @max-[760px]/workspace:pt-3 @max-[760px]/workspace:pb-5;
     }
-    :is(.environment-settings, .input-settings) {
-      @apply pt-6 max-[760px]:pt-3;
+    .environment-settings {
+      @apply pt-6 @max-[760px]/workspace:pt-3;
     }
     .environment-settings button.environment-variable-name {
       @apply min-h-0 max-w-full text-left hover:not-disabled:underline hover:not-disabled:underline-offset-[3px];
     }
-    @media (max-width: 760px) {
+    @container workspace (max-width: 760px) {
       &:has(.settings-configuration-host:not([hidden]) .workspace-navigation-trigger)
         > .settings-content-heading,
       .skill-library:not([data-monitoring="true"]) > .skill-library-heading > .skill-library-title {

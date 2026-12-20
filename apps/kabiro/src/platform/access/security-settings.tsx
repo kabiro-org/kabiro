@@ -8,7 +8,7 @@ import {
   setLocalePreference,
   t,
 } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Input, Textarea } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -37,16 +37,14 @@ import { ProfileSettings, type UserProfileSnapshot } from "./profile-settings";
 const FIELD_CLS = "gap-1 text-xs font-medium text-ink";
 const liveFetch = <T,>(
   scope: () => string,
-  cachePrefix: string,
+  _cachePrefix: string,
   load: (opts: { signal?: AbortSignal }) => Promise<T>,
   fallbackError: string,
 ) =>
-  createLiveQuery<T, string>({
+  createAsyncRead<T, string>({
     scope,
-    readSource: () => null,
     fetch: (_scope, signal) => load(signal ? { signal } : {}),
     fallbackError,
-    staleCacheKey: (key) => `${cachePrefix}:${key}`,
   });
 
 const QuietBtn = (p: {
@@ -131,9 +129,14 @@ function CredentialCard<T extends { id: string }>(props: {
     >
       <div class="grid gap-3">
         <Show when={error()}>
-          <p class="m-0 text-xs text-danger" role="alert">
-            {error()}
-          </p>
+          <div class="flex flex-wrap items-center gap-3" role="alert">
+            <p class="m-0 text-xs text-danger">{error()}</p>
+            <Show when={query.error()}>
+              <QuietBtn class="text-xs" onClick={() => void query.reload()}>
+                {t("common.retry")}
+              </QuietBtn>
+            </Show>
+          </div>
         </Show>
         {props.banner}
         <Show when={adding()}>
@@ -157,29 +160,34 @@ function CredentialCard<T extends { id: string }>(props: {
           </form>
         </Show>
         <Show
-          when={items().length > 0}
-          fallback={
-            <Show when={query.data() !== undefined}>
-              <p class="model-settings-note m-0">{props.copy[3]}</p>
-            </Show>
-          }
+          when={!query.loading() || items().length > 0}
+          fallback={<SettingsCardSkeleton rows={2} label={t("common.loading")} />}
         >
-          <ul class="m-0 grid list-none divide-y divide-line-subtle border-y border-line-subtle p-0">
-            <For each={items()} keyed={(item) => item.id}>
-              {(item) => (
-                <li class="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 transition-colors hover:bg-row-hover">
-                  {props.summary(item)}
-                  <QuietBtn
-                    class="text-xs"
-                    disabled={action.busy()}
-                    onClick={() => drop(item().id)}
-                  >
-                    {t("common.remove")}
-                  </QuietBtn>
-                </li>
-              )}
-            </For>
-          </ul>
+          <Show
+            when={items().length > 0}
+            fallback={
+              <Show when={query.data() !== undefined}>
+                <p class="model-settings-note m-0">{props.copy[3]}</p>
+              </Show>
+            }
+          >
+            <ul class="m-0 grid list-none divide-y divide-line-subtle border-y border-line-subtle p-0">
+              <For each={items()} keyed={(item) => item.id}>
+                {(item) => (
+                  <li class="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 transition-colors hover:bg-row-hover">
+                    {props.summary(item)}
+                    <QuietBtn
+                      class="text-xs"
+                      disabled={action.busy()}
+                      onClick={() => drop(item().id)}
+                    >
+                      {t("common.remove")}
+                    </QuietBtn>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
         </Show>
       </div>
     </SettingsCard>

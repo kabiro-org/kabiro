@@ -229,7 +229,7 @@
   --layer-modal: 80;
   --layer-toast: 90;
 
-  --desktop-art: url("/art/seaport-at-sunrise.jpg");
+  --desktop-art: none;
   --desktop-art-position: center 48%;
   --desktop-art-filter: saturate(0.88) brightness(1.04) contrast(0.95);
   --desktop-art-scrim: linear-gradient(
@@ -238,6 +238,9 @@
   );
 }
 
+[data-background="seaport-at-sunrise"] {
+  --desktop-art: url("/art/seaport-at-sunrise.jpg");
+}
 [data-background="the-harvesters"] {
   --color-river: light-dark(#927849, #c2a068);
   --color-river-deep: #70552e;

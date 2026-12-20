@@ -14,7 +14,7 @@ import {
   planningReasoningInput,
 } from "#domain/models";
 import { formatNumber, type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
 import {
@@ -146,7 +146,7 @@ function ModelRoleRow(props: {
 
   return (
     <section
-      class="model-default-row grid min-w-0 grid-cols-[minmax(10rem,0.42fr)_minmax(0,1fr)] items-start gap-x-5 gap-y-3 px-4 py-3 max-[720px]:grid-cols-1"
+      class="model-default-row grid min-w-0 grid-cols-[minmax(10rem,0.42fr)_minmax(0,1fr)] items-start gap-x-5 gap-y-3 px-4 py-3 @max-[680px]/workspace:grid-cols-1"
       aria-label={label()}
     >
       <header class="grid gap-1">
@@ -176,7 +176,7 @@ function ModelRoleRow(props: {
       <form class="grid gap-3" onSubmit={submit}>
         <div
           class={[
-            "grid min-w-0 gap-3 max-[720px]:grid-cols-1",
+            "grid min-w-0 gap-3 @max-[560px]/workspace:grid-cols-1",
             supportsReasoning() ? "grid-cols-[1fr_1fr_0.6fr]" : "grid-cols-2",
           ]}
         >
@@ -287,19 +287,15 @@ function SystemModelSettings(props: {
   active?: boolean;
   onModelsChanged?: (() => Promise<void>) | undefined;
 }) {
-  const settingsQuery = createLiveQuery<ModelSettingsView, "system">({
+  const settingsQuery = createAsyncRead<ModelSettingsView, "system">({
     scope: () => "system",
-    readSource: () => null,
     fetch: (_s, signal) => getModelSettings({ ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.modelsLoadFailed"),
-    staleCacheKey: () => "models:system",
   });
-  const connectionsQuery = createLiveQuery<Catalogue, "connections">({
+  const connectionsQuery = createAsyncRead<Catalogue, "connections">({
     scope: () => "connections",
-    readSource: () => null,
     fetch: (_s, signal) => getModelConnections({ ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.modelsLoadConnectionsFailed"),
-    staleCacheKey: () => "models:connections",
   });
   const action = createSettingsAction({ fallbackError: t("settingsCore.modelsCheckFailed") });
   const [reloadSeq, setReloadSeq] = createSignal(0);
@@ -481,7 +477,7 @@ function SystemModelSettings(props: {
                           <strong>{connectionLabel(entry())}</strong>
                           <Show when={entry().discoveredModels?.length}>
                             {(count) => (
-                              <span class="text-xs text-ink-muted">
+                              <span class="text-xs tabular-nums text-ink-muted">
                                 {t("settingsCore.navModels")}: {formatNumber(count())}
                               </span>
                             )}
@@ -597,16 +593,14 @@ function SystemModelSettings(props: {
 }
 
 function ProjectModelSettings(props: { projectID: string; management: boolean }) {
-  const query = createLiveQuery<InheritedModelSettingsView, string>({
+  const query = createAsyncRead<InheritedModelSettingsView, string>({
     scope: () => props.projectID,
-    readSource: () => null,
     fetch: (id, signal) => getProjectModels({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsCore.modelsLoadFailed"),
-    staleCacheKey: (id) => `models:project:${id}`,
   });
   const action = createSettingsAction({ fallbackError: t("settingsCore.modelsSaveFailed") });
-  const management = () => props.management && query.data()?.canManageProject === true;
-  const scopeKey = () => (management() ? "project" : "personal");
+  const scopeKey = () => (props.management ? "project" : "personal");
+  const canEdit = () => !props.management || query.data()?.canManageProject === true;
   const form = createSettingsDraftStore({
     scope: () => props.projectID,
     source: query.data,
@@ -631,11 +625,12 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
 
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
+    if (!canEdit()) return;
     const [snap, id] = [form.snapshot(), props.projectID];
     void action
       .run(
         () =>
-          management()
+          props.management
             ? saveProjectModels({ data: { id, input: snap.project as ProjectSettings } })
             : savePersonalModels({ data: { id, input: snap.personal as PersonalModelSettings } }),
         { notice: "saved", isCurrent: () => id === props.projectID },
@@ -669,12 +664,12 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
           <form class="grid gap-3" onSubmit={submit}>
             <SettingsCard
               title={t(
-                management()
+                props.management
                   ? "settingsCore.modelsProjectDefaultsTitle"
                   : "settingsCore.modelsPersonalOverridesTitle",
               )}
               description={t(
-                management()
+                props.management
                   ? "settingsCore.modelsProjectDefaultsDescription"
                   : "settingsCore.modelsPersonalOverridesDescription",
               )}
@@ -688,13 +683,15 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                 </span>
               }
               footer={
-                <button
-                  type="submit"
-                  class="primary-button"
-                  disabled={action.busy() || !form.dirty()}
-                >
-                  {t(action.busy() ? "common.saving" : "settingsCore.modelsSaveButton")}
-                </button>
+                <Show when={canEdit()}>
+                  <button
+                    type="submit"
+                    class="primary-button"
+                    disabled={action.busy() || !form.dirty()}
+                  >
+                    {t(action.busy() ? "common.saving" : "settingsCore.modelsSaveButton")}
+                  </button>
+                </Show>
               }
             >
               <div class="settings-rows">
@@ -710,8 +707,9 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                         </label>
                         <span class="text-xs text-ink-muted">
                           {
-                            (management() ? current().projectEffective : current().effective)[role]
-                              .modelId
+                            (props.management ? current().projectEffective : current().effective)[
+                              role
+                            ].modelId
                           }
                         </span>
                       </div>
@@ -719,21 +717,23 @@ function ProjectModelSettings(props: { projectID: string; management: boolean })
                         <ChoiceSelect
                           id={`${role}-project-model`}
                           value={selection(role) ?? ""}
-                          disabled={action.busy()}
+                          disabled={action.busy() || !canEdit()}
                           options={[
                             { value: "", label: t("settingsCore.modelsUseInheritedDefault") },
                             ...current().system.models.map((id) => ({ value: id, label: id })),
                           ]}
                           onChange={(value) => select(role, value || null)}
                         />
-                        <button
-                          type="button"
-                          class="quiet-button"
-                          disabled={action.busy() || selection(role) == null}
-                          onClick={() => select(role, null)}
-                        >
-                          {t("common.reset")}
-                        </button>
+                        <Show when={canEdit()}>
+                          <button
+                            type="button"
+                            class="quiet-button"
+                            disabled={action.busy() || selection(role) == null}
+                            onClick={() => select(role, null)}
+                          >
+                            {t("common.reset")}
+                          </button>
+                        </Show>
                       </div>
                     </section>
                   )}

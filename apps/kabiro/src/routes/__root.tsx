@@ -13,15 +13,15 @@ import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/latin-500.css";
 import { Kabiro, OpeningFallback } from "../app/desktop/kabiro-entry";
 import { PREPAINT_LOCALE_SCRIPT } from "../app/i18n/client";
-import type { LiveQueryCache } from "../app/realtime/cache";
-import { seedBootstrapPlanningCache } from "../app/realtime/planning-queries";
+import { seedBootstrapPlanningPreloads } from "../app/realtime/planning-queries";
+import type { PreloadStore } from "../app/realtime/reads";
 import { PREPAINT_THEME_SCRIPT } from "../app/ui/theme";
 import { getBootstrap } from "../platform/server-functions/platform";
 import "../app/styles/tokens.css";
 import "../app/styles/style.css";
 
 export interface KabiroRouterContext {
-  readonly queryCache: LiveQueryCache;
+  readonly preloads: PreloadStore;
   sessionUserId: string | undefined;
 }
 
@@ -47,8 +47,8 @@ export const Route = createRootRouteWithContext<KabiroRouterContext>()({
     const bootstrap = await getBootstrap({ data: { pathname: location.pathname } });
     context.sessionUserId = bootstrap.session?.user.id;
     if (bootstrap.session) {
-      seedBootstrapPlanningCache(
-        context.queryCache,
+      seedBootstrapPlanningPreloads(
+        context.preloads,
         bootstrap.session.user.id,
         bootstrap.initialProjects,
         bootstrap.initialBoard,
@@ -72,7 +72,7 @@ export const Route = createRootRouteWithContext<KabiroRouterContext>()({
   shellComponent: Document,
 });
 
-const PREPAINT_BACKGROUND_SCRIPT = `(function(){try{var p=/^\\/projects\\/([^/]+)/.exec(location.pathname);var id=p&&p[1]?decodeURIComponent(p[1]):"";var k=(id&&localStorage.getItem("kabiro:bg:project:"+id))||localStorage.getItem("kabiro:bg:last");if(k&&/^[a-z-]+$/.test(k))document.documentElement.dataset.background=k;}catch(e){}})();`;
+const PREPAINT_BACKGROUND_SCRIPT = `(function(){try{var p=/^\\/projects\\/([^/]+)/.exec(location.pathname);var id=p&&p[1]?decodeURIComponent(p[1]):"";var k=id?localStorage.getItem("kabiro:bg:project:"+id):localStorage.getItem("kabiro:bg:last");if(k&&/^[a-z-]+$/.test(k))document.documentElement.dataset.background=k;}catch(e){}})();`;
 
 function Document(props: { children: JSX.Element }) {
   return (

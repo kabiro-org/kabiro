@@ -3,7 +3,7 @@ import { createSignal, For, Show } from "solid-js";
 import { knowledgeIcons, pageSiblings, withoutRepeatedTitle } from "#domain/knowledge";
 import { hasParentCycle } from "#domain/schema-primitives";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { SaveFeedback } from "../../app/ui/feedback";
 import { Icon, IconBox } from "../../app/ui/icon";
@@ -82,6 +82,7 @@ function PageOrganization(props: {
         <PopoverTrigger
           class="flex min-h-0 cursor-pointer rounded-sm border-0 bg-transparent p-1 shadow-none pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center [&_svg]:size-5!"
           aria-label={t("knowledge.wikiOrganizePage")}
+          data-tip={t("knowledge.wikiOrganizePage")}
         >
           <Icon name={props.page.icon} />
         </PopoverTrigger>
@@ -100,6 +101,7 @@ function PageOrganization(props: {
                   type="button"
                   class="rounded-sm p-2 transition-colors hover:bg-chrome-hover aria-[pressed=true]:bg-accent aria-[pressed=true]:text-river-deep pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   aria-label={t("knowledge.wikiUseIcon", { icon: t(ICON_LABEL_KEYS[icon]) })}
+                  data-tip={t(ICON_LABEL_KEYS[icon])}
                   aria-pressed={props.page.icon === icon ? "true" : "false"}
                   disabled={pending()}
                   onClick={() => void change(() => props.onIcon(icon))}
@@ -177,12 +179,11 @@ export function WikiChromeBar(props: {
     () => (props.workspace.canDevelop ? props.documentKey : ""),
     () => false,
   );
-  const sourcesQuery = createLiveQuery<Array<{ path: string; commitSha: string }>, string>({
+  const sourcesQuery = createAsyncRead<Array<{ path: string; commitSha: string }>, string>({
     scope: () =>
       sourcesOpen() && props.workspace.canDevelop && props.workspace.selectedPage
         ? props.workspace.selectedPage.id
         : undefined,
-    readSource: () => null,
     fetch: (pageID) => props.workspace.onSources(pageID),
     fallbackError: t("knowledge.wikiSourcesLoadFailed"),
   });
@@ -385,6 +386,7 @@ export function WikiChromeBar(props: {
                     value="archive"
                     class={PAGE_MENU_ITEM_CLASS}
                     disabled={props.workspace.pending || props.dirty}
+                    title={props.dirty ? t("knowledge.wikiSaveBeforeArchive") : undefined}
                     onSelect={() => props.workspace.onArchive()}
                   >
                     <MenuItemIcon>
@@ -506,6 +508,21 @@ export function WorkspaceDocument(props: {
           retryLabel={t("common.retry")}
           onRetry={props.onSave}
         />
+      </Show>
+      <Show when={props.draft?.conflict && !props.compareOpen}>
+        <div
+          class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-line-accent bg-subpane px-3 py-2 text-xs text-ink"
+          role="alert"
+        >
+          <span>{t("knowledge.wikiConflictNotice")}</span>
+          <button
+            type="button"
+            class="quiet-button h-7 min-h-7 px-2.5 py-0 text-xs"
+            onClick={() => props.onCompareOpenChange(true)}
+          >
+            {t("knowledge.wikiCompareChanges")}
+          </button>
+        </div>
       </Show>
       <Show when={props.compareOpen && props.draft?.conflict}>
         <section

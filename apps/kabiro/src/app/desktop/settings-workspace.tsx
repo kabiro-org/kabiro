@@ -269,7 +269,7 @@ export function SettingsWorkspace(props: {
   const label = (value: Category, scope: Scope = selection().scope) => byId[value].label(scope);
   const navigationTitle = () => (
     <h2
-      class="settings-navigation-title m-0 hidden text-xl font-semibold tracking-[var(--tracking-tight)] text-ink max-[760px]:block"
+      class="settings-navigation-title m-0 hidden text-xl font-semibold tracking-[var(--tracking-tight)] text-ink @max-[760px]/workspace:block"
       aria-label={label(navSelection().category, navSelection().scope)}
     >
       <WorkspaceNavigationToggle
@@ -289,6 +289,7 @@ export function SettingsWorkspace(props: {
             label: t("common.projectNamed", { name: props.project.name }),
             categories: [
               ...(props.developer || canManage() ? (["setup", "environment"] as Category[]) : []),
+              "monitoring",
               ...(canManage() ? (["people"] as Category[]) : []),
             ] as Category[],
           },
@@ -335,7 +336,7 @@ export function SettingsWorkspace(props: {
           : (props.project?.name ?? "");
   };
   const panelLoading = () => (
-    <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 max-[760px]:px-4">
+    <div class="mx-auto w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] px-[var(--settings-canvas-inline)] py-4 @max-[760px]/workspace:px-4">
       <SettingsCardSkeleton rows={3} hasFooter label={t("settingsCore.openingSettings")} />
     </div>
   );
@@ -346,15 +347,15 @@ export function SettingsWorkspace(props: {
       class="settings-workspace workspace-navigation-container min-h-full bg-transparent"
       aria-label={t("common.settings")}
     >
-      <div class="settings-layout [--settings-canvas-max:52rem] [--settings-gallery-max:76rem] [--settings-canvas-inline:calc(var(--space-6)+var(--space-1))] grid h-full min-h-0 grid-cols-[var(--history-panel-width)_minmax(0,1fr)] overflow-hidden max-[760px]:[--settings-canvas-inline:var(--space-4)] max-[760px]:grid-cols-[minmax(0,1fr)]">
+      <div class="settings-layout [--settings-canvas-max:52rem] [--settings-gallery-max:76rem] [--settings-canvas-inline:calc(var(--space-6)+var(--space-1))] grid h-full min-h-0 grid-cols-[var(--history-panel-width)_minmax(0,1fr)] overflow-hidden @max-[760px]/workspace:[--settings-canvas-inline:var(--space-4)] @max-[760px]/workspace:grid-cols-[minmax(0,1fr)]">
         <nav
           ref={sidebar}
-          class="settings-sidebar min-h-0 overflow-y-auto border-r border-line-subtle bg-subpane px-3 py-4 max-[760px]:absolute max-[760px]:top-[var(--navigation-menu-top,var(--space-12))] max-[760px]:left-[var(--navigation-menu-left,var(--space-3))] max-[760px]:z-[var(--layer-menu)] max-[760px]:hidden max-[760px]:max-h-[var(--navigation-menu-height,calc(100%-var(--space-12)))] max-[760px]:w-[min(20rem,calc(100%-var(--space-4)))] max-[760px]:min-w-0 max-[760px]:overflow-auto max-[760px]:overscroll-contain max-[760px]:rounded-[var(--popover-radius)] max-[760px]:border max-[760px]:border-glass-border max-[760px]:bg-popover max-[760px]:[background-image:var(--glass-sheen)] max-[760px]:p-3 max-[760px]:shadow-float max-[760px]:[backdrop-filter:var(--backdrop-popover)] max-[760px]:[scrollbar-color:var(--line-strong)_transparent] max-[760px]:data-[navigation-open=true]:block"
+          class="settings-sidebar min-h-0 overflow-y-auto border-r border-line-subtle bg-subpane px-3 py-4 @max-[760px]/workspace:absolute @max-[760px]/workspace:top-[var(--navigation-menu-top,var(--space-12))] @max-[760px]/workspace:left-[var(--navigation-menu-left,var(--space-3))] @max-[760px]/workspace:z-[var(--layer-menu)] @max-[760px]/workspace:hidden @max-[760px]/workspace:max-h-[var(--navigation-menu-height,calc(100%-var(--space-12)))] @max-[760px]/workspace:w-[min(20rem,calc(100%-var(--space-4)))] @max-[760px]/workspace:min-w-0 @max-[760px]/workspace:overflow-auto @max-[760px]/workspace:overscroll-contain @max-[760px]/workspace:rounded-[var(--popover-radius)] @max-[760px]/workspace:border @max-[760px]/workspace:border-glass-border @max-[760px]/workspace:bg-popover @max-[760px]/workspace:[background-image:var(--glass-sheen)] @max-[760px]/workspace:p-3 @max-[760px]/workspace:shadow-float @max-[760px]/workspace:[backdrop-filter:var(--backdrop-popover)] @max-[760px]/workspace:[scrollbar-color:var(--line-strong)_transparent] @max-[760px]/workspace:data-[navigation-open=true]:block"
           id={navigation.id}
           data-navigation-open={navigation.open() ? "true" : "false"}
           aria-label={t("settingsCore.settingsNavigationAria")}
         >
-          <h2 class="sr-only max-[760px]:hidden">{t("common.settings")}</h2>
+          <h2 class="sr-only @max-[760px]/workspace:hidden">{t("common.settings")}</h2>
           <div class="settings-navigation-groups">
             <For each={groups()} keyed={(g) => g.id}>
               {(group) => (
@@ -406,17 +407,16 @@ export function SettingsWorkspace(props: {
         >
           <Show when={category() !== "environment"}>
             <header
-              class="settings-content-heading mx-auto flex w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] flex-wrap items-baseline gap-x-3 gap-y-1 px-[var(--settings-canvas-inline)] pt-6 pb-2 data-[inputs=true]:hidden data-[library=true]:hidden max-[760px]:flex max-[760px]:min-h-12 max-[760px]:items-center max-[760px]:px-4 max-[760px]:pt-3 max-[760px]:pb-1 max-[760px]:data-[inputs=true]:flex max-[760px]:data-[library=true]:flex"
+              class="settings-content-heading mx-auto flex w-full max-w-[calc(var(--settings-canvas-max)+2*var(--settings-canvas-inline))] flex-wrap items-baseline gap-x-3 gap-y-1 px-[var(--settings-canvas-inline)] pt-6 pb-2 data-[library=true]:hidden @max-[760px]/workspace:flex @max-[760px]/workspace:min-h-12 @max-[760px]/workspace:items-center @max-[760px]/workspace:px-4 @max-[760px]/workspace:pt-3 @max-[760px]/workspace:pb-1 @max-[760px]/workspace:data-[library=true]:flex"
               data-library={category() === "skills" || category() === "mcp" ? "true" : undefined}
-              data-inputs={category() === "monitoring" ? "true" : undefined}
             >
-              <h2 class="settings-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink max-[760px]:hidden">
+              <h2 class="settings-wide-title m-0 text-xl font-semibold tracking-[var(--tracking-tight)] text-ink @max-[760px]/workspace:hidden">
                 {label(category())}
               </h2>
               {navigationTitle()}
               <Show when={scopeCaption()}>
                 {(caption) => (
-                  <small class="basis-full text-xs font-medium text-ink-faint max-[760px]:hidden">
+                  <small class="basis-full text-xs font-medium text-ink-faint @max-[760px]/workspace:hidden">
                     {caption()}
                   </small>
                 )}

@@ -1,13 +1,13 @@
 import { createRouter } from "@tanstack/solid-router";
 import type { KabiroRouteView } from "./app/navigation/params";
-import { createLiveQueryCache } from "./app/realtime/cache";
+import { createPreloadStore } from "./app/realtime/reads";
 import { routeTree } from "./routeTree.gen";
 
 export function getRouter() {
   return createRouter({
     routeTree,
     context: {
-      queryCache: createLiveQueryCache(),
+      preloads: createPreloadStore(),
       sessionUserId: undefined as string | undefined,
     },
     defaultPreload: "intent",

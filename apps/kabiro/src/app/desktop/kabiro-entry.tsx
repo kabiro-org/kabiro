@@ -9,9 +9,10 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import { defaultDesktopBackgroundKey } from "#domain/interface";
+import { type DesktopBackgroundKey, defaultDesktopBackgroundKey } from "#domain/interface";
 import { createChangeEffect } from "../../shared/change-effect";
 import { plainErrorFor } from "../../shared/command-error";
+import type { Bootstrap } from "../bootstrap/contracts";
 import { attachSystemLocaleListener, t } from "../i18n/client";
 import { Button } from "../ui/button";
 import { signOutSession } from "../ui/client";
@@ -26,7 +27,17 @@ const AuthenticatedKabiro = definePanel(
 );
 const SignIn = definePanel(async () => (await import("../../platform/access/sign-in")).SignIn);
 
+function resolveInitialBackground(
+  bootstrap: Bootstrap | undefined,
+): DesktopBackgroundKey | undefined {
+  const projects = bootstrap?.initialProjects?.projects;
+  if (!projects?.length) return undefined;
+  const targetId = bootstrap?.initialBoard?.projectId;
+  return (targetId ? projects.find((p) => p.id === targetId) : projects[0])?.desktopBackgroundKey;
+}
+
 export function OpeningFallback(props: {
+  background?: DesktopBackgroundKey | undefined;
   cause?: unknown;
   retry?: () => void;
   nextDelayMS?: () => number | undefined;
@@ -34,7 +45,9 @@ export function OpeningFallback(props: {
   const [showSlowNotice, setShowSlowNotice] = createSignal(false);
   const [autoRetrying, setAutoRetrying] = createSignal(false);
   const [signingOut, setSigningOut] = createSignal(false);
-  const [cachedBackground, setCachedBackground] = createSignal(defaultDesktopBackgroundKey);
+  const [cachedBackground, setCachedBackground] = createSignal<DesktopBackgroundKey | undefined>(
+    () => props.background,
+  );
   let localAttempts = 0;
 
   createChangeEffect(
@@ -61,8 +74,10 @@ export function OpeningFallback(props: {
 
   onSettled(() => {
     if (typeof window === "undefined") return;
-    const stored = readCachedDesktopBackground(projectIDFromPathname(window.location.pathname));
-    if (stored) setCachedBackground(stored);
+    if (!props.background) {
+      const stored = readCachedDesktopBackground(projectIDFromPathname(window.location.pathname));
+      if (stored) setCachedBackground(stored);
+    }
     if (props.cause !== undefined) return;
     const slowTimer = setTimeout(() => setShowSlowNotice(true), 1_400);
     return () => clearTimeout(slowTimer);
@@ -82,7 +97,7 @@ export function OpeningFallback(props: {
               {t("common.openingKabiro")}
             </span>
             <Show when={showSlowNotice()}>
-              <span class="glass-chrome relative z-10 rounded-pill px-5 py-3 text-sm font-medium text-ink animate-[glass-materialize_180ms_var(--ease-enter)]">
+              <span class="glass-chrome relative z-10 rounded-pill px-5 py-3 text-sm font-medium text-ink animate-[glass-materialize_180ms_var(--ease-enter)] motion-reduce:animate-none">
                 {t("common.openingKabiro")}
               </span>
             </Show>
@@ -183,7 +198,9 @@ export function Kabiro() {
           </Match>
           <Match when={authenticated()}>
             {(value) => (
-              <ClientOnly fallback={<OpeningFallback />}>
+              <ClientOnly
+                fallback={<OpeningFallback background={resolveInitialBackground(value())} />}
+              >
                 <AuthenticatedKabiro {...value()} />
               </ClientOnly>
             )}

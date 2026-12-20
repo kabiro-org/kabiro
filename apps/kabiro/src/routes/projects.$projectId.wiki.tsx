@@ -8,13 +8,12 @@ import {
 } from "../app/desktop/desktop-space-state";
 import { t } from "../app/i18n/client";
 import { isUuid } from "../app/navigation/params";
-import { prefetchIntoCache } from "../app/realtime/cache";
 import {
   optimisticMoveKnowledgePage,
   updateKnowledgePageIcon as updateKnowledgePageIconOptimistic,
 } from "../app/realtime/planning-queries";
 import { queryKeys } from "../app/realtime/query-keys";
-import { useLiveQueryCache } from "../app/realtime/reads";
+import { usePreloadStore } from "../app/realtime/reads";
 import { definePanel } from "../app/ui/feedback";
 import {
   getKnowledgeSources,
@@ -63,7 +62,7 @@ function WikiRouteView() {
   } = useDesktopShell();
   const { agentState } = useDesktopAssistant();
   const windowChrome = useStudioWindowChrome();
-  const queryCache = useLiveQueryCache();
+  const preloads = usePreloadStore();
 
   let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => {
@@ -74,13 +73,11 @@ function WikiRouteView() {
     if (prefetchTimer !== undefined) clearTimeout(prefetchTimer);
     const projectId = params().projectId;
     const userId = bootstrap.session.user.id;
-    if (!queryCache || !isUuid(projectId) || !isUuid(pageId)) return;
+    if (!preloads || !isUuid(projectId) || !isUuid(pageId)) return;
     prefetchTimer = setTimeout(() => {
       prefetchTimer = undefined;
-      void prefetchIntoCache(
-        queryCache,
-        queryKeys.planningPage(userId, projectId, pageId),
-        (signal) => getPlanningKnowledgePage({ signal, data: { projectId, id: pageId } }),
+      void preloads.preload(queryKeys.planningPage(userId, projectId, pageId), (signal) =>
+        getPlanningKnowledgePage({ signal, data: { projectId, id: pageId } }),
       );
     }, 80);
   };
@@ -154,10 +151,8 @@ export const Route = createFileRoute("/projects/$projectId/wiki")({
   loader: ({ context, params }) => {
     const userId = context.sessionUserId;
     if (!userId || !isUuid(params.projectId)) return;
-    void prefetchIntoCache(
-      context.queryCache,
-      queryKeys.planningOutline(userId, params.projectId),
-      (signal) => getPlanningKnowledgeOutline({ signal, data: params.projectId }),
+    void context.preloads.preload(queryKeys.planningOutline(userId, params.projectId), (signal) =>
+      getPlanningKnowledgeOutline({ signal, data: params.projectId }),
     );
   },
   component: WikiRouteView,

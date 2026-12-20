@@ -1,7 +1,7 @@
 import { createMemo, createSignal, Show } from "solid-js";
 import { localAgentPrompt, workspaceSSHCommand } from "#domain/workspace";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { createClipboardFeedback } from "../../app/ui/client";
 import { SettingsDialog } from "../../app/ui/settings-dialog";
 import { getSSHGatewayInfo } from "../../platform/server-functions/platform";
@@ -24,11 +24,11 @@ const CopyCommandRow = (props: {
 }) => (
   <div class="grid min-w-0 gap-1.5 border-t border-line-subtle pt-3.5">
     <span class="text-xs font-medium text-ink">{props.label}</span>
-    <div class="flex min-w-0 items-center justify-between gap-2 rounded-md border border-line-subtle bg-metadata/60 px-3 py-1.5">
+    <div class="flex min-w-0 items-center justify-between gap-2 rounded-md border border-line-subtle bg-subpane px-3 py-1.5">
       <code class="min-w-0 flex-1 truncate font-mono text-xs text-ink">{props.value}</code>
       <button
         type="button"
-        class="workspace-action min-h-7 flex-none rounded-pill border border-line-default bg-card px-3 py-0.5 text-xs font-medium text-ink hover:bg-card-hover"
+        class="workspace-action min-h-7 flex-none rounded-pill border border-line-default bg-chrome px-3 py-0.5 text-xs font-medium text-ink hover:bg-chrome-hover"
         onClick={() => props.onCopy()}
       >
         {props.buttonLabel}
@@ -51,10 +51,8 @@ export function LocalIDEDialog(props: {
   const isCopied = (key: "prompt" | "url" | "ssh") =>
     copiedKey() === key && clipboard.state() === "success";
 
-  const sshInfoQuery = createLiveQuery<{ enabled: boolean; host: string; port: number }, true>({
+  const sshInfoQuery = createAsyncRead<{ enabled: boolean; host: string; port: number }, true>({
     scope: () => (props.open ? true : undefined),
-    readSource: () => null,
-    staleCacheKey: () => "ssh:gateway-info",
     fetch: (_scope, signal) =>
       getSSHGatewayInfo({ ...(signal ? { signal } : {}) }).catch(() => ({
         enabled: false,

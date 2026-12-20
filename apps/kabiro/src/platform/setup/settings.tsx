@@ -2,7 +2,8 @@ import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import type { SetupInspectionView, SetupTask, SetupTaskView } from "#domain/project";
 import { type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
+import { SettingsCardSkeleton } from "../../app/ui/settings-controls";
 import { SetupEnvironmentEditor } from "../../coding/environments/setup-env-editor";
 import { plainErrorMessage } from "../../shared/command-error";
 import { createSettingsAction } from "../../shared/settings-action";
@@ -68,18 +69,17 @@ function ActionButton(props: {
   );
 }
 
-function setupLiveQuery<T>(
-  key: string,
+function setupAsyncRead<T>(
+  _key: string,
   scope: () => string | undefined,
   fetchFn: (opts: { data: string; signal?: AbortSignal }) => Promise<T>,
   errorKey: TranslationKey,
   onSuccess?: () => void,
 ) {
   const errMsg = () => t(errorKey);
-  return createLiveQuery<T>({
+  return createAsyncRead<T>({
     scope,
     readSource: (projectId) => ({ projectId, scope: "lifecycle", resourceId: projectId }),
-    staleCacheKey: (s) => `setup:${key}:${s}`,
     fetch: (projectID, signal) => fetchFn({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: errMsg(),
     formatError: errMsg,
@@ -152,13 +152,13 @@ export function SetupConfigurationStatus(props: {
   const activeScope = () =>
     props.projectID && props.active !== false ? props.projectID : undefined;
 
-  const inspection = setupLiveQuery<SetupInspectionView | null>(
+  const inspection = setupAsyncRead<SetupInspectionView | null>(
     "inspection",
     activeScope,
     getSetupInspection,
     "settingsCore.setupInspectionUnavailable",
   );
-  const proposal = setupLiveQuery<SetupProposal | null>(
+  const proposal = setupAsyncRead<SetupProposal | null>(
     "proposal",
     () => (inspection.data()?.state === "failed" ? activeScope() : undefined),
     proposeProjectSetup,
@@ -221,13 +221,15 @@ export function SetupConfigurationStatus(props: {
           >
             <p class="m-0 text-ink-muted leading-[var(--leading-body)]">
               {proposal.data()?.missingFiles.length
-                ? `Missing required configuration files: ${proposal.data()?.missingFiles.join(", ")}. Review the auto-generated setup below and commit it to start your Workspace and System map.`
+                ? t("settingsCore.setupMissingFilesNotice", {
+                    files: proposal.data()?.missingFiles.join(", ") ?? "",
+                  })
                 : plainErrorMessage(inspection.data()?.failure ?? "")}
             </p>
           </Show>
           <Show when={proposal.data()}>
             {(p) => (
-              <div class="grid gap-2.5 rounded-sm border border-line-subtle bg-subpane p-3.5 text-xs">
+              <div class="grid gap-3 border-t border-line-subtle pt-3 text-xs">
                 <strong class="text-sm text-ink">{t("settingsCore.setupAutoProposalTitle")}</strong>
                 <dl class="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
                   <dt class="text-ink-muted">{t("settingsCore.setupAutoProposalStack")}</dt>
@@ -255,14 +257,20 @@ export function SetupConfigurationStatus(props: {
                     }))
                   }
                 />
-                <div class="grid gap-1">
+                <div class="grid divide-y divide-line-subtle border-y border-line-subtle">
                   <For each={p().files} keyed={(f) => f.path}>
                     {(file) => (
-                      <details class="rounded-xs border border-line-subtle bg-transparent px-2.5 py-1.5">
+                      <details class="bg-transparent py-1.5">
                         <summary class="cursor-pointer font-mono text-xs text-ink">
                           {file().path}{" "}
                           <span class="text-ink-muted">
-                            ({file().action === "create" ? "new" : "kept"})
+                            (
+                            {t(
+                              file().action === "create"
+                                ? "settingsCore.setupFileNew"
+                                : "settingsCore.setupFileKept",
+                            )}
+                            )
                           </span>
                         </summary>
                         <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-all font-mono text-[11px] text-ink-muted">
@@ -296,7 +304,7 @@ export function SetupConfigurationStatus(props: {
             <p class="m-0 text-xs text-ink">
               {t("settingsCore.setupPrOpened")}{" "}
               <a class="underline" href={prUrl()} target="_blank" rel="noreferrer">
-                {prUrl()}
+                {t("settingsCore.setupOpenPr")} ↗
               </a>
             </p>
           </Show>
@@ -330,7 +338,7 @@ export function SetupReadiness(props: {
 }) {
   const [retryError, setRetryError] = createSignal("");
   const [retrying, setRetrying] = createSignal<SetupTask>();
-  const readiness = setupLiveQuery<SetupTaskView[]>(
+  const readiness = setupAsyncRead<SetupTaskView[]>(
     "readiness",
     () => (props.projectID && props.active !== false ? props.projectID : undefined),
     getSetupReadiness,
@@ -356,49 +364,58 @@ export function SetupReadiness(props: {
   }
 
   return (
-    <section class="setup-readiness" aria-label={t("settingsCore.setupReadinessAria")}>
-      <p>
-        {t(
-          rows().length > 0 && rows().every((r) => r.state === "ready")
-            ? "settingsCore.setupReadinessComplete"
-            : "settingsCore.setupReadinessInProgress",
-        )}
-      </p>
-      <Show when={props.canRetry === false && rows().some((r) => r.state === "failed")}>
-        <p class="model-settings-note">{t("settingsCore.setupReadinessAskManager")}</p>
-      </Show>
-      <ul class="list-none m-0 p-0 grid gap-3">
-        <For each={rows()} keyed={(r) => r.task}>
-          {(row) => (
-            <li class="group flex items-start gap-3 text-sm" data-state={row().state}>
-              <span
-                class="setup-task-indicator size-4 border border-line-default rounded-full flex-none grid place-items-center group-data-[state=running]:border-t-river-deep group-data-[state=running]:animate-spin motion-reduce:animate-none group-data-[state=ready]:text-river-deep group-data-[state=ready]:border-transparent"
-                role="img"
-                aria-label={t(taskStateKeys[row().state])}
-              >
-                {row().state === "ready" ? "✓" : row().state === "failed" ? "!" : ""}
-              </span>
-              <span class="flex-1">
-                {t(taskLabelKeys[row().task])}
-                <Show when={row().failure && row().state === "failed"}>
-                  <small class="block text-ink-muted mt-1">
-                    {plainErrorMessage(row().failure ?? "")}
-                  </small>
-                </Show>
-              </span>
-              <Show when={row().state === "failed" && props.canRetry !== false}>
-                <ActionButton
-                  disabled={Boolean(retrying())}
-                  label={t(
-                    retrying() === row().task ? "settingsCore.setupRetrying" : "common.retry",
-                  )}
-                  onClick={() => void retry(row().task)}
-                />
-              </Show>
-            </li>
+    <section
+      class="setup-readiness"
+      aria-label={t("settingsCore.setupReadinessAria")}
+      aria-busy={readiness.loading() ? "true" : "false"}
+    >
+      <Show
+        when={!readiness.loading() || rows().length > 0}
+        fallback={<SettingsCardSkeleton rows={3} label={t("common.loading")} />}
+      >
+        <p>
+          {t(
+            rows().length > 0 && rows().every((r) => r.state === "ready")
+              ? "settingsCore.setupReadinessComplete"
+              : "settingsCore.setupReadinessInProgress",
           )}
-        </For>
-      </ul>
+        </p>
+        <Show when={props.canRetry === false && rows().some((r) => r.state === "failed")}>
+          <p class="model-settings-note">{t("settingsCore.setupReadinessAskManager")}</p>
+        </Show>
+        <ul class="list-none m-0 p-0 grid gap-3">
+          <For each={rows()} keyed={(r) => r.task}>
+            {(row) => (
+              <li class="group flex items-start gap-3 text-sm" data-state={row().state}>
+                <span
+                  class="setup-task-indicator size-4 border border-line-default rounded-full flex-none grid place-items-center group-data-[state=running]:border-t-river-deep group-data-[state=running]:animate-spin motion-reduce:animate-none group-data-[state=ready]:text-river-deep group-data-[state=ready]:border-transparent"
+                  role="img"
+                  aria-label={t(taskStateKeys[row().state])}
+                >
+                  {row().state === "ready" ? "✓" : row().state === "failed" ? "!" : ""}
+                </span>
+                <span class="flex-1">
+                  {t(taskLabelKeys[row().task])}
+                  <Show when={row().failure && row().state === "failed"}>
+                    <small class="block text-ink-muted mt-1">
+                      {plainErrorMessage(row().failure ?? "")}
+                    </small>
+                  </Show>
+                </span>
+                <Show when={row().state === "failed" && props.canRetry !== false}>
+                  <ActionButton
+                    disabled={Boolean(retrying())}
+                    label={t(
+                      retrying() === row().task ? "settingsCore.setupRetrying" : "common.retry",
+                    )}
+                    onClick={() => void retry(row().task)}
+                  />
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
       <Show when={error()}>
         <div class="control-actions">
           <p class="form-error" role="alert">

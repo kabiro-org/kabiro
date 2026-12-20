@@ -280,7 +280,7 @@ export function RecordingStage(props: {
           <Show
             when={isComplete()}
             fallback={
-              <div class="review-video-empty p-3 rounded-sm bg-panel [&>h4]:m-0 [&>h4]:font-medium [&>p]:mb-0">
+              <div class="review-video-empty p-4 bg-transparent [&>h4]:m-0 [&>h4]:font-medium [&>p]:mb-0">
                 <h4>{t("workspace.recordingTitle")}</h4>
                 <p>
                   {resolveRecordingNotice(props.view.recording) ??
@@ -301,7 +301,7 @@ export function RecordingStage(props: {
             >
               <video
                 ref={video}
-                class="block w-full h-auto bg-paper rounded-sm"
+                class="block w-full h-auto bg-transparent rounded-sm"
                 preload="metadata"
                 playsinline
                 muted
@@ -378,7 +378,7 @@ export function RecordingStage(props: {
               <Show when={camera().focusRegion}>
                 {(r) => (
                   <div
-                    class="review-focus-ring absolute z-[1] pointer-events-none border-[1.5px] border-river-deep/85 rounded-xs shadow-[0_0_0_1px_rgba(255,255,255,0.45)] transition-[left,top,width,height] duration-150 ease-out"
+                    class="review-focus-ring absolute z-[1] pointer-events-none border-[1.5px] border-river-deep/85 rounded-xs shadow-[0_0_0_1px_var(--glass-specular-top)] transition-[left,top,width,height] duration-150 ease-out"
                     aria-hidden="true"
                     style={{
                       left: `${r().x * 100}%`,
@@ -419,8 +419,11 @@ export function RecordingStage(props: {
                         {(region) => (
                           <button
                             type="button"
-                            class="review-video-pin absolute z-[2] grid place-items-center min-w-8 min-h-8 aspect-square p-1 border-2 border-ink-inverse rounded-[50%_50%_50%_3px] shadow-none text-ink-inverse bg-river-deep font-sans text-xs font-medium leading-none"
+                            class="review-video-pin absolute z-[2] grid place-items-center min-w-8 min-h-8 aspect-square p-1 border-2 border-ink-inverse rounded-[50%_50%_50%_3px] shadow-none text-ink-inverse bg-river-deep font-sans text-xs font-medium tabular-nums leading-none"
                             aria-label={t("workspace.recordingOpenFeedbackAria", {
+                              index: index() + 1,
+                            })}
+                            data-tip={t("workspace.recordingOpenFeedbackAria", {
                               index: index() + 1,
                             })}
                             style={{

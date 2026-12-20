@@ -102,7 +102,7 @@ function EpicProposalWorkspaceBody(props: EpicProposalWorkspaceProps) {
             variant="primary"
             size="xs"
             class="h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
-            disabled={props.pending}
+            disabled={props.pending || draftState.saving()}
             onClick={() => void draftState.save()}
           >
             {t("tickets.epicProposalConfirm")}
@@ -125,6 +125,7 @@ function EpicProposalWorkspaceBody(props: EpicProposalWorkspaceProps) {
               class="ticket-draft-title w-full"
               label={t("tickets.epicTitleLabel")}
               placeholder={t("tickets.epicTitleLabel")}
+              editable={!props.pending && !draftState.saving()}
               value={proposal().epic.title}
               onEnter={() => outcomeEditor?.element.focus()}
               onChange={(title) => update({ ...proposal(), epic: { ...proposal().epic, title } })}
@@ -141,6 +142,7 @@ function EpicProposalWorkspaceBody(props: EpicProposalWorkspaceProps) {
           <p class={PROPOSAL_LABEL_CLASS}>{t("common.outcome")}</p>
           <DocumentEditor
             label={t("tickets.epicOutcomeAria")}
+            editable={!props.pending && !draftState.saving()}
             value={proposal().epic.description}
             onHandle={(handle) => {
               outcomeEditor = handle;
@@ -151,96 +153,127 @@ function EpicProposalWorkspaceBody(props: EpicProposalWorkspaceProps) {
           />
           <div class="epic-proposal-members mt-4 grid gap-4">
             <For each={proposal().members} keyed={(item) => item.key}>
-              {(item, index) => (
-                <section class="epic-proposal-member border-t border-line-subtle pt-3">
-                  <header class="flex gap-2 text-sm text-ink-muted">
-                    <span>{index() + 1}</span>
-                    <Show when={item().existingTicketId}>
-                      <small>{t("tickets.epicProposalExistingTicket")}</small>
+              {(item, index) => {
+                const locked = () => props.pending || draftState.saving();
+                const wouldCycle = (candidateKey: string) => {
+                  const byKey = new Map(proposal().members.map((m) => [m.key, m.dependsOn]));
+                  const stack = [candidateKey];
+                  const seen = new Set<string>();
+                  while (stack.length) {
+                    const cur = stack.pop();
+                    if (!cur || seen.has(cur)) continue;
+                    if (cur === item().key) return true;
+                    seen.add(cur);
+                    for (const dep of byKey.get(cur) ?? []) stack.push(dep);
+                  }
+                  return false;
+                };
+                return (
+                  <section class="epic-proposal-member border-t border-line-subtle pt-3">
+                    <header class="flex gap-2 text-sm text-ink-muted">
+                      <span class="tabular-nums">{index() + 1}</span>
+                      <Show when={item().existingTicketId}>
+                        <small>{t("tickets.epicProposalExistingTicket")}</small>
+                      </Show>
+                    </header>
+                    <DocumentTitle
+                      class="ticket-inline-title"
+                      label={t("tickets.epicProposalMemberTitleAria", { number: index() + 1 })}
+                      placeholder={t("tickets.ticketTitleLabel")}
+                      editable={!item().existingTicketId && !locked()}
+                      value={item().title}
+                      onEnter={() => memberEditors.get(item().key)?.element.focus()}
+                      onChange={(title) => member(item().key, { title })}
+                    />
+                    <Show
+                      when={!item().existingTicketId}
+                      fallback={<p class="muted">{item().description}</p>}
+                    >
+                      <p class={PROPOSAL_LABEL_CLASS}>{t("common.description")}</p>
+                      <DocumentEditor
+                        label={t("tickets.epicProposalMemberDescAria", { number: index() + 1 })}
+                        editable={!locked()}
+                        value={item().description}
+                        onHandle={(handle) => {
+                          memberEditors.set(item().key, handle);
+                        }}
+                        onChange={(description) => member(item().key, { description })}
+                      />
+                      <p class={PROPOSAL_LABEL_CLASS}>{t("common.requirements")}</p>
+                      <DocumentEditor
+                        label={t("tickets.epicProposalMemberOutcomeAria", { number: index() + 1 })}
+                        editable={!locked()}
+                        value={
+                          requirementDrafts()[item().key] ??
+                          formatRequirementMarkdown(item().requirement)
+                        }
+                        extraSlashItems={localizedDocumentBlocks("ticket")}
+                        slashMenuAriaLabel={t("tickets.specBlocksAria")}
+                        onChange={(markdown) => {
+                          setRequirementDrafts((current) => ({
+                            ...current,
+                            [item().key]: markdown,
+                          }));
+                          member(item().key, {
+                            requirement: parseRequirementMarkdown(markdown, {
+                              includeStandaloneCheckboxes: false,
+                            }),
+                          });
+                        }}
+                      />
                     </Show>
-                  </header>
-                  <DocumentTitle
-                    class="ticket-inline-title"
-                    label={t("tickets.epicProposalMemberTitleAria", { number: index() + 1 })}
-                    placeholder={t("tickets.ticketTitleLabel")}
-                    editable={!item().existingTicketId}
-                    value={item().title}
-                    onEnter={() => memberEditors.get(item().key)?.element.focus()}
-                    onChange={(title) => member(item().key, { title })}
-                  />
-                  <Show
-                    when={!item().existingTicketId}
-                    fallback={<p class="muted">{item().description}</p>}
-                  >
-                    <p class={PROPOSAL_LABEL_CLASS}>{t("common.description")}</p>
-                    <DocumentEditor
-                      label={t("tickets.epicProposalMemberDescAria", { number: index() + 1 })}
-                      value={item().description}
-                      onHandle={(handle) => {
-                        memberEditors.set(item().key, handle);
-                      }}
-                      onChange={(description) => member(item().key, { description })}
-                    />
-                    <p class={PROPOSAL_LABEL_CLASS}>{t("common.outcome")}</p>
-                    <DocumentEditor
-                      label={t("tickets.epicProposalMemberOutcomeAria", { number: index() + 1 })}
-                      value={
-                        requirementDrafts()[item().key] ??
-                        formatRequirementMarkdown(item().requirement)
-                      }
-                      extraSlashItems={localizedDocumentBlocks("ticket")}
-                      slashMenuAriaLabel={t("tickets.specBlocksAria")}
-                      onChange={(markdown) => {
-                        setRequirementDrafts((current) => ({ ...current, [item().key]: markdown }));
-                        member(item().key, {
-                          requirement: parseRequirementMarkdown(markdown, {
-                            includeStandaloneCheckboxes: false,
-                          }),
-                        });
-                      }}
-                    />
-                  </Show>
-                  <Show when={item().dependsOn.length}>
-                    <p class="epic-dependencies text-sm text-ink-muted">
-                      {t("tickets.epicProposalAfter", {
-                        items: item()
-                          .dependsOn.map(
-                            (key) => proposal().members.find((c) => c.key === key)?.title ?? key,
-                          )
-                          .join(", "),
-                      })}
-                    </p>
-                  </Show>
-                  <Collapsible>
-                    <CollapsibleTrigger class="text-sm text-ink-muted">
-                      {t("tickets.epicProposalDependsOn")}
-                    </CollapsibleTrigger>
-                    <CollapsiblePanel>
-                      <For
-                        each={proposal().members.filter((c) => c.key !== item().key)}
-                        keyed={(c) => c.key}
-                      >
-                        {(candidate) => (
-                          <label class="epic-dependency-choice flex items-center gap-2 p-1 pointer-coarse:min-h-[var(--touch-target)]">
-                            <Checkbox
-                              checked={item().dependsOn.includes(candidate().key)}
-                              onCheckedChange={(checked) =>
-                                member(item().key, {
-                                  dependsOn:
-                                    checked === true
-                                      ? [...item().dependsOn, candidate().key]
-                                      : item().dependsOn.filter((key) => key !== candidate().key),
-                                })
-                              }
-                            />
-                            {candidate().title}
-                          </label>
-                        )}
-                      </For>
-                    </CollapsiblePanel>
-                  </Collapsible>
-                </section>
-              )}
+                    <Show when={item().dependsOn.length}>
+                      <p class="epic-dependencies text-sm text-ink-muted">
+                        {t("tickets.epicProposalAfter", {
+                          items: item()
+                            .dependsOn.map(
+                              (key) => proposal().members.find((c) => c.key === key)?.title ?? key,
+                            )
+                            .join(", "),
+                        })}
+                      </p>
+                    </Show>
+                    <Collapsible>
+                      <CollapsibleTrigger class="text-sm text-ink-muted">
+                        {t("tickets.epicProposalDependsOn")}
+                      </CollapsibleTrigger>
+                      <CollapsiblePanel>
+                        <For
+                          each={proposal().members.filter((c) => c.key !== item().key)}
+                          keyed={(c) => c.key}
+                        >
+                          {(candidate) => {
+                            const selected = () => item().dependsOn.includes(candidate().key);
+                            const disabled = () =>
+                              locked() || (!selected() && wouldCycle(candidate().key));
+                            return (
+                              <label class="epic-dependency-choice flex items-center gap-2 p-1 pointer-coarse:min-h-[var(--touch-target)]">
+                                <Checkbox
+                                  checked={selected()}
+                                  disabled={disabled()}
+                                  onCheckedChange={(checked) =>
+                                    member(item().key, {
+                                      dependsOn:
+                                        checked === true
+                                          ? [...item().dependsOn, candidate().key]
+                                          : item().dependsOn.filter(
+                                              (key) => key !== candidate().key,
+                                            ),
+                                    })
+                                  }
+                                />
+                                <span class={disabled() ? "text-ink-faint" : undefined}>
+                                  {candidate().title}
+                                </span>
+                              </label>
+                            );
+                          }}
+                        </For>
+                      </CollapsiblePanel>
+                    </Collapsible>
+                  </section>
+                );
+              }}
             </For>
           </div>
         </div>

@@ -49,6 +49,7 @@ import {
   popChatHistory,
   pushChatHistory,
   resolvePersonalDraftOpen,
+  resolveSmartFollowTarget,
   type SplitPaneSlot,
 } from "./desktop-space-state";
 import {
@@ -339,7 +340,20 @@ function createSpaceActions(
         return focusChatComposer();
       }
       if (beside === false) return;
+      const tab = windowState.activeWorkspaceTab();
+      const follow = resolveSmartFollowTarget({
+        splitChatOpen: true,
+        space: windowState.desktopSpace(),
+        selectedTicketID: store.selectedTicketID,
+        ideIsTicketWorkspace: Boolean(tab?.view === "ide" && (tab.changeID || tab.ticketID)),
+        canDevelop: permissions.canDevelopProject(),
+        currentTarget: store.chatTarget,
+        hasUnsentDraft: false,
+        hasActiveReply: false,
+        hasActiveStream: false,
+      });
       windowState.dockChat();
+      if (follow) return selectChatTarget(follow, { recordHistory: false, openDock: false });
       await refreshConversationAndFocus(projectID, null);
     },
   };

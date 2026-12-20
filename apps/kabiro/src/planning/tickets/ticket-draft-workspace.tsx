@@ -65,6 +65,12 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
     void draftState.save();
   };
   const canSubmit = () => !props.pending && !uploading() && Boolean(draft().title.trim());
+  const disabledReason = () =>
+    uploading()
+      ? t("tickets.waitFilePreparation")
+      : !draft().title.trim()
+        ? t("tickets.draftTitleRequired")
+        : undefined;
   const onShortcut = (event: KeyboardEvent) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit()) {
       event.preventDefault();
@@ -100,7 +106,7 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
               variant="ghost"
               size="xs"
               class="h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
-              title={t("tickets.draftCreateAsIdeaTip")}
+              data-tip={disabledReason() ?? t("tickets.draftCreateAsIdeaTip")}
               disabled={!canSubmit()}
               onClick={() => create("idea")}
             >
@@ -110,7 +116,7 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
               variant="primary"
               size="xs"
               class="h-7 min-h-7 px-2.5 text-xs whitespace-nowrap"
-              title={t("tickets.draftWriteRequirementsTip")}
+              data-tip={disabledReason() ?? t("tickets.draftWriteRequirementsTip")}
               disabled={!canSubmit()}
               onClick={() => create("refine")}
             >
@@ -143,6 +149,11 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
             <small class="ticket-draft-status text-xs text-ink-muted">
               {t("tickets.draftPersonalStatus")}
             </small>
+            <Show when={draftState.error()}>
+              <p class="m-0 text-xs text-danger" role="alert">
+                {draftState.error()}
+              </p>
+            </Show>
           </header>
           <DocumentEditor
             attachmentDraftId={draft().id}
@@ -161,11 +172,6 @@ function TicketDraftWorkspaceBody(props: TicketDraftWorkspaceProps & { scope: st
             onKeyDown={onShortcut}
             onChange={(description) => retain({ description })}
           />
-          <Show when={draftState.error()}>
-            <p class="mt-3 text-xs text-danger" role="alert">
-              {draftState.error()}
-            </p>
-          </Show>
         </div>
       </div>
     </section>

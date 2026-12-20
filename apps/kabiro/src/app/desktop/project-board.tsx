@@ -1,14 +1,13 @@
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { Change, Ticket } from "../../coding/change/contracts";
 import { ticketReference } from "../../planning/projects/contracts";
 import { TicketBoardContents } from "../../planning/tickets/ticket-board";
 import { getDelivery } from "../../platform/server-functions/coding";
 import { getTicketDetail } from "../../platform/server-functions/planning";
 import { t } from "../i18n/client";
-import { prefetchIntoCache } from "../realtime/cache";
 import { queryKeys } from "../realtime/query-keys";
-import { useLiveQueryCache } from "../realtime/reads";
+import { usePreloadStore } from "../realtime/reads";
 import { hasOpenDialog } from "../ui/client";
 import { Icon, type IconName } from "../ui/icon";
 import { type ContextMenuItem, ContextMenuPopover, createContextMenu } from "../ui/menu";
@@ -50,7 +49,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
     derived,
   } = useDesktopShell();
   const contextMenu = createContextMenu();
-  const queryCache = useLiveQueryCache();
+  const preloads = usePreloadStore();
   const [exitingTicketIDs, setExitingTicketIDs] = createSignal<ReadonlySet<string>>(new Set());
   let ticketChunkWarmed = false;
   let prefetchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -63,27 +62,23 @@ export function ProjectBoard(props: { visible?: boolean }) {
     });
   };
 
-  onSettled(() => {
-    const timer = setTimeout(warmTicketWorkspaceChunk, 1_200);
-    return () => {
-      clearTimeout(timer);
-      if (prefetchTimer) clearTimeout(prefetchTimer);
-    };
+  onCleanup(() => {
+    if (prefetchTimer) clearTimeout(prefetchTimer);
   });
 
   function prefetchTicket(ticketID: string) {
     const projectID = store.selectedProjectID;
-    if (!projectID || !queryCache) return;
+    if (!projectID || !preloads) return;
     warmTicketWorkspaceChunk();
     if (prefetchTimer) clearTimeout(prefetchTimer);
     prefetchTimer = setTimeout(() => {
       prefetchTimer = undefined;
-      void prefetchIntoCache(queryCache, queryKeys.ticketDetail(projectID, ticketID), (signal) =>
+      void preloads.preload(queryKeys.ticketDetail(projectID, ticketID), (signal) =>
         getTicketDetail({ signal, data: ticketID }),
       );
       const changeID = changes().findLast((c) => c.ticketId === ticketID)?.id;
       if (changeID) {
-        void prefetchIntoCache(queryCache, queryKeys.delivery(projectID, changeID), (signal) =>
+        void preloads.preload(queryKeys.delivery(projectID, changeID), (signal) =>
           getDelivery({ signal, data: changeID }),
         );
       }
@@ -204,7 +199,7 @@ export function ProjectBoard(props: { visible?: boolean }) {
 
   return (
     <section
-      class="kanban-desktop relative flex min-h-0 min-w-0 flex-1 flex-col border-0 bg-transparent shadow-none transition-[opacity,filter] duration-[var(--duration-normal)] ease-standard focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus [&[hidden]]:hidden [&.obscured]:opacity-55 [&.obscured]:[filter:saturate(0.7)_blur(1px)]"
+      class="kanban-desktop @container/board relative flex min-h-0 min-w-0 flex-1 flex-col border-0 bg-transparent shadow-none transition-[opacity,filter] duration-[var(--duration-normal)] ease-standard focus:outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus [&[hidden]]:hidden [&.obscured]:opacity-55 [&.obscured]:[filter:saturate(0.7)_blur(1px)]"
       aria-label={t("desktop.ticketBoardAria")}
       tabindex="-1"
       hidden={!isVisible()}
@@ -295,7 +290,13 @@ export function ProjectBoard(props: { visible?: boolean }) {
         />
 
         <Show when={!windowState.agentOpen()}>
-          <div class="home-bottom-composer-dock pointer-events-none fixed bottom-4 left-1/2 z-12 w-[min(600px,calc(100vw-var(--space-8)))] -translate-x-1/2 animate-[window-in_var(--duration-normal)_var(--ease-spring)] max-[720px]:bottom-3 max-[720px]:w-[calc(100vw-var(--space-4))]">
+          <div
+            class={
+              windowState.workspaceVisible()
+                ? "home-bottom-composer-dock pointer-events-none sticky bottom-3 z-12 mx-auto mt-auto w-[min(600px,calc(100%-var(--space-6)))] pb-1 animate-[window-in_var(--duration-normal)_var(--ease-spring)]"
+                : "home-bottom-composer-dock pointer-events-none fixed bottom-4 left-1/2 z-12 w-[min(600px,calc(100vw-var(--space-8)))] -translate-x-1/2 animate-[window-in_var(--duration-normal)_var(--ease-spring)] max-[720px]:bottom-3 max-[720px]:w-[calc(100vw-var(--space-4))]"
+            }
+          >
             <HomeBrainDump
               projectID={store.selectedProjectID}
               projectName={board.selectedProject()?.name}
@@ -312,7 +313,9 @@ export function ProjectBoard(props: { visible?: boolean }) {
         </Show>
 
         <Show when={board.boardHasMore()}>
-          <div class="home-board-more flex justify-center pt-2 pb-4">
+          <div
+            class={`home-board-more flex justify-center pt-2 ${!windowState.agentOpen() && !windowState.workspaceVisible() ? "pb-24" : "pb-4"}`}
+          >
             <button
               type="button"
               class="home-board-more-button quiet-button"

@@ -3,7 +3,7 @@ import type { ConversationMode, TurnObservation } from "#domain/conversation";
 import type { InheritedModelSettingsView } from "#domain/models";
 import { librarySkillAssignments, type SkillLibraryView } from "#domain/skills-and-mcp";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { getProjectModels, getSkillLibrary } from "../../platform/server-functions/agents";
 
@@ -34,25 +34,21 @@ export function AgentBlockers(props: {
 }) {
   const activeProjectID = () => (!props.settingsOpen ? props.projectID : undefined);
 
-  const modelsQuery = createLiveQuery<InheritedModelSettingsView, string>({
+  const modelsQuery = createAsyncRead<InheritedModelSettingsView, string>({
     scope: activeProjectID,
-    readSource: () => null,
     fetch: (projectID, signal) =>
       getProjectModels({ data: projectID, ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.agentConfigCheckError"),
-    staleCacheKey: (projectID) => `models:project:${projectID}`,
   });
 
-  const skillsQuery = createLiveQuery<SkillLibraryView, string>({
+  const skillsQuery = createAsyncRead<SkillLibraryView, string>({
     scope: activeProjectID,
-    readSource: () => null,
     fetch: (projectID, signal) =>
       getSkillLibrary({
         data: { projectId: projectID, summaryOnly: true },
         ...(signal ? { signal } : {}),
       }),
     fallbackError: t("workspace.agentConfigCheckError"),
-    staleCacheKey: (projectID) => `skills:summary:${projectID}`,
   });
 
   const error = () =>

@@ -5,8 +5,7 @@ import { ticketReference } from "../../planning/projects/contracts";
 import { listPersonalCodingSessions } from "../../platform/server-functions/coding";
 import { createChangeEffect } from "../../shared/change-effect";
 import { t } from "../i18n/client";
-import { queryKeys } from "../realtime/query-keys";
-import { createLiveQuery } from "../realtime/reads";
+import { createAsyncRead } from "../realtime/reads";
 import { Button } from "../ui/button";
 import { NotificationBadge } from "../ui/feedback";
 import { Icon, IconBox, type IconName } from "../ui/icon";
@@ -558,7 +557,7 @@ export function AssistantPanel(props: {
   const activeCoding = () => (showPersonalCoding() ? coding : undefined);
   const chatSession = createChatSessionAdapter({ shell, assistant, coding: activeCoding });
 
-  const allSessionsQuery = createLiveQuery<
+  const allSessionsQuery = createAsyncRead<
     PersonalCodingSessionSummary[],
     { projectID: string; workspaceID: string }
   >({
@@ -568,7 +567,6 @@ export function AssistantPanel(props: {
         ? { projectID, workspaceID }
         : undefined;
     },
-    staleCacheKey: ({ workspaceID }) => queryKeys.personalCodingSessions(workspaceID),
     readSource: ({ projectID, workspaceID }) => ({
       projectId: projectID,
       scope: "personal-coding" as const,

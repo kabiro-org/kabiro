@@ -11,7 +11,7 @@ import {
 import { z } from "zod";
 import type { ReviewFeedback, reviewRegion, VisualReview } from "#domain/review";
 import { formatDateTime, formatPlural, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { MentionContext } from "../../app/ui/client";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../../app/ui/collapsible";
 import { Icon } from "../../app/ui/icon";
@@ -53,7 +53,7 @@ export function useReviewFeedback(options: {
     scopeKey();
     return {};
   });
-  const query = createLiveQuery<
+  const query = createAsyncRead<
     VisualReview,
     { readonly changeID: string; readonly attemptID?: string | undefined }
   >({
@@ -62,7 +62,6 @@ export function useReviewFeedback(options: {
       const attemptID = options.attemptID?.();
       return changeID ? { changeID, ...(attemptID ? { attemptID } : {}) } : undefined;
     },
-    staleCacheKey: (s) => `review:${s.changeID}:${s.attemptID ?? "latest"}`,
     readSource: ({ changeID }) => {
       const projectId = options.projectID?.();
       return projectId && options.active?.() !== false
@@ -90,8 +89,7 @@ export function useReviewFeedback(options: {
     return s.kind === "loaded" ? s.view : undefined;
   };
   const reload = async () => {
-    const attemptID = options.attemptID?.();
-    await query.reload({ changeID: options.changeID(), ...(attemptID ? { attemptID } : {}) });
+    await query.reload();
     if (query.error()) throw new Error(query.error());
   };
   async function runMutation(kind: "feedback" | "update" | "send", execute: () => Promise<void>) {
@@ -138,7 +136,6 @@ export function useReviewFeedback(options: {
     reload,
     async forceReload() {
       action.clearError();
-      if (loadState().kind === "failed") query.reset();
       await reload().catch(() => action.setError(t("workspace.reviewLoadFailed")));
     },
     createFeedback: (input: {
@@ -341,7 +338,7 @@ export function ReviewComposer(props: {
 
   return (
     <form
-      class={`review-composer flex flex-col gap-1.5 px-2.5 py-2 rounded-md transition-[border-color,background-color] duration-[var(--duration-fast)] ${props.inlineBar ? "is-inline-bar mb-1 border border-transparent bg-[color-mix(in_srgb,var(--color-ink)_4%,transparent)] shadow-none focus-within:border-line-default focus-within:bg-[color-mix(in_srgb,var(--material-card)_75%,transparent)]" : props.plain ? "border border-line-subtle bg-[color-mix(in_srgb,var(--material-card)_55%,transparent)] font-sans focus-within:border-line-default" : "is-popover border border-line-subtle bg-popover shadow-float"}`}
+      class={`review-composer flex flex-col gap-1.5 px-2.5 py-2 rounded-md transition-[border-color,background-color] duration-[var(--duration-fast)] ${props.inlineBar ? "is-inline-bar mb-1 border border-transparent bg-subpane shadow-none focus-within:border-line-default focus-within:bg-input" : props.plain ? "border border-line-subtle bg-subpane font-sans focus-within:border-line-default focus-within:bg-input" : "is-popover border border-line-subtle bg-popover shadow-float"}`}
       aria-label={t("workspace.reviewComposerAria")}
       onSubmit={(event) => props.onSubmit(event)}
       onKeyDown={(event) =>
@@ -466,7 +463,7 @@ const ReviewAuthorByline = (props: { author: string; createdAt: string; title?: 
       </span>
       <div class="review-message-byline flex flex-[1_1_9rem] min-w-0 flex-row items-baseline flex-wrap gap-1.5 leading-[var(--leading-label)] [&>strong]:text-sm [&>strong]:font-medium [&>strong]:[overflow-wrap:anywhere] [&>time]:text-ink-muted [&>time]:text-xs">
         <strong>{props.author}</strong>
-        <time datetime={props.createdAt} title={props.title}>
+        <time class="tabular-nums" datetime={props.createdAt} title={props.title}>
           {formatMessageTime(props.createdAt)}
         </time>
       </div>
@@ -564,7 +561,7 @@ export function FeedbackItem(props: {
               <Show when={props.canSeek}>
                 <button
                   type="button"
-                  class="review-text-action review-seek inline-flex items-center gap-1 min-h-6 px-1.5 py-0.5 border-0 rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] font-mono text-[11px] font-medium text-ink cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] [&>svg]:size-2.5"
+                  class="review-text-action review-seek inline-flex items-center gap-1 min-h-6 px-1.5 py-0.5 border-0 rounded-xs bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] font-mono text-[11px] font-medium tabular-nums text-ink cursor-pointer transition-colors hover:bg-[color-mix(in_srgb,var(--color-ink)_10%,transparent)] [&>svg]:size-2.5"
                   onClick={() => {
                     setContextOpen(false);
                     props.onSeek();
@@ -583,7 +580,7 @@ export function FeedbackItem(props: {
                   <Show when={!thumbnailFailed() && currentAnnotation().mediaId}>
                     {(mediaID) => (
                       <img
-                        class="review-context-thumbnail w-8 h-6 object-cover rounded-xs bg-panel"
+                        class="review-context-thumbnail w-8 h-6 object-cover rounded-xs bg-subpane"
                         src={props.mediaURL(mediaID())}
                         alt=""
                         loading="lazy"
@@ -725,7 +722,7 @@ export function FeedbackItem(props: {
           </div>
           <Show when={replying()}>
             <form
-              class="review-reply-composer flex items-end gap-1.5 mt-2 px-1.5 py-1 border border-line-subtle rounded-sm bg-card [&>.attachment-composer]:flex-auto [&>.attachment-composer]:min-w-0 [&>.attachment-composer-shell]:flex-auto [&>.attachment-composer-shell]:min-w-0"
+              class="review-reply-composer flex items-end gap-1.5 mt-2 px-1.5 py-1 border border-line-subtle rounded-sm bg-subpane focus-within:border-line-default focus-within:bg-input [&>.attachment-composer]:flex-auto [&>.attachment-composer]:min-w-0 [&>.attachment-composer-shell]:flex-auto [&>.attachment-composer-shell]:min-w-0"
               onKeyDown={(event) =>
                 handleComposerKeyDown(event, props.busy, Boolean(props.reply.trim()), () => {
                   setReplying(false);

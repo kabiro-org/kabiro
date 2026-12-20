@@ -19,7 +19,7 @@ import {
 } from "#domain/conversation";
 import type { BootstrapAttachmentLimits } from "../../app/bootstrap/contracts";
 import { formatPlural, type TranslationKey, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Feedback } from "../../app/ui/feedback";
 import { Icon } from "../../app/ui/icon";
 import { AttachmentPendingProvider } from "../../app/ui/workspace-actions";
@@ -435,7 +435,7 @@ export function AttachmentPicker(props: {
   let submittedId: string | undefined;
   let unbindEvents: (() => void) | undefined;
 
-  createLiveQuery<AttachmentSummary, { key: string; id: string }>({
+  createAsyncRead<AttachmentSummary, { key: string; id: string }>({
     scope: () => {
       if (props.compact) return undefined;
       const key = identity();
@@ -445,8 +445,6 @@ export function AttachmentPicker(props: {
       );
       return id ? { key, id } : undefined;
     },
-    staleCacheKey: ({ id }) => `attachment:meta:${id}`,
-    readSource: () => null,
     fetch: ({ id }, signal) => getAttachmentMetadata({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: "unavailable",
     onSuccess: (file, { key, id }) => {
@@ -643,6 +641,7 @@ export function AttachmentPicker(props: {
                         class="quiet-button attachment-file-remove grid place-items-center min-w-[var(--control-height)] min-h-[var(--control-height)] p-1 max-[480px]:min-w-11 max-[480px]:min-h-11 pointer-coarse:min-w-11 pointer-coarse:min-h-11 [&>svg]:size-[var(--control-icon-size)]"
                         disabled={blocked()}
                         aria-label={t("common.attachmentRemoveAria", { name: file().name })}
+                        data-tip={t("common.attachmentRemoveAria", { name: file().name })}
                         onClick={() => {
                           props.remove?.(file().id);
                           dropQueued(file().id);

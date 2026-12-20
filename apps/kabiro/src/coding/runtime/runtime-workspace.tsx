@@ -139,7 +139,13 @@ function RuntimeWorkspaceTabItem(props: {
           fallback={
             <div class="empty-workspace runtime-start-state" role="status">
               <p>{retrying() ? t("workspace.runtimeStartingMainPreview") : loadingLabel()}</p>
-              <Show when={loadingDetail()}>{(d) => <p aria-live="off">{d()}</p>}</Show>
+              <Show when={loadingDetail()}>
+                {(d) => (
+                  <p class="tabular-nums" aria-live="off">
+                    {d()}
+                  </p>
+                )}
+              </Show>
               <Show when={failure()}>{(f) => <p role="note">{f()}</p>}</Show>
               <Show when={retryError()}>{(e) => <p role="alert">{e()}</p>}</Show>
               <Show when={canRetry() && (failure() || retryError())}>

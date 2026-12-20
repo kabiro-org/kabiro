@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { RequirementContent } from "#domain/requirement";
 import type { CandidateReviewResult } from "#domain/review";
 import { t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Icon } from "../../app/ui/icon";
 import { Input } from "../../app/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../../app/ui/popover";
@@ -74,6 +74,7 @@ const CodeFileFilters = (props: { filters: FilterState }) => (
           type="button"
           class="ms-1 inline-grid size-4 flex-none cursor-pointer place-items-center rounded-pill border-0 bg-transparent p-0 text-ink-faint hover:text-ink [&_svg]:size-3"
           aria-label={t("workspace.codeFilterClear")}
+          data-tip={t("workspace.codeFilterClear")}
           onClick={() => props.filters.onSearch("")}
         >
           <Icon name="close" />
@@ -138,7 +139,7 @@ function CodeFileSidebar(props: {
 
   return (
     <aside
-      class="code-file-sidebar hidden min-w-0 self-start lg:sticky lg:top-4 lg:grid lg:max-h-[calc(100vh-9rem)] lg:gap-3 lg:overflow-y-auto lg:pe-3"
+      class="code-file-sidebar hidden min-w-0 self-start @min-[860px]/code-review:sticky @min-[860px]/code-review:top-4 @min-[860px]/code-review:grid @min-[860px]/code-review:max-h-[calc(100vh-9rem)] @min-[860px]/code-review:gap-3 @min-[860px]/code-review:overflow-y-auto @min-[860px]/code-review:pe-3"
       aria-label={t("workspace.codeSidebarAria")}
     >
       <div class="grid gap-2">
@@ -182,7 +183,7 @@ function CodeFileSidebar(props: {
                             {splitCodePath(file().filename).name}
                           </span>
                           <Show when={findingCount() > 0}>
-                            <span class="flex-none rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1.5 font-mono text-[10px] font-medium text-ink">
+                            <span class="flex-none rounded-pill bg-[color-mix(in_srgb,var(--color-ink)_8%,transparent)] px-1.5 font-mono text-[10px] font-medium tabular-nums text-ink">
                               {findingCount()}
                             </span>
                           </Show>
@@ -223,7 +224,7 @@ export function CodeReviewPanel(props: {
   const [searchQuery, setSearchQuery] = createSignal("");
   const [activeFile, setActiveFile] = createSignal<string | undefined>(undefined);
 
-  const diffQuery = createLiveQuery<ChangeCodeDiff, { id: string; sha: string }>({
+  const diffQuery = createAsyncRead<ChangeCodeDiff, { id: string; sha: string }>({
     scope: () =>
       props.changeID
         ? {
@@ -231,8 +232,6 @@ export function CodeReviewPanel(props: {
             sha: props.headSha ?? "",
           }
         : undefined,
-    staleCacheKey: (s) => `change-diff:${s.id}:${s.sha}`,
-    readSource: () => null,
     fetch: (s, signal) => getChangeDiff({ data: s.id, ...(signal ? { signal } : {}) }),
     fallbackError: t("workspace.codeDiffLoadFailed"),
   });
@@ -316,6 +315,8 @@ export function CodeReviewPanel(props: {
           filename: m[1],
           line: m[2] ? Number(m[2]) : undefined,
           body: m[3],
+          author: item.author || undefined,
+          resolved: item.state === "resolved",
         });
     }
     return map;
@@ -356,7 +357,10 @@ export function CodeReviewPanel(props: {
   };
 
   return (
-    <section class="code-review-panel grid gap-4" aria-label={t("workspace.codeReviewAria")}>
+    <section
+      class="code-review-panel @container/code-review grid gap-4"
+      aria-label={t("workspace.codeReviewAria")}
+    >
       <CodeChecksStrip
         delivery={props.delivery}
         requirement={props.requirement}
@@ -380,17 +384,19 @@ export function CodeReviewPanel(props: {
           <Show when={data()}>
             {(diff) => (
               <>
-                <Show when={!showSidebar() && diff().files.length > 1}>
-                  <Popover>
-                    <PopoverTrigger
-                      class={`inline-flex cursor-pointer items-center gap-1 rounded-pill border-0 px-2 py-0.5 font-sans text-xs font-medium shadow-none transition-colors ${hasActiveFilter() ? "bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] text-ink" : "bg-transparent text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink"}`}
-                    >
-                      <span>{t("workspace.codeFilterTrigger")}</span>
-                    </PopoverTrigger>
-                    <PopoverContent class="grid w-64 gap-2.5 p-2.5">
-                      <CodeFileFilters filters={filterState()} />
-                    </PopoverContent>
-                  </Popover>
+                <Show when={diff().files.length > 1}>
+                  <div class={showSidebar() ? "@min-[860px]/code-review:hidden" : ""}>
+                    <Popover>
+                      <PopoverTrigger
+                        class={`inline-flex cursor-pointer items-center gap-1 rounded-pill border-0 px-2 py-0.5 font-sans text-xs font-medium shadow-none transition-colors ${hasActiveFilter() ? "bg-[color-mix(in_srgb,var(--color-ink)_9%,transparent)] text-ink" : "bg-transparent text-ink-muted hover:bg-[color-mix(in_srgb,var(--color-ink)_6%,transparent)] hover:text-ink"}`}
+                      >
+                        <span>{t("workspace.codeFilterTrigger")}</span>
+                      </PopoverTrigger>
+                      <PopoverContent class="grid w-64 gap-2.5 p-2.5">
+                        <CodeFileFilters filters={filterState()} />
+                      </PopoverContent>
+                    </Popover>
+                  </div>
                 </Show>
                 <Show when={diff().files.length > 0}>
                   <span class="font-mono text-[11px] tabular-nums text-ink-faint">
@@ -433,16 +439,23 @@ export function CodeReviewPanel(props: {
             }
           >
             {(err) => (
-              <p class="m-0 py-4 text-xs text-danger" role="alert">
-                {err()}
-              </p>
+              <div class="flex flex-wrap items-center gap-3 py-4" role="alert">
+                <p class="m-0 text-xs text-danger">{err()}</p>
+                <button
+                  type="button"
+                  class="quiet-button h-7 min-h-7 px-2.5 py-0 text-xs"
+                  onClick={() => void diffQuery.reload()}
+                >
+                  {t("common.retry")}
+                </button>
+              </div>
             )}
           </Show>
         }
       >
         {(diff) => (
           <div
-            class={`grid min-w-0 items-start gap-6 ${showSidebar() ? "lg:grid-cols-[14.5rem_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)]"}`}
+            class={`grid min-w-0 items-start gap-6 ${showSidebar() ? "@min-[860px]/code-review:grid-cols-[14.5rem_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)]"}`}
           >
             <Show when={showSidebar()}>
               <CodeFileSidebar

@@ -19,7 +19,7 @@ import {
   type SystemTopologySnapshot,
 } from "#domain/system-topology-discovery";
 import { formatTime, t } from "../../app/i18n/client";
-import { createLiveQuery, type LiveQuery } from "../../app/realtime/reads";
+import { type AsyncRead, createAsyncRead } from "../../app/realtime/reads";
 import { Button } from "../../app/ui/button";
 import { PaneBoundary } from "../../app/ui/feedback";
 import { Icon, type IconName } from "../../app/ui/icon";
@@ -676,11 +676,11 @@ export function SystemStudioWorkspace(props: SystemStudioWorkspaceProps) {
   });
   const isActive = () => Boolean(props.projectID && props.active !== false);
 
-  const studioQuery: LiveQuery<SystemTopologySnapshot | null> =
-    createLiveQuery<SystemTopologySnapshot | null>({
+  const studioQuery: AsyncRead<SystemTopologySnapshot | null> =
+    createAsyncRead<SystemTopologySnapshot | null>({
       scope: () => (isActive() ? props.projectID : undefined),
       readSource: (projectId) => ({ projectId, scope: "system", resourceId: projectId }),
-      staleCacheKey: (projectId) => `system-studio:${projectId}`,
+      preloadKey: (projectId) => `system-studio:${projectId}`,
       shouldRefresh: isActive,
       fetch: async (projectID, signal): Promise<SystemTopologySnapshot | null> => {
         const topo = await getProjectSystemTopology({

@@ -1,7 +1,7 @@
 import { type Accessor, createMemo, createSignal, onCleanup } from "solid-js";
 import {
+  createAsyncRead,
   createKeyedListProjection,
-  createLiveQuery,
   toPlanningResult,
 } from "../../app/realtime/reads";
 import {
@@ -52,11 +52,11 @@ export function createKnowledgeState(options: {
   const [query, setQuery] = createSignal("");
 
   const outlineProjectId = () => (knowledgeTabOpen() ? options.projectID() : undefined);
-  const outlineQuery = createLiveQuery<PlanningKnowledgeOutlineSnapshot, string>({
+  const outlineQuery = createAsyncRead<PlanningKnowledgeOutlineSnapshot, string>({
     scope: outlineProjectId,
     readSource: (id) => ({ projectId: id, scope: "knowledge", resourceId: id }),
     fetch: (id, signal) => getPlanningKnowledgeOutline({ ...optSignal(signal), data: id }),
-    staleCacheKey: (id) => `planning:outline:${options.userId()}:${id}`,
+    preloadKey: (id) => `planning:outline:${options.userId()}:${id}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -81,7 +81,7 @@ export function createKnowledgeState(options: {
     const [projectId, pageId] = [options.projectID(), selectedPageID()];
     return projectId && pageId && knowledgeTabOpen() ? { projectId, pageId } : undefined;
   };
-  const pageQuery = createLiveQuery<
+  const pageQuery = createAsyncRead<
     PlanningKnowledgePage | null,
     { projectId: string; pageId: string }
   >({
@@ -92,7 +92,7 @@ export function createKnowledgeState(options: {
         ...optSignal(signal),
         data: { projectId: t.projectId, id: t.pageId },
       }),
-    staleCacheKey: (t) => `planning:page:${options.userId()}:${t.projectId}:${t.pageId}`,
+    preloadKey: (t) => `planning:page:${options.userId()}:${t.projectId}:${t.pageId}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -102,16 +102,15 @@ export function createKnowledgeState(options: {
     (data) => data ?? undefined,
   );
 
-  const generationQuery = createLiveQuery<KnowledgeGeneration | undefined, string>({
+  const generationQuery = createAsyncRead<KnowledgeGeneration | undefined, string>({
     scope: outlineProjectId,
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
     fetch: async (projectId, signal) =>
       (await getKnowledgeGeneration({ ...optSignal(signal), data: projectId })) ?? undefined,
     fallbackError: "Wiki status could not be loaded.",
-    staleCacheKey: (projectId) => `knowledge:generation:${projectId}`,
   });
 
-  const documentsQuery = createLiveQuery<RepositoryDocument[], string>({
+  const documentsQuery = createAsyncRead<RepositoryDocument[], string>({
     scope: () => (options.canDevelop() && documentsRequested() ? options.projectID() : undefined),
     readSource: (projectId) => ({ projectId, scope: "knowledge", resourceId: "" }),
     fetch: async (projectId, signal) =>

@@ -12,7 +12,7 @@ import {
 import { type TranslationKey, t } from "../i18n/client";
 import { isUuid, type SettingsRouteCategory, type SettingsRouteScope } from "../navigation/params";
 import { queryKeys } from "../realtime/query-keys";
-import { useLiveQueryCache } from "../realtime/reads";
+import { usePreloadStore } from "../realtime/reads";
 import {
   projectIDFromPathname,
   readCachedDesktopBackground,
@@ -483,7 +483,7 @@ export function createKabiroWorkspaceActions(dependencies: {
     projectSetup,
     setupVisible,
   } = dependencies.core;
-  const readCache = useLiveQueryCache();
+  const preloads = usePreloadStore();
   const setSyncFailure = (key: TranslationKey) => (cause: unknown) =>
     setStore((s) => {
       s.syncError = cause instanceof Error ? plainErrorMessage(cause.message) : t(key);
@@ -581,7 +581,7 @@ export function createKabiroWorkspaceActions(dependencies: {
     },
     discardUnavailableTicket(ticketID: string) {
       if (store.selectedProjectID)
-        readCache?.delete(queryKeys.ticketDetail(store.selectedProjectID, ticketID));
+        preloads?.delete(queryKeys.ticketDetail(store.selectedProjectID, ticketID));
       const wasActive = Boolean(
         windowState.workspaceVisible() &&
           windowState.activeWorkspaceTab()?.id === `ticket:${ticketID}`,

@@ -193,7 +193,7 @@ export function PersonalCodingFormCard(props: {
 
   return (
     <form
-      class="agent-message assistant flex w-[90%] max-w-[90%] self-start mt-2.5 flex-col overflow-hidden rounded-[16px_16px_16px_4px] border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] bg-[color-mix(in_srgb,var(--material-card)_86%,transparent)] text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
+      class="agent-message assistant flex w-[90%] max-w-[90%] self-start mt-2.5 flex-col overflow-hidden rounded-[16px_16px_16px_4px] border border-[color-mix(in_srgb,var(--line-accent)_75%,var(--line-subtle))] bg-subpane text-ink animate-[window-in_var(--duration-fast)_var(--ease-enter)] motion-reduce:animate-none"
       aria-label={props.form.title}
       onSubmit={(e) => {
         e.preventDefault();
@@ -438,7 +438,7 @@ export function PersonalCodingChangeReceipt(props: {
   onShipToReview: () => void;
 }) {
   return (
-    <div class="border-b border-line-subtle bg-[color-mix(in_srgb,var(--material-window)_55%,transparent)] text-xs">
+    <div class="border-b border-line-subtle bg-subpane text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
         <button
           type="button"
@@ -479,7 +479,7 @@ export function PersonalCodingChangeReceipt(props: {
         </div>
       </div>
       <Show when={props.diffOpen}>
-        <div class="grid max-h-56 gap-1 overflow-y-auto border-t border-line-subtle bg-window/65 p-2">
+        <div class="grid max-h-56 gap-1 overflow-y-auto border-t border-line-subtle bg-transparent p-2">
           <div class="flex items-center justify-end px-1 pb-0.5">
             <button
               type="button"

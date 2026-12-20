@@ -34,8 +34,9 @@ export const StudioFocusChip = (props: {
     <Show when={props.onClear}>
       <button
         type="button"
-        class="inline-grid place-items-center flex-none size-4 min-h-0 p-0 border-0 rounded-pill bg-transparent text-ink-muted cursor-pointer hover:bg-chrome-hover hover:text-ink [&_svg]:size-2.5"
+        class="inline-grid place-items-center flex-none size-4 min-h-0 p-0 border-0 rounded-pill bg-transparent text-ink-muted cursor-pointer hover:bg-chrome-hover hover:text-ink pointer-coarse:size-8 pointer-coarse:min-h-8 pointer-coarse:min-w-8 [&_svg]:size-2.5"
         aria-label={t("desktop.clearFocus")}
+        data-tip={t("desktop.clearFocus")}
         onClick={() => props.onClear?.()}
       >
         <Icon name="close" />

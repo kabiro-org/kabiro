@@ -1,6 +1,6 @@
 import type { Accessor } from "solid-js";
 import {
-  createLiveQuery,
+  createAsyncRead,
   SYSTEM_SCOPE_PROJECT_ID,
   toPlanningResult,
 } from "../../app/realtime/reads";
@@ -15,7 +15,7 @@ export function createProjectPlanning(
   userId: Accessor<string>,
   projectID: Accessor<string | undefined>,
 ) {
-  const projectsQuery = createLiveQuery<PlanningProjectsSnapshot, string>({
+  const projectsQuery = createAsyncRead<PlanningProjectsSnapshot, string>({
     scope: () => SYSTEM_SCOPE_PROJECT_ID,
     readSource: () => ({
       projectId: SYSTEM_SCOPE_PROJECT_ID,
@@ -23,7 +23,7 @@ export function createProjectPlanning(
       resourceId: SYSTEM_SCOPE_PROJECT_ID,
     }),
     fetch: (_id, signal) => getPlanningProjects({ ...optSignal(signal) }),
-    staleCacheKey: () => `planning:projects:${userId()}`,
+    preloadKey: () => `planning:projects:${userId()}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });
@@ -39,14 +39,14 @@ export function createProjectPlanning(
       ? { projectId, activeLimit: ticketLimit() + 1, historyLimit: historyLimit() + 1 }
       : undefined;
   };
-  const boardQuery = createLiveQuery<
+  const boardQuery = createAsyncRead<
     PlanningProjectBoardSnapshot,
     { projectId: string; activeLimit: number; historyLimit: number }
   >({
     scope: boardParams,
     readSource: (t) => ({ projectId: t.projectId, scope: "planning", resourceId: t.projectId }),
     fetch: (t, signal) => getPlanningBoard({ ...optSignal(signal), data: t }),
-    staleCacheKey: (t) => `planning:board:${userId()}:${t.projectId}`,
+    preloadKey: (t) => `planning:board:${userId()}:${t.projectId}`,
     fallbackError: "Unable to load planning data.",
     formatError: plainErrorFor,
   });

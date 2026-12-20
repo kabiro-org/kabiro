@@ -265,12 +265,20 @@ export function PreviewReview(props: {
         </p>
       </Show>
       <Show when={error()}>
-        <p
-          class="preview-comment-error absolute start-3 bottom-[4.5rem] m-0 max-w-[calc(100%-var(--space-6))] rounded-xs bg-popover px-3 py-2 text-xs text-ink-muted"
-          role="status"
+        <div
+          class="preview-comment-error pointer-events-auto absolute start-3 bottom-[4.5rem] flex max-w-[calc(100%-var(--space-6))] items-center gap-2 rounded-xs border border-line-danger bg-popover px-3 py-2 text-xs text-danger shadow-float"
+          role="alert"
         >
-          {error()}
-        </p>
+          <span class="min-w-0 flex-1">{error()}</span>
+          <button
+            type="button"
+            class="inline-grid size-5 min-h-0 min-w-0 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-danger/80 shadow-none hover:bg-danger-surface hover:text-danger"
+            aria-label={t("common.close")}
+            onClick={() => setError("")}
+          >
+            <Icon name="close" />
+          </button>
+        </div>
       </Show>
       <Show when={props.active && popup()}>
         <section

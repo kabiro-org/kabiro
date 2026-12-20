@@ -17,7 +17,7 @@ import type { Epic } from "../projects/contracts";
 import { type EpicEdit, EpicEditor } from "./epic-controls";
 
 const TICKET_CARD_BASE_CLASS =
-  "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover focus-within:border-line-accent focus-within:bg-[var(--material-board-card-hover)] focus-within:shadow-card-hover data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))] data-[needs-you=true]:[box-shadow:var(--shadow-card),0_0_0_1px_color-mix(in_srgb,var(--color-warning)_18%,transparent)] data-[needs-you=true]:hover:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:hover:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)] data-[needs-you=true]:focus-within:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:focus-within:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)] has-[.ticket-card-body:focus-visible]:border-focus has-[.ticket-card-body:focus-visible]:[box-shadow:0_0_0_2px_color-mix(in_srgb,var(--color-focus)_36%,transparent),0_6px_18px_rgb(20_26_22/14%)]";
+  "ticket-card glass-card m-0 mb-2 grid w-full gap-1.5 px-3 py-2.5 text-left text-ink transition-[translate,scale,color,border-color,background,box-shadow,opacity] duration-[var(--duration-fast)] ease-standard hover:border-line-accent hover:bg-[var(--material-board-card-hover)] hover:shadow-card-hover focus-within:border-line-accent focus-within:bg-[var(--material-board-card-hover)] focus-within:shadow-card-hover data-[dragging=true]:scale-[0.985] data-[dragging=true]:opacity-55 data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_44%,var(--glass-border))] data-[needs-you=true]:[box-shadow:var(--shadow-card),0_0_0_1px_color-mix(in_srgb,var(--color-warning)_18%,transparent)] data-[needs-you=true]:hover:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:hover:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)] data-[needs-you=true]:focus-within:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:focus-within:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)] has-[.ticket-card-body:focus-visible]:border-focus has-[.ticket-card-body:focus-visible]:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-focus)_36%,transparent)]";
 const TICKET_CARD_SELECTED_CLASS =
   " selected border-line-accent bg-[var(--material-board-card-hover)] shadow-card-hover data-[needs-you=true]:border-[color-mix(in_srgb,var(--color-warning)_56%,var(--line-accent))] data-[needs-you=true]:[box-shadow:var(--shadow-card-hover),0_0_0_2px_color-mix(in_srgb,var(--color-warning)_22%,transparent)]";
 const DEFAULT_HIDDEN_STATUSES = new Set(["Idea", "Requirements", "Implementation"]);
@@ -143,7 +143,7 @@ function TicketBoardCard(props: {
             {(item) => (
               <span class="ticket-needs-you-badge inline-flex flex-none items-center gap-1 whitespace-nowrap rounded-pill border border-[color-mix(in_srgb,var(--color-warning)_28%,transparent)] bg-warning-soft px-1.5 py-0.5 font-sans text-xs font-semibold leading-[1.2] text-warning">
                 <span
-                  class="ticket-needs-you-dot size-1.5 flex-none rounded-full bg-[color-mix(in_srgb,var(--color-warning)_58%,#e59a2e)] [box-shadow:0_0_0_2px_color-mix(in_srgb,#e59a2e_24%,transparent)]"
+                  class="ticket-needs-you-dot size-1.5 flex-none rounded-full bg-warning [box-shadow:0_0_0_2px_var(--color-warning-soft)]"
                   aria-hidden="true"
                 />
                 <span class="ticket-needs-you-label font-[inherit] text-inherit">
@@ -201,7 +201,7 @@ function EpicFolderCard(props: {
       ? t("tickets.boardLoadedCount", { count: props.tickets.length })
       : String(props.tickets.length);
   return (
-    <article class="epic-stack relative m-0 mb-2 rounded-md border border-[color-mix(in_srgb,var(--line-subtle)_90%,rgb(255_255_255/40%))] bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] [box-shadow:0_4px_16px_rgb(20_26_22/10%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/72%)] focus-within:border-line-accent focus-within:bg-[var(--material-board-card-hover)] focus-within:shadow-card-hover has-[.epic-stack-open:hover]:border-line-accent has-[.epic-stack-open:hover]:bg-[var(--material-board-card-hover)] has-[.epic-stack-open:hover]:[box-shadow:0_8px_22px_rgb(25_32_27/9%),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),inset_0_1px_rgb(255_255_255/74%)]">
+    <article class="epic-stack relative m-0 mb-2 rounded-md border border-glass-border bg-[var(--material-board-card)] [background-image:var(--glass-sheen)] [box-shadow:var(--shadow-card),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),var(--glass-edge)] focus-within:border-line-accent focus-within:bg-[var(--material-board-card-hover)] focus-within:shadow-card-hover has-[.epic-stack-open:hover]:border-line-accent has-[.epic-stack-open:hover]:bg-[var(--material-board-card-hover)] has-[.epic-stack-open:hover]:[box-shadow:var(--shadow-card-hover),0_var(--space-1)_0_calc(-1*var(--space-0-5))_var(--material-chrome),var(--glass-edge)]">
       <button
         type="button"
         class="epic-stack-open flex w-full items-start justify-between gap-2 rounded-[inherit] border-0 bg-transparent px-3 py-2 text-left text-sm text-inherit focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus [&>span]:flex-1 [&>svg]:size-4 [&>svg]:flex-none"
@@ -469,21 +469,23 @@ export function TicketBoardContents(props: TicketBoardProps) {
   const [creatingEpic, setCreatingEpic] = createSignal(false);
   const [draggingID, setDraggingID] = createSignal<string | undefined>(undefined);
   let board: HTMLDivElement | undefined;
+  let historyContainer: HTMLDivElement | undefined;
 
   onSettled(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
+      const activeContainer = props.historyOpen ? historyContainer : board;
       if (
-        props.historyOpen ||
-        !board?.isConnected ||
-        board.offsetParent === null ||
+        !activeContainer?.isConnected ||
+        activeContainer.offsetParent === null ||
         document.querySelector('dialog[open], [role="dialog"], [role="menu"]')
       )
         return;
+      const selector = props.historyOpen
+        ? ".ticket-archive-row:not(:disabled)"
+        : ".ticket-card-body:not(:disabled), .epic-stack-open:not(:disabled)";
       navigateKeyboardList(event, {
-        elements: () => [
-          ...(board?.querySelectorAll<HTMLElement>(".ticket-card-body:not(:disabled)") ?? []),
-        ],
+        elements: () => [...(activeContainer.querySelectorAll<HTMLElement>(selector) ?? [])],
         wrap: true,
         blurOnEscape: true,
       });
@@ -539,7 +541,10 @@ export function TicketBoardContents(props: TicketBoardProps) {
       <Show
         when={!props.historyOpen}
         fallback={
-          <div class="board board-history board-enter mx-auto block min-h-0 w-[min(1240px,100%)] flex-1 overflow-auto overscroll-contain snap-none border-0 px-6 pt-3 pb-20 transition-opacity duration-[var(--duration-normal)] ease-standard animate-[board-enter_var(--duration-normal)_var(--ease-enter)] max-[960px]:px-4 max-[960px]:pt-1.5 max-[960px]:pb-4 max-[760px]:px-3 max-[760px]:pt-1 max-[760px]:pb-4">
+          <div
+            ref={historyContainer}
+            class="board board-history board-enter mx-auto block min-h-0 w-[min(1240px,100%)] flex-1 overflow-auto overscroll-contain snap-none border-0 px-6 pt-3 pb-20 transition-opacity duration-[var(--duration-normal)] ease-standard animate-[board-enter_var(--duration-normal)_var(--ease-enter)] max-[960px]:px-4 max-[960px]:pt-1.5 max-[960px]:pb-4 max-[760px]:px-3 max-[760px]:pt-1 max-[760px]:pb-4"
+          >
             <section
               class="ticket-archive glass-window grid w-full gap-0.5 rounded-lg p-3"
               aria-label={t("tickets.boardHistoryAria")}
@@ -589,7 +594,7 @@ export function TicketBoardContents(props: TicketBoardProps) {
       >
         <div
           ref={board}
-          class="board board-enter mx-auto grid min-h-0 w-[min(1240px,100%)] flex-1 grid-cols-[repeat(var(--board-stage-count),minmax(0,1fr))] gap-3 border-0 px-6 pt-4 pb-20 transition-opacity duration-[var(--duration-normal)] ease-standard animate-[board-enter_var(--duration-normal)_var(--ease-enter)] max-[960px]:gap-2 max-[960px]:px-4 max-[960px]:pt-2.5 max-[960px]:pb-4 max-[760px]:grid-cols-[repeat(var(--board-stage-count),min(320px,calc(100vw-44px)))] max-[760px]:gap-2 max-[760px]:overflow-x-auto max-[760px]:[overscroll-behavior-inline:contain] max-[760px]:px-3 max-[760px]:pt-2 max-[760px]:pb-4 max-[760px]:snap-x max-[760px]:snap-mandatory max-[760px]:[scrollbar-width:none] max-[760px]:[&::-webkit-scrollbar]:hidden"
+          class="board board-enter mx-auto grid min-h-0 w-[min(1240px,100%)] flex-1 grid-cols-[repeat(var(--board-stage-count),minmax(0,1fr))] gap-3 border-0 px-6 pt-4 pb-20 transition-opacity duration-[var(--duration-normal)] ease-standard animate-[board-enter_var(--duration-normal)_var(--ease-enter)] @max-[900px]/board:grid-cols-2 @max-[540px]/board:grid-cols-1 max-[960px]:gap-2 max-[960px]:px-4 max-[960px]:pt-2.5 max-[960px]:pb-4 max-[760px]:grid-cols-[repeat(var(--board-stage-count),min(320px,calc(100vw-44px)))] max-[760px]:gap-2 max-[760px]:overflow-x-auto max-[760px]:[overscroll-behavior-inline:contain] max-[760px]:px-3 max-[760px]:pt-2 max-[760px]:pb-4 max-[760px]:snap-x max-[760px]:snap-mandatory max-[760px]:[scrollbar-width:none] max-[760px]:[&::-webkit-scrollbar]:hidden"
           data-drag-active={draggingID() ? "true" : undefined}
           {...(props.tickets.length || props.epics.length
             ? {}

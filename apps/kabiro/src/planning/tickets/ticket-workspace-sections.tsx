@@ -156,6 +156,7 @@ export function TicketReviewSection(props: {
           <ReviewChecksDisclosure
             delivery={props.workspace.delivery}
             requirement={props.workspace.latestRequirement}
+            canDevelop={props.workspace.canDevelop}
           />
         </Show>
         <ReviewPanel
@@ -164,6 +165,7 @@ export function TicketReviewSection(props: {
           changeID={props.workspace.change?.id ?? ""}
           userID={props.workspace.userID ?? ""}
           canDevelop={props.workspace.canDevelop}
+          hideRevisionAction
           readOnly={["delivering", "delivered", "cancelled"].includes(
             props.workspace.change?.state ?? "",
           )}
@@ -356,6 +358,7 @@ export function TicketSpecificationSection(props: {
                     type="button"
                     class="bare-icon"
                     aria-label={t("tickets.depsRemoveAria", { title: p().title })}
+                    data-tip={t("tickets.depsRemoveAria", { title: p().title })}
                     disabled={props.workspace.pending || Boolean(deps().pending)}
                     onClick={() => deps().onRemove(p().id)}
                   >

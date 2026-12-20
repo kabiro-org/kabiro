@@ -421,8 +421,7 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
         class={[
           "runtime-frame relative flex flex-1 min-w-0 min-h-0 justify-center overflow-auto",
           {
-            "p-3 bg-[color-mix(in_srgb,var(--material-panel)_35%,transparent)]":
-              viewport() !== "desktop",
+            "p-3 bg-subpane": viewport() !== "desktop",
           },
         ]}
         aria-busy={isBrowserLoading() ? "true" : "false"}
@@ -515,7 +514,7 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
         </Show>
         <Show when={frameInert()}>
           <div
-            class="runtime-frame-state empty-workspace absolute inset-0 bg-document-popover text-ink-muted p-6"
+            class="runtime-frame-state empty-workspace absolute inset-0 bg-subpane text-ink-muted [backdrop-filter:var(--backdrop-window)] p-6"
             role="status"
             aria-label={t("workspace.runtimePreviewConnectionAria")}
           >
@@ -530,7 +529,7 @@ function AttachedRuntimeFrameBody(props: AttachedRuntimeFrameProps) {
                 {(detail) => <p>{detail()}</p>}
               </Show>
               <Show when={waited() >= 5_000}>
-                <p aria-live="off">
+                <p class="tabular-nums" aria-live="off">
                   {t(isFailed() ? "workspace.runtimeTryingFor" : "workspace.runtimeWaitingFor", {
                     elapsed: waitLabel(waited()),
                   })}

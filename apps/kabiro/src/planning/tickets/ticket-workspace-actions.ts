@@ -135,11 +135,14 @@ function buildInterviewAction(
     label: continueTechnical
       ? t("tickets.actionContinueTechnicalPlanning")
       : p.clarificationAction.label,
-    title: continueTechnical
-      ? t("tickets.actionTipContinueTechnical")
-      : fullPlanning
-        ? t("tickets.actionTipClarifyAndDesign")
-        : undefined,
+    title:
+      options.hasChanges() || options.technicalDirty()
+        ? t("tickets.saveBeforeAction")
+        : continueTechnical
+          ? t("tickets.actionTipContinueTechnical")
+          : fullPlanning
+            ? t("tickets.actionTipClarifyAndDesign")
+            : undefined,
     disabled: options.hasChanges() || options.technicalDirty() || p.planningBusy || p.pending,
     run: continueTechnical ?? fullPlanning ?? p.onInterview,
   };
@@ -168,11 +171,14 @@ function buildDocumentActions(
     doc.push({ id: "restore", label: t("common.restore"), disabled: p.pending, run: p.onRestore });
   if (proposal) {
     const isFull = Boolean(proposal.fullPlanning);
+    const staleVersion = proposal.base.version !== tk.version;
     doc.push({
       id: "confirm",
       label: t(isFull ? "tickets.actionConfirmProductSpec" : "tickets.actionConfirmAnswers"),
-      title: t(isFull ? "tickets.actionTipConfirmProductSpec" : "tickets.actionTipConfirmAnswers"),
-      disabled: p.pending || options.saving() || proposal.base.version !== tk.version,
+      title: staleVersion
+        ? t("tickets.proposalStaleNotice")
+        : t(isFull ? "tickets.actionTipConfirmProductSpec" : "tickets.actionTipConfirmAnswers"),
+      disabled: p.pending || options.saving() || staleVersion,
       run: () => void options.onConfirmProposal(),
     });
   }
@@ -189,6 +195,7 @@ function buildDocumentActions(
     doc.push({
       id: "follow-up",
       label: t("tickets.actionCreateFollowUp"),
+      title: options.hasChanges() ? t("tickets.saveBeforeAction") : undefined,
       disabled: p.pending || options.hasChanges(),
       run: p.onFollowUp,
     });

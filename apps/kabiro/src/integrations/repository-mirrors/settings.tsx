@@ -1,7 +1,7 @@
 import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { RepositoryMirrorProject, RepositoryMirrorView } from "#domain/project";
 import { formatDateTime, t } from "../../app/i18n/client";
-import { createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead } from "../../app/realtime/reads";
 import { Checkbox } from "../../app/ui/checkbox";
 import { Input } from "../../app/ui/input";
 import { ChoiceSelect } from "../../app/ui/select";
@@ -31,10 +31,8 @@ export function RepositoryMirrorSettings(props: {
     draft: EMPTY,
   });
 
-  const projectsQuery = createLiveQuery<RepositoryMirrorProject[], string | null>({
+  const projectsQuery = createAsyncRead<RepositoryMirrorProject[], string | null>({
     scope: () => (props.active ? (props.projectID ?? null) : undefined),
-    readSource: () => null,
-    staleCacheKey: (id) => `mirrors:projects:${id ?? "all"}`,
     fetch: (_id, signal) => getRepositoryMirrorProjects({ ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.mirrorProjectsLoadError"),
     formatError: () => t("settingsOps.mirrorProjectsLoadError"),
@@ -52,10 +50,8 @@ export function RepositoryMirrorSettings(props: {
     fallbackError: t("settingsOps.mirrorOperationUnconfirmed"),
     scope: selectedID,
   });
-  const mirrorsQuery = createLiveQuery<RepositoryMirrorView>({
+  const mirrorsQuery = createAsyncRead<RepositoryMirrorView>({
     scope: () => (props.active && selectedID() ? selectedID() : undefined),
-    readSource: () => null,
-    staleCacheKey: (id) => `mirrors:project:${id}`,
     fetch: (id, signal) => getRepositoryMirrors({ data: id, ...(signal ? { signal } : {}) }),
     fallbackError: t("settingsOps.mirrorStatusUnavailable"),
     formatError: (c) => readableSettingsError(c, t("settingsOps.mirrorStatusUnavailable")),
@@ -134,10 +130,7 @@ export function RepositoryMirrorSettings(props: {
         }
       >
         {(list) => (
-          <SettingsCard
-            title={t("common.repositoryMirrors")}
-            description={t("settingsOps.mirrorIntro1")}
-          >
+          <SettingsCard description={t("settingsOps.mirrorIntro1")}>
             <div class="grid gap-4">
               <p class="text-xs text-ink-muted">{t("settingsOps.mirrorIntro2")}</p>
               <Show when={list().length} fallback={<p>{t("settingsOps.mirrorNoProjects")}</p>}>
@@ -241,7 +234,7 @@ export function RepositoryMirrorSettings(props: {
                                   </p>
                                   <dl class="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-2 [&_dd]:m-0 [&_dd]:[overflow-wrap:anywhere]">
                                     <dt>{t("settingsOps.mirrorFactLastAttempt")}</dt>
-                                    <dd>
+                                    <dd class="tabular-nums">
                                       {m().lastAttempt
                                         ? formatDateTime(m().lastAttempt ?? "")
                                         : t("settingsOps.mirrorNoAttempt")}

@@ -1,6 +1,6 @@
 import { createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { t } from "../../app/i18n/client";
-import { createKeyedListProjection, createLiveQuery } from "../../app/realtime/reads";
+import { createAsyncRead, createKeyedListProjection } from "../../app/realtime/reads";
 import { getInbox, markInboxItem } from "../../platform/server-functions/planning";
 import { APIRequestError } from "../../shared/api-client";
 import { genericFailure } from "../../shared/command-error";
@@ -31,9 +31,8 @@ export function createInboxClient() {
   const [actionError, setActionError] = createSignal("");
   let disposed = false;
 
-  const inbox = createLiveQuery<InboxView, "inbox">({
+  const inbox = createAsyncRead<InboxView, "inbox">({
     scope: () => "inbox",
-    staleCacheKey: () => "inbox:main",
     readSource: () => "inbox",
     fetch: (_scope, signal) => getInbox({ ...(signal ? { signal } : {}) }),
     fallbackError: REFRESH_ERROR,
@@ -53,7 +52,6 @@ export function createInboxClient() {
   async function mark(item: InboxItem, action: InboxMarkAction) {
     if (pendingActions()[item.id]) return;
     setPendingActions((cur) => ({ ...cur, [item.id]: true }));
-    inbox.reset();
     const prev = untrack(inbox.data);
     if (prev)
       inbox.mutate(
@@ -89,7 +87,6 @@ export function createInboxClient() {
     error: () => actionError() || inbox.error(),
     refresh: () => inbox.reload(),
     mark,
-    onLoaded: (listener: (next: InboxView) => void) => inbox.subscribe((v) => listener(v)),
   };
 }
 

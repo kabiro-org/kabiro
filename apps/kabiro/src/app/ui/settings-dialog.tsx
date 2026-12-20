@@ -49,7 +49,7 @@ export function SettingsDialog(props: {
             <DialogClose
               class="bare-icon settings-dialog-close grid size-[var(--window-control-size)]! min-h-0 min-w-0 flex-none place-items-center rounded-full border-0 bg-transparent p-0 text-ink-muted shadow-none transition-[background-color,color] duration-[var(--duration-fast)] ease-standard hover:not-disabled:bg-code hover:not-disabled:text-ink pointer-coarse:size-[var(--touch-target)]! [&_svg]:size-[var(--window-control-icon-size)]!"
               aria-label={t("common.closeNamed", { name: props.title })}
-              title={t("common.closeNamed", { name: props.title })}
+              data-tip={t("common.closeNamed", { name: props.title })}
               disabled={props.closeDisabled}
             >
               <Icon name="close" />
@@ -59,7 +59,7 @@ export function SettingsDialog(props: {
             {props.children}
           </div>
           <Show when={props.footer}>
-            <footer class="settings-dialog-footer flex flex-none flex-wrap items-center justify-end gap-2 border-t border-line-subtle bg-[color-mix(in_srgb,var(--material-panel)_55%,transparent)] px-5 py-4 max-[600px]:px-4">
+            <footer class="settings-dialog-footer flex flex-none flex-wrap items-center justify-end gap-2 border-t border-line-subtle bg-subpane px-5 py-4 max-[600px]:px-4">
               {props.footer}
             </footer>
           </Show>
